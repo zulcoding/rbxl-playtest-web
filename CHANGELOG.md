@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- T08 Dot loop 2 (PR #8): filter ancestry Workspace juga berlaku
+  sejak load awal — `collidersFromBundle` menelusuri `parentId`
+  sebelum spawn/bounds/killY diturunkan, jadi Part/Model lama di
+  ReplicatedStorage bukan collider tak terlihat dan tidak
+  menggeser bounds/spawn; `syncInitial` menerapkan dirty awal
+  server ke collider terfilter `inWorkspace`. Pindah ke Workspace
+  sesudah load tetap menambah collider tepat satu. 121/121 tests.
 - T08 Dot loop 1 (PR #8): dirty entry membawa marker eksplisit
   `positionChanged` (Position/CFrame ditulis Luau, tergabung pada
   entry ter-coalesce) — mutasi visual HRP saja tidak lagi memicu
