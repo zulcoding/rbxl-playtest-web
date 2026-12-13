@@ -6,14 +6,18 @@ Aturan kerja agent di repo ini. PRD: `docs/PRD.md`, task plan:
 ## Three.js (wajib)
 
 - **Pin `three@0.187.0`** (r187) persis — jangan `latest`/range longgar.
-  Upgrade versi hanya lewat PR tersendiri dengan catatan perubahan API.
+  Saran "pakai versi terbaru" di llms.txt tidak mengalahkan pin ini;
+  upgrade versi hanya lewat PR tersendiri yang disetujui, dengan
+  catatan perubahan API.
 - **Rujuk https://threejs.org/docs/llms.txt sebelum menulis/mengubah
   kode Three.js.** Itu instruksi resmi Three.js untuk AI; API Three.js
   berubah cepat antar-rilis dan ingatan model sering tertinggal
   (version drift).
 - **Import map / ES module**, bukan script tag lama. Dilarang pola
-  lama r128: global `THREE`, `three.min.js` non-module, contoh
-  StackOverflow lama tanpa cek versi.
+  lama r128: global `THREE` dari script tag, `three.min.js`
+  non-module, contoh StackOverflow lama tanpa cek versi.
+  `import * as THREE from 'three'` tetap valid — itu binding lokal
+  modul, bukan global.
 - **`WebGLRenderer` adalah default.** WebGPU hanya bila ada kebutuhan
   nyata (mis. TSL) yang dicatat di ADR — bukan karena lebih baru.
 - Addons dari `three/addons/` sesuai versi ter-pin yang sama.

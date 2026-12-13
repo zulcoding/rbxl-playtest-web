@@ -43,14 +43,29 @@ jobs:
                   print("valid-minimal REJECTED (must pass):", e.message)
               sys.exit(1)
           print("valid-minimal PASS")
-          for name in ("invalid-vector3-value.json",
-                       "invalid-asset-no-localpath.json"):
+          # Each negative fixture must be rejected AT the expected
+          # location — any-error acceptance would let a fixture broken
+          # elsewhere mask a schema regression (Dot P3).
+          expected = {
+              "invalid-vector3-value.json":
+                  (["instances", 1, "properties", "Position"], None),
+              "invalid-asset-no-localpath.json":
+                  (["assets", 0], "localPath"),
+              "invalid-placeholder-true-localpath.json":
+                  (["assets", 0], "localPath"),
+          }
+          for name, (want_path, want_text) in expected.items():
               errors = check(f"schemas/fixtures/{name}")
-              if not errors:
-                  print(f"{name} PASSED (must be rejected) — CI FAIL")
+              hit = [e for e in errors
+                     if list(e.absolute_path) == want_path
+                     and (want_text is None or want_text in e.message)]
+              if not hit:
+                  print(f"{name} not rejected at {want_path} "
+                        f"(errors: {[(list(e.absolute_path), e.message) for e in errors]})"
+                        " — CI FAIL")
                   sys.exit(1)
-              print(f"{name} REJECTED as expected:",
-                    "; ".join(e.message for e in errors[:3]))
+              print(f"{name} REJECTED at {want_path} as expected:",
+                    hit[0].message)
           print("fixture validation ok")
           PY
       - name: No secret-like patterns committed

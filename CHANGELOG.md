@@ -14,6 +14,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Dot P3s (PR #1, pre-merge): CI now asserts each negative bundle
+  fixture is rejected at the expected error location (not any error),
+  added `invalid-placeholder-true-localpath.json` fixture;
+  `AGENTS.md` clarifies the three@0.187.0 pin beats llms.txt
+  latest-version advice and `import * as THREE` is valid module-local.
 - Dot review fix loop 1 (PR #1, 87/100): T02 scope now explicitly
   covers the full Tier 1 scheduler/signal surface (`task.delay`,
   `Once`, `Disconnect`, single-resume `WaitForChild`, callback error
