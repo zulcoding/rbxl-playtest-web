@@ -727,8 +727,8 @@ describe('T11 instancing + offset-bundle centering', () => {
 });
 
 describe('V2 lighting (issue #14)', () => {
-  it('shadow frustum tight ±70, follows focus, texel-snapped', async () => {
-    const { createLighting, LIGHTING, shadowTexelSize, snapShadowFocus } =
+  it('shadow frustum tight ±70, follows focus, texel-snapped in light space', async () => {
+    const { createLighting, LIGHTING, shadowTexelSize, snapShadowFocus, shadowLightBasis } =
       await import('../src/render/lighting');
     const lighting = createLighting(new THREE.Vector3(921, 14, -99));
     const cam = lighting.sun.shadow.camera;
@@ -737,25 +737,64 @@ describe('V2 lighting (issue #14)', () => {
     expect(LIGHTING.shadowHalf).toBeLessThanOrEqual(70);
     expect(lighting.sun.castShadow).toBe(true);
     expect(lighting.sun.shadow.mapSize.x).toBe(1024);
-    lighting.follow(new THREE.Vector3(100.03, 5, -50.02));
     const texel = shadowTexelSize();
-    expect(Math.abs(lighting.sun.target.position.x / texel - Math.round(lighting.sun.target.position.x / texel))).toBeLessThan(1e-9);
-    expect(lighting.sun.target.position.y).toBe(5);
+    const { right, up, back } = shadowLightBasis();
+    // Basis = shadow camera lookAt basis: orthonormal, back = sun dir.
+    expect(back.dot(LIGHTING.sunDirection)).toBeCloseTo(1, 12);
+    expect(right.length()).toBeCloseTo(1, 12);
+    expect(up.length()).toBeCloseTo(1, 12);
+    expect(Math.abs(right.dot(up))).toBeLessThan(1e-12);
+    expect(Math.abs(right.dot(back))).toBeLessThan(1e-12);
+    // Fix loop1 Dot PR#29: snap on light right/up, not world XZ.
+    // Avatar walks X then Z in a staircase (0.01 stud steps); at
+    // every step the snapped focus must sit on the absolute texel
+    // grid: u/texel and v/texel integers => UV*1024 integer
+    // (half/texel = 512), depth coordinate exact, and the snapped
+    // focus only ever jumps by whole texels in u/v.
+    const nearInt = (x: number): boolean => Math.abs(x - Math.round(x)) < 1e-6;
+    for (const axis of ['x', 'z'] as const) {
+      let prev: THREE.Vector3 | null = null;
+      for (let i = 0; i <= 200; i++) {
+        const focus = new THREE.Vector3(921, 14, -99);
+        focus[axis] += i * 0.01;
+        const snapped = snapShadowFocus(focus);
+        const u = snapped.dot(right) / texel;
+        const v = snapped.dot(up) / texel;
+        expect(nearInt(u)).toBe(true);
+        expect(nearInt(v)).toBe(true);
+        expect(nearInt(u + 512)).toBe(true); // UV.x * 1024
+        expect(nearInt(v + 512)).toBe(true); // UV.y * 1024
+        expect(snapped.dot(back)).toBeCloseTo(focus.dot(back), 9);
+        if (prev) {
+          const du = (snapped.dot(right) - prev.dot(right)) / texel;
+          const dv = (snapped.dot(up) - prev.dot(up)) / texel;
+          expect(nearInt(du)).toBe(true);
+          expect(nearInt(dv)).toBe(true);
+        }
+        prev = snapped;
+      }
+    }
+    // Sub-texel move along light-right: frustum does not move in
+    // u/v; 0.6 texel: jumps exactly one texel in u, v unchanged.
+    const a = snapShadowFocus(new THREE.Vector3(10, 0, 10));
+    const b = snapShadowFocus(a.clone().addScaledVector(right, texel * 0.4));
+    const c = snapShadowFocus(a.clone().addScaledVector(right, texel * 0.6));
+    expect(b.dot(right)).toBeCloseTo(a.dot(right), 9);
+    expect(b.dot(up)).toBeCloseTo(a.dot(up), 9);
+    expect((c.dot(right) - a.dot(right)) / texel).toBeCloseTo(1, 9);
+    expect(c.dot(up)).toBeCloseTo(a.dot(up), 9);
+    lighting.follow(new THREE.Vector3(100.03, 5, -50.02));
+    expect(nearInt(lighting.sun.target.position.dot(right) / texel)).toBe(true);
+    expect(nearInt(lighting.sun.target.position.dot(up) / texel)).toBe(true);
     const dir = lighting.sun.position.clone().sub(lighting.sun.target.position).normalize();
     expect(dir.dot(LIGHTING.sunDirection)).toBeGreaterThan(0.999);
-    const a = snapShadowFocus(new THREE.Vector3(10, 0, 10));
-    const b = snapShadowFocus(new THREE.Vector3(a.x + texel * 0.4, 0, 10));
-    const c = snapShadowFocus(new THREE.Vector3(a.x + texel * 0.6, 0, 10));
-    expect(b.x).toBe(a.x);
-    expect(c.x).not.toBe(a.x);
   });
 
-  it('fog matched to sky horizon, near field unfogged; scene carries lighting', async () => {
-    const { LIGHTING } = await import('../src/render/lighting');
+  it('fog final displayed color == sky horizon final, near field unfogged', async () => {
+    const { LIGHTING, horizonDisplayColor } = await import('../src/render/lighting');
     const { scene } = buildScene(bundle);
     const fog = scene.fog as THREE.Fog;
     expect(fog).toBeInstanceOf(THREE.Fog);
-    expect(fog.color.getHex()).toBe(LIGHTING.skyHorizon);
     expect(fog.near).toBeGreaterThanOrEqual(200);
     expect(fog.far).toBeGreaterThan(fog.near);
     expect(scene.userData.lighting).toBeDefined();
@@ -763,6 +802,30 @@ describe('V2 lighting (issue #14)', () => {
     const mat = sky.material as THREE.ShaderMaterial;
     expect(mat.fragmentShader).toContain('tonemapping_fragment');
     expect(mat.fragmentShader).toContain('colorspace_fragment');
-    expect(mat.uniforms.horizon!.value.getHex()).toBe(fog.color.getHex());
+    expect(mat.uniforms.horizon!.value.getHex()).toBe(LIGHTING.skyHorizon);
+    // Fix loop1 Dot PR#29: fog_fragment runs AFTER tonemapping in
+    // three, and the fog uniform is converted to output sRGB — so
+    // displayed fog = sRGB-encode(fog.color), no ACES. The sky
+    // horizon displays sRGB-encode(ACES(horizon)). Equality must
+    // hold at the FINAL output stage, not at the raw hex (the old
+    // fog.color == horizon hex left a seam beyond fogFar).
+    const fogDisplayed = fog.color.getRGB(new THREE.Color(), THREE.SRGBColorSpace);
+    const horizonDisplayed = horizonDisplayColor();
+    for (const ch of ['r', 'g', 'b'] as const) {
+      expect(Math.abs(fogDisplayed[ch] - horizonDisplayed[ch]) * 255)
+        .toBeLessThanOrEqual(1);
+    }
+    // Regression guard: pre-tonemapped fog is NOT the raw horizon,
+    // and the displayed horizon is visibly not the raw hex either
+    // (ACES shifts it), so the old equality really was a seam.
+    expect(fog.color.getHex()).not.toBe(LIGHTING.skyHorizon);
+    const raw = new THREE.Color(LIGHTING.skyHorizon)
+      .getRGB(new THREE.Color(), THREE.SRGBColorSpace);
+    const shift = Math.max(
+      Math.abs(raw.r - horizonDisplayed.r),
+      Math.abs(raw.g - horizonDisplayed.g),
+      Math.abs(raw.b - horizonDisplayed.b),
+    ) * 255;
+    expect(shift).toBeGreaterThan(4);
   });
 });

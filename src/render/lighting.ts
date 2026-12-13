@@ -16,6 +16,16 @@ import * as THREE from 'three';
  * go through the same pipeline (before V2 the sky bypassed both).
  * Sky/fog colors are therefore picked darker than their displayed
  * result (ACES + sRGB brighten them); verified by screenshot.
+ *
+ * Fix loop 1 Dot PR#29 (87): (1) texel snap must happen in LIGHT
+ * camera space (right/up axes), not world XZ — the sun is diagonal,
+ * so an XZ grid is rotated against the shadow texel grid and the
+ * map still swims. (2) Fog is applied AFTER tonemapping_fragment
+ * in three's material shaders (fog_fragment is last), so a fog
+ * color equal to the sky horizon hex displays UN-tonemapped while
+ * the sky horizon displays ACES-tonemapped: visible seam at fogFar.
+ * createFog therefore pre-applies ACES to the horizon color so the
+ * FINAL displayed fog == final displayed horizon (pixel-tested).
  */
 
 export const LIGHTING = {
@@ -41,6 +51,9 @@ export const LIGHTING = {
    *  avatar, prompt/HUD readability zone) — depth cue only. */
   fogNear: 220,
   fogFar: 950,
+  /** ACES exposure; ProxyRenderer reads this so the fog pre-tonemap
+   *  below can never drift from the renderer's actual exposure. */
+  toneExposure: 1.05,
 } as const;
 
 /** World-space size of one shadow texel (for snapping). */
@@ -49,17 +62,42 @@ export function shadowTexelSize(): number {
 }
 
 /**
- * Snap a follow-focus to the shadow texel grid (XZ) so the shadow
- * map does not shimmer/swim as the avatar walks: the frustum only
- * moves in whole-texel steps. Y is kept exact.
+ * Light-camera basis, matching THREE's shadow camera lookAt
+ * (eye = target + sunDirection*dist, up = world +Y):
+ * back = sunDirection, right = normalize(cross(up, back)),
+ * upCam = cross(back, right). Orthonormal.
+ */
+export function shadowLightBasis(): {
+  right: THREE.Vector3; up: THREE.Vector3; back: THREE.Vector3;
+} {
+  const back = LIGHTING.sunDirection.clone();
+  const right = new THREE.Vector3(0, 1, 0).cross(back).normalize();
+  const up = back.clone().cross(right);
+  return { right, up, back };
+}
+
+/**
+ * Snap a follow-focus to the shadow texel grid IN LIGHT SPACE:
+ * project the focus onto the light camera's right/up axes, round
+ * both coordinates to whole texels, keep the depth coordinate
+ * (along sunDirection) exact, transform back to world. The shadow
+ * texel grid lines then sit at fixed absolute light-space
+ * coordinates (multiples of one texel) no matter where the avatar
+ * walks — a world-XZ snap cannot do that for a diagonal sun, the
+ * grid would stay rotated against the texels and shadows swim.
+ * Invariant (tested): for the snapped focus, u/texel and v/texel
+ * are integers, i.e. UV*1024 of the grid is integer, while the
+ * avatar moves in X/Z staircases.
  */
 export function snapShadowFocus(focus: THREE.Vector3): THREE.Vector3 {
   const texel = shadowTexelSize();
-  return new THREE.Vector3(
-    Math.round(focus.x / texel) * texel,
-    focus.y,
-    Math.round(focus.z / texel) * texel,
-  );
+  const { right, up, back } = shadowLightBasis();
+  const u = Math.round(focus.dot(right) / texel) * texel;
+  const v = Math.round(focus.dot(up) / texel) * texel;
+  const w = focus.dot(back);
+  return right.multiplyScalar(u)
+    .addScaledVector(up, v)
+    .addScaledVector(back, w);
 }
 
 export interface SceneLighting {
@@ -100,9 +138,59 @@ export function createLighting(center: THREE.Vector3): SceneLighting {
   return { sun, hemi, follow };
 }
 
-/** Fog matched to sky horizon; near field (play view) unfogged. */
+/**
+ * ACES filmic tone mapping, mirroring three r187's
+ * tonemapping_pars_fragment ACESFilmicToneMapping exactly
+ * (input/output matrices + RRTAndODTFit, exposure/0.6, saturate).
+ * Input/output are linear working-space colors.
+ */
+export function acesFilmic(color: THREE.Color): THREE.Color {
+  const s = LIGHTING.toneExposure / 0.6;
+  let r = color.r * s, g = color.g * s, b = color.b * s;
+  // ACESInputMat (columns as in the shader; mat * vec)
+  [r, g, b] = [
+    0.59719 * r + 0.35458 * g + 0.04823 * b,
+    0.07600 * r + 0.90834 * g + 0.01566 * b,
+    0.02840 * r + 0.13383 * g + 0.83777 * b,
+  ];
+  const fit = (v: number): number =>
+    (v * (v + 0.0245786) - 0.000090537) /
+    (v * (0.983729 * v + 0.4329510) + 0.238081);
+  r = fit(r); g = fit(g); b = fit(b);
+  // ACESOutputMat
+  [r, g, b] = [
+    1.60475 * r - 0.53108 * g - 0.07367 * b,
+    -0.10208 * r + 1.10813 * g - 0.00605 * b,
+    -0.00327 * r - 0.07276 * g + 1.07602 * b,
+  ];
+  const sat = (v: number): number => Math.min(1, Math.max(0, v));
+  return new THREE.Color(sat(r), sat(g), sat(b));
+}
+
+/**
+ * Final DISPLAYED sky-horizon color (sRGB components): what the
+ * sky shader outputs at h=0 after ACES + colorspace encode.
+ */
+export function horizonDisplayColor(): THREE.Color {
+  const linear = new THREE.Color(LIGHTING.skyHorizon);
+  const rgb = acesFilmic(linear).getRGB(new THREE.Color(), THREE.SRGBColorSpace);
+  return new THREE.Color(rgb.r, rgb.g, rgb.b);
+}
+
+/**
+ * Fog whose FINAL displayed color equals the sky horizon's final
+ * displayed color. three applies fog_fragment AFTER
+ * tonemapping/colorspace, and refreshFogUniforms converts
+ * fog.color to the output (sRGB) space — so the displayed fog is
+ * sRGB-encode(fog.color) with NO tone mapping, while the sky
+ * horizon displays sRGB-encode(ACES(horizon)). Setting
+ * fog.color = ACES(horizon) (linear) makes both identical.
+ * Near field (play view) stays unfogged.
+ */
 export function createFog(): THREE.Fog {
-  return new THREE.Fog(LIGHTING.skyHorizon, LIGHTING.fogNear, LIGHTING.fogFar);
+  const fog = new THREE.Fog(0xffffff, LIGHTING.fogNear, LIGHTING.fogFar);
+  fog.color.copy(acesFilmic(new THREE.Color(LIGHTING.skyHorizon)));
+  return fog;
 }
 
 export function skyGradient(radius: number, center: THREE.Vector3): THREE.Mesh {

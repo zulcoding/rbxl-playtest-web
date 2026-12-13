@@ -13,7 +13,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tone mapping/colorspace yang sama dengan geometri. Screenshot
   before/after Desa/Mancing/Kebun; draw call Desa spawn
   726 -> 582. Bentuk objek tetap, degradasi kualitas saja.
-  225 tests.
+  Fix loop 1 Dot PR#29 (87): snap shadow di sumbu kanan/atas
+  kamera cahaya (proyeksi fokus, bulatkan texel, kembali dunia;
+  UV×1024 integer saat avatar tangga X/Z), fog pra-ACES supaya
+  warna akhir fog = horizon sky (uji piksel objek luar fogFar
+  [146,194,219] = horizon). 225 tests.
 
 - P1 physics & movement parity (ADR-0014, issue #13): step-up
   1,25 stud (tangga 1 stud naik tanpa lompat, pad 1,5 tetap

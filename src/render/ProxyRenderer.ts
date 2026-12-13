@@ -7,7 +7,7 @@ import { collidersFromBundle } from '../character/aabb';
 import { CharacterController, type CharacterInput } from '../character/controller';
 import { ThirdPersonCamera } from '../character/camera';
 import { buildAvatar } from '../character/avatar';
-import type { SceneLighting } from './lighting';
+import { LIGHTING, type SceneLighting } from './lighting';
 
 /**
  * WebGLRenderer host for the proxy scene (T04) + playable character
@@ -69,7 +69,9 @@ export class ProxyRenderer {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    // Exposure from LIGHTING: fog color is pre-tonemapped with the
+    // same value (lighting.ts createFog), they must not drift.
+    this.renderer.toneMappingExposure = LIGHTING.toneExposure;
     container.appendChild(this.renderer.domElement);
 
     this.camera = new THREE.PerspectiveCamera(50, 1, 0.1, 2000);

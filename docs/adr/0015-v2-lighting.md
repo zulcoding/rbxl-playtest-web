@@ -51,3 +51,28 @@ ACES, sky gradient, fog), tapi:
   caster di shadow pass), Kebun 64 → 58, Mancing 105 tetap.
 - FPS GPU laptop ≥60 belum terverifikasi (headless SwiftShader
   2–5 FPS bukan GPU; utang baseline V1 yang sama).
+
+## Fix loop 1 Dot PR#29 (87)
+
+- **Snap shadow di ruang cahaya, bukan XZ dunia.** Matahari
+  diagonal, jadi grid XZ terotasi terhadap texel shadow map dan
+  shadow tetap swim. `snapShadowFocus` kini memproyeksikan fokus
+  ke sumbu kanan/atas kamera cahaya (basis lookAt three:
+  right = normalize(cross(+Y, sunDir)), up = cross(sunDir, right)),
+  membulatkan kedua koordinat ke texel utuh, koordinat kedalaman
+  persis, lalu kembali ke dunia. Tes: avatar tangga X lalu Z
+  (langkah 0,01 stud) — u/texel dan v/texel selalu integer
+  (UV×1024 integer), lompatan snap selalu texel utuh.
+- **Fog vs horizon sama di tahap output akhir.** Di three,
+  `fog_fragment` jalan SESUDAH `tonemapping_fragment`/
+  `colorspace_fragment` dan uniform fog dikonversi ke sRGB —
+  fog tampil tanpa ACES, horizon sky tampil dengan ACES, jadi
+  hex sama tetap seam di fogFar (raw horizon 111,179,232 vs
+  horizon akhir 146,194,219). `createFog` kini pra-menerapkan
+  ACES (mirror persis shader r187, exposure dari konstanta
+  `LIGHTING.toneExposure` yang juga dipakai ProxyRenderer) ke
+  warna horizon. Uji piksel headless: objek merah di 1200 stud
+  (luar fogFar 950) piksel tengah [146,194,219] persis sama
+  dengan piksel horizon sky kiri/kanan [146,194,219]
+  (`~/workspace/roblox/v2-lighting/fog-horizon-pixel.png`).
+  225 tests.
