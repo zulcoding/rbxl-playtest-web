@@ -7,6 +7,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- V6 avatar & NPC rig R6 (ADR-0019, issue #18): rig blok 6 kotak
+  persis 72 segitiga/karakter, wajah+aksesori cap/scarf tekstur
+  prosedural (bukan geometri), animasi idle/walk/jump prosedural
+  dari kecepatan nyata (player controller, NPC delta anchor
+  MoveTo). Model bundle ber-Humanoid + 6 anggota R6 jadi satu rig
+  (BodyColors menang atas warna part, Accessory jadi cap); model
+  part kustom tidak di-rig supaya siluet asli utuh. Screenshot
+  strip pose + fixture NPC + Mancing (Desa capture timeout
+  headless; Desa/Mancing tak punya model Humanoid di bundle).
+  Fix loop 1 Dot PR#33: alias nama R6 berspasi standar Roblox
+  ("Left Arm"/"Right Leg") terdeteksi; handle anggota terhubung
+  ke mesh rig-nya sehingga Transparency/Color/Destroy
+  per-anggota (mis. Head) mengenai mesh tampil, bukan dummy
+  kosong. Fix loop 2 Dot PR#33: transparansi Torso (awal bundle
+  + dirty) hanya ke mesh Torso, tidak lagi memunculkan Head yang
+  disembunyikan per-anggota. Tes 252/252.
 - V5 terrain+air (ADR-0018, issue #17): heightfield proxy pindah
   ke src/render/terrain.ts, warna per-vertex dari grid materials
   (tint preset V4 + tekstur rumput prosedural terkompensasi mean
