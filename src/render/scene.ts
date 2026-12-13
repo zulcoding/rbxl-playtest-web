@@ -365,6 +365,11 @@ interface InstanceGroup {
   emissive: THREE.Color;
   emissiveIntensity: number;
   opacity: number;
+  /** V4: tekstur prosedural ter-cache (referensi bersama, bukan salinan). */
+  map: THREE.Texture | null;
+  bumpMap: THREE.Texture | null;
+  bumpScale: number;
+  emissiveMap: THREE.Texture | null;
   entries: InstanceEntry[];
 }
 
@@ -478,6 +483,9 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       kind, wedgeKey, cellKey, castShadow ? 'cast' : 'nocast',
       r3(material.roughness), r3(material.metalness),
       emissiveActive(material) ? r3(material.emissiveIntensity) : 0, emissiveKey, r3(material.opacity),
+      // V4: pola prosedural bagian dari identitas grup — part Wood
+      // dan Brick dengan roughness sama tidak boleh berbagi tekstur.
+      material.map?.uuid ?? '-', material.emissiveMap?.uuid ?? '-',
     ].join('|');
     let group = groups.get(key);
     if (!group) {
@@ -486,7 +494,10 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         roughness: material.roughness, metalness: material.metalness,
         emissive: material.emissive.clone(),
         emissiveIntensity: emissiveActive(material) ? material.emissiveIntensity : 0,
-        opacity: material.opacity, entries: [],
+        opacity: material.opacity,
+        map: material.map, bumpMap: material.bumpMap,
+        bumpScale: material.bumpScale, emissiveMap: material.emissiveMap,
+        entries: [],
       };
       groups.set(key, group);
     }
@@ -659,6 +670,14 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       material.emissive = group.emissive.clone();
       material.emissiveIntensity = group.emissiveIntensity;
     }
+    // V4: tekstur prosedural yang sama dengan handle part (cache
+    // bersama); instanceColor tetap membawa tint per part di atasnya.
+    if (group.map) material.map = group.map;
+    if (group.bumpMap) {
+      material.bumpMap = group.bumpMap;
+      material.bumpScale = group.bumpScale;
+    }
+    if (group.emissiveMap) material.emissiveMap = group.emissiveMap;
     const mesh = new THREE.InstancedMesh(geometryForGroup(group), material, group.entries.length);
     mesh.name = `__instanced:${group.kind}`;
     mesh.castShadow = group.castShadow;

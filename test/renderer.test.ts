@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { cframeToMatrix4 } from '../src/render/typed';
 import { cornerWedgeGeometry, geometryExtents, geometryForShape, triangleCount, trussGeometry, wedgeGeometry } from '../src/render/geometry';
 import { MATERIAL_PROXIES, materialForInstance } from '../src/render/materials';
+import { clearTextureCache, proceduralTextures, textureCacheSize } from '../src/render/materialTextures';
 import { applyDirtyToScene, buildScene, clearMeshCache, loadMeshCached, MESH_TRIANGLE_BUDGET, updateDistanceCulling, type InstancedRef } from '../src/render/scene';
 import type { DirtyEntry } from '../src/luau/DataModel';
 import type { BundleInstance, PlaytestBundle } from '../src/bundle/validateBundle';
@@ -144,6 +145,86 @@ describe('material proxy', () => {
     expect(unknown.warnings.join(' ')).toContain('Unobtainium');
     const unknownBc = materialForInstance(inst({ BrickColor: { $type: 'BrickColor', value: 424242 } }));
     expect(unknownBc.warnings.join(' ')).toContain('424242');
+  });
+
+  it('V4: 42 preset, pola prosedural ter-cache, rata-rata warna tetap', () => {
+    const names = Object.keys(MATERIAL_PROXIES);
+    expect(names.length).toBe(42);
+    for (const n of names) {
+      const p = MATERIAL_PROXIES[n]!;
+      if (p.pattern === 'none') expect(p.patternStrength).toBe(0);
+      else expect(p.patternStrength).toBeGreaterThan(0);
+    }
+    // Permukaan polos tetap polos; material berstruktur dapat pola.
+    expect(materialForInstance(inst({ Material: mat('Plastic') })).material.map).toBeNull();
+    expect(materialForInstance(inst({ Material: mat('Neon') })).material.map).toBeNull();
+    const wood = materialForInstance(inst({ Material: mat('Wood') })).material;
+    expect(wood.map).not.toBeNull();
+    expect(wood.bumpMap).not.toBeNull();
+    // Cache: material sama -> objek tekstur yang sama persis.
+    const wood2 = materialForInstance(inst({ Material: mat('Wood') })).material;
+    expect(wood2.map).toBe(wood.map);
+    expect(wood2.bumpMap).toBe(wood.bumpMap);
+    // Pola beda -> tekstur beda.
+    const brick = materialForInstance(inst({ Material: mat('Brick') })).material;
+    expect(brick.map).not.toBe(wood.map);
+    // Rata-rata luminance map ~1,0: warna instance tidak bergeser,
+    // tapi varians nyata (pola terbaca, bukan flat).
+    const data = (wood.map!.image as { data: Uint8Array }).data;
+    let sum = 0;
+    let min = 255;
+    let max = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      sum += data[i]!;
+      min = Math.min(min, data[i]!);
+      max = Math.max(max, data[i]!);
+    }
+    const mean = sum / (data.length / 4) / 255;
+    expect(mean).toBeGreaterThan(0.97);
+    expect(mean).toBeLessThan(1.0);
+    expect(max - min).toBeGreaterThan(40);
+    // Deterministik: cache dibersihkan, generate ulang bit-identik.
+    const before = Array.from(data.slice(0, 256));
+    clearTextureCache();
+    expect(textureCacheSize()).toBe(0);
+    const regen = proceduralTextures('grain', MATERIAL_PROXIES.Wood!.patternStrength);
+    expect(Array.from((regen.map.image as { data: Uint8Array }).data.slice(0, 256))).toEqual(before);
+    // CrackedLava: retakan menyala lewat emissiveMap.
+    const lava = materialForInstance(inst({ Material: mat('CrackedLava') })).material;
+    expect(lava.emissiveMap).not.toBeNull();
+    expect(lava.map).not.toBeNull();
+  });
+
+  it('V4: grup instanced membawa tekstur pola, pola beda grup beda', () => {
+    const part = (id: string, material: string, x: number): BundleInstance => ({
+      id, className: 'Part', name: id, parentId: null,
+      properties: {
+        Size: { $type: 'Vector3', value: [4, 4, 4] },
+        CFrame: { $type: 'CFrame', value: { position: [x, 2, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+        Material: mat(material),
+        Color: { $type: 'Color3', value: [1, 1, 1] },
+      },
+    });
+    const mini = {
+      schemaVersion: 1,
+      meta: { gameName: 'V4Tex', exportedAt: '', exporterVersion: 'test', sourceRbxl: 'test' },
+      instances: [part('w1', 'Wood', 0), part('w2', 'Wood', 6), part('b1', 'Brick', 12), part('p1', 'Plastic', 18)],
+      scripts: [],
+      assets: [],
+    } as unknown as PlaytestBundle;
+    const built = buildScene(mini);
+    const instanced: THREE.InstancedMesh[] = [];
+    built.scene.traverse((o) => { if (o instanceof THREE.InstancedMesh) instanced.push(o); });
+    // Wood x2 satu grup bertekstur grain, Brick grup sendiri, Plastic polos.
+    expect(instanced.length).toBe(3);
+    const mats = instanced.map((m) => m.material as THREE.MeshStandardMaterial);
+    const textured = mats.filter((m) => m.map !== null);
+    expect(textured.length).toBe(2);
+    expect(textured[0]!.map).not.toBe(textured[1]!.map);
+    for (const m of textured) expect(m.bumpMap).not.toBeNull();
+    const woodGroup = instanced.find((m) => m.count === 2)!;
+    expect((woodGroup.material as THREE.MeshStandardMaterial).map)
+      .toBe(materialForInstance(inst({ Material: mat('Wood') })).material.map);
   });
 });
 

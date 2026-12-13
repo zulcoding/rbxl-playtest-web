@@ -1,13 +1,22 @@
 import * as THREE from 'three';
 import type { BundleInstance } from '../bundle/validateBundle';
 import { getBrickColorNumber, getColor3, getEnumName, getNumber } from './typed';
+import {
+  cracksGlowTexture,
+  proceduralTextures,
+  type MaterialPattern,
+} from './materialTextures';
 
 /**
- * Material proxy: Roblox Enum.Material -> flat MeshStandardMaterial params.
- * Deliberately NOT PBR fidelity (cut list): each material gets a distinct
- * flat tint multiplier + roughness/metalness/emissive so >=5 materials are
- * distinguishable at a glance in the proxy. Instance Color3 tints on top;
- * when no Color3 is exported, the material's base tint is used.
+ * Material proxy: Roblox Enum.Material -> MeshStandardMaterial params
+ * + tekstur prosedural lokal (V4, issue #16). Deliberately NOT PBR
+ * fidelity (cut list): each of the 42 materials gets a distinct flat
+ * tint multiplier + roughness/metalness/emissive and, where the real
+ * material has a readable surface structure, a cached procedural
+ * pattern (wood grain, brick bond, cobble cells, ...) as map+bumpMap.
+ * Pattern luminance is mean-normalized to 1.0 so instance Color3
+ * tints on top without average color shift; when no Color3 is
+ * exported, the material's base tint is used. No cloud assets.
  */
 export interface MaterialProxy {
   /** Multiplied with instance color (or used alone). */
@@ -17,51 +26,55 @@ export interface MaterialProxy {
   emissiveIntensity: number;
   /** Extra opacity factor (Glass/Ice/ForceField). */
   opacityFactor: number;
+  /** Keluarga pola prosedural V4 ('none' = permukaan polos). */
+  pattern: MaterialPattern;
+  /** Kontras pola 0..1 (0 untuk 'none'). */
+  patternStrength: number;
 }
 
 export const MATERIAL_PROXIES: Record<string, MaterialProxy> = {
-  Plastic: { tint: 0xffffff, roughness: 0.55, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  SmoothPlastic: { tint: 0xf2f2f2, roughness: 0.35, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Wood: { tint: 0xb98a5a, roughness: 0.9, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  WoodPlanks: { tint: 0xa67c52, roughness: 0.95, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Marble: { tint: 0xe8e6df, roughness: 0.25, metalness: 0.05, emissiveIntensity: 0, opacityFactor: 1 },
-  Basalt: { tint: 0x4a4a52, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Slate: { tint: 0x6b7280, roughness: 0.85, metalness: 0.05, emissiveIntensity: 0, opacityFactor: 1 },
-  CrackedLava: { tint: 0x3a2a28, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0.55, opacityFactor: 1 },
-  Concrete: { tint: 0xb8b8b4, roughness: 0.95, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Limestone: { tint: 0xd8d2c0, roughness: 0.9, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Granite: { tint: 0x9a8f8a, roughness: 0.8, metalness: 0.05, emissiveIntensity: 0, opacityFactor: 1 },
-  Brick: { tint: 0xb0563a, roughness: 0.95, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Pebble: { tint: 0xa8a29a, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Cobblestone: { tint: 0x8a8578, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Rock: { tint: 0x7d7a72, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Sandstone: { tint: 0xd6bd8f, roughness: 0.95, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  CorrodedMetal: { tint: 0x8a6a4a, roughness: 0.85, metalness: 0.55, emissiveIntensity: 0, opacityFactor: 1 },
-  DiamondPlate: { tint: 0xc9ced6, roughness: 0.45, metalness: 0.6, emissiveIntensity: 0, opacityFactor: 1 },
-  Foil: { tint: 0xdfe6ee, roughness: 0.22, metalness: 0.7, emissiveIntensity: 0, opacityFactor: 1 },
-  Metal: { tint: 0xc7ced8, roughness: 0.38, metalness: 0.62, emissiveIntensity: 0, opacityFactor: 1 },
-  Grass: { tint: 0x6fae4e, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  LeafyGrass: { tint: 0x5d9c46, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Sand: { tint: 0xe3d29b, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Fabric: { tint: 0xcbb7d9, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Snow: { tint: 0xf4f8ff, roughness: 0.7, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Mud: { tint: 0x6e5138, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Ground: { tint: 0x8a7355, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Asphalt: { tint: 0x3c3f45, roughness: 0.95, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Salt: { tint: 0xf0ead8, roughness: 0.85, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Ice: { tint: 0xbfe3f2, roughness: 0.15, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 0.75 },
-  Glacier: { tint: 0xa8d4ea, roughness: 0.3, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 0.9 },
-  Glass: { tint: 0xcfe8f5, roughness: 0.08, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 0.35 },
-  ForceField: { tint: 0x7fd4ff, roughness: 0.2, metalness: 0.0, emissiveIntensity: 0.8, opacityFactor: 0.45 },
-  Neon: { tint: 0xffffff, roughness: 0.4, metalness: 0.0, emissiveIntensity: 1.6, opacityFactor: 1 },
-  Cardboard: { tint: 0xc4a173, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Carpet: { tint: 0x9a5a6e, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  CeramicTiles: { tint: 0xe6e2d8, roughness: 0.3, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  ClayRoofTiles: { tint: 0xa85a44, roughness: 0.9, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  RoofShingles: { tint: 0x6e5a52, roughness: 0.95, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Leather: { tint: 0x7a4a32, roughness: 0.75, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Plaster: { tint: 0xe8dfd2, roughness: 0.9, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
-  Rubber: { tint: 0x2e2e33, roughness: 0.95, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1 },
+  Plastic: { tint: 0xffffff, roughness: 0.55, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'none', patternStrength: 0 },
+  SmoothPlastic: { tint: 0xf2f2f2, roughness: 0.35, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'none', patternStrength: 0 },
+  Wood: { tint: 0xb98a5a, roughness: 0.9, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'grain', patternStrength: 0.55 },
+  WoodPlanks: { tint: 0xa67c52, roughness: 0.95, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'planks', patternStrength: 0.55 },
+  Marble: { tint: 0xe8e6df, roughness: 0.25, metalness: 0.05, emissiveIntensity: 0, opacityFactor: 1, pattern: 'veins', patternStrength: 0.5 },
+  Basalt: { tint: 0x4a4a52, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'speckle', patternStrength: 0.45 },
+  Slate: { tint: 0x6b7280, roughness: 0.85, metalness: 0.05, emissiveIntensity: 0, opacityFactor: 1, pattern: 'noise', patternStrength: 0.4 },
+  CrackedLava: { tint: 0x3a2a28, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0.55, opacityFactor: 1, pattern: 'cracks', patternStrength: 0.6 },
+  Concrete: { tint: 0xb8b8b4, roughness: 0.95, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'noise', patternStrength: 0.35 },
+  Limestone: { tint: 0xd8d2c0, roughness: 0.9, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'noise', patternStrength: 0.3 },
+  Granite: { tint: 0x9a8f8a, roughness: 0.8, metalness: 0.05, emissiveIntensity: 0, opacityFactor: 1, pattern: 'speckle', patternStrength: 0.5 },
+  Brick: { tint: 0xb0563a, roughness: 0.95, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'brick', patternStrength: 0.55 },
+  Pebble: { tint: 0xa8a29a, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'cells', patternStrength: 0.5 },
+  Cobblestone: { tint: 0x8a8578, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'cells', patternStrength: 0.6 },
+  Rock: { tint: 0x7d7a72, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'noise', patternStrength: 0.5 },
+  Sandstone: { tint: 0xd6bd8f, roughness: 0.95, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'noise', patternStrength: 0.35 },
+  CorrodedMetal: { tint: 0x8a6a4a, roughness: 0.85, metalness: 0.55, emissiveIntensity: 0, opacityFactor: 1, pattern: 'speckle', patternStrength: 0.5 },
+  DiamondPlate: { tint: 0xc9ced6, roughness: 0.45, metalness: 0.6, emissiveIntensity: 0, opacityFactor: 1, pattern: 'diamond', patternStrength: 0.5 },
+  Foil: { tint: 0xdfe6ee, roughness: 0.22, metalness: 0.7, emissiveIntensity: 0, opacityFactor: 1, pattern: 'brushed', patternStrength: 0.25 },
+  Metal: { tint: 0xc7ced8, roughness: 0.38, metalness: 0.62, emissiveIntensity: 0, opacityFactor: 1, pattern: 'brushed', patternStrength: 0.3 },
+  Grass: { tint: 0x6fae4e, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'grass', patternStrength: 0.55 },
+  LeafyGrass: { tint: 0x5d9c46, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'grass', patternStrength: 0.65 },
+  Sand: { tint: 0xe3d29b, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'speckle', patternStrength: 0.3 },
+  Fabric: { tint: 0xcbb7d9, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'weave', patternStrength: 0.45 },
+  Snow: { tint: 0xf4f8ff, roughness: 0.7, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'speckle', patternStrength: 0.18 },
+  Mud: { tint: 0x6e5138, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'noise', patternStrength: 0.45 },
+  Ground: { tint: 0x8a7355, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'noise', patternStrength: 0.45 },
+  Asphalt: { tint: 0x3c3f45, roughness: 0.95, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'speckle', patternStrength: 0.45 },
+  Salt: { tint: 0xf0ead8, roughness: 0.85, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'speckle', patternStrength: 0.35 },
+  Ice: { tint: 0xbfe3f2, roughness: 0.15, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 0.75, pattern: 'cracks', patternStrength: 0.4 },
+  Glacier: { tint: 0xa8d4ea, roughness: 0.3, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 0.9, pattern: 'cracks', patternStrength: 0.3 },
+  Glass: { tint: 0xcfe8f5, roughness: 0.08, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 0.35, pattern: 'none', patternStrength: 0 },
+  ForceField: { tint: 0x7fd4ff, roughness: 0.2, metalness: 0.0, emissiveIntensity: 0.8, opacityFactor: 0.45, pattern: 'none', patternStrength: 0 },
+  Neon: { tint: 0xffffff, roughness: 0.4, metalness: 0.0, emissiveIntensity: 1.6, opacityFactor: 1, pattern: 'none', patternStrength: 0 },
+  Cardboard: { tint: 0xc4a173, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'noise', patternStrength: 0.25 },
+  Carpet: { tint: 0x9a5a6e, roughness: 1.0, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'weave', patternStrength: 0.5 },
+  CeramicTiles: { tint: 0xe6e2d8, roughness: 0.3, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'tiles', patternStrength: 0.45 },
+  ClayRoofTiles: { tint: 0xa85a44, roughness: 0.9, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'shingles', patternStrength: 0.55 },
+  RoofShingles: { tint: 0x6e5a52, roughness: 0.95, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'shingles', patternStrength: 0.5 },
+  Leather: { tint: 0x7a4a32, roughness: 0.75, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'noise', patternStrength: 0.35 },
+  Plaster: { tint: 0xe8dfd2, roughness: 0.9, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'noise', patternStrength: 0.2 },
+  Rubber: { tint: 0x2e2e33, roughness: 0.95, metalness: 0.0, emissiveIntensity: 0, opacityFactor: 1, pattern: 'noise', patternStrength: 0.2 },
 };
 
 /** Common BrickColor numbers -> sRGB hex (subset; unknown -> warning). */
@@ -160,9 +173,26 @@ export function materialForInstance(inst: BundleInstance): ResolvedMaterial {
     opacity,
     flatShading: false,
   });
+  // V4: pola prosedural ter-cache sebagai map+bumpMap. Tekstur yang
+  // sama dipakai bersama semua part material ini (dan grup instanced
+  // di scene.ts mengunci grup per tekstur), jadi 9 ribu part Desa
+  // tidak menggandakan tekstur.
+  if (p.pattern !== 'none' && p.patternStrength > 0) {
+    const { map, bumpMap } = proceduralTextures(p.pattern, p.patternStrength);
+    material.map = map;
+    material.bumpMap = bumpMap;
+    material.bumpScale = 0.6 * p.patternStrength;
+  }
   if (p.emissiveIntensity > 0) {
     material.emissive = color.clone();
     material.emissiveIntensity = p.emissiveIntensity;
+    // Retakan lava menyala hanya di garis retak, bukan seluruh muka.
+    // Warna emissive dipaksa oranye lava: tint dasar CrackedLava
+    // gelap (0x3a2a28) akan menelan glow kalau dipakai apa adanya.
+    if (materialName === 'CrackedLava') {
+      material.emissive = new THREE.Color(0xff6a22);
+      material.emissiveMap = cracksGlowTexture();
+    }
   }
   return { material, materialName, warnings };
 }

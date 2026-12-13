@@ -7,6 +7,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- V4 material (ADR-0017, issue #16): preset 42 Enum.Material +
+  tekstur prosedural lokal ter-cache (DataTexture 128x128
+  deterministik, map+bumpMap; grain/planks/brick/cells/veins/
+  cracks/tiles/shingles/weave/grass/diamond/brushed/speckle/noise),
+  luminance dinormalisasi rata-rata ~1,0 supaya warna instance
+  tetap, grup instanced mengunci per tekstur, CrackedLava
+  emissiveMap retakan oranye. Tanpa aset cloud. Screenshot
+  matriks 42 material + Mancing/Kebun (Desa jalan terverifikasi,
+  capture timeout load VM). 233 tests.
+
 - V3 geometri (ADR-0016, issue #15): CornerWedge akurat 5-vertex
   apex (+X,+Y,-Z) ganti fallback box, TrussPart lattice prosedural
   merged, loader .glb lokal ber-cache per URL + budget 50.000
