@@ -50,6 +50,27 @@ ruang dan label lebar bisa keluar layar.
   "E Ambil koin" tanpa saling tutup, mobile tidak terpotong,
   debug off panel hilang dan view membesar.
 
+## Fix loop 1 (Dot PR#34, 83/100)
+
+- P1 billboard berkedip kamera diam: `screenRects()` menghitung
+  semua teks/gambar termasuk anak BillboardGui/SurfaceGui, jadi
+  posisi label frame sebelumnya jadi obstacle dirinya sendiri
+  (Y 200 -> 256 -> 200). Sekarang hanya turunan ScreenGui yang
+  jadi obstacle; tes loop main 4 frame kamera diam: posisi
+  billboard stabil, `screenRects` hanya label layar.
+- P2 isi billboard terpotong mobile: anak di-layout dengan lebar
+  asli (600px) lalu induk di-clamp 374px di viewport 390.
+  Sekarang `worldLabelSize` (lebar final ter-clamp) dipakai sejak
+  `update()` dan layout anak diulangi di `updateProjection`
+  bila viewport berubah tanpa snapshot baru; tes DOM 390:
+  anak 100% = 374px, cucu 50% = 187px, resize 800 -> 600/300,
+  balik 390 -> 374/187.
+- Suite 262/262, build hijau. Screenshot mobile 390x844 CDP
+  headless SwiftShader diinspeksi
+  (`~/workspace/roblox/v7-hud/v7-fix1-mobile.png`): Skor/Klik
+  terbaca, billboard CoinPad di atas prompt "E Ambil koin"
+  tanpa saling tutup, tidak terpotong.
+
 ## Batasan jujur
 
 - FPS headless SwiftShader ~2,7 — bukan GPU; gate GPU laptop

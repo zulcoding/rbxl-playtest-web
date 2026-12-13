@@ -240,6 +240,12 @@ export class DomHud {
   private snapshot: GuiSnapshot = { screen: [], world: [] };
   private worldOverrides: ReadonlyMap<string, GuiWorldOverride> = new Map();
   private viewport: HudViewport = { width: 0, height: 0 };
+  /** Ukuran final (ter-clamp) terakhir label dunia di-layout;
+   *  viewport berubah tanpa snapshot baru -> layout anak diulangi
+   *  dengan lebar final, bukan lebar asli sebelum clamp. */
+  private readonly worldLayoutSize = new Map<
+    string, { width: number; height: number }
+  >();
   /** Statistik reconcile untuk panel/tes. */
   readonly stats = { updates: 0, created: 0, removed: 0, clicks: 0 };
 
@@ -318,9 +324,11 @@ export class DomHud {
     for (const node of snapshot.world) {
       const el = this.ensure(node, seen);
       this.root.appendChild(el);
-      const size = udim2(node.props.Size, [0, 200, 0, 50]);
-      const width = Math.max(0, size[0] * viewport.width + size[1]);
-      const height = Math.max(0, size[2] * viewport.height + size[3]);
+      // Layout anak langsung dengan lebar final ter-clamp viewport
+      // (mobile 390: billboard 600 -> anak 100% = 374, bukan 600
+      // yang terpotong). updateProjection mengulangi bila viewport
+      // berubah tanpa snapshot baru.
+      const { width, height } = this.worldLabelSize(node, viewport);
       Object.assign(el.style, {
         position: 'absolute', pointerEvents: 'none',
         width: `${width}px`, height: `${height}px`,
@@ -328,12 +336,14 @@ export class DomHud {
         zIndex: bool(node.props.AlwaysOnTop, false) ? '900' : '100',
         display: 'none', // updateProjection yang menampilkan
       });
+      this.worldLayoutSize.set(node.id, { width, height });
       this.layoutChildren(node, el, width, height, seen);
     }
     for (const [id, record] of [...this.elements]) {
       if (!seen.has(id)) {
         record.el.remove();
         this.elements.delete(id);
+        this.worldLayoutSize.delete(id);
         this.stats.removed++;
       }
     }
@@ -348,8 +358,20 @@ export class DomHud {
     const rootRect = typeof this.root.getBoundingClientRect === 'function'
       ? this.root.getBoundingClientRect() : null;
     if (!rootRect || rootRect.width === 0) return [];
+    // HANYA turunan ScreenGui. Anak BillboardGui/SurfaceGui ikut
+    // terhitung = posisi label frame sebelumnya jadi obstacle
+    // dirinya sendiri: label digeser menjauhi dirinya, frame
+    // berikutnya obstacle pindah dan label balik — berkedip
+    // walau kamera diam (Dot PR#34 P1).
+    const screenIds = new Set<string>();
+    const collect = (node: GuiNode): void => {
+      screenIds.add(node.id);
+      for (const child of node.children) collect(child);
+    };
+    for (const node of this.snapshot.screen) collect(node);
     const rects: Array<Omit<LabelBox, 'id'>> = [];
     for (const { el, node } of this.elements.values()) {
+      if (!screenIds.has(node.id)) continue;
       if (!TEXT_CLASSES.has(node.className) &&
           !IMAGE_CLASSES.has(node.className)) continue;
       if (typeof el.getBoundingClientRect !== 'function') continue;
@@ -362,6 +384,23 @@ export class DomHud {
       });
     }
     return rects;
+  }
+
+  /** Ukuran final label dunia: Size UDim2 dengan lebar ter-cap
+   *  viewport-16px (mobile) supaya teks wrap di dalam kotak yang
+   *  ter-clamp dan anak di-layout terhadap lebar yang sama. */
+  private worldLabelSize(
+    node: GuiNode,
+    viewport: HudViewport,
+  ): { width: number; height: number } {
+    const size = udim2(node.props.Size, [0, 200, 0, 50]);
+    return {
+      width: Math.min(
+        Math.max(0, size[0] * viewport.width + size[1]),
+        Math.max(0, viewport.width - 16),
+      ),
+      height: Math.max(0, size[2] * viewport.height + size[3]),
+    };
   }
 
   /** Posisikan Billboard/Surface dari kamera; sembunyikan yang di
@@ -400,15 +439,18 @@ export class DomHud {
         el.style.display = 'none';
         continue;
       }
-      const size = udim2(node.props.Size, [0, 200, 0, 50]);
-      // Lebar label tidak boleh melebihi viewport (mobile):
-      // teks wrap di dalam kotak yang ter-clamp.
-      const width = Math.min(
-        Math.max(0, size[0] * viewport.width + size[1]),
-        Math.max(0, viewport.width - 16),
-      );
-      const height = Math.max(0, size[2] * viewport.height + size[3]);
+      const { width, height } = this.worldLabelSize(node, viewport);
       el.style.width = `${width}px`;
+      el.style.height = `${height}px`;
+      // Viewport berubah (resize/rotasi) tanpa snapshot baru:
+      // layout anak diulangi dengan lebar final supaya isi
+      // billboard tidak terpotong / tidak basi (Dot PR#34 P2).
+      const laidOut = this.worldLayoutSize.get(node.id);
+      if (!laidOut || laidOut.width !== width ||
+          laidOut.height !== height) {
+        this.worldLayoutSize.set(node.id, { width, height });
+        this.layoutChildren(node, el, width, height, new Set());
+      }
       wanted.push({
         id: node.id,
         left: projected.x - width / 2,
@@ -757,6 +799,7 @@ export class DomHud {
   dispose(): void {
     this.root.remove();
     this.elements.clear();
+    this.worldLayoutSize.clear();
     this.snapshot = { screen: [], world: [] };
     this.worldOverrides = new Map();
   }

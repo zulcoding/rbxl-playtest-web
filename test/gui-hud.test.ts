@@ -378,6 +378,109 @@ describe('T09 DomHud reconcile', () => {
     expect(el(hud, 'sg').style.display).toBe('block');
   });
 
+  it('V7 fix1: screenRects hanya turunan ScreenGui, billboard stabil kamera diam', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const billboard = node('bb', 'BillboardGui', 'BB', {
+      Enabled: true, Size: udim2(0, 200, 0, 50),
+    }, [node('bbl', 'TextLabel', 'BBLabel', {
+      Text: 'Pad', Size: udim2(1, 0, 1, 0), Visible: true,
+    })]);
+    billboard.adorneePosition = [0, 0, 0];
+    billboard.adorneeSize = [4, 1, 4];
+    billboard.adorneeRotation = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    hud.update({
+      screen: [node('gui', 'ScreenGui', 'G', { Enabled: true }, [
+        node('skor', 'TextLabel', 'Skor', {
+          Text: 'Skor: 0', Position: udim2(0, 16, 0, 16),
+          Size: udim2(0, 220, 0, 44), Visible: true,
+        }),
+      ])],
+      world: [billboard],
+    }, { width: 800, height: 600 });
+    // Rect DOM nyata ditiru: root + label layar statis; anak
+    // billboard mengikuti posisi billboard frame sebelumnya
+    // (display none = rect 0 seperti browser).
+    const rect = (left: number, top: number, width: number, height: number) =>
+      ({ left, top, width, height });
+    (hud.root as unknown as FakeElement & {
+      getBoundingClientRect: () => ReturnType<typeof rect>;
+    }).getBoundingClientRect = () => rect(0, 0, 800, 600);
+    (el(hud, 'skor') as FakeElement & {
+      getBoundingClientRect: () => ReturnType<typeof rect>;
+    }).getBoundingClientRect = () => rect(16, 16, 220, 44);
+    (el(hud, 'bbl') as FakeElement & {
+      getBoundingClientRect: () => ReturnType<typeof rect>;
+    }).getBoundingClientRect = () => {
+      const bb = el(hud, 'bb');
+      if (bb.style.display === 'none') return rect(0, 0, 0, 0);
+      return rect(
+        parseFloat(bb.style.left ?? '0') - 100,
+        parseFloat(bb.style.top ?? '0') - 25,
+        200, 50,
+      );
+    };
+    const camera = new THREE.PerspectiveCamera(60, 4 / 3, 0.1, 500);
+    camera.position.set(0, 0, 10);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    // Loop main.ts: obstacle = screenRects frame ini, lalu proyeksi.
+    // Anak billboard tidak boleh jadi obstacle dirinya (berkedip).
+    const tops: number[] = [];
+    for (let frame = 0; frame < 4; frame++) {
+      expect(hud.screenRects()).toEqual([
+        { left: 16, top: 16, width: 220, height: 44 },
+      ]);
+      const placed = hud.updateProjection(
+        camera, { width: 800, height: 600 }, hud.screenRects(),
+      );
+      tops.push(placed[0]!.top);
+    }
+    expect(new Set(tops).size).toBe(1);
+    expect(tops[0]).toBeCloseTo(275);
+  });
+
+  it('V7 fix1: anak billboard 600px di-layout lebar final mobile 390', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const billboard = node('bb', 'BillboardGui', 'BB', {
+      Enabled: true, Size: udim2(0, 600, 0, 50),
+    }, [node('bbl', 'TextLabel', 'BBLabel', {
+      Text: 'Label sangat lebar', Size: udim2(1, 0, 1, 0), Visible: true,
+    }, [node('bbg', 'Frame', 'Inner', {
+      Size: udim2(0.5, 0, 1, 0), Visible: true,
+    })])]);
+    billboard.adorneePosition = [0, 0, 0];
+    billboard.adorneeSize = [4, 1, 4];
+    billboard.adorneeRotation = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    const camera = new THREE.PerspectiveCamera(60, 390 / 844, 0.1, 500);
+    camera.position.set(0, 0, 10);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    hud.update({ screen: [], world: [billboard] },
+      { width: 390, height: 844 });
+    hud.updateProjection(camera, { width: 390, height: 844 });
+    // Induk ter-clamp 390-16=374; anak 100% + cucu 50% ikut final,
+    // bukan lebar asli 600 (isi terpotong di mobile).
+    expect(el(hud, 'bb').style.width).toBe('374px');
+    expect(el(hud, 'bbl').style.width).toBe('374px');
+    expect(el(hud, 'bbg').style.width).toBe('187px');
+    // Viewport berubah tanpa snapshot baru: layout anak diulangi.
+    camera.aspect = 800 / 600;
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    hud.updateProjection(camera, { width: 800, height: 600 });
+    expect(el(hud, 'bb').style.width).toBe('600px');
+    expect(el(hud, 'bbl').style.width).toBe('600px');
+    expect(el(hud, 'bbg').style.width).toBe('300px');
+    camera.aspect = 390 / 844;
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    hud.updateProjection(camera, { width: 390, height: 844 });
+    expect(el(hud, 'bbl').style.width).toBe('374px');
+    expect(el(hud, 'bbg').style.width).toBe('187px');
+  });
+
   it('Destroy/reparent keluar snapshot mencabut elemen; dispose bersih', () => {
     const container = installFakeDom();
     const hud = makeHud(container);
