@@ -725,3 +725,44 @@ describe('T11 instancing + offset-bundle centering', () => {
     expect(frustum.intersectsObject(ref.mesh)).toBe(true);
   });
 });
+
+describe('V2 lighting (issue #14)', () => {
+  it('shadow frustum tight ±70, follows focus, texel-snapped', async () => {
+    const { createLighting, LIGHTING, shadowTexelSize, snapShadowFocus } =
+      await import('../src/render/lighting');
+    const lighting = createLighting(new THREE.Vector3(921, 14, -99));
+    const cam = lighting.sun.shadow.camera;
+    expect(cam.right).toBe(LIGHTING.shadowHalf);
+    expect(cam.left).toBe(-LIGHTING.shadowHalf);
+    expect(LIGHTING.shadowHalf).toBeLessThanOrEqual(70);
+    expect(lighting.sun.castShadow).toBe(true);
+    expect(lighting.sun.shadow.mapSize.x).toBe(1024);
+    lighting.follow(new THREE.Vector3(100.03, 5, -50.02));
+    const texel = shadowTexelSize();
+    expect(Math.abs(lighting.sun.target.position.x / texel - Math.round(lighting.sun.target.position.x / texel))).toBeLessThan(1e-9);
+    expect(lighting.sun.target.position.y).toBe(5);
+    const dir = lighting.sun.position.clone().sub(lighting.sun.target.position).normalize();
+    expect(dir.dot(LIGHTING.sunDirection)).toBeGreaterThan(0.999);
+    const a = snapShadowFocus(new THREE.Vector3(10, 0, 10));
+    const b = snapShadowFocus(new THREE.Vector3(a.x + texel * 0.4, 0, 10));
+    const c = snapShadowFocus(new THREE.Vector3(a.x + texel * 0.6, 0, 10));
+    expect(b.x).toBe(a.x);
+    expect(c.x).not.toBe(a.x);
+  });
+
+  it('fog matched to sky horizon, near field unfogged; scene carries lighting', async () => {
+    const { LIGHTING } = await import('../src/render/lighting');
+    const { scene } = buildScene(bundle);
+    const fog = scene.fog as THREE.Fog;
+    expect(fog).toBeInstanceOf(THREE.Fog);
+    expect(fog.color.getHex()).toBe(LIGHTING.skyHorizon);
+    expect(fog.near).toBeGreaterThanOrEqual(200);
+    expect(fog.far).toBeGreaterThan(fog.near);
+    expect(scene.userData.lighting).toBeDefined();
+    const sky = scene.getObjectByName('__skyGradient') as THREE.Mesh;
+    const mat = sky.material as THREE.ShaderMaterial;
+    expect(mat.fragmentShader).toContain('tonemapping_fragment');
+    expect(mat.fragmentShader).toContain('colorspace_fragment');
+    expect(mat.uniforms.horizon!.value.getHex()).toBe(fog.color.getHex());
+  });
+});
