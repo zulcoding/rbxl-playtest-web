@@ -10,6 +10,7 @@ import {
 } from '../bundle/validateBundle';
 import { geometryForShape, wedgeGeometry, type ShapeKind } from './geometry';
 import { materialForInstance } from './materials';
+import { createFog, createLighting, skyGradient } from './lighting';
 import { cframeToMatrix4, getBoolean, getCFrame, getEnumName, getString, getVector3 } from './typed';
 import type { DirtyEntry } from '../luau/DataModel';
 
@@ -213,34 +214,6 @@ function fitMeshToSize(
   });
 }
 
-function skyGradient(radius: number, center: THREE.Vector3): THREE.Mesh {
-  const geo = new THREE.SphereGeometry(radius, 24, 16);
-  const mat = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    uniforms: {
-      top: { value: new THREE.Color(0x3a7bd5) },
-      horizon: { value: new THREE.Color(0xcfe8f7) },
-      bottom: { value: new THREE.Color(0x8fa8bf) },
-    },
-    vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-    fragmentShader: [
-      'varying vec3 vP; uniform vec3 top; uniform vec3 horizon; uniform vec3 bottom;',
-      'void main(){ float h = normalize(vP).y;',
-      ' vec3 c = h > 0.0 ? mix(horizon, top, pow(h, 0.65)) : mix(horizon, bottom, pow(-h, 0.8));',
-      ' gl_FragColor = vec4(c, 1.0); }',
-    ].join('\n'),
-  });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.name = '__skyGradient';
-  // Centered on the bundle's robust center with radius beyond the
-  // bundle bounds (T11): a village at x~900 used to sit OUTSIDE the
-  // old origin-centered r800 sphere, so the sky was backface-culled.
-  mesh.position.copy(center);
-  mesh.frustumCulled = false;
-  mesh.renderOrder = -999;
-  return mesh;
-}
 
 interface TerrainProxyData {
   cellSize: number;
@@ -644,32 +617,16 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   scene.add(skyGradient(skyRadius, center));
   scene.userData.skyRadius = skyRadius;
   scene.userData.sceneCenter = center.clone();
-  scene.fog = new THREE.Fog(
-    0xcfe8f7,
-    Math.max(250, radius * 1.5),
-    Math.max(900, radius * 6),
-  );
+  scene.fog = createFog();
 
-  const hemi = new THREE.HemisphereLight(0xd6ecff, 0x5d7a4a, 1.15);
-  scene.add(hemi);
-  const sun = new THREE.DirectionalLight(0xfff2d9, 2.6);
-  // Shadow frustum sized to the robust radius, capped at ±160 studs
-  // so a 2048 map keeps usable texel density over the village core.
-  const shadowHalf = THREE.MathUtils.clamp(radius * 1.15, 70, 160);
-  const sunDir = new THREE.Vector3(60, 90, 35).normalize();
-  const sunDist = shadowHalf * 3 + 120;
-  sun.position.copy(center).addScaledVector(sunDir, sunDist);
-  sun.target.position.copy(center);
-  sun.castShadow = true;
-  // Shadow map 1024 (degradasi kualitas T11, siluet tetap sama).
-  sun.shadow.mapSize.set(1024, 1024);
-  sun.shadow.camera.left = -shadowHalf; sun.shadow.camera.right = shadowHalf;
-  sun.shadow.camera.top = shadowHalf; sun.shadow.camera.bottom = -shadowHalf;
-  sun.shadow.camera.near = Math.max(1, sunDist - shadowHalf * 2.5);
-  sun.shadow.camera.far = sunDist + shadowHalf * 2.5;
-  sun.shadow.bias = -0.0004;
-  scene.add(sun);
-  scene.add(sun.target);
+  // V2: tight shadow frustum that FOLLOWS the avatar (ProxyRenderer
+  // calls lighting.follow each frame); initial focus = robust
+  // center so orbit/debug view is lit before playable starts.
+  const lighting = createLighting(center);
+  scene.add(lighting.hemi);
+  scene.add(lighting.sun);
+  scene.add(lighting.sun.target);
+  scene.userData.lighting = lighting;
 
   // --- Terrain proxy (see terrainProxyMesh decision) ----------------
   const terrainData = (bundle.terrainProxy ?? null) as TerrainProxyData | null;

@@ -7,6 +7,7 @@ import { collidersFromBundle } from '../character/aabb';
 import { CharacterController, type CharacterInput } from '../character/controller';
 import { ThirdPersonCamera } from '../character/camera';
 import { buildAvatar } from '../character/avatar';
+import { LIGHTING, type SceneLighting } from './lighting';
 
 /**
  * WebGLRenderer host for the proxy scene (T04) + playable character
@@ -68,7 +69,9 @@ export class ProxyRenderer {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    // Exposure from LIGHTING: fog color is pre-tonemapped with the
+    // same value (lighting.ts createFog), they must not drift.
+    this.renderer.toneMappingExposure = LIGHTING.toneExposure;
     container.appendChild(this.renderer.domElement);
 
     this.camera = new THREE.PerspectiveCamera(50, 1, 0.1, 2000);
@@ -260,6 +263,13 @@ export class ProxyRenderer {
     if (!this.scene) return;
     // V1 distance culling hanya bila kamera bergerak >5 stud dari
     // cek terakhir — iterasi kandidat kecil saja, bukan semua part.
+    // V2: shadow frustum follows the avatar (orbit target when not
+    // playable) so shadows stay crisp wherever the player walks.
+    const lighting = this.scene.userData.lighting as SceneLighting | undefined;
+    if (lighting) {
+      const p = this.controller?.position;
+      lighting.follow(p ? new THREE.Vector3(p.x, p.y, p.z) : this.controls.target);
+    }
     if (this.camera.position.distanceToSquared(this.lastCullCameraPos) > 25) {
       this.lastCullCameraPos.copy(this.camera.position);
       this.distanceCulled = updateDistanceCulling(this.distanceCullHandles, this.camera.position);
