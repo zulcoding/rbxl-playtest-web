@@ -37,8 +37,8 @@ butuh tes; menurunkannya butuh catatan alasan.
 | Remote | `RemoteEvent:FireServer/FireClient/FireAllClients/OnServerEvent/OnClientEvent`, `RemoteFunction:InvokeServer/InvokeClient` + OnServerInvoke/OnClientInvoke | T08 | TERBUKTI (deep-clone payload, Instance via id, siklik/function/thread ditolak, handler yield/missing/throwing; ADR-0008) |
 | Tween | `TweenService:Create` + Tween `Play`/`Pause`/`Cancel`/`Completed`/`PlaybackState`, goal number/Vector3/Vector2/CFrame/Color3/UDim/UDim2, easing subset | T08 | TERBUKTI (tes tween konflik/destroy/restart T08) |
 | Interaksi | `ProximityPrompt.Triggered`, `BasePart.Touched`/`TouchEnded` | T08, T10 | TERBUKTI sebagian T08 (sinyal host-fired + alur E2E; jarak/tombol E/hold = TARGET T10) |
-| GUI | ScreenGui: Frame, TextLabel, TextButton, ImageLabel (lokal/placeholder), UICorner, UIStroke, UIPadding, UIListLayout/UIGridLayout dasar, `Visible`, `Text`, klik | T09 | TARGET |
-| GUI label | BillboardGui/SurfaceGui sebagai proyeksi label HTML sederhana (teks terbaca, bukan paritas piksel) | T09, T11 | TARGET |
+| GUI | ScreenGui: Frame, TextLabel, TextButton, ImageLabel (lokal/placeholder), UICorner, UIStroke, UIPadding, UIListLayout/UIGridLayout dasar, `Visible`, `Text`, klik | T09 | TERBUKTI (T09: PlayerGui clone StarterGui, snapshot+dirty reaktif, klik Down/Up/Click/Activated, tween, XSS textContent) |
+| GUI label | BillboardGui/SurfaceGui sebagai proyeksi label HTML sederhana (teks terbaca, bukan paritas piksel) | T09, T11 | TERBUKTI dasar T09 (proyeksi kamera, belakang/MaxDistance sembunyi); paritas GreenVillage T11 |
 | World | SpawnLocation spawn/respawn, `CanCollide` AABB, Transparency/Color/Material proxy, dirty Luau -> Three+AABB sekali/frame | T04–T08 | TERBUKTI (T04–T06 renderer/controller, T08 dirty flush + teleport/WalkSpeed bridge) |
 | Output | `print`/`warn` ke panel Output + log agent | T01 | TARGET |
 

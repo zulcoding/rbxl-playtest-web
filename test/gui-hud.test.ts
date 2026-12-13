@@ -1,0 +1,949 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import type {
+  BundleInstance,
+  BundleScript,
+  PlaytestBundle,
+} from '../src/bundle/validateBundle';
+import { CharacterController } from '../src/character/controller';
+import { WorldBridge } from '../src/luau/WorldBridge';
+import {
+  PlaytestContexts,
+  type GuiNode,
+  type GuiSnapshot,
+} from '../src/luau/DataModel';
+import {
+  DomHud,
+  placeholderHue,
+  projectWorldPoint,
+  resolveGuiBox,
+} from '../src/gui/DomHud';
+import spikegame from './fixtures/spikegame-bundle.json';
+
+/**
+ * T09 HUD DOM overlay: PlayerGui clone StarterGui, snapshot GUI
+ * client, layout UDim2/AnchorPoint/list/grid/padding, corner/stroke,
+ * placeholder ImageLabel, klik tombol -> Luau, tween reaktif,
+ * Billboard/Surface proyeksi, Destroy/reset cleanup, XSS textContent.
+ * DOM di-fake minimal (environment node, tanpa jsdom): DomHud hanya
+ * memakai createElement/appendChild/remove/style/dataset/listener.
+ */
+
+class FakeElement {
+  children: FakeElement[] = [];
+  parent: FakeElement | null = null;
+  style: Record<string, string> = {};
+  dataset: Record<string, string> = {};
+  type = '';
+  #text = '';
+  readonly listeners = new Map<string, Array<(e: unknown) => void>>();
+  constructor(readonly tagName: string) {}
+  get textContent(): string {
+    return this.#text;
+  }
+  set textContent(value: string) {
+    this.#text = value;
+    for (const child of this.children) child.parent = null;
+    this.children = [];
+  }
+  appendChild(child: FakeElement): FakeElement {
+    child.remove();
+    child.parent = this;
+    this.children.push(child);
+    return child;
+  }
+  remove(): void {
+    if (this.parent) {
+      this.parent.children = this.parent.children.filter((c) => c !== this);
+      this.parent = null;
+    }
+  }
+  addEventListener(name: string, fn: (e: unknown) => void): void {
+    const list = this.listeners.get(name) ?? [];
+    list.push(fn);
+    this.listeners.set(name, list);
+  }
+  dispatch(name: string): void {
+    for (const fn of this.listeners.get(name) ?? []) {
+      fn({ stopPropagation() {} });
+    }
+  }
+  findByName(name: string): FakeElement | undefined {
+    if (this.dataset.name === name) return this;
+    for (const child of this.children) {
+      const found = child.findByName(name);
+      if (found) return found;
+    }
+    return undefined;
+  }
+}
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()?.();
+});
+
+function installFakeDom(): FakeElement {
+  const container = new FakeElement('div');
+  (globalThis as { document?: unknown }).document = {
+    createElement: (tag: string) => new FakeElement(tag),
+  };
+  cleanups.push(() => {
+    delete (globalThis as { document?: unknown }).document;
+  });
+  return container;
+}
+
+function makeHud(
+  container: FakeElement,
+  onButtonClick: (id: string) => void = () => {},
+  assetUrl?: (image: string) => string | null,
+): DomHud {
+  return new DomHud(
+    container as unknown as HTMLElement,
+    assetUrl ? { onButtonClick, assetUrl } : { onButtonClick },
+  );
+}
+
+function el(hud: DomHud, id: string): FakeElement {
+  const found = hud.elementFor(id) as unknown as FakeElement | undefined;
+  if (!found) throw new Error(`element ${id} tidak ada`);
+  return found;
+}
+
+function node(
+  id: string,
+  className: string,
+  name: string,
+  props: GuiNode['props'] = {},
+  children: GuiNode[] = [],
+): GuiNode {
+  return { id, className, name, props, children };
+}
+const udim2 = (xs: number, xo: number, ys: number, yo: number) => ({
+  __t: 'UDim2', v: [xs, xo, ys, yo],
+});
+const udim = (scale: number, offset: number) => ({ __t: 'UDim', v: [scale, offset] });
+const color = (r: number, g: number, b: number) => ({ __t: 'Color3', v: [r, g, b] });
+const vec2 = (x: number, y: number) => ({ __t: 'Vector2', v: [x, y] });
+const enumV = (name: string) => ({ __enum: name });
+
+function bundle(
+  instances: BundleInstance[],
+  scripts: BundleScript[] = [],
+): PlaytestBundle {
+  return {
+    schemaVersion: 1,
+    meta: {
+      gameName: 'T09Fixture',
+      exportedAt: '2026-12-13T00:00:00Z',
+      exporterVersion: '0.1.0',
+    },
+    instances,
+    scripts,
+    assets: [],
+  };
+}
+
+const root: BundleInstance[] = [
+  { id: 'game', className: 'DataModel', name: 'DataModel', parentId: null },
+  { id: 'game/workspace', className: 'Workspace', name: 'Workspace', parentId: 'game' },
+  { id: 'game/startergui', className: 'StarterGui', name: 'StarterGui', parentId: 'game' },
+  {
+    id: 'game/replicatedstorage', className: 'ReplicatedStorage',
+    name: 'ReplicatedStorage', parentId: 'game',
+  },
+];
+
+async function contexts(
+  instances: BundleInstance[] = root,
+  scripts: BundleScript[] = [],
+  records?: unknown[][],
+): Promise<PlaytestContexts> {
+  const ctx = await PlaytestContexts.create(bundle(instances, scripts), {
+    hostFunctions: {
+      record: (...args: unknown[]) => records?.push(args),
+    },
+  });
+  cleanups.push(() => ctx.destroy());
+  return ctx;
+}
+
+function findNode(nodes: GuiNode[], name: string): GuiNode | undefined {
+  for (const n of nodes) {
+    if (n.name === name) return n;
+    const inner = findNode(n.children, name);
+    if (inner) return inner;
+  }
+  return undefined;
+}
+
+describe('T09 layout murni', () => {
+  it('UDim2 scale+offset dan AnchorPoint', () => {
+    expect(resolveGuiBox([0.5, 10, 0, 20], [0.25, 0, 0, 40], [0.5, 1], 800, 600))
+      .toEqual({ left: 310, top: -20, width: 200, height: 40 });
+    expect(resolveGuiBox([1, -116, 0, 16], [0, 100, 0, 64], [0, 0], 390, 700))
+      .toEqual({ left: 274, top: 16, width: 100, height: 64 });
+  });
+
+  it('placeholder ImageLabel deterministik', () => {
+    expect(placeholderHue('a:rbxassetid://1')).toBe(placeholderHue('a:rbxassetid://1'));
+    expect(placeholderHue('a:rbxassetid://1')).not.toBe(placeholderHue('b:rbxassetid://2'));
+  });
+
+  it('proyeksi: depan terlihat, belakang kamera ditandai behind', () => {
+    const camera = new THREE.PerspectiveCamera(60, 4 / 3, 0.1, 500);
+    camera.position.set(0, 0, 10);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    const front = projectWorldPoint(camera, [0, 0, 0], { width: 800, height: 600 });
+    expect(front.behind).toBe(false);
+    expect(front.x).toBeCloseTo(400);
+    expect(front.y).toBeCloseTo(300);
+    expect(front.distance).toBeCloseTo(10);
+    const back = projectWorldPoint(camera, [0, 0, 30], { width: 800, height: 600 });
+    expect(back.behind).toBe(true);
+  });
+});
+
+describe('T09 DomHud reconcile', () => {
+  it('ScreenGui: DisplayOrder, ZIndex, Visible, Enabled, corner/stroke', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const snapshot: GuiSnapshot = {
+      screen: [
+        node('gui-b', 'ScreenGui', 'B', { DisplayOrder: 2, Enabled: true }, [
+          node('label-b', 'TextLabel', 'LabelB', {
+            Text: 'B', Position: udim2(0, 10, 0, 10), Size: udim2(0, 100, 0, 40),
+            ZIndex: 5, Visible: true, BackgroundColor3: color(1, 0, 0),
+            BackgroundTransparency: 0.5, TextColor3: color(1, 1, 1), TextSize: 20,
+          }, [
+            node('corner', 'UICorner', 'Corner', { CornerRadius: udim(0, 12) }),
+            node('stroke', 'UIStroke', 'Stroke', {
+              Color: color(0, 0, 1), Thickness: 3, Transparency: 0,
+            }),
+          ]),
+          node('hidden', 'Frame', 'Hidden', { Visible: false }),
+        ]),
+        node('gui-a', 'ScreenGui', 'A', { DisplayOrder: 1, Enabled: false }),
+      ],
+      world: [],
+    };
+    hud.update(snapshot, { width: 800, height: 600 });
+    expect(el(hud, 'gui-a').style.display).toBe('none');
+    expect(Number(el(hud, 'gui-b').style.zIndex))
+      .toBeGreaterThan(Number(el(hud, 'gui-a').style.zIndex));
+    const label = el(hud, 'label-b');
+    expect(label.textContent).toBe('B');
+    expect(label.style.left).toBe('10px');
+    expect(label.style.zIndex).toBe('5');
+    expect(label.style.borderRadius).toBe('12px');
+    expect(label.style.border).toContain('3px');
+    expect(label.style.backgroundColor).toContain('0.5');
+    expect(label.style.pointerEvents).toBe('none');
+    expect(el(hud, 'hidden').style.display).toBe('none');
+    // Elemen dipakai ulang pada update berikutnya (identitas stabil).
+    hud.update(snapshot, { width: 800, height: 600 });
+    expect(el(hud, 'label-b')).toBe(label);
+    expect(hud.stats.created).toBe(6);
+  });
+
+  it('XSS: Text markup Luau jadi textContent, bukan elemen', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const payload = '<img src=x onerror=alert(1)>';
+    hud.update({
+      screen: [node('g', 'ScreenGui', 'G', { Enabled: true }, [
+        node('l', 'TextLabel', 'L', { Text: payload, Visible: true }),
+      ])],
+      world: [],
+    }, { width: 400, height: 300 });
+    const label = el(hud, 'l');
+    expect(label.textContent).toBe(payload);
+    expect(label.children).toHaveLength(0);
+  });
+
+  it('UIListLayout urut LayoutOrder + UIPadding; UIGridLayout sel', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const item = (id: string, order: number) => node(id, 'Frame', id, {
+      Size: udim2(0, 80, 0, 30), LayoutOrder: order, Visible: true,
+    });
+    hud.update({
+      screen: [node('g', 'ScreenGui', 'G', { Enabled: true }, [
+        node('list', 'Frame', 'List', {
+          Position: udim2(0, 0, 0, 0), Size: udim2(0, 200, 0, 200), Visible: true,
+        }, [
+          node('pad', 'UIPadding', 'Pad', {
+            PaddingTop: udim(0, 10), PaddingLeft: udim(0, 20),
+            PaddingBottom: udim(0, 0), PaddingRight: udim(0, 0),
+          }),
+          node('layout', 'UIListLayout', 'Layout', {
+            FillDirection: enumV('Vertical'), Padding: udim(0, 5),
+            HorizontalAlignment: enumV('Left'), VerticalAlignment: enumV('Top'),
+            SortOrder: enumV('LayoutOrder'),
+          }),
+          item('second', 2), item('first', 1),
+        ]),
+        node('grid', 'Frame', 'Grid', {
+          Position: udim2(0, 300, 0, 0), Size: udim2(0, 220, 0, 220), Visible: true,
+        }, [
+          node('glayout', 'UIGridLayout', 'GLayout', {
+            CellSize: udim2(0, 100, 0, 50), CellPadding: udim2(0, 10, 0, 10),
+            FillDirection: enumV('Horizontal'), SortOrder: enumV('LayoutOrder'),
+            FillDirectionMaxCells: 0,
+          }),
+          item('c1', 1), item('c2', 2), item('c3', 3),
+        ]),
+      ])],
+      world: [],
+    }, { width: 800, height: 600 });
+    expect(el(hud, 'first').style.left).toBe('20px');
+    expect(el(hud, 'first').style.top).toBe('10px');
+    expect(el(hud, 'second').style.top).toBe('45px');
+    expect(el(hud, 'c2').style.left).toBe('110px');
+    expect(el(hud, 'c3').style.left).toBe('0px');
+    expect(el(hud, 'c3').style.top).toBe('60px');
+    expect(el(hud, 'c3').style.width).toBe('100px');
+  });
+
+  it('ImageLabel placeholder tanpa fetch; aset lokal lewat resolver', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {}, (image) =>
+      image === 'local/badge.png' ? '/assets/badge.png' : null);
+    hud.update({
+      screen: [node('g', 'ScreenGui', 'G', { Enabled: true }, [
+        node('cloud', 'ImageLabel', 'Cloud', {
+          Image: 'rbxassetid://123', Visible: true,
+          Position: udim2(0, 0, 0, 0), Size: udim2(0, 100, 0, 60),
+        }),
+        node('local', 'ImageLabel', 'Local', {
+          Image: 'local/badge.png', Visible: true, ScaleType: enumV('Fit'),
+          Position: udim2(0, 0, 0, 80), Size: udim2(0, 100, 0, 60),
+        }),
+      ])],
+      world: [],
+    }, { width: 400, height: 300 });
+    expect(el(hud, 'cloud').dataset.placeholder).toBe('1');
+    expect(el(hud, 'cloud').style.backgroundImage).toContain('linear-gradient');
+    expect(el(hud, 'cloud').style.backgroundImage).not.toContain('rbxassetid');
+    expect(el(hud, 'local').dataset.placeholder).toBe('');
+    expect(el(hud, 'local').style.backgroundImage).toContain('/assets/badge.png');
+    expect(el(hud, 'local').style.backgroundSize).toBe('contain');
+  });
+
+  it('Billboard/Surface: proyeksi, belakang kamera, MaxDistance, Enabled', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const billboard = node('bb', 'BillboardGui', 'BB', {
+      Enabled: true, Size: udim2(0, 180, 0, 44), MaxDistance: 50,
+      StudsOffset: { __t: 'Vector3', v: [0, 3, 0] },
+    }, [node('bbl', 'TextLabel', 'BBLabel', {
+      Text: 'Pad', Size: udim2(1, 0, 1, 0), Visible: true,
+    })]);
+    billboard.adorneePosition = [0, 0, 0];
+    billboard.adorneeSize = [4, 1, 4];
+    billboard.adorneeRotation = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    const surface = node('sg', 'SurfaceGui', 'SG', {
+      Enabled: true, Size: udim2(0, 160, 0, 40), MaxDistance: 0,
+      Face: enumV('Front'),
+    }, [node('sgl', 'TextLabel', 'SGLabel', {
+      Text: 'Sign', Size: udim2(1, 0, 1, 0), Visible: true,
+    })]);
+    surface.adorneePosition = [0, 2, 0];
+    surface.adorneeSize = [6, 2, 0.4];
+    surface.adorneeRotation = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    hud.update({ screen: [], world: [billboard, surface] },
+      { width: 800, height: 600 });
+    const camera = new THREE.PerspectiveCamera(60, 4 / 3, 0.1, 500);
+    camera.position.set(0, 3, 14);
+    camera.lookAt(0, 2, 0);
+    camera.updateMatrixWorld();
+    hud.updateProjection(camera, { width: 800, height: 600 });
+    expect(el(hud, 'bb').style.display).toBe('block');
+    expect(el(hud, 'sg').style.display).toBe('block');
+    expect(parseFloat(el(hud, 'bb').style.left ?? '0')).toBeCloseTo(400, 0);
+    // Kamera berbalik: label tidak flip, disembunyikan.
+    camera.lookAt(0, 3, 100);
+    camera.updateMatrixWorld();
+    hud.updateProjection(camera, { width: 800, height: 600 });
+    expect(el(hud, 'bb').style.display).toBe('none');
+    expect(el(hud, 'sg').style.display).toBe('none');
+    // MaxDistance: billboard jauh disembunyikan, surface (0=tak terbatas) tampil.
+    camera.position.set(0, 3, 80);
+    camera.lookAt(0, 2, 0);
+    camera.updateMatrixWorld();
+    hud.updateProjection(camera, { width: 800, height: 600 });
+    expect(el(hud, 'bb').style.display).toBe('none');
+    expect(el(hud, 'sg').style.display).toBe('block');
+  });
+
+  it('Destroy/reparent keluar snapshot mencabut elemen; dispose bersih', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const withLabel: GuiSnapshot = {
+      screen: [node('g', 'ScreenGui', 'G', { Enabled: true }, [
+        node('l', 'TextLabel', 'L', { Text: 'x', Visible: true }),
+      ])],
+      world: [],
+    };
+    hud.update(withLabel, { width: 400, height: 300 });
+    expect(hud.elementCount).toBe(2);
+    hud.update({ screen: [], world: [] }, { width: 400, height: 300 });
+    expect(hud.elementCount).toBe(0);
+    expect(hud.stats.removed).toBe(2);
+    expect((hud.root as unknown as FakeElement).children).toHaveLength(0);
+    hud.update(withLabel, { width: 400, height: 300 });
+    hud.dispose();
+    expect(hud.elementCount).toBe(0);
+    expect(container.children).toHaveLength(0);
+  });
+});
+
+describe('T09 Luau GUI + DomHud E2E', () => {
+  it('SpikeGame: Skor 0 -> prompt -> Remote -> DOM Skor: 10', async () => {
+    const container = installFakeDom();
+    const ctx = await PlaytestContexts.create(
+      spikegame as unknown as PlaytestBundle,
+    );
+    cleanups.push(() => ctx.destroy());
+    await ctx.runBundleScripts();
+    await ctx.step(1 / 60);
+    const hud = makeHud(container);
+    let snapshot = await ctx.client.guiSnapshot();
+    hud.update(snapshot, { width: 1280, height: 720 });
+    const labelNode = findNode(snapshot.screen, 'ScoreLabel')!;
+    expect(labelNode.props.Text).toBe('Skor: 0');
+    expect(el(hud, labelNode.id).textContent).toBe('Skor: 0');
+    expect(el(hud, labelNode.id).style.left).toBe('16px');
+    expect(el(hud, labelNode.id).style.borderRadius).toBe('12px');
+
+    const prompt = (spikegame as unknown as PlaytestBundle).instances
+      .find((i) => i.className === 'ProximityPrompt')!;
+    await ctx.server.firePrompt(prompt.id);
+    await ctx.step(1 / 60);
+    await ctx.step(1 / 60);
+    // Dirty GUI client menandai refresh DOM.
+    const dirty = await ctx.client.drainDirty();
+    expect(dirty.some((entry) => entry.gui && entry.id === labelNode.id)).toBe(true);
+    snapshot = await ctx.client.guiSnapshot();
+    hud.update(snapshot, { width: 390, height: 700 });
+    expect(el(hud, labelNode.id).textContent).toBe('Skor: 10');
+    expect(ctx.telemetry()).toHaveLength(0);
+  });
+
+  it('klik TextButton DOM sampai Luau: Down/Up/Click/Activated', async () => {
+    const container = installFakeDom();
+    const ctx = await contexts();
+    await ctx.client.run(`
+      local Players = game:GetService("Players")
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "ClickGui"
+      gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
+      local button = Instance.new("TextButton")
+      button.Name = "Btn"
+      button.Text = "Tekan"
+      button.Position = UDim2.new(0, 10, 0, 10)
+      button.Size = UDim2.new(0, 160, 0, 48)
+      button.Parent = gui
+      local label = Instance.new("TextLabel")
+      label.Name = "State"
+      label.Text = "belum"
+      label.Parent = gui
+      local order = {}
+      button.MouseButton1Down:Connect(function() table.insert(order, "down") end)
+      button.MouseButton1Up:Connect(function() table.insert(order, "up") end)
+      button.MouseButton1Click:Connect(function() table.insert(order, "click") end)
+      button.Activated:Connect(function()
+        table.insert(order, "activated")
+        label.Text = table.concat(order, ",")
+      end)
+    `, 't09-click');
+    await ctx.step(1 / 60);
+    const snapshot = await ctx.client.guiSnapshot();
+    const buttonNode = findNode(snapshot.screen, 'Btn')!;
+    const hud = makeHud(container, (id) => {
+      void ctx.client.fireGuiClick(id);
+    });
+    hud.update(snapshot, { width: 800, height: 600 });
+    const buttonEl = el(hud, buttonNode.id);
+    expect(buttonEl.tagName).toBe('button');
+    expect(buttonEl.style.pointerEvents).toBe('auto');
+    buttonEl.dispatch('click');
+    await ctx.step(1 / 60);
+    const after = await ctx.client.guiSnapshot();
+    expect(findNode(after.screen, 'State')!.props.Text)
+      .toBe('down,up,click,activated');
+    expect(hud.stats.clicks).toBe(1);
+    // Klik id bukan tombol ditolak bersih.
+    expect(await ctx.client.fireGuiClick(findNode(after.screen, 'State')!.id))
+      .toBe(false);
+  });
+
+  it('Tween Position/BackgroundColor3 GUI reaktif lewat dirty+snapshot', async () => {
+    const ctx = await contexts();
+    await ctx.client.run(`
+      local Players = game:GetService("Players")
+      local TweenService = game:GetService("TweenService")
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
+      local label = Instance.new("TextLabel")
+      label.Name = "TweenLabel"
+      label.Text = "gerak"
+      label.Position = UDim2.new(0, 0, 0, 0)
+      label.Size = UDim2.new(0, 100, 0, 40)
+      label.Parent = gui
+      TweenService:Create(label, TweenInfo.new(0.5, Enum.EasingStyle.Linear),
+        { Position = UDim2.new(0, 200, 0, 100),
+          BackgroundColor3 = Color3.new(0, 1, 0) }):Play()
+    `, 't09-tween');
+    await ctx.client.drainDirty();
+    let sawGuiDirty = false;
+    for (let i = 0; i < 40; i++) {
+      await ctx.step(1 / 60);
+      const dirty = await ctx.client.drainDirty();
+      if (dirty.some((entry) => entry.gui)) sawGuiDirty = true;
+    }
+    expect(sawGuiDirty).toBe(true);
+    const snapshot = await ctx.client.guiSnapshot();
+    const label = findNode(snapshot.screen, 'TweenLabel')!;
+    expect(label.props.Position).toEqual({ __t: 'UDim2', v: [0, 200, 0, 100] });
+    expect(label.props.BackgroundColor3).toEqual({ __t: 'Color3', v: [0, 1, 0] });
+  });
+
+  it('Destroy GUI Luau mencabut DOM; ResetOnSpawn clone ulang', async () => {
+    const container = installFakeDom();
+    const typed = (type: string, value: unknown) => ({ $type: type, value });
+    const ctx = await contexts([
+      ...root,
+      {
+        id: 'game/startergui/resetgui', className: 'ScreenGui', name: 'ResetGui',
+        parentId: 'game/startergui',
+        properties: { ResetOnSpawn: true },
+      },
+      {
+        id: 'game/startergui/resetgui/label', className: 'TextLabel', name: 'ResetLabel',
+        parentId: 'game/startergui/resetgui',
+        properties: { Text: 'reset', Size: typed('UDim2', [0, 100, 0, 40]) },
+      },
+      {
+        id: 'game/startergui/keepgui', className: 'ScreenGui', name: 'KeepGui',
+        parentId: 'game/startergui',
+        properties: { ResetOnSpawn: false },
+      },
+      {
+        id: 'game/startergui/keepgui/label', className: 'TextLabel', name: 'KeepLabel',
+        parentId: 'game/startergui/keepgui',
+        properties: { Text: 'keep', Size: typed('UDim2', [0, 100, 0, 40]) },
+      },
+    ]);
+    let snapshot = await ctx.client.guiSnapshot();
+    const resetBefore = findNode(snapshot.screen, 'ResetGui')!;
+    const keepBefore = findNode(snapshot.screen, 'KeepGui')!;
+    expect(resetBefore.id).not.toBe('game/startergui/resetgui');
+    const hud = makeHud(container);
+    hud.update(snapshot, { width: 800, height: 600 });
+    expect(hud.elementFor(resetBefore.id)).toBeDefined();
+
+    await ctx.client.respawnCharacter(0, 5, 0);
+    await ctx.step(1 / 60);
+    snapshot = await ctx.client.guiSnapshot();
+    const resetAfter = findNode(snapshot.screen, 'ResetGui')!;
+    const keepAfter = findNode(snapshot.screen, 'KeepGui')!;
+    expect(resetAfter.id).not.toBe(resetBefore.id);
+    expect(keepAfter.id).toBe(keepBefore.id);
+    hud.update(snapshot, { width: 800, height: 600 });
+    expect(hud.elementFor(resetBefore.id)).toBeUndefined();
+    expect(hud.elementFor(resetAfter.id)).toBeDefined();
+
+    await ctx.client.run(`
+      local Players = game:GetService("Players")
+      Players.LocalPlayer.PlayerGui.KeepGui:Destroy()
+    `, 't09-destroy');
+    await ctx.step(1 / 60);
+    snapshot = await ctx.client.guiSnapshot();
+    hud.update(snapshot, { width: 800, height: 600 });
+    expect(hud.elementFor(keepAfter.id)).toBeUndefined();
+    expect(findNode(snapshot.screen, 'KeepGui')).toBeUndefined();
+  });
+
+  it('BillboardGui bundle/client masuk snapshot world dengan adornee', async () => {
+    const ctx = await contexts();
+    await ctx.client.run(`
+      local part = Instance.new("Part")
+      part.Name = "Sign"
+      part.Position = Vector3.new(0, 4, 0)
+      part.Size = Vector3.new(6, 2, 1)
+      part.Parent = workspace
+      local billboard = Instance.new("BillboardGui")
+      billboard.Name = "SignBillboard"
+      billboard.Size = UDim2.new(0, 200, 0, 50)
+      billboard.StudsOffset = Vector3.new(0, 2, 0)
+      billboard.MaxDistance = 80
+      billboard.Parent = part
+      local label = Instance.new("TextLabel")
+      label.Text = "Halo"
+      label.Size = UDim2.new(1, 0, 1, 0)
+      label.Parent = billboard
+      local surface = Instance.new("SurfaceGui")
+      surface.Name = "SignSurface"
+      surface.Face = Enum.NormalId.Front
+      surface.Parent = part
+      local surfaceLabel = Instance.new("TextLabel")
+      surfaceLabel.Text = "Permukaan"
+      surfaceLabel.Size = UDim2.new(1, 0, 1, 0)
+      surfaceLabel.Parent = surface
+    `, 't09-world-gui');
+    await ctx.step(1 / 60);
+    const snapshot = await ctx.client.guiSnapshot();
+    const billboard = findNode(snapshot.world, 'SignBillboard')!;
+    expect(billboard.adorneePosition).toEqual([0, 4, 0]);
+    expect(billboard.props.MaxDistance).toBe(80);
+    expect(findNode(snapshot.world, 'SignSurface')).toBeDefined();
+    expect(ctx.telemetry()).toHaveLength(0);
+  });
+});
+
+describe('T09 Dot PR#9 fix loop 1', () => {
+  it('B1: part menjauh tanpa mutasi GUI menyembunyikan label, kembali tampil', async () => {
+    const container = installFakeDom();
+    const typed = (type: string, value: unknown) => ({ $type: type, value });
+    const instances: BundleInstance[] = [
+      ...root,
+      {
+        id: 'game/workspace/sign', className: 'Part', name: 'Sign',
+        parentId: 'game/workspace',
+        properties: {
+          Size: typed('Vector3', [6, 2, 1]),
+          CFrame: typed('CFrame', {
+            position: [0, 4, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+          }),
+          Anchored: true,
+        },
+      },
+    ];
+    const ctx = await contexts(instances);
+    await ctx.client.run(`
+      local billboard = Instance.new("BillboardGui")
+      billboard.Name = "SignBillboard"
+      billboard.Size = UDim2.new(0, 200, 0, 50)
+      billboard.MaxDistance = 20
+      billboard.Parent = workspace.Sign
+      local label = Instance.new("TextLabel")
+      label.Text = "Halo"
+      label.Size = UDim2.new(1, 0, 1, 0)
+      label.Parent = billboard
+    `, 't09-b1-setup');
+    const b = bundle(instances);
+    const bridge = new WorldBridge(ctx, null, new CharacterController(b));
+    const hud = makeHud(container);
+    const camera = new THREE.PerspectiveCamera(60, 4 / 3, 0.1, 500);
+    camera.position.set(0, 4, 10);
+    camera.lookAt(0, 4, 0);
+    camera.updateMatrixWorld();
+    const viewport = { width: 800, height: 600 };
+    let refreshes = 0;
+    const refresh = async () => {
+      refreshes++;
+      const snapshot = await ctx.client.guiSnapshot();
+      hud.update(snapshot, viewport, bridge.guiWorldOverrides);
+      hud.updateProjection(camera, viewport);
+      return snapshot;
+    };
+    bridge.onGuiDirty = () => { void refresh(); };
+    await bridge.syncInitial();
+    await refresh();
+    const billboardId = findNode(
+      (await ctx.client.guiSnapshot()).world, 'SignBillboard',
+    )!.id;
+    expect(el(hud, billboardId).style.display).toBe('block');
+
+    // Kamera diam, TIDAK ada mutasi GUI: server menggerakkan part
+    // melewati MaxDistance. Snapshot client basi (part client tetap
+    // di tempat), jadi label hanya benar lewat override bridge.
+    const syncsBefore = bridge.stats.guiSyncs;
+    await ctx.server.run(
+      `workspace.Sign.Position = Vector3.new(0, 4, -100)`,
+      't09-b1-move-far',
+    );
+    await bridge.flushDirty();
+    expect(bridge.stats.guiSyncs).toBe(syncsBefore + 1);
+    // onGuiDirty async: tunggu refresh selesai lalu verifikasi DOM.
+    await refresh();
+    expect(hud.elementFor(billboardId)).toBeDefined();
+    expect(el(hud, billboardId).style.display).toBe('none');
+
+    await ctx.server.run(
+      `workspace.Sign.Position = Vector3.new(0, 4, 0)`,
+      't09-b1-move-back',
+    );
+    await bridge.flushDirty();
+    await refresh();
+    expect(el(hud, billboardId).style.display).toBe('block');
+    expect(refreshes).toBeGreaterThanOrEqual(3);
+  });
+
+  it('B2: Billboard/Surface di ReplicatedStorage tidak tampil, pindah Model hide-show-hide', async () => {
+    const container = installFakeDom();
+    const ctx = await contexts();
+    await ctx.client.run(`
+      local model = Instance.new("Model")
+      model.Name = "StoredModel"
+      local part = Instance.new("Part")
+      part.Name = "StoredPart"
+      part.Position = Vector3.new(0, 4, 0)
+      part.Size = Vector3.new(6, 2, 1)
+      part.Parent = model
+      local billboard = Instance.new("BillboardGui")
+      billboard.Name = "StoredBillboard"
+      billboard.Size = UDim2.new(0, 200, 0, 50)
+      billboard.Parent = part
+      local surface = Instance.new("SurfaceGui")
+      surface.Name = "StoredSurface"
+      surface.Parent = part
+      model.Parent = game:GetService("ReplicatedStorage")
+      __model = model
+    `, 't09-b2-setup');
+    const hud = makeHud(container);
+    const viewport = { width: 800, height: 600 };
+    const names = async () => {
+      const snapshot = await ctx.client.guiSnapshot();
+      hud.update(snapshot, viewport);
+      return snapshot.world.map((n) => n.name);
+    };
+    expect(await names()).toEqual([]);
+    expect(hud.elementCount).toBe(0);
+
+    await ctx.client.run(`__model.Parent = workspace`, 't09-b2-to-workspace');
+    expect((await names()).sort()).toEqual(['StoredBillboard', 'StoredSurface']);
+    expect(hud.elementCount).toBeGreaterThan(0);
+
+    await ctx.client.run(
+      `__model.Parent = game:GetService("ReplicatedStorage")`,
+      't09-b2-back-storage',
+    );
+    expect(await names()).toEqual([]);
+    expect(hud.elementCount).toBe(0);
+  });
+
+  it('P2: ResetOnSpawn yang di-Destroy sebelum respawn clone+LocalScript tepat sekali', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(
+      [
+        ...root,
+        {
+          id: 'game/startergui/resetgui', className: 'ScreenGui',
+          name: 'ResetGui', parentId: 'game/startergui',
+          properties: { ResetOnSpawn: true },
+        },
+        {
+          id: 'game/startergui/resetgui/boot', className: 'LocalScript',
+          name: 'Boot', parentId: 'game/startergui/resetgui',
+        },
+      ],
+      [{
+        instanceId: 'game/startergui/resetgui/boot',
+        runContext: 'client',
+        source: `record("boot", script.Parent.Name)`,
+      }],
+      records,
+    );
+    await ctx.runBundleScripts();
+    await ctx.step(1 / 60);
+    expect(records).toEqual([['boot', 'ResetGui']]);
+    const before = findNode(
+      (await ctx.client.guiSnapshot()).screen, 'ResetGui',
+    )!;
+
+    await ctx.client.run(`
+      game:GetService("Players").LocalPlayer.PlayerGui.ResetGui:Destroy()
+    `, 't09-p2-destroy');
+    await ctx.step(1 / 60);
+    expect(findNode(
+      (await ctx.client.guiSnapshot()).screen, 'ResetGui',
+    )).toBeUndefined();
+
+    await ctx.client.respawnCharacter(0, 5, 0);
+    await ctx.step(1 / 60);
+    const after = findNode(
+      (await ctx.client.guiSnapshot()).screen, 'ResetGui',
+    )!;
+    expect(after).toBeDefined();
+    expect(after.id).not.toBe(before.id);
+    // LocalScript clone baru jalan tepat sekali lagi (total 2).
+    expect(records).toEqual([
+      ['boot', 'ResetGui'],
+      ['boot', 'ResetGui'],
+    ]);
+  });
+});
+
+describe('T09 Dot PR#9 fix loop 2 (cross-context)', () => {
+  const typed = (type: string, value: unknown) => ({ $type: type, value });
+  const signProps = {
+    Size: typed('Vector3', [6, 2, 1]),
+    CFrame: typed('CFrame', {
+      position: [0, 4, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+    }),
+    Anchored: true,
+  };
+
+  async function bridgeHud(
+    instances: BundleInstance[],
+    setup: string,
+  ) {
+    const container = installFakeDom();
+    const ctx = await contexts(instances);
+    await ctx.client.run(setup, 't09-loop2-setup');
+    const bridge = new WorldBridge(
+      ctx, null, new CharacterController(bundle(instances)),
+    );
+    const hud = makeHud(container);
+    const camera = new THREE.PerspectiveCamera(60, 4 / 3, 0.1, 500);
+    camera.position.set(0, 4, 10);
+    camera.lookAt(0, 4, 0);
+    camera.updateMatrixWorld();
+    const viewport = { width: 800, height: 600 };
+    const refresh = async () => {
+      const snapshot = await ctx.client.guiSnapshot();
+      hud.update(snapshot, viewport, bridge.guiWorldOverrides);
+      hud.updateProjection(camera, viewport);
+      return snapshot;
+    };
+    bridge.onGuiDirty = () => { void refresh(); };
+    await bridge.syncInitial();
+    await refresh();
+    return { ctx, bridge, hud, refresh };
+  }
+
+  const billboardSetup = (parentExpr: string, adorneeExpr?: string) => `
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "SignBillboard"
+    billboard.Size = UDim2.new(0, 200, 0, 50)
+    billboard.MaxDistance = 20
+    ${adorneeExpr ? `billboard.Adornee = ${adorneeExpr}` : ''}
+    billboard.Parent = ${parentExpr}
+    local label = Instance.new("TextLabel")
+    label.Text = "Halo"
+    label.Size = UDim2.new(1, 0, 1, 0)
+    label.Parent = billboard
+  `;
+
+  it('B1: Color client saja tidak menimpa CFrame/inWorkspace/destroy server', async () => {
+    const instances: BundleInstance[] = [
+      ...root,
+      {
+        id: 'game/workspace/sign', className: 'Part', name: 'Sign',
+        parentId: 'game/workspace', properties: signProps,
+      },
+    ];
+    const { ctx, bridge, hud, refresh } = await bridgeHud(
+      instances, billboardSetup('workspace.Sign'),
+    );
+    const billboardId = findNode(
+      (await ctx.client.guiSnapshot()).world, 'SignBillboard',
+    )!.id;
+    expect(el(hud, billboardId).style.display).toBe('block');
+
+    // Server menjauhkan part melewati MaxDistance (kamera diam),
+    // lalu client HANYA mengubah Color: entry client membawa
+    // CFrame basi konteks client, tidak boleh menghidupkan label.
+    await ctx.server.run(
+      'workspace.Sign.Position = Vector3.new(0, 4, -100)',
+      't09-loop2-server-far',
+    );
+    await bridge.flushDirty();
+    await refresh();
+    expect(el(hud, billboardId).style.display).toBe('none');
+
+    await ctx.client.run(
+      'workspace.Sign.Color = Color3.new(1, 0, 0)',
+      't09-loop2-client-color',
+    );
+    await bridge.flushDirty();
+    await refresh();
+    expect(bridge.guiWorldOverrides.get('game/workspace/sign')?.position)
+      .toEqual([0, 4, -100]);
+    expect(el(hud, billboardId).style.display).toBe('none');
+
+    // Server memindahkan part ke ReplicatedStorage (dekat lagi),
+    // Color client berikutnya tidak boleh menimpa inWorkspace.
+    await ctx.server.run(`
+      workspace.Sign.Position = Vector3.new(0, 4, 0)
+      workspace.Sign.Parent = game:GetService("ReplicatedStorage")
+    `, 't09-loop2-server-storage');
+    await bridge.flushDirty();
+    await refresh();
+    expect(hud.elementFor(billboardId)).toBeUndefined();
+
+    await ctx.client.run(
+      'workspace.Sign.Color = Color3.new(0, 1, 0)',
+      't09-loop2-client-color2',
+    );
+    await bridge.flushDirty();
+    await refresh();
+    expect(bridge.guiWorldOverrides.get('game/workspace/sign')?.inWorkspace)
+      .toBe(false);
+    expect(hud.elementFor(billboardId)).toBeUndefined();
+
+    // Destroy server tidak boleh dibatalkan mutasi visual client.
+    await ctx.server.run(`
+      game:GetService("ReplicatedStorage").Sign.Parent = workspace
+      workspace.Sign:Destroy()
+    `, 't09-loop2-server-destroy');
+    await bridge.flushDirty();
+    await refresh();
+    await ctx.client.run(
+      'workspace.Sign.Color = Color3.new(0, 0, 1)',
+      't09-loop2-client-color3',
+    );
+    await bridge.flushDirty();
+    await refresh();
+    expect(bridge.guiWorldOverrides.get('game/workspace/sign')?.destroyed)
+      .toBe(true);
+    expect(hud.elementFor(billboardId)).toBeUndefined();
+  });
+
+  it('B2: server memindah target RS->Workspace menampilkan label PlayerGui, kembali sembunyi', async () => {
+    const instances: BundleInstance[] = [
+      ...root,
+      {
+        id: 'game/replicatedstorage/sign', className: 'Part', name: 'Sign',
+        parentId: 'game/replicatedstorage', properties: signProps,
+      },
+    ];
+    const { ctx, bridge, hud, refresh } = await bridgeHud(
+      instances,
+      billboardSetup(
+        'game:GetService("Players").LocalPlayer.PlayerGui',
+        'game:GetService("ReplicatedStorage").Sign',
+      ),
+    );
+    const snapshot0 = await ctx.client.guiSnapshot();
+    const billboardId = findNode(snapshot0.world, 'SignBillboard')?.id;
+    // Node harus sampai ke DomHud (bisa dihidupkan override server)
+    // tapi tidak tampil selama target masih di ReplicatedStorage.
+    expect(billboardId).toBeDefined();
+    expect(hud.elementFor(billboardId!) === undefined ||
+      el(hud, billboardId!).style.display === 'none').toBe(true);
+
+    // Gerakan HANYA server: snapshot client tetap melihat part di
+    // ReplicatedStorage, label tampil lewat override bridge.
+    await ctx.server.run(
+      'game:GetService("ReplicatedStorage").Sign.Parent = workspace',
+      't09-loop2-server-to-workspace',
+    );
+    await bridge.flushDirty();
+    await refresh();
+    expect(el(hud, billboardId!).style.display).toBe('block');
+
+    await ctx.server.run(
+      'workspace.Sign.Parent = game:GetService("ReplicatedStorage")',
+      't09-loop2-server-back-storage',
+    );
+    await bridge.flushDirty();
+    await refresh();
+    expect(hud.elementFor(billboardId!) === undefined ||
+      el(hud, billboardId!).style.display === 'none').toBe(true);
+  });
+});

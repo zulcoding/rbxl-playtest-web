@@ -7,6 +7,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- T09 Dot loop 2 (PR #9, 88): dirty entry membawa daftar
+  `changed` (property yang benar-benar ditulis, termasuk
+  Parent/Destroyed) dan host merge per-property — Color client
+  saja tidak lagi menimpa CFrame/Size/inWorkspace/destroy server
+  dengan nilai basi konteks client (label tetap sembunyi saat
+  server menjauhkan part melewati MaxDistance, memindahkannya ke
+  ReplicatedStorage, atau men-destroy-nya; proxy Three sama).
+  Snapshot GUI mengirim node Billboard/Surface yang targetnya di
+  storage dengan `adorneeInWorkspace=false` (disembunyikan DomHud)
+  supaya gerakan server saja target ReplicatedStorage ->
+  Workspace menampilkan label PlayerGui dan kembali
+  menyembunyikannya. 140/140 tests.
+- T09 Dot loop 1 (PR #9, 86): B1 label Billboard/Surface tidak
+  lagi basi saat part bergerak tanpa mutasi GUI — WorldBridge
+  refresh HUD pada dirty part (CFrame/Size/ancestry/destroy) dan
+  menimpakan `guiWorldOverrides` live server+client ke snapshot
+  client (kamera diam, part melewati MaxDistance = label
+  sembunyi, kembali = tampil). B2 Billboard/Surface hanya tampil
+  bila GUI descendant Workspace/PlayerGui dan part target
+  descendant Workspace (Model di ReplicatedStorage hide-show-hide,
+  bukan label hantu). P2 ScreenGui ResetOnSpawn yang di-Destroy
+  sebelum respawn di-clone ulang + LocalScript tepat sekali.
+  138/138 tests.
+
 - T08 Dot loop 2 (PR #8): filter ancestry Workspace juga berlaku
   sejak load awal — `collidersFromBundle` menelusuri `parentId`
   sebelum spawn/bounds/killY diturunkan, jadi Part/Model lama di
@@ -24,6 +48,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   dinding tak terlihat). 120/120 tests.
 
 ### Added
+
+- T09 HUD DOM overlay (ADR-0009): PlayerGui clone StarterGui di
+  client (LocalScript jalan dari clone, ResetOnSpawn clone ulang),
+  snapshot GUI client + dirty flag `gui` di WorldBridge, DomHud
+  reconcile per instance id (Frame/TextLabel/TextButton/ImageLabel
+  placeholder deterministik tanpa fetch cloud, UDim2+AnchorPoint,
+  Visible/ZIndex/DisplayOrder, UICorner/UIStroke/UIPadding,
+  UIListLayout/UIGridLayout dasar, teks selalu textContent anti-XSS,
+  pointer tembus kecuali tombol/Active), BillboardGui/SurfaceGui
+  label HTML proyeksi (belakang kamera/MaxDistance tersembunyi),
+  klik DOM -> MouseButton1Down/Up/Click/Activated Luau, tween GUI
+  reaktif, cleanup Destroy/reset tanpa orphan. E2E SpikeGame
+  "Skor: 0" -> Remote -> DOM "Skor: 10" screenshot desktop+mobile,
+  klik nyata CDP -> "Klik: 1". 135/135 tests.
 
 - T08 math/world bridge + Remote loopback (ADR-0008): datatype nilai
   murni Luau (Vector3/Vector2 aritmetika+Dot/Cross/Lerp, CFrame

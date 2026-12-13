@@ -3,14 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>rbxl-playtest-web — T08 World/Remote Bridge</title>
+    <title>rbxl-playtest-web — T09 HUD DOM Overlay</title>
     <style>
       html, body { margin: 0; height: 100%; font-family: ui-monospace, monospace; background: #0e1620; color: #eee; }
       #app { display: flex; flex-direction: column; height: 100%; }
       header { padding: 0.6rem 1rem; }
       header h1 { font-size: 1.05rem; margin: 0; }
       header p { margin: 0.2rem 0 0; color: #b9c9d6; font-size: 0.85rem; }
-      #view { flex: 1; min-height: 0; }
+      #view { flex: 1; min-height: 0; position: relative; }
       #view canvas { display: block; }
       #panel { white-space: pre-wrap; border-top: 1px solid #33475c; padding: 0.6rem 1rem; font-size: 0.78rem; max-height: 11rem; overflow: auto; background: #111c28; }
     </style>
@@ -18,7 +18,7 @@
   <body>
     <div id="app">
       <header>
-        <h1>rbxl-playtest-web — T08 World/Remote Bridge</h1>
+        <h1>rbxl-playtest-web — T09 HUD DOM Overlay</h1>
         <p>WASD jalan · Space lompat · drag orbit · scroll zoom · kamera anti-tembus dinding · three@0.187.0</p>
       </header>
       <div id="view"></div>

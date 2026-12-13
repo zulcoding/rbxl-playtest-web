@@ -231,6 +231,11 @@ export class ProxyRenderer {
     return applyDirtyToScene(this.scene, this.objectsById, entries);
   }
 
+  /** Kamera aktif untuk proyeksi label HTML Billboard/Surface (T09). */
+  get activeCamera(): THREE.PerspectiveCamera {
+    return this.camera;
+  }
+
   renderOnce(): void {
     if (this.scene) this.renderer.render(this.scene, this.camera);
   }
