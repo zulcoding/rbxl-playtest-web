@@ -49,6 +49,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- T10 ProximityPrompt + Humanoid MoveTo (ADR-0010): snapshot
+  prompt server+client, overlay HTML Object/Action/E + progress
+  hold (MaxActivationDistance default 10, Enabled, LOS AABB,
+  terdekat per tombol deterministik, AlwaysShow, belakang kamera
+  sembunyi, teks textContent, klik/tahan tanpa memutar kamera,
+  hold reset saat lepas/keluar jarak/disable/destroy, repeat
+  diabaikan, Triggered(player) server+client); `Humanoid:MoveTo`
+  garis lurus datar disimulasikan host AABB (NPC + player
+  auto-move, WalkSpeed live, facing, clamp overshoot,
+  zero-distance, cancel tanpa finished palsu, Destroy bersih,
+  timeout 8 detik/terblokir MoveToFinished(false), dirty sync
+  Model NPC); Touched/TouchEnded hysteresis tanpa flicker tepi
+  termasuk CanCollide=false + TouchEnded saat collider dicabut.
+  156/156 tests, screenshot prompt E + Skor 0->10.
 - T09 HUD DOM overlay (ADR-0009): PlayerGui clone StarterGui di
   client (LocalScript jalan dari clone, ResetOnSpawn clone ulang),
   snapshot GUI client + dirty flag `gui` di WorldBridge, DomHud
