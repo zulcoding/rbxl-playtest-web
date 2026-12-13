@@ -1,0 +1,29 @@
+{
+  "name": "RbxFixture",
+  "tree": {
+    "$className": "DataModel",
+    "Workspace": {
+      "$className": "Workspace",
+      "Baseplate": {
+        "$className": "Part",
+        "$properties": {
+          "Anchored": true,
+          "Size": [64, 1, 64],
+          "CFrame": [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]
+        }
+      },
+      "SpawnLocation": {
+        "$className": "SpawnLocation",
+        "$properties": {
+          "Anchored": true,
+          "Size": [6, 1, 6],
+          "CFrame": [0, 2, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]
+        }
+      }
+    },
+    "ServerScriptService": {
+      "$className": "ServerScriptService",
+      "Main": { "$path": "src/Main.server.luau" }
+    }
+  }
+}

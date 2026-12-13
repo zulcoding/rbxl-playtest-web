@@ -7,11 +7,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- Importer .rbx (Roblox Archives) read-only provisional (ADR-0011):
-  `tools/rbx-import/` ZIP+JSONL -> playtest-bundle v1, hash SHA-256/
-  BLAKE3-128 terverifikasi, guard traversal/zip-bomb, fail-loud entry/
-  versi tak dikenal; layout belum terkonfirmasi spec resmi
-  (`docs/rbx-archive-format.md`). 147/147 tests.
+- Importer .rbx (Roblox Archives) read-only (ADR-0011), direkonsiliasi
+  ke spec resmi (create.roblox.com/docs/format/rbx): ZIP STORE (tanpa
+  kompresi, dienforce) + ZIP64, UTF-8, path maks 128, case-sensitive,
+  `manifest.jsonl` root wajib (header versi 1 -> package place/model ->
+  content, path unik relatif), objek `objects/<digest>` terverifikasi
+  hash; `Place.rbxl` tertanam diekstrak dan diekspor Lune exporter yang
+  sama -> bundle v1 identik jalur .rbxl. Script content record
+  dilog, asset-only jadi placeholder + warning. Nilai
+  `digestAlgorithm` spec masih placeholder: ejaan SHA-256/BLAKE3-128
+  diterima sebagai asumsi terdokumentasi, selain itu fail-loud; paket
+  model ditolak sampai layout nyatanya terinspeksi. Fixture spec-nyata
+  membenamkan Place.rbxl asli 966 byte (Rojo) + objek script. 153/153 tests.
 
 ### Fixed
 
