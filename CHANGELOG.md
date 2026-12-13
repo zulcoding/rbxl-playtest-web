@@ -7,6 +7,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- P1 physics & movement parity (ADR-0014, issue #13): step-up
+  1,25 stud (tangga 1 stud naik tanpa lompat, pad 1,5 tetap
+  blokir), ground snap turun tangga/slope, slope WedgePart
+  yaw-only ≤50° sebagai heightfield (wajah belakang + slope
+  curam tetap dinding, mendarat snap ke permukaan bukan AABB
+  top), coyote 0,10 dtk + jump buffer 0,12 dtk, wall-slide
+  terukur 16/√2, kamera follow smoothing + zoom ease (pullback
+  tetap instan). Konstanta Roblox terukur: walk 16 stud/60 step,
+  apex lompat 7,0–7,25. Catatan AABB vs mesh di ADR-0014.
+  220 tests.
+
 - V1 instancing lanjutan + culling (ADR-0013, issue #12): chunk
   sel XZ 384 stud + frustum culling (boundingSphere chunk membesar
   monoton saat dirty move), distance culling part kecil <2 stud

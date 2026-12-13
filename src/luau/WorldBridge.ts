@@ -243,6 +243,16 @@ export class WorldBridge {
       canCollide: entry.props.CanCollide ?? true,
       canTouch: entry.props.CanTouch ?? true,
       rotated,
+      // P1: wedge slope surface follows runtime moves too.
+      ...(entry.className === 'WedgePart'
+        ? {
+            wedge: {
+              center: vec3(cf.position[0], cf.position[1], cf.position[2]),
+              size: vec3(size[0], size[1], size[2]),
+              rotation: cf.rotation,
+            },
+          }
+        : {}),
     };
     if (index >= 0) colliders[index] = collider;
     else colliders.push(collider);

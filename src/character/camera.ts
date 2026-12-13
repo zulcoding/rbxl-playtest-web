@@ -28,6 +28,11 @@ export class ThirdPersonCamera {
   currentDistance = 14;
   /** Eye target height above avatar center. */
   targetHeight = 1.5;
+  /** P1 camera feel: smoothed follow target (Roblox-like lag
+   *  instead of rigid lock); null until first update / teleport. */
+  private smoothedTarget: Vec3 | null = null;
+  /** P1 zoom smoothing state (desired distance eased). */
+  private smoothedZoom: number | null = null;
 
   orbit(dYaw: number, dPitch: number): void {
     this.yaw += dYaw;
@@ -70,8 +75,34 @@ export class ThirdPersonCamera {
    * instant; release eases out at ~8/s exponential.
    */
   update(avatarPosition: Vec3, colliders: readonly Collider[], dt: number): Vec3 {
-    const target = this.targetFor(avatarPosition);
+    const rawTarget = this.targetFor(avatarPosition);
+    // Follow smoothing ~12/s; teleport-sized jumps snap instantly
+    // so respawn/teleport never leaves the camera behind.
+    if (!this.smoothedTarget ||
+        Math.hypot(
+          rawTarget.x - this.smoothedTarget.x,
+          rawTarget.y - this.smoothedTarget.y,
+          rawTarget.z - this.smoothedTarget.z,
+        ) > 30) {
+      this.smoothedTarget = { ...rawTarget };
+    } else {
+      const k = 1 - Math.exp(-12 * Math.max(dt, 0));
+      this.smoothedTarget.x += (rawTarget.x - this.smoothedTarget.x) * k;
+      this.smoothedTarget.y += (rawTarget.y - this.smoothedTarget.y) * k;
+      this.smoothedTarget.z += (rawTarget.z - this.smoothedTarget.z) * k;
+    }
+    const target = this.smoothedTarget;
+    // Zoom eases toward desired; pullback still wins instantly.
+    if (this.smoothedZoom === null) this.smoothedZoom = this.distance;
+    const zk = 1 - Math.exp(-10 * Math.max(dt, 0));
+    this.smoothedZoom += (this.distance - this.smoothedZoom) * zk;
+    if (Math.abs(this.distance - this.smoothedZoom) < 1e-4) {
+      this.smoothedZoom = this.distance;
+    }
+    const desired = this.distance;
+    this.distance = this.smoothedZoom;
     const allowed = this.allowedDistance(target, colliders);
+    this.distance = desired;
     if (allowed < this.currentDistance) {
       this.currentDistance = allowed;
     } else {

@@ -215,15 +215,13 @@ describe('movement + collision', () => {
     expect(c.position.y).toBeCloseTo(2.5, 9);
   });
 
-  it('fixture flow: walk west across baseplate, CoinPad blocks, jump on top; east fall respawns', () => {
+  it('fixture flow: walk west, step-up climbs CoinPad (0.5 stud, P1); east fall respawns', () => {
     const c = new CharacterController(fixtureBundle);
     settle(c);
-    run(c, input({ forward: 1, yaw: Math.PI / 2 }), 240); // west, into CoinPad side
-    expect(c.position.x).toBeCloseTo(-17, 6); // pad max x -18 + half 1
-    expect(c.position.y).toBeCloseTo(3.5, 9); // baseplate top 1 + 2.5
-    c.step(input({ forward: 1, jump: true, yaw: Math.PI / 2 }));
-    run(c, input({ forward: 1, yaw: Math.PI / 2 }), 10);
-    run(c, IDLE_INPUT, 60);
+    // Spawn x=2, CoinPad x in [-22,-18] top 1.5 vs baseplate top 1:
+    // 0.5-stud lip is a step, not a wall (P1 step-up).
+    run(c, input({ forward: 1, yaw: Math.PI / 2 }), 82);
+    expect(c.position.x).toBeLessThan(-18);
     expect(c.position.y).toBeCloseTo(4, 6); // CoinPad top 1.5 + 2.5
     expect(c.grounded).toBe(true);
 
@@ -271,7 +269,7 @@ describe('movement + collision', () => {
     expect(c.position.y).toBeCloseTo(2.5, 9);
   });
 
-  it('walking off edge: grounded drops the tick support ends, no air jump next tick', () => {
+  it('walking off edge: grounded drops the tick support ends, coyote jump fires (P1)', () => {
     const c = world([{ name: 'Ledge', size: [6, 3, 6], pos: [0, 1.5, 0] }]); // x in [-3, 3], top 3
     // Dot repro: center x=3.9 still overlaps the ledge (box minX 2.9 < 3).
     c.position = { x: 3.9, y: 5.5, z: 0 };
@@ -285,7 +283,7 @@ describe('movement + collision', () => {
     expect(c.box.min.x).toBeGreaterThan(3);
     expect(c.grounded).toBe(false);
     c.step(input({ jump: true }));
-    expect(c.velocity.y).toBeLessThan(0); // gravity only, no jump impulse
+    expect(c.velocity.y).toBeGreaterThan(40); // coyote window jump
   });
 
   it('CanCollide=false passes through; absent CanCollide defaults to collide', () => {
@@ -351,23 +349,27 @@ describe('risk gates (Gemini Neon)', () => {
     expect(c.colliders.find((x) => x.name === 'DiagonalBar')!.rotated).toBe(true);
   });
 
-  it('stairs and wedge slope are NOT auto-climbed (jump required, ADR-0006)', () => {
+  it('stairs auto-climb via step-up; wedge back face still blocks (P1)', () => {
     const stairs = world([
       { name: 'Step1', size: [6, 1, 2], pos: [0, 0.5, 4] }, // top 1
       { name: 'Step2', size: [6, 2, 2], pos: [0, 1, 2] }, // top 2
       { name: 'Step3', size: [6, 3, 2], pos: [0, 1.5, 0] }, // top 3
     ]);
     settle(stairs);
-    run(stairs, input({ forward: 1 }), 90);
-    expect(stairs.position.z).toBeCloseTo(6, 6); // Step1 max z 5 + half 1
-    expect(stairs.position.y).toBeCloseTo(2.5, 9);
+    // 45 steps = 12 studs: spawn z=12 -> z=0 on Step3 top, no jump.
+    run(stairs, input({ forward: 1 }), 45);
+    expect(stairs.position.z).toBeCloseTo(0, 6);
+    expect(stairs.position.y).toBeCloseTo(5.5, 6); // top 3 + half 2.5
+    expect(stairs.grounded).toBe(true);
 
+    // Wedge identity rotation: slope rises toward +Z, so walking
+    // -Z meets the vertical back face (top 3) — a wall, not a ramp.
     const slope = world([
       { name: 'Ramp', className: 'WedgePart', size: [6, 3, 8], pos: [0, 1.5, 2] },
     ]);
     settle(slope);
     run(slope, input({ forward: 1 }), 90);
-    expect(slope.position.z).toBeCloseTo(7, 6); // wedge AABB max z 6 + half 1
+    expect(slope.position.z).toBeCloseTo(7, 6); // wedge max z 6 + half 1
     expect(slope.position.y).toBeCloseTo(2.5, 9);
   });
 
@@ -494,5 +496,146 @@ describe('bundle colliders + determinism', () => {
     const a = script(new CharacterController(fixtureBundle));
     const b = script(new CharacterController(fixtureBundle));
     expect(a).toBe(b);
+  });
+});
+
+describe('P1 physics parity (issue #13)', () => {
+  const YAW_PI = [-1, 0, 0, 0, 1, 0, 0, 0, -1];
+
+  it('measured: walk speed exactly 16 studs in 60 steps, jump apex 7.2', () => {
+    const c = world();
+    settle(c);
+    const z0 = c.position.z;
+    run(c, input({ forward: 1 }), 60);
+    expect(z0 - c.position.z).toBeCloseTo(16, 6);
+    const j = world();
+    settle(j);
+    j.step(input({ jump: true }));
+    let apex = j.position.y;
+    for (let i = 0; i < 120 && !j.grounded; i++) {
+      j.step(IDLE_INPUT);
+      apex = Math.max(apex, j.position.y);
+    }
+    expect(apex - 2.5).toBeGreaterThan(7.0);
+    expect(apex - 2.5).toBeLessThan(7.25);
+  });
+
+  it('step-up climbs 1-stud stairs and descends grounded; 1.5 pad blocks', () => {
+    const c = world([
+      { name: 'Step1', size: [6, 1, 2], pos: [0, 0.5, 4] },
+      { name: 'Step2', size: [6, 2, 2], pos: [0, 1, 2] },
+      { name: 'Step3', size: [6, 3, 2], pos: [0, 1.5, 0] },
+    ]);
+    settle(c);
+    run(c, input({ forward: 1 }), 45); // to Step3 top
+    expect(c.position.y).toBeCloseTo(5.5, 6);
+    // Walk back down: ground snap keeps grounded, no bounce/fall.
+    let airborne = 0;
+    for (let i = 0; i < 45; i++) {
+      c.step(input({ forward: -1 }));
+      if (!c.grounded) airborne++;
+    }
+    expect(airborne).toBe(0);
+    expect(c.position.y).toBeCloseTo(2.5, 6);
+    expect(c.position.z).toBeCloseTo(12, 6);
+
+    const pad = world([{ name: 'Pad', size: [6, 1.5, 6], pos: [0, 0.75, -2] }]);
+    settle(pad);
+    run(pad, input({ forward: 1 }), 90);
+    expect(pad.position.z).toBeCloseTo(2, 6); // 1.5 > step 1.25: wall
+    expect(pad.position.y).toBeCloseTo(2.5, 9);
+  });
+
+  it('wedge slope landai climbs grounded, descends grounded; steep wedge blocks', () => {
+    // Yaw PI: low edge faces spawn (+Z side), top at z=-2, height 3
+    // over run 8 (20.6 deg).
+    const c = world([{
+      name: 'Ramp', className: 'WedgePart', size: [6, 3, 8],
+      pos: [0, 1.5, 2], rotation: YAW_PI,
+    }]);
+    settle(c);
+    let airborne = 0;
+    for (let i = 0; i < 52; i++) {
+      c.step(input({ forward: 1 }));
+      if (i > 20 && !c.grounded) airborne++; // on the ramp proper
+    }
+    expect(c.position.z).toBeLessThan(-1.7); // ~52 steps at 16/s, ramp entry tick partial
+    expect(c.position.y).toBeGreaterThan(5.2); // near top surface 3
+    expect(c.grounded).toBe(true);
+    expect(airborne).toBe(0);
+    // Descend back down the slope.
+    airborne = 0;
+    for (let i = 0; i < 52; i++) {
+      c.step(input({ forward: -1 }));
+      if (!c.grounded) airborne++;
+    }
+    expect(airborne).toBe(0);
+    expect(c.position.y).toBeCloseTo(2.5, 4);
+
+    // Steep wedge 6 rise / 4 run = 56 deg > 50: wall.
+    const steep = world([{
+      name: 'Steep', className: 'WedgePart', size: [6, 6, 4],
+      pos: [0, 3, 4], rotation: YAW_PI,
+    }]);
+    settle(steep);
+    run(steep, input({ forward: 1 }), 60);
+    expect(steep.position.z).toBeCloseTo(7, 6);
+    expect(steep.position.y).toBeCloseTo(2.5, 9);
+  });
+
+  it('wall-slide: diagonal speed along wall = 16/sqrt(2), no snag', () => {
+    const c = world([{ name: 'EastWall', size: [1, 10, 60], pos: [3.5, 5, 0] }]);
+    c.position = { x: 2, y: 2.5, z: 12 }; // already touching wall x=3
+    settle(c);
+    run(c, input({ forward: 1, right: 1 }), 60);
+    expect(c.position.x).toBeCloseTo(2, 6);
+    expect(12 - c.position.z).toBeCloseTo(16 / Math.SQRT2, 4);
+    expect(c.grounded).toBe(true);
+  });
+
+  it('coyote expires: press 12 ticks after ledge = no jump', () => {
+    const c = world([{ name: 'Ledge', size: [6, 9, 6], pos: [0, 4.5, 0] }]); // top 9
+    c.position = { x: 3.9, y: 11.5, z: 0 };
+    settle(c);
+    c.step(input({ right: 1 })); // off the edge, floor 9 studs below
+    expect(c.grounded).toBe(false);
+    run(c, IDLE_INPUT, 12); // 0.2s > coyote 0.1s, still airborne
+    c.step(input({ jump: true }));
+    expect(c.velocity.y).toBeLessThan(0);
+  });
+
+  it('jump buffer: press shortly before landing fires on touchdown', () => {
+    const c = world();
+    c.position = { x: 0, y: 10, z: 12 }; // falls 7.5 studs ~17 ticks
+    run(c, IDLE_INPUT, 12);
+    c.step(input({ jump: true })); // press + release before landing
+    let maxVyAfter = -Infinity;
+    for (let i = 0; i < 20; i++) {
+      c.step(IDLE_INPUT);
+      maxVyAfter = Math.max(maxVyAfter, c.velocity.y);
+    }
+    expect(maxVyAfter).toBeGreaterThan(40); // buffered jump fired
+  });
+
+  it('camera follow smoothing lags then converges; zoom eases', () => {
+    const c = world();
+    settle(c);
+    const cam = new ThirdPersonCamera();
+    cam.pitch = 0;
+    const p0 = cam.update(c.position, c.colliders, 1 / 60);
+    // Avatar teleports 10 studs forward; camera target must lag
+    // (not rigid) yet converge, pullback never penetrates.
+    c.position = { x: 0, y: 2.5, z: 2 };
+    const p1 = cam.update(c.position, c.colliders, 1 / 60);
+    expect(p0.z - p1.z).toBeGreaterThan(0);
+    expect(p0.z - p1.z).toBeLessThan(10);
+    let p = p1;
+    for (let i = 0; i < 180; i++) p = cam.update(c.position, c.colliders, 1 / 60);
+    expect(p.z).toBeCloseTo(2 + 14, 2); // behind avatar at distance
+    cam.zoom(600); // desired grows, eased not instant
+    const before = cam.currentDistance;
+    cam.update(c.position, c.colliders, 1 / 60);
+    expect(cam.currentDistance).toBeGreaterThan(before);
+    expect(cam.currentDistance).toBeLessThan(cam.distance);
   });
 });

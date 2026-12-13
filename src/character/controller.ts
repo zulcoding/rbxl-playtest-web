@@ -2,7 +2,7 @@ import type { PlaytestBundle } from '../bundle/validateBundle';
 import { getBoolean } from '../render/typed';
 import {
   avatarBox, colliderBounds, collidersFromBundle, expand, overlaps, vec3,
-  type Aabb, type Collider, type Vec3,
+  wedgeSurfaceY, type Aabb, type Collider, type Vec3,
 } from './aabb';
 
 /**
@@ -14,8 +14,9 @@ import {
  * Roblox constants: Gravity 196.2 studs/s^2, WalkSpeed 16 studs/s,
  * JumpHeight 7.2 studs -> jump velocity sqrt(2*g*h) ~= 53.15 studs/s.
  * Resolution is axis-separated Y first, then X, then Z (Gemini Neon
- * gate). No step-up assist, no coyote time, no slope climbing: stairs
- * and slopes are jumped, not auto-climbed (ADR-0006, honest v1 limit).
+ * gate). P1 (ADR-0014): step-up assist, wedge slope ground snap,
+ * coyote time + jump buffer — movement feel closer to Roblox
+ * Humanoid while colliders stay AABB (wedge surface excepted).
  */
 
 export const GRAVITY = 196.2;
@@ -35,6 +36,13 @@ export const AVATAR_HALF: Vec3 = vec3(AVATAR_SIZE.x / 2, AVATAR_SIZE.y / 2, AVAT
  *  clear separation — standing on an edge cannot flicker events. */
 export const TOUCH_ENTER_EPS = 0.02;
 export const TOUCH_EXIT_EPS = 0.12;
+/** P1 step-up: 1-stud stairs climb without jump; a 1.5-stud pad
+ *  still blocks (no bypassing low barriers taller than a step). */
+export const STEP_UP_HEIGHT = 1.25;
+/** P1 coyote: jump still fires this long after leaving ground. */
+export const COYOTE_TIME = 0.1;
+/** P1 jump buffer: a press this long before landing fires on land. */
+export const JUMP_BUFFER_TIME = 0.12;
 
 export interface CharacterInput {
   /** -1..1, +1 = forward (away from camera). */
@@ -118,6 +126,9 @@ export class CharacterController {
   onTouch: ((event: TouchEvent) => void) | null = null;
 
   private accumulator = 0;
+  private coyoteTimer = 0;
+  private jumpBufferTimer = 0;
+  private prevJump = false;
   private touching = new Set<string>();
   /** Nama part saat Touched, supaya TouchEnded tetap bernama benar
    *  walau collider-nya sudah dicabut (Destroy/reparent). */
@@ -152,6 +163,8 @@ export class CharacterController {
     this.position = { ...position };
     this.velocity = vec3();
     this.grounded = false;
+    this.coyoteTimer = 0;
+    this.jumpBufferTimer = 0;
   }
 
   respawn(): void {
@@ -161,6 +174,8 @@ export class CharacterController {
     this.position = { ...this.spawn.position };
     this.velocity = vec3();
     this.grounded = false;
+    this.coyoteTimer = 0;
+    this.jumpBufferTimer = 0;
     this.respawnCount++;
   }
 
@@ -207,12 +222,18 @@ export class CharacterController {
       this.facingYaw += Math.max(-maxTurn, Math.min(maxTurn, delta));
     }
 
-    // Jump only from grounded — no coyote time, no air jump. Holding
-    // jump re-jumps on landing (Roblox-like); pressing mid-air after
-    // walking off an edge does nothing until grounded again.
-    if (input.jump && this.grounded) {
+    // P1 jump: grounded or coyote window; a fresh press is buffered
+    // so pressing just before landing fires on touchdown. Holding
+    // jump re-jumps on landing (Roblox-like). Pressing mid-air
+    // after the coyote window does nothing (no double jump).
+    if (input.jump && !this.prevJump) this.jumpBufferTimer = JUMP_BUFFER_TIME;
+    this.prevJump = input.jump;
+    const canJump = this.grounded || this.coyoteTimer > 0;
+    if (canJump && (input.jump || this.jumpBufferTimer > 0)) {
       this.velocity.y = Math.sqrt(2 * GRAVITY * Math.max(this.jumpHeight, 0));
       this.grounded = false;
+      this.coyoteTimer = 0;
+      this.jumpBufferTimer = 0;
     }
     // Velocity-Verlet Y integration: dy = vy*dt - g*dt^2/2 keeps the
     // discrete jump apex at JumpHeight 7.2 (semi-implicit Euler
@@ -220,21 +241,188 @@ export class CharacterController {
     const dy = this.velocity.y * dt - 0.5 * GRAVITY * dt * dt;
     this.velocity.y = Math.max(this.velocity.y - GRAVITY * dt, -MAX_FALL_SPEED);
 
+    const wasGrounded = this.grounded;
+    const prevFeet = this.position.y - AVATAR_HALF.y;
     // Axis-separated resolution: Y, then X, then Z.
     this.moveAxis('y', dy);
-    this.moveAxis('x', this.velocity.x * dt);
-    this.moveAxis('z', this.velocity.z * dt);
+    // Landing on a wedge slope: Y resolution skips walkable wedges
+    // (their AABB top would float the avatar); snap feet to the
+    // surface when falling onto it from above.
+    if (!this.grounded && this.velocity.y <= 0) {
+      const surface = this.wedgeGroundY();
+      const feet = this.position.y - AVATAR_HALF.y;
+      if (surface !== null && feet <= surface + 1e-4 && prevFeet >= surface - STEP_UP_HEIGHT) {
+        this.position.y = surface + AVATAR_HALF.y;
+        this.velocity.y = 0;
+        this.grounded = true;
+      }
+    }
+    // Standing at a tread edge: Y probe can miss support for one
+    // tick (footprint exactly at the edge); still grounded for
+    // horizontal + snap unless actually jumping upward.
+    const groundedBeforeHorizontal =
+      this.grounded || (wasGrounded && this.velocity.y <= 0);
+    this.moveHorizontal('x', this.velocity.x * dt, groundedBeforeHorizontal);
+    this.moveHorizontal('z', this.velocity.z * dt, groundedBeforeHorizontal);
+    // Ground snap (P1): while grounded, follow stairs down and
+    // wedge slopes up/down within step range instead of bouncing
+    // airborne each tread. Snap only to a support that leaves the
+    // avatar overlap-free (headroom checked).
+    if (groundedBeforeHorizontal && this.velocity.y <= 0) {
+      this.snapToGround(prevFeet);
+    }
     // Y sets grounded before horizontal movement, so walking off a
-    // ledge this tick would leave a stale grounded=true and the next
-    // tick's jump check (which runs before Y) would air-jump.
-    // Revalidate: grounded stands only if support still overlaps
-    // under the avatar after the X/Z move.
+    // ledge this tick would leave a stale grounded=true. Revalidate:
+    // grounded stands only if support still overlaps under the
+    // avatar after the X/Z move (wedge surface counts).
     if (this.grounded && !this.hasSupport()) this.grounded = false;
+    // Coyote starts the tick ground is lost without jumping.
+    if (wasGrounded && !this.grounded && this.velocity.y <= 0) {
+      this.coyoteTimer = COYOTE_TIME;
+    } else if (this.grounded) {
+      this.coyoteTimer = COYOTE_TIME;
+    } else {
+      this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+    }
+    this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
 
     if (this.position.y < this.killY) {
       this.respawn();
     }
     this.updateTouched();
+  }
+
+  /** Highest walkable wedge surface under the avatar center. */
+  private wedgeGroundY(): number | null {
+    let best: number | null = null;
+    for (const collider of this.colliders) {
+      if (!collider.canCollide || !collider.wedge) continue;
+      const y = wedgeSurfaceY(collider, this.position.x, this.position.z);
+      if (y !== null && (best === null || y > best)) best = y;
+    }
+    return best;
+  }
+
+  /** Wedge surface sampled across the footprint (entering a ramp:
+   *  the front edge is on the slope before the center is). */
+  private wedgeFootprintY(): number | null {
+    let best: number | null = null;
+    for (const dx of [-0.9, 0, 0.9]) {
+      for (const dz of [-0.9, 0, 0.9]) {
+        for (const collider of this.colliders) {
+          if (!collider.canCollide || !collider.wedge) continue;
+          const y = wedgeSurfaceY(
+            collider, this.position.x + dx, this.position.z + dz,
+          );
+          if (y !== null && (best === null || y > best)) best = y;
+        }
+      }
+    }
+    return best;
+  }
+
+  /** True when a walkable wedge surface at the avatar center is
+   *  within step range of the feet: horizontal AABB blocking is
+   *  skipped and ground snap puts feet on the slope. The high back
+   *  face (surface far above feet) still blocks like a wall. */
+  private wedgeWalkableHere(feet: number): boolean {
+    const surface = this.wedgeFootprintY();
+    return surface !== null && surface <= feet + STEP_UP_HEIGHT + 1e-4;
+  }
+
+  private overlapsAnyCollider(): boolean {
+    const feet = this.position.y - AVATAR_HALF.y;
+    for (const collider of this.colliders) {
+      if (!collider.canCollide) continue;
+      if (!overlaps(this.box, collider.box)) continue;
+      // Standing on a walkable slope: AABB overlap is expected.
+      if (collider.wedge && this.wedgeWalkableHere(feet)) continue;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Horizontal move with P1 step-up: if blocked while grounded,
+   * retry lifted by STEP_UP_HEIGHT and settle onto the step top.
+   * Failure restores the plain blocked result (wall-slide on the
+   * other axis is unaffected: axes resolve independently).
+   */
+  private moveHorizontal(axis: 'x' | 'z', delta: number, grounded: boolean): void {
+    if (delta === 0) return;
+    const start = { ...this.position };
+    this.moveAxis(axis, delta);
+    const moved = Math.abs(this.position[axis] - start[axis]);
+    if (!grounded || moved >= Math.abs(delta) - 1e-9) return;
+    const blocked = { ...this.position };
+    // Retry from start, lifted.
+    this.position = { ...start, y: start.y + STEP_UP_HEIGHT };
+    if (this.overlapsAnyCollider()) {
+      this.position = blocked;
+      return;
+    }
+    this.moveAxis(axis, delta);
+    if (Math.abs(this.position[axis] - start[axis]) <= moved + 1e-9) {
+      this.position = blocked;
+      return;
+    }
+    // Settle: highest support top in (startFeet, startFeet+step].
+    const startFeet = start.y - AVATAR_HALF.y;
+    const support = this.highestSupport(startFeet + 1e-4, startFeet + STEP_UP_HEIGHT + 1e-4);
+    if (support === null) {
+      this.position = blocked;
+      return;
+    }
+    this.position.y = support + AVATAR_HALF.y;
+    if (this.overlapsAnyCollider()) {
+      this.position = blocked;
+      return;
+    }
+    this.grounded = true;
+    this.velocity.y = 0;
+  }
+
+  /** Highest ground top (box top or wedge surface) under the
+   *  avatar footprint within [minY, maxY]. */
+  private highestSupport(minY: number, maxY: number): number | null {
+    const b = this.box;
+    let best: number | null = null;
+    const consider = (y: number) => {
+      if (y >= minY && y <= maxY && (best === null || y > best)) best = y;
+    };
+    for (const collider of this.colliders) {
+      if (!collider.canCollide) continue;
+      if (collider.wedge) {
+        const y = wedgeSurfaceY(collider, this.position.x, this.position.z);
+        if (y !== null) consider(y);
+        continue;
+      }
+      const inside = b.min.x < collider.box.max.x && b.max.x > collider.box.min.x &&
+        b.min.z < collider.box.max.z && b.max.z > collider.box.min.z;
+      if (inside) consider(collider.box.max.y);
+    }
+    return best;
+  }
+
+  private snapToGround(prevFeet: number): void {
+    const support = this.highestSupport(
+      prevFeet - STEP_UP_HEIGHT - 1e-4,
+      prevFeet + STEP_UP_HEIGHT + 1e-4,
+    );
+    if (support === null) return;
+    const feet = this.position.y - AVATAR_HALF.y;
+    if (Math.abs(support - feet) < 1e-9) {
+      this.grounded = true;
+      return;
+    }
+    const before = { ...this.position };
+    this.position.y = support + AVATAR_HALF.y;
+    if (this.overlapsAnyCollider()) {
+      this.position = before;
+      return;
+    }
+    this.grounded = true;
+    if (this.velocity.y < 0) this.velocity.y = 0;
   }
 
   private moveAxis(axis: 'x' | 'y' | 'z', delta: number): void {
@@ -247,6 +435,10 @@ export class CharacterController {
     for (const collider of this.colliders) {
       if (!collider.canCollide) continue;
       if (!overlaps(this.box, collider.box)) continue;
+      // P1 slope: walkable wedge surface replaces its AABB for
+      // collision (ground snap / landing snap handle the feet).
+      if (collider.wedge &&
+          this.wedgeWalkableHere(this.position.y - AVATAR_HALF.y)) continue;
       if (delta > 0) {
         // Moving positive: stop at the collider's min face.
         this.position[axis] = collider.box.min[axis] - AVATAR_HALF[axis];
@@ -269,6 +461,11 @@ export class CharacterController {
     const b = this.box;
     for (const collider of this.colliders) {
       if (!collider.canCollide) continue;
+      if (collider.wedge) {
+        const y = wedgeSurfaceY(collider, this.position.x, this.position.z);
+        if (y !== null && Math.abs(y - feet) <= 1e-4) return true;
+        continue;
+      }
       if (Math.abs(collider.box.max.y - feet) > 1e-4) continue;
       if (b.min.x < collider.box.max.x && b.max.x > collider.box.min.x &&
           b.min.z < collider.box.max.z && b.max.z > collider.box.min.z) {
