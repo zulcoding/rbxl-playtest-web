@@ -33,3 +33,10 @@ luau-web bundles a fork of the official Luau
 (https://github.com/luau-lang/luau), also MIT licensed
 (Copyright (c) 2019-2025 Roblox Corporation; Lua portions
 Copyright (c) 1994-2019 Lua.org, PUC-Rio).
+
+## three 0.187.0
+
+JavaScript 3D library (WebGLRenderer, OrbitControls, OBJ/GLTF
+loaders). https://github.com/mrdoob/three.js — MIT License,
+Copyright (c) 2010-2026 three.js authors. Full license text ships
+in the npm package (`node_modules/three/LICENSE`).

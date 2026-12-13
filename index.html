@@ -3,18 +3,27 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>rbxl-playtest-web — T02 Scheduler</title>
+    <title>rbxl-playtest-web — T04 Proxy Renderer</title>
     <style>
-      body { font-family: ui-monospace, monospace; margin: 2rem; background: #111; color: #eee; }
-      #output { white-space: pre-wrap; border: 1px solid #444; padding: 1rem; min-height: 8rem; }
-      .error { color: #ff7b72; }
-      .warn { color: #e3b341; }
+      html, body { margin: 0; height: 100%; font-family: ui-monospace, monospace; background: #0e1620; color: #eee; }
+      #app { display: flex; flex-direction: column; height: 100%; }
+      header { padding: 0.6rem 1rem; }
+      header h1 { font-size: 1.05rem; margin: 0; }
+      header p { margin: 0.2rem 0 0; color: #b9c9d6; font-size: 0.85rem; }
+      #view { flex: 1; min-height: 0; }
+      #view canvas { display: block; }
+      #panel { white-space: pre-wrap; border-top: 1px solid #33475c; padding: 0.6rem 1rem; font-size: 0.78rem; max-height: 11rem; overflow: auto; background: #111c28; }
     </style>
   </head>
   <body>
-    <h1>rbxl-playtest-web — T02</h1>
-    <p>Scheduler murni Luau (task/Signal) di balik ILuauEngine. Output:</p>
-    <div id="output">memuat…</div>
+    <div id="app">
+      <header>
+        <h1>rbxl-playtest-web — T04 Proxy Renderer</h1>
+        <p>Bundle fixture CFrame eksplisit · drag orbit · scroll zoom · three@0.187.0 WebGLRenderer</p>
+      </header>
+      <div id="view"></div>
+      <div id="panel">memuat…</div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

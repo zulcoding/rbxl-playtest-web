@@ -17,3 +17,7 @@ assets-local/
 # Tooling
 *.log
 .DS_Store
+
+# T04 fixture mesh is source, not exporter output
+!test/fixtures/assets-local/
+!test/fixtures/assets-local/star.obj

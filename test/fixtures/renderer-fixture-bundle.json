@@ -1,0 +1,1068 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "RendererFixture",
+    "exportedAt": "1970-01-01T00:00:00Z",
+    "exporterVersion": "fixture-generator-1",
+    "sourceRbxl": "explicit-CFrame fixture (tools/fixtures/make-renderer-fixture.mjs)"
+  },
+  "instances": [
+    {
+      "id": "game",
+      "className": "DataModel",
+      "name": "DataModel",
+      "parentId": null
+    },
+    {
+      "id": "game/workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": "game"
+    },
+    {
+      "id": "game/lighting",
+      "className": "Lighting",
+      "name": "Lighting",
+      "parentId": "game",
+      "properties": {
+        "Brightness": 2,
+        "ClockTime": 14.5
+      }
+    },
+    {
+      "id": "game/workspace/terrain",
+      "className": "Terrain",
+      "name": "Terrain",
+      "parentId": "game/workspace"
+    },
+    {
+      "id": "game/startergui",
+      "className": "StarterGui",
+      "name": "StarterGui",
+      "parentId": "game"
+    },
+    {
+      "id": "game/startergui/spikehud",
+      "className": "ScreenGui",
+      "name": "SpikeHud",
+      "parentId": "game/startergui"
+    },
+    {
+      "id": "game/serverscriptservice",
+      "className": "ServerScriptService",
+      "name": "ServerScriptService",
+      "parentId": "game"
+    },
+    {
+      "id": "game/serverscriptservice/spikeserver",
+      "className": "Script",
+      "name": "SpikeServer",
+      "parentId": "game/serverscriptservice"
+    },
+    {
+      "id": "game/workspace/baseplate",
+      "className": "Part",
+      "name": "Baseplate",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -14,
+              0.5,
+              -12
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            30,
+            1,
+            18
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35,
+            0.75,
+            0.4
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Grass"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/coinpad",
+      "className": "Part",
+      "name": "CoinPad",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -20,
+              1.25,
+              -12
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4,
+            0.5,
+            4
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.75,
+            0.1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Neon"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/coinpad/collectprompt",
+      "className": "ProximityPrompt",
+      "name": "CollectPrompt",
+      "parentId": "game/workspace/coinpad",
+      "properties": {
+        "ActionText": "Ambil koin",
+        "ObjectText": "CoinPad"
+      }
+    },
+    {
+      "id": "game/workspace/signpost",
+      "className": "Part",
+      "name": "SignPost",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -8,
+              4,
+              -14
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            6,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.55,
+            0.35,
+            0.2
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Wood"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/signboard",
+      "className": "Part",
+      "name": "SignBoard",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -8,
+              6.5,
+              -14
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            2,
+            0.4
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.85,
+            0.3
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "WoodPlanks"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/signboard/boardweld",
+      "className": "WeldConstraint",
+      "name": "BoardWeld",
+      "parentId": "game/workspace/signboard",
+      "properties": {
+        "Part0": {
+          "$type": "Ref",
+          "value": "game/workspace/signpost"
+        },
+        "Part1": {
+          "$type": "Ref",
+          "value": "game/workspace/signboard"
+        }
+      }
+    },
+    {
+      "id": "game/workspace/spawnlocation",
+      "className": "SpawnLocation",
+      "name": "SpawnLocation",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              2,
+              0.5,
+              -12
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            1,
+            6
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.2,
+            0.6,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Plastic"
+          }
+        },
+        "Neutral": true
+      }
+    },
+    {
+      "id": "game/workspace/shapeblock",
+      "className": "Part",
+      "name": "ShapeBlock",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -25,
+              2.5,
+              8
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            5,
+            5,
+            5
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.85,
+            0.6,
+            0.35
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Wood"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/shapeball",
+      "className": "Part",
+      "name": "ShapeBall",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -17,
+              2.5,
+              8
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            5,
+            5,
+            5
+          ]
+        },
+        "Shape": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PartType",
+            "name": "Ball"
+          }
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.85,
+            0.2
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Neon"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/shapecylinder",
+      "className": "Part",
+      "name": "ShapeCylinder",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -8.5,
+              2.2,
+              8
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            8,
+            4.4,
+            4.4
+          ]
+        },
+        "Shape": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PartType",
+            "name": "Cylinder"
+          }
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.75,
+            0.8,
+            0.85
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Metal"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/shapewedge",
+      "className": "Part",
+      "name": "ShapeWedge",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              2.5,
+              8
+            ],
+            "rotation": [
+              -1,
+              0,
+              1.2246467991473532e-16,
+              0,
+              1,
+              0,
+              -1.2246467991473532e-16,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            5,
+            7
+          ]
+        },
+        "Shape": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PartType",
+            "name": "Wedge"
+          }
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.9,
+            0.45,
+            0.35
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Brick"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/shapecornerwedge",
+      "className": "CornerWedgePart",
+      "name": "ShapeCornerWedge",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              8,
+              2.5,
+              8
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            5,
+            5,
+            5
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.95,
+            0.93,
+            0.9
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Marble"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/shapeglass",
+      "className": "Part",
+      "name": "ShapeGlass",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              15,
+              3,
+              8
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4,
+            6,
+            4
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.6,
+            0.85,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Glass"
+          }
+        },
+        "Transparency": 0.25
+      }
+    },
+    {
+      "id": "game/workspace/tiltedblock",
+      "className": "Part",
+      "name": "TiltedBlock",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              22,
+              3.2,
+              -2
+            ],
+            "rotation": [
+              0.8660254037844387,
+              -0.49999999999999994,
+              0,
+              0.49999999999999994,
+              0.8660254037844387,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            2,
+            4
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.8,
+            0.8,
+            0.78
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Concrete"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/starmesh",
+      "className": "MeshPart",
+      "name": "StarMesh",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              23,
+              3.5,
+              9
+            ],
+            "rotation": [
+              0.9396926207859084,
+              0,
+              -0.3420201433256687,
+              0,
+              1,
+              0,
+              0.3420201433256687,
+              0,
+              0.9396926207859084
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            6,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.8,
+            0.25
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Metal"
+          }
+        },
+        "MeshId": "rbxassetid://fixture-star"
+      }
+    },
+    {
+      "id": "game/workspace/placeholdermesh",
+      "className": "MeshPart",
+      "name": "PlaceholderMesh",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              12,
+              2,
+              -11
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4,
+            4,
+            4
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.3,
+            0.9
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        },
+        "MeshId": "rbxassetid://fixture-missing"
+      }
+    },
+    {
+      "id": "game/workspace/coinpad/sparkles",
+      "className": "ParticleEmitter",
+      "name": "Sparkles",
+      "parentId": "game/workspace/coinpad"
+    },
+    {
+      "id": "game/workspace/targetref",
+      "className": "ObjectValue",
+      "name": "TargetRef",
+      "parentId": "game/workspace",
+      "properties": {
+        "Value": {
+          "$type": "Ref",
+          "value": "game/workspace/coinpad"
+        }
+      }
+    }
+  ],
+  "scripts": [
+    {
+      "instanceId": "game/serverscriptservice/spikeserver",
+      "runContext": "server",
+      "source": "-- fixture script (not run by renderer)\nprint(\"halo\")\n"
+    }
+  ],
+  "assets": [
+    {
+      "assetId": "rbxassetid://fixture-star",
+      "kind": "mesh",
+      "placeholder": false,
+      "localPath": "assets-local/star.obj"
+    },
+    {
+      "assetId": "rbxassetid://fixture-missing",
+      "kind": "mesh",
+      "placeholder": true
+    }
+  ],
+  "terrainProxy": {
+    "cellSize": 8.5,
+    "bounds": {
+      "min": [
+        -34,
+        0,
+        -25.5
+      ],
+      "max": [
+        34,
+        3,
+        25.5
+      ]
+    },
+    "heights": [
+      [
+        2.5,
+        2,
+        1.5,
+        1,
+        1,
+        1.5,
+        2,
+        2.5,
+        2.5
+      ],
+      [
+        1.2,
+        0.8,
+        0.4,
+        0,
+        0,
+        0,
+        0.4,
+        0.8,
+        1.2
+      ],
+      [
+        0.6,
+        0.3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0.3,
+        0.6
+      ],
+      [
+        0.4,
+        0.2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0.2,
+        0.4
+      ],
+      [
+        0.6,
+        0.3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0.3,
+        0.6
+      ],
+      [
+        1.2,
+        0.8,
+        0.4,
+        0,
+        0,
+        0,
+        0.4,
+        0.8,
+        1.2
+      ],
+      [
+        2.5,
+        2,
+        1.5,
+        1,
+        1,
+        1.5,
+        2,
+        2.5,
+        2.5
+      ]
+    ],
+    "materials": [
+      [
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass"
+      ],
+      [
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass"
+      ],
+      [
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass"
+      ],
+      [
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass"
+      ],
+      [
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass"
+      ],
+      [
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass"
+      ],
+      [
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass",
+        "Grass"
+      ]
+    ]
+  },
+  "warnings": []
+}
