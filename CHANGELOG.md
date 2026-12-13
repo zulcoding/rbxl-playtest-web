@@ -15,7 +15,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   draw call nyata `renderer.info` di panel. Benchmark headless
   SwiftShader Desa/Mancing/Kebun di ADR-0013; baseline GPU laptop
   belum terverifikasi. Bentuk objek tetap, degradasi kualitas saja.
-  208 tests.
+  Fix loop 1 Dot PR#27 (84): slot lama destroy/promosi diputus dari
+  handle culling (tidak muncul lagi saat kamera dekat), kandidat
+  dievaluasi ulang saat dirty CFrame/Size walau kamera diam
+  (termasuk membesar >=2 stud keluar kandidat), radius perluasan
+  boundingSphere chunk dari setengah diagonal ukuran part (wedge
+  besar tidak ter-cull di tepi frustum). 213 tests.
 
 - T11 GreenVillage E2E (ADR-0012, gap `docs/t11-gap-fidelity.md`):
   isolasi per-script (compile chunk terpisah; script syntax-error

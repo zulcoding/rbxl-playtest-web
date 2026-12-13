@@ -20,6 +20,14 @@ culling, dan draw call hanya aproksimasi hitungan scene graph.
   tersembunyi dan tampil di posisi baru. Ini degradasi kualitas
   jarak jauh yang diizinkan Rizky — bentuk/siluet objek tidak
   berubah.
+- **Fix loop 1 (Dot PR#27, 84)**: destroy/promosi memutus referensi
+  slot lama di handle (`severInstancedRef`) supaya slot ter-cull
+  tidak hidup lagi saat kamera mendekat; kandidat dievaluasi ulang
+  pada dirty CFrame/Size terhadap kamera cek terakhir walau kamera
+  diam, dan part yang membesar >= 2 stud keluar dari kandidat;
+  perluasan boundingSphere chunk memakai setengah diagonal ukuran
+  efektif part (wedge exact-Size shapeScale-nya 1, dulu sphere
+  hanya meluas +1 dan wedge besar bisa ter-cull di tepi frustum).
 - **LOD segmen** geometri instanced: Ball 20x14 -> 12x9, Cylinder
   20 -> 12 segmen. Desa punya 2.045 Ball; segitiga frame headless
   2.009.152 -> 836.576, Mancing 372.384 -> 146.664, Kebun

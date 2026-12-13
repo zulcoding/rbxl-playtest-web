@@ -739,10 +739,18 @@ function writeInstanceMatrix(ref: InstancedRef, handle: THREE.Object3D): void {
   ref.mesh.setMatrixAt(ref.index, matrix);
   ref.mesh.instanceMatrix.needsUpdate = true;
   // Perluas boundingSphere chunk agar frustum culling tidak membuang
-  // part yang dirty-move keluar sel asalnya (V1).
+  // part yang dirty-move keluar sel asalnya (V1). Radius dari
+  // setengah diagonal ukuran efektif part, BUKAN shapeScale: wedge
+  // shapeScale-nya (1,1,1) karena geometrinya exact-Size, jadi
+  // wedge besar dulu hanya memperluas sphere +1 stud dan chunk-nya
+  // bisa ter-cull padahal badan wedge masih di tepi frustum
+  // (Dot PR#27 P2).
   const sphere = ref.mesh.boundingSphere;
   if (sphere) {
-    const r = Math.max(scale.x, scale.y, scale.z);
+    const base = handle.userData.baseSize as THREE.Vector3 | undefined;
+    const r = base
+      ? 0.5 * Math.hypot(base.x * handle.scale.x, base.y * handle.scale.y, base.z * handle.scale.z)
+      : Math.max(scale.x, scale.y, scale.z);
     const d = sphere.center.distanceTo(handle.position) + r;
     if (d > sphere.radius) sphere.radius = d;
   }
@@ -765,7 +773,15 @@ export function updateDistanceCulling(
   let culled = 0;
   for (const handle of handles) {
     const ref = handle.userData.instancedRef as InstancedRef | undefined;
-    if (!ref) continue;
+    // Tanpa ref = slot sudah diputus (destroy/promosi); tanpa flag
+    // kandidat = part membesar >= 2 stud, bukan part kecil lagi.
+    if (!ref || !handle.userData.distanceCullCandidate) continue;
+    // Posisi kamera cek terakhir disimpan per handle: dirty
+    // CFrame/Size mengevaluasi ulang kandidat terhadap kamera ini
+    // walau kamera diam (cek berkala hanya saat kamera bergerak).
+    const lastCam = (handle.userData.lastCullCameraPosition ??=
+      new THREE.Vector3()) as THREE.Vector3;
+    lastCam.copy(cameraPosition);
     const dist = handle.position.distanceTo(cameraPosition);
     if (!handle.userData.distanceCulled && dist > farDistance) {
       handle.userData.distanceCulled = true;
@@ -786,6 +802,23 @@ function hideInstance(ref: InstancedRef): void {
 }
 
 /**
+ * Putuskan handle dari slot instanced-nya selamanya (destroy /
+ * promosi): slot diskala-nol DAN referensi di handle dihapus.
+ * Handle lama masih ada di distanceCullHandles; tanpa pemutusan
+ * ini, part kecil yang ter-cull lalu di-destroy/dipromosikan akan
+ * MUNCUL LAGI sebagai duplikat saat kamera mendekat dan
+ * updateDistanceCulling menulis ulang slot lamanya (Dot PR#27 P1).
+ */
+function severInstancedRef(handle: THREE.Object3D): void {
+  const ref = handle.userData.instancedRef as InstancedRef | undefined;
+  if (ref) hideInstance(ref);
+  delete handle.userData.instancedRef;
+  delete handle.userData.distanceCulled;
+  delete handle.userData.distanceCullCandidate;
+  delete handle.userData.lastCullCameraPosition;
+}
+
+/**
  * Promote an instanced part to a real individual Mesh (dirty change
  * that instance slots cannot express). Preserves transform, scale
  * ratio, baseSize and the handle's own material; the slot is hidden
@@ -798,7 +831,7 @@ function promoteInstanced(
   handle: THREE.Mesh,
 ): THREE.Mesh {
   const ref = handle.userData.instancedRef as InstancedRef;
-  hideInstance(ref);
+  severInstancedRef(handle);
   const baseSize = handle.userData.baseSize as THREE.Vector3;
   const mesh = new THREE.Mesh(geometryForShape(ref.shapeName, baseSize).geometry, handle.material);
   mesh.position.copy(handle.position);
@@ -848,9 +881,11 @@ export function applyDirtyToScene(
         if (obj) {
           const ref = obj.userData.instancedRef as InstancedRef | undefined;
           if (ref) {
-            // Slot disembunyikan; geometry/material grup tetap dipakai
-            // instance lain, jangan di-dispose.
-            hideInstance(ref);
+            // Slot disembunyikan + referensi diputus (handle lama di
+            // distanceCullHandles tidak boleh menghidupkannya lagi);
+            // geometry/material grup tetap dipakai instance lain,
+            // jangan di-dispose.
+            severInstancedRef(obj);
           } else {
             obj.removeFromParent();
             disposeScene(obj);
@@ -948,6 +983,36 @@ export function applyDirtyToScene(
         }
       }
       if (ref && ((CFrame && applies('CFrame')) || (Size && applies('Size')))) {
+        // Evaluasi ulang kandidat distance culling saat CFrame/Size
+        // berubah (Dot PR#27 P2): cek berkala hanya jalan bila
+        // kamera bergerak, jadi part yang pindah 200 -> 10 stud
+        // saat kamera diam dulu tetap tersembunyi. Ukuran efektif
+        // membesar >= 2 stud = bukan part kecil lagi, tampilkan
+        // permanen; selain itu nilai jarak ke kamera cek terakhir
+        // dengan histeresis yang sama.
+        if (obj.userData.distanceCullCandidate) {
+          const base = obj.userData.baseSize as THREE.Vector3 | undefined;
+          const maxDim = base
+            ? Math.max(
+              Math.abs(base.x * obj.scale.x),
+              Math.abs(base.y * obj.scale.y),
+              Math.abs(base.z * obj.scale.z))
+            : 0;
+          if (maxDim >= 2) {
+            delete obj.userData.distanceCullCandidate;
+            obj.userData.distanceCulled = false;
+          } else {
+            const lastCam = obj.userData.lastCullCameraPosition as
+              THREE.Vector3 | undefined;
+            if (!lastCam) {
+              obj.userData.distanceCulled = false;
+            } else {
+              const dist = obj.position.distanceTo(lastCam);
+              if (dist > 150) obj.userData.distanceCulled = true;
+              else if (dist < 140) obj.userData.distanceCulled = false;
+            }
+          }
+        }
         writeInstanceMatrix(ref, obj);
       }
       if (
