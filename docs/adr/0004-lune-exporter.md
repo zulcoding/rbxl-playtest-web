@@ -96,3 +96,31 @@ Temuan probe T03 yang menentukan desain:
   asli tetap tidak di-commit (`.gitignore`).
 - `terrainProxy` tetap `null` dari exporter; Terrain memicu warning
   cut-list, proxy datang dari sumber generasi (T04/T11).
+
+## Addendum — Dot PR #4 fix loop 1 (86/100)
+
+Dua bug blocking dari review Dot, direproduksi dulu dengan
+`tools/exporter/test-exporter.luau` (tes regresi lokal; Lune tetap
+tidak di CI) sebelum diperbaiki:
+
+- **Tabrakan id sibling**: pencatatan hanya id dasar membuat sibling
+  `Part`, `Part`, `Part-2` menghasilkan `part`, `part-2`, `part-2`
+  duplikat dan ekspor valid diabort cek semantik. Sekarang setiap id
+  final ditandai terpakai dan suffix dicari sampai unik:
+  `part`, `part-2`, `part-2-2`. Ref ObjectValue ke tiap sibling
+  terverifikasi menunjuk id yang benar; ekspor deterministik dua run
+  byte-identical; fixture SpikeGame tidak berubah.
+- **Attribute vs marker JSON**: marker writer lama berupa data key
+  (`__isNull`/`__isArray`) sehingga attribute pengguna bernama sama
+  mengubah seluruh attributes jadi `null` atau crash. Marker sekarang
+  berbasis identitas: sentinel `NULL` dibandingkan dengan `==` dan
+  item array disimpan di bawah unique table key, di luar data key
+  pengguna. Attribute `__isNull`, `__isArray`, `items`, dan attribute
+  normal terverifikasi utuh sesudah ekspor + baca ulang JSON.
+
+Perintah tes lokal (dari root repo):
+`lune run tools/exporter/test-exporter.luau -- [lune-binary]`.
+Bundle edge-case gabungan hasil ekspor disimpan sebagai
+`test/fixtures/exporter-edge-cases-bundle.json`
+(`--write-fixture` pada script yang sama) sehingga CI memvalidasi
+bentuknya terhadap skema + validator semantik TS via vitest.
