@@ -1,0 +1,213 @@
+{
+  "assets": [
+    {
+      "assetId": "rbxassetid://123",
+      "kind": "mesh",
+      "localPath": "assets-local/pad.mesh",
+      "placeholder": false
+    },
+    {
+      "assetId": "rbxassetid://456",
+      "kind": "image",
+      "placeholder": true
+    }
+  ],
+  "instances": [
+    {
+      "className": "Workspace",
+      "id": "workspace",
+      "name": "Workspace",
+      "parentId": null
+    },
+    {
+      "attributes": {
+        "QuestId": "q1"
+      },
+      "className": "Part",
+      "id": "part-1",
+      "name": "Pad",
+      "parentId": "workspace",
+      "properties": {
+        "Anchored": true,
+        "BrickColor": {
+          "$type": "BrickColor",
+          "value": 194
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              1,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.5,
+            0
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Plastic"
+          }
+        },
+        "Position": {
+          "$type": "Vector3",
+          "value": [
+            0,
+            1,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4,
+            1,
+            4
+          ]
+        }
+      },
+      "tags": [
+        "quest"
+      ]
+    },
+    {
+      "className": "Frame",
+      "id": "gui-1",
+      "name": "Hud",
+      "parentId": "workspace",
+      "properties": {
+        "AnchorPoint": {
+          "$type": "Vector2",
+          "value": [
+            0.5,
+            0
+          ]
+        },
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0.5,
+            0,
+            0,
+            10
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            200,
+            0,
+            50
+          ]
+        }
+      }
+    },
+    {
+      "attributes": {
+        "QuestId": "q1"
+      },
+      "className": "Part",
+      "id": "part-1",
+      "name": "Pad",
+      "parentId": "workspace",
+      "properties": {
+        "Anchored": true,
+        "BrickColor": {
+          "$type": "BrickColor",
+          "value": 194
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              1,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.5,
+            0
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Plastic"
+          }
+        },
+        "Position": {
+          "$type": "Vector3",
+          "value": [
+            0,
+            1,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4,
+            1,
+            4
+          ]
+        }
+      },
+      "tags": [
+        "quest"
+      ]
+    }
+  ],
+  "meta": {
+    "exportedAt": "2026-12-13T09:00:00Z",
+    "exporterVersion": "0.1.0",
+    "gameName": "FixtureGame",
+    "sourceRbxl": "fixture.rbxl"
+  },
+  "schemaVersion": 1,
+  "scripts": [
+    {
+      "instanceId": "part-1",
+      "runContext": "server",
+      "source": "print('fixture')"
+    }
+  ],
+  "terrainProxy": null
+}
