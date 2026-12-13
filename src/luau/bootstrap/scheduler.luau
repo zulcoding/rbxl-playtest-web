@@ -12,10 +12,16 @@
 -- engine dibuat; env luau-web readonly sesudah create).
 --
 -- Urutan resume deterministik:
---   step(dt): now += dt, lalu (1) raw event antre FIFO,
---   (2) antrean defer snapshot FIFO (defer baru -> step berikut),
---   (3) timer jatuh tempo snapshot, urut wake naik lalu seq FIFO
---   (timer baru -> step berikut, termasuk wait(0)/delay(0)).
+--   step(dt): antrean defer + daftar timer di-snapshot di AWAL step,
+--   sebelum handler mana pun jalan; now += dt, lalu (1) raw event
+--   antre FIFO, (2) defer snapshot FIFO, (3) timer snapshot yang
+--   jatuh tempo, urut wake naik lalu seq FIFO. Kerja yang diantre
+--   SELAMA step (defer/delay(0)/wait(0) dari handler raw/defer/
+--   timer) selalu menunggu step berikutnya.
+--   Catatan: task.defer di sini = aproksimasi runner (jalan di fase
+--   defer step berikutnya), bukan semantik persis Roblox (akhir
+--   resumption cycle berjalan); task.wait(0) = resume step/Heartbeat
+--   berikutnya. Lihat ADR-0003.
 -- task.spawn: resume seketika sampai yield pertama (semantik Roblox).
 -- Signal:Fire: koneksi snapshot urut Connect (yang sudah Disconnect
 -- dilewati; Connect saat Fire tidak ikut Fire ini), lalu waiter
@@ -129,7 +135,20 @@ end
 function SignalClass:Connect(fn)
 	local connection = { Connected = true, _fn = fn, _signal = self }
 	function connection.Disconnect(conn)
+		if not conn.Connected then
+			return
+		end
 		conn.Connected = false
+		-- Cabut dari daftar signal supaya sesi panjang tidak
+		-- menumpuk koneksi mati (snapshot Fire yang sedang jalan
+		-- tetap memeriksa flag Connected, jadi aman).
+		local connections = conn._signal._connections
+		for i, other in connections do
+			if other == conn then
+				table.remove(connections, i)
+				break
+			end
+		end
 	end
 	table.insert(self._connections, connection)
 	return connection
@@ -157,6 +176,16 @@ function SignalClass:Fire(...)
 	for _, co in waiters do
 		resumeThread(co, table.unpack(args, 1, args.n))
 	end
+	-- Kompaksi: buang koneksi mati yang tersisa (mis. Once yang
+	-- disconnect dirinya saat Fire); koneksi baru yang Connect saat
+	-- Fire tetap hidup karena Connected-nya true.
+	local alive = {}
+	for _, connection in self._connections do
+		if connection.Connected then
+			table.insert(alive, connection)
+		end
+	end
+	self._connections = alive
 end
 
 function SignalClass:Wait()
@@ -262,19 +291,25 @@ end
 -- Step ----------------------------------------------------------------
 
 local function step(dt)
+	-- Snapshot SEMUA antrean di awal step, sebelum handler mana pun
+	-- jalan: kerja yang diantre selama step ini (defer/delay(0)/
+	-- wait(0) dari handler raw, defer, atau timer) masuk antrean
+	-- baru dan menunggu step berikutnya (ADR-0003, fix Dot loop 1).
+	local rawSnapshot = rawQueue
+	rawQueue = {}
+	local deferSnapshot = deferred
+	deferred = {}
+	local timerSnapshot = timers
+	timers = {}
+
 	now += dt
 
 	-- (1) Raw event antre FIFO.
-	local rawSnapshot = rawQueue
-	rawQueue = {}
 	for _, event in rawSnapshot do
 		rawSignal(event.name):Fire(table.unpack(event.args, 1, event.args.n))
 	end
 
-	-- (2) Defer snapshot FIFO; defer yang dibuat selama step ini
-	-- menunggu step berikutnya.
-	local deferSnapshot = deferred
-	deferred = {}
+	-- (2) Defer snapshot FIFO.
 	table.sort(deferSnapshot, function(a, b)
 		return a.seq < b.seq
 	end)
@@ -282,17 +317,21 @@ local function step(dt)
 		resumeThread(item.co, table.unpack(item.args, 1, item.args.n))
 	end
 
-	-- (3) Timer jatuh tempo snapshot: wake naik, lalu seq FIFO.
+	-- (3) Timer snapshot yang jatuh tempo: wake naik, lalu seq FIFO.
+	-- Timer snapshot yang belum jatuh tempo dikembalikan ke antrean
+	-- (digabung dengan timer baru selama step; tidak hilang/dobel).
 	local due = {}
 	local pending = {}
-	for _, timer in timers do
+	for _, timer in timerSnapshot do
 		if timer.wake <= now + EPS then
 			table.insert(due, timer)
 		else
 			table.insert(pending, timer)
 		end
 	end
-	timers = pending
+	for _, timer in pending do
+		table.insert(timers, timer)
+	end
 	table.sort(due, function(a, b)
 		if a.wake ~= b.wake then
 			return a.wake < b.wake

@@ -270,6 +270,97 @@ describe('T02 semantik ordering spawn/defer/wait', () => {
   });
 });
 
+describe('T02 fix loop 1 (Dot 87): snapshot defer+timer di awal step', () => {
+  it('skenario Dot: kerja yang diantre selama step jalan step berikut', async () => {
+    const { scheduler, records } = await makeScheduler();
+    await scheduler.run(
+      `
+      Scheduler.onRaw("go", function()
+        record("A")
+        task.defer(function() record("B") end)
+        task.delay(0, function() record("C") end)
+        local elapsed = task.wait(0)
+        record("D", elapsed)
+      end)
+      `,
+      'dot-scenario-setup',
+    );
+    await scheduler.fireRaw('go');
+    await scheduler.step(1 / 60);
+    // ADR-0003: step 1 hanya A; B/C/D antre selama step -> step 2.
+    expect(records).toEqual([['A']]);
+    await scheduler.step(1 / 60);
+    expect(records.map((r) => r[0])).toEqual(['A', 'B', 'C', 'D']);
+    // wait(0) resume step berikut: elapsed = dt step itu.
+    expect(records[3]?.[1] as number).toBeCloseTo(1 / 60, 9);
+  });
+
+  it('wait(0) dari dalam callback defer resume step berikut, elapsed = dt', async () => {
+    const { scheduler, records } = await makeScheduler();
+    await scheduler.run(
+      `
+      task.defer(function()
+        record("defer-start")
+        local elapsed = task.wait(0)
+        record("defer-after-wait0", elapsed)
+      end)
+      `,
+      'wait0-in-defer',
+    );
+    await scheduler.step(0.1);
+    expect(records).toEqual([['defer-start']]);
+    await scheduler.step(0.1);
+    expect(records.map((r) => r[0])).toEqual([
+      'defer-start',
+      'defer-after-wait0',
+    ]);
+    expect(records[1]?.[1] as number).toBeCloseTo(0.1, 9);
+  });
+
+  it('delay(0) dari callback timer jalan step berikut, bukan step sama', async () => {
+    const { scheduler, records } = await makeScheduler();
+    await scheduler.run(
+      `
+      task.delay(0.1, function()
+        record("timer1")
+        task.delay(0, function() record("timer2") end)
+      end)
+      `,
+      'delay0-from-timer',
+    );
+    await scheduler.step(0.1);
+    expect(records).toEqual([['timer1']]);
+    await scheduler.step(0.1);
+    expect(records).toEqual([['timer1'], ['timer2']]);
+  });
+
+  it('connect/disconnect/fire berulang tidak menumpuk koneksi mati', async () => {
+    const { scheduler, records } = await makeScheduler();
+    await scheduler.run(
+      `
+      local sig = Signal.new()
+      local live = sig:Connect(function() record("live") end)
+      for i = 1, 50 do
+        local conn = sig:Connect(function() record("dead", i) end)
+        conn:Disconnect()
+        sig:Once(function() record("once", i) end)
+        sig:Fire()
+      end
+      record("connections", #sig._connections)
+      record("live-connected", live.Connected)
+      `,
+      'disconnect-cleanup',
+    );
+    // Hanya koneksi live yang tersisa; Once yang sudah jalan dan
+    // koneksi yang di-Disconnect dibersihkan dari daftar.
+    expect(records.at(-2)).toEqual(['connections', 1]);
+    expect(records.at(-1)).toEqual(['live-connected', true]);
+    expect(records.filter((r) => r[0] === 'dead')).toEqual([]);
+    expect(records.filter((r) => r[0] === 'live')).toHaveLength(50);
+    expect(records.filter((r) => r[0] === 'once')).toHaveLength(50);
+  });
+});
+
 describe('T02 stress deterministik 100 coroutine / 1800 step', () => {
   const stressSource = `
     local hash = 0
