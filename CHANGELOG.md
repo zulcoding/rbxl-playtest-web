@@ -22,6 +22,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- .rbx importer Dot loop 1 (PR #11, 84): B1 CLI arg parsing ketat —
+  nilai opsi tidak pernah jadi positional, tepat `<input> <output>`
+  wajib dan harus path berbeda, validasi sebelum file apa pun
+  dibaca/ditulis (`sample.rbx --game-name Demo` tanpa output gagal
+  exit 2, tidak membuat file `Demo`). B2 pemrosesan manifest
+  terbatas: maks 10.000 record, 16 MiB teks manifest, 16 MiB total
+  teks script; hash + decode script di-cache per digest (dua path
+  berbagi objek diproses sekali). P2 bounds metadata ZIP: panjang
+  blok extra/ZIP64 divalidasi terhadap sentinel, name/extra/comment
+  central directory wajib muat di dalam CD yang berakhir sebelum
+  EOCD. 160/160 tests.
 - T09 Dot loop 2 (PR #9, 88): dirty entry membawa daftar
   `changed` (property yang benar-benar ditulis, termasuk
   Parent/Destroyed) dan host merge per-property — Color client

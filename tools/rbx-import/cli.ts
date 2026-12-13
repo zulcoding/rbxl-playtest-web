@@ -3,28 +3,27 @@
  * Extracts the embedded Place.rbxl and runs the Lune exporter on it.
  * Usage: node --experimental-strip-types tools/rbx-import/cli.ts Game.rbx out.json
  *        [--deterministic] [--game-name Name] [--lune /path/to/lune]
+ *
+ * Arguments are validated strictly (see cliArgs.ts) before any file
+ * is read or written: exactly <input> <output>, distinct paths,
+ * option values never counted as positionals.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
+import { parseRbxCliArgs, RBX_CLI_USAGE } from "./cliArgs.ts";
 import { importRbx } from "./rbxImport.ts";
 
-const args = process.argv.slice(2);
-const positional = args.filter((a) => !a.startsWith("--"));
-const [input, output] = positional;
-if (!input || !output) {
-  console.error(
-    "usage: cli.ts <input.rbx> <output.json> [--deterministic] [--game-name Name] [--lune path]",
-  );
+let parsed;
+try {
+  parsed = parseRbxCliArgs(process.argv.slice(2));
+} catch (error) {
+  console.error(`rbx-import: ${error instanceof Error ? error.message : String(error)}`);
+  console.error(RBX_CLI_USAGE);
   process.exit(2);
 }
-const flagValue = (flag: string): string | undefined => {
-  const idx = args.indexOf(flag);
-  return idx >= 0 ? args[idx + 1] : undefined;
-};
-const gameName = flagValue("--game-name");
-const lunePath = flagValue("--lune");
+const { input, output, deterministic, gameName, lunePath } = parsed;
 const bundle = await importRbx(new Uint8Array(readFileSync(input)), {
-  deterministic: args.includes("--deterministic"),
+  deterministic,
   sourceName: basename(input),
   ...(gameName ? { gameName } : {}),
   ...(lunePath ? { lunePath } : {}),

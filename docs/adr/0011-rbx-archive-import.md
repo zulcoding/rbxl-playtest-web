@@ -48,6 +48,27 @@ exists in the manifest.
   exporter E2E where the binary exists (skipped in CI, where Lune
   is absent — same constraint as the exporter).
 
+## Hardening (Dot review loop 1, PR #11: 84)
+
+- CLI arguments are parsed strictly (`tools/rbx-import/cliArgs.ts`)
+  before any file is read or written: option values are consumed as
+  values (never positionals), exactly `<input> <output>` is required,
+  and input/output must resolve to distinct paths. Regression:
+  `sample.rbx --game-name Demo` (no output) exits 2 and creates no
+  `Demo` file; same input/output leaves the input untouched.
+- Manifest processing is bounded: max 10,000 records, max 16 MiB
+  manifest text, max 16 MiB total decoded script text. Hash
+  verification and script decoding are cached per digest, so many
+  content records sharing one object cost one hash + one decode
+  (`processingStats` exposes the counts; two script paths sharing an
+  object assert 1 decode).
+- ZIP metadata reads are bounds-checked: every extra-field block
+  length must fit the extra field, a ZIP64 (0x0001) block must be at
+  least 8 bytes per sentinel field, and each central-directory
+  entry's name/extra/comment must fit inside the central directory
+  (which itself must end before the EOCD/ZIP64 EOCD records, with no
+  trailing bytes after the last entry).
+
 ## Consequences / limitations
 
 - A real Studio-saved `.rbx` has not been tested yet; if its

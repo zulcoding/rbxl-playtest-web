@@ -81,6 +81,25 @@ export interface RbxScriptContent {
   source: string;
 }
 
+/**
+ * Manifest processing bounds (untrusted archive guard). The ZIP layer
+ * already caps entry/total bytes; these cap the work the manifest can
+ * demand on top: record count, manifest text size, and total decoded
+ * script text. Hash verification and script decoding are cached per
+ * digest, so many content records sharing one object cost one pass.
+ */
+export interface RbxManifestLimits {
+  maxRecords: number;
+  maxManifestBytes: number;
+  maxScriptTextBytes: number;
+}
+
+export const DEFAULT_MANIFEST_LIMITS: RbxManifestLimits = {
+  maxRecords: 10_000,
+  maxManifestBytes: 16 * 1024 * 1024,
+  maxScriptTextBytes: 16 * 1024 * 1024,
+};
+
 export interface ParsedRbx {
   header: RbxHeader;
   digestAlgorithm: DigestAlgorithm;
@@ -94,6 +113,12 @@ export interface ParsedRbx {
   /** Content records with an asset ref but no embedded object. */
   assetOnly: RbxContentRecord[];
   warnings: BundleWarning[];
+  /** Per-digest cache evidence: shared objects are hashed/decoded once. */
+  processingStats: {
+    hashVerifications: number;
+    scriptDecodes: number;
+    scriptTextBytes: number;
+  };
 }
 
 type Rec = Record<string, unknown>;
@@ -162,7 +187,11 @@ function parseAssetRef(raw: unknown, where: string): RbxAssetRef {
 }
 
 /** Validate a .rbx archive against the spec and extract its place + contents. */
-export function parseRbxArchive(bytes: Uint8Array): ParsedRbx {
+export function parseRbxArchive(
+  bytes: Uint8Array,
+  limits: Partial<RbxManifestLimits> = {},
+): ParsedRbx {
+  const manifestLimits: RbxManifestLimits = { ...DEFAULT_MANIFEST_LIMITS, ...limits };
   const entries = readZip(bytes);
   const byName = new Map(entries.map((e) => [e.name, e]));
 
@@ -181,6 +210,11 @@ export function parseRbxArchive(bytes: Uint8Array): ParsedRbx {
   }
 
   // Manifest JSONL: sequential header, package, content...
+  if (manifestEntry.data.length > manifestLimits.maxManifestBytes) {
+    throw new Error(
+      `manifest.jsonl size ${manifestEntry.data.length} exceeds limit ${manifestLimits.maxManifestBytes} bytes`,
+    );
+  }
   let manifestText: string;
   try {
     manifestText = new TextDecoder("utf-8", { fatal: true }).decode(manifestEntry.data);
@@ -190,6 +224,11 @@ export function parseRbxArchive(bytes: Uint8Array): ParsedRbx {
   const lines = manifestText.split("\n");
   if (lines[lines.length - 1] === "") lines.pop(); // trailing newline
   if (lines.length === 0) throw new Error("manifest.jsonl is empty");
+  if (lines.length > manifestLimits.maxRecords) {
+    throw new Error(
+      `manifest.jsonl record count ${lines.length} exceeds limit ${manifestLimits.maxRecords}`,
+    );
+  }
   const records: Rec[] = lines.map((line, i) => {
     if (line.trim() === "") throw new Error(`manifest.jsonl:${i + 1} is a blank line`);
     let parsed: unknown;
@@ -255,6 +294,10 @@ export function parseRbxArchive(bytes: Uint8Array): ParsedRbx {
   }];
   const scriptContents: RbxScriptContent[] = [];
   const assetOnly: RbxContentRecord[] = [];
+  // Per-digest caches: N records sharing one object = 1 hash + 1 decode.
+  const verifiedDigests = new Set<string>();
+  const decodedScripts = new Map<string, string>();
+  const processingStats = { hashVerifications: 0, scriptDecodes: 0, scriptTextBytes: 0 };
 
   for (let i = 2; i < records.length; i++) {
     const rec = records[i]!;
@@ -306,18 +349,32 @@ export function parseRbxArchive(bytes: Uint8Array): ParsedRbx {
           `${where} content '${content.path ?? content.objectDigest}' references missing object 'objects/${content.objectDigest}'`,
         );
       }
-      const actual = digestHex(digestAlgorithm, objectEntry.data);
-      if (actual !== content.objectDigest) {
-        throw new Error(
-          `object 'objects/${content.objectDigest}' hash mismatch (${digestAlgorithm}): declared ${content.objectDigest}, actual ${actual}`,
-        );
+      if (!verifiedDigests.has(content.objectDigest)) {
+        const actual = digestHex(digestAlgorithm, objectEntry.data);
+        processingStats.hashVerifications++;
+        if (actual !== content.objectDigest) {
+          throw new Error(
+            `object 'objects/${content.objectDigest}' hash mismatch (${digestAlgorithm}): declared ${content.objectDigest}, actual ${actual}`,
+          );
+        }
+        verifiedDigests.add(content.objectDigest);
       }
       if (content.path && /\.luau?$/i.test(content.path)) {
-        let source: string;
-        try {
-          source = new TextDecoder("utf-8", { fatal: true }).decode(objectEntry.data);
-        } catch {
-          throw new Error(`script content '${content.path}' is not valid UTF-8`);
+        let source = decodedScripts.get(content.objectDigest);
+        if (source === undefined) {
+          processingStats.scriptTextBytes += objectEntry.data.length;
+          if (processingStats.scriptTextBytes > manifestLimits.maxScriptTextBytes) {
+            throw new Error(
+              `total script text ${processingStats.scriptTextBytes} bytes exceeds limit ${manifestLimits.maxScriptTextBytes} bytes`,
+            );
+          }
+          try {
+            source = new TextDecoder("utf-8", { fatal: true }).decode(objectEntry.data);
+          } catch {
+            throw new Error(`script content '${content.path}' is not valid UTF-8`);
+          }
+          processingStats.scriptDecodes++;
+          decodedScripts.set(content.objectDigest, source);
         }
         scriptContents.push({ path: content.path, objectDigest: content.objectDigest, source });
         warnings.push({
@@ -371,6 +428,7 @@ export function parseRbxArchive(bytes: Uint8Array): ParsedRbx {
     scriptContents,
     assetOnly,
     warnings,
+    processingStats,
   };
 }
 

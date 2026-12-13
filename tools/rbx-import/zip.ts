@@ -92,10 +92,30 @@ function zip64Extra(
 ): { size: number; compressedSize: number; localOffset: number } {
   let off = extraStart;
   const end = extraStart + extraLen;
-  while (off + 4 <= end) {
+  if (extraStart < 0 || end > bytes.length) {
+    throw new Error("corrupt zip extra field bounds");
+  }
+  while (off < end) {
+    if (off + 4 > end) {
+      throw new Error("corrupt zip extra field: truncated block header");
+    }
     const tag = bytes[off]! | (bytes[off + 1]! << 8);
     const len = bytes[off + 2]! | (bytes[off + 3]! << 8);
+    if (off + 4 + len > end) {
+      throw new Error(
+        `corrupt zip extra field: block 0x${tag.toString(16)} length ${len} exceeds extra field bounds`,
+      );
+    }
     if (tag === 0x0001) {
+      const sentinelCount =
+        (fields.size === 0xffffffff ? 1 : 0) +
+        (fields.compressedSize === 0xffffffff ? 1 : 0) +
+        (fields.localOffset === 0xffffffff ? 1 : 0);
+      if (len < sentinelCount * 8) {
+        throw new Error(
+          `corrupt zip64 extra field: length ${len} too short for ${sentinelCount} sentinel field(s) (needs ${sentinelCount * 8})`,
+        );
+      }
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       let p = off + 4;
       const out = { ...fields };
@@ -127,6 +147,7 @@ export function readZip(
   let count = u16(view, eocd + 10);
   let cdSize = u32(view, eocd + 12);
   let cdOffset = u32(view, eocd + 16);
+  let cdEndLimit = eocd; // central directory must end before EOCD records
   if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
     // ZIP64: locator (20 bytes) sits immediately before the EOCD.
     const locator = eocd - 20;
@@ -140,13 +161,15 @@ export function readZip(
     count = u64(view, eocd64 + 32);
     cdSize = u64(view, eocd64 + 40);
     cdOffset = u64(view, eocd64 + 48);
+    cdEndLimit = Math.min(cdEndLimit, eocd64);
   }
   if (count > limits.maxEntries) {
     throw new Error(`zip entry count ${count} exceeds limit ${limits.maxEntries}`);
   }
-  if (cdOffset + cdSize > bytes.length) {
+  if (cdOffset + cdSize > bytes.length || cdOffset + cdSize > cdEndLimit) {
     throw new Error("corrupt zip central directory bounds");
   }
+  const cdEnd = cdOffset + cdSize;
 
   const entries: ZipEntry[] = [];
   const seen = new Set<string>(); // case-sensitive per spec
@@ -154,7 +177,7 @@ export function readZip(
   let off = cdOffset;
   const decoder = new TextDecoder("utf-8", { fatal: true });
   for (let i = 0; i < count; i++) {
-    if (off + 46 > bytes.length || u32(view, off) !== 0x02014b50) {
+    if (off + 46 > cdEnd || u32(view, off) !== 0x02014b50) {
       throw new Error(`corrupt zip central directory at entry ${i}`);
     }
     const flags = u16(view, off + 8);
@@ -163,6 +186,11 @@ export function readZip(
     const nameLen = u16(view, off + 28);
     const extraLen = u16(view, off + 30);
     const commentLen = u16(view, off + 32);
+    if (off + 46 + nameLen + extraLen + commentLen > cdEnd) {
+      throw new Error(
+        `corrupt zip central directory bounds at entry ${i}: name/extra/comment exceed central directory`,
+      );
+    }
     let name: string;
     try {
       name = decoder.decode(bytes.subarray(off + 46, off + 46 + nameLen));
@@ -208,6 +236,9 @@ export function readZip(
     }
     const dataStart =
       localOffset + 30 + u16(view, localOffset + 26) + u16(view, localOffset + 28);
+    if (dataStart > bytes.length || dataStart + fields.size > bytes.length) {
+      throw new Error(`zip entry '${name}' is truncated`);
+    }
     const stored = bytes.subarray(dataStart, dataStart + fields.size);
     if (stored.length !== fields.size) {
       throw new Error(`zip entry '${name}' is truncated`);
@@ -217,6 +248,9 @@ export function readZip(
       throw new Error(`zip entry '${name}' CRC32 mismatch`);
     }
     entries.push({ name, data });
+  }
+  if (off !== cdEnd) {
+    throw new Error("corrupt zip central directory bounds: trailing bytes after last entry");
   }
   return entries;
 }

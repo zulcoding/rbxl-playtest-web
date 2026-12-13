@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { PlaytestBundle } from "../src/bundle/validateBundle";
@@ -11,6 +12,7 @@ import {
   FIXTURE_ASSET_ID,
   FIXTURE_SCRIPT_SOURCE,
 } from "../tools/rbx-import/makeFixture";
+import { parseRbxCliArgs } from "../tools/rbx-import/cliArgs";
 import {
   digestHex,
   importRbx,
@@ -161,6 +163,139 @@ describe(".rbx archive parsing (real spec, ADR-0011)", () => {
       }),
     });
     expect(() => parseRbxArchive(model)).toThrow(/model .rbx packages are not supported/);
+  });
+});
+
+describe("manifest processing bounds + per-digest cache (Dot loop 1 B2)", () => {
+  it("two script paths sharing one object are hashed/decoded once", () => {
+    const shared = buildRbxFixture(placeBytes, {
+      manifestLines: manifestLines((lines) => {
+        lines.splice(4, 0, {
+          kind: "content",
+          path: "scripts/Copy.server.luau",
+          objectDigest: (lines[3] as Record<string, unknown>).objectDigest,
+        });
+      }),
+    });
+    const parsed = parseRbxArchive(shared);
+    expect(parsed.scriptContents).toHaveLength(2);
+    expect(parsed.scriptContents[0]?.source).toBe(FIXTURE_SCRIPT_SOURCE);
+    expect(parsed.scriptContents[1]?.source).toBe(FIXTURE_SCRIPT_SOURCE);
+    // Place object + shared script object = 2 hashes, 1 script decode.
+    expect(parsed.processingStats.hashVerifications).toBe(2);
+    expect(parsed.processingStats.scriptDecodes).toBe(1);
+    expect(parsed.processingStats.scriptTextBytes).toBe(
+      new TextEncoder().encode(FIXTURE_SCRIPT_SOURCE).length,
+    );
+  });
+
+  it("caps record count, manifest bytes, and total script text bytes", () => {
+    const fixture = buildRbxFixture(placeBytes);
+    expect(() => parseRbxArchive(fixture, { maxRecords: 4 })).toThrow(
+      /record count 5 exceeds limit 4/,
+    );
+    expect(() => parseRbxArchive(fixture, { maxManifestBytes: 16 })).toThrow(
+      /manifest\.jsonl size .* exceeds limit 16/,
+    );
+    expect(() => parseRbxArchive(fixture, { maxScriptTextBytes: 4 })).toThrow(
+      /total script text .* exceeds limit 4/,
+    );
+  });
+});
+
+describe("zip metadata bounds (Dot loop 1 P2)", () => {
+  function findCentral(bytes: Uint8Array): number {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (let i = 0; i + 4 <= bytes.length; i++) {
+      if (view.getUint32(i, true) === 0x02014b50) return i;
+    }
+    throw new Error("central directory not found in fixture");
+  }
+
+  it("rejects ZIP64 extra block shorter than its sentinel fields", () => {
+    const bytes = buildRbxFixture(placeBytes, { zip64: true });
+    const cd = findCentral(bytes);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const nameLen = view.getUint16(cd + 28, true);
+    // Extra starts after name: tag(2) + length(2); shrink 24 -> 8.
+    view.setUint16(cd + 46 + nameLen + 2, 8, true);
+    expect(() => parseRbxArchive(bytes)).toThrow(/zip64 extra field: length 8 too short/);
+  });
+
+  it("rejects extra block length exceeding the extra field", () => {
+    const bytes = buildRbxFixture(placeBytes, { zip64: true });
+    const cd = findCentral(bytes);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const nameLen = view.getUint16(cd + 28, true);
+    view.setUint16(cd + 46 + nameLen + 2, 0xfff0, true);
+    expect(() => parseRbxArchive(bytes)).toThrow(/exceeds extra field bounds/);
+  });
+
+  it("rejects central-directory name/comment lengths beyond CD bounds", () => {
+    const badComment = buildRbxFixture(placeBytes);
+    const cd1 = findCentral(badComment);
+    new DataView(badComment.buffer, badComment.byteOffset, badComment.byteLength)
+      .setUint16(cd1 + 32, 0xfff0, true);
+    expect(() => parseRbxArchive(badComment)).toThrow(/central directory bounds at entry 0/);
+    const badName = buildRbxFixture(placeBytes);
+    const cd2 = findCentral(badName);
+    new DataView(badName.buffer, badName.byteOffset, badName.byteLength)
+      .setUint16(cd2 + 28, 0xfff0, true);
+    expect(() => parseRbxArchive(badName)).toThrow(/central directory bounds at entry 0/);
+  });
+});
+
+describe("CLI argument parsing (Dot loop 1 B1)", () => {
+  it("option values are never positional; exactly input+output, distinct", () => {
+    expect(parseRbxCliArgs(["sample.rbx", "out.json", "--game-name", "Demo"])).toEqual({
+      input: "sample.rbx",
+      output: "out.json",
+      deterministic: false,
+      gameName: "Demo",
+    });
+    expect(
+      parseRbxCliArgs(["--game-name", "Demo", "sample.rbx", "--deterministic", "out.json"]),
+    ).toMatchObject({ input: "sample.rbx", output: "out.json", deterministic: true });
+    // The Dot repro: missing output must not promote "Demo" to output.
+    expect(() => parseRbxCliArgs(["sample.rbx", "--game-name", "Demo"])).toThrow(
+      /exactly 2 positional/,
+    );
+    expect(() => parseRbxCliArgs(["a.rbx", "b.json", "c.json"])).toThrow(/exactly 2 positional/);
+    expect(() => parseRbxCliArgs(["same.rbx", "./same.rbx"])).toThrow(/distinct paths/);
+    expect(() => parseRbxCliArgs(["a.rbx", "b.json", "--game-name"])).toThrow(/requires a value/);
+    expect(() => parseRbxCliArgs(["a.rbx", "b.json", "--bogus"])).toThrow(/unknown option/);
+  });
+
+  it("incomplete CLI invocation fails before writing any file (no 'Demo' file)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rbx-cli-"));
+    writeFileSync(join(dir, "sample.rbx"), buildRbxFixture(placeBytes));
+    const cli = new URL("../tools/rbx-import/cli.ts", import.meta.url).pathname;
+    let status = 0;
+    try {
+      execFileSync(
+        process.execPath,
+        ["--experimental-strip-types", cli, "sample.rbx", "--game-name", "Demo"],
+        { cwd: dir, stdio: "pipe" },
+      );
+    } catch (error) {
+      status = (error as { status?: number }).status ?? -1;
+    }
+    expect(status).toBe(2);
+    expect(existsSync(join(dir, "Demo"))).toBe(false);
+    // Same input/output: rejected before read/write, input untouched.
+    const before = readFileSync(join(dir, "sample.rbx"));
+    let status2 = 0;
+    try {
+      execFileSync(
+        process.execPath,
+        ["--experimental-strip-types", cli, "sample.rbx", "sample.rbx"],
+        { cwd: dir, stdio: "pipe" },
+      );
+    } catch (error) {
+      status2 = (error as { status?: number }).status ?? -1;
+    }
+    expect(status2).toBe(2);
+    expect(readFileSync(join(dir, "sample.rbx"))).toEqual(before);
   });
 });
 
