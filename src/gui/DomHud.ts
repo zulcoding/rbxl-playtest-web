@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import type {
   GuiNode, GuiSnapshot, GuiValue, GuiWorldOverride,
 } from '../luau/DataModel';
+import {
+  resolveLabelLayout, type LabelBox, type PlacedLabel,
+} from './layoutLabels';
 
 /**
  * DomHud (T09, ADR-0009) — renderer DOM untuk GUI client Luau.
@@ -336,10 +339,43 @@ export class DomHud {
     }
   }
 
+  /**
+   * Rect elemen HUD layar yang terlihat (teks/tombol/gambar daun)
+   * untuk obstacle anti-overlap label dunia + prompt (V7).
+   * Diukur dari DOM nyata; tanpa layout (tes fake DOM) = kosong.
+   */
+  screenRects(): Array<Omit<LabelBox, 'id'>> {
+    const rootRect = typeof this.root.getBoundingClientRect === 'function'
+      ? this.root.getBoundingClientRect() : null;
+    if (!rootRect || rootRect.width === 0) return [];
+    const rects: Array<Omit<LabelBox, 'id'>> = [];
+    for (const { el, node } of this.elements.values()) {
+      if (!TEXT_CLASSES.has(node.className) &&
+          !IMAGE_CLASSES.has(node.className)) continue;
+      if (typeof el.getBoundingClientRect !== 'function') continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      // Elemen tersembunyi (display none) rect-nya 0, sudah terfilter.
+      rects.push({
+        left: r.left - rootRect.left, top: r.top - rootRect.top,
+        width: r.width, height: r.height,
+      });
+    }
+    return rects;
+  }
+
   /** Posisikan Billboard/Surface dari kamera; sembunyikan yang di
-   *  belakang kamera / melebihi MaxDistance / Enabled=false. */
-  updateProjection(camera: THREE.PerspectiveCamera, viewport: HudViewport): void {
+   *  belakang kamera / melebihi MaxDistance / Enabled=false.
+   *  V7: kotak label di-clamp ke viewport + anti-overlap antar
+   *  label dan terhadap `obstacles` (prompt quest + HUD layar
+   *  yang sudah ditempatkan menang). Return rect final. */
+  updateProjection(
+    camera: THREE.PerspectiveCamera,
+    viewport: HudViewport,
+    obstacles: readonly Omit<LabelBox, 'id'>[] = [],
+  ): PlacedLabel[] {
     this.viewport = viewport;
+    const wanted: LabelBox[] = [];
     for (const node of this.snapshot.world) {
       const record = this.elements.get(node.id);
       if (!record) continue;
@@ -364,10 +400,35 @@ export class DomHud {
         el.style.display = 'none';
         continue;
       }
-      el.style.display = 'block';
-      el.style.left = `${projected.x}px`;
-      el.style.top = `${projected.y}px`;
+      const size = udim2(node.props.Size, [0, 200, 0, 50]);
+      // Lebar label tidak boleh melebihi viewport (mobile):
+      // teks wrap di dalam kotak yang ter-clamp.
+      const width = Math.min(
+        Math.max(0, size[0] * viewport.width + size[1]),
+        Math.max(0, viewport.width - 16),
+      );
+      const height = Math.max(0, size[2] * viewport.height + size[3]);
+      el.style.width = `${width}px`;
+      wanted.push({
+        id: node.id,
+        left: projected.x - width / 2,
+        top: projected.y - height / 2,
+        width,
+        height,
+        // AlwaysOnTop lebih penting: digeser belakangan.
+        priority: bool(node.props.AlwaysOnTop, false) ? 10 : 20,
+      });
     }
+    const placed = resolveLabelLayout(wanted, viewport, obstacles);
+    for (const box of placed) {
+      const el = this.elements.get(box.id)?.el;
+      if (!el) continue;
+      el.style.display = 'block';
+      el.style.left = `${box.left + box.width / 2}px`;
+      el.style.top = `${box.top + box.height / 2}px`;
+      el.dataset.labelMoved = box.moved ? '1' : '';
+    }
+    return placed;
   }
 
   /** Titik jangkar dunia: adornee + StudsOffset (Billboard) atau
@@ -635,9 +696,11 @@ export class DomHud {
       Object.assign(el.style, {
         color: colorCss(props.TextColor3, textAlpha),
         fontFamily: fontFamilyCss(enumName(props.Font, 'Legacy')),
+        // V7 kontras: tanpa TextStroke pun teks HUD tetap terbaca
+        // di atas langit/terrain terang (bayangan halus default).
         textShadow: strokeAlpha > 0
           ? `0 1px 2px ${colorCss(props.TextStrokeColor3, strokeAlpha)}`
-          : '',
+          : '0 1px 2px rgba(0,0,0,0.55)',
         fontSize: `${fontSize}px`,
         fontWeight: enumName(props.Font, 'Legacy').includes('Bold') ? '700' : '400',
         justifyContent: xAlign === 'Left' ? 'flex-start'
@@ -646,6 +709,7 @@ export class DomHud {
           : yAlign === 'Bottom' ? 'flex-end' : 'center',
         textAlign: xAlign.toLowerCase(),
         whiteSpace: bool(props.TextWrapped, false) ? 'normal' : 'nowrap',
+        overflowWrap: bool(props.TextWrapped, false) ? 'anywhere' : 'normal',
         lineHeight: String(num(props.LineHeight, 1)),
       });
     }

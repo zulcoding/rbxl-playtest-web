@@ -13,13 +13,26 @@
       #view { flex: 1; min-height: 0; position: relative; }
       #view canvas { display: block; }
       #panel { white-space: pre-wrap; border-top: 1px solid #33475c; padding: 0.6rem 1rem; font-size: 0.78rem; max-height: 11rem; overflow: auto; background: #111c28; }
+      header { display: flex; align-items: flex-start; gap: 1rem; }
+      header .titles { flex: 1; min-width: 0; }
+      #debugToggle { font: inherit; font-size: 0.78rem; color: #eee; background: #1d2f42; border: 1px solid #47617c; border-radius: 8px; padding: 0.35rem 0.7rem; cursor: pointer; white-space: nowrap; }
+      #debugToggle:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
+      @media (max-width: 640px) {
+        header { padding: 0.45rem 0.6rem; gap: 0.5rem; }
+        header h1 { font-size: 0.92rem; }
+        header p { font-size: 0.72rem; }
+        #panel { padding: 0.45rem 0.6rem; font-size: 0.68rem; max-height: 8.5rem; }
+      }
     </style>
   </head>
   <body>
     <div id="app">
       <header>
-        <h1>rbxl-playtest-web — T11 GreenVillage E2E</h1>
-        <p>WASD jalan · Space lompat · E prompt · drag orbit · scroll zoom · kamera anti-tembus dinding · three@0.187.0</p>
+        <div class="titles">
+          <h1>rbxl-playtest-web — T11 GreenVillage E2E</h1>
+          <p>WASD jalan · Space lompat · E prompt · drag orbit · scroll zoom · kamera anti-tembus dinding · three@0.187.0</p>
+        </div>
+        <button id="debugToggle" type="button">Debug: on (F3)</button>
       </header>
       <div id="view"></div>
       <div id="panel">memuat…</div>

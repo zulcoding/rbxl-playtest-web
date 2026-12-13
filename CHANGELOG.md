@@ -7,6 +7,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- V7 HUD polish (ADR-0020, issue #19): label dunia + prompt
+  anti-overlap dan edge-clamp viewport (layoutLabels murni
+  deterministik, prompt quest menang atas billboard, HUD layar
+  jadi obstacle), lebar label ter-cap mobile, kontras teks HUD/
+  prompt diperkuat, debug overlay bisa toggle (F3/backquote/
+  tombol header, ?debug=0 mulai off), header/panel responsif
+  mobile. Screenshot 1280x720 + 390x844 debug on/off tanpa
+  potong/tutup; FPS GPU laptop >=60 masih belum terverifikasi.
+  Tes 260/260.
 - V6 avatar & NPC rig R6 (ADR-0019, issue #18): rig blok 6 kotak
   persis 72 segitiga/karakter, wajah+aksesori cap/scarf tekstur
   prosedural (bukan geometri), animasi idle/walk/jump prosedural

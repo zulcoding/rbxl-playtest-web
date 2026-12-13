@@ -2,6 +2,9 @@ import type * as THREE from 'three';
 import { raycastAabb, vec3, type Collider, type Vec3 } from '../character/aabb';
 import type { PromptEntry } from '../luau/DataModel';
 import { projectWorldPoint, type HudViewport } from './DomHud';
+import {
+  resolveLabelLayout, type LabelBox, type PlacedLabel,
+} from './layoutLabels';
 
 /**
  * PromptOverlay (T10, ADR-0010) — UI HTML ProximityPrompt.
@@ -200,11 +203,13 @@ export class PromptOverlay {
     viewport: HudViewport,
     colliders: readonly Collider[],
     dt: number,
-  ): void {
+    obstacles: readonly Omit<LabelBox, 'id'>[] = [],
+  ): PlacedLabel[] {
     this.visible = selectVisiblePrompts(
       entries, avatar, colliders, camera, viewport,
     );
     const seen = new Set<string>();
+    const wanted: LabelBox[] = [];
     for (const { entry } of this.visible) {
       seen.add(entry.id);
       const record = this.ensure(entry);
@@ -221,12 +226,45 @@ export class PromptOverlay {
         record.keyEl.textContent = entry.keyboardKeyCode;
       }
       const projected = projectWorldPoint(camera, entry.position, viewport);
-      record.el.style.display = projected.behind ? 'none' : 'flex';
-      record.el.style.left = `${projected.x + entry.uiOffset[0]}px`;
-      record.el.style.top = `${projected.y + entry.uiOffset[1]}px`;
+      record.el.dataset.behind = projected.behind ? '1' : '';
       record.el.style.pointerEvents = entry.clickablePrompt
         ? 'auto' : 'none';
-      record.el.dataset.behind = projected.behind ? '1' : '';
+      if (projected.behind) {
+        record.el.style.display = 'none';
+        continue;
+      }
+      record.el.style.display = 'flex';
+      // Ukuran nyata bila layout ada; fallback estimasi teks
+      // (fake DOM tes) supaya clamp tetap deterministik.
+      const measuredW = (record.el as HTMLElement).offsetWidth || 0;
+      const measuredH = (record.el as HTMLElement).offsetHeight || 0;
+      const width = Math.min(
+        measuredW > 0 ? measuredW
+          : Math.max(96, 48 + entry.actionText.length * 9),
+        Math.max(0, viewport.width - 16),
+      );
+      const height = measuredH > 0 ? measuredH
+        : (entry.objectText ? 72 : 56);
+      // Elemen translate(-50%,-100%): kotak diinginkan berakhir
+      // di titik proyeksi + uiOffset.
+      wanted.push({
+        id: entry.id,
+        left: projected.x + entry.uiOffset[0] - width / 2,
+        top: projected.y + entry.uiOffset[1] - height,
+        width,
+        height,
+        priority: 0, // prompt quest menang atas billboard/HUD label
+      });
+    }
+    // V7: clamp tepi + anti-overlap antar prompt dan terhadap
+    // obstacle HUD layar; prompt tidak terpotong di mobile.
+    const placed = resolveLabelLayout(wanted, viewport, obstacles);
+    for (const box of placed) {
+      const record = this.elements.get(box.id);
+      if (!record) continue;
+      record.el.style.left = `${box.left + box.width / 2}px`;
+      record.el.style.top = `${box.top + box.height}px`;
+      record.el.dataset.labelMoved = box.moved ? '1' : '';
     }
     for (const [id, record] of [...this.elements]) {
       if (!seen.has(id)) {
@@ -256,6 +294,7 @@ export class PromptOverlay {
       record.progressEl.style.width = `${Math.round(progress * 100)}%`;
       record.el.dataset.holdProgress = progress.toFixed(3);
     }
+    return placed;
   }
 
   /** Keydown host: repeat diabaikan; prompt terdekat per tombol. */
@@ -326,14 +365,18 @@ export class PromptOverlay {
         position: 'absolute', transform: 'translate(-50%,-100%)',
         display: 'flex', flexDirection: 'column', alignItems: 'center',
         gap: '2px', padding: '6px 12px', borderRadius: '10px',
-        backgroundColor: 'rgba(17,24,39,0.82)', color: '#fff',
+        backgroundColor: 'rgba(17,24,39,0.9)', color: '#fff',
+        border: '1px solid rgba(255,255,255,0.35)',
+        boxShadow: '0 2px 10px rgba(0,0,0,0.45)',
+        maxWidth: 'calc(100vw - 16px)',
         fontFamily: 'system-ui, sans-serif', textAlign: 'center',
         userSelect: 'none', cursor: 'pointer', zIndex: '950',
         minWidth: '96px', boxSizing: 'border-box',
       });
       const objectEl = document.createElement('div');
       Object.assign(objectEl.style, {
-        fontSize: '12px', opacity: '0.75', lineHeight: '1.2',
+        fontSize: '12px', opacity: '0.85', lineHeight: '1.2',
+        overflowWrap: 'anywhere',
       });
       const row = document.createElement('div');
       Object.assign(row.style, {
@@ -348,6 +391,7 @@ export class PromptOverlay {
       const actionEl = document.createElement('div');
       Object.assign(actionEl.style, {
         fontSize: '16px', fontWeight: '600', lineHeight: '1.2',
+        overflowWrap: 'anywhere', textShadow: '0 1px 2px rgba(0,0,0,0.6)',
       });
       const progressWrap = document.createElement('div');
       Object.assign(progressWrap.style, {
