@@ -1260,15 +1260,23 @@ local DIRTY_KEYS = {
 	Transparency = true, CanCollide = true, CanTouch = true,
 	WalkSpeed = true, JumpHeight = true, Health = true,
 }
-local function markDirty(record)
+-- key opsional: Position/CFrame menandai positionChanged eksplisit
+-- pada entry ter-coalesce (Dot PR#8 B1) — mutasi visual saja
+-- (Transparency/Color) tidak boleh terbaca host sebagai teleport.
+local function markDirty(record, key)
 	if suppressDirty > 0 then return end
 	if not (isAClass(record.className, "BasePart")
 		or record.className == "Humanoid") then
 		return
 	end
-	if not dirtySet[record] then
-		dirtySet[record] = true
+	local flags = dirtySet[record]
+	if flags == nil then
+		flags = { positionChanged = false }
+		dirtySet[record] = flags
 		table.insert(dirtyOrder, record)
+	end
+	if key == "Position" or key == "CFrame" then
+		flags.positionChanged = true
 	end
 end
 
@@ -1376,13 +1384,13 @@ local function setPropertyValue(record, key, value)
 		end
 		record.properties.CFrame = cf
 		record.properties.Position = typedField(typedData[cf], "Position")
-		if DIRTY_KEYS[key] then markDirty(record) end
+		if DIRTY_KEYS[key] then markDirty(record, key) end
 		firePropertyChanged(record, "CFrame", cf)
 		firePropertyChanged(record, "Position", record.properties.Position)
 		return
 	end
 	record.properties[key] = value
-	if DIRTY_KEYS[key] then markDirty(record) end
+	if DIRTY_KEYS[key] then markDirty(record, key) end
 	firePropertyChanged(record, key, value)
 	if record.className == "Humanoid" and key == "Health" then
 		if value <= 0 and not record._diedFired then
@@ -1454,7 +1462,13 @@ setParent = function(record, newParent)
 		)
 	end
 	firePropertyChanged(record, "Parent", newParent and newParent.proxy or nil)
+	-- Ancestry berubah: part keturunan ikut dirty supaya host
+	-- menambah/mencabut collider saat ancestor pindah masuk/keluar
+	-- Workspace (Dot PR#8 B2), bukan hanya record yang di-reparent.
 	markDirty(record)
+	for _, descendant in descendantsOf(record) do
+		markDirty(descendant)
+	end
 end
 
 local function registerTag(record, tag)
@@ -2893,6 +2907,18 @@ local function isCharacterPart(record)
 	return false
 end
 
+-- Collider hanya untuk descendant Workspace (Dot PR#8 B2): part
+-- unparented / di ReplicatedStorage tidak boleh jadi dinding tak
+-- terlihat. Status dihitung saat drain dari ancestry terkini.
+local function isInWorkspace(record)
+	local cursor = record.parent
+	while cursor ~= nil do
+		if cursor.className == "Workspace" then return true end
+		cursor = cursor.parent
+	end
+	return false
+end
+
 local function drainDirtyJson()
 	local entries = {}
 	for _, record in dirtyOrder do
@@ -2917,11 +2943,14 @@ local function drainDirtyJson()
 				props.Health = getPropertyValue(record, "Health")
 			end
 		end
+		local flags = dirtySet[record]
 		table.insert(entries, {
 			id = record.id, className = record.className, name = record.name,
 			parentId = record.parent and record.parent.id or nil,
 			destroyed = record.destroyed,
 			characterPart = isCharacterPart(record),
+			inWorkspace = isInWorkspace(record),
+			positionChanged = flags ~= nil and flags.positionChanged or false,
 			props = props,
 		})
 	end

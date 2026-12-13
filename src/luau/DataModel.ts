@@ -67,6 +67,14 @@ export interface DirtyEntry {
   parentId: string | null;
   destroyed: boolean;
   characterPart: boolean;
+  /** Descendant Workspace saat drain; collider hanya bila true. */
+  inWorkspace: boolean;
+  /**
+   * Position/CFrame benar-benar ditulis Luau pada frame ini
+   * (tergabung pada entry ter-coalesce). Mutasi visual saja
+   * (Transparency/Color) = false, bukan teleport HRP.
+   */
+  positionChanged: boolean;
   props: {
     CFrame?: { position: [number, number, number]; rotation: number[] };
     Size?: [number, number, number];

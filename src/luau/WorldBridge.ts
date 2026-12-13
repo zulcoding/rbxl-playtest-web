@@ -77,7 +77,9 @@ export class WorldBridge {
   private applyCollider(entry: DirtyEntry): void {
     const colliders = this.controller.colliders;
     const index = colliders.findIndex((c) => c.instanceId === entry.id);
-    if (entry.destroyed) {
+    if (entry.destroyed || !entry.inWorkspace) {
+      // Keluar Workspace (atau destroy): collider dicabut, part
+      // unparented/ReplicatedStorage bukan dinding tak terlihat.
       if (index >= 0) colliders.splice(index, 1);
       return;
     }
@@ -124,9 +126,12 @@ export class WorldBridge {
       if (
         entry.id === avatar.hrpId &&
         !entry.destroyed &&
+        entry.positionChanged &&
         entry.props.CFrame
       ) {
-        // Teleport Luau: HRP CFrame/Position ditulis script.
+        // Teleport Luau hanya bila Position/CFrame benar-benar
+        // ditulis script frame ini; mutasi visual HRP saja
+        // (Transparency/Color) tidak mengosongkan velocity.
         const [x, y, z] = entry.props.CFrame.position;
         this.controller.teleport(vec3(x, y, z));
         this.stats.teleports++;

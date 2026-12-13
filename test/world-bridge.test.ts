@@ -640,6 +640,113 @@ describe('T08 dirty queue + world bridge', () => {
     expect(records).toContainEqual(['hrp-synced', -10, -10]);
   });
 
+  it('B1: Transparency HRP saat airborne bukan teleport; Position+Color tepat sekali', async () => {
+    const b = bundle(root);
+    const { contexts } = await makeContexts(b);
+    const controller = new CharacterController(b);
+    const bridge = new WorldBridge(contexts, null, controller);
+    await bridge.syncInitial();
+    controller.position = { x: 1, y: 10, z: 2 };
+    controller.velocity.y = 20;
+    controller.grounded = false;
+    await contexts.server.run(
+      `game:GetService("Players"):GetPlayers()[1].Character.HumanoidRootPart.Transparency = 0.5`,
+      'hrp-transparency-only',
+    );
+    await bridge.flushDirty();
+    expect(bridge.stats.teleports).toBe(0);
+    expect(controller.velocity.y).toBe(20);
+    expect(controller.grounded).toBe(false);
+    expect(controller.position).toEqual({ x: 1, y: 10, z: 2 });
+
+    await contexts.server.run(
+      `
+      local hrp = game:GetService("Players"):GetPlayers()[1].Character.HumanoidRootPart
+      hrp.Position = Vector3.new(-4, 6, -4)
+      hrp.Color = Color3.new(0, 1, 0)
+      `,
+      'hrp-position-color',
+    );
+    await bridge.flushDirty();
+    expect(bridge.stats.teleports).toBe(1);
+    expect(controller.position).toEqual({ x: -4, y: 6, z: -4 });
+    expect(controller.velocity.y).toBe(0);
+  });
+
+  it('B2: collider hanya untuk part descendant Workspace, termasuk pindah ancestor', async () => {
+    const b = bundle(root);
+    const { contexts } = await makeContexts(b);
+    const controller = new CharacterController(b);
+    const bridge = new WorldBridge(contexts, null, controller);
+    await bridge.syncInitial();
+    const count = (name: string) =>
+      controller.colliders.filter((c) => c.name === name).length;
+
+    await contexts.server.run(
+      `
+      local wall = Instance.new("Part")
+      wall.Name = "WallTest"
+      wall.Size = Vector3.new(10, 10, 1)
+      wall.Position = Vector3.new(0, 5, 20)
+      wall.Anchored = true
+      __wall = wall
+      `,
+      'wall-unparented',
+    );
+    await bridge.flushDirty();
+    expect(count('WallTest')).toBe(0);
+    await contexts.server.run(
+      `__wall.Parent = game:GetService("ReplicatedStorage")`,
+      'wall-rs',
+    );
+    await bridge.flushDirty();
+    expect(count('WallTest')).toBe(0);
+    await contexts.server.run(`__wall.Parent = workspace`, 'wall-ws');
+    await bridge.flushDirty();
+    expect(count('WallTest')).toBe(1);
+    await contexts.server.run(`__wall.Parent = nil`, 'wall-nil');
+    await bridge.flushDirty();
+    expect(count('WallTest')).toBe(0);
+
+    // Pindah ancestor Model: part anak ikut masuk/keluar Workspace.
+    await contexts.server.run(
+      `
+      local model = Instance.new("Model")
+      model.Name = "WallModel"
+      local inner = Instance.new("Part", model)
+      inner.Name = "InnerWall"
+      inner.Size = Vector3.new(4, 4, 1)
+      inner.Position = Vector3.new(0, 2, 30)
+      inner.Anchored = true
+      model.Parent = game:GetService("ReplicatedStorage")
+      __wallModel = model
+      `,
+      'wall-model-rs',
+    );
+    await bridge.flushDirty();
+    expect(count('InnerWall')).toBe(0);
+    await contexts.server.run(`__wallModel.Parent = workspace`, 'wall-model-ws');
+    await bridge.flushDirty();
+    expect(count('InnerWall')).toBe(1);
+    await contexts.server.run(`__wallModel.Parent = nil`, 'wall-model-nil');
+    await bridge.flushDirty();
+    expect(count('InnerWall')).toBe(0);
+  });
+
+  it('P2 origin: flush sesudah setAvatarState frame sama tanpa echo', async () => {
+    const b = bundle(root);
+    const { contexts } = await makeContexts(b);
+    const controller = new CharacterController(b);
+    const bridge = new WorldBridge(contexts, null, controller);
+    await bridge.syncInitial();
+    const p = controller.position;
+    await contexts.server.setAvatarState(p.x + 1, p.y, p.z, 0);
+    await contexts.client.setAvatarState(p.x + 1, p.y, p.z, 0);
+    await bridge.flushDirty();
+    expect(bridge.stats.lastFlushEntries).toBe(0);
+    expect(bridge.stats.teleports).toBe(0);
+  });
+
   it('respawn: Character baru, Touched basi tidak diteruskan', async () => {
     const b = bundle(root);
     const { contexts, records } = await makeContexts(b);
