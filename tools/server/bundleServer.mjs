@@ -1,0 +1,552 @@
+// bundleServer.mjs — RoPlay file-source + bundle server (issue #25).
+//
+// Client+server yang cukup saja (keputusan Rizky 2026-12-13):
+// file source game (.rbxl/.rbxlx) tinggal di server, exporter Lune
+// jalan SEBELUM player main, bundle siap-main disimpan per content
+// hash (ETag), player fetch latest, file berubah -> rebuild ->
+// SSE hot-reload. Script server game tetap jalan di browser WASM;
+// ini BUKAN server simulasi/multiplayer.
+//
+// Node stdlib saja, tanpa dependency baru. Keamanan internal:
+// bind loopback secara default (CLI), token opsional untuk API,
+// sandbox path traversal (realpath harus di dalam sourceDir),
+// timeout exporter, batas ukuran bundle, atomic rename tmp->final
+// supaya player tidak pernah membaca bundle setengah tertulis,
+// build single-flight per place (race build/fetch tertutup).
+
+import { spawn } from 'node:child_process';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { watch } from 'node:fs';
+import {
+  mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile,
+} from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const PLACE_EXTS = ['.rbxl', '.rbxlx'];
+const PLACE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$/;
+const BUNDLE_ID_RE = /^[a-f0-9]{64}$/;
+const DEFAULT_MAX_BUNDLE_BYTES = 64 * 1024 * 1024;
+const DEFAULT_BUILD_TIMEOUT_MS = 120_000;
+const MAX_BODY_BYTES = 16 * 1024;
+const STDERR_CAP = 8 * 1024;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.map': 'application/json; charset=utf-8',
+};
+
+export class BundleServerError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function isInside(parent, child) {
+  return child === parent || child.startsWith(parent + sep);
+}
+
+function sha256Hex(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function safeEqual(a, b) {
+  const ba = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ba.length === bb.length && timingSafeEqual(ba, bb);
+}
+
+/**
+ * Exporter default: Lune menjalankan tools/exporter/export.luau.
+ * Deterministic supaya hash bundle stabil untuk source yang sama.
+ */
+export function luneExporter({ lunePath = 'lune', exporterPath, timeoutMs }) {
+  return (inputPath, tmpOutPath) => new Promise((resolvePromise, reject) => {
+    const child = spawn(
+      lunePath,
+      ['run', exporterPath, '--', inputPath, tmpOutPath, '--deterministic'],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    let stderr = '';
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < STDERR_CAP) stderr += chunk.toString();
+    });
+    child.stdout.on('data', () => {});
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new BundleServerError(
+        504, 'exporter-timeout',
+        `exporter melebihi timeout ${timeoutMs}ms`,
+      ));
+    }, timeoutMs);
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(new BundleServerError(
+        502, 'exporter-spawn-failed',
+        `exporter tidak bisa dijalankan: ${error.message}`,
+      ));
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolvePromise();
+      else {
+        reject(new BundleServerError(
+          502, 'exporter-failed',
+          `exporter exit ${code}: ${stderr.trim().slice(0, 500)}`,
+        ));
+      }
+    });
+  });
+}
+
+export function createBundleServer(options) {
+  const {
+    sourceDir,
+    cacheDir,
+    staticDir = null,
+    token = null,
+    maxBundleBytes = DEFAULT_MAX_BUNDLE_BYTES,
+    buildTimeoutMs = DEFAULT_BUILD_TIMEOUT_MS,
+    watchDebounceMs = 300,
+    exporter = null,
+    lunePath = 'lune',
+    exporterPath = join(
+      dirname(fileURLToPath(import.meta.url)), '..', 'exporter', 'export.luau',
+    ),
+    logger = () => {},
+  } = options;
+  if (!sourceDir || !cacheDir) {
+    throw new Error('createBundleServer: sourceDir dan cacheDir wajib');
+  }
+  const runExporter = exporter ?? luneExporter({
+    lunePath, exporterPath, timeoutMs: buildTimeoutMs,
+  });
+
+  const inflight = new Map(); // place -> Promise<meta>
+  const latestCache = new Map(); // place -> meta
+  const sseClients = new Map(); // place -> Set<res>
+  const watchTimers = new Map();
+  let watcher = null;
+  let heartbeat = null;
+
+  async function realSourceDir() {
+    return realpath(resolve(sourceDir));
+  }
+
+  /** Nama place -> path source terverifikasi di dalam sandbox. */
+  async function resolvePlace(place) {
+    if (typeof place !== 'string' || !PLACE_NAME_RE.test(place)
+      || place.includes('..')) {
+      throw new BundleServerError(400, 'bad-place', 'nama place tidak valid');
+    }
+    const root = await realSourceDir();
+    for (const ext of PLACE_EXTS) {
+      const candidate = join(root, place + ext);
+      try {
+        const real = await realpath(candidate);
+        if (!isInside(root, real)) {
+          throw new BundleServerError(
+            403, 'place-escapes-sandbox', 'place di luar source dir',
+          );
+        }
+        const info = await stat(real);
+        if (info.isFile()) return { place, sourcePath: real };
+      } catch (error) {
+        if (error instanceof BundleServerError) throw error;
+        // ENOENT: coba ekstensi berikutnya.
+      }
+    }
+    throw new BundleServerError(404, 'place-not-found', `place ${place} tidak ada`);
+  }
+
+  async function listPlaces() {
+    const root = await realSourceDir();
+    const names = await readdir(root);
+    const places = [];
+    for (const name of names.sort()) {
+      if (PLACE_EXTS.includes(extname(name).toLowerCase())) {
+        places.push(basename(name, extname(name)));
+      }
+    }
+    return places;
+  }
+
+  function placeCacheDir(place) {
+    // Nama place sudah lolos regex tanpa separator/`..`.
+    return join(resolve(cacheDir), place);
+  }
+
+  async function readLatestMeta(place) {
+    if (latestCache.has(place)) return latestCache.get(place);
+    try {
+      const raw = await readFile(join(placeCacheDir(place), 'latest.json'), 'utf8');
+      const meta = JSON.parse(raw);
+      if (meta && BUNDLE_ID_RE.test(meta.bundleId ?? '')) {
+        latestCache.set(place, meta);
+        return meta;
+      }
+    } catch { /* belum pernah build */ }
+    return null;
+  }
+
+  async function atomicWrite(path, bytes) {
+    const tmp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
+    await writeFile(tmp, bytes);
+    await rename(tmp, path);
+  }
+
+  function broadcast(place, event, data) {
+    const clients = sseClients.get(place);
+    if (!clients) return;
+    const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const res of clients) res.write(frame);
+  }
+
+  async function buildNow(place) {
+    const { sourcePath } = await resolvePlace(place);
+    const dir = placeCacheDir(place);
+    await mkdir(dir, { recursive: true });
+    const tmpOut = join(dir, `.build-${process.pid}-${Date.now()}.json`);
+    try {
+      await runExporter(sourcePath, tmpOut);
+      const info = await stat(tmpOut).catch(() => null);
+      if (!info) {
+        throw new BundleServerError(
+          502, 'exporter-no-output', 'exporter tidak menulis bundle',
+        );
+      }
+      if (info.size > maxBundleBytes) {
+        throw new BundleServerError(
+          413, 'bundle-too-large',
+          `bundle ${info.size} byte melebihi batas ${maxBundleBytes}`,
+        );
+      }
+      const bytes = await readFile(tmpOut);
+      let bundle;
+      try {
+        bundle = JSON.parse(bytes.toString('utf8'));
+      } catch {
+        throw new BundleServerError(
+          502, 'bundle-not-json', 'output exporter bukan JSON valid',
+        );
+      }
+      if (bundle?.schemaVersion !== 1
+        || typeof bundle?.meta?.gameName !== 'string'
+        || !Array.isArray(bundle?.instances)
+        || !Array.isArray(bundle?.scripts)) {
+        throw new BundleServerError(
+          502, 'bundle-schema', 'output exporter bukan playtest-bundle v1',
+        );
+      }
+      const bundleId = sha256Hex(bytes);
+      const finalPath = join(dir, `${bundleId}.json`);
+      // Atomic rename: pembaca hanya melihat bundle utuh.
+      await rename(tmpOut, finalPath).catch(async () => {
+        // Hash sama sudah ada (build identik): buang tmp.
+        await rm(tmpOut, { force: true });
+      });
+      const meta = {
+        place,
+        bundleId,
+        etag: `"${bundleId}"`,
+        bytes: bytes.length,
+        gameName: bundle.meta.gameName,
+        instances: bundle.instances.length,
+        scripts: bundle.scripts.length,
+        builtAt: new Date().toISOString(),
+      };
+      const previous = await readLatestMeta(place);
+      await atomicWrite(
+        join(dir, 'latest.json'),
+        Buffer.from(JSON.stringify(meta)),
+      );
+      latestCache.set(place, meta);
+      logger(`build ${place} -> ${bundleId.slice(0, 12)} (${meta.bytes} byte)`);
+      if (previous?.bundleId !== bundleId) {
+        broadcast(place, 'bundle', meta);
+      }
+      return meta;
+    } catch (error) {
+      await rm(tmpOut, { force: true }).catch(() => {});
+      const failure = error instanceof BundleServerError
+        ? error
+        : new BundleServerError(502, 'build-failed', String(error?.message ?? error));
+      // Latest lama tetap utuh; client diberi tahu lewat SSE.
+      broadcast(place, 'build-error', {
+        place, code: failure.code, message: failure.message,
+      });
+      throw failure;
+    }
+  }
+
+  /** Single-flight: build bersamaan untuk place sama = satu exporter. */
+  function build(place) {
+    if (!inflight.has(place)) {
+      const promise = buildNow(place).finally(() => {
+        inflight.delete(place);
+      });
+      inflight.set(place, promise);
+    }
+    return inflight.get(place);
+  }
+
+  async function ensureLatest(place) {
+    const meta = await readLatestMeta(place);
+    if (meta) return meta;
+    return build(place);
+  }
+
+  function authorized(req, url) {
+    if (!token) return true;
+    const header = req.headers.authorization ?? '';
+    const bearer = header.startsWith('Bearer ') ? header.slice(7) : '';
+    const presented = bearer
+      || req.headers['x-roplay-token']
+      || url.searchParams.get('token')
+      || '';
+    return typeof presented === 'string' && safeEqual(presented, token);
+  }
+
+  function sendJson(res, status, body, headers = {}) {
+    const bytes = Buffer.from(JSON.stringify(body));
+    res.writeHead(status, {
+      'content-type': 'application/json; charset=utf-8',
+      'content-length': bytes.length,
+      'access-control-allow-origin': '*',
+      ...headers,
+    });
+    res.end(bytes);
+  }
+
+  async function serveBundle(req, res, place, bundleId) {
+    const meta = bundleId
+      ? { bundleId, etag: `"${bundleId}"` }
+      : await ensureLatest(place);
+    if (req.headers['if-none-match'] === meta.etag) {
+      res.writeHead(304, {
+        etag: meta.etag,
+        'access-control-allow-origin': '*',
+      });
+      res.end();
+      return;
+    }
+    let bytes;
+    try {
+      bytes = await readFile(join(placeCacheDir(place), `${meta.bundleId}.json`));
+    } catch {
+      throw new BundleServerError(404, 'bundle-not-found', 'bundle tidak ada di cache');
+    }
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'content-length': bytes.length,
+      etag: meta.etag,
+      'x-bundle-id': meta.bundleId,
+      'cache-control': bundleId
+        ? 'public, max-age=31536000, immutable'
+        : 'no-cache',
+      'access-control-allow-origin': '*',
+    });
+    res.end(bytes);
+  }
+
+  async function serveStatic(req, res, pathname) {
+    if (!staticDir) return false;
+    const root = await realpath(resolve(staticDir)).catch(() => null);
+    if (!root) return false;
+    let rel = decodeURIComponent(pathname);
+    if (rel === '/') rel = '/index.html';
+    const candidate = resolve(root, `.${rel}`);
+    if (!isInside(root, candidate)) {
+      throw new BundleServerError(403, 'static-escapes', 'path di luar static dir');
+    }
+    let filePath = candidate;
+    let info = await stat(filePath).catch(() => null);
+    if (!info?.isFile()) {
+      if (extname(rel)) return false;
+      // SPA fallback hanya untuk route tanpa ekstensi.
+      filePath = join(root, 'index.html');
+      info = await stat(filePath).catch(() => null);
+      if (!info?.isFile()) return false;
+    }
+    const real = await realpath(filePath);
+    if (!isInside(root, real)) {
+      throw new BundleServerError(403, 'static-escapes', 'path di luar static dir');
+    }
+    const bytes = await readFile(real);
+    res.writeHead(200, {
+      'content-type': MIME[extname(real).toLowerCase()] ?? 'application/octet-stream',
+      'content-length': bytes.length,
+      'cache-control': extname(real) === '.html' ? 'no-cache' : 'public, max-age=3600',
+    });
+    res.end(req.method === 'HEAD' ? undefined : bytes);
+    return true;
+  }
+
+  async function readBody(req) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        throw new BundleServerError(413, 'body-too-large', 'body terlalu besar');
+      }
+      chunks.push(chunk);
+    }
+    if (size === 0) return {};
+    try {
+      return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      throw new BundleServerError(400, 'bad-json', 'body bukan JSON valid');
+    }
+  }
+
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      const { pathname } = url;
+
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, {
+          'access-control-allow-origin': '*',
+          'access-control-allow-methods': 'GET, POST, OPTIONS',
+          'access-control-allow-headers': 'authorization, content-type, x-roplay-token, if-none-match',
+        });
+        res.end();
+        return;
+      }
+
+      if (pathname === '/api/health' && req.method === 'GET') {
+        sendJson(res, 200, {
+          ok: true,
+          service: 'roplay-bundle-server',
+          places: await listPlaces().catch(() => []),
+        });
+        return;
+      }
+
+      if (pathname.startsWith('/api/')) {
+        if (!authorized(req, url)) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'token internal wajib' });
+          return;
+        }
+        if (pathname === '/api/bundles/latest' && req.method === 'GET') {
+          const place = url.searchParams.get('place') ?? '';
+          await resolvePlace(place);
+          await serveBundle(req, res, place, null);
+          return;
+        }
+        const byId = pathname.match(/^\/api\/bundles\/([a-f0-9]{64})$/);
+        if (byId && req.method === 'GET') {
+          const place = url.searchParams.get('place') ?? '';
+          await resolvePlace(place);
+          await serveBundle(req, res, place, byId[1]);
+          return;
+        }
+        if (pathname === '/api/build/trigger' && req.method === 'POST') {
+          const body = await readBody(req);
+          const place = body.place ?? url.searchParams.get('place') ?? '';
+          await resolvePlace(place);
+          const meta = await build(place);
+          sendJson(res, 200, meta);
+          return;
+        }
+        if (pathname === '/api/events' && req.method === 'GET') {
+          const place = url.searchParams.get('place') ?? '';
+          await resolvePlace(place);
+          res.writeHead(200, {
+            'content-type': 'text/event-stream',
+            'cache-control': 'no-cache',
+            connection: 'keep-alive',
+            'access-control-allow-origin': '*',
+          });
+          const meta = await readLatestMeta(place);
+          res.write(`event: hello\ndata: ${JSON.stringify({ place, bundleId: meta?.bundleId ?? null })}\n\n`);
+          if (!sseClients.has(place)) sseClients.set(place, new Set());
+          sseClients.get(place).add(res);
+          req.on('close', () => sseClients.get(place)?.delete(res));
+          return;
+        }
+        sendJson(res, 404, { error: 'not-found', message: 'route API tidak ada' });
+        return;
+      }
+
+      if ((req.method === 'GET' || req.method === 'HEAD')
+        && await serveStatic(req, res, pathname)) {
+        return;
+      }
+      sendJson(res, 404, { error: 'not-found', message: 'tidak ditemukan' });
+    } catch (error) {
+      const failure = error instanceof BundleServerError
+        ? error
+        : new BundleServerError(500, 'internal', 'kesalahan server internal');
+      if (!res.headersSent) {
+        sendJson(res, failure.status, {
+          error: failure.code, message: failure.message,
+        });
+      } else {
+        res.end();
+      }
+    }
+  });
+
+  function startWatching() {
+    if (watcher) return;
+    watcher = watch(resolve(sourceDir), (eventType, filename) => {
+      if (!filename) return;
+      const name = filename.toString();
+      if (!PLACE_EXTS.includes(extname(name).toLowerCase())) return;
+      const place = basename(name, extname(name));
+      if (!PLACE_NAME_RE.test(place)) return;
+      clearTimeout(watchTimers.get(place));
+      watchTimers.set(place, setTimeout(() => {
+        build(place).catch((error) => {
+          logger(`watch build ${place} gagal: ${error.message}`);
+        });
+      }, watchDebounceMs));
+    });
+    watcher.on('error', (error) => logger(`watcher error: ${error.message}`));
+  }
+
+  return {
+    server,
+    build,
+    listPlaces,
+    resolvePlace,
+    readLatestMeta,
+    async listen(port = 8787, host = '127.0.0.1', { watchSource = true } = {}) {
+      await mkdir(resolve(cacheDir), { recursive: true });
+      await realSourceDir();
+      await new Promise((resolvePromise) => {
+        server.listen(port, host, resolvePromise);
+      });
+      if (watchSource) startWatching();
+      heartbeat = setInterval(() => {
+        for (const clients of sseClients.values()) {
+          for (const res of clients) res.write(': heartbeat\n\n');
+        }
+      }, 25_000);
+      heartbeat.unref?.();
+      return server.address();
+    },
+    async close() {
+      clearInterval(heartbeat);
+      for (const timer of watchTimers.values()) clearTimeout(timer);
+      watcher?.close();
+      for (const clients of sseClients.values()) {
+        for (const res of clients) res.end();
+      }
+      await new Promise((resolvePromise) => server.close(resolvePromise));
+    },
+  };
+}

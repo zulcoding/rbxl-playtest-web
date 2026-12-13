@@ -11,6 +11,10 @@ import { DomHud } from './gui/DomHud';
 import { PromptOverlay } from './gui/PromptOverlay';
 import { isDebugToggleKey, parseDebugParam } from './gui/debugToggle';
 import type { PromptEntry } from './luau/DataModel';
+import {
+  fetchLatestBundle,
+  subscribeBundleEvents,
+} from './bundle/serverBundle';
 import spikegameBundle from '../test/fixtures/spikegame-bundle.json';
 
 /**
@@ -76,12 +80,31 @@ declare global {
 
 try {
   panelEl.textContent = 'memuat bundle…';
-  const bundleParam = new URLSearchParams(location.search).get('bundle');
-  const bundle = (
-    bundleParam
-      ? ((await (await fetch(bundleParam)).json()) as PlaytestBundle)
-      : (spikegameBundle as unknown as PlaytestBundle)
-  );
+  const params = new URLSearchParams(location.search);
+  const bundleParam = params.get('bundle');
+  // Issue #25: ?place=<Nama> fetch bundle siap-main dari bundle
+  // server (exporter Lune pra-run di server, cache hash/ETag);
+  // ?server=<base> bila server beda origin, default origin ini.
+  // SSE hot-reload: source berubah -> bundle baru -> reload.
+  const placeParam = params.get('place');
+  let bundle: PlaytestBundle;
+  if (bundleParam) {
+    bundle = (await (await fetch(bundleParam)).json()) as PlaytestBundle;
+  } else if (placeParam) {
+    const serverBase = params.get('server') ?? location.origin;
+    const token = params.get('token');
+    const latest = await fetchLatestBundle(serverBase, placeParam, token);
+    bundle = latest.bundle;
+    document.body.dataset.bundleId = latest.bundleId ?? '';
+    document.body.dataset.place = placeParam;
+    subscribeBundleEvents(serverBase, placeParam, token, (event) => {
+      if (event.bundleId && event.bundleId !== latest.bundleId) {
+        location.reload();
+      }
+    });
+  } else {
+    bundle = spikegameBundle as unknown as PlaytestBundle;
+  }
   const isSpikeGame = bundle.meta.gameName === 'SpikeGame';
   const report = await renderer.loadBundle(bundle);
   panelEl.textContent = 'bundle siap, membuat konteks Luau…';
