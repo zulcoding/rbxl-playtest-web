@@ -43,3 +43,17 @@ GuiObject, TextLabel, ProximityPrompt, value objects, Lighting,
 dst), hanya nilai non-default kecuali layout-critical
 (`CFrame`/`Size`/`Position`/`Text`/`Value` selalu). Menambah
 property = menambah allowlist + tes di PR yang sama.
+
+## Importer .rbx (Roblox Archives) — provisional
+
+`.rbx` (ZIP + JSONL, diumumkan Roblox 2026-12-11) diimpor read-only ke
+bundle v1 yang sama oleh `tools/rbx-import/`:
+
+```sh
+node --experimental-strip-types tools/rbx-import/cli.ts Game.rbx playtest-bundle.json [--deterministic] [--game-name Name]
+```
+
+Layout masih **provisional** (spec resmi belum terjangkau dari environment
+ini) dan fail-loud untuk entry/versi/encoding tak dikenal; hash SHA-256 /
+BLAKE3-128 terverifikasi. Detail + checklist rekonsiliasi:
+`docs/rbx-archive-format.md`, keputusan: ADR-0011.

@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Importer .rbx (Roblox Archives) read-only provisional (ADR-0011):
+  `tools/rbx-import/` ZIP+JSONL -> playtest-bundle v1, hash SHA-256/
+  BLAKE3-128 terverifikasi, guard traversal/zip-bomb, fail-loud entry/
+  versi tak dikenal; layout belum terkonfirmasi spec resmi
+  (`docs/rbx-archive-format.md`). 147/147 tests.
+
 ### Fixed
 
 - T09 Dot loop 2 (PR #9, 88): dirty entry membawa daftar
