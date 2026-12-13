@@ -5,6 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Dot review fix loop 1 (PR #3, 87/100): scheduler `step()` now
+  snapshots the defer queue and timer list at step entry, before
+  any handler runs, so work queued during a step
+  (`task.defer`/`task.delay(0)`/`task.wait(0)` from raw, defer, or
+  timer handlers) resumes next step per ADR-0003 (reproduced first:
+  A,B,C,D all ran in step 1 with wait elapsed 0; now A in step 1,
+  B/C/D in step 2 with elapsed = dt). Dead signal connections are
+  removed on Disconnect and compacted on Fire. `task.defer` is
+  explicitly labelled a runner approximation (next-step defer
+  phase, not exact Roblox end-of-resumption-cycle) in ADR-0003 and
+  API-CONTRACT. 28/28 tests; stress expectations unchanged.
+
 ### Added
 
 - T02 pure-Luau scheduler + signal (ADR-0003): bootstrap Luau
@@ -12,7 +26,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Connect/Once/Fire/Wait/Disconnect`, `WaitForChild` pattern on a
   minimal FakeInstance), JS only `step(dt)` + raw-event injection,
   deterministic resume ordering, gate a–e tests plus 100-coroutine /
-  1800-step deterministic stress (24/24 tests total). Scheduler and
+  1800-step deterministic stress (28/28 tests total after fix loop 1). Scheduler and
   Signal Tier 1 rows marked TERBUKTI; full Instance stays T07.
   Demo page ticks the scheduler in Output.
 - T01 Luau WASM wrapper: Vite + TypeScript scaffold (vite 8.4.2,

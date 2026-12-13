@@ -43,10 +43,24 @@ thread spawn tidak didukung: thread dibiarkan suspended + warn.
 Semantik/urutan deterministik (didokumentasikan, dites):
 
 - `task.spawn`: resume seketika sampai yield pertama (Roblox).
-- `step(dt)`: `now += dt`, lalu (1) raw event FIFO, (2) antrean
-  defer snapshot FIFO, (3) timer jatuh tempo snapshot urut wake naik
-  lalu seq FIFO. Defer/timer yang dibuat selama step menunggu step
-  berikutnya (termasuk `wait(0)`/`delay(0)`).
+- `step(dt)`: antrean defer + daftar timer di-snapshot di **awal
+  step, sebelum handler mana pun jalan**; `now += dt`, lalu
+  (1) raw event FIFO, (2) defer snapshot FIFO, (3) timer snapshot
+  yang jatuh tempo urut wake naik lalu seq FIFO. Kerja yang diantre
+  selama step (defer/`delay(0)`/`wait(0)` dari handler raw, defer,
+  atau timer) selalu menunggu step berikutnya. (Snapshot awal ini
+  hasil fix loop 1 review Dot PR #3: versi pertama men-snapshot
+  setelah fase raw sehingga kerja antrean-dalam-step bocor ke step
+  yang sama.)
+- **Aproksimasi runner, bukan semantik persis Roblox:** Roblox
+  membedakan `task.defer` (jalan di akhir resumption cycle yang
+  sedang berjalan) dari `task.wait(0)` (resume di Heartbeat
+  berikutnya). Di runner ini keduanya sama-sama resume di step
+  berikutnya (defer di fase defer, wait(0) di fase timer), karena
+  satu `step(dt)` = satu frame runner dan tidak ada resumption
+  cycle sub-frame. Klaim TERBUKTI Tier 1 untuk scheduler berlaku
+  dengan aproksimasi ini; pola quest/NPC/UI kita tidak boleh
+  bergantung pada perbedaan defer-vs-wait(0) sub-frame.
 - `task.wait(s)` mengembalikan elapsed virtual; `task.delay`
   menerima argumen tambahan; keduanya menerima function atau thread.
 - `Signal:Fire`: koneksi snapshot urut Connect (yang sudah
@@ -61,8 +75,11 @@ Semantik/urutan deterministik (didokumentasikan, dites):
 
 ## Evidence (2026-12-13, lokal)
 
-Vitest Node headless, engine luau-web asli: 24/24 tes lolos
-(12 T01 + fold-in Dot, 12 T02). Gate T02 a–e masing-masing satu tes
+Vitest Node headless, engine luau-web asli: 28/28 tes lolos
+(12 T01 + fold-in Dot, 16 T02 termasuk 4 tes fix loop 1 Dot:
+skenario antre-dalam-step A→B/C/D step berikut, `wait(0)` dari
+callback defer elapsed = dt, `delay(0)` dari callback timer, dan
+cleanup koneksi mati Disconnect/Once). Gate T02 a–e masing-masing satu tes
 khusus. Stress deterministik: 100 coroutine `wait` dua fase +
 50 `delay` + 20 waiter signal, 1800 step × 1/60 (30 detik virtual),
 counts dan urutan persis (ekspektasi dihitung independen di JS,
