@@ -75,6 +75,13 @@ Studio PC: parity gate akhir
 ```
 
 - **Player**: Three.js + TypeScript + Vite, lisensi MIT, repo terpisah.
+  Three.js di-pin **`three@0.187.0`** (r187) persis, dimuat via
+  import map / ES module (bukan script tag lama / global `THREE`
+  ala r128), `WebGLRenderer` sebagai default (WebGPU hanya bila
+  kebutuhan nyata dicatat di ADR). Sebelum menulis/mengubah kode
+  Three.js, agent wajib merujuk instruksi resmi
+  https://threejs.org/docs/llms.txt — API berubah cepat antar-rilis
+  dan ingatan model rawan version drift. Aturan lengkap: `AGENTS.md`.
 - **Exporter**: script Lune membaca `.rbxl` hasil Rojo, mengekspor
   hierarki Instance, geometri, referensi aset lokal, dan source Luau
   ke `playtest-bundle.json` (skema: `schemas/playtest-bundle.v1.schema.json`).

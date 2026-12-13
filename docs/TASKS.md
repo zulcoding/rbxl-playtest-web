@@ -92,6 +92,10 @@ wajib ada di body PR.
 ### T04 — Renderer proxy Three.js · estimasi 2–3 hari · PR #5
 
 - **Objektif**: render bundle sebagai proxy visual akurat layout.
+  Three.js di-pin `three@0.187.0`, import map/ES module,
+  `WebGLRenderer` default; rujuk https://threejs.org/docs/llms.txt
+  sebelum menulis kode (aturan `AGENTS.md`, hindari pola r128/global
+  `THREE`).
 - **Deliverable**: loader bundle, Part Block/Ball/Cylinder/Wedge/
   CornerWedge (fallback box untuk kelas lain + warning), material
   proxy warna flat/prosedural sederhana, lighting dasar + shadow,

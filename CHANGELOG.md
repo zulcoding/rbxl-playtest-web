@@ -5,6 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Three.js rules (PRD §6, T04, new `AGENTS.md`): pin `three@0.187.0`,
+  import map / ES modules, `WebGLRenderer` default, consult
+  https://threejs.org/docs/llms.txt before writing Three.js code,
+  no legacy r128/global `THREE` patterns.
+
 ### Fixed
 
 - Dot review fix loop 1 (PR #1, 87/100): T02 scope now explicitly
