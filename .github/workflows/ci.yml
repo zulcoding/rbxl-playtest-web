@@ -11,8 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # Docs-only CI until player code lands (T01+ extends this workflow
-      # with build/test jobs in the same PR that adds the code).
+      # Docs/schema job; build+test job below added in T01 (PR #2).
       - name: Required docs exist
         run: |
           for f in README.md LICENSE CONTRIBUTING.md CHANGELOG.md \
@@ -75,3 +74,19 @@ jobs:
             echo "secret-like pattern found"; exit 1
           fi
           echo "secret scan ok"
+
+  build-test:
+    name: Build & Test (T01 Luau WASM)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install (lockfile)
+        run: npm ci
+      - name: Test (Vitest, headless Node)
+        run: npm test
+      - name: Build (tsc + Vite)
+        run: npm run build
