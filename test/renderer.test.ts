@@ -141,6 +141,9 @@ describe('buildScene counting + warnings (fixture)', () => {
     expect(r.rendered + r.fallback + r.nonRendered).toBe(r.total);
     expect(r.total).toBe(bundle.instances.length);
     expect(r.localMeshesLoaded).toBe(1);
+    expect([r.rendered, r.fallback, r.nonRendered]).toEqual([13, 2, 11]);
+    expect(r.byClass.MeshPart).toEqual({ rendered: 1, fallback: 1, nonRendered: 0 });
+    expect(r.shapesUsed).toContain('MeshPart(local)');
     expect(r.materialsUsed.length).toBeGreaterThanOrEqual(5);
     for (const shape of ['Block', 'Ball', 'Cylinder', 'Wedge', 'CornerWedgeFallback']) {
       expect(r.shapesUsed).toContain(shape);
@@ -160,13 +163,58 @@ describe('buildScene counting + warnings (fixture)', () => {
     expect(origins.length).toBe(0);
   });
 
-  it('mesh load failure -> placeholder box + warning, no throw', async () => {
+  it('mesh load failure -> fallback counted only after settle, no local claim', async () => {
     const built = buildScene(bundle, {
       loadMeshObject: async () => { throw new Error('boom'); },
     });
     await built.ready;
-    expect(built.report.localMeshesLoaded).toBe(0);
-    expect(built.report.warnings.map((w) => w.code)).toContain('mesh-load-failed');
+    const r = built.report;
+    expect(r.total).toBe(26);
+    expect([r.rendered, r.fallback, r.nonRendered]).toEqual([12, 3, 11]);
+    expect(r.localMeshesLoaded).toBe(0);
+    expect(r.byClass.MeshPart).toEqual({ rendered: 0, fallback: 2, nonRendered: 0 });
+    expect(r.shapesUsed).not.toContain('MeshPart(local)');
+    expect(r.shapesUsed).toContain('MeshPart(placeholder)');
+    expect(r.warnings.map((w) => w.code)).toContain('mesh-load-failed');
+  });
+
+  it('mesh load failure box respects CastShadow=false', async () => {
+    const noShadow = structuredClone(bundle);
+    const star = noShadow.instances.find((i) => i.name === 'StarMesh')!;
+    star.properties = { ...star.properties, CastShadow: false };
+    const built = buildScene(noShadow, {
+      loadMeshObject: async () => { throw new Error('boom'); },
+    });
+    await built.ready;
+    let box: THREE.Mesh | undefined;
+    built.scene.traverse((o) => {
+      if (o.name === 'StarMesh') o.traverse((c) => { if (c instanceof THREE.Mesh) box = c; });
+    });
+    expect(box).toBeDefined();
+    expect(box!.castShadow).toBe(false);
+    expect(box!.receiveShadow).toBe(true);
+  });
+
+  it('bounds respect CFrame rotation: long beam rotated 90° Y swaps X/Z extents', () => {
+    const beam = (rotation: number[]): PlaytestBundle => ({
+      schemaVersion: 1,
+      meta: { gameName: 'B', exportedAt: '1970-01-01T00:00:00Z', exporterVersion: 't' },
+      instances: [
+        { id: 'game', className: 'DataModel', name: 'DataModel', parentId: null },
+        {
+          id: 'game/beam', className: 'Part', name: 'Beam', parentId: 'game',
+          properties: {
+            Size: { $type: 'Vector3', value: [20, 2, 2] },
+            CFrame: { $type: 'CFrame', value: { position: [0, 1, 0], rotation } },
+          },
+        },
+      ],
+      scripts: [], assets: [],
+    });
+    const flat = buildScene(beam([1, 0, 0, 0, 1, 0, 0, 0, 1])).bounds.getSize(new THREE.Vector3());
+    expect(approx(flat.x, 20, 1e-4) && approx(flat.z, 2, 1e-4)).toBe(true);
+    const turned = buildScene(beam([0, 0, 1, 0, 1, 0, -1, 0, 0])).bounds.getSize(new THREE.Vector3());
+    expect(approx(turned.x, 2, 1e-4) && approx(turned.y, 2, 1e-4) && approx(turned.z, 20, 1e-4)).toBe(true);
   });
 
   it('unknown class counted non-rendered + warning; invalid bundle throws', () => {

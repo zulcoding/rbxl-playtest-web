@@ -27,6 +27,9 @@ import { cframeToMatrix4, getBoolean, getCFrame, getEnumName, getString, getVect
  *                  warning. Unknown classes: nonRendered + warning.
  * Nothing is silently dropped: report.warnings merges exporter
  * warnings[] with renderer warnings; the demo surfaces both.
+ * Async local MeshParts enter a bucket only when their loader
+ * settles (rendered on success, fallback on failure), so counts
+ * sum to total once `ready` resolves — never before.
  */
 
 export interface RenderReport {
@@ -232,17 +235,20 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
 
   const placeMesh = (inst: BundleInstance, mesh: THREE.Object3D, size: THREE.Vector3) => {
     const cf = getCFrame(inst);
+    const matrix = cf ? cframeToMatrix4(cf) : new THREE.Matrix4();
     if (cf) {
-      cframeToMatrix4(cf).decompose(mesh.position, mesh.quaternion, new THREE.Vector3());
+      matrix.decompose(mesh.position, mesh.quaternion, new THREE.Vector3());
     } else {
       warn('missing-cframe', inst.id, `${inst.className} '${inst.name}' has no CFrame; placed at origin`);
     }
     mesh.name = inst.name;
     mesh.userData.instanceId = inst.id;
     scene.add(mesh);
-    const half = size.clone().multiplyScalar(0.75);
-    bounds.expandByPoint(mesh.position.clone().sub(half));
-    bounds.expandByPoint(mesh.position.clone().add(half));
+    // World AABB of the rotated part: local ±Size/2 box through the
+    // full CFrame matrix (position ± Size/2 would ignore rotation).
+    const half = size.clone().multiplyScalar(0.5);
+    const local = new THREE.Box3(half.clone().negate(), half);
+    bounds.union(local.applyMatrix4(matrix));
   };
 
   for (const inst of bundle.instances) {
@@ -266,12 +272,13 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         const meshId = getString(inst, 'MeshId');
         const asset = meshId ? assetsById.get(meshId) : undefined;
         if (asset && !asset.placeholder && asset.localPath) {
-          // Placeholder box now (counted rendered via local mesh once
-          // loaded); replaced in place when the loader settles.
+          // Counted ONLY when the loader settles: rendered +
+          // MeshPart(local) on success, fallback + placeholder on
+          // failure. Until `ready` resolves this instance is in no
+          // bucket yet — the report must never claim a local mesh
+          // that has not actually loaded.
           const holder = new THREE.Group();
           placeMesh(inst, holder, size);
-          count(inst, 'rendered');
-          if (!report.shapesUsed.includes('MeshPart(local)')) report.shapesUsed.push('MeshPart(local)');
           const url = options.resolveAssetUrl ? options.resolveAssetUrl(asset.localPath) : asset.localPath;
           const load = options.loadMeshObject ?? defaultLoadMesh;
           meshJobs.push(
@@ -279,14 +286,19 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
               .then((obj) => {
                 fitMeshToSize(obj, size, material);
                 holder.add(obj);
+                count(inst, 'rendered');
+                if (!report.shapesUsed.includes('MeshPart(local)')) report.shapesUsed.push('MeshPart(local)');
                 report.localMeshesLoaded++;
               })
               .catch((err: unknown) => {
                 warn('mesh-load-failed', inst.id,
                   `local mesh '${asset.localPath}' failed to load (${err instanceof Error ? err.message : String(err)}); colored box placeholder shown`);
                 const box = new THREE.Mesh(new THREE.BoxGeometry(size.x, size.y, size.z), material);
-                box.castShadow = true; box.receiveShadow = true;
+                box.castShadow = getBoolean(inst, 'CastShadow') ?? true;
+                box.receiveShadow = true;
                 holder.add(box);
+                count(inst, 'fallback');
+                if (!report.shapesUsed.includes('MeshPart(placeholder)')) report.shapesUsed.push('MeshPart(placeholder)');
               }),
           );
           continue;
