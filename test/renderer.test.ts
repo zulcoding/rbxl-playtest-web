@@ -884,6 +884,23 @@ describe('V3 geometry scene', () => {
     expect(built.report.localMeshesLoaded).toBe(0);
     expect(built.report.warnings.map(w=>w.code)).toContain('mesh-over-budget');
   });
+
+  it('GLB InstancedMesh budget counts active instances (Dot PR#30 P1)', async () => {
+    const meshInst = inst('m','MeshPart',0);
+    (meshInst.properties as Record<string, unknown>).MeshId = 'rbxassetid://1';
+    // EXT_mesh_gpu_instancing: 5.000 kubus x 12 segitiga = 60.000
+    // segitiga tergambar, bukan 12 segitiga geometri dasar.
+    const instanced = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial(), 5_000);
+    expect(triangleCount(instanced)).toBe(60_000);
+    const built = buildScene(mk([meshInst],[{ assetId: 'rbxassetid://1', placeholder: false, localPath: 'instanced.glb' }]),
+      { loadMeshObject: async () => instanced });
+    await built.ready;
+    expect(built.report.fallback).toBe(1);
+    expect(built.report.localMeshesLoaded).toBe(0);
+    expect(built.report.localMeshTriangles).toBe(0);
+    expect(built.report.warnings.map(w=>w.code)).toContain('mesh-over-budget');
+  });
 });
 
 describe('V3 mesh cache', () => {
@@ -894,5 +911,19 @@ describe('V3 mesh cache', () => {
     const b = await loadMeshCached('x.glb', loader);
     expect(calls).toBe(1); expect(a).not.toBe(b);
     a.position.x = 9; expect(b.position.x).toBe(0);
+  });
+
+  it('over-budget asset cached as lightweight rejection, heavy object released (Dot PR#30 P2)', async () => {
+    clearMeshCache(); let calls = 0;
+    const loader = async () => {
+      calls++;
+      return new THREE.InstancedMesh(
+        new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial(), 5_000);
+    };
+    await expect(loadMeshCached('big-instanced.glb', loader)).rejects.toThrow(/60000/);
+    // Penolakan ringan: URL sama ditolak lagi tanpa load ulang
+    // (objek berat tidak disimpan di cache global).
+    await expect(loadMeshCached('big-instanced.glb', loader)).rejects.toThrow(/60000/);
+    expect(calls).toBe(1);
   });
 });

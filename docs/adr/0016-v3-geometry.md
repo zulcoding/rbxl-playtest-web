@@ -21,6 +21,12 @@ kualitas saja; visual agent-readable dari screenshot tanpa PC.
   mesh lokal; lewat budget → box placeholder + warning
   `mesh-over-budget` (terhitung fallback, tidak diam-diam).
   `report.localMeshTriangles` mencatat total segitiga termuat.
+  Fix loop 1 Dot PR#30 (87): `triangleCount` mengalikan geometri
+  dasar dengan `InstancedMesh.count` aktif (GLB
+  EXT_mesh_gpu_instancing; 5.000 kubus = 60.000 segitiga, bukan
+  12), dan cache menyimpan penolakan ringan (jumlah segitiga
+  saja) sambil melepas objek berat yang ditolak — URL sama
+  ditolak lagi tanpa load ulang.
 - **CSG nonlokal** (Union/Negate/Intersect): box placeholder +
   warning `csg-fallback` + shapesUsed `UnionOperation(placeholder)`
   dsb. MeshPart tanpa aset lokal tetap `mesh-placeholder`.
@@ -29,8 +35,9 @@ kualitas saja; visual agent-readable dari screenshot tanpa PC.
 
 ## Bukti
 
-229 tests (corner apex/5-vertex, truss extents+segitiga, truss
-rendered + CSG placeholder, over-budget, cache sekali-load).
+231 tests (corner apex/5-vertex, truss extents+segitiga, truss
+rendered + CSG placeholder, over-budget, InstancedMesh 60.000
+segitiga ditolak, cache sekali-load + penolakan ringan).
 Screenshot dekat/menengah `v3-geometry.png`: corner merah slope,
 truss biru lattice, union kuning placeholder, GLB ungu termuat;
 panel rendered 5 fallback 1. Build hijau.

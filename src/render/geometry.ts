@@ -132,7 +132,18 @@ export function trussGeometry(size: THREE.Vector3): THREE.BufferGeometry {
 
 export function triangleCount(obj: THREE.Object3D): number {
   let n=0;
-  obj.traverse(c=>{ if(c instanceof THREE.Mesh){ const g=c.geometry; n+= (g.index?g.index.count:g.getAttribute('position')?.count??0)/3; }});
+  obj.traverse(c=>{
+    if(c instanceof THREE.Mesh){
+      const g=c.geometry;
+      const base=(g.index?g.index.count:g.getAttribute('position')?.count??0)/3;
+      // GLB EXT_mesh_gpu_instancing -> InstancedMesh: segitiga
+      // tergambar = geometri dasar x instance aktif (count),
+      // bukan geometri dasar sekali (Dot PR#30 P1: 5.000 kubus
+      // = 60.000 segitiga, bukan 12).
+      const instances=c instanceof THREE.InstancedMesh ? Math.max(0,c.count) : 1;
+      n+=base*instances;
+    }
+  });
   return Math.round(n);
 }
 

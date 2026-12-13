@@ -180,7 +180,26 @@ function kindForShape(shape: string): { kind: ShapeKind; warning?: string } {
 
 /** Polygon budget per local mesh (V3): over-budget -> placeholder+warning. */
 export const MESH_TRIANGLE_BUDGET = 50_000;
-const meshCache = new Map<string, Promise<THREE.Object3D>>();
+
+/** Aset lokal lewat budget segitiga (termasuk instance GLB). */
+export class MeshOverBudgetError extends Error {
+  readonly triangles: number;
+  constructor(triangles: number) {
+    super(`local mesh ${triangles} triangles > budget ${MESH_TRIANGLE_BUDGET}`);
+    this.name = 'MeshOverBudgetError';
+    this.triangles = triangles;
+  }
+}
+
+/**
+ * Cache per URL. Entri penolakan hanya menyimpan jumlah segitiga
+ * (ringan): objek berat yang ditolak budget tidak boleh tinggal
+ * di cache global selamanya (Dot PR#30 P2).
+ */
+type MeshCacheEntry =
+  | { job: Promise<THREE.Object3D> }
+  | { overBudgetTriangles: number };
+const meshCache = new Map<string, MeshCacheEntry>();
 export function clearMeshCache(): void { meshCache.clear(); }
 async function rawLoadMesh(url: string): Promise<THREE.Object3D> {
   if (/\.glb($|\?)/i.test(url) || /\.gltf($|\?)/i.test(url)) {
@@ -193,13 +212,28 @@ async function rawLoadMesh(url: string): Promise<THREE.Object3D> {
 export async function loadMeshCached(
   url: string, loader: (u: string) => Promise<THREE.Object3D> = rawLoadMesh,
 ): Promise<THREE.Object3D> {
-  let job = meshCache.get(url);
-  if (!job) {
-    job = loader(url);
-    meshCache.set(url, job);
-    job.catch(() => meshCache.delete(url)); // failure not cached
+  let entry = meshCache.get(url);
+  if (entry && 'overBudgetTriangles' in entry) {
+    throw new MeshOverBudgetError(entry.overBudgetTriangles);
   }
-  return (await job).clone(true);
+  if (!entry) {
+    const job = loader(url);
+    entry = { job };
+    meshCache.set(url, entry);
+    // Failure not cached; identity check supaya penolakan ringan
+    // yang menggantikan entri ini tidak ikut terhapus.
+    job.catch(() => { if (meshCache.get(url) === entry) meshCache.delete(url); });
+  }
+  const obj = await entry.job;
+  const tris = triangleCount(obj);
+  if (tris > MESH_TRIANGLE_BUDGET) {
+    if (meshCache.get(url) === entry) {
+      meshCache.set(url, { overBudgetTriangles: tris });
+    }
+    disposeScene(obj); // lepas geometri/material/instance buffer berat
+    throw new MeshOverBudgetError(tris);
+  }
+  return obj.clone(true);
 }
 const defaultLoadMesh = (url: string) => loadMeshCached(url);
 
@@ -506,6 +540,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
                 if (tris > MESH_TRIANGLE_BUDGET) {
                   warn('mesh-over-budget', inst.id,
                     `local mesh '${asset.localPath}' ${tris} triangles > budget ${MESH_TRIANGLE_BUDGET}; colored box placeholder shown`);
+                  disposeScene(obj); // objek ditolak tidak ditahan
                   const box = new THREE.Mesh(new THREE.BoxGeometry(size.x, size.y, size.z), material);
                   box.castShadow = getBoolean(inst, 'CastShadow') ?? true;
                   box.receiveShadow = true;
@@ -524,8 +559,15 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
                 report.drawCallsApprox = countDrawCalls(scene);
               })
               .catch((err: unknown) => {
-                warn('mesh-load-failed', inst.id,
-                  `local mesh '${asset.localPath}' failed to load (${err instanceof Error ? err.message : String(err)}); colored box placeholder shown`);
+                // Penolakan budget dari cache (loadMeshCached)
+                // adalah mesh-over-budget, bukan kegagalan load.
+                if (err instanceof MeshOverBudgetError) {
+                  warn('mesh-over-budget', inst.id,
+                    `local mesh '${asset.localPath}' ${err.triangles} triangles > budget ${MESH_TRIANGLE_BUDGET}; colored box placeholder shown`);
+                } else {
+                  warn('mesh-load-failed', inst.id,
+                    `local mesh '${asset.localPath}' failed to load (${err instanceof Error ? err.message : String(err)}); colored box placeholder shown`);
+                }
                 const box = new THREE.Mesh(new THREE.BoxGeometry(size.x, size.y, size.z), material);
                 box.castShadow = getBoolean(inst, 'CastShadow') ?? true;
                 box.receiveShadow = true;

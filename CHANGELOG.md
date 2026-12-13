@@ -12,7 +12,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   merged, loader .glb lokal ber-cache per URL + budget 50.000
   segitiga/mesh (lewat = placeholder + warning mesh-over-budget),
   CSG nonlokal placeholder + warning csg-fallback. Screenshot
-  v3-geometry terbaca agent. 229 tests.
+  v3-geometry terbaca agent. Fix loop 1 Dot PR#30 (87): budget
+  GLB menghitung InstancedMesh.count aktif (5.000 kubus =
+  60.000 segitiga ditolak placeholder+warning), cache simpan
+  penolakan ringan dan lepas objek berat. 231 tests.
 
 - V2 lighting (ADR-0015, issue #14): shadow frustum ketat ±70
   stud mengikuti avatar (texel-snap anti-shimmer, texel 0,14
