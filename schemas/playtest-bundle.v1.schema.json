@@ -1,0 +1,576 @@
+{
+    "$defs": {
+        "asset": {
+            "additionalProperties": false,
+            "allOf": [
+                {
+                    "if": {
+                        "properties": {
+                            "placeholder": {
+                                "const": false
+                            }
+                        },
+                        "required": [
+                            "placeholder"
+                        ]
+                    },
+                    "then": {
+                        "properties": {
+                            "localPath": {
+                                "minLength": 1,
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "localPath"
+                        ]
+                    }
+                },
+                {
+                    "if": {
+                        "properties": {
+                            "placeholder": {
+                                "const": true
+                            }
+                        },
+                        "required": [
+                            "placeholder"
+                        ]
+                    },
+                    "then": {
+                        "not": {
+                            "required": [
+                                "localPath"
+                            ]
+                        }
+                    }
+                }
+            ],
+            "properties": {
+                "assetId": {
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "kind": {
+                    "enum": [
+                        "mesh",
+                        "image",
+                        "sound",
+                        "other"
+                    ]
+                },
+                "localPath": {
+                    "description": "Path relative to the bundle/assets-local folder. Required non-empty when placeholder is false; must be absent when placeholder is true.",
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "placeholder": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "assetId",
+                "placeholder"
+            ],
+            "type": "object"
+        },
+        "cframe": {
+            "additionalProperties": false,
+            "properties": {
+                "position": {
+                    "$ref": "#/$defs/vector3"
+                },
+                "rotation": {
+                    "items": {
+                        "type": "number"
+                    },
+                    "maxItems": 9,
+                    "minItems": 9,
+                    "type": "array"
+                }
+            },
+            "required": [
+                "position",
+                "rotation"
+            ],
+            "type": "object"
+        },
+        "color3": {
+            "items": {
+                "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+        },
+        "enumValue": {
+            "additionalProperties": false,
+            "properties": {
+                "enum": {
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "name": {
+                    "minLength": 1,
+                    "type": "string"
+                }
+            },
+            "required": [
+                "enum",
+                "name"
+            ],
+            "type": "object"
+        },
+        "instance": {
+            "additionalProperties": false,
+            "properties": {
+                "attributes": {
+                    "additionalProperties": {
+                        "$ref": "#/$defs/typedValue"
+                    },
+                    "type": "object"
+                },
+                "className": {
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "id": {
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "parentId": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "properties": {
+                    "additionalProperties": {
+                        "$ref": "#/$defs/typedValue"
+                    },
+                    "description": "Non-default properties only; values use the typed encodings in typedValue.",
+                    "type": "object"
+                },
+                "tags": {
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                }
+            },
+            "required": [
+                "id",
+                "className",
+                "name",
+                "parentId"
+            ],
+            "type": "object"
+        },
+        "numberRange": {
+            "additionalProperties": false,
+            "properties": {
+                "max": {
+                    "type": "number"
+                },
+                "min": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "min",
+                "max"
+            ],
+            "type": "object"
+        },
+        "rect": {
+            "additionalProperties": false,
+            "properties": {
+                "max": {
+                    "$ref": "#/$defs/vector2"
+                },
+                "min": {
+                    "$ref": "#/$defs/vector2"
+                }
+            },
+            "required": [
+                "min",
+                "max"
+            ],
+            "type": "object"
+        },
+        "script": {
+            "additionalProperties": false,
+            "properties": {
+                "instanceId": {
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "runContext": {
+                    "enum": [
+                        "server",
+                        "client",
+                        "module"
+                    ]
+                },
+                "source": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "instanceId",
+                "runContext",
+                "source"
+            ],
+            "type": "object"
+        },
+        "typedValue": {
+            "anyOf": [
+                {
+                    "type": [
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "Vector3"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/vector3"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "Vector2"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/vector2"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "CFrame"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/cframe"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "Color3"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/color3"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "UDim2"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/udim2"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "UDim"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/udim"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "Enum"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/enumValue"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "BrickColor"
+                        },
+                        "value": {
+                            "type": "integer"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "Ref"
+                        },
+                        "value": {
+                            "minLength": 1,
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "NumberRange"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/numberRange"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "Rect"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/rect"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                }
+            ],
+            "description": "Explicitly typed property/attribute value. Plain JSON scalars allowed; compound Roblox types carry a $type tag with a per-type value shape (see PRD section 7). Any other shape is invalid."
+        },
+        "udim": {
+            "description": "[scale, offset]",
+            "items": {
+                "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+        },
+        "udim2": {
+            "description": "[xScale, xOffset, yScale, yOffset]",
+            "items": {
+                "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+        },
+        "vector2": {
+            "items": {
+                "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+        },
+        "vector3": {
+            "items": {
+                "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+        },
+        "vector3Pair": {
+            "additionalProperties": false,
+            "properties": {
+                "max": {
+                    "$ref": "#/$defs/vector3"
+                },
+                "min": {
+                    "$ref": "#/$defs/vector3"
+                }
+            },
+            "required": [
+                "min",
+                "max"
+            ],
+            "type": "object"
+        }
+    },
+    "$id": "https://github.com/zulcoding/rbxl-playtest-web/schemas/playtest-bundle.v1.schema.json",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Bundle exported by the Lune exporter (T03) from a Rojo-built .rbxl and consumed by the rbxl-playtest-web player. Draft for PR #1; breaking changes bump schemaVersion and need an ADR.",
+    "properties": {
+        "assets": {
+            "items": {
+                "$ref": "#/$defs/asset"
+            },
+            "type": "array"
+        },
+        "instances": {
+            "items": {
+                "$ref": "#/$defs/instance"
+            },
+            "type": "array"
+        },
+        "meta": {
+            "additionalProperties": false,
+            "properties": {
+                "exportedAt": {
+                    "format": "date-time",
+                    "type": "string"
+                },
+                "exporterVersion": {
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "gameName": {
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "sourceRbxl": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "gameName",
+                "exportedAt",
+                "exporterVersion"
+            ],
+            "type": "object"
+        },
+        "schemaVersion": {
+            "const": 1
+        },
+        "scripts": {
+            "items": {
+                "$ref": "#/$defs/script"
+            },
+            "type": "array"
+        },
+        "terrainProxy": {
+            "additionalProperties": false,
+            "description": "Optional simple terrain proxy from the generation source (not SmoothGrid voxels). Null or absent when the game has no terrain.",
+            "properties": {
+                "bounds": {
+                    "$ref": "#/$defs/vector3Pair"
+                },
+                "cellSize": {
+                    "exclusiveMinimum": 0,
+                    "type": "number"
+                },
+                "heights": {
+                    "items": {
+                        "items": {
+                            "type": "number"
+                        },
+                        "type": "array"
+                    },
+                    "type": "array"
+                },
+                "materials": {
+                    "items": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array"
+                    },
+                    "type": "array"
+                }
+            },
+            "required": [
+                "cellSize",
+                "bounds",
+                "materials"
+            ],
+            "type": [
+                "object",
+                "null"
+            ]
+        }
+    },
+    "required": [
+        "schemaVersion",
+        "meta",
+        "instances",
+        "scripts",
+        "assets"
+    ],
+    "title": "playtest-bundle v1",
+    "type": "object"
+}

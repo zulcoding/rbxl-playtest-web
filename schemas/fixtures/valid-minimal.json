@@ -1,0 +1,142 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "FixtureGame",
+    "exportedAt": "2026-12-13T09:00:00Z",
+    "exporterVersion": "0.1.0",
+    "sourceRbxl": "fixture.rbxl"
+  },
+  "instances": [
+    {
+      "id": "workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": null
+    },
+    {
+      "id": "part-1",
+      "className": "Part",
+      "name": "Pad",
+      "parentId": "workspace",
+      "properties": {
+        "Position": {
+          "$type": "Vector3",
+          "value": [
+            0,
+            1,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4,
+            1,
+            4
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              1,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.5,
+            0
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Plastic"
+          }
+        },
+        "BrickColor": {
+          "$type": "BrickColor",
+          "value": 194
+        },
+        "Anchored": true
+      },
+      "attributes": {
+        "QuestId": "q1"
+      },
+      "tags": [
+        "quest"
+      ]
+    },
+    {
+      "id": "gui-1",
+      "className": "Frame",
+      "name": "Hud",
+      "parentId": "workspace",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0.5,
+            0,
+            0,
+            10
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            200,
+            0,
+            50
+          ]
+        },
+        "AnchorPoint": {
+          "$type": "Vector2",
+          "value": [
+            0.5,
+            0
+          ]
+        }
+      }
+    }
+  ],
+  "scripts": [
+    {
+      "instanceId": "part-1",
+      "runContext": "server",
+      "source": "print('fixture')"
+    }
+  ],
+  "assets": [
+    {
+      "assetId": "rbxassetid://123",
+      "kind": "mesh",
+      "placeholder": false,
+      "localPath": "assets-local/pad.mesh"
+    },
+    {
+      "assetId": "rbxassetid://456",
+      "kind": "image",
+      "placeholder": true
+    }
+  ],
+  "terrainProxy": null
+}
