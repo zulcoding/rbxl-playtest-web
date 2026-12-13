@@ -1,0 +1,168 @@
+import type { PlaytestBundle } from '../bundle/validateBundle';
+import { getBoolean, getCFrame, getVector3 } from '../render/typed';
+
+/**
+ * Static world AABBs from bundle parts (T06).
+ *
+ * A rotated part's collider is its world axis-aligned bounding box:
+ * half-extents = |R| * (Size/2) with R the CFrame rotation. That
+ * over-bounds rotated geometry (invisible walls at the AABB corners
+ * of e.g. a 45-degree part) — accepted v1 limitation, documented in
+ * ADR-0006 with a Rapier revisit trigger. No THREE dependency here:
+ * plain vectors keep the simulation deterministic and unit-testable.
+ */
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export const vec3 = (x = 0, y = 0, z = 0): Vec3 => ({ x, y, z });
+
+export interface Aabb {
+  min: Vec3;
+  max: Vec3;
+}
+
+export interface Collider {
+  instanceId: string;
+  name: string;
+  className: string;
+  box: Aabb;
+  /** CanCollide (default true when absent: exporter writes non-defaults). */
+  canCollide: boolean;
+  /** CanTouch (default true); false excludes Touched/TouchEnded. */
+  canTouch: boolean;
+  /** True when the CFrame rotation is not axis-aligned (over-bounded). */
+  rotated: boolean;
+}
+
+export interface ColliderBuild {
+  colliders: Collider[];
+  warnings: string[];
+}
+
+/** BasePart-ish classes that get a static AABB (mirrors renderer set). */
+const COLLIDER_CLASSES = new Set([
+  'Part', 'WedgePart', 'CornerWedgePart', 'SpawnLocation', 'Seat',
+  'VehicleSeat', 'MeshPart', 'TrussPart', 'UnionOperation',
+  'NegateOperation', 'IntersectOperation',
+]);
+
+const EPS = 1e-6;
+
+/** World AABB of a part: center = CFrame position, half = |R| * Size/2. */
+export function worldAabb(
+  position: Vec3,
+  size: Vec3,
+  rotation: readonly number[],
+): { box: Aabb; rotated: boolean } {
+  const half = vec3(size.x / 2, size.y / 2, size.z / 2);
+  const r = rotation;
+  const ext = vec3(
+    Math.abs(r[0]!) * half.x + Math.abs(r[1]!) * half.y + Math.abs(r[2]!) * half.z,
+    Math.abs(r[3]!) * half.x + Math.abs(r[4]!) * half.y + Math.abs(r[5]!) * half.z,
+    Math.abs(r[6]!) * half.x + Math.abs(r[7]!) * half.y + Math.abs(r[8]!) * half.z,
+  );
+  // Axis-aligned iff every row/column has a single ~1 entry.
+  const axisAligned = r.every((v) => Math.abs(v) < EPS || Math.abs(Math.abs(v) - 1) < 1e-4);
+  return {
+    box: {
+      min: vec3(position.x - ext.x, position.y - ext.y, position.z - ext.z),
+      max: vec3(position.x + ext.x, position.y + ext.y, position.z + ext.z),
+    },
+    rotated: !axisAligned,
+  };
+}
+
+export function collidersFromBundle(bundle: PlaytestBundle): ColliderBuild {
+  const colliders: Collider[] = [];
+  const warnings: string[] = [];
+  for (const inst of bundle.instances) {
+    if (!COLLIDER_CLASSES.has(inst.className)) continue;
+    const sizeV = getVector3(inst, 'Size');
+    const size = sizeV ? vec3(sizeV.x, sizeV.y, sizeV.z) : vec3(2, 2, 2);
+    if (!sizeV) warnings.push(`${inst.className} '${inst.name}' has no Size; 2x2x2 collider assumed`);
+    const cf = getCFrame(inst);
+    if (!cf) warnings.push(`${inst.className} '${inst.name}' has no CFrame; collider at origin`);
+    const position = cf ? vec3(cf.position[0], cf.position[1], cf.position[2]) : vec3();
+    const rotation = cf ? cf.rotation : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    const { box, rotated } = worldAabb(position, size, rotation);
+    colliders.push({
+      instanceId: inst.id,
+      name: inst.name,
+      className: inst.className,
+      box,
+      canCollide: getBoolean(inst, 'CanCollide') ?? true,
+      canTouch: getBoolean(inst, 'CanTouch') ?? true,
+      rotated,
+    });
+  }
+  return { colliders, warnings };
+}
+
+/** Strict overlap (touching faces do not count), shrunk by eps. */
+export function overlaps(a: Aabb, b: Aabb, eps = EPS): boolean {
+  return (
+    a.min.x < b.max.x - eps && a.max.x > b.min.x + eps &&
+    a.min.y < b.max.y - eps && a.max.y > b.min.y + eps &&
+    a.min.z < b.max.z - eps && a.max.z > b.min.z + eps
+  );
+}
+
+export function expand(box: Aabb, by: number): Aabb {
+  return {
+    min: vec3(box.min.x - by, box.min.y - by, box.min.z - by),
+    max: vec3(box.max.x + by, box.max.y + by, box.max.z + by),
+  };
+}
+
+export function avatarBox(center: Vec3, half: Vec3): Aabb {
+  return {
+    min: vec3(center.x - half.x, center.y - half.y, center.z - half.z),
+    max: vec3(center.x + half.x, center.y + half.y, center.z + half.z),
+  };
+}
+
+/**
+ * Ray vs AABB (slab method). Returns nearest hit distance along the
+ * normalized direction within [0, maxDist], or null. Origin inside
+ * the box returns 0 (camera target inside geometry: pull all the way).
+ */
+export function raycastAabb(origin: Vec3, dir: Vec3, box: Aabb, maxDist: number): number | null {
+  let tMin = 0;
+  let tMax = maxDist;
+  const axes = ['x', 'y', 'z'] as const;
+  for (const axis of axes) {
+    const o = origin[axis];
+    const d = dir[axis];
+    if (Math.abs(d) < 1e-9) {
+      if (o < box.min[axis] || o > box.max[axis]) return null;
+      continue;
+    }
+    let t1 = (box.min[axis] - o) / d;
+    let t2 = (box.max[axis] - o) / d;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return null;
+  }
+  return tMin;
+}
+
+export function colliderBounds(colliders: readonly Collider[]): Aabb | null {
+  if (colliders.length === 0) return null;
+  const min = vec3(Infinity, Infinity, Infinity);
+  const max = vec3(-Infinity, -Infinity, -Infinity);
+  for (const c of colliders) {
+    min.x = Math.min(min.x, c.box.min.x);
+    min.y = Math.min(min.y, c.box.min.y);
+    min.z = Math.min(min.z, c.box.min.z);
+    max.x = Math.max(max.x, c.box.max.x);
+    max.y = Math.max(max.y, c.box.max.y);
+    max.z = Math.max(max.z, c.box.max.z);
+  }
+  return { min, max };
+}
+

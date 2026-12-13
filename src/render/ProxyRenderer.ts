@@ -2,12 +2,29 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { PlaytestBundle } from '../bundle/validateBundle';
 import { buildScene, disposeScene, type BuildOptions, type RenderReport } from './scene';
+import { collidersFromBundle } from '../character/aabb';
+import { CharacterController, type CharacterInput } from '../character/controller';
+import { ThirdPersonCamera } from '../character/camera';
+import { buildAvatar } from '../character/avatar';
 
 /**
- * WebGLRenderer host for the proxy scene (T04): orbit debug camera,
- * resize handling, render loop, full dispose. WebGLRenderer is the
- * repo default (AGENTS.md); no WebGPU.
+ * WebGLRenderer host for the proxy scene (T04) + playable character
+ * (T05+T06): orbit debug camera by default; enablePlayable() swaps to
+ * WASD + jump, drag-orbit third-person camera with AABB pullback,
+ * fixed-step character simulation. WebGLRenderer is the repo default
+ * (AGENTS.md); no WebGPU.
  */
+export interface PlayableState {
+  position: { x: number; y: number; z: number };
+  grounded: boolean;
+  respawnCount: number;
+  cameraDistance: number;
+  fps: number;
+  frames: number;
+  elapsedSeconds: number;
+  touching: string[];
+}
+
 export class ProxyRenderer {
   private renderer: THREE.WebGLRenderer;
   private camera: THREE.PerspectiveCamera;
@@ -17,6 +34,19 @@ export class ProxyRenderer {
   private resizeObserver: ResizeObserver | null = null;
   private disposed = false;
   report: RenderReport | null = null;
+
+  // Playable (T05+T06)
+  controller: CharacterController | null = null;
+  thirdPerson: ThirdPersonCamera | null = null;
+  colliderWarnings: string[] = [];
+  onPlayableFrame: ((state: PlayableState) => void) | null = null;
+  private avatar: THREE.Group | null = null;
+  private keys = new Set<string>();
+  private dragging: { id: number; x: number; y: number } | null = null;
+  private lastTime = 0;
+  private frames = 0;
+  private elapsed = 0;
+  private fpsEma = 0;
 
   constructor(private container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -60,9 +90,6 @@ export class ProxyRenderer {
     const size = built.bounds.getSize(new THREE.Vector3());
     const radius = Math.max(size.x, size.y, size.z, 10);
     this.controls.target.copy(center);
-    // Frame by bounds radius along a fixed 3/4 view direction; the
-    // earlier per-axis offsets put the camera ~1.7x radius away and
-    // the layout rendered small (T04 screenshot iteration 1).
     const dir = new THREE.Vector3(0.62, 0.48, 1).normalize();
     this.camera.position.copy(center).addScaledVector(dir, radius * 1.18);
     this.camera.near = Math.max(radius / 100, 0.1);
@@ -73,15 +100,134 @@ export class ProxyRenderer {
     return built.report;
   }
 
+  /**
+   * Switch to playable mode on the loaded bundle: spawn the avatar,
+   * build static AABB colliders, take over input + camera. Call
+   * after loadBundle, before start().
+   */
+  enablePlayable(bundle: PlaytestBundle): CharacterController {
+    if (!this.scene) throw new Error('enablePlayable before loadBundle');
+    const { colliders, warnings } = collidersFromBundle(bundle);
+    this.colliderWarnings = warnings;
+    this.controller = new CharacterController(bundle, colliders);
+    this.thirdPerson = new ThirdPersonCamera();
+    // Start looking across the spawn area (fixture: baseplate west).
+    this.thirdPerson.yaw = 0.55;
+    this.thirdPerson.pitch = 0.32;
+    this.avatar = buildAvatar();
+    this.scene.add(this.avatar);
+    this.controls.enabled = false;
+    this.camera.near = 0.1;
+    this.camera.far = 800;
+    this.camera.updateProjectionMatrix();
+
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    const canvas = this.renderer.domElement;
+    canvas.style.touchAction = 'none';
+    canvas.addEventListener('pointerdown', this.onPointerDown);
+    canvas.addEventListener('pointermove', this.onPointerMove);
+    canvas.addEventListener('pointerup', this.onPointerUp);
+    canvas.addEventListener('pointercancel', this.onPointerUp);
+    canvas.addEventListener('wheel', this.onWheel, { passive: false });
+
+    this.syncPlayable(0);
+    this.renderOnce();
+    return this.controller;
+  }
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    if (e.code === 'Space') e.preventDefault();
+    this.keys.add(e.code);
+  };
+  private onKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.code);
+  };
+  private onPointerDown = (e: PointerEvent): void => {
+    this.dragging = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    this.renderer.domElement.setPointerCapture(e.pointerId);
+  };
+  private onPointerMove = (e: PointerEvent): void => {
+    if (!this.dragging || e.pointerId !== this.dragging.id || !this.thirdPerson) return;
+    const dx = e.clientX - this.dragging.x;
+    const dy = e.clientY - this.dragging.y;
+    this.dragging.x = e.clientX;
+    this.dragging.y = e.clientY;
+    // Drag right orbits camera right (yaw decreases: view turns left
+    // is the Roblox drag feel); drag up raises the camera.
+    this.thirdPerson.orbit(-dx * 0.005, dy * 0.005);
+  };
+  private onPointerUp = (e: PointerEvent): void => {
+    if (this.dragging?.id === e.pointerId) this.dragging = null;
+  };
+  private onWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    this.thirdPerson?.zoom(e.deltaY);
+  };
+
+  private currentInput(): CharacterInput {
+    const k = this.keys;
+    return {
+      forward: (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0),
+      right: (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0),
+      jump: k.has('Space'),
+      yaw: this.thirdPerson?.yaw ?? 0,
+    };
+  }
+
+  private syncPlayable(dt: number): void {
+    if (!this.controller || !this.thirdPerson || !this.avatar) return;
+    const pos = this.controller.position;
+    this.avatar.position.set(pos.x, pos.y, pos.z);
+    this.avatar.rotation.y = this.controller.facingYaw;
+    const camPos = this.thirdPerson.update(pos, this.controller.colliders, dt);
+    this.camera.position.set(camPos.x, camPos.y, camPos.z);
+    const target = this.thirdPerson.targetFor(pos);
+    this.camera.lookAt(target.x, target.y, target.z);
+  }
+
+  playableState(): PlayableState | null {
+    if (!this.controller || !this.thirdPerson) return null;
+    const p = this.controller.position;
+    return {
+      position: { x: p.x, y: p.y, z: p.z },
+      grounded: this.controller.grounded,
+      respawnCount: this.controller.respawnCount,
+      cameraDistance: this.thirdPerson.currentDistance,
+      fps: this.fpsEma,
+      frames: this.frames,
+      elapsedSeconds: this.elapsed,
+      touching: [...this.controller.touchingIds],
+    };
+  }
+
   renderOnce(): void {
     if (this.scene) this.renderer.render(this.scene, this.camera);
   }
 
   start(): void {
     if (this.raf) return;
-    const loop = () => {
+    this.lastTime = performance.now();
+    const loop = (now: number) => {
       if (this.disposed) return;
-      this.controls.update();
+      const dt = Math.min((now - this.lastTime) / 1000, 0.5);
+      this.lastTime = now;
+      if (dt > 0) {
+        this.frames++;
+        this.elapsed += dt;
+        const instant = 1 / dt;
+        // Time-constant EMA (~0.5s) so low-FPS frames weigh correctly.
+        const k = 1 - Math.exp(-dt / 0.5);
+        this.fpsEma = this.fpsEma === 0 ? instant : this.fpsEma * (1 - k) + instant * k;
+      }
+      if (this.controller && this.thirdPerson) {
+        this.controller.advance(dt, this.currentInput());
+        this.syncPlayable(dt);
+        const state = this.playableState();
+        if (state) this.onPlayableFrame?.(state);
+      } else {
+        this.controls.update();
+      }
       this.renderOnce();
       this.raf = requestAnimationFrame(loop);
     };
@@ -94,6 +240,14 @@ export class ProxyRenderer {
     this.raf = 0;
     this.resizeObserver?.disconnect();
     window.removeEventListener('resize', this.resize);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    const canvas = this.renderer.domElement;
+    canvas.removeEventListener('pointerdown', this.onPointerDown);
+    canvas.removeEventListener('pointermove', this.onPointerMove);
+    canvas.removeEventListener('pointerup', this.onPointerUp);
+    canvas.removeEventListener('pointercancel', this.onPointerUp);
+    canvas.removeEventListener('wheel', this.onWheel);
     this.controls.dispose();
     if (this.scene) disposeScene(this.scene);
     this.scene = null;

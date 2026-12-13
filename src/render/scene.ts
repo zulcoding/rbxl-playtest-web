@@ -94,8 +94,14 @@ async function defaultLoadMesh(url: string): Promise<THREE.Object3D> {
   return new OBJLoader().loadAsync(url);
 }
 
-/** Scale/center a loaded mesh to the MeshPart Size, tint if untextured. */
-function fitMeshToSize(obj: THREE.Object3D, size: THREE.Vector3, tint: THREE.Material): void {
+/**
+ * Scale/center a loaded mesh to the MeshPart Size, tint if untextured.
+ * castShadow comes from the instance (Dot T04 P3: the success path
+ * used to force true, ignoring CastShadow=false).
+ */
+function fitMeshToSize(
+  obj: THREE.Object3D, size: THREE.Vector3, tint: THREE.Material, castShadow: boolean,
+): void {
   const box = new THREE.Box3().setFromObject(obj);
   const dims = box.getSize(new THREE.Vector3());
   const center = box.getCenter(new THREE.Vector3());
@@ -109,7 +115,7 @@ function fitMeshToSize(obj: THREE.Object3D, size: THREE.Vector3, tint: THREE.Mat
   obj.position.copy(center.multiplyScalar(-obj.scale.x));
   obj.traverse((child) => {
     if (child instanceof THREE.Mesh) {
-      child.castShadow = true;
+      child.castShadow = castShadow;
       child.receiveShadow = true;
       const mat = child.material as THREE.MeshStandardMaterial;
       if (!mat || !('color' in mat) || (mat.map == null && mat.color?.getHex() === 0xffffff)) {
@@ -284,7 +290,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
           meshJobs.push(
             load(url, asset)
               .then((obj) => {
-                fitMeshToSize(obj, size, material);
+                fitMeshToSize(obj, size, material, getBoolean(inst, 'CastShadow') ?? true);
                 holder.add(obj);
                 count(inst, 'rendered');
                 if (!report.shapesUsed.includes('MeshPart(local)')) report.shapesUsed.push('MeshPart(local)');

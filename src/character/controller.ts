@@ -1,0 +1,287 @@
+import type { PlaytestBundle } from '../bundle/validateBundle';
+import { getBoolean } from '../render/typed';
+import {
+  avatarBox, colliderBounds, collidersFromBundle, expand, overlaps, vec3,
+  type Aabb, type Collider, type Vec3,
+} from './aabb';
+
+/**
+ * Character controller (T05+T06): procedural block avatar physics on
+ * static world AABBs. Pure TypeScript, no THREE, fixed 60 Hz steps —
+ * the same input script always produces the same trajectory, which is
+ * what the gate tests assert.
+ *
+ * Roblox constants: Gravity 196.2 studs/s^2, WalkSpeed 16 studs/s,
+ * JumpHeight 7.2 studs -> jump velocity sqrt(2*g*h) ~= 53.15 studs/s.
+ * Resolution is axis-separated Y first, then X, then Z (Gemini Neon
+ * gate). No step-up assist, no coyote time, no slope climbing: stairs
+ * and slopes are jumped, not auto-climbed (ADR-0006, honest v1 limit).
+ */
+
+export const GRAVITY = 196.2;
+export const WALK_SPEED = 16;
+export const JUMP_HEIGHT = 7.2;
+export const JUMP_VELOCITY = Math.sqrt(2 * GRAVITY * JUMP_HEIGHT);
+export const FIXED_DT = 1 / 60;
+/** Frame dt clamp: a 250-500 ms hitch advances at most this much sim
+ *  time (slow-motion under lag) so fixed steps never tunnel. */
+export const MAX_FRAME_DT = 0.1;
+/** Terminal fall speed; per-step travel 2.5 studs < avatar height +
+ *  thinnest realistic floor, so overlap resolution cannot skip past. */
+export const MAX_FALL_SPEED = 150;
+export const AVATAR_SIZE: Vec3 = vec3(2, 5, 2);
+export const AVATAR_HALF: Vec3 = vec3(AVATAR_SIZE.x / 2, AVATAR_SIZE.y / 2, AVATAR_SIZE.z / 2);
+/** Touched hysteresis: enter on slight contact, exit only after a
+ *  clear separation — standing on an edge cannot flicker events. */
+export const TOUCH_ENTER_EPS = 0.02;
+export const TOUCH_EXIT_EPS = 0.12;
+
+export interface CharacterInput {
+  /** -1..1, +1 = forward (away from camera). */
+  forward: number;
+  /** -1..1, +1 = right. */
+  right: number;
+  jump: boolean;
+  /** Camera yaw (rad). 0 = camera behind at +Z, forward = -Z. */
+  yaw: number;
+}
+
+export const IDLE_INPUT: CharacterInput = { forward: 0, right: 0, jump: false, yaw: 0 };
+
+export type TouchPhase = 'Touched' | 'TouchEnded';
+export interface TouchEvent {
+  phase: TouchPhase;
+  instanceId: string;
+  name: string;
+}
+
+export interface SpawnInfo {
+  position: Vec3;
+  /** SpawnLocation instance id, or null for the deterministic fallback. */
+  instanceId: string | null;
+  fallback: boolean;
+}
+
+/**
+ * Spawn selection: first SpawnLocation (sorted by id, deterministic)
+ * with Enabled (default true) and Neutral true. Spawn center sits on
+ * the part's top surface + half avatar height, feet exactly touching,
+ * never inside the floor. Fallback: above the collider bounds center.
+ */
+export function findSpawn(bundle: PlaytestBundle, colliders: readonly Collider[]): SpawnInfo {
+  const byId = new Map(colliders.map((c) => [c.instanceId, c]));
+  const candidates = bundle.instances
+    .filter((i) => i.className === 'SpawnLocation')
+    .filter((i) => (getBoolean(i, 'Enabled') ?? true) && (getBoolean(i, 'Neutral') ?? false))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const inst of candidates) {
+    const collider = byId.get(inst.id);
+    if (!collider) continue;
+    const { min, max } = collider.box;
+    return {
+      position: vec3((min.x + max.x) / 2, max.y + AVATAR_HALF.y, (min.z + max.z) / 2),
+      instanceId: inst.id,
+      fallback: false,
+    };
+  }
+  const bounds = colliderBounds(colliders);
+  if (bounds) {
+    return {
+      position: vec3(
+        (bounds.min.x + bounds.max.x) / 2,
+        bounds.max.y + AVATAR_HALF.y + 1,
+        (bounds.min.z + bounds.max.z) / 2,
+      ),
+      instanceId: null,
+      fallback: true,
+    };
+  }
+  return { position: vec3(0, AVATAR_HALF.y + 1, 0), instanceId: null, fallback: true };
+}
+
+export class CharacterController {
+  readonly colliders: Collider[];
+  readonly spawn: SpawnInfo;
+  readonly killY: number;
+  position: Vec3;
+  velocity: Vec3 = vec3();
+  grounded = false;
+  /** Facing yaw for the avatar mesh (rotation.y). */
+  facingYaw = 0;
+  respawnCount = 0;
+  stepCount = 0;
+  /** Drained by the host (Tahap 3 forwards these to Luau). */
+  touchEvents: TouchEvent[] = [];
+  onTouch: ((event: TouchEvent) => void) | null = null;
+
+  private accumulator = 0;
+  private touching = new Set<string>();
+
+  constructor(bundle: PlaytestBundle, colliders?: Collider[]) {
+    this.colliders = colliders ?? collidersFromBundle(bundle).colliders;
+    this.spawn = findSpawn(bundle, this.colliders);
+    const bounds = colliderBounds(this.colliders);
+    this.killY = bounds ? bounds.min.y - 50 : -50;
+    this.position = { ...this.spawn.position };
+  }
+
+  get box(): Aabb {
+    return avatarBox(this.position, AVATAR_HALF);
+  }
+
+  /** Ids currently in Touched state (after hysteresis). */
+  get touchingIds(): ReadonlySet<string> {
+    return this.touching;
+  }
+
+  respawn(): void {
+    for (const id of this.touching) this.emitTouch('TouchEnded', id);
+    this.touching.clear();
+    this.position = { ...this.spawn.position };
+    this.velocity = vec3();
+    this.grounded = false;
+    this.respawnCount++;
+  }
+
+  /**
+   * Advance by a render-frame dt: clamped, accumulated, consumed in
+   * fixed 60 Hz steps. Returns the number of fixed steps run.
+   */
+  advance(frameDt: number, input: CharacterInput): number {
+    const clamped = Math.min(Math.max(frameDt, 0), MAX_FRAME_DT);
+    this.accumulator += clamped;
+    let steps = 0;
+    while (this.accumulator >= FIXED_DT) {
+      this.step(input, FIXED_DT);
+      this.accumulator -= FIXED_DT;
+      steps++;
+    }
+    return steps;
+  }
+
+  /** One fixed step. dt is FIXED_DT in production; tests may pass it too. */
+  step(input: CharacterInput, dt: number = FIXED_DT): void {
+    this.stepCount++;
+
+    // Camera-relative wish direction on the XZ plane.
+    const sin = Math.sin(input.yaw);
+    const cos = Math.cos(input.yaw);
+    // forward = (-sin, -cos), right = (cos, -sin) in XZ.
+    let wishX = -sin * input.forward + cos * input.right;
+    let wishZ = -cos * input.forward - sin * input.right;
+    const wishLen = Math.hypot(wishX, wishZ);
+    if (wishLen > 1) {
+      wishX /= wishLen;
+      wishZ /= wishLen;
+    }
+    this.velocity.x = wishX * WALK_SPEED;
+    this.velocity.z = wishZ * WALK_SPEED;
+
+    if (wishLen > 0.01) {
+      const targetYaw = Math.atan2(-wishX, -wishZ);
+      let delta = targetYaw - this.facingYaw;
+      while (delta > Math.PI) delta -= Math.PI * 2;
+      while (delta < -Math.PI) delta += Math.PI * 2;
+      const maxTurn = 12 * dt;
+      this.facingYaw += Math.max(-maxTurn, Math.min(maxTurn, delta));
+    }
+
+    // Jump only from grounded — no coyote time, no air jump. Holding
+    // jump re-jumps on landing (Roblox-like); pressing mid-air after
+    // walking off an edge does nothing until grounded again.
+    if (input.jump && this.grounded) {
+      this.velocity.y = JUMP_VELOCITY;
+      this.grounded = false;
+    }
+    // Velocity-Verlet Y integration: dy = vy*dt - g*dt^2/2 keeps the
+    // discrete jump apex at JumpHeight 7.2 (semi-implicit Euler
+    // overshoots by ~v*dt/2 = 0.44 studs at 60 Hz).
+    const dy = this.velocity.y * dt - 0.5 * GRAVITY * dt * dt;
+    this.velocity.y = Math.max(this.velocity.y - GRAVITY * dt, -MAX_FALL_SPEED);
+
+    // Axis-separated resolution: Y, then X, then Z.
+    this.moveAxis('y', dy);
+    this.moveAxis('x', this.velocity.x * dt);
+    this.moveAxis('z', this.velocity.z * dt);
+
+    if (this.position.y < this.killY) {
+      this.respawn();
+    }
+    this.updateTouched();
+  }
+
+  private moveAxis(axis: 'x' | 'y' | 'z', delta: number): void {
+    if (axis === 'y') this.grounded = false;
+    if (delta === 0) {
+      if (axis === 'y') this.probeGrounded();
+      return;
+    }
+    this.position[axis] += delta;
+    for (const collider of this.colliders) {
+      if (!collider.canCollide) continue;
+      if (!overlaps(this.box, collider.box)) continue;
+      if (delta > 0) {
+        // Moving positive: stop at the collider's min face.
+        this.position[axis] = collider.box.min[axis] - AVATAR_HALF[axis];
+        if (axis === 'y') this.velocity.y = 0; // ceiling hit
+      } else {
+        this.position[axis] = collider.box.max[axis] + AVATAR_HALF[axis];
+        if (axis === 'y') {
+          this.velocity.y = 0;
+          this.grounded = true;
+        }
+      }
+    }
+    if (axis === 'y' && delta < 0 && !this.grounded) this.probeGrounded();
+  }
+
+  /** Standing exactly on a top face counts as grounded (no jitter:
+   *  position is snapped to top + half height by Y resolution). */
+  private probeGrounded(): void {
+    const feet = this.position.y - AVATAR_HALF.y;
+    for (const collider of this.colliders) {
+      if (!collider.canCollide) continue;
+      if (Math.abs(collider.box.max.y - feet) > 1e-4) continue;
+      const b = this.box;
+      if (b.min.x < collider.box.max.x && b.max.x > collider.box.min.x &&
+          b.min.z < collider.box.max.z && b.max.z > collider.box.min.z) {
+        this.grounded = true;
+        if (this.velocity.y < 0) this.velocity.y = 0;
+        return;
+      }
+    }
+  }
+
+  private updateTouched(): void {
+    const box = this.box;
+    for (const collider of this.colliders) {
+      if (!collider.canTouch) continue;
+      const id = collider.instanceId;
+      if (this.touching.has(id)) {
+        if (!overlaps(box, expand(collider.box, TOUCH_EXIT_EPS), 0)) {
+          this.touching.delete(id);
+          this.emitTouch('TouchEnded', id, collider.name);
+        }
+      } else if (overlaps(box, expand(collider.box, TOUCH_ENTER_EPS), 0)) {
+        this.touching.add(id);
+        this.emitTouch('Touched', id, collider.name);
+      }
+    }
+  }
+
+  private emitTouch(phase: TouchPhase, instanceId: string, name?: string): void {
+    const event: TouchEvent = {
+      phase,
+      instanceId,
+      name: name ?? this.colliders.find((c) => c.instanceId === instanceId)?.name ?? instanceId,
+    };
+    this.touchEvents.push(event);
+    this.onTouch?.(event);
+  }
+
+  drainTouchEvents(): TouchEvent[] {
+    const events = this.touchEvents;
+    this.touchEvents = [];
+    return events;
+  }
+}

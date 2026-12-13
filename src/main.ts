@@ -1,12 +1,14 @@
-import { ProxyRenderer } from './render/ProxyRenderer';
+import { ProxyRenderer, type PlayableState } from './render/ProxyRenderer';
 import type { PlaytestBundle } from './bundle/validateBundle';
 import fixtureBundle from '../test/fixtures/renderer-fixture-bundle.json';
 import starObjUrl from '../test/fixtures/assets-local/star.obj?url';
 
 /**
- * T04 demo: render the explicit-CFrame renderer fixture bundle.
- * Counts + warnings surfaced in panel (never silent), mirrored to
- * console.warn. body[data-ready=1] once local meshes settled.
+ * T05+T06 demo: playable character on the explicit-CFrame fixture.
+ * WASD/arrows move camera-relative, Space jumps, drag orbits,
+ * scroll zooms (camera pulls back at walls). Panel shows live
+ * position/grounded/FPS/touching; window.__playtest exposes the
+ * same state for headless verification (screenshot + FPS gate).
  */
 const viewEl = document.querySelector<HTMLDivElement>('#view');
 const panelEl = document.querySelector<HTMLDivElement>('#panel');
@@ -16,21 +18,50 @@ const assetUrls: Record<string, string> = { 'assets-local/star.obj': starObjUrl 
 const renderer = new ProxyRenderer(viewEl);
 const bundle = fixtureBundle as unknown as PlaytestBundle;
 
+declare global {
+  interface Window {
+    __playtest?: {
+      state: () => PlayableState | null;
+      controller: unknown;
+      camera: unknown;
+    };
+  }
+}
+
 try {
   const report = await renderer.loadBundle(bundle, {
     resolveAssetUrl: (localPath) => assetUrls[localPath] ?? localPath,
   });
-  renderer.start();
-  panelEl.textContent = [
-    `bundle: ${bundle.meta.gameName} — ${report.total} instance`,
-    `rendered ${report.rendered} · fallback ${report.fallback} · non-rendered ${report.nonRendered}`,
-    `shapes: ${report.shapesUsed.join(', ')}`,
-    `materials (${report.materialsUsed.length}): ${report.materialsUsed.join(', ')}`,
-    `local meshes loaded: ${report.localMeshesLoaded}`,
-    `warnings (${report.warnings.length}):`,
-    ...report.warnings.map((w) => `  [${w.code}] ${w.instanceId ?? '-'}: ${w.detail}`),
-  ].join('\n');
+  const controller = renderer.enablePlayable(bundle);
+  window.__playtest = {
+    state: () => renderer.playableState(),
+    controller,
+    camera: renderer.thirdPerson,
+  };
+
+  const header = [
+    `bundle: ${bundle.meta.gameName} — ${report.total} instance, rendered ${report.rendered} · fallback ${report.fallback} · non-rendered ${report.nonRendered}`,
+    `spawn: ${controller.spawn.instanceId ?? 'fallback'} @ (${controller.spawn.position.x.toFixed(1)}, ${controller.spawn.position.y.toFixed(1)}, ${controller.spawn.position.z.toFixed(1)}) · colliders ${controller.colliders.length} · killY ${controller.killY.toFixed(1)}`,
+    'WASD jalan · Space lompat · drag orbit · scroll zoom',
+  ];
+  let lastPanel = 0;
+  renderer.onPlayableFrame = (state) => {
+    document.body.dataset.fps = state.fps.toFixed(1);
+    document.body.dataset.frames = String(state.frames);
+    const now = performance.now();
+    if (now - lastPanel < 250) return;
+    lastPanel = now;
+    const p = state.position;
+    panelEl.textContent = [
+      ...header,
+      `pos (${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}) grounded=${state.grounded} respawn=${state.respawnCount} camDist=${state.cameraDistance.toFixed(2)}`,
+      `fps ${state.fps.toFixed(1)} (frames ${state.frames}, ${state.elapsedSeconds.toFixed(1)}s) touching: ${state.touching.join(', ') || '-'}`,
+      `warnings (${report.warnings.length}): ${report.warnings.map((w) => w.code).join(', ')}`,
+    ].join('\n');
+  };
+  panelEl.textContent = header.join('\n');
   for (const w of report.warnings) console.warn(`[renderer:${w.code}] ${w.instanceId ?? '-'}: ${w.detail}`);
+  renderer.start();
   document.body.dataset.ready = '1';
 } catch (err) {
   panelEl.textContent = `ERROR: ${err instanceof Error ? err.message : String(err)}`;
