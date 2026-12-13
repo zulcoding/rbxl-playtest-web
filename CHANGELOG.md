@@ -7,6 +7,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- T09 Dot loop 1 (PR #9, 86): B1 label Billboard/Surface tidak
+  lagi basi saat part bergerak tanpa mutasi GUI — WorldBridge
+  refresh HUD pada dirty part (CFrame/Size/ancestry/destroy) dan
+  menimpakan `guiWorldOverrides` live server+client ke snapshot
+  client (kamera diam, part melewati MaxDistance = label
+  sembunyi, kembali = tampil). B2 Billboard/Surface hanya tampil
+  bila GUI descendant Workspace/PlayerGui dan part target
+  descendant Workspace (Model di ReplicatedStorage hide-show-hide,
+  bukan label hantu). P2 ScreenGui ResetOnSpawn yang di-Destroy
+  sebelum respawn di-clone ulang + LocalScript tepat sekali.
+  138/138 tests.
+
 - T08 Dot loop 2 (PR #8): filter ancestry Workspace juga berlaku
   sejak load awal — `collidersFromBundle` menelusuri `parentId`
   sebelum spawn/bounds/killY diturunkan, jadi Part/Model lama di

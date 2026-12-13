@@ -2,8 +2,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import type {
   BundleInstance,
+  BundleScript,
   PlaytestBundle,
 } from '../src/bundle/validateBundle';
+import { CharacterController } from '../src/character/controller';
+import { WorldBridge } from '../src/luau/WorldBridge';
 import {
   PlaytestContexts,
   type GuiNode,
@@ -125,7 +128,10 @@ const color = (r: number, g: number, b: number) => ({ __t: 'Color3', v: [r, g, b
 const vec2 = (x: number, y: number) => ({ __t: 'Vector2', v: [x, y] });
 const enumV = (name: string) => ({ __enum: name });
 
-function bundle(instances: BundleInstance[]): PlaytestBundle {
+function bundle(
+  instances: BundleInstance[],
+  scripts: BundleScript[] = [],
+): PlaytestBundle {
   return {
     schemaVersion: 1,
     meta: {
@@ -134,7 +140,7 @@ function bundle(instances: BundleInstance[]): PlaytestBundle {
       exporterVersion: '0.1.0',
     },
     instances,
-    scripts: [],
+    scripts,
     assets: [],
   };
 }
@@ -149,8 +155,16 @@ const root: BundleInstance[] = [
   },
 ];
 
-async function contexts(instances: BundleInstance[] = root): Promise<PlaytestContexts> {
-  const ctx = await PlaytestContexts.create(bundle(instances));
+async function contexts(
+  instances: BundleInstance[] = root,
+  scripts: BundleScript[] = [],
+  records?: unknown[][],
+): Promise<PlaytestContexts> {
+  const ctx = await PlaytestContexts.create(bundle(instances, scripts), {
+    hostFunctions: {
+      record: (...args: unknown[]) => records?.push(args),
+    },
+  });
   cleanups.push(() => ctx.destroy());
   return ctx;
 }
@@ -587,5 +601,179 @@ describe('T09 Luau GUI + DomHud E2E', () => {
     expect(billboard.props.MaxDistance).toBe(80);
     expect(findNode(snapshot.world, 'SignSurface')).toBeDefined();
     expect(ctx.telemetry()).toHaveLength(0);
+  });
+});
+
+describe('T09 Dot PR#9 fix loop 1', () => {
+  it('B1: part menjauh tanpa mutasi GUI menyembunyikan label, kembali tampil', async () => {
+    const container = installFakeDom();
+    const typed = (type: string, value: unknown) => ({ $type: type, value });
+    const instances: BundleInstance[] = [
+      ...root,
+      {
+        id: 'game/workspace/sign', className: 'Part', name: 'Sign',
+        parentId: 'game/workspace',
+        properties: {
+          Size: typed('Vector3', [6, 2, 1]),
+          CFrame: typed('CFrame', {
+            position: [0, 4, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+          }),
+          Anchored: true,
+        },
+      },
+    ];
+    const ctx = await contexts(instances);
+    await ctx.client.run(`
+      local billboard = Instance.new("BillboardGui")
+      billboard.Name = "SignBillboard"
+      billboard.Size = UDim2.new(0, 200, 0, 50)
+      billboard.MaxDistance = 20
+      billboard.Parent = workspace.Sign
+      local label = Instance.new("TextLabel")
+      label.Text = "Halo"
+      label.Size = UDim2.new(1, 0, 1, 0)
+      label.Parent = billboard
+    `, 't09-b1-setup');
+    const b = bundle(instances);
+    const bridge = new WorldBridge(ctx, null, new CharacterController(b));
+    const hud = makeHud(container);
+    const camera = new THREE.PerspectiveCamera(60, 4 / 3, 0.1, 500);
+    camera.position.set(0, 4, 10);
+    camera.lookAt(0, 4, 0);
+    camera.updateMatrixWorld();
+    const viewport = { width: 800, height: 600 };
+    let refreshes = 0;
+    const refresh = async () => {
+      refreshes++;
+      const snapshot = await ctx.client.guiSnapshot();
+      hud.update(snapshot, viewport, bridge.guiWorldOverrides);
+      hud.updateProjection(camera, viewport);
+      return snapshot;
+    };
+    bridge.onGuiDirty = () => { void refresh(); };
+    await bridge.syncInitial();
+    await refresh();
+    const billboardId = findNode(
+      (await ctx.client.guiSnapshot()).world, 'SignBillboard',
+    )!.id;
+    expect(el(hud, billboardId).style.display).toBe('block');
+
+    // Kamera diam, TIDAK ada mutasi GUI: server menggerakkan part
+    // melewati MaxDistance. Snapshot client basi (part client tetap
+    // di tempat), jadi label hanya benar lewat override bridge.
+    const syncsBefore = bridge.stats.guiSyncs;
+    await ctx.server.run(
+      `workspace.Sign.Position = Vector3.new(0, 4, -100)`,
+      't09-b1-move-far',
+    );
+    await bridge.flushDirty();
+    expect(bridge.stats.guiSyncs).toBe(syncsBefore + 1);
+    // onGuiDirty async: tunggu refresh selesai lalu verifikasi DOM.
+    await refresh();
+    expect(hud.elementFor(billboardId)).toBeDefined();
+    expect(el(hud, billboardId).style.display).toBe('none');
+
+    await ctx.server.run(
+      `workspace.Sign.Position = Vector3.new(0, 4, 0)`,
+      't09-b1-move-back',
+    );
+    await bridge.flushDirty();
+    await refresh();
+    expect(el(hud, billboardId).style.display).toBe('block');
+    expect(refreshes).toBeGreaterThanOrEqual(3);
+  });
+
+  it('B2: Billboard/Surface di ReplicatedStorage tidak tampil, pindah Model hide-show-hide', async () => {
+    const container = installFakeDom();
+    const ctx = await contexts();
+    await ctx.client.run(`
+      local model = Instance.new("Model")
+      model.Name = "StoredModel"
+      local part = Instance.new("Part")
+      part.Name = "StoredPart"
+      part.Position = Vector3.new(0, 4, 0)
+      part.Size = Vector3.new(6, 2, 1)
+      part.Parent = model
+      local billboard = Instance.new("BillboardGui")
+      billboard.Name = "StoredBillboard"
+      billboard.Size = UDim2.new(0, 200, 0, 50)
+      billboard.Parent = part
+      local surface = Instance.new("SurfaceGui")
+      surface.Name = "StoredSurface"
+      surface.Parent = part
+      model.Parent = game:GetService("ReplicatedStorage")
+      __model = model
+    `, 't09-b2-setup');
+    const hud = makeHud(container);
+    const viewport = { width: 800, height: 600 };
+    const names = async () => {
+      const snapshot = await ctx.client.guiSnapshot();
+      hud.update(snapshot, viewport);
+      return snapshot.world.map((n) => n.name);
+    };
+    expect(await names()).toEqual([]);
+    expect(hud.elementCount).toBe(0);
+
+    await ctx.client.run(`__model.Parent = workspace`, 't09-b2-to-workspace');
+    expect((await names()).sort()).toEqual(['StoredBillboard', 'StoredSurface']);
+    expect(hud.elementCount).toBeGreaterThan(0);
+
+    await ctx.client.run(
+      `__model.Parent = game:GetService("ReplicatedStorage")`,
+      't09-b2-back-storage',
+    );
+    expect(await names()).toEqual([]);
+    expect(hud.elementCount).toBe(0);
+  });
+
+  it('P2: ResetOnSpawn yang di-Destroy sebelum respawn clone+LocalScript tepat sekali', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(
+      [
+        ...root,
+        {
+          id: 'game/startergui/resetgui', className: 'ScreenGui',
+          name: 'ResetGui', parentId: 'game/startergui',
+          properties: { ResetOnSpawn: true },
+        },
+        {
+          id: 'game/startergui/resetgui/boot', className: 'LocalScript',
+          name: 'Boot', parentId: 'game/startergui/resetgui',
+        },
+      ],
+      [{
+        instanceId: 'game/startergui/resetgui/boot',
+        runContext: 'client',
+        source: `record("boot", script.Parent.Name)`,
+      }],
+      records,
+    );
+    await ctx.runBundleScripts();
+    await ctx.step(1 / 60);
+    expect(records).toEqual([['boot', 'ResetGui']]);
+    const before = findNode(
+      (await ctx.client.guiSnapshot()).screen, 'ResetGui',
+    )!;
+
+    await ctx.client.run(`
+      game:GetService("Players").LocalPlayer.PlayerGui.ResetGui:Destroy()
+    `, 't09-p2-destroy');
+    await ctx.step(1 / 60);
+    expect(findNode(
+      (await ctx.client.guiSnapshot()).screen, 'ResetGui',
+    )).toBeUndefined();
+
+    await ctx.client.respawnCharacter(0, 5, 0);
+    await ctx.step(1 / 60);
+    const after = findNode(
+      (await ctx.client.guiSnapshot()).screen, 'ResetGui',
+    )!;
+    expect(after).toBeDefined();
+    expect(after.id).not.toBe(before.id);
+    // LocalScript clone baru jalan tepat sekali lagi (total 2).
+    expect(records).toEqual([
+      ['boot', 'ResetGui'],
+      ['boot', 'ResetGui'],
+    ]);
   });
 });

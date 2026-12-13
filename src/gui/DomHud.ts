@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import type { GuiNode, GuiSnapshot, GuiValue } from '../luau/DataModel';
+import type {
+  GuiNode, GuiSnapshot, GuiValue, GuiWorldOverride,
+} from '../luau/DataModel';
 
 /**
  * DomHud (T09, ADR-0009) — renderer DOM untuk GUI client Luau.
@@ -147,6 +149,7 @@ export class DomHud {
   readonly root: HTMLElement;
   private readonly elements = new Map<string, ElementRecord>();
   private snapshot: GuiSnapshot = { screen: [], world: [] };
+  private worldOverrides: ReadonlyMap<string, GuiWorldOverride> = new Map();
   private viewport: HudViewport = { width: 0, height: 0 };
   /** Statistik reconcile untuk panel/tes. */
   readonly stats = { updates: 0, created: 0, removed: 0, clicks: 0 };
@@ -172,8 +175,34 @@ export class DomHud {
     return this.elements.get(instanceId)?.el;
   }
 
-  /** Reconcile DOM dari snapshot terbaru. */
-  update(snapshot: GuiSnapshot, viewport: HudViewport): void {
+  /**
+   * Reconcile DOM dari snapshot terbaru. `worldOverrides` (B1 Dot
+   * PR#9) = keadaan live part adornee dari dirty queue bridge:
+   * posisi/ukuran/rotasi menimpa snapshot client yang bisa basi
+   * (part digerakkan server / tanpa mutasi GUI), dan label yang
+   * part-nya keluar Workspace / destroyed tidak dirender.
+   */
+  update(
+    snapshot: GuiSnapshot,
+    viewport: HudViewport,
+    worldOverrides: ReadonlyMap<string, GuiWorldOverride> = new Map(),
+  ): void {
+    this.worldOverrides = worldOverrides;
+    snapshot = {
+      screen: snapshot.screen,
+      world: snapshot.world.flatMap((node) => {
+        const override = node.adorneeId
+          ? worldOverrides.get(node.adorneeId) : undefined;
+        if (!override) return [node];
+        if (override.destroyed || !override.inWorkspace) return [];
+        return [{
+          ...node,
+          adorneePosition: override.position,
+          adorneeSize: override.size,
+          adorneeRotation: override.rotation,
+        }];
+      }),
+    };
     this.snapshot = snapshot;
     this.viewport = viewport;
     this.stats.updates++;
@@ -223,7 +252,12 @@ export class DomHud {
       const record = this.elements.get(node.id);
       if (!record) continue;
       const el = record.el;
-      if (!bool(node.props.Enabled, true) || !node.adorneePosition) {
+      const override = node.adorneeId
+        ? this.worldOverrides.get(node.adorneeId) : undefined;
+      if (
+        !bool(node.props.Enabled, true) || !node.adorneePosition ||
+        override?.destroyed || override?.inWorkspace === false
+      ) {
         el.style.display = 'none';
         continue;
       }
@@ -541,5 +575,6 @@ export class DomHud {
     this.root.remove();
     this.elements.clear();
     this.snapshot = { screen: [], world: [] };
+    this.worldOverrides = new Map();
   }
 }

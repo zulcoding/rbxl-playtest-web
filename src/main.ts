@@ -58,7 +58,7 @@ try {
         const snapshot = await contexts.client.guiSnapshot();
         hud.update(snapshot, {
           width: viewEl.clientWidth, height: viewEl.clientHeight,
-        });
+        }, bridge.guiWorldOverrides);
         hud.updateProjection(renderer.activeCamera, {
           width: viewEl.clientWidth, height: viewEl.clientHeight,
         });
@@ -68,7 +68,7 @@ try {
     })();
   };
   bridge.onGuiDirty = refreshHud;
-  window.addEventListener('resize', refreshHud);
+  window.addEventListener('resize', () => refreshHud());
   panelEl.textContent = 'konteks siap, sinkron avatar…';
   await bridge.syncInitial();
   panelEl.textContent = 'menjalankan script bundle…';

@@ -114,6 +114,22 @@ export interface GuiSnapshot {
   world: GuiNode[];
 }
 
+/**
+ * Keadaan live part target Billboard/Surface dari dirty queue
+ * (B1 Dot PR#9): snapshot GUI client bisa basi bila part digerakkan
+ * server (tidak tereplikasi) atau tanpa mutasi GUI. WorldBridge
+ * memelihara map ini dari entry dirty server+client; DomHud
+ * menimpakan posisi/ukuran/rotasi terbaru dan menyembunyikan label
+ * bila part keluar Workspace / destroyed.
+ */
+export interface GuiWorldOverride {
+  position: [number, number, number];
+  size: [number, number, number];
+  rotation: number[];
+  inWorkspace: boolean;
+  destroyed: boolean;
+}
+
 export interface AvatarState {
   walkSpeed: number;
   jumpHeight: number;

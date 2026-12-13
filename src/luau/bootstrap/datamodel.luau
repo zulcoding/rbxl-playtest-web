@@ -2985,13 +2985,17 @@ resetGuiOnSpawn = function()
 		return
 	end
 	for _, entry in starterGuiClones do
+		-- P2 Dot PR#9: clone yang sudah di-Destroy sebelum respawn
+		-- tetap di-clone ulang tepat sekali (ResetOnSpawn), bukan
+		-- hilang permanen.
 		if entry.clone.className == "ScreenGui"
-			and getPropertyValue(entry.clone, "ResetOnSpawn") ~= false
-			and not entry.clone.destroyed then
+			and getPropertyValue(entry.clone, "ResetOnSpawn") ~= false then
 			for original in entry.map do
 				starterCloneBySource[original] = nil
 			end
-			destroyRecord(entry.clone)
+			if not entry.clone.destroyed then
+				destroyRecord(entry.clone)
+			end
 			local copy, idMap = cloneSubtreeWithMap(entry.source)
 			if copy ~= nil then
 				setParent(copy, playerGuiRecord)
@@ -3074,6 +3078,34 @@ local function adorneeOf(record)
 	return nil
 end
 
+-- B2 Dot PR#9: Billboard/Surface hanya tampil bila GUI-nya
+-- descendant Workspace atau PlayerGui DAN part target (adornee /
+-- parent BasePart) descendant Workspace. Di ReplicatedStorage /
+-- StarterGui / server-only / unparented = tidak dirender, sama
+-- seperti collider B2 PR#8 (bukan label hantu dari storage).
+local function guiAncestryVisible(record)
+	local cursor = record.parent
+	while cursor ~= nil do
+		if cursor == playerGuiRecord
+			or cursor.className == "Workspace" then
+			return true
+		end
+		cursor = cursor.parent
+	end
+	return false
+end
+
+local function partInWorkspace(record)
+	local cursor = record.parent
+	while cursor ~= nil do
+		if cursor.className == "Workspace" then
+			return true
+		end
+		cursor = cursor.parent
+	end
+	return false
+end
+
 local function guiSnapshotJson()
 	local screen = {}
 	for _, child in playerGuiRecord.children do
@@ -3084,28 +3116,18 @@ local function guiSnapshotJson()
 	local world = {}
 	for _, record in recordsById do
 		if (record.className == "BillboardGui"
-			or record.className == "SurfaceGui") and not record.destroyed then
-			local hidden = false
-			local cursor = record.parent
-			while cursor ~= nil do
-				if cursor.className == "StarterGui"
-					or SERVER_ONLY_SERVICES[cursor.className] then
-					hidden = true
-					break
-				end
-				cursor = cursor.parent
-			end
-			if not hidden then
+			or record.className == "SurfaceGui") and not record.destroyed
+			and guiAncestryVisible(record) then
+			local adornee = adorneeOf(record)
+			if adornee ~= nil and isAClass(adornee.className, "BasePart")
+				and partInWorkspace(adornee) then
 				local node = guiNode(record)
-				local adornee = adorneeOf(record)
-				if adornee ~= nil and isAClass(adornee.className, "BasePart") then
-					local cf = typedData[getPropertyValue(adornee, "CFrame")]
-					local size = typedData[getPropertyValue(adornee, "Size")]
-					node.adorneeId = adornee.id
-					node.adorneePosition = jsonArray({ cf.x, cf.y, cf.z })
-					node.adorneeSize = jsonArray({ size.x, size.y, size.z })
-					node.adorneeRotation = jsonArray(table.clone(cf.r))
-				end
+				local cf = typedData[getPropertyValue(adornee, "CFrame")]
+				local size = typedData[getPropertyValue(adornee, "Size")]
+				node.adorneeId = adornee.id
+				node.adorneePosition = jsonArray({ cf.x, cf.y, cf.z })
+				node.adorneeSize = jsonArray({ size.x, size.y, size.z })
+				node.adorneeRotation = jsonArray(table.clone(cf.r))
 				table.insert(world, node)
 			end
 		end

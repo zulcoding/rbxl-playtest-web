@@ -29,15 +29,25 @@ flip label belakang kamera, orphan DOM, fallback ImageLabel.
    jalan dari clone (`script.Parent` = ScreenGui clone), bukan dari
    StarterGui — label StarterGui asli tidak berubah. ScreenGui
    `ResetOnSpawn=true` di-clone ulang tiap respawn dan
-   LocalScript-nya jalan lagi; `ResetOnSpawn=false` bertahan.
+   LocalScript-nya jalan lagi — termasuk clone yang sudah
+   di-Destroy sebelum respawn (P2 Dot PR#9, tepat sekali);
+   `ResetOnSpawn=false` bertahan.
    Konteks server punya PlayerGui kosong, tidak dirender host.
 2. **Snapshot GUI client + dirty flag**, bukan stream per-property:
    mutasi property/ancestry/Destroy class GUI masuk dirty queue
    yang sama dengan world bridge (entry membawa `gui: true`);
    WorldBridge memanggil `onGuiDirty` sesudah flush bila ada dirty
-   GUI client. Host mengambil `guiSnapshot()` (pohon ScreenGui
-   PlayerGui + Billboard/Surface di luar StarterGui/server-only,
-   props berskema ter-encode plain JSON, adornee
+   GUI client ATAU part berubah CFrame/Size/ancestry/destroy
+   (B1 Dot PR#9: label tidak basi saat part bergerak tanpa mutasi
+   GUI). Bridge juga memelihara `guiWorldOverrides` dari dirty
+   server+client — snapshot client tidak melihat gerakan part
+   server, jadi posisi/ukuran/rotasi + `inWorkspace` live
+   ditimpakan DomHud saat refresh; part keluar Workspace/destroyed
+   menyembunyikan labelnya. Host mengambil `guiSnapshot()` (pohon
+   ScreenGui PlayerGui + Billboard/Surface yang GUI-nya descendant
+   Workspace/PlayerGui DAN part targetnya descendant Workspace —
+   B2 Dot PR#9: storage/StarterGui/server-only/unparented tidak
+   dirender; props berskema ter-encode plain JSON, adornee
    posisi/ukuran/rotasi) lalu DomHud reconcile elemen per instance
    id. Snapshot kecil untuk skala internal; reconcile menangani
    reparent, Destroy, reset, dan hasil Tween tiap frame dengan
@@ -80,7 +90,7 @@ flip label belakang kamera, orphan DOM, fallback ImageLabel.
 
 ## Bukti gate
 
-- 135/135 tests (14 baru `test/gui-hud.test.ts`): layout murni
+- 138/138 tests (17 di `test/gui-hud.test.ts`): layout murni
   UDim2/AnchorPoint, DisplayOrder/ZIndex/Visible/Enabled/
   corner/stroke, XSS textContent, list/grid/padding, placeholder
   vs aset lokal, proyeksi depan/belakang/MaxDistance, cleanup
@@ -89,6 +99,12 @@ flip label belakang kamera, orphan DOM, fallback ImageLabel.
   reaktif, ResetOnSpawn clone ulang vs bertahan, snapshot
   Billboard/Surface + adornee. Tes T08 E2E diperbarui: label
   StarterGui asli tetap "Skor: 0", clone PlayerGui "Skor: 10".
+  Fix loop 1 Dot 86: B1 kamera diam + part server menjauh
+  melewati MaxDistance tanpa mutasi GUI -> label sembunyi,
+  kembali -> tampil; B2 Model Billboard/Surface di
+  ReplicatedStorage -> Workspace -> storage = hide-show-hide;
+  P2 ResetOnSpawn di-Destroy sebelum respawn -> clone baru +
+  LocalScript tepat sekali.
 - Screenshot Chromium headless (SwiftShader, bukan klaim GPU):
   desktop 1280x800 dan mobile 390x844 — label "Skor: 10", tombol
   "Klik +1", placeholder ImageLabel, billboard "CoinPad" terbaca;

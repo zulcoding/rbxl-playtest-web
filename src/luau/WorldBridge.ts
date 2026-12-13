@@ -7,6 +7,7 @@ import type { ProxyRenderer } from '../render/ProxyRenderer';
 import type {
   AvatarState,
   DirtyEntry,
+  GuiWorldOverride,
   PlaytestContexts,
 } from './DataModel';
 
@@ -52,8 +53,21 @@ export class WorldBridge {
     touchForwarded: 0,
     guiSyncs: 0,
   };
-  /** Dipanggil sesudah flush bila ada dirty GUI client (T09). */
+  /**
+   * Dipanggil sesudah flush bila ada dirty GUI client (T09) ATAU
+   * part berubah CFrame/Size/ancestry/destroy (B1 Dot PR#9: label
+   * Billboard/Surface tidak boleh basi hanya karena tidak ada
+   * mutasi GUI — kamera diam, part menjauh melewati MaxDistance
+   * harus menyembunyikan label).
+   */
   onGuiDirty: (() => void) | null = null;
+  /**
+   * Keadaan live part dari dirty server+client untuk DomHud:
+   * snapshot GUI client tidak melihat gerakan part server
+   * (antar konteks hanya Remote), jadi posisi/ukuran/rotasi +
+   * inWorkspace terbaru ditimpakan host saat refresh HUD.
+   */
+  readonly guiWorldOverrides = new Map<string, GuiWorldOverride>();
   avatar: AvatarState | null = null;
   private lastRespawnCount: number;
 
@@ -63,6 +77,56 @@ export class WorldBridge {
     readonly controller: CharacterController,
   ) {
     this.lastRespawnCount = controller.respawnCount;
+  }
+
+  /** Catat keadaan live part dari entry dirty (server lalu client,
+   *  visual client menang sama seperti applyWorldDirty). */
+  private recordGuiWorldOverrides(entries: DirtyEntry[]): void {
+    for (const entry of entries) {
+      if (entry.destroyed) {
+        const prev = this.guiWorldOverrides.get(entry.id);
+        if (prev) {
+          this.guiWorldOverrides.set(entry.id, {
+            ...prev, destroyed: true, inWorkspace: false,
+          });
+        } else if (entry.props.CFrame && entry.props.Size) {
+          this.guiWorldOverrides.set(entry.id, {
+            position: entry.props.CFrame.position,
+            size: entry.props.Size,
+            rotation: entry.props.CFrame.rotation,
+            inWorkspace: false,
+            destroyed: true,
+          });
+        } else {
+          // Part yang belum pernah tercatat lalu destroyed: tandai
+          // supaya label adornee-nya sembunyi, posisi tak relevan.
+          this.guiWorldOverrides.set(entry.id, {
+            position: [0, 0, 0], size: [0, 0, 0],
+            rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+            inWorkspace: false, destroyed: true,
+          });
+        }
+        continue;
+      }
+      if (entry.props.CFrame && entry.props.Size) {
+        this.guiWorldOverrides.set(entry.id, {
+          position: entry.props.CFrame.position,
+          size: entry.props.Size,
+          rotation: entry.props.CFrame.rotation,
+          inWorkspace: entry.inWorkspace,
+          destroyed: false,
+        });
+      }
+    }
+  }
+
+  /** Refresh HUD perlu bila GUI berubah atau part mana pun berubah
+   *  (CFrame/Size/ancestry/destroy terbawa entry part). */
+  private static needsGuiRefresh(entries: DirtyEntry[]): boolean {
+    return entries.some(
+      (entry) => entry.gui || entry.destroyed ||
+        (entry.props.CFrame !== undefined && entry.props.Size !== undefined),
+    );
   }
 
   /** Sinkron awal: HRP Luau ke posisi spawn controller. */
@@ -76,11 +140,17 @@ export class WorldBridge {
     // dan mutasi sebelum syncInitial (mis. part ReplicatedStorage
     // dipindah ke Workspace) tetap konsisten. Dirty client visual
     // dibuang supaya flush pertama bersih.
-    for (const entry of await this.contexts.server.drainDirty()) {
+    const initialServer = await this.contexts.server.drainDirty();
+    for (const entry of initialServer) {
       this.applyCollider(entry);
     }
     const initialClient = await this.contexts.client.drainDirty();
-    if (initialClient.some((entry) => entry.gui)) {
+    this.recordGuiWorldOverrides(initialServer);
+    this.recordGuiWorldOverrides(initialClient);
+    if (
+      WorldBridge.needsGuiRefresh(initialServer) ||
+      WorldBridge.needsGuiRefresh(initialClient)
+    ) {
       this.stats.guiSyncs++;
       this.onGuiDirty?.();
     }
@@ -161,7 +231,12 @@ export class WorldBridge {
       ).length;
     }
     this.stats.entriesApplied += applied;
-    if (clientEntries.some((entry) => entry.gui)) {
+    this.recordGuiWorldOverrides(serverEntries);
+    this.recordGuiWorldOverrides(clientEntries);
+    if (
+      WorldBridge.needsGuiRefresh(serverEntries) ||
+      WorldBridge.needsGuiRefresh(clientEntries)
+    ) {
       this.stats.guiSyncs++;
       this.onGuiDirty?.();
     }
