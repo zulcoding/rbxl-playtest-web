@@ -1,5 +1,5 @@
 import type { PlaytestBundle } from '../bundle/validateBundle';
-import { getBoolean, getCFrame, getVector3 } from '../render/typed';
+import { getBoolean, getCFrame, getEnumName, getVector3 } from '../render/typed';
 
 /**
  * Static world AABBs from bundle parts (T06).
@@ -36,6 +36,40 @@ export interface Collider {
   canTouch: boolean;
   /** True when the CFrame rotation is not axis-aligned (over-bounded). */
   rotated: boolean;
+  /** P1: WedgePart / Part Shape=Wedge slope surface (yaw-only
+   *  rotation); absent = plain AABB. Slope rises toward local +Z,
+   *  matching the renderer wedge geometry. */
+  wedge?: { center: Vec3; size: Vec3; rotation: readonly number[] };
+}
+
+/** Slope steeper than this is a wall, not walkable ground (P1).
+ *  Roblox characters slide/fail on very steep ramps; 50 deg keeps
+ *  landai ramps walkable without climbing near-vertical wedges. */
+export const MAX_SLOPE_RISE = Math.tan((50 * Math.PI) / 180); // rise/run
+
+/**
+ * Walkable wedge surface height (world Y) at world XZ, or null when
+ * the point is outside the wedge footprint, the wedge is pitched/
+ * rolled (not yaw-only), or the slope is too steep. Yaw-only keeps
+ * the surface a heightfield: local z from inverse yaw rotation,
+ * height linear in local z. Pitched wedges keep AABB behaviour —
+ * recorded AABB-vs-mesh gap (ADR-0014).
+ */
+export function wedgeSurfaceY(collider: Collider, x: number, z: number): number | null {
+  const w = collider.wedge;
+  if (!w) return null;
+  const r = w.rotation;
+  // Yaw-only: middle row [0,1,0] (no pitch/roll).
+  if (Math.abs(r[3]!) > 1e-4 || Math.abs(r[4]! - 1) > 1e-4 || Math.abs(r[5]!) > 1e-4) return null;
+  if (w.size.z <= 0 || w.size.y / w.size.z > MAX_SLOPE_RISE) return null;
+  const dx = x - w.center.x;
+  const dz = z - w.center.z;
+  // Local = R^T * world offset (rows of R are local axes in world).
+  const lx = r[0]! * dx + r[6]! * dz;
+  const lz = r[2]! * dx + r[8]! * dz;
+  if (Math.abs(lx) > w.size.x / 2 || Math.abs(lz) > w.size.z / 2) return null;
+  const t = (lz + w.size.z / 2) / w.size.z; // 0 low edge (-Z) .. 1 high (+Z)
+  return w.center.y - w.size.y / 2 + t * w.size.y;
 }
 
 export interface ColliderBuild {
@@ -114,6 +148,8 @@ export function collidersFromBundle(bundle: PlaytestBundle): ColliderBuild {
     const position = cf ? vec3(cf.position[0], cf.position[1], cf.position[2]) : vec3();
     const rotation = cf ? cf.rotation : [1, 0, 0, 0, 1, 0, 0, 0, 1];
     const { box, rotated } = worldAabb(position, size, rotation);
+    const isWedge = inst.className === 'WedgePart' ||
+      (inst.className === 'Part' && getEnumName(inst, 'Shape') === 'Wedge');
     colliders.push({
       instanceId: inst.id,
       name: inst.name,
@@ -122,6 +158,7 @@ export function collidersFromBundle(bundle: PlaytestBundle): ColliderBuild {
       canCollide: getBoolean(inst, 'CanCollide') ?? true,
       canTouch: getBoolean(inst, 'CanTouch') ?? true,
       rotated,
+      ...(isWedge ? { wedge: { center: position, size, rotation } } : {}),
     });
   }
   return { colliders, warnings };
