@@ -7,6 +7,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- T02 pure-Luau scheduler + signal (ADR-0003): bootstrap Luau
+  (`task.wait/spawn/defer/delay`, Signal
+  `Connect/Once/Fire/Wait/Disconnect`, `WaitForChild` pattern on a
+  minimal FakeInstance), JS only `step(dt)` + raw-event injection,
+  deterministic resume ordering, gate a–e tests plus 100-coroutine /
+  1800-step deterministic stress (24/24 tests total). Scheduler and
+  Signal Tier 1 rows marked TERBUKTI; full Instance stays T07.
+  Demo page ticks the scheduler in Output.
 - T01 Luau WASM wrapper: Vite + TypeScript scaffold (vite 8.4.2,
   typescript 7.0.2, vitest 5.1.2, all exact pins), `ILuauEngine`
   abstraction over luau-web@1.5.1 (MIT), host functions, stored Luau
@@ -23,6 +31,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Dot PR #2 fold-ins: `captureCallback` contract clarified — chunk
+  returning a non-function (e.g. 42) logs one Output error then
+  throws a clear TypeError; throwing stored callback logs to Output
+  without affecting other callbacks; host tuple/array return tested;
+  `destroy()` idempotent. ADR-0002 addendum separates Chromium
+  visual evidence from WASM variant verification.
 - Dot P3s (PR #1, pre-merge): CI now asserts each negative bundle
   fixture is rejected at the expected error location (not any error),
   added `invalid-placeholder-true-localpath.json` fixture;

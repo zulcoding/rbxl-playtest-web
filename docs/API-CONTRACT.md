@@ -26,8 +26,8 @@ butuh tes; menurunkannya butuh catatan alasan.
 
 | Area | Permukaan | Task | Status |
 |---|---|---|---|
-| Scheduler | `task.wait/spawn/defer/delay`, coroutine yield/resume | T02 | TARGET |
-| Signal | `Connect`, `Once`, `Fire`, `Wait`, `Disconnect` | T02 | TARGET |
+| Scheduler | `task.wait/spawn/defer/delay`, coroutine yield/resume | T02 | TERBUKTI (tes gate a–e + stress 100 coroutine/1800 step, ADR-0003) |
+| Signal | `Connect`, `Once`, `Fire`, `Wait`, `Disconnect` | T02 | TERBUKTI (pola `WaitForChild` terbukti di FakeInstance minimal; Instance penuh tetap T07 TARGET) |
 | Instance | `Name`, `ClassName`, `Parent`, `FindFirstChild`, `WaitForChild`, `GetChildren`, `GetDescendants`, `IsA`, `Destroy`, property generik berskema | T07 | TARGET |
 | Attributes/Tags | `GetAttribute`, `SetAttribute`, `GetAttributes`, `HasTag`, `AddTag`, `RemoveTag`, `GetTags` | T07 | TARGET |
 | Module | `require(ModuleScript)` + cache per konteks | T07 | TARGET |
