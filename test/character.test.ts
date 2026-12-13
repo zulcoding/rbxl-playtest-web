@@ -583,6 +583,64 @@ describe('P1 physics parity (issue #13)', () => {
     expect(steep.position.y).toBeCloseTo(2.5, 9);
   });
 
+  it('Dot PR#28: ramp 48.37deg 8x9x8 yaw pi climbs to top grounded', () => {
+    // 9 rise / 8 run = 48.37 deg < 50 walkable, but the footprint
+    // front sample reads ~1 stud ahead: mid-climb it crossed the
+    // step limit and the AABB threw the avatar back to the entry.
+    // Center rise old->new per tick is only 9/8 * 16/60 = 0.3.
+    const c = world([{
+      name: 'Ramp', className: 'WedgePart', size: [8, 9, 8],
+      pos: [0, 4.5, 2], rotation: YAW_PI,
+    }]);
+    settle(c);
+    let airborne = 0;
+    for (let i = 0; i < 50; i++) {
+      c.step(input({ forward: 1 }));
+      if (i > 20 && !c.grounded) airborne++; // on the ramp proper
+    }
+    expect(airborne).toBe(0);
+    expect(c.position.z).toBeLessThan(-1); // near top edge z=-2
+    expect(c.position.y).toBeGreaterThan(10); // feet ~8.25 on slope
+    expect(c.grounded).toBe(true);
+  });
+
+  it('Dot PR#28: upper-floor ramp does not block the lower ramp', () => {
+    // Same XZ footprint, upper ramp 10 studs above: the global
+    // footprint max used to pick the upper surface and block the
+    // lower ramp like a wall at its entry.
+    const c = world([
+      {
+        name: 'Ramp', className: 'WedgePart', size: [6, 3, 8],
+        pos: [0, 1.5, 2], rotation: YAW_PI,
+      },
+      {
+        name: 'UpperRamp', className: 'WedgePart', size: [6, 3, 8],
+        pos: [0, 11.5, 2], rotation: YAW_PI,
+      },
+    ]);
+    settle(c);
+    run(c, input({ forward: 1 }), 52);
+    expect(c.position.z).toBeLessThan(-1.7);
+    expect(c.position.y).toBeGreaterThan(5.2);
+    expect(c.grounded).toBe(true);
+  });
+
+  it('Dot PR#28: standing on steep wedge AABB top stays grounded', () => {
+    // Slope 56 deg > 50: no walkable surface, Y resolution lands
+    // on the AABB top (y=6); support must accept that same top or
+    // grounded is revoked every tick (no jump from the top).
+    const c = world([{
+      name: 'Steep', className: 'WedgePart', size: [6, 6, 4],
+      pos: [0, 3, 4], rotation: YAW_PI,
+    }]);
+    c.position = { x: 0, y: 8.5, z: 4 }; // feet exactly on top y=6
+    run(c, IDLE_INPUT, 10);
+    expect(c.position.y).toBeCloseTo(8.5, 9);
+    expect(c.grounded).toBe(true);
+    c.step(input({ jump: true }));
+    expect(c.velocity.y).toBeGreaterThan(40); // jump fires from top
+  });
+
   it('wall-slide: diagonal speed along wall = 16/sqrt(2), no snag', () => {
     const c = world([{ name: 'EastWall', size: [1, 10, 60], pos: [3.5, 5, 0] }]);
     c.position = { x: 2, y: 2.5, z: 12 }; // already touching wall x=3

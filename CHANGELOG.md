@@ -16,7 +16,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   terukur 16/√2, kamera follow smoothing + zoom ease (pullback
   tetap instan). Konstanta Roblox terukur: walk 16 stud/60 step,
   apex lompat 7,0–7,25. Catatan AABB vs mesh di ADR-0014.
-  220 tests.
+  Fix loop 1 Dot PR#28 (83): ramp 48,37° 8×9×8 tidak lagi macet
+  di tengah (walkable dari permukaan center, kenaikan pusat
+  lama→baru 0,3 stud/tick; footprint hanya entry), ramp lantai
+  atas tidak memblokir ramp bawah (per-collider + filter
+  vertikal jangkauan kaki), berdiri di AABB top wedge curam
+  tetap grounded (support = fallback resolusi Y). 223 tests.
 
 - V1 instancing lanjutan + culling (ADR-0013, issue #12): chunk
   sel XZ 384 stud + frustum culling (boundingSphere chunk membesar

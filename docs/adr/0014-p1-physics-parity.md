@@ -22,11 +22,23 @@ WalkSpeed 16, JumpHeight 7,2, apex diskrit terukur 7,0–7,25).
   center/size/rotation; permukaan `wedgeSurfaceY` adalah
   heightfield untuk rotasi yaw-only, naik ke local +Z (sama
   dengan geometri renderer). Slope ≤50° walkable: blocking AABB
-  dilewati bila permukaan footprint dalam jangkauan step, kaki
-  di-snap ke permukaan center; mendarat dari lompatan snap ke
-  permukaan, bukan AABB top (tidak melayang). Wajah belakang
-  vertikal (permukaan jauh di atas kaki) dan slope >50° tetap
-  dinding. Collider runtime (dirty move) ikut membawa wedge.
+  dilewati bila permukaan dalam jangkauan step, kaki di-snap ke
+  permukaan center; mendarat dari lompatan snap ke permukaan,
+  bukan AABB top (tidak melayang). Wajah belakang vertikal
+  (permukaan jauh di atas kaki) dan slope >50° tetap dinding.
+  Collider runtime (dirty move) ikut membawa wedge.
+  Fix loop 1 Dot PR#28 (83): walkable dinilai per collider,
+  bukan global — ramp lantai atas tidak lagi memblokir ramp
+  bawah di XZ yang sama (footprint + landing terfilter vertikal
+  ke jangkauan kaki). Pusat di dalam footprint: permukaan
+  center yang menentukan (kenaikan pusat lama→baru per tick =
+  slope × delta jalan, ramp 48,37° 8×9×8 hanya 0,3 stud);
+  sampel footprint depan membaca ~1 stud ke depan sehingga
+  ramp curam-tapi-walkable macet di tengah dan terlempar balik.
+  Footprint hanya untuk entry saat pusat masih di luar.
+  Wedge curam/pitch tanpa permukaan walkable: support menerima
+  AABB top yang sama dengan resolusi Y, jadi berdiri di atasnya
+  tetap grounded dan bisa lompat.
 - **Coyote 0,10 dtk + jump buffer 0,12 dtk**: lompat sesaat
   sesudah lepas tepi tetap jalan; tekan sesaat sebelum mendarat
   jalan saat touchdown. Lewat jendela coyote tidak ada double
@@ -45,7 +57,10 @@ WalkSpeed 16, JumpHeight 7,2, apex diskrit terukur 7,0–7,25).
 
 Walk tepat 16 stud/60 step; apex lompat 7,0–7,25; tangga
 1 stud naik + turun grounded 0 tick airborne; pad 1,5 blokir;
-wedge 20,6° naik + turun grounded; wedge 56° blokir; wajah
+wedge 20,6° naik + turun grounded; ramp 48,37° 8×9×8 yaw π
+naik sampai dekat puncak grounded (Dot PR#28); ramp lantai
+atas tidak memblokir ramp bawah; berdiri di AABB top wedge
+56° tetap grounded + lompat jalan; wedge 56° blokir; wajah
 belakang wedge blokir; wall-slide 16/√2; coyote jalan di dalam
 jendela dan mati sesudah 0,2 dtk; buffer menembak saat
 touchdown; kamera lag lalu konvergen, zoom ease. Rute Desa

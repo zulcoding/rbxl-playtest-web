@@ -249,7 +249,7 @@ export class CharacterController {
     // (their AABB top would float the avatar); snap feet to the
     // surface when falling onto it from above.
     if (!this.grounded && this.velocity.y <= 0) {
-      const surface = this.wedgeGroundY();
+      const surface = this.wedgeGroundY(prevFeet);
       const feet = this.position.y - AVATAR_HALF.y;
       if (surface !== null && feet <= surface + 1e-4 && prevFeet >= surface - STEP_UP_HEIGHT) {
         this.position.y = surface + AVATAR_HALF.y;
@@ -292,42 +292,62 @@ export class CharacterController {
     this.updateTouched();
   }
 
-  /** Highest walkable wedge surface under the avatar center. */
-  private wedgeGroundY(): number | null {
+  /** Highest walkable wedge surface under the avatar center within
+   *  step reach of the feet before this tick's fall. The vertical
+   *  filter keeps an upper-floor ramp over the same XZ from
+   *  shadowing the lower ramp the avatar is actually landing on
+   *  (Dot PR#28 loop 1). */
+  private wedgeGroundY(prevFeet: number): number | null {
     let best: number | null = null;
     for (const collider of this.colliders) {
       if (!collider.canCollide || !collider.wedge) continue;
       const y = wedgeSurfaceY(collider, this.position.x, this.position.z);
-      if (y !== null && (best === null || y > best)) best = y;
+      if (y === null || y > prevFeet + STEP_UP_HEIGHT + 1e-4) continue;
+      if (best === null || y > best) best = y;
     }
     return best;
   }
 
-  /** Wedge surface sampled across the footprint (entering a ramp:
-   *  the front edge is on the slope before the center is). */
-  private wedgeFootprintY(): number | null {
+  /** Wedge surface sampled across the footprint of one collider
+   *  (entering a ramp: the front edge is on the slope before the
+   *  center is), vertically filtered to step reach of the feet so
+   *  an upper ramp never poisons the lower one. Returns null when
+   *  any sampled surface is above reach: that part of the slope
+   *  is a wall in front of the avatar (back face / flank). */
+  private wedgeFootprintY(collider: Collider, feet: number): number | null {
     let best: number | null = null;
     for (const dx of [-0.9, 0, 0.9]) {
       for (const dz of [-0.9, 0, 0.9]) {
-        for (const collider of this.colliders) {
-          if (!collider.canCollide || !collider.wedge) continue;
-          const y = wedgeSurfaceY(
-            collider, this.position.x + dx, this.position.z + dz,
-          );
-          if (y !== null && (best === null || y > best)) best = y;
-        }
+        const y = wedgeSurfaceY(
+          collider, this.position.x + dx, this.position.z + dz,
+        );
+        if (y === null) continue;
+        if (y > feet + STEP_UP_HEIGHT + 1e-4) return null;
+        if (best === null || y > best) best = y;
       }
     }
     return best;
   }
 
-  /** True when a walkable wedge surface at the avatar center is
-   *  within step range of the feet: horizontal AABB blocking is
-   *  skipped and ground snap puts feet on the slope. The high back
-   *  face (surface far above feet) still blocks like a wall. */
-  private wedgeWalkableHere(feet: number): boolean {
-    const surface = this.wedgeFootprintY();
-    return surface !== null && surface <= feet + STEP_UP_HEIGHT + 1e-4;
+  /** True when this collider's wedge surface is walkable from the
+   *  current feet: AABB blocking is skipped and ground snap puts
+   *  feet on the slope. Judged per collider, never globally — an
+   *  upper-floor ramp must not block the lower ramp (Dot PR#28).
+   *
+   *  Center inside the footprint: the center surface decides.
+   *  Continuing up the same ramp, the center rise old->new per
+   *  tick is slope * walk delta (48 deg ramp: ~0.3 stud), far
+   *  under the step limit; sampling the footprint front edge
+   *  instead reads ~1 stud ahead, so a 48.37 deg ramp (8x9x8)
+   *  crossed the step limit mid-climb and the AABB threw the
+   *  avatar back (Dot PR#28 loop 1). Center surface far above
+   *  the feet (back face, flank) still blocks like a wall.
+   *  Center outside: footprint entry, vertically filtered. */
+  private wedgeWalkable(collider: Collider, feet: number): boolean {
+    if (!collider.wedge) return false;
+    const center = wedgeSurfaceY(collider, this.position.x, this.position.z);
+    if (center !== null) return center <= feet + STEP_UP_HEIGHT + 1e-4;
+    return this.wedgeFootprintY(collider, feet) !== null;
   }
 
   private overlapsAnyCollider(): boolean {
@@ -336,7 +356,7 @@ export class CharacterController {
       if (!collider.canCollide) continue;
       if (!overlaps(this.box, collider.box)) continue;
       // Standing on a walkable slope: AABB overlap is expected.
-      if (collider.wedge && this.wedgeWalkableHere(feet)) continue;
+      if (this.wedgeWalkable(collider, feet)) continue;
       return true;
     }
     return false;
@@ -394,8 +414,13 @@ export class CharacterController {
       if (!collider.canCollide) continue;
       if (collider.wedge) {
         const y = wedgeSurfaceY(collider, this.position.x, this.position.z);
-        if (y !== null) consider(y);
-        continue;
+        if (y !== null) {
+          consider(y);
+          continue;
+        }
+        // No walkable surface (steep/pitched wedge): fall through
+        // to the AABB top, same fallback Y resolution uses, so
+        // step-up/snap can settle on it (Dot PR#28 loop 1).
       }
       const inside = b.min.x < collider.box.max.x && b.max.x > collider.box.min.x &&
         b.min.z < collider.box.max.z && b.max.z > collider.box.min.z;
@@ -437,8 +462,7 @@ export class CharacterController {
       if (!overlaps(this.box, collider.box)) continue;
       // P1 slope: walkable wedge surface replaces its AABB for
       // collision (ground snap / landing snap handle the feet).
-      if (collider.wedge &&
-          this.wedgeWalkableHere(this.position.y - AVATAR_HALF.y)) continue;
+      if (this.wedgeWalkable(collider, this.position.y - AVATAR_HALF.y)) continue;
       if (delta > 0) {
         // Moving positive: stop at the collider's min face.
         this.position[axis] = collider.box.min[axis] - AVATAR_HALF[axis];
@@ -463,8 +487,14 @@ export class CharacterController {
       if (!collider.canCollide) continue;
       if (collider.wedge) {
         const y = wedgeSurfaceY(collider, this.position.x, this.position.z);
-        if (y !== null && Math.abs(y - feet) <= 1e-4) return true;
-        continue;
+        if (y !== null) {
+          if (Math.abs(y - feet) <= 1e-4) return true;
+          continue;
+        }
+        // Steep/pitched wedge: Y resolution lands the avatar on
+        // the AABB top, so support must accept that same top —
+        // otherwise grounded is revoked every tick while standing
+        // on it (Dot PR#28 loop 1). Fall through to the box check.
       }
       if (Math.abs(collider.box.max.y - feet) > 1e-4) continue;
       if (b.min.x < collider.box.max.x && b.max.x > collider.box.min.x &&
