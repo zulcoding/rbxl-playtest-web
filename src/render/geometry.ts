@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /**
  * Roblox primitive geometry in part-local space (Size = full extents).
@@ -14,11 +15,13 @@ import * as THREE from 'three';
  * - Wedge: 6 vertices; bottom rectangle full Size, top edge only at
  *   +Z (back). Vertical full-height face at +Z, slope descends toward
  *   -Z (front, LookVector side), triangular sides at ±X.
- * - CornerWedge: explicit fallback box + warning (Gemini T04 gate:
- *   fallback must be visible in the report, never silent).
+ * - CornerWedge (V3): 5 vertices, apex (+X,+Y,-Z) above front-right
+ *   bottom corner; vertical triangles +X/-Z, slopes to -X/+Z.
+ * - Truss (V3): lightweight lattice, 4 corner posts + X braces per
+ *   ~2-stud segment along Y, merged into one geometry.
  */
 
-export type ShapeKind = 'Block' | 'Ball' | 'Cylinder' | 'Wedge' | 'CornerWedgeFallback' | 'FallbackBox';
+export type ShapeKind = 'Block' | 'Ball' | 'Cylinder' | 'Wedge' | 'CornerWedge' | 'Truss' | 'FallbackBox';
 
 export interface PartGeometry {
   geometry: THREE.BufferGeometry;
@@ -68,6 +71,71 @@ export function wedgeGeometry(size: THREE.Vector3): THREE.BufferGeometry {
   return geo;
 }
 
+
+function trisGeometry(v: Record<string, number[]>, tris: string[][]): THREE.BufferGeometry {
+  const positions: number[] = [];
+  for (const tri of tris) for (const k of tri) positions.push(...v[k]!);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+export function cornerWedgeGeometry(size: THREE.Vector3): THREE.BufferGeometry {
+  const s = safeSize(size); const x=s.x/2,y=s.y/2,z=s.z/2;
+  const v={bfl:[-x,-y,-z],bfr:[x,-y,-z],bbl:[-x,-y,z],bbr:[x,-y,z],apex:[x,y,-z]};
+  return trisGeometry(v,[
+    ['bfl','bfr','bbr'],['bfl','bbr','bbl'],       // bottom -Y
+    ['bfl','apex','bfr'],                           // front -Z vertical
+    ['bfr','apex','bbr'],                           // right +X vertical
+    ['bfl','bbl','apex'],                           // slope to -X
+    ['bbl','bbr','apex'],                           // slope to +Z
+  ]);
+}
+
+/** TrussPart lattice: posts + X braces, one merged geometry. */
+export function trussGeometry(size: THREE.Vector3): THREE.BufferGeometry {
+  const s=safeSize(size);
+  const t=Math.min(0.22, s.x/4, s.z/4); // member thickness
+  const parts: THREE.BufferGeometry[]=[];
+  const beam=(cx:number,cy:number,cz:number,sx:number,sy:number,sz:number,rz=0,rx=0)=>{
+    const g=new THREE.BoxGeometry(sx,sy,sz);
+    if(rx) g.rotateX(rx); if(rz) g.rotateZ(rz);
+    g.translate(cx,cy,cz); parts.push(g);
+  };
+  const px=s.x/2-t/2, pz=s.z/2-t/2;
+  for(const sx of [-1,1]) for(const sz of [-1,1]) beam(sx*px,0,sz*pz,t,s.y,t);
+  const segs=Math.max(1,Math.round(s.y/2)); const segH=s.y/segs;
+  for(let i=0;i<segs;i++){
+    const cy=-s.y/2+segH*(i+0.5);
+    // horizontal rings at segment ends
+    for(const ey of [cy-segH/2+t/2, cy+segH/2-t/2]){
+      beam(0,ey,-pz,s.x,t,t); beam(0,ey,pz,s.x,t,t);
+      beam(-px,ey,0,t,t,s.z); beam(px,ey,0,t,t,s.z);
+    }
+    // X braces front/back (rotate about Z) and sides (about X)
+    const diagF=Math.hypot(s.x- t, segH), angF=Math.atan2(segH, s.x-t);
+    const diagS=Math.hypot(s.z- t, segH), angS=Math.atan2(segH, s.z-t);
+    for(const sz of [-1,1]){ beam(0,cy,sz*pz,diagF,t,t,angF); beam(0,cy,sz*pz,diagF,t,t,-angF); }
+    for(const sx of [-1,1]){ beam(sx*px,cy,0,t,t,diagS,0,angS); beam(sx*px,cy,0,t,t,diagS,0,-angS); }
+  }
+  const merged=mergeGeometries(parts,false);
+  parts.forEach(g=>g.dispose());
+  if (!merged) return new THREE.BoxGeometry(s.x,s.y,s.z);
+  // Brace thickness pokes past Size: rescale bbox to exact Size
+  // (silhouette stays inside the part box, shape unchanged).
+  merged.computeBoundingBox();
+  const bb=merged.boundingBox!.getSize(new THREE.Vector3());
+  merged.scale(s.x/bb.x, s.y/bb.y, s.z/bb.z);
+  return merged;
+}
+
+export function triangleCount(obj: THREE.Object3D): number {
+  let n=0;
+  obj.traverse(c=>{ if(c instanceof THREE.Mesh){ const g=c.geometry; n+= (g.index?g.index.count:g.getAttribute('position')?.count??0)/3; }});
+  return Math.round(n);
+}
+
 export function geometryForShape(shape: string, size: THREE.Vector3): PartGeometry {
   const s = safeSize(size);
   switch (shape) {
@@ -86,11 +154,9 @@ export function geometryForShape(shape: string, size: THREE.Vector3): PartGeomet
     case 'Wedge':
       return { geometry: wedgeGeometry(s), kind: 'Wedge' };
     case 'CornerWedge':
-      return {
-        geometry: new THREE.BoxGeometry(s.x, s.y, s.z),
-        kind: 'CornerWedgeFallback',
-        warning: 'CornerWedge rendered as fallback box (explicit T04 fallback)',
-      };
+      return { geometry: cornerWedgeGeometry(s), kind: 'CornerWedge' };
+    case 'Truss':
+      return { geometry: trussGeometry(s), kind: 'Truss' };
     default:
       return {
         geometry: new THREE.BoxGeometry(s.x, s.y, s.z),

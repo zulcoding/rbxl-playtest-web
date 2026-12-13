@@ -8,7 +8,7 @@ import {
   type BundleWarning,
   type PlaytestBundle,
 } from '../bundle/validateBundle';
-import { geometryForShape, wedgeGeometry, type ShapeKind } from './geometry';
+import { cornerWedgeGeometry, geometryForShape, triangleCount, trussGeometry, wedgeGeometry, type ShapeKind } from './geometry';
 import { materialForInstance } from './materials';
 import { createFog, createLighting, skyGradient } from './lighting';
 import { cframeToMatrix4, getBoolean, getCFrame, getEnumName, getString, getVector3 } from './typed';
@@ -20,8 +20,8 @@ import type { DirtyEntry } from '../luau/DataModel';
  * Every instance is counted exactly once:
  * - rendered:      real proxy geometry (Part shapes, SpawnLocation,
  *                  MeshPart with local mesh, Terrain proxy)
- * - fallback:      box stand-in + warning (CornerWedge, MeshPart
- *                  placeholder, unknown BasePart-ish class, missing
+ * - fallback:      box stand-in + warning (MeshPart/CSG placeholder,
+ *                  unknown BasePart-ish class, missing
  *                  CFrame/Size)
  * - nonRendered:   known non-visual classes (services, scripts, GUI —
  *                  T09, values, prompts, containers) counted by class;
@@ -67,6 +67,8 @@ export interface RenderReport {
   materialsUsed: string[];
   shapesUsed: string[];
   localMeshesLoaded: number;
+  /** Triangles of loaded local meshes (V3 budget accounting). */
+  localMeshTriangles: number;
   warnings: BundleWarning[];
   /** Approx draw calls = Mesh/LineSegments count in the scene graph
    *  (InstancedMesh counts once; shadow pass not included).
@@ -113,8 +115,8 @@ export interface BuiltScene {
   distanceCullHandles: THREE.Object3D[];
 }
 
-const PART_CLASSES = new Set(['Part', 'WedgePart', 'CornerWedgePart', 'SpawnLocation', 'Seat', 'VehicleSeat']);
-const FALLBACK_BOX_CLASSES = new Set(['TrussPart', 'UnionOperation', 'NegateOperation', 'IntersectOperation']);
+const PART_CLASSES = new Set(['Part', 'WedgePart', 'CornerWedgePart', 'TrussPart', 'SpawnLocation', 'Seat', 'VehicleSeat']);
+const FALLBACK_BOX_CLASSES = new Set(['UnionOperation', 'NegateOperation', 'IntersectOperation']);
 /**
  * Kelas yang boleh dapat proxy mesh Three (bundle maupun runtime
  * baru lewat dirty entry). Di luar ini — ProximityPrompt, GUI,
@@ -154,6 +156,7 @@ function emissiveActive(mat: THREE.MeshStandardMaterial): boolean {
 function shapeForInstance(inst: BundleInstance): string {
   if (inst.className === 'WedgePart') return 'Wedge';
   if (inst.className === 'CornerWedgePart') return 'CornerWedge';
+  if (inst.className === 'TrussPart') return 'Truss';
   if (inst.className === 'Part') return getEnumName(inst, 'Shape') ?? 'Block';
   return 'Block'; // SpawnLocation/Seat/VehicleSeat are boxes in proxy
 }
@@ -168,20 +171,37 @@ function kindForShape(shape: string): { kind: ShapeKind; warning?: string } {
     case 'Ball': return { kind: 'Ball' };
     case 'Cylinder': return { kind: 'Cylinder' };
     case 'Wedge': return { kind: 'Wedge' };
-    case 'CornerWedge':
-      return { kind: 'CornerWedgeFallback', warning: 'CornerWedge rendered as fallback box (explicit T04 fallback)' };
+    case 'CornerWedge': return { kind: 'CornerWedge' };
+    case 'Truss': return { kind: 'Truss' };
     default:
       return { kind: 'FallbackBox', warning: `unknown Part Shape '${shape}', fallback box used` };
   }
 }
 
-async function defaultLoadMesh(url: string): Promise<THREE.Object3D> {
+/** Polygon budget per local mesh (V3): over-budget -> placeholder+warning. */
+export const MESH_TRIANGLE_BUDGET = 50_000;
+const meshCache = new Map<string, Promise<THREE.Object3D>>();
+export function clearMeshCache(): void { meshCache.clear(); }
+async function rawLoadMesh(url: string): Promise<THREE.Object3D> {
   if (/\.glb($|\?)/i.test(url) || /\.gltf($|\?)/i.test(url)) {
     const gltf = await new GLTFLoader().loadAsync(url);
     return gltf.scene;
   }
   return new OBJLoader().loadAsync(url);
 }
+/** Cache by URL (V3): reused across MeshParts, cloned per instance. */
+export async function loadMeshCached(
+  url: string, loader: (u: string) => Promise<THREE.Object3D> = rawLoadMesh,
+): Promise<THREE.Object3D> {
+  let job = meshCache.get(url);
+  if (!job) {
+    job = loader(url);
+    meshCache.set(url, job);
+    job.catch(() => meshCache.delete(url)); // failure not cached
+  }
+  return (await job).clone(true);
+}
+const defaultLoadMesh = (url: string) => loadMeshCached(url);
 
 /**
  * Scale/center a loaded mesh to the MeshPart Size, tint if untextured.
@@ -326,7 +346,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     total: bundle.instances.length,
     rendered: 0, fallback: 0, nonRendered: 0,
     byClass: {}, materialsUsed: [], shapesUsed: [],
-    localMeshesLoaded: 0,
+    localMeshesLoaded: 0, localMeshTriangles: 0,
     warnings: [...(bundle.warnings ?? [])],
     drawCallsApprox: 0, instancedGroups: 0, instancedParts: 0, distanceCullCandidates: 0,
   };
@@ -406,13 +426,15 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         shapeScale = new THREE.Vector3(safe.x, d, d); shapeName = 'Cylinder'; break;
       }
       case 'Wedge':
-        shapeScale = new THREE.Vector3(1, 1, 1); shapeName = 'Wedge'; break;
+      case 'CornerWedge':
+      case 'Truss':
+        shapeScale = new THREE.Vector3(1, 1, 1); shapeName = kind; break;
       default:
         shapeScale = safe.clone(); shapeName = 'Block'; break;
     }
     const r3 = (n: number) => Math.round(n * 1000) / 1000;
     const emissiveKey = emissiveActive(material) ? material.emissive.getHexString() : '-';
-    const wedgeKey = kind === 'Wedge' ? `${r3(safe.x)},${r3(safe.y)},${r3(safe.z)}` : '-';
+    const wedgeKey = (kind === 'Wedge' || kind === 'CornerWedge' || kind === 'Truss') ? `${r3(safe.x)},${r3(safe.y)},${r3(safe.z)}` : '-';
     // V1 spatial chunking: grup dipecah per sel XZ 384 stud supaya
     // frustum culling Three bisa membuang chunk di luar kamera.
     // Bentuk part tidak berubah; hanya pengelompokan draw call.
@@ -426,7 +448,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     let group = groups.get(key);
     if (!group) {
       group = {
-        kind, wedgeSize: kind === 'Wedge' ? safe.clone() : null, castShadow,
+        kind, wedgeSize: (kind === 'Wedge' || kind === 'CornerWedge' || kind === 'Truss') ? safe.clone() : null, castShadow,
         roughness: material.roughness, metalness: material.metalness,
         emissive: material.emissive.clone(),
         emissiveIntensity: emissiveActive(material) ? material.emissiveIntensity : 0,
@@ -480,6 +502,20 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
           meshJobs.push(
             load(url, asset)
               .then((obj) => {
+                const tris = triangleCount(obj);
+                if (tris > MESH_TRIANGLE_BUDGET) {
+                  warn('mesh-over-budget', inst.id,
+                    `local mesh '${asset.localPath}' ${tris} triangles > budget ${MESH_TRIANGLE_BUDGET}; colored box placeholder shown`);
+                  const box = new THREE.Mesh(new THREE.BoxGeometry(size.x, size.y, size.z), material);
+                  box.castShadow = getBoolean(inst, 'CastShadow') ?? true;
+                  box.receiveShadow = true;
+                  holder.add(box);
+                  count(inst, 'fallback');
+                  if (!report.shapesUsed.includes('MeshPart(placeholder)')) report.shapesUsed.push('MeshPart(placeholder)');
+                  report.drawCallsApprox = countDrawCalls(scene);
+                  return;
+                }
+                report.localMeshTriangles += tris;
                 fitMeshToSize(obj, size, material, getBoolean(inst, 'CastShadow') ?? true);
                 holder.add(obj);
                 count(inst, 'rendered');
@@ -514,13 +550,15 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         ? { kind: 'FallbackBox' as ShapeKind, warning: undefined }
         : kindForShape(shape);
       if (FALLBACK_BOX_CLASSES.has(inst.className)) {
-        warn('fallback-box', inst.id, `${inst.className} '${inst.name}' rendered as fallback box`);
+        warn('csg-fallback', inst.id, `${inst.className} '${inst.name}' CSG nonlokal; colored box placeholder shown`);
+        const label = `${inst.className}(placeholder)`;
+        if (!report.shapesUsed.includes(label)) report.shapesUsed.push(label);
       } else if (warning) {
-        warn(kind === 'CornerWedgeFallback' ? 'cornerwedge-fallback' : 'fallback-box', inst.id, warning);
+        warn('fallback-box', inst.id, warning);
       }
       if (!report.shapesUsed.includes(kind)) report.shapesUsed.push(kind);
       placeInstanced(inst, kind, size, material);
-      count(inst, kind === 'CornerWedgeFallback' || kind === 'FallbackBox' ? 'fallback' : 'rendered');
+      count(inst, kind === 'FallbackBox' ? 'fallback' : 'rendered');
       continue;
     }
 
@@ -541,8 +579,8 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   // distance. Wedges keep exact-Size geometry (see header).
   const unitGeometries = new Map<string, THREE.BufferGeometry>();
   const geometryForGroup = (group: InstanceGroup): THREE.BufferGeometry => {
-    const key = group.kind === 'Wedge'
-      ? `Wedge:${group.wedgeSize!.x},${group.wedgeSize!.y},${group.wedgeSize!.z}`
+    const key = group.wedgeSize
+      ? `${group.kind}:${group.wedgeSize.x},${group.wedgeSize.y},${group.wedgeSize.z}`
       : group.kind;
     let geo = unitGeometries.get(key);
     if (geo) return geo;
@@ -554,6 +592,8 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         break;
       }
       case 'Wedge': geo = wedgeGeometry(group.wedgeSize!); break;
+      case 'CornerWedge': geo = cornerWedgeGeometry(group.wedgeSize!); break;
+      case 'Truss': geo = trussGeometry(group.wedgeSize!); break;
       default: geo = new THREE.BoxGeometry(1, 1, 1); break;
     }
     unitGeometries.set(key, geo);
@@ -869,8 +909,11 @@ export function applyDirtyToScene(
       }
       if (!obj) {
         const size = entry.props.Size ?? [2, 2, 2];
+        const runtimeShape = entry.className === 'WedgePart' ? 'Wedge'
+          : entry.className === 'CornerWedgePart' ? 'CornerWedge'
+          : entry.className === 'TrussPart' ? 'Truss' : 'Block';
         const mesh = new THREE.Mesh(
-          new THREE.BoxGeometry(size[0], size[1], size[2]),
+          geometryForShape(runtimeShape, new THREE.Vector3(size[0], size[1], size[2])).geometry,
           new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0 }),
         );
         mesh.castShadow = true;
