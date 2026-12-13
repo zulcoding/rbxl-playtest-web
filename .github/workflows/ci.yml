@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  docs-check:
+    name: Docs & Schema Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Docs-only CI until player code lands (T01+ extends this workflow
+      # with build/test jobs in the same PR that adds the code).
+      - name: Required docs exist
+        run: |
+          for f in README.md LICENSE CONTRIBUTING.md CHANGELOG.md \
+                   docs/adr/0001-decoupled-hybrid-threejs-luau.md; do
+            test -s "$f" || { echo "missing or empty: $f"; exit 1; }
+          done
+          echo "required docs ok"
+      - name: Bundle schema is valid JSON (when present)
+        run: |
+          if [ -f schemas/playtest-bundle.v1.schema.json ]; then
+            python3 -m json.tool schemas/playtest-bundle.v1.schema.json > /dev/null
+            echo "schema json ok"
+          else
+            echo "schema not present yet (lands in PR #1), skipping"
+          fi
+      - name: No secret-like patterns committed
+        run: |
+          if grep -RInE '(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)' \
+               --exclude-dir=.git .; then
+            echo "secret-like pattern found"; exit 1
+          fi
+          echo "secret scan ok"
