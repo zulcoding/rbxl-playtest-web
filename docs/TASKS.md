@@ -106,7 +106,7 @@ wajib ada di body PR.
 
 ## Tahap 2 — Karakter + tabrakan
 
-### T05+T06 — Karakter + AABB · estimasi 3,5–4 hari · PR #6
+### T05+T06 — Karakter + AABB · estimasi 3,5–4 hari · PR #6 · SELESAI lokal (ADR-0006, 84/84 tes, screenshot avatar + FPS headless SwiftShader 3,2–5,4 tercatat jujur; menunggu review/merge)
 
 - **Objektif**: spawn dan jalan di map tanpa tembus.
 - **Deliverable**: avatar blok prosedural, kamera third-person

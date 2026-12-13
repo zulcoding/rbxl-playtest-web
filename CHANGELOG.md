@@ -5,7 +5,44 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- T05+T06 character + AABB (ADR-0006): procedural block avatar
+  (2x5x2) spawning on Enabled+Neutral SpawnLocation (top surface +
+  half height, deterministic fallback, fall respawn), WASD
+  camera-relative + jump with Roblox constants (Gravity 196.2,
+  WalkSpeed 16, JumpHeight 7.2, v0 ~53.15, velocity-Verlet apex),
+  fixed 60 Hz timestep + accumulator + 0.1 s frame clamp,
+  third-person drag-orbit camera (pitch clamp, scroll zoom,
+  ray-vs-AABB pullback with epsilon/minDistance, instant pull-in /
+  smooth release), static world-AABB colliders from bundle parts
+  respecting CanCollide, axis-separated Y-then-X/Z resolution,
+  Touched/TouchEnded with hysteresis debounce (incl.
+  CanCollide=false zones, queued for Tahap 3 Luau). Playable demo
+  page with live position/FPS/touching panel. Risk gates tested:
+  dt-spike tunneling, corner slide, ceiling vy=0, rotated-45
+  over-bounding invisible wall, stairs/slope not auto-climbed,
+  no air-jump off ledge, zero standing jitter, thin-wall camera
+  pullback, spawn not inside floor, edge-standing touch debounce,
+  deterministic trajectory. 84/84 tests. Headless FPS 3.2-5.4
+  (SwiftShader software WebGL on VM — not a real-GPU claim).
+
 ### Fixed
+
+- T05+T06 Dot review loop 1 (87/100): air-jump one tick after
+  walking off a ledge — Y resolution set `grounded` before X/Z
+  movement, so the stale flag survived the tick support ended and
+  the next tick's jump check fired mid-air (vy +49.88). Grounded is
+  now revalidated after the horizontal move (support must still
+  overlap under the avatar); ledge test strengthened to assert
+  grounded drops the exact tick the box passes the edge and jump
+  next tick stays gravity-only. P3: held keys clear on window blur
+  (focus loss swallows keyup), verified live headless. 84/84 tests.
+
+- Dot T04 P3 fold-in: local MeshPart success path now passes the
+  instance CastShadow to fitMeshToSize (was forced true);
+  CastShadow=false leaves all loaded-mesh children castShadow=false
+  (unit-tested).
 
 - T04 Dot review loop 1 (88/100): local MeshPart counted only after
   its async loader settles — failure now reports fallback +

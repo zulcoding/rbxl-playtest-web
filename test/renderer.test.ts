@@ -195,6 +195,33 @@ describe('buildScene counting + warnings (fixture)', () => {
     expect(box!.receiveShadow).toBe(true);
   });
 
+  it('local mesh success path respects CastShadow=false on all children (Dot T04 P3)', async () => {
+    const noShadow = structuredClone(bundle);
+    const star = noShadow.instances.find((i) => i.name === 'StarMesh')!;
+    star.properties = { ...star.properties, CastShadow: false };
+    const built = buildScene(noShadow, {
+      loadMeshObject: async () => {
+        const group = new THREE.Group();
+        group.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)));
+        const nested = new THREE.Group();
+        nested.add(new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5)));
+        group.add(nested);
+        return group;
+      },
+    });
+    await built.ready;
+    expect(built.report.localMeshesLoaded).toBe(1);
+    const children: THREE.Mesh[] = [];
+    built.scene.traverse((o) => {
+      if (o.name === 'StarMesh') o.traverse((c) => { if (c instanceof THREE.Mesh) children.push(c); });
+    });
+    expect(children.length).toBe(2);
+    for (const child of children) {
+      expect(child.castShadow).toBe(false);
+      expect(child.receiveShadow).toBe(true);
+    }
+  });
+
   it('bounds respect CFrame rotation: long beam rotated 90° Y swaps X/Z extents', () => {
     const beam = (rotation: number[]): PlaytestBundle => ({
       schemaVersion: 1,
