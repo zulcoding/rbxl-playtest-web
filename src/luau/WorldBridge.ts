@@ -38,6 +38,7 @@ export interface BridgeStats {
   teleports: number;
   respawns: number;
   touchForwarded: number;
+  guiSyncs: number;
 }
 
 export class WorldBridge {
@@ -49,7 +50,10 @@ export class WorldBridge {
     teleports: 0,
     respawns: 0,
     touchForwarded: 0,
+    guiSyncs: 0,
   };
+  /** Dipanggil sesudah flush bila ada dirty GUI client (T09). */
+  onGuiDirty: (() => void) | null = null;
   avatar: AvatarState | null = null;
   private lastRespawnCount: number;
 
@@ -75,7 +79,11 @@ export class WorldBridge {
     for (const entry of await this.contexts.server.drainDirty()) {
       this.applyCollider(entry);
     }
-    await this.contexts.client.drainDirty();
+    const initialClient = await this.contexts.client.drainDirty();
+    if (initialClient.some((entry) => entry.gui)) {
+      this.stats.guiSyncs++;
+      this.onGuiDirty?.();
+    }
     this.avatar = await this.contexts.server.getAvatarState();
     return this.avatar;
   }
@@ -153,6 +161,10 @@ export class WorldBridge {
       ).length;
     }
     this.stats.entriesApplied += applied;
+    if (clientEntries.some((entry) => entry.gui)) {
+      this.stats.guiSyncs++;
+      this.onGuiDirty?.();
+    }
     return applied;
   }
 

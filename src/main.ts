@@ -2,15 +2,16 @@ import { ProxyRenderer, type PlayableState } from './render/ProxyRenderer';
 import type { PlaytestBundle } from './bundle/validateBundle';
 import { PlaytestContexts } from './luau/DataModel';
 import { WorldBridge } from './luau/WorldBridge';
+import { DomHud } from './gui/DomHud';
 import spikegameBundle from '../test/fixtures/spikegame-bundle.json';
 
 /**
- * T08 demo: satu bundle SpikeGame untuk renderer + konteks Luau
- * server/client + WorldBridge. Script bundle asli jalan (SpikeServer
- * prompt -> skor -> RemoteEvent -> HudClient label). Demo otomatis
- * memicu prompt sekali sesudah ~1 detik: skor 0->10 di panel, CoinPad
- * naik + hijau lewat TweenService server, dirty flush ke Three+AABB.
- * WASD jalan, Space lompat, drag orbit, scroll zoom.
+ * T09 demo: bundle SpikeGame + WorldBridge + HUD DOM. Script bundle
+ * asli jalan (SpikeServer prompt -> skor -> RemoteEvent -> HudClient
+ * di clone PlayerGui -> label DOM "Skor: 0" -> "Skor: 10"). Demo
+ * client Luau menambah TextButton (klik -> Luau + tween), ImageLabel
+ * placeholder, dan BillboardGui di CoinPad. WASD jalan, Space
+ * lompat, drag orbit (tembus HUD non-tombol), scroll zoom.
  */
 const viewEl = document.querySelector<HTMLDivElement>('#view');
 const panelEl = document.querySelector<HTMLDivElement>('#panel');
@@ -28,6 +29,7 @@ declare global {
       bridge?: WorldBridge;
       contexts?: PlaytestContexts;
       scoreText?: () => Promise<string>;
+      hud?: DomHud;
     };
   }
 }
@@ -42,6 +44,31 @@ try {
     onOutput: (entry) => output.push(`[${entry.level}] ${entry.message}`),
   });
   const bridge = new WorldBridge(contexts, renderer, controller);
+  const hud = new DomHud(viewEl, {
+    onButtonClick: (id) => {
+      void contexts.client.fireGuiClick(id);
+    },
+  });
+  let hudRefreshQueued = false;
+  const refreshHud = () => {
+    if (hudRefreshQueued) return;
+    hudRefreshQueued = true;
+    void (async () => {
+      try {
+        const snapshot = await contexts.client.guiSnapshot();
+        hud.update(snapshot, {
+          width: viewEl.clientWidth, height: viewEl.clientHeight,
+        });
+        hud.updateProjection(renderer.activeCamera, {
+          width: viewEl.clientWidth, height: viewEl.clientHeight,
+        });
+      } finally {
+        hudRefreshQueued = false;
+      }
+    })();
+  };
+  bridge.onGuiDirty = refreshHud;
+  window.addEventListener('resize', refreshHud);
   panelEl.textContent = 'konteks siap, sinkron avatar…';
   await bridge.syncInitial();
   panelEl.textContent = 'menjalankan script bundle…';
@@ -60,7 +87,59 @@ try {
     `,
     't08-demo-server',
   );
-  const label = bundle.instances.find((i) => i.name === 'ScoreLabel')!;
+  await contexts.client.run(
+    `
+    local Players = game:GetService("Players")
+    local TweenService = game:GetService("TweenService")
+    local hudGui = Players.LocalPlayer:WaitForChild("PlayerGui"):WaitForChild("SpikeHud")
+    local label = hudGui:WaitForChild("ScoreLabel")
+    local button = Instance.new("TextButton")
+    button.Name = "ClickButton"
+    button.Text = "Klik +1"
+    button.Position = UDim2.new(0, 16, 0, 76)
+    button.Size = UDim2.new(0, 220, 0, 44)
+    button.BackgroundColor3 = Color3.fromRGB(37, 99, 235)
+    button.TextColor3 = Color3.new(1, 1, 1)
+    button.TextSize = 20
+    button.Parent = hudGui
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 12)
+    corner.Parent = button
+    local clicks = 0
+    button.MouseButton1Click:Connect(function()
+      clicks += 1
+      label.Text = "Klik: " .. tostring(clicks)
+      print("[T09] tombol diklik " .. tostring(clicks))
+      TweenService:Create(button, TweenInfo.new(0.35, Enum.EasingStyle.Quad,
+        Enum.EasingDirection.Out),
+        { BackgroundColor3 = Color3.fromRGB(22, 163, 74) }):Play()
+    end)
+    local image = Instance.new("ImageLabel")
+    image.Name = "BadgeImage"
+    image.Image = "rbxassetid://123456789"
+    image.Position = UDim2.new(1, -116, 0, 16)
+    image.Size = UDim2.new(0, 100, 0, 64)
+    image.BackgroundTransparency = 1
+    image.Parent = hudGui
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "PadBillboard"
+    billboard.Size = UDim2.new(0, 180, 0, 44)
+    billboard.StudsOffset = Vector3.new(0, 3.5, 0)
+    billboard.MaxDistance = 120
+    billboard.Parent = workspace:WaitForChild("CoinPad")
+    local billLabel = Instance.new("TextLabel")
+    billLabel.Name = "PadLabel"
+    billLabel.Text = "CoinPad"
+    billLabel.Size = UDim2.new(1, 0, 1, 0)
+    billLabel.BackgroundColor3 = Color3.fromRGB(17, 24, 39)
+    billLabel.BackgroundTransparency = 0.25
+    billLabel.TextColor3 = Color3.new(1, 1, 1)
+    billLabel.TextSize = 20
+    billLabel.Parent = billboard
+    `,
+    't09-demo-client',
+  );
+  refreshHud();
   const prompt = bundle.instances.find((i) => i.className === 'ProximityPrompt')!;
   window.__playtest = {
     state: () => renderer.playableState(),
@@ -68,10 +147,22 @@ try {
     camera: renderer.thirdPerson,
     bridge,
     contexts,
-    scoreText: () => contexts.client.getPropertyText(label.id, 'Text'),
+    hud,
+    scoreText: async () => {
+      const snapshot = await contexts.client.guiSnapshot();
+      const find = (nodes: typeof snapshot.screen): string => {
+        for (const node of nodes) {
+          if (node.name === 'ScoreLabel') return String(node.props.Text ?? '');
+          const inner = find(node.children);
+          if (inner) return inner;
+        }
+        return '';
+      };
+      return find(snapshot.screen);
+    },
   };
 
-  let scoreLine = 'T08 bridge: skor label client = Skor: 0';
+  let scoreLine = 'T09 HUD DOM: label = Skor: 0';
   let demoFired = false;
   let bridgeElapsed = 0;
   let frameInFlight = false;
@@ -91,14 +182,15 @@ try {
           await contexts.server.firePrompt(prompt.id);
         }
         if (bridge.stats.frames % 15 === 0) {
-          const text = await contexts.client.getPropertyText(label.id, 'Text');
+          const text = await window.__playtest!.scoreText!();
           scoreLine =
-            `T08 bridge: label client "${text}" · flush=${bridge.stats.flushes} ` +
-            `entries=${bridge.stats.entriesApplied} telemetry=${contexts.telemetry().length}`;
+            `T09 HUD DOM: label "${text}" · hudEls=${hud.elementCount} ` +
+            `guiSyncs=${bridge.stats.guiSyncs} clicks=${hud.stats.clicks} ` +
+            `telemetry=${contexts.telemetry().length}`;
           document.body.dataset.score = text;
         }
       } catch (err) {
-        scoreLine = `T08 bridge ERROR: ${err instanceof Error ? err.message : String(err)}`;
+        scoreLine = `T09 HUD ERROR: ${err instanceof Error ? err.message : String(err)}`;
       } finally {
         frameInFlight = false;
       }
@@ -108,10 +200,13 @@ try {
   const header = [
     `bundle: ${bundle.meta.gameName} — ${report.total} instance, rendered ${report.rendered} · fallback ${report.fallback} · non-rendered ${report.nonRendered}`,
     `spawn: ${controller.spawn.instanceId ?? 'fallback'} @ (${controller.spawn.position.x.toFixed(1)}, ${controller.spawn.position.y.toFixed(1)}, ${controller.spawn.position.z.toFixed(1)}) · colliders ${controller.colliders.length}`,
-    'WASD jalan · Space lompat · drag orbit · scroll zoom · prompt demo otomatis ~1 detik',
+    'WASD jalan · Space lompat · drag orbit · scroll zoom · klik tombol HUD · prompt demo otomatis ~1 detik',
   ];
   let lastPanel = 0;
   renderer.onPlayableFrame = (state) => {
+    hud.updateProjection(renderer.activeCamera, {
+      width: viewEl.clientWidth, height: viewEl.clientHeight,
+    });
     document.body.dataset.fps = state.fps.toFixed(1);
     document.body.dataset.frames = String(state.frames);
     const now = performance.now();

@@ -403,7 +403,8 @@ export function applyDirtyToScene(
     
     let applied = 0;
     for (const entry of entries) {
-      if (entry.characterPart || entry.className === 'Humanoid') continue;
+      // Entry GUI (T09) dirender DOM, bukan box proxy Three.
+      if (entry.gui || entry.characterPart || entry.className === 'Humanoid') continue;
       let obj = objectsById.get(entry.id);
       if (entry.destroyed) {
         if (obj) {

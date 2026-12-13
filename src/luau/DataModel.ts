@@ -75,6 +75,8 @@ export interface DirtyEntry {
    * (Transparency/Color) = false, bukan teleport HRP.
    */
   positionChanged: boolean;
+  /** Entry GUI (T09): host me-refresh snapshot DOM client. */
+  gui: boolean;
   props: {
     CFrame?: { position: [number, number, number]; rotation: number[] };
     Size?: [number, number, number];
@@ -86,6 +88,30 @@ export interface DirtyEntry {
     JumpHeight?: number;
     Health?: number;
   };
+}
+
+/** Nilai property GUI ter-encode dari snapshot Luau (T09). */
+export type GuiValue =
+  | string | number | boolean
+  | { __t: string; v: number[] | number | { position: number[]; rotation: number[] } }
+  | { __enum: string }
+  | { __ref: string };
+
+export interface GuiNode {
+  id: string;
+  className: string;
+  name: string;
+  props: Record<string, GuiValue>;
+  children: GuiNode[];
+  adorneeId?: string;
+  adorneePosition?: [number, number, number];
+  adorneeSize?: [number, number, number];
+  adorneeRotation?: number[];
+}
+
+export interface GuiSnapshot {
+  screen: GuiNode[];
+  world: GuiNode[];
 }
 
 export interface AvatarState {
@@ -383,6 +409,18 @@ export class DataModelContext {
 
   async firePrompt(instanceId: string): Promise<boolean> {
     const [ok] = await this.#dispatch('firePrompt', instanceId);
+    return ok as boolean;
+  }
+
+  /** Snapshot pohon GUI client untuk renderer DOM (T09). */
+  async guiSnapshot(): Promise<GuiSnapshot> {
+    const [json] = await this.#dispatch('guiSnapshot');
+    return JSON.parse(String(json)) as GuiSnapshot;
+  }
+
+  /** Klik tombol GUI dari host DOM -> sinyal Luau client (T09). */
+  async fireGuiClick(instanceId: string): Promise<boolean> {
+    const [ok] = await this.#dispatch('fireGuiClick', instanceId);
     return ok as boolean;
   }
 

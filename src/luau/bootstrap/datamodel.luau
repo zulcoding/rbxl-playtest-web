@@ -115,6 +115,7 @@ local CLASS_PARENT = {
 	ServerScriptService = "Instance",
 	ServerStorage = "Instance",
 	StarterGui = "Instance",
+	PlayerGui = "Instance",
 	StarterPlayer = "Instance",
 	StarterPack = "Instance",
 	CollectionService = "Instance",
@@ -221,6 +222,9 @@ local ENUM_SUBSET = {
 	HorizontalAlignment = { Center = 0, Left = 1, Right = 2 },
 	VerticalAlignment = { Center = 0, Top = 1, Bottom = 2 },
 	SortOrder = { Name = 0, Custom = 1, LayoutOrder = 2 },
+	ZIndexBehavior = { Sibling = 0, Global = 1 },
+	ApplyStrokeMode = { Contextual = 0, Border = 1 },
+	StartCorner = { TopLeft = 0, TopRight = 1, BottomLeft = 2, BottomRight = 3 },
 	ProximityPromptExclusivity = { OnePerButton = 0, OneGlobally = 1, AlwaysShow = 2 },
 	ProximityPromptStyle = { Default = 0, Custom = 1 },
 	HumanoidStateType = { FallingDown = 0, Ragdoll = 1, GettingUp = 2,
@@ -908,6 +912,11 @@ local PROPERTY_SCHEMA = {
 		TextWrapped = P("boolean", false),
 		AutoButtonColor = P("boolean", true),
 		Modal = P("boolean", false),
+		TextXAlignment = P("Enum", TV("Enum", { enum = "TextXAlignment", name = "Center" })),
+		TextYAlignment = P("Enum", TV("Enum", { enum = "TextYAlignment", name = "Center" })),
+		RichText = P("boolean", false),
+		LineHeight = P("number", 1),
+		TextTransparency = P("number", 0),
 	},
 	TextBox = {
 		Text = P("string", ""),
@@ -986,6 +995,9 @@ local PROPERTY_SCHEMA = {
 		FillDirectionMaxCells = P("number", 0),
 		FillDirection = P("Enum", TV("Enum", { enum = "FillDirection", name = "Horizontal" })),
 		SortOrder = P("Enum", TV("Enum", { enum = "SortOrder", name = "LayoutOrder" })),
+		StartCorner = P("Enum", TV("Enum", { enum = "StartCorner", name = "TopLeft" })),
+		HorizontalAlignment = P("Enum", TV("Enum", { enum = "HorizontalAlignment", name = "Left" })),
+		VerticalAlignment = P("Enum", TV("Enum", { enum = "VerticalAlignment", name = "Top" })),
 	},
 	Sound = {
 		Volume = P("number", 0.5),
@@ -1154,6 +1166,8 @@ local EVENT_NAMES = {
 	PlayerAdded = true, PlayerRemoving = true,
 	OnServerEvent = true, OnClientEvent = true,
 	Triggered = true, Touched = true, TouchEnded = true,
+	MouseButton1Click = true, MouseButton1Down = true,
+	MouseButton1Up = true, Activated = true,
 }
 local EVENT_CLASS = {
 	Died = "Humanoid", CharacterAdded = "Player",
@@ -1161,10 +1175,16 @@ local EVENT_CLASS = {
 	PlayerRemoving = "Players", OnServerEvent = "RemoteEvent",
 	OnClientEvent = "RemoteEvent", Triggered = "ProximityPrompt",
 	Touched = "BasePart", TouchEnded = "BasePart",
+	MouseButton1Click = "GuiButton", MouseButton1Down = "GuiButton",
+	MouseButton1Up = "GuiButton", Activated = "GuiButton",
 }
 local function eventAllowed(record, key)
 	if not EVENT_NAMES[key] then return false end
 	local cls = EVENT_CLASS[key]
+	if cls == "GuiButton" then
+		return record.className == "TextButton"
+			or record.className == "ImageButton"
+	end
 	return cls == nil or isAClass(record.className, cls)
 end
 
@@ -1255,6 +1275,8 @@ local characterRecord = nil
 local humanoidRecord = nil
 local hrpRecord = nil
 local respawnCharacter -- forward, diisi blok Player T08
+local resetGuiOnSpawn -- forward T09, diisi blok PlayerGui
+local runLocalScriptsIn -- forward T09, diisi runner script
 local DIRTY_KEYS = {
 	CFrame = true, Position = true, Size = true, Color = true,
 	Transparency = true, CanCollide = true, CanTouch = true,
@@ -1263,10 +1285,27 @@ local DIRTY_KEYS = {
 -- key opsional: Position/CFrame menandai positionChanged eksplisit
 -- pada entry ter-coalesce (Dot PR#8 B1) — mutasi visual saja
 -- (Transparency/Color) tidak boleh terbaca host sebagai teleport.
+local GUI_CLASSES = {
+	ScreenGui = true, BillboardGui = true, SurfaceGui = true,
+	Frame = true, TextLabel = true, TextButton = true, TextBox = true,
+	ImageLabel = true, ImageButton = true, ScrollingFrame = true,
+	CanvasGroup = true, UICorner = true, UIStroke = true,
+	UIPadding = true, UIListLayout = true, UIGridLayout = true,
+}
+local function isGuiClass(className)
+	return GUI_CLASSES[className] == true
+end
 local function markDirty(record, key)
 	if suppressDirty > 0 then return end
-	if not (isAClass(record.className, "BasePart")
-		or record.className == "Humanoid") then
+	-- GUI (T09): semua tulis property + ancestry/destroy masuk dirty
+	-- supaya host me-refresh snapshot DOM; world part tetap terfilter
+	-- DIRTY_KEYS supaya mutasi visual non-bridge tidak membanjiri.
+	if isGuiClass(record.className) then
+		-- lolos
+	elseif isAClass(record.className, "BasePart")
+		or record.className == "Humanoid" then
+		if key ~= nil and not DIRTY_KEYS[key] then return end
+	else
 		return
 	end
 	local flags = dirtySet[record]
@@ -1384,13 +1423,13 @@ local function setPropertyValue(record, key, value)
 		end
 		record.properties.CFrame = cf
 		record.properties.Position = typedField(typedData[cf], "Position")
-		if DIRTY_KEYS[key] then markDirty(record, key) end
+		markDirty(record, key)
 		firePropertyChanged(record, "CFrame", cf)
 		firePropertyChanged(record, "Position", record.properties.Position)
 		return
 	end
 	record.properties[key] = value
-	if DIRTY_KEYS[key] then markDirty(record, key) end
+	markDirty(record, key)
 	firePropertyChanged(record, key, value)
 	if record.className == "Humanoid" and key == "Health" then
 		if value <= 0 and not record._diedFired then
@@ -1637,7 +1676,7 @@ local function finishClone(record, idMap)
 	return copy
 end
 
-local function cloneSubtree(record)
+local function cloneSubtreeWithMap(record)
 	if getPropertyValue(record, "Archivable") == false then
 		return nil
 	end
@@ -1656,7 +1695,12 @@ local function cloneSubtree(record)
 	build(record)
 	-- Pass 2: proxy + property + tag + hierarki. Listener lama tidak
 	-- ikut: semua sinyal salinan baru/kosong, Parent clone = nil.
-	return finishClone(record, idMap)
+	return finishClone(record, idMap), idMap
+end
+
+local function cloneSubtree(record)
+	local copy = cloneSubtreeWithMap(record)
+	return copy
 end
 
 -- JSON + payload Remote (T08) ---------------------------------------
@@ -2669,6 +2713,7 @@ makeProxy = function(record)
 					return
 				end
 				record.name = value
+				markDirty(record)
 				firePropertyChanged(record, "Name", value)
 				if record.parent ~= nil then
 					SchedulerLib._resolveChildWaiters(
@@ -2876,6 +2921,9 @@ respawnCharacter = function(x, y, z)
 	playerRecord.properties.Character = model.proxy
 	firePropertyChanged(playerRecord, "Character", model.proxy)
 	fireSignal(playerRecord, "CharacterAdded", model.proxy)
+	if resetGuiOnSpawn ~= nil then
+		resetGuiOnSpawn()
+	end
 	return model
 end
 
@@ -2895,6 +2943,177 @@ do
 		fireSignal(serviceRecords.Players, "PlayerAdded", playerRecord.proxy)
 		fireSignal(playerRecord, "CharacterAdded", model.proxy)
 	end)
+end
+
+
+-- PlayerGui + StarterGui clone (T09, ADR-0009) -----------------------
+-- Semantik Roblox: isi StarterGui di-clone ke PlayerGui milik
+-- LocalPlayer di konteks client; LocalScript di dalamnya jalan dari
+-- clone (script.Parent = ScreenGui clone), bukan dari StarterGui.
+-- ScreenGui ResetOnSpawn=true di-clone ulang tiap respawn dan
+-- LocalScript-nya jalan lagi; ResetOnSpawn=false bertahan.
+-- Konteks server punya PlayerGui kosong (tidak dirender host).
+local playerGuiRecord = newRecord("player:local/playergui", "PlayerGui", "PlayerGui")
+playerGuiRecord.parent = playerRecord
+table.insert(playerRecord.children, playerGuiRecord)
+
+local starterGuiClones = {} -- { source, clone, map }
+local starterCloneBySource = {} -- record StarterGui -> record clone
+
+local function cloneStarterChild(source)
+	local copy, idMap = cloneSubtreeWithMap(source)
+	if copy == nil then
+		return nil
+	end
+	setParent(copy, playerGuiRecord)
+	local entry = { source = source, clone = copy, map = idMap }
+	table.insert(starterGuiClones, entry)
+	for original, cloned in idMap do
+		starterCloneBySource[original] = cloned
+	end
+	return entry
+end
+
+if CONTEXT_NAME == "client" then
+	for _, child in table.clone(serviceRecords.StarterGui.children) do
+		cloneStarterChild(child)
+	end
+end
+
+resetGuiOnSpawn = function()
+	if CONTEXT_NAME ~= "client" then
+		return
+	end
+	for _, entry in starterGuiClones do
+		if entry.clone.className == "ScreenGui"
+			and getPropertyValue(entry.clone, "ResetOnSpawn") ~= false
+			and not entry.clone.destroyed then
+			for original in entry.map do
+				starterCloneBySource[original] = nil
+			end
+			destroyRecord(entry.clone)
+			local copy, idMap = cloneSubtreeWithMap(entry.source)
+			if copy ~= nil then
+				setParent(copy, playerGuiRecord)
+				entry.clone = copy
+				entry.map = idMap
+				for original, cloned in idMap do
+					starterCloneBySource[original] = cloned
+				end
+				if runLocalScriptsIn ~= nil then
+					runLocalScriptsIn(copy)
+				end
+			end
+		end
+	end
+end
+
+-- Snapshot GUI untuk host DOM (T09): pohon ScreenGui di PlayerGui +
+-- BillboardGui/SurfaceGui di luar StarterGui/server-only, props
+-- berskema ter-encode plain JSON. Host reconcile DOM dari snapshot
+-- ini tiap dirty GUI; teks selalu textContent di sisi host (XSS).
+local function encodeGuiValue(value)
+	if value == nil or type(value) == "boolean"
+		or type(value) == "number" or type(value) == "string" then
+		return value
+	end
+	local target = type(value) == "table" and proxyToRecord[value] or nil
+	if target ~= nil then
+		return { __ref = target.id }
+	end
+	local data = type(value) == "table" and typedData[value] or nil
+	if data == nil then
+		return nil
+	end
+	local kind = data.kind
+	if kind == "Vector3" then return { __t = kind, v = jsonArray({ data.x, data.y, data.z }) }
+	elseif kind == "Vector2" then return { __t = kind, v = jsonArray({ data.x, data.y }) }
+	elseif kind == "Color3" then return { __t = kind, v = jsonArray({ data.r, data.g, data.b }) }
+	elseif kind == "UDim" then return { __t = kind, v = jsonArray({ data.scale, data.offset }) }
+	elseif kind == "UDim2" then
+		return { __t = kind, v = jsonArray({ data.xs, data.xo, data.ys, data.yo }) }
+	elseif kind == "EnumItem" then return { __enum = data.name }
+	elseif kind == "BrickColor" then return { __t = kind, v = data.number }
+	elseif kind == "CFrame" then
+		return { __t = kind, v = {
+			position = jsonArray({ data.x, data.y, data.z }),
+			rotation = jsonArray(table.clone(data.r)) } }
+	end
+	return nil
+end
+
+local function guiNode(record)
+	local props = {}
+	for key in schemaFor(record.className) do
+		local encoded = encodeGuiValue(getPropertyValue(record, key))
+		if encoded ~= nil then
+			props[key] = encoded
+		end
+	end
+	local children = {}
+	for _, child in record.children do
+		if isGuiClass(child.className) and not child.destroyed then
+			table.insert(children, guiNode(child))
+		end
+	end
+	return {
+		id = record.id, className = record.className, name = record.name,
+		props = props, children = jsonArray(children),
+	}
+end
+
+local function adorneeOf(record)
+	local adornee = getPropertyValue(record, "Adornee")
+	local target = type(adornee) == "table" and proxyToRecord[adornee] or nil
+	if target ~= nil and not target.destroyed then
+		return target
+	end
+	if record.parent ~= nil and isAClass(record.parent.className, "BasePart") then
+		return record.parent
+	end
+	return nil
+end
+
+local function guiSnapshotJson()
+	local screen = {}
+	for _, child in playerGuiRecord.children do
+		if child.className == "ScreenGui" and not child.destroyed then
+			table.insert(screen, guiNode(child))
+		end
+	end
+	local world = {}
+	for _, record in recordsById do
+		if (record.className == "BillboardGui"
+			or record.className == "SurfaceGui") and not record.destroyed then
+			local hidden = false
+			local cursor = record.parent
+			while cursor ~= nil do
+				if cursor.className == "StarterGui"
+					or SERVER_ONLY_SERVICES[cursor.className] then
+					hidden = true
+					break
+				end
+				cursor = cursor.parent
+			end
+			if not hidden then
+				local node = guiNode(record)
+				local adornee = adorneeOf(record)
+				if adornee ~= nil and isAClass(adornee.className, "BasePart") then
+					local cf = typedData[getPropertyValue(adornee, "CFrame")]
+					local size = typedData[getPropertyValue(adornee, "Size")]
+					node.adorneeId = adornee.id
+					node.adorneePosition = jsonArray({ cf.x, cf.y, cf.z })
+					node.adorneeSize = jsonArray({ size.x, size.y, size.z })
+					node.adorneeRotation = jsonArray(table.clone(cf.r))
+				end
+				table.insert(world, node)
+			end
+		end
+	end
+	table.sort(world, function(a, b) return a.id < b.id end)
+	return jsonEncodePlain({
+		screen = jsonArray(screen), world = jsonArray(world),
+	})
 end
 
 -- Drain dirty queue -> JSON untuk host bridge (sekali per frame).
@@ -2951,6 +3170,7 @@ local function drainDirtyJson()
 			characterPart = isCharacterPart(record),
 			inWorkspace = isInWorkspace(record),
 			positionChanged = flags ~= nil and flags.positionChanged or false,
+			gui = isGuiClass(record.className),
 			props = props,
 		})
 	end
@@ -3463,11 +3683,29 @@ local function runScriptRecord(record)
 	return true
 end
 
+runLocalScriptsIn = function(root)
+	local started = 0
+	local function walk(record)
+		if record.className == "LocalScript" and runScriptRecord(record) then
+			started += 1
+		end
+		for _, child in record.children do
+			walk(child)
+		end
+	end
+	walk(root)
+	return started
+end
+
 local function runBundleScripts()
 	local started = 0
 	for _, script in BUNDLE.scripts do
 		if script.runContext == CONTEXT_NAME then
 			local record = bundleRecords[script.instanceId]
+			-- LocalScript StarterGui jalan dari clone PlayerGui (T09).
+			if record ~= nil and starterCloneBySource[record] ~= nil then
+				record = starterCloneBySource[record]
+			end
 			if record ~= nil and runScriptRecord(record) then
 				started += 1
 			end
@@ -3639,6 +3877,22 @@ return function(action, ...)
 		local record = recordsById[instanceId]
 		if record == nil or record.destroyed then return false end
 		getSignal(record, "Triggered"):Fire(playerRecord.proxy)
+		return true
+	elseif action == "guiSnapshot" then
+		return guiSnapshotJson()
+	elseif action == "fireGuiClick" then
+		local id = ...
+		local record = recordsById[id]
+		if record == nil or record.destroyed then return false end
+		if record.className ~= "TextButton"
+			and record.className ~= "ImageButton" then
+			return false
+		end
+		-- Urutan Roblox: Down -> Up -> Click -> Activated.
+		getSignal(record, "MouseButton1Down"):Fire()
+		getSignal(record, "MouseButton1Up"):Fire()
+		getSignal(record, "MouseButton1Click"):Fire()
+		getSignal(record, "Activated"):Fire()
 		return true
 	elseif action == "getPropertyText" then
 		local instanceId, property = ...

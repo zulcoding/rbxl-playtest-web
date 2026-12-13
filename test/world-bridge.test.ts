@@ -899,7 +899,19 @@ describe('T08 E2E SpikeGame: prompt -> server skor -> Remote -> client', () => {
 
     expect(records).toContainEqual(['pad-touched', 'HumanoidRootPart']);
     const label = b.instances.find((i) => i.name === 'ScoreLabel')!;
-    expect(await contexts.client.getPropertyText(label.id, 'Text')).toBe('Skor: 10');
+    // T09: HudClient jalan di clone PlayerGui; label StarterGui asli
+    // tetap "Skor: 0", clone yang berubah jadi "Skor: 10".
+    expect(await contexts.client.getPropertyText(label.id, 'Text')).toBe('Skor: 0');
+    const gui = await contexts.client.guiSnapshot();
+    const findText = (nodes: typeof gui.screen): string => {
+      for (const node of nodes) {
+        if (node.name === 'ScoreLabel') return String(node.props.Text ?? '');
+        const inner = findText(node.children);
+        if (inner) return inner;
+      }
+      return '';
+    };
+    expect(findText(gui.screen)).toBe('Skor: 10');
     expect(output.some((e) => e.message.includes('skor=10'))).toBe(true);
     const collider = controller.colliders.find((c) => c.instanceId === pad.id);
     expect(collider).toBeDefined();
