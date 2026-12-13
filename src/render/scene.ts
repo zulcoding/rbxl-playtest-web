@@ -9,7 +9,7 @@ import {
   type PlaytestBundle,
 } from '../bundle/validateBundle';
 import { cornerWedgeGeometry, geometryForShape, triangleCount, trussGeometry, wedgeGeometry, type ShapeKind } from './geometry';
-import { materialForInstance } from './materials';
+import { applyRuntimeColor, materialColorPolicy, materialForInstance } from './materials';
 import { createFog, createLighting, skyGradient } from './lighting';
 import { cframeToMatrix4, getBoolean, getCFrame, getEnumName, getString, getVector3 } from './typed';
 import type { DirtyEntry } from '../luau/DataModel';
@@ -365,6 +365,11 @@ interface InstanceGroup {
   emissive: THREE.Color;
   emissiveIntensity: number;
   opacity: number;
+  /** V4: tekstur prosedural ter-cache (referensi bersama, bukan salinan). */
+  map: THREE.Texture | null;
+  bumpMap: THREE.Texture | null;
+  bumpScale: number;
+  emissiveMap: THREE.Texture | null;
   entries: InstanceEntry[];
 }
 
@@ -478,6 +483,9 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       kind, wedgeKey, cellKey, castShadow ? 'cast' : 'nocast',
       r3(material.roughness), r3(material.metalness),
       emissiveActive(material) ? r3(material.emissiveIntensity) : 0, emissiveKey, r3(material.opacity),
+      // V4: pola prosedural bagian dari identitas grup — part Wood
+      // dan Brick dengan roughness sama tidak boleh berbagi tekstur.
+      material.map?.uuid ?? '-', material.emissiveMap?.uuid ?? '-',
     ].join('|');
     let group = groups.get(key);
     if (!group) {
@@ -486,7 +494,10 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         roughness: material.roughness, metalness: material.metalness,
         emissive: material.emissive.clone(),
         emissiveIntensity: emissiveActive(material) ? material.emissiveIntensity : 0,
-        opacity: material.opacity, entries: [],
+        opacity: material.opacity,
+        map: material.map, bumpMap: material.bumpMap,
+        bumpScale: material.bumpScale, emissiveMap: material.emissiveMap,
+        entries: [],
       };
       groups.set(key, group);
     }
@@ -659,6 +670,14 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       material.emissive = group.emissive.clone();
       material.emissiveIntensity = group.emissiveIntensity;
     }
+    // V4: tekstur prosedural yang sama dengan handle part (cache
+    // bersama); instanceColor tetap membawa tint per part di atasnya.
+    if (group.map) material.map = group.map;
+    if (group.bumpMap) {
+      material.bumpMap = group.bumpMap;
+      material.bumpScale = group.bumpScale;
+    }
+    if (group.emissiveMap) material.emissiveMap = group.emissiveMap;
     const mesh = new THREE.InstancedMesh(geometryForGroup(group), material, group.entries.length);
     mesh.name = `__instanced:${group.kind}`;
     mesh.castShadow = group.castShadow;
@@ -1003,8 +1022,15 @@ export function applyDirtyToScene(
         const handleMat = obj.material as THREE.MeshStandardMaterial;
         const transparencyDiverges = opacityChanged
           && Math.abs(effectiveOpacity - handleMat.opacity) > 1e-3;
+        // Kebijakan emissive, bukan emissiveActive saat ini: Neon
+        // hitam emissive-nya hitam (tidak "aktif") tapi Color putih
+        // harus menyalakan glow per-part — instanceColor tidak bisa,
+        // jadi tetap promosi (Dot PR#31 P2). CrackedLava 'fixed'
+        // juga promosi supaya oranye+emissiveMap-nya per-part.
+        const emissiveMode = materialColorPolicy(handleMat)?.emissiveMode;
         const emissiveColorDiverges = Color !== undefined && applies('Color')
-          && emissiveActive(handleMat);
+          && (emissiveActive(handleMat)
+            || (emissiveMode !== undefined && emissiveMode !== 'none'));
         if (transparencyDiverges || emissiveColorDiverges) {
           obj = promoteInstanced(scene, objectsById, entry.id, obj);
         }
@@ -1062,21 +1088,22 @@ export function applyDirtyToScene(
         opacityChanged
       ) {
         if (ref && Color && applies('Color')) {
-          // Warna per-instance; material handle ikut disinkronkan
+          // Warna per-instance terkompensasi mean linear map +
+          // tint (Dot PR#31 P2); material handle ikut disinkronkan
           // agar promosi berikutnya membawa warna terakhir.
-          const color = new THREE.Color().setRGB(Color[0], Color[1], Color[2], THREE.SRGBColorSpace);
+          const handleMat = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
+          const color = applyRuntimeColor(handleMat, Color);
           ref.mesh.setColorAt(ref.index, color);
           if (ref.mesh.instanceColor) ref.mesh.instanceColor.needsUpdate = true;
-          const handleMat = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
-          if (handleMat && 'color' in handleMat) handleMat.color.copy(color);
         } else {
           obj.traverse((child) => {
             if (!(child instanceof THREE.Mesh)) return;
             const mat = child.material as THREE.MeshStandardMaterial;
             if (!mat || !('color' in mat)) return;
             if (Color && applies('Color')) {
-              mat.color.setRGB(Color[0], Color[1], Color[2], THREE.SRGBColorSpace);
-              if (emissiveActive(mat)) mat.emissive.copy(mat.color);
+              // Diffuse terkompensasi; emissive per kebijakan:
+              // CrackedLava oranye tetap, Neon ikut Color.
+              applyRuntimeColor(mat, Color);
             }
             if (opacityChanged) {
               mat.opacity = effectiveOpacity;
