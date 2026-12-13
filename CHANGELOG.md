@@ -7,6 +7,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- T01 Luau WASM wrapper: Vite + TypeScript scaffold (vite 8.4.2,
+  typescript 7.0.2, vitest 5.1.2, all exact pins), `ILuauEngine`
+  abstraction over luau-web@1.5.1 (MIT), host functions, stored Luau
+  callbacks, error isolation to Output, minimal Output page, 8 gate
+  tests (typed syntax, two-way host/callback, pure-Luau coroutine,
+  error isolation, sandbox), CI build+test job. ADR-0002 records
+  luau-web chosen, @luau-rs/luau rejected (experimental pure-Rust
+  reimplementation), bundle sizes recorded. Three.js not added yet
+  (T04).
 - Three.js rules (PRD §6, T04, new `AGENTS.md`): pin `three@0.187.0`,
   import map / ES modules, `WebGLRenderer` default, consult
   https://threejs.org/docs/llms.txt before writing Three.js code,
