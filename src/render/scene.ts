@@ -75,6 +75,8 @@ export interface RenderReport {
   instancedGroups: number;
   /** Bundle parts rendered through an InstancedMesh slot. */
   instancedParts: number;
+  /** Small instanced parts eligible for distance culling (V1). */
+  distanceCullCandidates: number;
 }
 
 export interface BuildOptions {
@@ -106,6 +108,8 @@ export interface BuiltScene {
    * header); its transform/material mirror the instance slot.
    */
   objectsById: Map<string, THREE.Object3D>;
+  /** Handles of small instanced parts for distance culling (V1). */
+  distanceCullHandles: THREE.Object3D[];
 }
 
 const PART_CLASSES = new Set(['Part', 'WedgePart', 'CornerWedgePart', 'SpawnLocation', 'Seat', 'VehicleSeat']);
@@ -351,7 +355,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     byClass: {}, materialsUsed: [], shapesUsed: [],
     localMeshesLoaded: 0,
     warnings: [...(bundle.warnings ?? [])],
-    drawCallsApprox: 0, instancedGroups: 0, instancedParts: 0,
+    drawCallsApprox: 0, instancedGroups: 0, instancedParts: 0, distanceCullCandidates: 0,
   };
   const warn = (code: string, instanceId: string | null, detail: string) =>
     report.warnings.push({ code, instanceId, detail });
@@ -368,6 +372,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   const partPositions: THREE.Vector3[] = [];
   const terrainIds: string[] = [];
   const groups = new Map<string, InstanceGroup>();
+  const distanceCullHandles: THREE.Object3D[] = [];
 
   const expandBounds = (size: THREE.Vector3, matrix: THREE.Matrix4) => {
     // World AABB of the rotated part: local ±Size/2 box through the
@@ -435,8 +440,13 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     const r3 = (n: number) => Math.round(n * 1000) / 1000;
     const emissiveKey = emissiveActive(material) ? material.emissive.getHexString() : '-';
     const wedgeKey = kind === 'Wedge' ? `${r3(safe.x)},${r3(safe.y)},${r3(safe.z)}` : '-';
+    // V1 spatial chunking: grup dipecah per sel XZ 384 stud supaya
+    // frustum culling Three bisa membuang chunk di luar kamera.
+    // Bentuk part tidak berubah; hanya pengelompokan draw call.
+    const cfPos = getCFrame(inst)?.position ?? [0, 0, 0];
+    const cellKey = `${Math.floor(cfPos[0] / 384)},${Math.floor(cfPos[2] / 384)}`;
     const key = [
-      kind, wedgeKey, castShadow ? 'cast' : 'nocast',
+      kind, wedgeKey, cellKey, castShadow ? 'cast' : 'nocast',
       r3(material.roughness), r3(material.metalness),
       emissiveActive(material) ? r3(material.emissiveIntensity) : 0, emissiveKey, r3(material.opacity),
     ].join('|');
@@ -457,6 +467,12 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     placeObject(inst, handle, size);
     group.entries.push({ handle, color: material.color.clone(), shapeScale, shapeName });
     report.instancedParts++;
+    // Kandidat distance culling: part kecil (dimensi maks < 2 stud).
+    if (Math.max(safe.x, safe.y, safe.z) < 2) {
+      handle.userData.distanceCullCandidate = true;
+      distanceCullHandles.push(handle);
+      report.distanceCullCandidates++;
+    }
   };
 
   for (const inst of bundle.instances) {
@@ -548,7 +564,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   // Shared unit geometries per build. Ball/Cylinder segment counts
   // are lower than geometryForShape's single-mesh ones: thousands of
   // instanced balls at 32x20 would be millions of triangles for
-  // ~3-stud parts; 20x14 / 20-seg is visually equivalent at playtest
+  // ~3-stud parts; 12x9 / 12-seg (V1) is visually equivalent at playtest
   // distance. Wedges keep exact-Size geometry (see header).
   const unitGeometries = new Map<string, THREE.BufferGeometry>();
   const geometryForGroup = (group: InstanceGroup): THREE.BufferGeometry => {
@@ -558,9 +574,9 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     let geo = unitGeometries.get(key);
     if (geo) return geo;
     switch (group.kind) {
-      case 'Ball': geo = new THREE.SphereGeometry(0.5, 20, 14); break;
+      case 'Ball': geo = new THREE.SphereGeometry(0.5, 12, 9); break; // V1 LOD segmen
       case 'Cylinder': {
-        geo = new THREE.CylinderGeometry(0.5, 0.5, 1, 20);
+        geo = new THREE.CylinderGeometry(0.5, 0.5, 1, 12); // V1 LOD segmen
         geo.rotateZ(-Math.PI / 2); // Three Y axis -> Roblox X axis
         break;
       }
@@ -592,11 +608,11 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     mesh.name = `__instanced:${group.kind}`;
     mesh.castShadow = group.castShadow;
     mesh.receiveShadow = true;
-    // No spatial splitting: groups are already ~100 draw calls for a
-    // whole village, and dirty moves would stale any bounding sphere.
-    // frustumCulled=false guarantees moved instances never vanish;
-    // boundingSphere is still computed for raycast/debug consumers.
-    mesh.frustumCulled = false;
+    // V1: chunk sel XZ + frustumCulled=true. Dirty move memperluas
+    // boundingSphere (monoton, tidak pernah menyusut) di
+    // writeInstanceMatrix, jadi part yang pindah tidak pernah
+    // hilang karena sphere basi.
+    mesh.frustumCulled = true;
     group.entries.forEach((entry, index) => {
       tmpScale.copy(entry.shapeScale).multiply(entry.handle.scale);
       tmpMatrix.compose(entry.handle.position, entry.handle.quaternion, tmpScale);
@@ -687,6 +703,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     report,
     bounds,
     objectsById,
+    distanceCullHandles,
     ready: Promise.all(meshJobs).then(() => undefined),
   };
 }
@@ -711,10 +728,55 @@ export function disposeScene(root: THREE.Object3D): void {
 
 /** Write a handle's transform into its instance slot. */
 function writeInstanceMatrix(ref: InstancedRef, handle: THREE.Object3D): void {
+  if (handle.userData.distanceCulled) {
+    // Tetap tersembunyi sampai updateDistanceCulling menampilkannya
+    // lagi di posisi handle terbaru.
+    hideInstance(ref);
+    return;
+  }
   const scale = ref.shapeScale.clone().multiply(handle.scale);
   const matrix = new THREE.Matrix4().compose(handle.position, handle.quaternion, scale);
   ref.mesh.setMatrixAt(ref.index, matrix);
   ref.mesh.instanceMatrix.needsUpdate = true;
+  // Perluas boundingSphere chunk agar frustum culling tidak membuang
+  // part yang dirty-move keluar sel asalnya (V1).
+  const sphere = ref.mesh.boundingSphere;
+  if (sphere) {
+    const r = Math.max(scale.x, scale.y, scale.z);
+    const d = sphere.center.distanceTo(handle.position) + r;
+    if (d > sphere.radius) sphere.radius = d;
+  }
+}
+
+/**
+ * V1 distance culling: part kecil (<2 stud) lebih jauh dari 150 stud
+ * dari kamera disembunyikan (slot skala nol), tampil lagi di <140
+ * (histeresis anti-kedip). Bentuk objek tidak berubah — degradasi
+ * kualitas jarak jauh saja, sesuai aturan Rizky. Part yang sudah
+ * dipromosikan/destroy (tanpa instancedRef) dilewati.
+ * Mengembalikan jumlah part yang sedang ter-cull.
+ */
+export function updateDistanceCulling(
+  handles: readonly THREE.Object3D[],
+  cameraPosition: THREE.Vector3,
+  farDistance = 150,
+  nearDistance = 140,
+): number {
+  let culled = 0;
+  for (const handle of handles) {
+    const ref = handle.userData.instancedRef as InstancedRef | undefined;
+    if (!ref) continue;
+    const dist = handle.position.distanceTo(cameraPosition);
+    if (!handle.userData.distanceCulled && dist > farDistance) {
+      handle.userData.distanceCulled = true;
+      hideInstance(ref);
+    } else if (handle.userData.distanceCulled && dist < nearDistance) {
+      handle.userData.distanceCulled = false;
+      writeInstanceMatrix(ref, handle);
+    }
+    if (handle.userData.distanceCulled) culled++;
+  }
+  return culled;
 }
 
 /** Hide an instance slot (destroy / promotion). */

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { PlaytestBundle } from '../bundle/validateBundle';
-import { applyDirtyToScene, buildScene, disposeScene, type BuildOptions, type RenderReport } from './scene';
+import { applyDirtyToScene, buildScene, disposeScene, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
 import type { DirtyEntry } from '../luau/DataModel';
 import { collidersFromBundle } from '../character/aabb';
 import { CharacterController, type CharacterInput } from '../character/controller';
@@ -24,6 +24,11 @@ export interface PlayableState {
   frames: number;
   elapsedSeconds: number;
   touching: string[];
+  /** Draw call nyata frame terakhir (renderer.info, V1). */
+  drawCalls: number;
+  triangles: number;
+  /** Part kecil yang sedang distance-culled (V1). */
+  distanceCulled: number;
 }
 
 export class ProxyRenderer {
@@ -32,6 +37,9 @@ export class ProxyRenderer {
   private controls: OrbitControls;
   private scene: THREE.Scene | null = null;
   private objectsById = new Map<string, THREE.Object3D>();
+  private distanceCullHandles: THREE.Object3D[] = [];
+  private distanceCulled = 0;
+  private lastCullCameraPos = new THREE.Vector3(Infinity, Infinity, Infinity);
   private raf = 0;
   private resizeObserver: ResizeObserver | null = null;
   private disposed = false;
@@ -92,6 +100,7 @@ export class ProxyRenderer {
     const built = buildScene(bundle, options);
     this.scene = built.scene;
     this.objectsById = built.objectsById;
+    this.distanceCullHandles = built.distanceCullHandles;
     this.report = built.report;
     await built.ready;
 
@@ -219,6 +228,9 @@ export class ProxyRenderer {
       frames: this.frames,
       elapsedSeconds: this.elapsed,
       touching: [...this.controller.touchingIds],
+      drawCalls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      distanceCulled: this.distanceCulled,
     };
   }
 
@@ -245,7 +257,14 @@ export class ProxyRenderer {
   }
 
   renderOnce(): void {
-    if (this.scene) this.renderer.render(this.scene, this.camera);
+    if (!this.scene) return;
+    // V1 distance culling hanya bila kamera bergerak >5 stud dari
+    // cek terakhir — iterasi kandidat kecil saja, bukan semua part.
+    if (this.camera.position.distanceToSquared(this.lastCullCameraPos) > 25) {
+      this.lastCullCameraPos.copy(this.camera.position);
+      this.distanceCulled = updateDistanceCulling(this.distanceCullHandles, this.camera.position);
+    }
+    this.renderer.render(this.scene, this.camera);
   }
 
   /** PNG canvas sesudah render sinkron (bukti visual headless T11;
