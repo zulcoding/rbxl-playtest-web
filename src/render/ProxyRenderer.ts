@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { PlaytestBundle } from '../bundle/validateBundle';
-import { applyDirtyToScene, buildScene, disposeScene, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
+import { animateSceneCharacters, applyDirtyToScene, buildScene, disposeScene, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
 import type { DirtyEntry } from '../luau/DataModel';
 import { collidersFromBundle } from '../character/aabb';
 import { CharacterController, type CharacterInput } from '../character/controller';
 import { ThirdPersonCamera } from '../character/camera';
-import { buildAvatar } from '../character/avatar';
+import { animateCharacter, buildAvatar } from '../character/avatar';
 import { LIGHTING, type SceneLighting } from './lighting';
 
 /**
@@ -59,6 +59,7 @@ export class ProxyRenderer {
   private keys = new Set<string>();
   private dragging: { id: number; x: number; y: number } | null = null;
   private lastTime = 0;
+  private lastAnimElapsed = 0;
   private frames = 0;
   private elapsed = 0;
   private fpsEma = 0;
@@ -216,6 +217,13 @@ export class ProxyRenderer {
     const pos = this.controller.position;
     this.avatar.position.set(pos.x, pos.y, pos.z);
     this.avatar.rotation.y = this.controller.facingYaw;
+    // V6: animasi prosedural dari kecepatan controller nyata.
+    const v = this.controller.velocity;
+    animateCharacter(this.avatar, dt, {
+      speed: Math.hypot(v.x, v.z),
+      grounded: this.controller.grounded,
+      verticalSpeed: v.y,
+    });
     const camPos = this.thirdPerson.update(pos, this.controller.colliders, dt);
     this.camera.position.set(camPos.x, camPos.y, camPos.z);
     const target = this.thirdPerson.targetFor(pos);
@@ -276,6 +284,10 @@ export class ProxyRenderer {
     // V5: animasi bidang air ringan (no-op bila bundle tanpa air).
     const terrainUpdate = this.scene.userData.terrainUpdate as ((t: number) => void) | undefined;
     terrainUpdate?.(this.elapsed);
+    // V6: rig NPC mengikuti delta posisi anchor-nya.
+    const animDt = this.elapsed - this.lastAnimElapsed;
+    this.lastAnimElapsed = this.elapsed;
+    if (animDt > 0) animateSceneCharacters(this.scene, Math.min(animDt, 0.25));
     if (this.camera.position.distanceToSquared(this.lastCullCameraPos) > 25) {
       this.lastCullCameraPos.copy(this.camera.position);
       this.distanceCulled = updateDistanceCulling(this.distanceCullHandles, this.camera.position);
