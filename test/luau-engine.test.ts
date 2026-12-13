@@ -128,3 +128,59 @@ describe('T01 gate (d): isolasi error ke Output', () => {
     expect(result).toEqual(['nil', 'nil', 'nil']);
   });
 });
+
+describe('Dot PR #2 fold-ins: kontrak captureCallback + tuple host', () => {
+  it('chunk return angka 42: TypeError jelas + entri Output', async () => {
+    const { engine, output } = await makeEngine();
+    await expect(engine.captureCallback('return 42', 'returns-number')).rejects.toThrow(
+      /captureCallback contract violated.*returns-number.*got number \(42\)/,
+    );
+    const errors = output.filter((e) => e.level === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.message).toContain('captureCallback contract violated');
+    expect(errors[0]?.chunkName).toBe('returns-number');
+    // Engine tetap hidup sesudah pelanggaran kontrak.
+    expect(await engine.runChunk('return "alive"', 'after-contract')).toEqual(['alive']);
+  });
+
+  it('chunk error saat capture: TypeError + satu entri Output', async () => {
+    const { engine, output } = await makeEngine();
+    await expect(engine.captureCallback('error("capture-boom")', 'capture-error')).rejects.toThrow(
+      /capture-error.*capture-boom/,
+    );
+    expect(output.filter((e) => e.level === 'error')).toHaveLength(1);
+  });
+
+  it('callback melempar: masuk Output, callback lain tetap jalan', async () => {
+    const { engine, output } = await makeEngine();
+    const bad = await engine.captureCallback(
+      'return function() error("callback-boom") end',
+      'bad-callback',
+    );
+    const good = await engine.captureCallback(
+      'return function(x) return x * 2 end',
+      'good-callback',
+    );
+    expect(await bad()).toEqual([]);
+    expect(output.some((e) => e.level === 'error' && e.message.includes('callback-boom'))).toBe(true);
+    expect(await good(21)).toEqual([42]);
+    expect(await bad()).toEqual([]);
+    expect(await good(1)).toEqual([2]);
+  });
+
+  it('host function return tuple/array diterima Luau sebagai multi-return', async () => {
+    const { engine } = await makeEngine({
+      hostPair: () => [3, 4],
+      hostTriple: (x: number) => [x, x + 1, x + 2],
+    });
+    const result = await engine.runChunk(
+      `
+      local a, b = hostPair()
+      local p, q, r = hostTriple(10)
+      return a + b, p + q + r, select("#", hostPair())
+      `,
+      'host-tuple',
+    );
+    expect(result).toEqual([7, 33, 2]);
+  });
+});

@@ -81,3 +81,18 @@ so the same suite runs in GitHub Actions without a browser).
 Toolchain pins: vite 8.4.2, typescript 7.0.2, vitest 5.1.2,
 luau-web 1.5.1 (all exact), Node >= 22.12 (CI uses Node 24).
 Three.js is deliberately not added yet (T04, pin three@0.187.0).
+
+## Addendum 2026-12-13 (T02): bukti Chromium vs varian WASM
+
+Dua hal yang terpisah (catatan review Dot PR #2):
+
+- **Bukti visual Chromium T01**: halaman Output hasil `vite build`
+  disajikan lokal dan dibuka di Chromium headless; render benar dan
+  Luau jalan di browser asli — Output menampilkan
+  `[print] halo dari Luau, hostAdd(20, 22) = 42`. Ini membuktikan
+  bundle + engine hidup di browser, bukan hanya di Node.
+- **Belum terverifikasi**: varian WASM mana (JSPI vs Asyncify) yang
+  dimuat browser tertentu saat runtime, dan perilaku varian
+  Asyncify di browser tanpa JSPI. Tes Node memakai build JSPI.
+  Pemetaan varian per browser masih pekerjaan terbuka sebelum
+  player dipakai di browser selain Chromium modern.
