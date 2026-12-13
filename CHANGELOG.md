@@ -5,6 +5,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- T08 Dot loop 1 (PR #8): dirty entry membawa marker eksplisit
+  `positionChanged` (Position/CFrame ditulis Luau, tergabung pada
+  entry ter-coalesce) — mutasi visual HRP saja tidak lagi memicu
+  teleport yang mengosongkan velocity lompat; Position+Color
+  satu frame tepat satu teleport. Entry juga membawa
+  `inWorkspace`: collider AABB hanya descendant Workspace,
+  dicabut saat part/ancestor keluar (nil/ReplicatedStorage bukan
+  dinding tak terlihat). 120/120 tests.
+
 ### Added
 
 - T08 math/world bridge + Remote loopback (ADR-0008): datatype nilai

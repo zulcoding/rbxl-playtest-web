@@ -90,7 +90,16 @@ sekali; respawn tanpa state basi.
    diterapkan visual saja sesudah server. Origin flag
    (`suppressDirty`): tulis avatar dari controller host tidak
    masuk antrean — tidak ada echo flush. Teleport HRP dari Luau
-   diterapkan ke controller tepat sekali per flush.
+   diterapkan ke controller tepat sekali per flush, dan hanya
+   bila marker eksplisit `positionChanged` pada entry
+   ter-coalesce menandakan Position/CFrame benar-benar ditulis
+   Luau frame itu (fix Dot loop 1: mutasi visual HRP saja —
+   Transparency/Color — bukan teleport, velocity lompat tidak
+   dikosongkan). Entry juga membawa `inWorkspace` dari ancestry
+   saat drain: collider AABB hanya untuk descendant Workspace,
+   dicabut saat part/ancestor pindah keluar (reparent menandai
+   part keturunan dirty); part unparented/ReplicatedStorage
+   bukan dinding tak terlihat.
    Urutan frame bridge: contexts.step -> flushDirty ->
    controller.advance -> respawn sync -> setAvatarState ->
    forward Touched/TouchEnded ke server. Respawn controller
@@ -120,11 +129,16 @@ sekali; respawn tanpa state basi.
 - InvokeFunction tanpa handler yang tidak pernah membalas karena
   handler yield selamanya akan menggantung pemanggil (semantik
   Roblox sama); tidak ada timeout runner.
-- Bukti: 117/117 tes (15 tes T08: datatype/lookAt degenerat,
+- Bukti: 120/120 tes (18 tes T08: datatype/lookAt degenerat,
   Position<->CFrame, Player/Humanoid, Remote deep-clone/siklik/
   function/thread, Invoke yield/missing/throwing, tween konflik/
   destroy, dirty coalesce Three+AABB, teleport origin flag,
-  respawn tanpa Touched basi, E2E SpikeGame prompt->skor 10->
+  marker positionChanged (Transparency airborne bukan teleport,
+  Position+Color tepat sekali), collider hanya descendant
+  Workspace (nil->ReplicatedStorage->Workspace->nil = 0,0,1,0
+  termasuk pindah ancestor Model), flush sesudah setAvatarState
+  frame sama tanpa echo, respawn tanpa Touched basi, E2E
+  SpikeGame prompt->skor 10->
   label client + pad tween naik), build sukses, screenshot
   Chromium demo (label "Skor: 10", pad naik/hijau, flush
   tercatat; FPS SwiftShader bukan klaim GPU asli).
