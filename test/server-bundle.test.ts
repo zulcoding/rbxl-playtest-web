@@ -240,6 +240,72 @@ describe('bundle server (issue #25)', () => {
     expect(second.bundleId).not.toBe(first.bundleId);
   });
 
+  it('watcher: source berubah saat build aktif -> build susulan ekspor versi baru', async () => {
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((r) => { releaseFirst = r; });
+    let calls = 0;
+    const h = await start({
+      watch: true,
+      exporter: async (input, out) => {
+        calls += 1;
+        // Exporter membaca source saat mulai; perubahan sesudahnya
+        // tidak ikut bundle yang sedang dibangun.
+        const source = new TextDecoder().decode(readFileSync(input));
+        if (calls === 1) await gate;
+        writeFileSync(out, bundleJson(`Desa-${source}`));
+      },
+    });
+    const waitFor = async (cond: () => boolean, label: string) => {
+      const deadline = Date.now() + 5000;
+      while (!cond()) {
+        if (Date.now() > deadline) throw new Error(`timeout: ${label}`);
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    };
+
+    // SSE dipasang sebelum build pertama selesai supaya event
+    // bundle susulan ikut tertangkap.
+    const controller = new AbortController();
+    const stream = await fetch(`${h.base}/api/events?place=Desa`, {
+      signal: controller.signal,
+    });
+    const reader = stream.body!.getReader();
+    const decoder = new TextDecoder();
+    let sseBuffer = '';
+    const reading = (async () => {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        sseBuffer += decoder.decode(value, { stream: true });
+      }
+    })().catch(() => {});
+
+    writeFileSync(join(h.sourceDir, 'Desa.rbxl'), 'v2');
+    await waitFor(() => h.builds() === 1, 'build pertama mulai');
+    // Source berubah lagi selagi exporter pertama masih jalan.
+    writeFileSync(join(h.sourceDir, 'Desa.rbxl'), 'v3');
+    await new Promise((r) => setTimeout(r, 200));
+    releaseFirst();
+
+    // Tanpa edit ketiga, latest harus sampai v3 lewat build susulan.
+    let latest = await fetchLatestBundle(h.base, 'Desa');
+    const deadline = Date.now() + 5000;
+    while (latest.bundle.meta.gameName !== 'Desa-v3'
+      && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+      latest = await fetchLatestBundle(h.base, 'Desa');
+    }
+    expect(latest.bundle.meta.gameName).toBe('Desa-v3');
+    expect(h.builds()).toBe(2);
+    await waitFor(
+      () => sseBuffer.split('event: bundle').length - 1 >= 2,
+      'SSE bundle susulan',
+    );
+    expect(sseBuffer).toContain(latest.bundleId!);
+    controller.abort();
+    await reading;
+  });
+
   it('subscribeBundleEvents meneruskan event bundle', async () => {
     const listeners = new Map<string, (e: unknown) => void>();
     class FakeEventSource {
@@ -260,5 +326,60 @@ describe('bundle server (issue #25)', () => {
     });
     expect(seen).toEqual([{ place: 'Desa', bundleId: 'abc' }]);
     close();
+  });
+
+  it('subscribeBundleEvents: hello beda ID reload, sama/null tidak, tanpa berulang', async () => {
+    const listeners = new Map<string, (e: unknown) => void>();
+    class FakeEventSource {
+      constructor(public url: string) {}
+      addEventListener(name: string, fn: (e: unknown) => void) {
+        listeners.set(name, fn);
+      }
+      close() {}
+    }
+    const emit = (name: string, bundleId: string | null) => {
+      listeners.get(name)!({
+        data: JSON.stringify({ place: 'Desa', bundleId }),
+      });
+    };
+    const seen: unknown[] = [];
+    const close = subscribeBundleEvents(
+      'http://127.0.0.1:9', 'Desa', 'tok',
+      (e) => seen.push(e),
+      FakeEventSource as never,
+      'aaa',
+    );
+    // Versi sama dengan yang ter-fetch: diam. Belum ada bundle: diam.
+    emit('hello', 'aaa');
+    emit('hello', null);
+    expect(seen).toEqual([]);
+    // B terbit sebelum SSE tersambung: hello B harus memicu reload.
+    emit('hello', 'bbb');
+    expect(seen).toEqual([{ place: 'Desa', bundleId: 'bbb' }]);
+    // Sambung ulang / event bundle yang sama tidak reload berulang.
+    emit('hello', 'bbb');
+    emit('bundle', 'bbb');
+    expect(seen).toHaveLength(1);
+    // Versi berikutnya tetap diteruskan, sekali saja.
+    emit('bundle', 'ccc');
+    emit('bundle', 'ccc');
+    expect(seen).toEqual([
+      { place: 'Desa', bundleId: 'bbb' },
+      { place: 'Desa', bundleId: 'ccc' },
+    ]);
+    close();
+
+    // Tanpa ID ter-fetch yang diketahui, hello tidak memicu reload
+    // (menghindari loop reload bila header bundleId absen).
+    const seenNoCurrent: unknown[] = [];
+    const close2 = subscribeBundleEvents(
+      'http://127.0.0.1:9', 'Desa', null,
+      (e) => seenNoCurrent.push(e),
+      FakeEventSource as never,
+      null,
+    );
+    emit('hello', 'bbb');
+    expect(seenNoCurrent).toEqual([]);
+    close2();
   });
 });

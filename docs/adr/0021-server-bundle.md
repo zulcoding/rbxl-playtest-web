@@ -31,7 +31,10 @@ bila tes benar-benar butuh — bukan sekarang, bukan multiplayer.
   `GET /api/events?place=` (SSE `hello`/`bundle`/`build-error`).
 - Watcher `fs.watch` source dir, debounce 300ms, rebuild otomatis;
   hash sama = tidak broadcast. Build gagal: latest lama tetap
-  dilayani, error disiarkan lewat SSE.
+  dilayani, error disiarkan lewat SSE. Source berubah selagi build
+  aktif ditandai per place dan build susulan jalan begitu yang
+  aktif selesai (fix loop 1 Dot PR#35) — perubahan tidak hilang
+  tertelan single-flight; trigger/latest biasa tetap coalesce.
 - Keamanan internal: bind `127.0.0.1` default, token opsional dari
   env `ROPLAY_TOKEN` (Bearer/`x-roplay-token`; query hanya karena
   EventSource tidak bisa header — internal saja), sandbox realpath
@@ -43,15 +46,22 @@ bila tes benar-benar butuh — bukan sekarang, bukan multiplayer.
   (`src/bundle/serverBundle.ts`), `?server=<base>` untuk beda
   origin, SSE bundle baru -> `location.reload()` (state quest
   bersih, seperti Play ulang). `?bundle=` lama tetap menang.
+  Hello SSE dibandingkan dengan bundleId ter-fetch: versi yang
+  terbit sebelum SSE tersambung/sambung ulang tetap memicu
+  reload, ID sama/null diam, ID sama tidak diteruskan dua kali
+  (fix loop 1 Dot PR#35).
 - Script server game tetap di browser WASM (latensi nol, sederhana).
 
 ## Bukti
 
-- Tes `test/server-bundle.test.ts` 9 kasus: health, latest
+- Tes `test/server-bundle.test.ts` 11 kasus: health, latest
   pra-run + ETag 304 + by-id immutable, client fetch, auth 401/
   Bearer, trigger single-flight (3 bersamaan = 1 exporter),
   traversal ditolak, build gagal latest lama utuh, oversize 413,
-  watcher -> rebuild -> SSE, subscribe client. Suite 271/271.
+  watcher -> rebuild -> SSE, subscribe client, source berubah
+  saat build aktif -> build susulan latest/SSE versi baru tanpa
+  edit ketiga, hello beda ID reload + sama/null diam + tanpa
+  berulang. Suite 273/273.
 - E2E Lune asli: `Mancing.rbxlx` di source dir, server token on,
   latest 401 tanpa token, build 704 instance/8 script
   1.169.346 byte hash `88d3a1cb…`, player `?place=Mancing`

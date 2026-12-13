@@ -101,7 +101,7 @@ try {
       if (event.bundleId && event.bundleId !== latest.bundleId) {
         location.reload();
       }
-    });
+    }, EventSource, latest.bundleId);
   } else {
     bundle = spikegameBundle as unknown as PlaytestBundle;
   }

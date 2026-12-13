@@ -17,7 +17,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   dist disajikan server yang sama. Node stdlib, tanpa dependency
   baru; script server game tetap browser WASM (bukan multiplayer).
   E2E Lune asli Mancing 704 instance, screenshot title HUD
-  scriptErrors=0. Tes 271/271.
+  scriptErrors=0. Fix loop 1 Dot PR#35: source berubah saat
+  build aktif ditandai per place, build susulan ekspor versi
+  baru (latest/SSE) tanpa edit ketiga; hello SSE dibandingkan
+  bundleId ter-fetch (beda reload, sama/null diam, tanpa
+  berulang). Tes 273/273.
 
 - V7 HUD polish (ADR-0020, issue #19): label dunia + prompt
   anti-overlap dan edge-clamp viewport (layoutLabels murni
