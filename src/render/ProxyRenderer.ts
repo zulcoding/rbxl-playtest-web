@@ -100,7 +100,10 @@ export class ProxyRenderer {
   /** Validate + build + frame the bundle. Awaits local mesh loads. */
   async loadBundle(bundle: PlaytestBundle, options: BuildOptions = {}): Promise<RenderReport> {
     if (this.scene) disposeScene(this.scene);
-    const built = buildScene(bundle, options);
+    const built = buildScene(bundle, {
+      ...options,
+      maxTextureSize: options.maxTextureSize ?? this.renderer.capabilities.maxTextureSize,
+    });
     this.scene = built.scene;
     this.objectsById = built.objectsById;
     this.distanceCullHandles = built.distanceCullHandles;
@@ -270,6 +273,9 @@ export class ProxyRenderer {
       const p = this.controller?.position;
       lighting.follow(p ? new THREE.Vector3(p.x, p.y, p.z) : this.controls.target);
     }
+    // V5: animasi bidang air ringan (no-op bila bundle tanpa air).
+    const terrainUpdate = this.scene.userData.terrainUpdate as ((t: number) => void) | undefined;
+    terrainUpdate?.(this.elapsed);
     if (this.camera.position.distanceToSquared(this.lastCullCameraPos) > 25) {
       this.lastCullCameraPos.copy(this.camera.position);
       this.distanceCulled = updateDistanceCulling(this.distanceCullHandles, this.camera.position);

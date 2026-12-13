@@ -7,6 +7,40 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- V5 terrain+air (ADR-0018, issue #17): heightfield proxy pindah
+  ke src/render/terrain.ts, warna per-vertex dari grid materials
+  (tint preset V4 + tekstur rumput prosedural terkompensasi mean
+  linear, lereng curam blend Rock), sel Water jadi bidang air
+  transparan merged 1 draw call (depthWrite=false, renderOrder
+  di atas tanah, properti WaterColor/WaterTransparency/
+  WaterWaveSize/WaterWaveSpeed dari instance Terrain), animasi
+  ringan naik-turun+offset tekstur, cap segmen 192/sumbu.
+  Tanpa heights tetap tidak ada bidang palsu (T11); exporter
+  belum mengisi terrainProxy, Desa/Mancing/Kebun tanahnya part
+  bundle sendiri. Screenshot fixture danau + Mancing/Kebun
+  (Desa capture timeout headless). Fix loop 1 Dot PR#32: pindai
+  air dibatasi dimensi materials (tanpa materials tak dipindai),
+  quad air di-cap 8.192 via gabung blok (301×301 penuh Water
+  tidak lagi 543.606 vertex, sel renggang tetap persis), quad
+  dasar diangkat setinggi amplitudo supaya air tak tenggelam di
+  titik terendah, opacity maksimum 0,85 walau
+  WaterTransparency=0, tetangga luar grid heights diabaikan
+  (tepi dataran rata bukan batu palsu). Fix loop 2 Dot PR#32:
+  gabung blok step×step menutupi daratan di sela air diganti
+  gabung run Water bersebelahan setinggi dulu (stripes 130×130
+  8.450 sel -> 65 quad persis, cakupan daratan nol); persegi
+  panjang persis masih lewat cap (checkerboard) memakai quad
+  blok ter-mask alphaMap per sel. Fix loop 3 Dot PR#32: run air
+  diputus saat tinggi berubah (air bertingkat 130x130 tinggi
+  0/10 cukup 2 quad setinggi, tak lagi dirata-rata melayang/
+  terkubur), pemindaian per baris sepanjang barisnya + rect
+  berhenti lewat cap + alphaMap ter-crop bbox Water dan texel
+  di-cap sebelum alokasi (grid ragged tak meledak). Fix loop 4
+  Dot PR#32: UV mask downsample membagi span tekstur
+  maskW*maskStep (bukan bbox) supaya sel tepi grid ganjil tak
+  hilang, sumbu mask dibatasi maxTextureSize renderer
+  (default 8192). 244 tests.
+
 - V4 material (ADR-0017, issue #16): preset 42 Enum.Material +
   tekstur prosedural lokal ter-cache (DataTexture 128x128
   deterministik, map+bumpMap; grain/planks/brick/cells/veins/

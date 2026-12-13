@@ -11,7 +11,8 @@ import {
 import { cornerWedgeGeometry, geometryForShape, triangleCount, trussGeometry, wedgeGeometry, type ShapeKind } from './geometry';
 import { applyRuntimeColor, materialColorPolicy, materialForInstance } from './materials';
 import { createFog, createLighting, skyGradient } from './lighting';
-import { cframeToMatrix4, getBoolean, getCFrame, getEnumName, getString, getVector3 } from './typed';
+import { cframeToMatrix4, getBoolean, getCFrame, getColor3, getEnumName, getNumber, getString, getVector3 } from './typed';
+import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from './terrain';
 import type { DirtyEntry } from '../luau/DataModel';
 
 /**
@@ -87,6 +88,8 @@ export interface BuildOptions {
   resolveAssetUrl?: (localPath: string) => string;
   /** Test hook / custom loader; default OBJ/GLTF by extension. */
   loadMeshObject?: (url: string, asset: BundleAsset) => Promise<THREE.Object3D>;
+  /** Batas sumbu tekstur GPU; ProxyRenderer mengisi dari capabilities. */
+  maxTextureSize?: number;
 }
 
 /** Where an instanced part lives: slot `index` of `mesh`. */
@@ -269,61 +272,6 @@ function fitMeshToSize(
 }
 
 
-interface TerrainProxyData {
-  cellSize: number;
-  bounds: { min: number[]; max: number[] };
-  heights?: number[][];
-  materials?: string[][];
-}
-
-/**
- * Heightfield terrain proxy — ONLY when the bundle carries real
- * height data. Without heights there is deliberately NO fake ground
- * plane/grid (T11 decision): the old default 80x80 plane+grid at the
- * origin covered the camera in origin-spawn games and was useless
- * 900 studs from an offset village; bundles carry their own ground
- * parts. No grid overlay either — it poked through the heightfield.
- * The plane sits at the data bounds, polygonOffset pushes it behind
- * coplanar part faces, depthWrite stays on (it is opaque ground).
- */
-function terrainProxyMesh(data: TerrainProxyData): THREE.Group {
-  const group = new THREE.Group();
-  group.name = '__terrainProxy';
-  let minX = -40, maxX = 40, minZ = -40, maxZ = 40, cell = 8;
-  const heights = data.heights!;
-  if (Array.isArray(data.bounds?.min) && Array.isArray(data.bounds?.max)) {
-    minX = data.bounds.min[0] ?? minX; maxX = data.bounds.max[0] ?? maxX;
-    minZ = data.bounds.min[2] ?? minZ; maxZ = data.bounds.max[2] ?? maxZ;
-    if (typeof data.cellSize === 'number' && data.cellSize > 0) cell = data.cellSize;
-  }
-  const width = Math.max(maxX - minX, cell);
-  const depth = Math.max(maxZ - minZ, cell);
-  const segX = Math.max(1, Math.round(width / cell));
-  const segZ = Math.max(1, Math.round(depth / cell));
-  const geo = new THREE.PlaneGeometry(width, depth, segX, segZ);
-  geo.rotateX(-Math.PI / 2);
-  const pos = geo.getAttribute('position');
-  for (let i = 0; i < pos.count; i++) {
-    const gx = Math.min(segX, Math.max(0, Math.round(((pos.getX(i) + width / 2) / width) * segX)));
-    const gz = Math.min(segZ, Math.max(0, Math.round(((pos.getZ(i) + depth / 2) / depth) * segZ)));
-    const h = heights[gz]?.[gx];
-    if (typeof h === 'number' && Number.isFinite(h)) pos.setY(i, h);
-  }
-  geo.computeVertexNormals();
-  const ground = new THREE.Mesh(
-    geo,
-    new THREE.MeshStandardMaterial({
-      color: 0x5d9c46, roughness: 1, metalness: 0,
-      polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
-    }),
-  );
-  ground.position.set((minX + maxX) / 2, -0.05, (minZ + maxZ) / 2);
-  ground.receiveShadow = true;
-  ground.renderOrder = -1;
-  group.add(ground);
-  return group;
-}
-
 /** Median per axis — robust center ignoring stray far-away parts. */
 function medianCenter(positions: THREE.Vector3[]): THREE.Vector3 {
   if (positions.length === 0) return new THREE.Vector3();
@@ -403,6 +351,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   const bounds = new THREE.Box3();
   const partPositions: THREE.Vector3[] = [];
   const terrainIds: string[] = [];
+  let terrainWaterProps: TerrainWaterProps = {};
   const groups = new Map<string, InstanceGroup>();
   const distanceCullHandles: THREE.Object3D[] = [];
 
@@ -518,6 +467,13 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   for (const inst of bundle.instances) {
     if (inst.className === 'Terrain') {
       terrainIds.push(inst.id);
+      // V5: properti air Terrain ikut ke bidang air proxy.
+      terrainWaterProps = {
+        color: getColor3(inst, 'WaterColor') ?? undefined,
+        transparency: getNumber(inst, 'WaterTransparency') ?? undefined,
+        waveSize: getNumber(inst, 'WaterWaveSize') ?? undefined,
+        waveSpeed: getNumber(inst, 'WaterWaveSpeed') ?? undefined,
+      };
       count(inst, 'rendered');
       continue;
     }
@@ -729,11 +685,16 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   scene.add(lighting.sun.target);
   scene.userData.lighting = lighting;
 
-  // --- Terrain proxy (see terrainProxyMesh decision) ----------------
+  // --- Terrain proxy V5 (terrain.ts: vertex color material + air) --
   const terrainData = (bundle.terrainProxy ?? null) as TerrainProxyData | null;
   const hasHeights = !!terrainData && Array.isArray(terrainData.heights) && terrainData.heights.length > 0;
   if (hasHeights) {
-    scene.add(terrainProxyMesh(terrainData));
+    const terrain = buildTerrainProxy(terrainData, {
+      ...terrainWaterProps, maxTextureSize: options.maxTextureSize,
+    });
+    scene.add(terrain.group);
+    scene.userData.terrainUpdate = terrain.update;
+    scene.userData.terrainWaterCells = terrain.waterCells;
     if (terrainIds.length > 0) {
       for (const id of terrainIds) {
         warn('terrain-proxy', id, 'Terrain rendered as heightfield proxy plane from terrainProxy heights (Smooth Terrain cut in v1)');
