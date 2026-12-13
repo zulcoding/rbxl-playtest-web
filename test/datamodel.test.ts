@@ -199,17 +199,15 @@ describe('T07 hidrasi bundle + Instance tree hidup', () => {
       record("new-unknown", (pcall(function() return Instance.new("NoSuchClass") end)))
       record("getservice-unknown", (pcall(function() return game:GetService("DataStoreService") end)))
       record("tween", (pcall(function() return game:GetService("TweenService"):Create() end)))
-      record("vector3", (pcall(function() return Vector3.new(1, 2, 3) end)))
+      record("vector3", Vector3.new(1, 2, 3).Magnitude > 3)
       `,
       'tier3',
     );
-    expect(records.map((r) => r[1])).toEqual([false, false, false, false, false]);
+    expect(records.map((r) => r[1])).toEqual([false, false, false, false, true]);
     expect(ctx.telemetry().map((e) => e.api)).toEqual([
       'Instance.new("Workspace")',
       'Instance.new("NoSuchClass")',
       'game:GetService("DataStoreService")',
-      'TweenService:Create (T08)',
-      'Vector3.new',
     ]);
   });
 });
@@ -773,7 +771,7 @@ describe('T07 require + isolasi konteks', () => {
 });
 
 describe('T07 script bundle jalan per konteks', () => {
-  it('server/client script: local script benar, require dari script, Tier3 RemoteEvent', async () => {
+  it('server/client script: local script benar, require dari script, FireClient tanpa player error', async () => {
     const b = bundle(
       [
         ...root,
@@ -798,7 +796,7 @@ describe('T07 script bundle jalan per konteks', () => {
             local ok = pcall(function()
               game.ReplicatedStorage.ScoreChanged:FireClient()
             end)
-            record("remote-tier3", ok)
+            record("remote-no-player", ok)
           `,
         },
         {
@@ -823,11 +821,9 @@ describe('T07 script bundle jalan per konteks', () => {
     expect(started).toEqual({ server: 1, client: 1 });
     expect(records).toEqual([
       ['server-script', 'Main', 'ServerScriptService', 42],
-      ['remote-tier3', false],
+      ['remote-no-player', false],
       ['client-script', 'ClientMain', true],
     ]);
-    expect(contexts.telemetry().map((e) => e.api)).toEqual([
-      'RemoteEvent:FireClient (T08)',
-    ]);
+    expect(contexts.telemetry()).toEqual([]);
   });
 });

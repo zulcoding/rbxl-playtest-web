@@ -5,6 +5,54 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- T08 Dot loop 2 (PR #8): filter ancestry Workspace juga berlaku
+  sejak load awal — `collidersFromBundle` menelusuri `parentId`
+  sebelum spawn/bounds/killY diturunkan, jadi Part/Model lama di
+  ReplicatedStorage bukan collider tak terlihat dan tidak
+  menggeser bounds/spawn; `syncInitial` menerapkan dirty awal
+  server ke collider terfilter `inWorkspace`. Pindah ke Workspace
+  sesudah load tetap menambah collider tepat satu. 121/121 tests.
+- T08 Dot loop 1 (PR #8): dirty entry membawa marker eksplisit
+  `positionChanged` (Position/CFrame ditulis Luau, tergabung pada
+  entry ter-coalesce) — mutasi visual HRP saja tidak lagi memicu
+  teleport yang mengosongkan velocity lompat; Position+Color
+  satu frame tepat satu teleport. Entry juga membawa
+  `inWorkspace`: collider AABB hanya descendant Workspace,
+  dicabut saat part/ancestor keluar (nil/ReplicatedStorage bukan
+  dinding tak terlihat). 120/120 tests.
+
+### Added
+
+- T08 math/world bridge + Remote loopback (ADR-0008): datatype nilai
+  murni Luau (Vector3/Vector2 aritmetika+Dot/Cross/Lerp, CFrame
+  new/lookAt/Angles/fromAxisAngle/fromMatrix/multiply/Inverse/
+  GetComponents, Color3 fromRGB/fromHSV/fromHex, UDim/UDim2,
+  BrickColor(number), NumberRange, Rect, TweenInfo; `==` nilai;
+  lookAt vertikal/same-pos tanpa NaN; Lerp rotasi nlerp
+  aproksimasi), Enum subset tervalidasi (Name/Value/EnumType,
+  di luar subset Tier 3), Position<->CFrame sinkron (rotasi
+  dipertahankan, Changed keduanya), Player/Character/Humanoid
+  single-player per konteks (LocalPlayer client saja, HRP+Head,
+  PlayerAdded/CharacterAdded defer, TakeDamage/Died),
+  RemoteEvent FireServer/FireClient/FireAllClients +
+  RemoteFunction InvokeServer/InvokeClient loopback hanya lewat
+  serialisasi JSON Luau (deep-clone, Instance via instanceId ke
+  proxy penerima, siklik/function/thread/NaN ditolak, player arg
+  semantik Roblox, handler yield tanpa deadlock, missing/throwing
+  handler = error pemanggil), TweenService Create/Play/Pause/
+  Cancel/Completed di scheduler (easing subset, konflik Play
+  terbaru menang, Destroy mid-tween Cancelled tanpa error),
+  dirty queue mutasi Luau ter-coalesce flush sekali/frame ke Three
+  proxy + AABB (server otoritas, client visual), WorldBridge
+  (WalkSpeed/JumpHeight/teleport HRP -> controller tepat sekali,
+  origin flag anti-echo, Touched forward, respawn Character baru
+  tanpa Touched basi), sinyal Touched/Triggered host-fired.
+  Demo SpikeGame satu bundle renderer+bridge: prompt otomatis ->
+  skor 10 label client + CoinPad tween naik/hijau, screenshot
+  Chromium. 117/117 tests.
+
 ### Added
 
 - T07 DataModel/Instance/require (ADR-0007): pure-Luau DataModel

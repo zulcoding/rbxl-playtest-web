@@ -31,15 +31,15 @@ butuh tes; menurunkannya butuh catatan alasan.
 | Instance | `Name`, `ClassName`, `Parent`, `FindFirstChild`, `WaitForChild`, `GetChildren`, `GetDescendants`, `IsA`, `Clone`, `Destroy`, `Changed`, `GetPropertyChangedSignal`, property generik berskema, `Instance.new` class creatable | T07 | TERBUKTI (tes E2E Luau T07, ADR-0007; `typeof(instance)` = `"table"` keterbatasan luau-web) |
 | Attributes/Tags | `GetAttribute`, `SetAttribute`, `GetAttributes`, `GetAttributeChangedSignal`, `AttributeChanged`, `HasTag`, `AddTag`, `RemoveTag`, `GetTags`, CollectionService `GetTagged`/`GetInstanceAddedSignal`/`GetInstanceRemovedSignal` | T07 | TERBUKTI (tes propagasi T07) |
 | Module | `require(ModuleScript)` + cache per konteks (circular/error/konkuren aman, server-only tak terlihat client) | T07 | TERBUKTI (tes require T07) |
-| Datatype | `Vector3`, `CFrame` (dasar), `Color3`, `UDim2`, `UDim`, `Enum` (subset terpakai), `BrickColor` (dasar) | T08 | TARGET |
-| Services | `game:GetService` untuk Workspace, Players, ReplicatedStorage, ServerScriptService, ServerStorage, StarterGui, StarterPlayer, StarterPack, Lighting, CollectionService, TweenService, RunService (`IsServer`/`IsClient`), SoundService | T07–T08 | TERBUKTI sebagian T07 (service ada + CollectionService/RunService subset; TweenService:Create, Players.LocalPlayer = T08 Tier 3 berlabel sampai tiba) |
-| Player/karakter | `Players.LocalPlayer`, `Character`, `Humanoid` (Health, WalkSpeed, JumpHeight, `MoveTo`, `MoveToFinished`), `HumanoidRootPart` | T08, T10 | TARGET |
-| Remote | `RemoteEvent:FireServer/FireClient/OnServerEvent/OnClientEvent`, `RemoteFunction` loopback dasar | T08 | TARGET |
-| Tween | `TweenService:Create` + `Play` untuk property numerik/UDim2/Color3 dasar | T08 | TARGET |
-| Interaksi | `ProximityPrompt.Triggered` (jarak, hold), `BasePart.Touched` dasar | T10 | TARGET |
+| Datatype | `Vector3`/`Vector2`, `CFrame` (new/lookAt/Angles/multiply/Inverse/Lerp), `Color3`, `UDim2`, `UDim`, `Enum` (subset tervalidasi), `BrickColor(number)`, `NumberRange`, `Rect`, `TweenInfo` | T08 | TERBUKTI (tes datatype + lookAt degenerat T08, ADR-0008; Lerp rotasi CFrame aproksimasi nlerp) |
+| Services | `game:GetService` untuk Workspace, Players, ReplicatedStorage, ServerScriptService, ServerStorage, StarterGui, StarterPlayer, StarterPack, Lighting, CollectionService, TweenService, RunService (`IsServer`/`IsClient`), SoundService | T07–T08 | TERBUKTI (T07 service + CollectionService/RunService; T08 TweenService:Create + Players.LocalPlayer/GetPlayers) |
+| Player/karakter | `Players.LocalPlayer` (client), `Character`, `Humanoid` (Health, WalkSpeed, JumpHeight, TakeDamage, Died), `HumanoidRootPart`, CharacterAdded/Removing, PlayerAdded | T08 | TERBUKTI (tes Player/Humanoid/respawn T08; `MoveTo`/`MoveToFinished` tetap TARGET T10) |
+| Remote | `RemoteEvent:FireServer/FireClient/FireAllClients/OnServerEvent/OnClientEvent`, `RemoteFunction:InvokeServer/InvokeClient` + OnServerInvoke/OnClientInvoke | T08 | TERBUKTI (deep-clone payload, Instance via id, siklik/function/thread ditolak, handler yield/missing/throwing; ADR-0008) |
+| Tween | `TweenService:Create` + Tween `Play`/`Pause`/`Cancel`/`Completed`/`PlaybackState`, goal number/Vector3/Vector2/CFrame/Color3/UDim/UDim2, easing subset | T08 | TERBUKTI (tes tween konflik/destroy/restart T08) |
+| Interaksi | `ProximityPrompt.Triggered`, `BasePart.Touched`/`TouchEnded` | T08, T10 | TERBUKTI sebagian T08 (sinyal host-fired + alur E2E; jarak/tombol E/hold = TARGET T10) |
 | GUI | ScreenGui: Frame, TextLabel, TextButton, ImageLabel (lokal/placeholder), UICorner, UIStroke, UIPadding, UIListLayout/UIGridLayout dasar, `Visible`, `Text`, klik | T09 | TARGET |
 | GUI label | BillboardGui/SurfaceGui sebagai proyeksi label HTML sederhana (teks terbaca, bukan paritas piksel) | T09, T11 | TARGET |
-| World | SpawnLocation spawn/respawn, `CanCollide` AABB, Transparency/Color/Material proxy | T04–T06 | TARGET |
+| World | SpawnLocation spawn/respawn, `CanCollide` AABB, Transparency/Color/Material proxy, dirty Luau -> Three+AABB sekali/frame | T04–T08 | TERBUKTI (T04–T06 renderer/controller, T08 dirty flush + teleport/WalkSpeed bridge) |
 | Output | `print`/`warn` ke panel Output + log agent | T01 | TARGET |
 
 ## Tier 2 — stub/mock + log
