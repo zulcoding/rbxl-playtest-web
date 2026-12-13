@@ -35,7 +35,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   0/10 cukup 2 quad setinggi, tak lagi dirata-rata melayang/
   terkubur), pemindaian per baris sepanjang barisnya + rect
   berhenti lewat cap + alphaMap ter-crop bbox Water dan texel
-  di-cap sebelum alokasi (grid ragged tak meledak). 243 tests.
+  di-cap sebelum alokasi (grid ragged tak meledak). Fix loop 4
+  Dot PR#32: UV mask downsample membagi span tekstur
+  maskW*maskStep (bukan bbox) supaya sel tepi grid ganjil tak
+  hilang, sumbu mask dibatasi maxTextureSize renderer
+  (default 8192). 244 tests.
 
 - V4 material (ADR-0017, issue #16): preset 42 Enum.Material +
   tekstur prosedural lokal ter-cache (DataTexture 128x128

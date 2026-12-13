@@ -100,7 +100,10 @@ export class ProxyRenderer {
   /** Validate + build + frame the bundle. Awaits local mesh loads. */
   async loadBundle(bundle: PlaytestBundle, options: BuildOptions = {}): Promise<RenderReport> {
     if (this.scene) disposeScene(this.scene);
-    const built = buildScene(bundle, options);
+    const built = buildScene(bundle, {
+      ...options,
+      maxTextureSize: options.maxTextureSize ?? this.renderer.capabilities.maxTextureSize,
+    });
     this.scene = built.scene;
     this.objectsById = built.objectsById;
     this.distanceCullHandles = built.distanceCullHandles;

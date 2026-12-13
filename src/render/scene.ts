@@ -88,6 +88,8 @@ export interface BuildOptions {
   resolveAssetUrl?: (localPath: string) => string;
   /** Test hook / custom loader; default OBJ/GLTF by extension. */
   loadMeshObject?: (url: string, asset: BundleAsset) => Promise<THREE.Object3D>;
+  /** Batas sumbu tekstur GPU; ProxyRenderer mengisi dari capabilities. */
+  maxTextureSize?: number;
 }
 
 /** Where an instanced part lives: slot `index` of `mesh`. */
@@ -687,7 +689,9 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   const terrainData = (bundle.terrainProxy ?? null) as TerrainProxyData | null;
   const hasHeights = !!terrainData && Array.isArray(terrainData.heights) && terrainData.heights.length > 0;
   if (hasHeights) {
-    const terrain = buildTerrainProxy(terrainData, terrainWaterProps);
+    const terrain = buildTerrainProxy(terrainData, {
+      ...terrainWaterProps, maxTextureSize: options.maxTextureSize,
+    });
     scene.add(terrain.group);
     scene.userData.terrainUpdate = terrain.update;
     scene.userData.terrainWaterCells = terrain.waterCells;

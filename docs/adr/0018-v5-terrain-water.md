@@ -109,6 +109,25 @@ physics sama Roblox; tanpa aset cloud.
   terendah disapu t=0..20) + ragged (8.450 sel, mask 130x130,
   quad ter-cap). 243 tests.
 
+## Fix loop 4 (Dot PR#32, 89/100)
+
+- **UV mask downsample tidak geser**: UV mask lama membagi bbox
+  (1025 sel) padahal tekstur hasil downsample menjangkau
+  maskW*maskStep (513*2=1026 sel), jadi pusat sel Water isolasi
+  (1023,0) membaca texel 512 (0) bukan 511 (255) dan air hilang
+  di tengah. Sekarang emitQuad membagi span tekstur
+  (maskW*maskStep x maskH*maskStep), UV relatif bbox tetap.
+- **Sumbu mask ter-cap maxTextureSize**: cap texel saja
+  mengizinkan mask 32769x1. Sumbu kini dibatasi
+  min(8192, maxTextureSize); ProxyRenderer meneruskan
+  renderer.capabilities.maxTextureSize asli lewat BuildOptions,
+  tanpa renderer cap 8192 berlaku. maskStep memperhitungkan
+  kedua cap sebelum alokasi.
+- Bukti: tes regresi bbox ganjil 1025x1025 (mask 513x513,
+  sampel pusat sel tepi/sudut termasuk (1023,0) membaca 255)
+  + baris checkerboard 32769x1 (mask <=8192 default,
+  <=4096 dengan maxTextureSize 4096). 244 tests.
+
 ## Bukti
 
 - Tes: sel Water → bidang air merged (5 sel = 30 vertex),

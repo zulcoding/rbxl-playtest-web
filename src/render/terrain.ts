@@ -34,6 +34,8 @@ export interface TerrainWaterProps {
   waveSize?: number | undefined;
   /** Terrain.WaterWaveSpeed; kecepatan animasi. */
   waveSpeed?: number | undefined;
+  /** Batas sumbu tekstur GPU (renderer.capabilities.maxTextureSize). */
+  maxTextureSize?: number | undefined;
 }
 
 export interface TerrainProxy {
@@ -53,6 +55,13 @@ export const TERRAIN_WATER_MAX_QUADS = 8192;
 
 /** Cap texel alphaMap air: mask bbox raksasa di-downsample sebelum alokasi. */
 export const TERRAIN_WATER_MAX_MASK_TEXELS = 1_048_576;
+
+/**
+ * Cap sumbu alphaMap air: cap texel saja mengizinkan mask 32769x1
+ * melewati maxTextureSize GPU. Renderer meneruskan capabilities
+ * aslinya; tanpa itu cap ini yang berlaku (Dot PR#32 loop4).
+ */
+export const TERRAIN_WATER_MAX_MASK_AXIS = 8192;
 
 /** Opacity air maksimum: non-oklusif walau WaterTransparency=0 (ADR-0018). */
 export const TERRAIN_WATER_MAX_OPACITY = 0.85;
@@ -205,6 +214,13 @@ export function buildTerrainProxy(
     }
     const bboxW = waterCells > 0 ? bboxMaxX - bboxMinX + 1 : 0;
     const bboxH = waterCells > 0 ? bboxMaxZ - bboxMinZ + 1 : 0;
+    // Span UV mask dalam sel: tekstur downsample menjangkau
+    // maskW*maskStep sel, bukan bboxW — membagi bboxW menggeser
+    // sampel di tepi grid ganjil (bbox 1025, maskStep 2: pusat sel
+    // 1023 membaca texel 512, bukan 511; Dot loop4). Di-set jalur
+    // mask sebelum quad blok di-emit; jalur lain tak memakai uv1.
+    let maskSpanW = bboxW;
+    let maskSpanH = bboxH;
     // Quad dasar diangkat setinggi amplitudo gelombang: titik
     // terendah animasi tetap 0,08 di atas dasar, tidak pernah
     // tenggelam di bawah tanah datar (Dot PR#32).
@@ -217,8 +233,8 @@ export function buildTerrainProxy(
         x1, y, z0, x0, y, z1, x1, y, z1,
       );
       waterUvs.push(gx0, gz0, gx0, gz1 + 1, gx1 + 1, gz0, gx1 + 1, gz0, gx0, gz1 + 1, gx1 + 1, gz1 + 1);
-      const u0 = (gx0 - bboxMinX) / bboxW, u1 = (gx1 + 1 - bboxMinX) / bboxW;
-      const v0 = (gz0 - bboxMinZ) / bboxH, v1 = (gz1 + 1 - bboxMinZ) / bboxH;
+      const u0 = (gx0 - bboxMinX) / maskSpanW, u1 = (gx1 + 1 - bboxMinX) / maskSpanW;
+      const v0 = (gz0 - bboxMinZ) / maskSpanH, v1 = (gz1 + 1 - bboxMinZ) / maskSpanH;
       waterMaskUvs.push(u0, v0, u0, v1, u1, v0, u1, v0, u0, v1, u1, v1);
     };
     if (waterCells > 0 && waterCells <= TERRAIN_WATER_MAX_QUADS) {
@@ -267,10 +283,21 @@ export function buildTerrainProxy(
         // alokasi: quad blok boleh menimpa daratan secara geometri,
         // tapi alphaMap memotong fragmen bukan-Water. alphaMap
         // three membaca kanal hijau: RGBA, hijau = mask.
-        let maskStep = Math.max(1, Math.ceil(Math.sqrt((bboxW * bboxH) / TERRAIN_WATER_MAX_MASK_TEXELS)));
+        const axisCap = Math.max(1, Math.min(
+          TERRAIN_WATER_MAX_MASK_AXIS,
+          Math.floor(waterProps.maxTextureSize ?? TERRAIN_WATER_MAX_MASK_AXIS),
+        ));
+        let maskStep = Math.max(
+          1,
+          Math.ceil(Math.sqrt((bboxW * bboxH) / TERRAIN_WATER_MAX_MASK_TEXELS)),
+          Math.ceil(bboxW / axisCap),
+          Math.ceil(bboxH / axisCap),
+        );
         while (Math.ceil(bboxW / maskStep) * Math.ceil(bboxH / maskStep) > TERRAIN_WATER_MAX_MASK_TEXELS) maskStep++;
         const maskW = Math.ceil(bboxW / maskStep);
         const maskH = Math.ceil(bboxH / maskStep);
+        maskSpanW = maskW * maskStep;
+        maskSpanH = maskH * maskStep;
         const maskData = new Uint8Array(maskW * maskH * 4);
         for (let gz = bboxMinZ; gz <= bboxMaxZ; gz++) {
           const len = rowLen(gz);
