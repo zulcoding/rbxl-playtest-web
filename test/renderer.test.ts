@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { cframeToMatrix4 } from '../src/render/typed';
-import { geometryExtents, geometryForShape, wedgeGeometry } from '../src/render/geometry';
+import { cornerWedgeGeometry, geometryExtents, geometryForShape, triangleCount, trussGeometry, wedgeGeometry } from '../src/render/geometry';
 import { MATERIAL_PROXIES, materialForInstance } from '../src/render/materials';
-import { applyDirtyToScene, buildScene, updateDistanceCulling, type InstancedRef } from '../src/render/scene';
+import { applyDirtyToScene, buildScene, clearMeshCache, loadMeshCached, MESH_TRIANGLE_BUDGET, updateDistanceCulling, type InstancedRef } from '../src/render/scene';
 import type { DirtyEntry } from '../src/luau/DataModel';
 import type { BundleInstance, PlaytestBundle } from '../src/bundle/validateBundle';
 import fixture from './fixtures/renderer-fixture-bundle.json';
@@ -83,10 +83,25 @@ describe('primitive orientation mapping', () => {
     expect(slope).toBe(true);
   });
 
-  it('CornerWedge is explicit fallback box + warning', () => {
-    const r = geometryForShape('CornerWedge', new THREE.Vector3(2, 2, 2));
-    expect(r.kind).toBe('CornerWedgeFallback');
-    expect(r.warning).toContain('CornerWedge');
+  it('CornerWedge V3: apex (+X,+Y,-Z), 5 vertices, extents=Size', () => {
+    const r = geometryForShape('CornerWedge', new THREE.Vector3(4, 2, 6));
+    expect(r.kind).toBe('CornerWedge'); expect(r.warning).toBeUndefined();
+    const pos = cornerWedgeGeometry(new THREE.Vector3(4,2,6)).getAttribute('position');
+    const verts = new Set<string>();
+    for (let i=0;i<pos.count;i++) verts.add([pos.getX(i),pos.getY(i),pos.getZ(i)].join(','));
+    expect(verts.size).toBe(5);
+    expect(verts.has('2,1,-3')).toBe(true); // apex
+    const e = geometryExtents(r.geometry);
+    expect(approx(e.x,4)&&approx(e.y,2)&&approx(e.z,6)).toBe(true);
+  });
+
+  it('Truss V3: lattice extents=Size, hollow center, light triangles', () => {
+    const geo = trussGeometry(new THREE.Vector3(2, 6, 2));
+    const e = geometryExtents(geo);
+    expect(approx(e.x,2,1e-4)&&approx(e.y,6,1e-4)&&approx(e.z,2,1e-4)).toBe(true);
+    const tris = triangleCount(new THREE.Mesh(geo));
+    expect(tris).toBeGreaterThan(50); expect(tris).toBeLessThan(2000);
+    expect(geometryForShape('Truss', new THREE.Vector3(2,6,2)).kind).toBe('Truss');
   });
 });
 
@@ -142,15 +157,15 @@ describe('buildScene counting + warnings (fixture)', () => {
     expect(r.rendered + r.fallback + r.nonRendered).toBe(r.total);
     expect(r.total).toBe(bundle.instances.length);
     expect(r.localMeshesLoaded).toBe(1);
-    expect([r.rendered, r.fallback, r.nonRendered]).toEqual([13, 2, 11]);
+    expect([r.rendered, r.fallback, r.nonRendered]).toEqual([14, 1, 11]); // V3 CornerWedge rendered
     expect(r.byClass.MeshPart).toEqual({ rendered: 1, fallback: 1, nonRendered: 0 });
     expect(r.shapesUsed).toContain('MeshPart(local)');
     expect(r.materialsUsed.length).toBeGreaterThanOrEqual(5);
-    for (const shape of ['Block', 'Ball', 'Cylinder', 'Wedge', 'CornerWedgeFallback']) {
+    for (const shape of ['Block', 'Ball', 'Cylinder', 'Wedge', 'CornerWedge']) {
       expect(r.shapesUsed).toContain(shape);
     }
     const codes = r.warnings.map((w) => w.code);
-    expect(codes).toContain('cornerwedge-fallback');
+    expect(codes).not.toContain('cornerwedge-fallback');
     expect(codes).toContain('mesh-placeholder');
     expect(codes).toContain('terrain-proxy');
     expect(codes).toContain('unsupported-class'); // WeldConstraint + ParticleEmitter
@@ -172,7 +187,7 @@ describe('buildScene counting + warnings (fixture)', () => {
     await built.ready;
     const r = built.report;
     expect(r.total).toBe(26);
-    expect([r.rendered, r.fallback, r.nonRendered]).toEqual([12, 3, 11]);
+    expect([r.rendered, r.fallback, r.nonRendered]).toEqual([13, 2, 11]);
     expect(r.localMeshesLoaded).toBe(0);
     expect(r.byClass.MeshPart).toEqual({ rendered: 0, fallback: 2, nonRendered: 0 });
     expect(r.shapesUsed).not.toContain('MeshPart(local)');
@@ -827,5 +842,88 @@ describe('V2 lighting (issue #14)', () => {
       Math.abs(raw.b - horizonDisplayed.b),
     ) * 255;
     expect(shift).toBeGreaterThan(4);
+  });
+});
+
+
+describe('V3 geometry scene', () => {
+  const inst = (id: string, className: string, x: number): BundleInstance => ({
+    id, className, name: id, parentId: 'ws',
+    properties: {
+      Size: { $type: 'Vector3', value: [2, 4, 2] },
+      CFrame: { $type: 'CFrame', value: { position: [x, 2, 0], rotation: [1,0,0,0,1,0,0,0,1] } },
+      Color: { $type: 'Color3', value: [1, 0, 0] },
+    },
+  } as unknown as BundleInstance);
+  const mk = (instances: BundleInstance[], assets: PlaytestBundle['assets'] = []): PlaytestBundle => ({
+    schemaVersion: 1, meta: { gameName: 'V3', exportedAt: 'x', exporterVersion: 'x' },
+    instances: [{ id: 'ws', className: 'Workspace', name: 'Workspace', parentId: null, properties: {} } as BundleInstance, ...instances],
+    assets, scripts: [], warnings: [],
+  } as unknown as PlaytestBundle);
+
+  it('TrussPart rendered, Union CSG placeholder + csg-fallback warning', async () => {
+    const built = buildScene(mk([inst('t','TrussPart',0), inst('u','UnionOperation',4), inst('c','CornerWedgePart',8)]));
+    await built.ready; const r = built.report;
+    expect(r.byClass.TrussPart).toEqual({ rendered: 1, fallback: 0, nonRendered: 0 });
+    expect(r.byClass.UnionOperation).toEqual({ rendered: 0, fallback: 1, nonRendered: 0 });
+    expect(r.byClass.CornerWedgePart!.rendered).toBe(1);
+    expect(r.shapesUsed).toContain('Truss');
+    expect(r.shapesUsed).toContain('UnionOperation(placeholder)');
+    expect(r.warnings.map(w=>w.code)).toContain('csg-fallback');
+  });
+
+  it('local mesh over triangle budget -> placeholder + warning', async () => {
+    const meshInst = inst('m','MeshPart',0);
+    (meshInst.properties as Record<string, unknown>).MeshId = 'rbxassetid://1';
+    const big = new THREE.Mesh(new THREE.SphereGeometry(1, 400, 200));
+    expect(triangleCount(big)).toBeGreaterThan(MESH_TRIANGLE_BUDGET);
+    const built = buildScene(mk([meshInst],[{ assetId: 'rbxassetid://1', placeholder: false, localPath: 'big.glb' }]),
+      { loadMeshObject: async () => big });
+    await built.ready;
+    expect(built.report.fallback).toBe(1);
+    expect(built.report.localMeshesLoaded).toBe(0);
+    expect(built.report.warnings.map(w=>w.code)).toContain('mesh-over-budget');
+  });
+
+  it('GLB InstancedMesh budget counts active instances (Dot PR#30 P1)', async () => {
+    const meshInst = inst('m','MeshPart',0);
+    (meshInst.properties as Record<string, unknown>).MeshId = 'rbxassetid://1';
+    // EXT_mesh_gpu_instancing: 5.000 kubus x 12 segitiga = 60.000
+    // segitiga tergambar, bukan 12 segitiga geometri dasar.
+    const instanced = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial(), 5_000);
+    expect(triangleCount(instanced)).toBe(60_000);
+    const built = buildScene(mk([meshInst],[{ assetId: 'rbxassetid://1', placeholder: false, localPath: 'instanced.glb' }]),
+      { loadMeshObject: async () => instanced });
+    await built.ready;
+    expect(built.report.fallback).toBe(1);
+    expect(built.report.localMeshesLoaded).toBe(0);
+    expect(built.report.localMeshTriangles).toBe(0);
+    expect(built.report.warnings.map(w=>w.code)).toContain('mesh-over-budget');
+  });
+});
+
+describe('V3 mesh cache', () => {
+  it('same URL loaded once, clones independent', async () => {
+    clearMeshCache(); let calls = 0;
+    const loader = async () => { calls++; return new THREE.Mesh(new THREE.BoxGeometry(1,1,1)); };
+    const a = await loadMeshCached('x.glb', loader);
+    const b = await loadMeshCached('x.glb', loader);
+    expect(calls).toBe(1); expect(a).not.toBe(b);
+    a.position.x = 9; expect(b.position.x).toBe(0);
+  });
+
+  it('over-budget asset cached as lightweight rejection, heavy object released (Dot PR#30 P2)', async () => {
+    clearMeshCache(); let calls = 0;
+    const loader = async () => {
+      calls++;
+      return new THREE.InstancedMesh(
+        new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial(), 5_000);
+    };
+    await expect(loadMeshCached('big-instanced.glb', loader)).rejects.toThrow(/60000/);
+    // Penolakan ringan: URL sama ditolak lagi tanpa load ulang
+    // (objek berat tidak disimpan di cache global).
+    await expect(loadMeshCached('big-instanced.glb', loader)).rejects.toThrow(/60000/);
+    expect(calls).toBe(1);
   });
 });
