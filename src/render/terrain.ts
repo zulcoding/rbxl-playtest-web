@@ -51,6 +51,9 @@ export const TERRAIN_MAX_SEGMENTS = 192;
 /** Cap quad air: run Water digabung persis; sisa lewat cap di-mask per sel. */
 export const TERRAIN_WATER_MAX_QUADS = 8192;
 
+/** Cap texel alphaMap air: mask bbox raksasa di-downsample sebelum alokasi. */
+export const TERRAIN_WATER_MAX_MASK_TEXELS = 1_048_576;
+
 /** Opacity air maksimum: non-oklusif walau WaterTransparency=0 (ADR-0018). */
 export const TERRAIN_WATER_MAX_OPACITY = 0.85;
 
@@ -150,19 +153,26 @@ export function buildTerrainProxy(
 
   // --- Bidang air: quad per sel Water, satu geometri merged -------
   // Pemindaian dibatasi dimensi materials yang tervalidasi (Dot
-  // PR#32): tanpa materials tidak dipindai sama sekali, dan grid
-  // materials lebih kecil dari bounds tidak memindai area kosong di
-  // luar data. Di bawah cap quad persis per sel. Melebihi cap:
-  // gabung dulu rentang Water bersebelahan setinggi (run vertikal,
-  // lalu kolom berurutan dengan rentang+tinggi rata-rata sama)
-  // menjadi persegi panjang persis — blok step×step lama menutupi
-  // daratan di sela air (Dot loop2: stripes 130x130 jadi 4.225 quad
-  // menutup semua jalur rumput; run-gabung cukup 65 quad). Bila
-  // persegi panjang persis pun masih lewat cap (mis. checkerboard),
-  // quad blok step×step di-mask alphaMap per sel (uv1) sehingga
-  // fragmen daratan alpha 0 — cakupan air tetap persis, daratan
-  // tidak tertutup. Agregasi dua lintasan atas materials, tanpa
-  // menyimpan pasangan koordinat per sel.
+  // PR#32): tanpa materials tidak dipindai sama sekali. Semua
+  // lintasan berjalan per baris sepanjang baris itu sendiri, bukan
+  // baris-terlebar x jumlah-baris: grid tak beraturan (satu baris
+  // sangat lebar + banyak baris kosong) biayanya sebanding sel
+  // nyata, bukan luas persegi panjang pembungkusnya (Dot loop3).
+  // Di bawah cap quad persis per sel. Melebihi cap: gabung run
+  // Water bersebelahan SETINGGI menjadi persegi panjang persis —
+  // run diputus setiap tinggi berubah dan hanya rentang setinggi
+  // yang digabung antar-baris, jadi air bertingkat tidak dirata-rata
+  // jadi satu bidang melayang/terkubur (Dot loop3: 130x130 penuh
+  // Water, 65 baris tinggi 0 sisanya 10, cukup 2 quad). Blok
+  // stepxstep lama menutupi daratan di sela air (Dot loop2).
+  // Pembuatan rect berhenti begitu jumlahnya lewat cap (jumlah
+  // rect hanya bertambah, tidak pernah menyusut). Bila persegi
+  // panjang persis pun lewat cap (mis. checkerboard), quad blok
+  // stepxstep di-mask alphaMap per sel (uv1) sehingga fragmen
+  // daratan alpha 0; mask di-crop ke bbox sel Water dan texelnya
+  // di-cap sebelum alokasi (grid raksasa renggang tidak mengalokasi
+  // mask sebesar bbox-nya; di atas cap mask di-downsample, any-
+  // Water per texel — degradasi kualitas, air tidak hilang).
   const waveSize = Math.min(0.5, Math.max(0, waterProps.waveSize ?? 0.15));
   const waveAmp = waveSize * 0.4;
   const waterQuads: number[] = [];
@@ -175,18 +185,26 @@ export function buildTerrainProxy(
   const materials = Array.isArray(data.materials) ? data.materials : null;
   if (materials) {
     const scanRows = Math.min(rawSegZ + 1, materials.length);
-    let scanCols = 0;
-    for (let gz = 0; gz < scanRows; gz++) {
+    const rowLen = (gz: number): number => {
       const row = materials[gz];
-      if (Array.isArray(row)) scanCols = Math.max(scanCols, Math.min(rawSegX + 1, row.length));
-    }
-    const isWater = (gx: number, gz: number): boolean => {
-      const row = materials[gz];
-      return Array.isArray(row) && gx < Math.min(rawSegX + 1, row.length) && row[gx] === 'Water';
+      return Array.isArray(row) ? Math.min(rawSegX + 1, row.length) : 0;
     };
+    const isWater = (gx: number, gz: number): boolean => materials[gz]?.[gx] === 'Water';
+    // Lintasan hitung + bbox sel Water, per baris sepanjang barisnya.
+    let bboxMinX = Infinity, bboxMaxX = -Infinity, bboxMinZ = Infinity, bboxMaxZ = -Infinity;
     for (let gz = 0; gz < scanRows; gz++) {
-      for (let gx = 0; gx < scanCols; gx++) if (isWater(gx, gz)) waterCells++;
+      const len = rowLen(gz);
+      for (let gx = 0; gx < len; gx++) {
+        if (!isWater(gx, gz)) continue;
+        waterCells++;
+        if (gx < bboxMinX) bboxMinX = gx;
+        if (gx > bboxMaxX) bboxMaxX = gx;
+        if (gz < bboxMinZ) bboxMinZ = gz;
+        if (gz > bboxMaxZ) bboxMaxZ = gz;
+      }
     }
+    const bboxW = waterCells > 0 ? bboxMaxX - bboxMinX + 1 : 0;
+    const bboxH = waterCells > 0 ? bboxMaxZ - bboxMinZ + 1 : 0;
     // Quad dasar diangkat setinggi amplitudo gelombang: titik
     // terendah animasi tetap 0,08 di atas dasar, tidak pernah
     // tenggelam di bawah tanah datar (Dot PR#32).
@@ -199,84 +217,103 @@ export function buildTerrainProxy(
         x1, y, z0, x0, y, z1, x1, y, z1,
       );
       waterUvs.push(gx0, gz0, gx0, gz1 + 1, gx1 + 1, gz0, gx1 + 1, gz0, gx0, gz1 + 1, gx1 + 1, gz1 + 1);
-      const u0 = gx0 / scanCols, u1 = (gx1 + 1) / scanCols;
-      const v0 = gz0 / scanRows, v1 = (gz1 + 1) / scanRows;
+      const u0 = (gx0 - bboxMinX) / bboxW, u1 = (gx1 + 1 - bboxMinX) / bboxW;
+      const v0 = (gz0 - bboxMinZ) / bboxH, v1 = (gz1 + 1 - bboxMinZ) / bboxH;
       waterMaskUvs.push(u0, v0, u0, v1, u1, v0, u1, v0, u0, v1, u1, v1);
     };
     if (waterCells > 0 && waterCells <= TERRAIN_WATER_MAX_QUADS) {
       for (let gz = 0; gz < scanRows; gz++) {
-        for (let gx = 0; gx < scanCols; gx++) {
+        const len = rowLen(gz);
+        for (let gx = 0; gx < len; gx++) {
           if (isWater(gx, gz)) emitQuad(gx, gz, gx, gz, heightAt(gx, gz) + 0.08 + waveAmp);
         }
       }
     } else if (waterCells > TERRAIN_WATER_MAX_QUADS) {
-      // Run vertikal per kolom, lalu gabung kolom berurutan yang
-      // rentang z + tinggi rata-ratanya sama persis.
-      interface Rect { gx0: number; gx1: number; gz0: number; gz1: number; avgY: number }
+      // Run horizontal per baris, diputus saat tinggi berubah;
+      // gabung ke baris sebelumnya hanya bila rentang x + tinggi
+      // sama persis. Berhenti begitu rect lewat cap -> jalur mask.
+      interface Rect { gx0: number; gx1: number; gz0: number; gz1: number; y: number }
       const rects: Rect[] = [];
-      let prevCol = new Map<string, Rect>();
-      for (let gx = 0; gx < scanCols; gx++) {
-        const col = new Map<string, Rect>();
-        let gz = 0;
-        while (gz < scanRows) {
-          if (!isWater(gx, gz)) { gz++; continue; }
-          const gz0 = gz;
-          let sumY = 0;
-          while (gz < scanRows && isWater(gx, gz)) { sumY += heightAt(gx, gz); gz++; }
-          const gz1 = gz - 1;
-          const avgY = sumY / (gz1 - gz0 + 1);
-          const key = `${gz0}:${gz1}:${avgY}`;
-          const extend = prevCol.get(key);
+      let prevRow = new Map<string, Rect>();
+      let overCap = false;
+      for (let gz = 0; gz < scanRows && !overCap; gz++) {
+        const len = rowLen(gz);
+        const row = new Map<string, Rect>();
+        let gx = 0;
+        while (gx < len && !overCap) {
+          if (!isWater(gx, gz)) { gx++; continue; }
+          const gx0 = gx;
+          const y = heightAt(gx, gz);
+          while (gx < len && isWater(gx, gz) && heightAt(gx, gz) === y) gx++;
+          const gx1 = gx - 1;
+          const key = `${gx0}:${gx1}:${y}`;
+          const extend = prevRow.get(key);
           if (extend) {
-            extend.gx1 = gx;
-            col.set(key, extend);
+            extend.gz1 = gz;
+            row.set(key, extend);
           } else {
-            const rect: Rect = { gx0: gx, gx1: gx, gz0, gz1, avgY };
+            const rect: Rect = { gx0, gx1, gz0: gz, gz1: gz, y };
             rects.push(rect);
-            col.set(key, rect);
+            row.set(key, rect);
+            if (rects.length > TERRAIN_WATER_MAX_QUADS) overCap = true;
           }
         }
-        prevCol = col;
+        prevRow = row;
       }
-      if (rects.length <= TERRAIN_WATER_MAX_QUADS) {
-        for (const r of rects) emitQuad(r.gx0, r.gz0, r.gx1, r.gz1, r.avgY + 0.08 + waveAmp);
+      if (!overCap) {
+        for (const r of rects) emitQuad(r.gx0, r.gz0, r.gx1, r.gz1, r.y + 0.08 + waveAmp);
       } else {
-        // Mask per sel: quad blok boleh menimpa daratan secara
-        // geometri, tapi alphaMap memotong fragmen bukan-Water.
-        // alphaMap three membaca kanal hijau: RGBA, hijau = mask.
-        const maskData = new Uint8Array(scanCols * scanRows * 4);
-        for (let gz = 0; gz < scanRows; gz++) {
-          for (let gx = 0; gx < scanCols; gx++) {
-            if (isWater(gx, gz)) maskData[(gz * scanCols + gx) * 4 + 1] = 255;
+        // Mask per sel ter-crop bbox Water, texel di-cap sebelum
+        // alokasi: quad blok boleh menimpa daratan secara geometri,
+        // tapi alphaMap memotong fragmen bukan-Water. alphaMap
+        // three membaca kanal hijau: RGBA, hijau = mask.
+        let maskStep = Math.max(1, Math.ceil(Math.sqrt((bboxW * bboxH) / TERRAIN_WATER_MAX_MASK_TEXELS)));
+        while (Math.ceil(bboxW / maskStep) * Math.ceil(bboxH / maskStep) > TERRAIN_WATER_MAX_MASK_TEXELS) maskStep++;
+        const maskW = Math.ceil(bboxW / maskStep);
+        const maskH = Math.ceil(bboxH / maskStep);
+        const maskData = new Uint8Array(maskW * maskH * 4);
+        for (let gz = bboxMinZ; gz <= bboxMaxZ; gz++) {
+          const len = rowLen(gz);
+          const mz = Math.floor((gz - bboxMinZ) / maskStep);
+          for (let gx = bboxMinX; gx < len && gx <= bboxMaxX; gx++) {
+            if (isWater(gx, gz)) {
+              maskData[(mz * maskW + Math.floor((gx - bboxMinX) / maskStep)) * 4 + 1] = 255;
+            }
           }
         }
-        waterMask = new THREE.DataTexture(maskData, scanCols, scanRows, THREE.RGBAFormat);
+        waterMask = new THREE.DataTexture(maskData, maskW, maskH, THREE.RGBAFormat);
         waterMask.magFilter = THREE.NearestFilter;
         waterMask.minFilter = THREE.NearestFilter;
         waterMask.generateMipmaps = false;
         waterMask.channel = 1;
         waterMask.needsUpdate = true;
-        let step = Math.ceil(Math.sqrt(waterCells / TERRAIN_WATER_MAX_QUADS));
-        while (Math.ceil(scanCols / step) * Math.ceil(scanRows / step) > TERRAIN_WATER_MAX_QUADS) step++;
-        const blockCols = Math.ceil(scanCols / step);
-        const blocks = new Map<number, { count: number; sumY: number }>();
-        for (let gz = 0; gz < scanRows; gz++) {
-          for (let gx = 0; gx < scanCols; gx++) {
+        let step = Math.max(1, Math.ceil(Math.sqrt(waterCells / TERRAIN_WATER_MAX_QUADS)));
+        while (Math.ceil(bboxW / step) * Math.ceil(bboxH / step) > TERRAIN_WATER_MAX_QUADS) step++;
+        const blockCols = Math.ceil(bboxW / step);
+        const blocks = new Map<number, { maxY: number }>();
+        for (let gz = bboxMinZ; gz <= bboxMaxZ; gz++) {
+          const len = rowLen(gz);
+          for (let gx = bboxMinX; gx < len && gx <= bboxMaxX; gx++) {
             if (!isWater(gx, gz)) continue;
-            const key = Math.floor(gz / step) * blockCols + Math.floor(gx / step);
-            const block = blocks.get(key) ?? { count: 0, sumY: 0 };
-            block.count++;
-            block.sumY += heightAt(gx, gz);
-            blocks.set(key, block);
+            const key = Math.floor((gz - bboxMinZ) / step) * blockCols + Math.floor((gx - bboxMinX) / step);
+            const y = heightAt(gx, gz);
+            const block = blocks.get(key);
+            // Tinggi blok = sel tertinggi: quad tidak pernah
+            // terkubur di bawah dasar tertinggi bloknya (rata-rata
+            // lama menenggelamkan separuh bertingkat); di atas sel
+            // rendah ia melayang, tetap terlihat transparan.
+            if (block) { if (y > block.maxY) block.maxY = y; }
+            else blocks.set(key, { maxY: y });
           }
         }
         for (const [key, block] of blocks) {
-          const bx = key % blockCols, bz = Math.floor(key / blockCols);
+          const bx = bboxMinX + (key % blockCols) * step;
+          const bz = bboxMinZ + Math.floor(key / blockCols) * step;
           emitQuad(
-            bx * step, bz * step,
-            Math.min((bx + 1) * step - 1, scanCols - 1),
-            Math.min((bz + 1) * step - 1, scanRows - 1),
-            block.sumY / block.count + 0.08 + waveAmp,
+            bx, bz,
+            Math.min(bx + step - 1, bboxMaxX),
+            Math.min(bz + step - 1, bboxMaxZ),
+            block.maxY + 0.08 + waveAmp,
           );
         }
       }

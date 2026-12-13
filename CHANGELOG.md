@@ -30,7 +30,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   gabung run Water bersebelahan setinggi dulu (stripes 130×130
   8.450 sel -> 65 quad persis, cakupan daratan nol); persegi
   panjang persis masih lewat cap (checkerboard) memakai quad
-  blok ter-mask alphaMap per sel. 242 tests.
+  blok ter-mask alphaMap per sel. Fix loop 3 Dot PR#32: run air
+  diputus saat tinggi berubah (air bertingkat 130x130 tinggi
+  0/10 cukup 2 quad setinggi, tak lagi dirata-rata melayang/
+  terkubur), pemindaian per baris sepanjang barisnya + rect
+  berhenti lewat cap + alphaMap ter-crop bbox Water dan texel
+  di-cap sebelum alokasi (grid ragged tak meledak). 243 tests.
 
 - V4 material (ADR-0017, issue #16): preset 42 Enum.Material +
   tekstur prosedural lokal ter-cache (DataTexture 128x128

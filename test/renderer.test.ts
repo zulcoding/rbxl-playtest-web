@@ -961,6 +961,64 @@ describe('T11 instancing + offset-bundle centering', () => {
     expect(maskedWater).toBe(8450);
   });
 
+  it('V5 fix Dot loop3: air bertingkat dua quad setinggi, grid ragged tak meledak', () => {
+    const n = 130;
+    // Bertingkat: 130x130 penuh Water (>cap), 65 baris tinggi 0,
+    // sisanya 10, WaveSize maksimum. Run diputus saat tinggi
+    // berubah -> tepat 2 quad, masing-masing di tinggi tingkatnya;
+    // titik terendah gelombang tetap di atas dasar tingkatnya.
+    const tierHeights = Array.from({ length: n }, (_, gz) => Array(n).fill(gz < 65 ? 0 : 10));
+    const tiered = buildScene(mkBundle([
+      { id: 'game/terrain', className: 'Terrain', name: 'Terrain', parentId: 'game',
+        properties: { WaterWaveSize: 0.5, WaterWaveSpeed: 10 } },
+    ], { terrainProxy: {
+      cellSize: 4, bounds: { min: [0, 0, 0], max: [(n - 1) * 4, 10, (n - 1) * 4] },
+      heights: tierHeights,
+      materials: Array.from({ length: n }, () => Array(n).fill('Water')),
+    } }));
+    expect(tiered.scene.userData.terrainWaterCells).toBe(n * n);
+    const tierWater = tiered.scene.getObjectByName('__terrainWater') as THREE.Mesh;
+    const tpos = tierWater.geometry.getAttribute('position');
+    expect(tpos.count).toBe(2 * 6);
+    const quadYs = [tpos.getY(0), tpos.getY(6)].sort((a, b) => a - b);
+    // Dasar quad = tinggi tingkat + 0,08 + amplitudo (0,5*0,4=0,2).
+    expect(quadYs[0]).toBeCloseTo(0.28, 5);
+    expect(quadYs[1]).toBeCloseTo(10.28, 5);
+    const update = tiered.scene.userData.terrainUpdate as (t: number) => void;
+    let minClearLow = Infinity, minClearHigh = Infinity;
+    for (let t = 0; t <= 20; t += 0.01) {
+      update(t);
+      minClearLow = Math.min(minClearLow, quadYs[0]! + tierWater.position.y - 0);
+      minClearHigh = Math.min(minClearHigh, quadYs[1]! + tierWater.position.y - 10);
+    }
+    expect(minClearLow).toBeGreaterThan(0);
+    expect(minClearHigh).toBeGreaterThan(0);
+
+    // Ragged: checkerboard 130x130 (jalur mask) + satu baris
+    // 200.000 sel Grass + 200.000 baris kosong. Pemindaian per
+    // baris sepanjang barisnya + rect berhenti lewat cap + mask
+    // ter-crop bbox Water: selesai cepat, mask tetap 130x130
+    // (bukan 200.000 x 200.130), quad tetap ter-cap.
+    const ragged: string[][] = Array.from({ length: n }, (_, gz) =>
+      Array.from({ length: n }, (_, gx) => ((gx + gz) % 2 === 0 ? 'Water' : 'Grass')));
+    ragged.push(Array(200_000).fill('Grass'));
+    for (let i = 0; i < 200_000; i++) ragged.push([]);
+    const built = buildScene(mkBundle([
+      { id: 'game/terrain', className: 'Terrain', name: 'Terrain', parentId: 'game' },
+    ], { terrainProxy: {
+      cellSize: 4, bounds: { min: [0, 0, 0], max: [200_000 * 4, 1, 200_130 * 4] },
+      heights: Array.from({ length: n }, () => Array(n).fill(1)),
+      materials: ragged,
+    } }));
+    expect(built.scene.userData.terrainWaterCells).toBe(8450);
+    const water = built.scene.getObjectByName('__terrainWater') as THREE.Mesh;
+    expect(water.geometry.getAttribute('position').count).toBeLessThanOrEqual(8192 * 6);
+    const mask = (water.material as THREE.MeshStandardMaterial).alphaMap!;
+    expect(mask).not.toBeNull();
+    expect((mask.image as { width: number }).width).toBe(n);
+    expect((mask.image as { height: number }).height).toBe(n);
+  });
+
   it('V5 fix Dot: air tak tenggelam di titik terendah + opacity puncak ter-cap', () => {
     const heights = [[2, 2, 2], [2, 2, 2], [2, 2, 2]];
     const materials = [['Grass', 'Grass', 'Grass'], ['Grass', 'Water', 'Grass'], ['Grass', 'Grass', 'Grass']];

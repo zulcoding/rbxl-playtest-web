@@ -85,6 +85,30 @@ physics sama Roblox; tanpa aset cloud.
   luas = 8.450 sel) + checkerboard 130 (quad ter-cap, mask
   8.450 sel Water / daratan 0).
 
+## Fix loop 3 (Dot PR#32, 87/100)
+
+- **Air bertingkat tidak hilang**: gabungan kolom loop2 merata-rata
+  tinggi satu rentang — grid 130x130 penuh Water dengan 65 baris
+  tinggi 0 dan sisanya 10 jadi satu quad y=5,28 (melayang di atas
+  tingkat rendah, terkubur di tingkat tinggi). Sekarang run
+  horizontal per baris diputus setiap tinggi berubah dan hanya
+  rentang x+tinggi yang sama persis yang digabung antar-baris:
+  kasus Dot cukup 2 quad di y=0,28 dan 10,28 (WaveSize 0,5),
+  titik terendah gelombang tetap di atas dasar tiap tingkat.
+  Stripes loop2 tetap 65 quad, checkerboard tetap jalur mask.
+- **Biaya grid tak beraturan dibatasi**: semua lintasan berjalan
+  per baris sepanjang baris itu sendiri (bukan baris-terlebar x
+  jumlah-baris), pembuatan rect berhenti begitu lewat cap 8.192,
+  dan alphaMap di-crop ke bbox sel Water dengan texel di-cap
+  1.048.576 sebelum alokasi (di atas cap di-downsample any-Water
+  per texel). Grid checkerboard 130x130 + satu baris 200.000 sel
+  + 200.000 baris kosong selesai sebanding sel nyata, mask tetap
+  130x130. Tinggi quad blok jalur mask kini sel tertinggi blok
+  (tidak pernah terkubur; di atas sel rendah melayang transparan).
+- Bukti: tes regresi bertingkat (2 quad, jarak gelombang
+  terendah disapu t=0..20) + ragged (8.450 sel, mask 130x130,
+  quad ter-cap). 243 tests.
+
 ## Bukti
 
 - Tes: sel Water → bidang air merged (5 sel = 30 vertex),
