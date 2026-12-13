@@ -48,8 +48,11 @@ export interface ILuauEngine {
   /**
    * Jalankan chunk yang mengembalikan satu function Luau, simpan
    * sebagai callback yang bisa dipanggil JS kapan pun sesudahnya.
-   * Melempar TypeError bila chunk error / tidak mengembalikan function
-   * (error-nya tetap masuk Output lebih dulu).
+   * Kontrak: chunk WAJIB mengembalikan function. Chunk error atau
+   * return bukan function (mis. angka) dicatat ke Output level
+   * 'error' sekali, lalu melempar TypeError dengan pesan yang sama.
+   * Callback tersimpan yang error saat dipanggil masuk Output dan
+   * mengembalikan [] — callback lain tidak terpengaruh.
    */
   captureCallback(source: string, chunkName: string): Promise<LuauCallback>;
   destroy(): void;

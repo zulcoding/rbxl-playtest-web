@@ -57,11 +57,26 @@ export class LuauWebEngine implements ILuauEngine {
   }
 
   async captureCallback(source: string, chunkName: string): Promise<LuauCallback> {
-    const [callback] = await this.runChunk(source, chunkName);
+    let result: unknown[];
+    try {
+      const fn = this.#state.loadstring(source, chunkName, true);
+      result = asTuple(await fn());
+    } catch (err) {
+      const message = errorMessage(err);
+      this.#onOutput({ level: 'error', message, chunkName });
+      throw new TypeError(`chunk "${chunkName}" failed: ${message}`);
+    }
+    const [callback] = result;
     if (typeof callback !== 'function') {
-      throw new TypeError(
-        `chunk "${chunkName}" did not return a Luau function (got ${typeof callback})`,
-      );
+      // Kontrak captureCallback: chunk wajib mengembalikan function.
+      // Pelanggaran dicatat ke Output sekali, lalu TypeError jelas
+      // (Dot P2 PR #2: sebelumnya TypeError tanpa entri Output).
+      const message =
+        `captureCallback contract violated: chunk "${chunkName}" ` +
+        `must return a Luau function, got ${typeof callback}` +
+        (callback !== undefined ? ` (${String(callback)})` : '');
+      this.#onOutput({ level: 'error', message, chunkName });
+      throw new TypeError(message);
     }
     const fn = callback as (...args: unknown[]) => unknown;
     return async (...args: unknown[]): Promise<unknown[]> => {
@@ -75,6 +90,8 @@ export class LuauWebEngine implements ILuauEngine {
   }
 
   destroy(): void {
-    this.#state.destroy();
+    if (!this.#state.destroyed) {
+      this.#state.destroy();
+    }
   }
 }
