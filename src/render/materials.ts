@@ -14,8 +14,9 @@ import {
  * tint multiplier + roughness/metalness/emissive and, where the real
  * material has a readable surface structure, a cached procedural
  * pattern (wood grain, brick bond, cobble cells, ...) as map+bumpMap.
- * Pattern luminance is mean-normalized to 1.0 so instance Color3
- * tints on top without average color shift; when no Color3 is
+ * The base color is divided by the map's LINEAR mean luminance
+ * (Dot PR#31 P2) so instance Color3 tints on top without average
+ * color shift in the renderer's working space; when no Color3 is
  * exported, the material's base tint is used. No cloud assets.
  */
 export interface MaterialProxy {
@@ -133,6 +134,62 @@ export interface ResolvedMaterial {
 }
 
 /**
+ * Kebijakan warna runtime yang menempel di `material.userData`,
+ * supaya update Color dari Luau (applyDirtyToScene) menghasilkan
+ * diffuse + emissive yang sama seperti materialForInstance:
+ * - diffuse = Color3(linear) x tint / mapMeanLinear (kompensasi
+ *   mean linear map, Dot PR#31 P2; 1 bila tanpa pola).
+ * - emissive 'fixed' (CrackedLava): oranye lava tetap, tidak
+ *   ditimpa Color part; 'follow-color' (Neon/ForceField): emissive
+ *   mengikuti Color x tint, termasuk dari hitam (glow menyala
+ *   lagi); 'none': tidak emissive.
+ */
+export interface MaterialColorPolicy {
+  tint: THREE.Color;
+  mapMeanLinear: number;
+  emissiveMode: 'none' | 'follow-color' | 'fixed';
+  fixedEmissive: THREE.Color | null;
+}
+
+export function materialColorPolicy(
+  mat: THREE.MeshStandardMaterial,
+): MaterialColorPolicy | null {
+  const p = mat.userData.colorPolicy as MaterialColorPolicy | undefined;
+  return p ?? null;
+}
+
+/**
+ * Terapkan Color runtime (sRGB 0..1 dari Luau) ke material proxy:
+ * diffuse terkompensasi + emissive sesuai kebijakan. Mengembalikan
+ * diffuse final (linear) untuk instanceColor jalur instanced.
+ * Material tanpa kebijakan (part runtime polos) = perilaku lama:
+ * diffuse raw, emissive mengikuti bila sedang aktif.
+ */
+export function applyRuntimeColor(
+  mat: THREE.MeshStandardMaterial,
+  srgb: readonly [number, number, number],
+): THREE.Color {
+  const raw = new THREE.Color().setRGB(srgb[0], srgb[1], srgb[2], THREE.SRGBColorSpace);
+  const policy = materialColorPolicy(mat);
+  if (!policy) {
+    mat.color.copy(raw);
+    if (mat.emissiveIntensity > 0 && mat.emissive.getHex() !== 0) {
+      mat.emissive.copy(raw);
+    }
+    return mat.color.clone();
+  }
+  const base = raw.clone().multiply(policy.tint);
+  mat.color.copy(base).multiplyScalar(1 / policy.mapMeanLinear);
+  if (policy.emissiveMode === 'fixed' && policy.fixedEmissive) {
+    mat.emissive.copy(policy.fixedEmissive);
+    if (!mat.emissiveMap) mat.emissiveMap = cracksGlowTexture();
+  } else if (policy.emissiveMode === 'follow-color') {
+    mat.emissive.copy(base);
+  }
+  return mat.color.clone();
+}
+
+/**
  * Build the flat proxy material for a BasePart instance.
  * Color precedence: Color3 `Color` > BrickColor `BrickColor` >
  * material base tint. Transparency (0 opaque..1 invisible) and the
@@ -158,41 +215,65 @@ export function materialForInstance(inst: BundleInstance): ResolvedMaterial {
       }
     }
   }
-  if (!color) color = new THREE.Color(p.tint);
-  else color = color.clone().multiply(new THREE.Color(p.tint));
+  // Warna dasar tanpa kompensasi: (Color3/BrickColor, atau putih
+  // bila tidak ada) x tint. Diffuse final membaginya dengan mean
+  // linear map; emissive memakai warna dasar apa adanya.
+  const tint = new THREE.Color(p.tint);
+  const baseColor = color ? color.clone().multiply(tint) : tint.clone();
 
   const transparency = getNumber(inst, 'Transparency') ?? 0;
   const opacity = THREE.MathUtils.clamp((1 - transparency) * p.opacityFactor, 0, 1);
   const reflectance = getNumber(inst, 'Reflectance') ?? 0;
 
+  // V4: pola prosedural ter-cache sebagai map+bumpMap. Tekstur yang
+  // sama dipakai bersama semua part material ini (dan grup instanced
+  // di scene.ts mengunci grup per tekstur), jadi 9 ribu part Desa
+  // tidak menggandakan tekstur.
+  const textures = p.pattern !== 'none' && p.patternStrength > 0
+    ? proceduralTextures(p.pattern, p.patternStrength)
+    : null;
+  const mapMeanLinear = textures?.mapMeanLinear ?? 1;
+
   const material = new THREE.MeshStandardMaterial({
-    color,
+    // Kompensasi mean linear (Dot PR#31 P2): renderer mengalikan
+    // diffuse dengan map ter-decode linear yang rata-ratanya < 1,
+    // jadi diffuse dinaikkan 1/mean supaya rata-rata hasil kali
+    // tetap warna dasar. Kontras pola tidak berubah.
+    color: baseColor.clone().multiplyScalar(1 / mapMeanLinear),
     roughness: p.roughness,
     metalness: THREE.MathUtils.clamp(p.metalness + reflectance * 0.5, 0, 1),
     transparent: opacity < 1,
     opacity,
     flatShading: false,
   });
-  // V4: pola prosedural ter-cache sebagai map+bumpMap. Tekstur yang
-  // sama dipakai bersama semua part material ini (dan grup instanced
-  // di scene.ts mengunci grup per tekstur), jadi 9 ribu part Desa
-  // tidak menggandakan tekstur.
-  if (p.pattern !== 'none' && p.patternStrength > 0) {
-    const { map, bumpMap } = proceduralTextures(p.pattern, p.patternStrength);
-    material.map = map;
-    material.bumpMap = bumpMap;
+  if (textures) {
+    material.map = textures.map;
+    material.bumpMap = textures.bumpMap;
     material.bumpScale = 0.6 * p.patternStrength;
   }
+  const isLava = materialName === 'CrackedLava';
   if (p.emissiveIntensity > 0) {
-    material.emissive = color.clone();
     material.emissiveIntensity = p.emissiveIntensity;
-    // Retakan lava menyala hanya di garis retak, bukan seluruh muka.
-    // Warna emissive dipaksa oranye lava: tint dasar CrackedLava
-    // gelap (0x3a2a28) akan menelan glow kalau dipakai apa adanya.
-    if (materialName === 'CrackedLava') {
+    if (isLava) {
+      // Retakan lava menyala hanya di garis retak, bukan seluruh
+      // muka. Warna emissive dipaksa oranye lava: tint dasar
+      // CrackedLava gelap (0x3a2a28) akan menelan glow kalau
+      // dipakai apa adanya. Kebijakan 'fixed': update Color
+      // runtime tidak menimpanya (Dot PR#31 P2).
       material.emissive = new THREE.Color(0xff6a22);
       material.emissiveMap = cracksGlowTexture();
+    } else {
+      // Neon/ForceField: emissive mengikuti warna dasar part.
+      material.emissive = baseColor.clone();
     }
   }
+  material.userData.colorPolicy = {
+    tint,
+    mapMeanLinear,
+    emissiveMode: p.emissiveIntensity > 0
+      ? (isLava ? 'fixed' : 'follow-color')
+      : 'none',
+    fixedEmissive: isLava ? new THREE.Color(0xff6a22) : null,
+  } satisfies MaterialColorPolicy;
   return { material, materialName, warnings };
 }

@@ -7,9 +7,12 @@ import * as THREE from 'three';
  * (128x128) digenerate deterministik dari seed tetap, di-cache per
  * (pattern, strength), lalu dipakai sebagai `map` + `bumpMap` di atas
  * tint/roughness/metalness preset. Luminance pola dinormalisasi ke
- * rata-rata 1,0 sehingga warna instance (Color3/BrickColor x tint)
- * tidak bergeser rata-ratanya — pola hanya menambah variasi lokal
- * supaya Wood/Brick/Grass/dll terbaca beda dari screenshot agent.
+ * rata-rata byte sRGB ~1,0, dan `mapMeanLinear` mencatat rata-rata
+ * sesudah decode ke linear supaya materials.ts bisa mengompensasi
+ * warna dasar (dibagi mean linear) — rata-rata warna instance
+ * (Color3/BrickColor x tint) tidak bergeser, pola hanya menambah
+ * variasi lokal supaya Wood/Brick/Grass/dll terbaca beda dari
+ * screenshot agent.
  *
  * DataTexture (bukan canvas) supaya jalur yang sama jalan di browser
  * dan di unit test Node, dan hasilnya bit-identik antar-run.
@@ -38,6 +41,21 @@ export type MaterialPattern =
 export interface ProceduralTextures {
   map: THREE.DataTexture;
   bumpMap: THREE.DataTexture;
+  /**
+   * Rata-rata luminance map sesudah decode sRGB -> linear (ruang
+   * kerja renderer). Selalu < 1 untuk pola berkontras: normalisasi
+   * byte sRGB ke mean ~1 tidak membuat mean linear 1, karena
+   * distribusi lebar dan highlight ter-clamp di 255. Warna dasar
+   * material dibagi nilai ini supaya rata-rata diffuse x map
+   * kembali ke warna dasar (Dot PR#31 P2: ClayRoofTiles 0,922,
+   * Brick 0,929 — tanpa kompensasi diffuse turun 7-8%).
+   */
+  mapMeanLinear: number;
+}
+
+/** Decode sRGB (EOTF) satu kanal 0..1 ke linear. */
+export function srgbChannelToLinear(c: number): number {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
 
 const SIZE = 128;
@@ -248,8 +266,9 @@ function makeTexture(data: Uint8Array, repeat: number, srgb: boolean): THREE.Dat
 /**
  * Tekstur map+bump untuk pola+strength, dari cache. `strength`
  * 0..1 mengontrol kontras pola; luminance map dinormalisasi supaya
- * rata-ratanya 1,0 (warna instance tidak bergeser). Bump memakai
- * luminance mentah (linear, tanpa colorspace).
+ * rata-rata byte sRGB-nya ~1,0 dan `mapMeanLinear` dihitung dari
+ * byte final untuk kompensasi warna dasar di materials.ts. Bump
+ * memakai luminance mentah (linear, tanpa colorspace).
  */
 export function proceduralTextures(
   pattern: Exclude<MaterialPattern, 'none'>,
@@ -269,21 +288,17 @@ export function proceduralTextures(
     }
   }
   const mean = sum / lum.length;
-  // Normalisasi dua tahap: deviasi dari rata-rata, lalu rescale
-  // supaya rata-rata akhir benar-benar ~1,0 walau highlight ter-clamp
-  // di 1,0 (satu tahap menyisakan ~3% lebih gelap).
+  // Deviasi dari rata-rata di sekitar 1,0. Dulu ada rescale dua
+  // tahap supaya mean byte akhir ~1,0, tapi itu mendorong pola
+  // berdeviasi kecil (DiamondPlate) seluruhnya ter-clamp putih —
+  // kontras map 0. Sekarang mean linear map dihitung apa adanya
+  // dan warna dasar yang mengompensasi (materials.ts), jadi
+  // kontras pola utuh dan rata-rata warna tetap.
   const scaled = new Float32Array(lum.length);
   for (let i = 0; i < lum.length; i++) {
     // Faktor 1,5: deviasi luminance pola umumnya < 0,35, tanpa ini
     // kontras akhir < 30/255 dan pola tidak terbaca di screenshot.
     scaled[i] = clamp01(1 + (lum[i]! - mean) * strength * 1.5);
-  }
-  for (let iter = 0; iter < 2; iter++) {
-    let s = 0;
-    for (const v of scaled) s += v;
-    const m = s / scaled.length;
-    if (m <= 0) break;
-    for (let i = 0; i < scaled.length; i++) scaled[i] = clamp01(scaled[i]! / m);
   }
   const mapData = new Uint8Array(SIZE * SIZE * 4);
   const bumpData = new Uint8Array(SIZE * SIZE * 4);
@@ -300,10 +315,17 @@ export function proceduralTextures(
     bumpData[i * 4 + 2] = b;
     bumpData[i * 4 + 3] = 255;
   }
+  // Mean linear dari byte final (sesudah clamp + kuantisasi 8-bit),
+  // persis yang di-decode renderer dari tekstur sRGB ini.
+  let linearSum = 0;
+  for (let i = 0; i < lum.length; i++) {
+    linearSum += srgbChannelToLinear(mapData[i * 4]! / 255);
+  }
   const repeat = PATTERN_REPEAT[pattern];
   const textures: ProceduralTextures = {
     map: makeTexture(mapData, repeat, true),
     bumpMap: makeTexture(bumpData, repeat, false),
+    mapMeanLinear: linearSum / lum.length,
   };
   cache.set(key, textures);
   return textures;

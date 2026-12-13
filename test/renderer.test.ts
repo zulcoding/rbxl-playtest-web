@@ -168,8 +168,10 @@ describe('material proxy', () => {
     // Pola beda -> tekstur beda.
     const brick = materialForInstance(inst({ Material: mat('Brick') })).material;
     expect(brick.map).not.toBe(wood.map);
-    // Rata-rata luminance map ~1,0: warna instance tidak bergeser,
-    // tapi varians nyata (pola terbaca, bukan flat).
+    // Mean byte map < 1 (highlight ter-clamp); yang menjaga warna
+    // instance tidak bergeser adalah kompensasi mean LINEAR di
+    // diffuse (tes Dot PR#31 di bawah), bukan mean byte ini.
+    // Varians nyata: pola terbaca, bukan flat.
     const data = (wood.map!.image as { data: Uint8Array }).data;
     let sum = 0;
     let min = 255;
@@ -180,7 +182,7 @@ describe('material proxy', () => {
       max = Math.max(max, data[i]!);
     }
     const mean = sum / (data.length / 4) / 255;
-    expect(mean).toBeGreaterThan(0.97);
+    expect(mean).toBeGreaterThan(0.9);
     expect(mean).toBeLessThan(1.0);
     expect(max - min).toBeGreaterThan(40);
     // Deterministik: cache dibersihkan, generate ulang bit-identik.
@@ -225,6 +227,163 @@ describe('material proxy', () => {
     const woodGroup = instanced.find((m) => m.count === 2)!;
     expect((woodGroup.material as THREE.MeshStandardMaterial).map)
       .toBe(materialForInstance(inst({ Material: mat('Wood') })).material.map);
+  });
+
+  it('V4 fix Dot PR#31 P2: rata-rata linear map terkompensasi di semua 42 preset', () => {
+    // Renderer mengalikan diffuse (linear) dengan map yang di-decode
+    // sRGB -> linear. Mean byte sRGB ~0,98 BUKAN mean linear ~1:
+    // distribusi lebar + highlight ter-clamp membuat mean linear
+    // turun (ClayRoofTiles 0,922, Brick 0,929 menurut Dot). Diffuse
+    // harus dibagi mean linear map supaya rata-rata hasil kali
+    // kembali ke warna dasar, kontras pola tidak disentuh.
+    const srgbToLinear = (c: number) =>
+      c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    const meanLinearOf = (m: THREE.MeshStandardMaterial): number => {
+      if (!m.map) return 1;
+      const data = (m.map.image as { data: Uint8Array }).data;
+      let sum = 0;
+      for (let i = 0; i < data.length; i += 4) sum += srgbToLinear(data[i]! / 255);
+      return sum / (data.length / 4);
+    };
+    let textured = 0;
+    let below97 = 0;
+    for (const name of Object.keys(MATERIAL_PROXIES)) {
+      const p = MATERIAL_PROXIES[name]!;
+      const m = materialForInstance(inst({
+        Material: mat(name),
+        Color: { $type: 'Color3', value: [1, 1, 1] },
+      })).material;
+      const meanLin = meanLinearOf(m);
+      if (m.map) {
+        textured++;
+        expect(meanLin, name).toBeLessThanOrEqual(1);
+        if (meanLin < 0.97) below97++;
+        const data = (m.map.image as { data: Uint8Array }).data;
+        let min = 255;
+        let max = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          min = Math.min(min, data[i]!);
+          max = Math.max(max, data[i]!);
+        }
+        // Kontras pola dipertahankan; pola terhalus DiamondPlate
+        // rentangnya 6/255 (dulu 0: rescale mean byte menelannya
+        // jadi putih polos), Slate noise 16/255.
+        expect(max - min, `${name} kontras`).toBeGreaterThan(5);
+      }
+      const tintLin = new THREE.Color(p.tint);
+      // Rata-rata diffuse x map (linear) = tint dasar, bukan 7-8% gelap.
+      expect(m.color.r * meanLin, `${name}.r`).toBeCloseTo(tintLin.r, 6);
+      expect(m.color.g * meanLin, `${name}.g`).toBeCloseTo(tintLin.g, 6);
+      expect(m.color.b * meanLin, `${name}.b`).toBeCloseTo(tintLin.b, 6);
+    }
+    expect(textured).toBe(37);
+    // Dot: 13 dari 37 mean linear < 0,97 (tekstur rescale lama);
+    // tanpa rescale 26 dari 37 — semuanya terkompensasi di atas.
+    expect(below97).toBe(26);
+  });
+
+  it('V4 fix Dot PR#31 P2: update Color runtime ikut terkompensasi (instanced)', () => {
+    const part = (id: string, x: number): BundleInstance => ({
+      id, className: 'Part', name: id, parentId: null,
+      properties: {
+        Size: { $type: 'Vector3', value: [4, 4, 4] },
+        CFrame: { $type: 'CFrame', value: { position: [x, 2, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+        Material: mat('Brick'),
+        Color: { $type: 'Color3', value: [1, 1, 1] },
+      },
+    });
+    const mini = {
+      schemaVersion: 1,
+      meta: { gameName: 'V4Color', exportedAt: '', exporterVersion: 'test', sourceRbxl: 'test' },
+      instances: [part('b1', 0)],
+      scripts: [],
+      assets: [],
+    } as unknown as PlaytestBundle;
+    const built = buildScene(mini);
+    const handle = built.objectsById.get('b1') as THREE.Mesh;
+    const ref = handle.userData.instancedRef as InstancedRef;
+    applyDirtyToScene(built.scene, built.objectsById, [{
+      id: 'b1', className: 'Part', name: 'b1', parentId: null, destroyed: false,
+      characterPart: false, inWorkspace: true, positionChanged: false,
+      changed: ['Color'], gui: false,
+      props: { Color: [0.5, 0.25, 0.125] },
+    }]);
+    // Brick non-emissive: tetap instanced, instanceColor + handle
+    // sama-sama raw x tint / meanLinear (bukan raw mentah).
+    expect(built.objectsById.get('b1')).toBe(handle);
+    const srgbToLinear = (c: number) =>
+      c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    const data = ((handle.material as THREE.MeshStandardMaterial).map!.image as
+      { data: Uint8Array }).data;
+    let sum = 0;
+    for (let i = 0; i < data.length; i += 4) sum += srgbToLinear(data[i]! / 255);
+    const meanLin = sum / (data.length / 4);
+    // Dot mengukur 0,929 dengan rescale lama; tanpa rescale mean
+    // linear Brick 0,912 — kompensasi memakai angka final ini.
+    expect(meanLin).toBeCloseTo(0.912, 2);
+    const rawLin = new THREE.Color().setRGB(0.5, 0.25, 0.125, THREE.SRGBColorSpace);
+    const tintLin = new THREE.Color(MATERIAL_PROXIES.Brick!.tint);
+    const expected = rawLin.clone().multiply(tintLin).multiplyScalar(1 / meanLin);
+    const slot = new THREE.Color();
+    ref.mesh.getColorAt(ref.index, slot);
+    expect(slot.r).toBeCloseTo(expected.r, 6);
+    expect(slot.g).toBeCloseTo(expected.g, 6);
+    expect(slot.b).toBeCloseTo(expected.b, 6);
+    const handleMat = handle.material as THREE.MeshStandardMaterial;
+    expect(handleMat.color.r).toBeCloseTo(expected.r, 6);
+    expect(handleMat.color.g).toBeCloseTo(expected.g, 6);
+    expect(handleMat.color.b).toBeCloseTo(expected.b, 6);
+  });
+
+  it('V4 fix Dot PR#31 P2: glow CrackedLava tetap oranye, Neon ikut Color (hitam -> putih)', () => {
+    const part = (id: string, material: string, x: number): BundleInstance => ({
+      id, className: 'Part', name: id, parentId: null,
+      properties: {
+        Size: { $type: 'Vector3', value: [4, 4, 4] },
+        CFrame: { $type: 'CFrame', value: { position: [x, 2, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+        Material: mat(material),
+        Color: { $type: 'Color3', value: [0, 0, 0] },
+      },
+    });
+    const mini = {
+      schemaVersion: 1,
+      meta: { gameName: 'V4Glow', exportedAt: '', exporterVersion: 'test', sourceRbxl: 'test' },
+      instances: [part('lava', 'CrackedLava', 0), part('neon', 'Neon', 8)],
+      scripts: [],
+      assets: [],
+    } as unknown as PlaytestBundle;
+    const built = buildScene(mini);
+    const setColor = (id: string, rgb: [number, number, number]) =>
+      applyDirtyToScene(built.scene, built.objectsById, [{
+        id, className: 'Part', name: id, parentId: null, destroyed: false,
+        characterPart: false, inWorkspace: true, positionChanged: false,
+        changed: ['Color'], gui: false, props: { Color: rgb },
+      }]);
+    setColor('lava', [1, 1, 1]);
+    setColor('neon', [1, 1, 1]);
+    // Keduanya promosi jadi Mesh individu (emissive per-part).
+    const lavaObj = built.objectsById.get('lava') as THREE.Mesh;
+    const neonObj = built.objectsById.get('neon') as THREE.Mesh;
+    expect(lavaObj.parent).toBe(built.scene);
+    expect(neonObj.parent).toBe(built.scene);
+    const lavaMat = lavaObj.material as THREE.MeshStandardMaterial;
+    const neonMat = neonObj.material as THREE.MeshStandardMaterial;
+    // Lava: emissive oranye tetap + emissiveMap retakan bertahan,
+    // tidak ditimpa warna part putih.
+    expect(lavaMat.emissive.getHex()).toBe(0xff6a22);
+    expect(lavaMat.emissiveMap).not.toBeNull();
+    expect(lavaMat.emissiveIntensity).toBeCloseTo(0.55);
+    // Neon hitam -> putih: glow menyala putih (dulu mati karena
+    // emissiveActive false saat emissive masih hitam).
+    expect(neonMat.emissive.getHex()).toBe(0xffffff);
+    expect(neonMat.emissiveIntensity).toBeGreaterThan(1);
+    // Update berikutnya: lava tetap oranye walau Color merah,
+    // Neon mengikuti Color hijau.
+    setColor('lava', [1, 0, 0]);
+    setColor('neon', [0, 1, 0]);
+    expect(lavaMat.emissive.getHex()).toBe(0xff6a22);
+    expect(lavaMat.emissiveMap).not.toBeNull();
+    expect(neonMat.emissive.getHex()).toBe(0x00ff00);
   });
 });
 

@@ -11,11 +11,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tekstur prosedural lokal ter-cache (DataTexture 128x128
   deterministik, map+bumpMap; grain/planks/brick/cells/veins/
   cracks/tiles/shingles/weave/grass/diamond/brushed/speckle/noise),
-  luminance dinormalisasi rata-rata ~1,0 supaya warna instance
-  tetap, grup instanced mengunci per tekstur, CrackedLava
-  emissiveMap retakan oranye. Tanpa aset cloud. Screenshot
-  matriks 42 material + Mancing/Kebun (Desa jalan terverifikasi,
-  capture timeout load VM). 233 tests.
+  warna dasar dibagi mean linear map supaya rata-rata warna
+  instance tetap di ruang kerja renderer, grup instanced
+  mengunci per tekstur, CrackedLava emissiveMap retakan oranye.
+  Tanpa aset cloud. Screenshot matriks 42 material +
+  Mancing/Kebun (Desa jalan terverifikasi, capture timeout load
+  VM). Fix loop 1 Dot PR#31 (87): kompensasi mean linear semua
+  42 preset termasuk update Color runtime (ClayRoofTiles/Brick
+  tidak lagi 7-8% gelap, kontras pola utuh, DiamondPlate tidak
+  lagi putih polos), kebijakan emissive CrackedLava tetap
+  oranye vs Neon ikut Color (hitam -> putih menyala, promosi
+  instanced). 236 tests.
 
 - V3 geometri (ADR-0016, issue #15): CornerWedge akurat 5-vertex
   apex (+X,+Y,-Z) ganti fallback box, TrussPart lattice prosedural
