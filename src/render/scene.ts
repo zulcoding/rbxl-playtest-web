@@ -110,6 +110,15 @@ export interface BuiltScene {
 
 const PART_CLASSES = new Set(['Part', 'WedgePart', 'CornerWedgePart', 'SpawnLocation', 'Seat', 'VehicleSeat']);
 const FALLBACK_BOX_CLASSES = new Set(['TrussPart', 'UnionOperation', 'NegateOperation', 'IntersectOperation']);
+/**
+ * Kelas yang boleh dapat proxy mesh Three (bundle maupun runtime
+ * baru lewat dirty entry). Di luar ini — ProximityPrompt, GUI,
+ * Humanoid, value, efek cut-list — dirty entry tidak boleh
+ * menciptakan box: toggle Enabled prompt dulu melahirkan box
+ * 2x2x2 di origin (Dot PR#26 P2). Terrain sengaja di luar:
+ * proxy-nya heightfield terpisah, bukan box per dirty entry.
+ */
+const MESH_CLASSES = new Set([...PART_CLASSES, ...FALLBACK_BOX_CLASSES, 'MeshPart']);
 const NON_RENDERED_KNOWN = new Set([
   'DataModel', 'Workspace', 'Lighting', 'ReplicatedStorage', 'ServerScriptService',
   'ServerStorage', 'StarterGui', 'StarterPack', 'StarterPlayer', 'StarterCharacterScripts',
@@ -457,7 +466,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       continue;
     }
 
-    if (PART_CLASSES.has(inst.className) || FALLBACK_BOX_CLASSES.has(inst.className) || inst.className === 'MeshPart') {
+    if (MESH_CLASSES.has(inst.className)) {
       const size = getVector3(inst, 'Size') ?? new THREE.Vector3(2, 2, 2);
       if (!getVector3(inst, 'Size')) {
         warn('missing-size', inst.id, `${inst.className} '${inst.name}' has no Size; 2x2x2 assumed`);
@@ -738,6 +747,17 @@ function promoteInstanced(
   mesh.name = handle.name;
   mesh.userData.instanceId = id;
   mesh.userData.baseSize = baseSize.clone();
+  // Transparansi yang sudah dilacak di handle ikut pindah (Dot
+  // PR#26 B1): Transparency server dan LocalTransparencyModifier
+  // client datang sebagai entry terpisah, jadi nilai pertama yang
+  // mempromosikan part harus tetap terbaca entry kedua — kalau
+  // tidak opacity efektif dihitung ulang dari 0 (0.5 bukan 0.25).
+  if (handle.userData.transparency !== undefined) {
+    mesh.userData.transparency = handle.userData.transparency;
+  }
+  if (handle.userData.localTransparencyModifier !== undefined) {
+    mesh.userData.localTransparencyModifier = handle.userData.localTransparencyModifier;
+  }
   scene.add(mesh);
   objectsById.set(id, mesh);
   return mesh;
@@ -787,6 +807,12 @@ export function applyDirtyToScene(
       const isNew = !obj;
       const applies = (key: string) =>
         changed === null || changed.has(key) || isNew;
+      if (!obj && !MESH_CLASSES.has(entry.className)) {
+        // Bukan kelas part yang didukung (mis. ProximityPrompt
+        // toggle Enabled): tidak ada mesh yang dibuat/diperbarui
+        // di Three — overlay DOM yang menanganinya (Dot PR#26 P2).
+        continue;
+      }
       if (!obj) {
         const size = entry.props.Size ?? [2, 2, 2];
         const mesh = new THREE.Mesh(

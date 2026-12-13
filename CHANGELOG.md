@@ -26,7 +26,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   lokal `?bundle=`. Exporter strip deklarasi XML `.rbxlx`.
   Fold-in Dot T10: TriggerEnded hanya konteks yang Triggered-nya
   terkirim + vektor BLAKE3 resmi. Bundle/script game Desa tidak
-  di-commit. 202 tests.
+  di-commit. 204 tests. Fix loop 1 Dot PR#26 (86): promosi
+  instanced menyalin Transparency + LocalTransparencyModifier
+  handle (opacity efektif server 0.5 x client 0.5 = 0.25, dua
+  urutan teruji); dirty entry kelas non-part (mis. toggle Enabled
+  ProximityPrompt) tidak lagi menciptakan box proxy di origin —
+  pembuatan mesh runtime dibatasi kelas Part yang didukung.
 
 - Importer .rbx (Roblox Archives) read-only (ADR-0011), direkonsiliasi
   ke spec resmi (create.roblox.com/docs/format/rbx): ZIP STORE (tanpa

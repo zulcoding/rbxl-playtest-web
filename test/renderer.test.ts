@@ -410,6 +410,92 @@ describe('T11 instancing + offset-bundle centering', () => {
     expect(new THREE.Vector3().setFromMatrixScale(m).length()).toBe(0); // slot hidden
   });
 
+  it('promosi instanced menyalin Transparency + LocalTransparencyModifier (Dot PR#26 B1, dua urutan)', () => {
+    // Server Transparency=0.5 dan client LocalTransparencyModifier=0.5
+    // datang sebagai entry terpisah (merge per-property): opacity
+    // efektif akhir harus (1-0.5)*(1-0.5)=0.25 di kedua urutan.
+    // Entry pertama mempromosikan part instanced jadi Mesh individu;
+    // nilai yang sudah tersimpan di handle tidak boleh hilang saat
+    // promosi, kalau tidak entry kedua menghitung dari 0.
+    const orders: Array<Array<DirtyEntry>> = [
+      [
+        // Server dulu: props client sesudahnya membawa Transparency
+        // basi 0 (tidak tereplikasi), hanya LTM yang berubah.
+        dirty('game/a', { Transparency: 0.5, LocalTransparencyModifier: 0 }, ['Transparency']),
+        dirty('game/a', { Transparency: 0, LocalTransparencyModifier: 0.5 }, ['LocalTransparencyModifier']),
+      ],
+      [
+        // Client dulu: props server sesudahnya membawa LTM basi 0.
+        dirty('game/a', { Transparency: 0, LocalTransparencyModifier: 0.5 }, ['LocalTransparencyModifier']),
+        dirty('game/a', { Transparency: 0.5, LocalTransparencyModifier: 0 }, ['Transparency']),
+      ],
+    ];
+    for (const entries of orders) {
+      const built = buildScene(mkBundle([
+        part('game/a', 'A', [900, 10, -100], { Material: mat('Wood') }),
+        part('game/b', 'B', [904, 10, -100], { Material: mat('Wood') }),
+      ]));
+      expect(built.objectsById.get('game/a')!.userData.instancedRef).toBeDefined();
+      applyDirtyToScene(built.scene, built.objectsById, [entries[0]!]);
+      const promoted = built.objectsById.get('game/a')!;
+      expect(promoted).toBeInstanceOf(THREE.Mesh);
+      expect(promoted.parent).toBe(built.scene);
+      expect(promoted.userData.instancedRef).toBeUndefined();
+      const midMat = (promoted as THREE.Mesh).material as THREE.MeshStandardMaterial;
+      expect(midMat.opacity).toBeCloseTo(0.5);
+      applyDirtyToScene(built.scene, built.objectsById, [entries[1]!]);
+      const obj = built.objectsById.get('game/a')!;
+      expect(obj).toBe(promoted);
+      expect(obj.userData.transparency).toBe(0.5);
+      expect(obj.userData.localTransparencyModifier).toBe(0.5);
+      const material = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
+      expect(material.opacity).toBeCloseTo(0.25);
+      expect(material.transparent).toBe(true);
+      expect(material.depthWrite).toBe(false);
+    }
+  });
+
+  it('toggle Enabled ProximityPrompt tanpa mesh tidak membuat box di origin (Dot PR#26 P2)', () => {
+    const built = buildScene(mkBundle([
+      part('game/pad', 'Pad', [900, 10, -100], { Material: mat('Wood') }),
+      {
+        id: 'game/pad/prompt', className: 'ProximityPrompt', name: 'Prompt',
+        parentId: 'game/pad',
+        properties: { Enabled: true, ActionText: 'Ambil' },
+      },
+    ]));
+    expect(built.objectsById.has('game/pad/prompt')).toBe(false);
+    const countSceneObjects = () => {
+      let n = 0;
+      built.scene.traverse(() => { n++; });
+      return n;
+    };
+    const before = countSceneObjects();
+    const objectsBefore = built.objectsById.size;
+    for (const changed of [['Enabled'], ['Enabled'], ['ActionText']]) {
+      const applied = applyDirtyToScene(built.scene, built.objectsById, [{
+        id: 'game/pad/prompt', className: 'ProximityPrompt', name: 'Prompt',
+        parentId: 'game/pad', destroyed: false, characterPart: false,
+        inWorkspace: true, positionChanged: false, changed, gui: false,
+        props: {},
+      }]);
+      expect(applied).toBe(0);
+    }
+    expect(countSceneObjects()).toBe(before);
+    expect(built.objectsById.size).toBe(objectsBefore);
+    expect(built.objectsById.has('game/pad/prompt')).toBe(false);
+    expect(built.scene.getObjectByName('Prompt')).toBeUndefined();
+    // Kelas Part yang didukung tetap dapat box proxy runtime.
+    const appliedPart = applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('game/runtime', {
+        CFrame: { position: [920, 10, -100], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+        Size: [2, 2, 2],
+      }, ['Parent', 'CFrame', 'Size']),
+    ]);
+    expect(appliedPart).toBe(1);
+    expect(built.objectsById.get('game/runtime')!.position.x).toBe(920);
+  });
+
   it('terrain without height data: no fake plane/grid, warning + counts intact', () => {
     const built = buildScene(mkBundle([
       { id: 'game/terrain', className: 'Terrain', name: 'Terrain', parentId: 'game' },
