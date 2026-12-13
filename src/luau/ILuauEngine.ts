@@ -1,0 +1,56 @@
+/**
+ * ILuauEngine — abstraksi kita di atas binding Luau WASM (luau-web).
+ * Lihat docs/adr/0002-luau-package-luau-web.md.
+ *
+ * Semantik yang dijanjikan ke lapisan atas (shim/scheduler T02+):
+ * - Chunk Luau asli dijalankan apa adanya (sintaks typed, coroutine).
+ * - Return Luau selalu dinormalisasi jadi tuple `unknown[]`
+ *   (luau-web mengembalikan array untuk multi-return).
+ * - Error compile/runtime TIDAK melempar ke pemanggil: masuk Output
+ *   lewat `onOutput` level 'error', chunk berikutnya tetap bisa jalan.
+ * - Host function didaftarkan saat engine dibuat (env luau-web
+ *   readonly sesudah create — terverifikasi di T01).
+ * - `print`/`warn` Luau diarahkan ke Output, bukan console.
+ * - Tidak ada `process`/`Function`/`require` yang diekspos ke Luau;
+ *   securityTransmitList luau-web tidak disentuh/di-clear.
+ */
+
+export type OutputLevel = 'print' | 'warn' | 'error';
+
+export interface OutputEntry {
+  level: OutputLevel;
+  message: string;
+  chunkName?: string;
+}
+
+export type OutputSink = (entry: OutputEntry) => void;
+
+/** Host function JS yang bisa dipanggil dari Luau.
+ *  Multi-return ke Luau: kembalikan array (tuple). */
+export type HostFunction = (...args: never[]) => unknown;
+
+/** Callback Luau yang disimpan JS, bisa dipanggil di tick/frame lain. */
+export type LuauCallback = (...args: unknown[]) => Promise<unknown[]>;
+
+export interface LuauEngineOptions {
+  hostFunctions?: Record<string, HostFunction>;
+  onOutput?: OutputSink;
+}
+
+export interface ILuauEngine {
+  readonly destroyed: boolean;
+  /**
+   * Jalankan satu chunk. Mengembalikan tuple return Luau.
+   * Error compile/runtime masuk Output dan mengembalikan [] —
+   * engine tetap hidup untuk chunk berikutnya.
+   */
+  runChunk(source: string, chunkName: string): Promise<unknown[]>;
+  /**
+   * Jalankan chunk yang mengembalikan satu function Luau, simpan
+   * sebagai callback yang bisa dipanggil JS kapan pun sesudahnya.
+   * Melempar TypeError bila chunk error / tidak mengembalikan function
+   * (error-nya tetap masuk Output lebih dulu).
+   */
+  captureCallback(source: string, chunkName: string): Promise<LuauCallback>;
+  destroy(): void;
+}
