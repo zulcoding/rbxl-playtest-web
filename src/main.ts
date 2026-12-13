@@ -1,48 +1,39 @@
-import { Scheduler } from './luau/Scheduler';
+import { ProxyRenderer } from './render/ProxyRenderer';
+import type { PlaytestBundle } from './bundle/validateBundle';
+import fixtureBundle from '../test/fixtures/renderer-fixture-bundle.json';
+import starObjUrl from '../test/fixtures/assets-local/star.obj?url';
 
-const outputEl = document.querySelector<HTMLDivElement>('#output');
-if (!outputEl) throw new Error('#output tidak ditemukan');
-outputEl.textContent = '';
+/**
+ * T04 demo: render the explicit-CFrame renderer fixture bundle.
+ * Counts + warnings surfaced in panel (never silent), mirrored to
+ * console.warn. body[data-ready=1] once local meshes settled.
+ */
+const viewEl = document.querySelector<HTMLDivElement>('#view');
+const panelEl = document.querySelector<HTMLDivElement>('#panel');
+if (!viewEl || !panelEl) throw new Error('#view/#panel tidak ditemukan');
 
-const scheduler = await Scheduler.create({
-  hostFunctions: {
-    hostAdd: (a: number, b: number) => a + b,
-  },
-  onOutput: (entry) => {
-    const line = document.createElement('div');
-    line.className = entry.level;
-    line.textContent = `[${entry.level}] ${entry.message}`;
-    outputEl.append(line);
-  },
-});
+const assetUrls: Record<string, string> = { 'assets-local/star.obj': starObjUrl };
+const renderer = new ProxyRenderer(viewEl);
+const bundle = fixtureBundle as unknown as PlaytestBundle;
 
-await scheduler.run(
-  `
-  print(\`halo dari Luau, hostAdd(20, 22) = {hostAdd(20, 22)}\`)
-  local sig = Signal.new()
-  sig:Connect(function(v) print(\`signal diterima: {v} @ {Scheduler.now()}\`) end)
-  task.spawn(function()
-    print("spawn: mulai, wait 0.5")
-    local elapsed = task.wait(0.5)
-    print(\`spawn: bangun setelah {elapsed} detik virtual\`)
-    sig:Fire("dari spawn")
-  end)
-  task.defer(function() print("defer: step berikutnya") end)
-  task.delay(1, function() print("delay: 1 detik virtual") end)
-  Scheduler.onRaw("ping", function(v) print(\`raw event: {v}\`) end)
-  `,
-  't02-demo',
-);
-
-await scheduler.fireRaw('ping', 'halo dari JS');
-
-// Jam virtual digerakkan frame browser; dt dibatasi supaya tab
-// yang lama tidak aktif tidak melompat jauh.
-let last = performance.now();
-function frame(nowMs: number): void {
-  const dt = Math.min((nowMs - last) / 1000, 0.1);
-  last = nowMs;
-  void scheduler.step(dt);
-  requestAnimationFrame(frame);
+try {
+  const report = await renderer.loadBundle(bundle, {
+    resolveAssetUrl: (localPath) => assetUrls[localPath] ?? localPath,
+  });
+  renderer.start();
+  panelEl.textContent = [
+    `bundle: ${bundle.meta.gameName} — ${report.total} instance`,
+    `rendered ${report.rendered} · fallback ${report.fallback} · non-rendered ${report.nonRendered}`,
+    `shapes: ${report.shapesUsed.join(', ')}`,
+    `materials (${report.materialsUsed.length}): ${report.materialsUsed.join(', ')}`,
+    `local meshes loaded: ${report.localMeshesLoaded}`,
+    `warnings (${report.warnings.length}):`,
+    ...report.warnings.map((w) => `  [${w.code}] ${w.instanceId ?? '-'}: ${w.detail}`),
+  ].join('\n');
+  for (const w of report.warnings) console.warn(`[renderer:${w.code}] ${w.instanceId ?? '-'}: ${w.detail}`);
+  document.body.dataset.ready = '1';
+} catch (err) {
+  panelEl.textContent = `ERROR: ${err instanceof Error ? err.message : String(err)}`;
+  document.body.dataset.ready = 'error';
+  throw err;
 }
-requestAnimationFrame(frame);
