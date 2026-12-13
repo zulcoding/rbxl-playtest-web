@@ -29,6 +29,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- T05+T06 Dot review loop 1 (87/100): air-jump one tick after
+  walking off a ledge — Y resolution set `grounded` before X/Z
+  movement, so the stale flag survived the tick support ended and
+  the next tick's jump check fired mid-air (vy +49.88). Grounded is
+  now revalidated after the horizontal move (support must still
+  overlap under the avatar); ledge test strengthened to assert
+  grounded drops the exact tick the box passes the edge and jump
+  next tick stays gravity-only. P3: held keys clear on window blur
+  (focus loss swallows keyup), verified live headless. 84/84 tests.
+
 - Dot T04 P3 fold-in: local MeshPart success path now passes the
   instance CastShadow to fitMeshToSize (was forced true);
   CastShadow=false leaves all loaded-mesh children castShadow=false

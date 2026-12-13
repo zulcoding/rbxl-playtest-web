@@ -68,7 +68,12 @@ happy path.
 - **Tidak ada coyote time / air jump**: lompat hanya saat grounded;
   jalan keluar tepi lalu tekan lompat di udara = tidak terjadi
   apa-apa (tes). Tahan lompat = lompat lagi saat mendarat
-  (Roblox-like).
+  (Roblox-like). Addendum loop 1 (Dot 87): karena resolusi Y jalan
+  sebelum X/Z, `grounded` divalidasi ulang sesudah gerak horizontal
+  — grounded hanya bertahan bila support masih overlap di bawah
+  avatar; tanpa itu flag basi memberi air-jump satu tick setelah
+  keluar tepi. Tes menegaskan grounded jatuh di tick persis box
+  melewati edge dan lompat tick berikutnya tetap gravitasi saja.
 - **Gerak horizontal instan** (tanpa akselerasi/friksi Humanoid),
   avatar tidak berputar mengikuti kamera saat idle, tidak ada
   animasi/skin R6/R15 (cut list).
