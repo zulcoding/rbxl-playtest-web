@@ -5,7 +5,39 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- T03 Lune exporter (ADR-0004): CLI `tools/exporter/export.luau`
+  (.rbxl eksternal -> playtest-bundle.json skema v1), encoder tipe
+  Vector3/CFrame/Color3/UDim2/UDim/Enum/Ref/BrickColor/NumberRange/
+  Rect, allowlist property per grup class (non-default saja kecuali
+  layout-critical), attributes/tags/source Luau terbawa, manifest
+  aset + placeholder (+ `--asset-map`), laporan kompatibilitas
+  `warnings[]` (field opsional baru di skema, non-breaking) untuk
+  class cut-list/unknown dan nilai tak ter-encode. Mode
+  `--deterministic` byte-identical antar-run. Validasi semantik di
+  exporter + validator TS independen (`src/bundle/validateBundle.ts`)
+  dengan 6 fixture negatif; bundle SpikeGame hasil ekspor di-commit
+  sebagai fixture gate. Lune tidak diinstall di CI (jujur di ADR-0004):
+  CI memvalidasi skema + fixture + validator TS. Temuan: Lune tidak
+  bisa membaca `BasePart.Position` — authoring Rojo wajib `CFrame`,
+  exporter memberi warning `cframe-position-unverified`. 44/44 tes (setelah fix loop 1).
+
 ### Fixed
+
+- Dot review fix loop 1 (PR #4, 86/100): exporter sibling id
+  assignment now marks every final id used and searches suffixes
+  until unique (Part/Part/Part-2 -> part/part-2/part-2-2, reproduced
+  first as duplicate-id semantic abort; ObjectValue Refs verified per
+  sibling, deterministic two-run byte-identical, SpikeGame fixture
+  unchanged). JSON writer markers are identity-based (NULL sentinel
+  compared with ==, array items under a unique table key) so user
+  attributes named __isNull/__isArray/items survive export + re-read
+  verbatim instead of nulling/crashing the attributes object. Local
+  Lune regression script `tools/exporter/test-exporter.luau`
+  (documented command in ADR-0004 addendum; Lune not in CI) plus
+  committed edge-case bundle fixture asserted by vitest + CI schema
+  check. 44/44 tests.
 
 - Dot review fix loop 1 (PR #3, 87/100): scheduler `step()` now
   snapshots the defer queue and timer list at step entry, before

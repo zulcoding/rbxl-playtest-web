@@ -1,0 +1,480 @@
+{
+  "assets": [],
+  "instances": [
+    {
+      "className": "DataModel",
+      "id": "game",
+      "name": "DataModel",
+      "parentId": null
+    },
+    {
+      "className": "Lighting",
+      "id": "game/lighting",
+      "name": "Lighting",
+      "parentId": "game",
+      "properties": {
+        "Brightness": 2,
+        "ClockTime": 14.5
+      }
+    },
+    {
+      "className": "ReplicatedStorage",
+      "id": "game/replicatedstorage",
+      "name": "ReplicatedStorage",
+      "parentId": "game"
+    },
+    {
+      "className": "RemoteEvent",
+      "id": "game/replicatedstorage/scorechanged",
+      "name": "ScoreChanged",
+      "parentId": "game/replicatedstorage"
+    },
+    {
+      "className": "ServerScriptService",
+      "id": "game/serverscriptservice",
+      "name": "ServerScriptService",
+      "parentId": "game"
+    },
+    {
+      "className": "Script",
+      "id": "game/serverscriptservice/spikeserver",
+      "name": "SpikeServer",
+      "parentId": "game/serverscriptservice"
+    },
+    {
+      "className": "StarterGui",
+      "id": "game/startergui",
+      "name": "StarterGui",
+      "parentId": "game"
+    },
+    {
+      "className": "ScreenGui",
+      "id": "game/startergui/spikehud",
+      "name": "SpikeHud",
+      "parentId": "game/startergui",
+      "properties": {
+        "ResetOnSpawn": false
+      }
+    },
+    {
+      "className": "LocalScript",
+      "id": "game/startergui/spikehud/hudclient",
+      "name": "HudClient",
+      "parentId": "game/startergui/spikehud"
+    },
+    {
+      "className": "TextLabel",
+      "id": "game/startergui/spikehud/scorelabel",
+      "name": "ScoreLabel",
+      "parentId": "game/startergui/spikehud",
+      "properties": {
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.10000000149012,
+            0.10000000149012,
+            0.15000000596046
+          ]
+        },
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            16,
+            0,
+            16
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            220,
+            0,
+            48
+          ]
+        },
+        "Text": "Skor: 0",
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "TextScaled": true
+      }
+    },
+    {
+      "className": "UICorner",
+      "id": "game/startergui/spikehud/scorelabel/corner",
+      "name": "Corner",
+      "parentId": "game/startergui/spikehud/scorelabel",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            12
+          ]
+        }
+      }
+    },
+    {
+      "className": "Workspace",
+      "id": "game/workspace",
+      "name": "Workspace",
+      "parentId": "game"
+    },
+    {
+      "className": "Part",
+      "id": "game/workspace/baseplate",
+      "name": "Baseplate",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.34901961684227,
+            0.74901962280273,
+            0.40000000596046
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Grass"
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            64,
+            1,
+            64
+          ]
+        }
+      }
+    },
+    {
+      "attributes": {
+        "PadName": "CoinPad",
+        "ScoreValue": 10
+      },
+      "className": "Part",
+      "id": "game/workspace/coinpad",
+      "name": "CoinPad",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.74901962280273,
+            0.10196078568697
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Neon"
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4,
+            0.5,
+            4
+          ]
+        }
+      },
+      "tags": [
+        "Interactable",
+        "SpikeCoin"
+      ]
+    },
+    {
+      "className": "ProximityPrompt",
+      "id": "game/workspace/coinpad/collectprompt",
+      "name": "CollectPrompt",
+      "parentId": "game/workspace/coinpad",
+      "properties": {
+        "ActionText": "Ambil koin",
+        "ObjectText": "CoinPad",
+        "RequiresLineOfSight": false
+      }
+    },
+    {
+      "className": "Part",
+      "id": "game/workspace/signpost",
+      "name": "SignPost",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.54901963472366,
+            0.34901961684227,
+            0.20000000298023
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Wood"
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            6,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "className": "Part",
+      "id": "game/workspace/signpost/signboard",
+      "name": "SignBoard",
+      "parentId": "game/workspace/signpost",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.85098040103912,
+            0.30196079611778
+          ]
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            2,
+            0.40000000596046
+          ]
+        }
+      }
+    },
+    {
+      "className": "WeldConstraint",
+      "id": "game/workspace/signpost/signboard/boardweld",
+      "name": "BoardWeld",
+      "parentId": "game/workspace/signpost/signboard",
+      "properties": {
+        "Part0": {
+          "$type": "Ref",
+          "value": "game/workspace/signpost"
+        },
+        "Part1": {
+          "$type": "Ref",
+          "value": "game/workspace/signpost/signboard"
+        }
+      }
+    },
+    {
+      "className": "SpawnLocation",
+      "id": "game/workspace/spawnlocation",
+      "name": "SpawnLocation",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.20000000298023,
+            0.60000002384186,
+            1
+          ]
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            1,
+            6
+          ]
+        }
+      }
+    },
+    {
+      "className": "ObjectValue",
+      "id": "game/workspace/targetref",
+      "name": "TargetRef",
+      "parentId": "game/workspace",
+      "properties": {
+        "Value": {
+          "$type": "Ref",
+          "value": "game/workspace/coinpad"
+        }
+      }
+    }
+  ],
+  "meta": {
+    "exportedAt": "1970-01-01T00:00:00Z",
+    "exporterVersion": "0.1.0",
+    "gameName": "SpikeGame",
+    "sourceRbxl": "SpikeGame.rbxl"
+  },
+  "schemaVersion": 1,
+  "scripts": [
+    {
+      "instanceId": "game/serverscriptservice/spikeserver",
+      "runContext": "server",
+      "source": "-- SpikeServer: skor naik saat ProximityPrompt CoinPad dipicu.\nlocal Players = game:GetService(\"Players\")\nlocal ReplicatedStorage = game:GetService(\"ReplicatedStorage\")\nlocal CollectionService = game:GetService(\"CollectionService\")\n\nlocal scoreChanged = ReplicatedStorage:WaitForChild(\"ScoreChanged\")\nlocal scores: { [Player]: number } = {}\n\nfor _, pad in CollectionService:GetTagged(\"SpikeCoin\") do\n\tlocal prompt = pad:FindFirstChildOfClass(\"ProximityPrompt\")\n\tif prompt then\n\t\tprompt.Triggered:Connect(function(player)\n\t\t\tlocal value = pad:GetAttribute(\"ScoreValue\") or 1\n\t\t\tscores[player] = (scores[player] or 0) + value\n\t\t\tscoreChanged:FireClient(player, scores[player])\n\t\t\tprint(string.format(\"[Spike] %s skor=%d\", player.Name, scores[player]))\n\t\tend)\n\tend\nend\n\nPlayers.PlayerRemoving:Connect(function(player)\n\tscores[player] = nil\nend)\n\nprint(\"[Spike] SpikeServer jalan\")\n"
+    },
+    {
+      "instanceId": "game/startergui/spikehud/hudclient",
+      "runContext": "client",
+      "source": "-- HudClient: update label skor dari RemoteEvent server.\nlocal ReplicatedStorage = game:GetService(\"ReplicatedStorage\")\n\nlocal hud = script.Parent\nlocal label = hud:WaitForChild(\"ScoreLabel\")\nlocal scoreChanged = ReplicatedStorage:WaitForChild(\"ScoreChanged\")\n\nscoreChanged.OnClientEvent:Connect(function(score)\n\tlabel.Text = \"Skor: \" .. tostring(score)\nend)\n\nprint(\"[Spike] HudClient jalan\")\n"
+    }
+  ],
+  "warnings": [
+    {
+      "code": "cframe-position-unverified",
+      "detail": "BasePart.Position is unreadable via Lune reflection; exported CFrame is as stored in the .rbxl — author CFrame (not Position) in Rojo projects or placement may be at origin",
+      "instanceId": "game/workspace/baseplate"
+    },
+    {
+      "code": "cframe-position-unverified",
+      "detail": "BasePart.Position is unreadable via Lune reflection; exported CFrame is as stored in the .rbxl — author CFrame (not Position) in Rojo projects or placement may be at origin",
+      "instanceId": "game/workspace/coinpad"
+    },
+    {
+      "code": "cframe-position-unverified",
+      "detail": "BasePart.Position is unreadable via Lune reflection; exported CFrame is as stored in the .rbxl — author CFrame (not Position) in Rojo projects or placement may be at origin",
+      "instanceId": "game/workspace/signpost"
+    },
+    {
+      "code": "cframe-position-unverified",
+      "detail": "BasePart.Position is unreadable via Lune reflection; exported CFrame is as stored in the .rbxl — author CFrame (not Position) in Rojo projects or placement may be at origin",
+      "instanceId": "game/workspace/signpost/signboard"
+    },
+    {
+      "code": "cframe-position-unverified",
+      "detail": "BasePart.Position is unreadable via Lune reflection; exported CFrame is as stored in the .rbxl — author CFrame (not Position) in Rojo projects or placement may be at origin",
+      "instanceId": "game/workspace/spawnlocation"
+    },
+    {
+      "code": "unsupported-class",
+      "detail": "WeldConstraint: constraint physics is cut in v1; refs exported, weld not simulated",
+      "instanceId": "game/workspace/signpost/signboard/boardweld"
+    }
+  ]
+}

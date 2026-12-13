@@ -42,6 +42,19 @@ jobs:
                   print("valid-minimal REJECTED (must pass):", e.message)
               sys.exit(1)
           print("valid-minimal PASS")
+          # T03: semantic-negative fixtures must be schema-VALID (their
+          # rejection is semantic, proven by the TS validator in the
+          # build-test job); the committed SpikeGame bundle exported by
+          # the Lune exporter locally must be schema-valid too. Lune
+          # itself is not installed in CI (ADR-0004).
+          import glob
+          for path in sorted(glob.glob("schemas/fixtures/semantic-*.json")) + ["test/fixtures/spikegame-bundle.json", "test/fixtures/exporter-edge-cases-bundle.json"]:
+              errors = check(path)
+              if errors:
+                  for e in errors:
+                      print(path, "schema-REJECTED (must pass):", e.message)
+                  sys.exit(1)
+              print(path, "schema PASS")
           # Each negative fixture must be rejected AT the expected
           # location — any-error acceptance would let a fixture broken
           # elsewhere mask a schema regression (Dot P3).

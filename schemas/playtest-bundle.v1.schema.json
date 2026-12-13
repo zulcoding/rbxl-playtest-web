@@ -469,6 +469,32 @@
                 "max"
             ],
             "type": "object"
+        },
+        "warning": {
+            "additionalProperties": false,
+            "description": "Compatibility-report entry: anything the exporter could not encode or that is cut in v1. Never silently dropped (ADR-0004).",
+            "properties": {
+                "code": {
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "detail": {
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "instanceId": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "code",
+                "detail",
+                "instanceId"
+            ],
+            "type": "object"
         }
     },
     "$id": "https://github.com/zulcoding/rbxl-playtest-web/schemas/playtest-bundle.v1.schema.json",
@@ -562,6 +588,12 @@
                 "object",
                 "null"
             ]
+        },
+        "warnings": {
+            "items": {
+                "$ref": "#/$defs/warning"
+            },
+            "type": "array"
         }
     },
     "required": [

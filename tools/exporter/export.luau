@@ -1,0 +1,722 @@
+-- export.luau — Lune exporter: .rbxl (Rojo-built) -> playtest-bundle.json
+-- Schema: schemas/playtest-bundle.v1.schema.json (schemaVersion 1)
+-- Design: docs/adr/0004-lune-exporter.md
+--
+-- Usage:
+--   lune run tools/exporter/export.luau -- <input.rbxl> <output.json>
+--     [--deterministic] [--game-name <name>] [--asset-map <map.json>]
+--
+-- --deterministic pins meta.exportedAt so two runs over the same .rbxl
+-- are byte-identical (sorted keys, stable ids, sorted tags/warnings).
+-- --asset-map is a JSON object {assetId: "assets-local/file"}; mapped
+-- assets export placeholder=false + localPath, unmapped assets export
+-- placeholder=true with no localPath (schema rule).
+--
+-- Nothing is dropped silently: unsupported/cut-list classes, unknown
+-- classes, unencodable values and unreadable properties land in
+-- bundle.warnings[] as {code, instanceId, detail}.
+
+local fs = require("@lune/fs")
+local process = require("@lune/process")
+local roblox = require("@lune/roblox")
+local serde = require("@lune/serde")
+
+local EXPORTER_VERSION = "0.1.0"
+local DETERMINISTIC_EXPORTED_AT = "1970-01-01T00:00:00Z"
+
+-- ---------------------------------------------------------------- args
+local args = {}
+for _, a in process.args do
+	if a ~= "--" then
+		table.insert(args, a)
+	end
+end
+
+local inputPath, outputPath, gameName, assetMapPath = nil, nil, nil, nil
+local deterministic = false
+do
+	local i = 1
+	while i <= #args do
+		local a = args[i]
+		if a == "--deterministic" then
+			deterministic = true
+		elseif a == "--game-name" then
+			i += 1
+			gameName = args[i]
+		elseif a == "--asset-map" then
+			i += 1
+			assetMapPath = args[i]
+		elseif a == "--help" or a == "-h" then
+			print("usage: lune run tools/exporter/export.luau -- <input.rbxl> <output.json> [--deterministic] [--game-name <name>] [--asset-map <map.json>]")
+			process.exit(0)
+		elseif string.sub(a, 1, 2) == "--" then
+			error("unknown flag: " .. a)
+		elseif inputPath == nil then
+			inputPath = a
+		elseif outputPath == nil then
+			outputPath = a
+		else
+			error("unexpected argument: " .. a)
+		end
+		i += 1
+	end
+end
+if inputPath == nil or outputPath == nil then
+	error("usage: lune run tools/exporter/export.luau -- <input.rbxl> <output.json> [--deterministic] [--game-name <name>] [--asset-map <map.json>]")
+end
+
+local assetMap = {}
+if assetMapPath ~= nil then
+	local decoded = serde.decode("json", fs.readFile(assetMapPath))
+	if typeof(decoded) ~= "table" then
+		error("asset map must be a JSON object {assetId: localPath}: " .. assetMapPath)
+	end
+	assetMap = decoded
+end
+
+-- ------------------------------------------------- deterministic JSON
+-- Arrays are wrapped so empty arrays stay [] (not {}); object keys are
+-- sorted byte-wise; numbers use a stable format (-0 becomes 0).
+-- Markers are identity-based, never data keys: NULL is a unique
+-- sentinel table compared with ==, and array items live under a
+-- unique table key. User data (e.g. attributes literally named
+-- __isNull/__isArray/items) therefore cannot collide with the writer
+-- (Dot PR #4 fix loop 1).
+local NULL = {}
+local ARRAY_ITEMS = {}
+
+local function arr(items)
+	return { [ARRAY_ITEMS] = items }
+end
+
+local function escapeString(s: string): string
+	local out = { '"' }
+	for i = 1, #s do
+		local b = string.byte(s, i)
+		if b == 34 then
+			table.insert(out, '\\"')
+		elseif b == 92 then
+			table.insert(out, "\\\\")
+		elseif b == 10 then
+			table.insert(out, "\\n")
+		elseif b == 13 then
+			table.insert(out, "\\r")
+		elseif b == 9 then
+			table.insert(out, "\\t")
+		elseif b == 8 then
+			table.insert(out, "\\b")
+		elseif b == 12 then
+			table.insert(out, "\\f")
+		elseif b < 32 then
+			table.insert(out, string.format("\\u%04x", b))
+		else
+			table.insert(out, string.char(b))
+		end
+	end
+	table.insert(out, '"')
+	return table.concat(out)
+end
+
+local function formatNumber(n: number): string
+	if n ~= n or n == math.huge or n == -math.huge then
+		error("cannot encode non-finite number in bundle JSON")
+	end
+	if n == 0 then
+		return "0"
+	end
+	if n == math.floor(n) and math.abs(n) < 1e15 then
+		return string.format("%d", n)
+	end
+	return string.format("%.14g", n)
+end
+
+local encodeJson
+encodeJson = function(value, indent: number): string
+	local t = typeof(value)
+	if value == nil or value == NULL then
+		return "null"
+	elseif t == "boolean" then
+		return if value then "true" else "false"
+	elseif t == "number" then
+		return formatNumber(value)
+	elseif t == "string" then
+		return escapeString(value)
+	elseif t == "table" and value[ARRAY_ITEMS] ~= nil then
+		local items = value[ARRAY_ITEMS]
+		if #items == 0 then
+			return "[]"
+		end
+		local parts = {}
+		local pad = string.rep("  ", indent + 1)
+		for _, item in items do
+			table.insert(parts, pad .. encodeJson(item, indent + 1))
+		end
+		return "[\n" .. table.concat(parts, ",\n") .. "\n" .. string.rep("  ", indent) .. "]"
+	elseif t == "table" then
+		local keys = {}
+		for k in value do
+			table.insert(keys, k)
+		end
+		if #keys == 0 then
+			return "{}"
+		end
+		table.sort(keys)
+		local parts = {}
+		local pad = string.rep("  ", indent + 1)
+		for _, k in keys do
+			table.insert(parts, pad .. escapeString(k) .. ": " .. encodeJson(value[k], indent + 1))
+		end
+		return "{\n" .. table.concat(parts, ",\n") .. "\n" .. string.rep("  ", indent) .. "}"
+	end
+	error("cannot encode value of type " .. t .. " in bundle JSON")
+end
+
+-- ------------------------------------------------------------ warnings
+local warnings = {}
+local function warn(code: string, instanceId, detail: string)
+	table.insert(warnings, { code = code, instanceId = instanceId or NULL, detail = detail })
+end
+
+-- ------------------------------------------------------- typed encoder
+-- Instance -> id map is filled during the walk; Ref encoding needs it,
+-- so encoding happens after ids are assigned (two passes).
+local idByInstance = {}
+
+local encodeValue
+encodeValue = function(value, instanceId: string, what: string)
+	local t = typeof(value)
+	if value == nil or t == "string" or t == "number" or t == "boolean" then
+		return value
+	elseif t == "Vector3" then
+		return { ["$type"] = "Vector3", value = arr({ value.X, value.Y, value.Z }) }
+	elseif t == "Vector2" then
+		return { ["$type"] = "Vector2", value = arr({ value.X, value.Y }) }
+	elseif t == "CFrame" then
+		local x, y, z, r00, r01, r02, r10, r11, r12, r20, r21, r22 = value:GetComponents()
+		return {
+			["$type"] = "CFrame",
+			value = {
+				position = arr({ x, y, z }),
+				rotation = arr({ r00, r01, r02, r10, r11, r12, r20, r21, r22 }),
+			},
+		}
+	elseif t == "Color3" then
+		return { ["$type"] = "Color3", value = arr({ value.R, value.G, value.B }) }
+	elseif t == "UDim2" then
+		return { ["$type"] = "UDim2", value = arr({ value.X.Scale, value.X.Offset, value.Y.Scale, value.Y.Offset }) }
+	elseif t == "UDim" then
+		return { ["$type"] = "UDim", value = arr({ value.Scale, value.Offset }) }
+	elseif t == "EnumItem" then
+		-- tostring(EnumType) is "Enum.Material"; schema wants "Material".
+		local enumName = string.gsub(tostring(value.EnumType), "^Enum%.", "")
+		return { ["$type"] = "Enum", value = { enum = enumName, name = value.Name } }
+	elseif t == "BrickColor" then
+		return { ["$type"] = "BrickColor", value = value.Number }
+	elseif t == "NumberRange" then
+		return { ["$type"] = "NumberRange", value = { min = value.Min, max = value.Max } }
+	elseif t == "Rect" then
+		return {
+			["$type"] = "Rect",
+			value = {
+				min = arr({ value.Min.X, value.Min.Y }),
+				max = arr({ value.Max.X, value.Max.Y }),
+			},
+		}
+	elseif t == "Instance" then
+		local targetId = idByInstance[value]
+		if targetId == nil then
+			warn("ref-outside-place", instanceId, what .. " references instance outside the exported tree (" .. value:GetFullName() .. "); encoded as null")
+			return { ["$type"] = "Ref", value = NULL }
+		end
+		return { ["$type"] = "Ref", value = targetId }
+	end
+	warn("unencodable-value", instanceId, what .. " has type " .. t .. " which bundle v1 cannot encode; omitted")
+	return nil, true -- second return: omit this entry
+end
+
+-- ------------------------------------------------- property allowlist
+-- Explicit per-class-group allowlist (ADR-0004). Properties not listed
+-- are not exported; classes with no allowlist entry and not in
+-- KNOWN_CLASSES get an unknown-class warning. Layout-critical
+-- properties (BasePart CFrame/Size, GuiObject Position/Size) are
+-- always exported even when equal to the class default; everything
+-- else is exported only when non-default.
+local ALWAYS = {
+	CFrame = true,
+	Size = true, -- BasePart Vector3 and GuiObject UDim2 alike
+	Position = true, -- GuiObject UDim2 (BasePart Position is not read; see below)
+	Text = true,
+	Value = true,
+}
+
+local ALLOWLIST: { [string]: { string } } = {
+	BasePart = { "CFrame", "Size", "Color", "Material", "Transparency", "Reflectance", "Anchored", "CanCollide", "CanQuery", "CanTouch", "CastShadow", "Massless" },
+	Part = { "Shape" },
+	SpawnLocation = { "Neutral", "Enabled", "Duration", "TeamColor", "AllowTeamChangeOnTouch" },
+	MeshPart = { "MeshId", "TextureID", "DoubleSided" },
+	SpecialMesh = { "MeshId", "TextureId", "Scale", "MeshType", "Offset" },
+	Decal = { "Texture", "Transparency", "Color3", "Face" },
+	Texture = { "Texture", "Transparency", "Color3", "Face", "StudsPerTileU", "StudsPerTileV" },
+	Workspace = { "Gravity" },
+	Lighting = { "ClockTime", "Brightness", "Ambient", "OutdoorAmbient", "FogColor", "FogStart", "FogEnd", "GlobalShadows", "EnvironmentDiffuseScale", "EnvironmentSpecularScale", "GeographicLatitude" },
+	Model = { "PrimaryPart" },
+	Humanoid = { "Health", "MaxHealth", "WalkSpeed", "JumpHeight", "JumpPower", "UseJumpPower", "DisplayName", "HipHeight" },
+	ProximityPrompt = { "ActionText", "ObjectText", "MaxActivationDistance", "HoldDuration", "RequiresLineOfSight", "Enabled", "KeyboardKeyCode", "Style" },
+	ScreenGui = { "Enabled", "DisplayOrder", "ResetOnSpawn", "IgnoreGuiInset", "ZIndexBehavior" },
+	GuiObject = { "Position", "Size", "AnchorPoint", "BackgroundColor3", "BackgroundTransparency", "BorderSizePixel", "BorderColor3", "Visible", "ZIndex", "Rotation", "LayoutOrder", "ClipsDescendants", "Active" },
+	TextLabel = { "Text", "TextColor3", "TextSize", "TextScaled", "TextWrapped", "TextXAlignment", "TextYAlignment", "TextTransparency", "RichText" },
+	TextButton = { "Text", "TextColor3", "TextSize", "TextScaled", "TextWrapped", "TextXAlignment", "TextYAlignment", "TextTransparency", "RichText", "AutoButtonColor" },
+	TextBox = { "Text", "TextColor3", "TextSize", "TextScaled", "TextWrapped", "TextXAlignment", "TextYAlignment", "PlaceholderText", "ClearTextOnFocus" },
+	ImageLabel = { "Image", "ImageColor3", "ImageTransparency", "ScaleType" },
+	ImageButton = { "Image", "ImageColor3", "ImageTransparency", "ScaleType", "AutoButtonColor" },
+	UICorner = { "CornerRadius" },
+	UIStroke = { "Color", "Thickness", "Transparency", "ApplyStrokeMode" },
+	UIPadding = { "PaddingLeft", "PaddingRight", "PaddingTop", "PaddingBottom" },
+	UIListLayout = { "FillDirection", "Padding", "HorizontalAlignment", "VerticalAlignment", "SortOrder" },
+	UIGridLayout = { "CellSize", "CellPadding", "FillDirection", "HorizontalAlignment", "VerticalAlignment", "SortOrder" },
+	Script = { "Disabled", "RunContext" },
+	LocalScript = { "Disabled" },
+	Sound = { "SoundId", "Volume", "Looped", "PlaybackSpeed", "Playing" },
+	WeldConstraint = { "Part0", "Part1" },
+	Weld = { "Part0", "Part1", "C0", "C1", "Enabled" },
+	Motor6D = { "Part0", "Part1", "C0", "C1" },
+	-- Value objects (ObjectValue.Value is the Ref case)
+	ObjectValue = { "Value" },
+	StringValue = { "Value" },
+	NumberValue = { "Value" },
+	IntValue = { "Value" },
+	BoolValue = { "Value" },
+	Color3Value = { "Value" },
+	Vector3Value = { "Value" },
+	CFrameValue = { "Value" },
+	BrickColorValue = { "Value" },
+}
+
+-- Classes that legitimately carry no exported properties in v1
+-- (services, containers, remotes). Anything else without an allowlist
+-- entry is reported unknown-class instead of silently passed through.
+local KNOWN_CLASSES = {
+	DataModel = true, Workspace = true, Lighting = true, ReplicatedStorage = true,
+	ServerScriptService = true, ServerStorage = true, StarterGui = true,
+	StarterPack = true, StarterPlayer = true, StarterCharacterScripts = true,
+	StarterPlayerScripts = true, Players = true, Teams = true, SoundService = true,
+	CollectionService = true, TweenService = true, Folder = true, Model = true,
+	RemoteEvent = true, RemoteFunction = true, BindableEvent = true,
+	BindableFunction = true, ModuleScript = true, Configuration = true,
+	Accessory = true, Tool = true, Backpack = true, PlayerGui = true,
+	-- GUI containers handled via GuiObject allowlist:
+	Frame = true, ScrollingFrame = true, CanvasGroup = true,
+	-- cut-list classes get their own warning below, not unknown-class:
+	WeldConstraint = true, Weld = true, Motor6D = true, Terrain = true,
+	ParticleEmitter = true, Beam = true, Trail = true, Fire = true,
+	Smoke = true, Sparkles = true, Atmosphere = true, Sky = true,
+	MeshPart = true, SpecialMesh = true, Decal = true, Texture = true,
+	Sound = true, Humanoid = true, ProximityPrompt = true, ScreenGui = true,
+	BillboardGui = true, SurfaceGui = true,
+}
+
+-- v1 anti-emulator cut list (PRD §3): instance still exported (with
+-- allowlisted props/refs) but flagged so the gap is never silent.
+local CUT_LIST = {
+	WeldConstraint = "constraint physics is cut in v1; refs exported, weld not simulated",
+	Weld = "constraint physics is cut in v1; refs exported, weld not simulated",
+	Motor6D = "constraint/animation joints are cut in v1; refs exported, joint not simulated",
+	HingeConstraint = "constraint physics is cut in v1",
+	Terrain = "Smooth Terrain voxels are cut in v1; use terrainProxy from generation source",
+	ParticleEmitter = "particles are cut in v1; not rendered",
+	Beam = "beams are cut in v1; not rendered",
+	Trail = "trails are cut in v1; not rendered",
+	Fire = "fire effect is cut in v1; not rendered",
+	Smoke = "smoke effect is cut in v1; not rendered",
+	Sparkles = "sparkles effect is cut in v1; not rendered",
+	Atmosphere = "atmosphere/lighting fidelity is cut in v1; ignored by proxy",
+	Sky = "skybox is cut in v1; proxy uses gradient sky",
+	MeshPart = "mesh renders as box proxy in v1 unless a local mesh asset is provided",
+}
+
+-- Asset-bearing properties: assetId -> kind. Values that look like
+-- asset URIs enter the manifest; empty strings are skipped.
+local ASSET_PROPS: { [string]: string } = {
+	MeshId = "mesh",
+	TextureID = "image",
+	TextureId = "image",
+	Texture = "image",
+	Image = "image",
+	SoundId = "sound",
+	SkyboxBk = "image", SkyboxDn = "image", SkyboxFt = "image",
+	SkyboxLf = "image", SkyboxRt = "image", SkyboxUp = "image",
+}
+
+-- ------------------------------------------------------------- reading
+local game = roblox.deserializePlace(fs.readFile(inputPath))
+
+local function slug(name: string): string
+	local s = string.lower(name)
+	s = string.gsub(s, "[^a-z0-9]+", "-")
+	s = string.gsub(s, "^-+", "")
+	s = string.gsub(s, "-+$", "")
+	if s == "" then
+		s = "instance"
+	end
+	return s
+end
+
+-- Pass 1: assign stable ids. Children are sorted by (Name, ClassName)
+-- with original order as tiebreak so ids do not depend on file order.
+local ordered = {} -- {instance, id, parentId} in DFS order
+local function assignIds(instance, id: string, parentId)
+	idByInstance[instance] = id
+	table.insert(ordered, { instance = instance, id = id, parentId = parentId })
+	local children = instance:GetChildren()
+	local decorated = {}
+	for idx, child in children do
+		table.insert(decorated, { child = child, idx = idx })
+	end
+	table.sort(decorated, function(a, b)
+		if a.child.Name ~= b.child.Name then
+			return a.child.Name < b.child.Name
+		end
+		if a.child.ClassName ~= b.child.ClassName then
+			return a.child.ClassName < b.child.ClassName
+		end
+		return a.idx < b.idx
+	end)
+	-- Every final id is marked used; on collision search suffixes
+	-- until unique. Recording only the base id broke siblings named
+	-- Part, Part, Part-2 (part, part-2, part-2 duplicate — Dot PR #4
+	-- fix loop 1); they now get part, part-2, part-2-2.
+	local used = {}
+	for _, entry in decorated do
+		local baseId = id .. "/" .. slug(entry.child.Name)
+		local childId = baseId
+		if used[childId] then
+			local n = 2
+			while used[baseId .. "-" .. n] do
+				n += 1
+			end
+			childId = baseId .. "-" .. n
+		end
+		used[childId] = true
+		assignIds(entry.child, childId, id)
+	end
+end
+assignIds(game, "game", nil)
+
+-- Default instances for non-default comparison (cached per class).
+local defaultCache = {}
+local function defaultInstance(className: string)
+	if defaultCache[className] == nil then
+		local ok, inst = pcall(function()
+			return roblox.Instance.new(className)
+		end)
+		defaultCache[className] = if ok then inst else false
+	end
+	return defaultCache[className] or nil
+end
+
+local function readProperty(instance, prop: string)
+	local ok, value = pcall(function()
+		return instance[prop]
+	end)
+	return ok, value
+end
+
+local assetsById = {}
+local function registerAsset(assetId: string, kind: string, instanceId: string, prop: string)
+	if assetId == "" then
+		return
+	end
+	if not (string.match(assetId, "^rbxassetid://") or string.match(assetId, "^rbxasset://") or string.match(assetId, "^https?://")) then
+		warn("asset-id-unrecognized", instanceId, prop .. " value '" .. assetId .. "' is not a recognized asset URI; kept in manifest as placeholder")
+	end
+	if assetsById[assetId] == nil then
+		assetsById[assetId] = { assetId = assetId, kind = kind }
+	end
+end
+
+-- Pass 2: encode instances, scripts.
+local instancesOut = {}
+local scriptsOut = {}
+
+for _, entry in ordered do
+	local instance, id = entry.instance, entry.id
+	local className = instance.ClassName
+
+	if CUT_LIST[className] then
+		warn("unsupported-class", id, className .. ": " .. CUT_LIST[className])
+	end
+
+	-- Collect allowlisted properties from every matching group:
+	-- exact class first, then IsA groups (BasePart, GuiObject, ...).
+	local propNames, seenProp = {}, {}
+	local function addProps(list)
+		if list then
+			for _, p in list do
+				if not seenProp[p] then
+					seenProp[p] = true
+					table.insert(propNames, p)
+				end
+			end
+		end
+	end
+	addProps(ALLOWLIST[className])
+	for group, list in ALLOWLIST do
+		if group ~= className then
+			local ok, isA = pcall(function()
+				return instance:IsA(group)
+			end)
+			if ok and isA then
+				addProps(list)
+			end
+		end
+	end
+	table.sort(propNames)
+
+	if #propNames == 0 and not KNOWN_CLASSES[className] then
+		warn("unknown-class", id, "class " .. className .. " has no exporter allowlist entry; exported with name/attributes/tags only")
+	end
+
+	local default = defaultInstance(className)
+	local properties = {}
+	local hasProperties = false
+	for _, prop in propNames do
+		local ok, value = readProperty(instance, prop)
+		if not ok then
+			warn("property-unreadable", id, "property " .. prop .. " of " .. className .. " could not be read in Lune; omitted")
+			continue
+		end
+		if ASSET_PROPS[prop] and typeof(value) == "string" then
+			registerAsset(value, ASSET_PROPS[prop], id, prop)
+		end
+		local encoded, omit = encodeValue(value, id, "property " .. prop)
+		if omit then
+			continue
+		end
+		if not ALWAYS[prop] and default ~= nil then
+			local okDefault, defaultValue = readProperty(default, prop)
+			if okDefault then
+				local encodedDefault = encodeValue(defaultValue, id, "default " .. prop)
+				if encodeJson(encoded, 0) == encodeJson(encodedDefault, 0) then
+					continue -- non-default only
+				end
+			end
+		end
+		-- nil values (e.g. Model.PrimaryPart unset, ObjectValue.Value
+		-- unset) still matter for Ref-typed props: encodeValue(nil)
+		-- returns nil, so store explicit Ref null for known Ref props.
+		if encoded == nil and value == nil then
+			if prop == "Value" and className == "ObjectValue" or prop == "PrimaryPart" or prop == "Part0" or prop == "Part1" then
+				properties[prop] = { ["$type"] = "Ref", value = NULL }
+				hasProperties = true
+			end
+			continue
+		end
+		properties[prop] = encoded
+		hasProperties = true
+	end
+
+	-- Lune reflection cannot read BasePart.Position (missing default)
+	-- and Rojo projects that author Position instead of CFrame lose
+	-- placement in the .rbxl as Lune sees it. CFrame is exported as
+	-- read; flag the unverified placement instead of hiding it.
+	local okBase, isBasePart = pcall(function()
+		return instance:IsA("BasePart")
+	end)
+	if okBase and isBasePart then
+		local okPos = readProperty(instance, "Position")
+		if not okPos then
+			warn("cframe-position-unverified", id, "BasePart.Position is unreadable via Lune reflection; exported CFrame is as stored in the .rbxl — author CFrame (not Position) in Rojo projects or placement may be at origin")
+		end
+	end
+
+	-- Attributes (typed, sorted by JSON writer).
+	local attributes = {}
+	local hasAttributes = false
+	local attrNames = {}
+	local rawAttrs = instance:GetAttributes()
+	for name in rawAttrs do
+		table.insert(attrNames, name)
+	end
+	table.sort(attrNames)
+	for _, name in attrNames do
+		local encoded, omit = encodeValue(rawAttrs[name], id, "attribute " .. name)
+		if not omit and encoded ~= nil then
+			attributes[name] = encoded
+			hasAttributes = true
+		end
+	end
+
+	local tags = instance:GetTags()
+	table.sort(tags)
+
+	local out = {
+		id = id,
+		className = className,
+		name = instance.Name,
+		parentId = entry.parentId or NULL,
+	}
+	if hasProperties then
+		out.properties = properties
+	end
+	if hasAttributes then
+		out.attributes = attributes
+	end
+	if #tags > 0 then
+		out.tags = arr(tags)
+	end
+	table.insert(instancesOut, out)
+
+	-- Scripts: source carried verbatim.
+	if className == "Script" or className == "LocalScript" or className == "ModuleScript" then
+		local okSource, source = readProperty(instance, "Source")
+		if not okSource or typeof(source) ~= "string" then
+			warn("script-source-unreadable", id, className .. " source could not be read; exported empty source")
+			source = ""
+		end
+		local runContext = if className == "LocalScript"
+			then "client"
+			elseif className == "ModuleScript" then "module"
+			else "server"
+		if className == "Script" then
+			local okRc, rc = readProperty(instance, "RunContext")
+			if okRc and typeof(rc) == "EnumItem" and rc.Name == "Client" then
+				runContext = "client"
+			end
+		end
+		table.insert(scriptsOut, { instanceId = id, runContext = runContext, source = source })
+	end
+end
+
+-- Assets manifest, sorted by assetId; placeholder rules per schema.
+local assetIds = {}
+for assetId in assetsById do
+	table.insert(assetIds, assetId)
+end
+table.sort(assetIds)
+local assetsOut = {}
+for _, assetId in assetIds do
+	local asset = assetsById[assetId]
+	local localPath = assetMap[assetId]
+	if typeof(localPath) == "string" and localPath ~= "" then
+		table.insert(assetsOut, { assetId = assetId, kind = asset.kind, placeholder = false, localPath = localPath })
+	else
+		if localPath ~= nil then
+			warn("asset-map-invalid", nil, "asset map entry for " .. assetId .. " is not a non-empty localPath; exported as placeholder")
+		end
+		table.insert(assetsOut, { assetId = assetId, kind = asset.kind, placeholder = true })
+	end
+end
+for assetId in assetMap do
+	if assetsById[assetId] == nil then
+		warn("asset-map-unused", nil, "asset map entry " .. tostring(assetId) .. " matches no exported asset")
+	end
+end
+
+-- Terrain: proxy comes from generation source, never voxel decode.
+local hasTerrain = false
+for _, entry in ordered do
+	if entry.instance.ClassName == "Terrain" then
+		hasTerrain = true
+	end
+end
+
+-- Sort warnings deterministically: code, instanceId, detail.
+table.sort(warnings, function(a, b)
+	if a.code ~= b.code then
+		return a.code < b.code
+	end
+	local ai = if typeof(a.instanceId) == "string" then a.instanceId else ""
+		local bi = if typeof(b.instanceId) == "string" then b.instanceId else ""
+	if ai ~= bi then
+		return ai < bi
+	end
+	return a.detail < b.detail
+end)
+local warningsOut = {}
+for _, w in warnings do
+	table.insert(warningsOut, w)
+end
+
+local bundle = {
+	schemaVersion = 1,
+	meta = {
+		gameName = gameName or string.gsub(string.match(inputPath, "([^/\\]+)$") or inputPath, "%.rbxlx?$", ""),
+		exportedAt = if deterministic then DETERMINISTIC_EXPORTED_AT else os.date("!%Y-%m-%dT%H:%M:%SZ"),
+		exporterVersion = EXPORTER_VERSION,
+		sourceRbxl = string.match(inputPath, "([^/\\]+)$") or inputPath,
+	},
+	instances = arr(instancesOut),
+	scripts = arr(scriptsOut),
+	assets = arr(assetsOut),
+	terrainProxy = nil,
+	warnings = arr(warningsOut),
+}
+if hasTerrain then
+	-- terrainProxy stays null; the Terrain instance already warned.
+	bundle.terrainProxy = nil
+end
+
+-- ------------------------------------------------ semantic validation
+-- The exporter refuses to write a bundle that fails semantic checks
+-- (TASKS T03). The TS validator (src/bundle/validateBundle.ts) checks
+-- the same rules independently in CI.
+local function semanticCheck()
+	local byId = {}
+	for _, inst in instancesOut do
+		if byId[inst.id] then
+			error("semantic: duplicate instance id '" .. inst.id .. "'")
+		end
+		byId[inst.id] = inst
+	end
+	for _, inst in instancesOut do
+		if typeof(inst.parentId) == "string" and byId[inst.parentId] == nil then
+			error("semantic: instance '" .. inst.id .. "' has dangling parentId '" .. inst.parentId .. "'")
+		end
+		-- cycle walk (covers self-parent)
+		local seen, cursor = {}, inst
+		while cursor ~= nil do
+			if seen[cursor.id] then
+				error("semantic: parent cycle detected at instance '" .. cursor.id .. "'")
+			end
+			seen[cursor.id] = true
+			cursor = if typeof(cursor.parentId) == "string" then byId[cursor.parentId] else nil
+		end
+		local function checkRefs(map, where)
+			if map then
+				for key, value in map do
+					if typeof(value) == "table" and value["$type"] == "Ref" and typeof(value.value) == "string" and byId[value.value] == nil then
+						error("semantic: " .. where .. " '" .. key .. "' of instance '" .. inst.id .. "' references missing instance '" .. value.value .. "'")
+					end
+				end
+			end
+		end
+		checkRefs(inst.properties, "property")
+		checkRefs(inst.attributes, "attribute")
+	end
+	for _, script in scriptsOut do
+		if byId[script.instanceId] == nil then
+			error("semantic: scripts[].instanceId '" .. script.instanceId .. "' has no target instance")
+		end
+	end
+	for _, asset in assetsOut do
+		if asset.placeholder == false and (asset.localPath == nil or asset.localPath == "") then
+			error("semantic: asset '" .. asset.assetId .. "' placeholder=false requires localPath")
+		end
+		if asset.placeholder == true and asset.localPath ~= nil then
+			error("semantic: asset '" .. asset.assetId .. "' placeholder=true must not carry localPath")
+		end
+	end
+end
+semanticCheck()
+
+fs.writeFile(outputPath, encodeJson(bundle, 0) .. "\n")
+print(string.format(
+	"exported %s -> %s: %d instances, %d scripts, %d assets, %d warnings%s",
+	inputPath,
+	outputPath,
+	#instancesOut,
+	#scriptsOut,
+	#assetsOut,
+	#warningsOut,
+	if deterministic then " (deterministic)" else ""
+))

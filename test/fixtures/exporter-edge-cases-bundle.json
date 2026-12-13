@@ -1,0 +1,210 @@
+{
+  "assets": [],
+  "instances": [
+    {
+      "className": "DataModel",
+      "id": "game",
+      "name": "DataModel",
+      "parentId": null
+    },
+    {
+      "className": "Workspace",
+      "id": "game/workspace",
+      "name": "Workspace",
+      "parentId": "game"
+    },
+    {
+      "attributes": {
+        "Normal": "keep",
+        "__isArray": true,
+        "__isNull": true,
+        "items": 7
+      },
+      "className": "Folder",
+      "id": "game/workspace/attrholder",
+      "name": "AttrHolder",
+      "parentId": "game/workspace"
+    },
+    {
+      "attributes": {
+        "Marker": "first"
+      },
+      "className": "Part",
+      "id": "game/workspace/part",
+      "name": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4,
+            1.2000000476837,
+            2
+          ]
+        }
+      }
+    },
+    {
+      "attributes": {
+        "Marker": "second"
+      },
+      "className": "Part",
+      "id": "game/workspace/part-2",
+      "name": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4,
+            1.2000000476837,
+            2
+          ]
+        }
+      }
+    },
+    {
+      "attributes": {
+        "Marker": "dash"
+      },
+      "className": "Part",
+      "id": "game/workspace/part-2-2",
+      "name": "Part-2",
+      "parentId": "game/workspace",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4,
+            1.2000000476837,
+            2
+          ]
+        }
+      }
+    },
+    {
+      "className": "ObjectValue",
+      "id": "game/workspace/refdash",
+      "name": "RefDash",
+      "parentId": "game/workspace",
+      "properties": {
+        "Value": {
+          "$type": "Ref",
+          "value": "game/workspace/part-2-2"
+        }
+      }
+    },
+    {
+      "className": "ObjectValue",
+      "id": "game/workspace/reffirst",
+      "name": "RefFirst",
+      "parentId": "game/workspace",
+      "properties": {
+        "Value": {
+          "$type": "Ref",
+          "value": "game/workspace/part"
+        }
+      }
+    },
+    {
+      "className": "ObjectValue",
+      "id": "game/workspace/refsecond",
+      "name": "RefSecond",
+      "parentId": "game/workspace",
+      "properties": {
+        "Value": {
+          "$type": "Ref",
+          "value": "game/workspace/part-2"
+        }
+      }
+    }
+  ],
+  "meta": {
+    "exportedAt": "1970-01-01T00:00:00Z",
+    "exporterVersion": "0.1.0",
+    "gameName": "EdgeCases",
+    "sourceRbxl": "edge-cases.rbxl"
+  },
+  "schemaVersion": 1,
+  "scripts": [],
+  "warnings": [
+    {
+      "code": "cframe-position-unverified",
+      "detail": "BasePart.Position is unreadable via Lune reflection; exported CFrame is as stored in the .rbxl — author CFrame (not Position) in Rojo projects or placement may be at origin",
+      "instanceId": "game/workspace/part"
+    },
+    {
+      "code": "cframe-position-unverified",
+      "detail": "BasePart.Position is unreadable via Lune reflection; exported CFrame is as stored in the .rbxl — author CFrame (not Position) in Rojo projects or placement may be at origin",
+      "instanceId": "game/workspace/part-2"
+    },
+    {
+      "code": "cframe-position-unverified",
+      "detail": "BasePart.Position is unreadable via Lune reflection; exported CFrame is as stored in the .rbxl — author CFrame (not Position) in Rojo projects or placement may be at origin",
+      "instanceId": "game/workspace/part-2-2"
+    }
+  ]
+}
