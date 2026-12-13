@@ -1,0 +1,171 @@
+# Tasks — rbxl-playtest-web
+
+Rencana T01–T13 dalam tahap 0–5. Semua estimasi adalah **estimasi**
+hari kerja fokus (1 developer + AI agent), bukan komitmen.
+
+Aturan: satu task = satu branch = satu PR, CI hijau, Dot review
+≥ 90/100 (maks 3 loop), approval Rizky, merge commit saja.
+Pengecualian terencana: T05+T06 satu PR, T12+T13 satu PR.
+PR #1 adalah PR ini (`docs/prd-and-plan`); total rencana sampai PR #12.
+
+Tiap task berhenti di gate-nya: gagal gate = berhenti/putar arah dan
+lapor, bukan lanjut membabi buta. Bukti gate (tes/screenshot/angka)
+wajib ada di body PR.
+
+## Peta PR
+
+| PR | Task | Branch usulan |
+|---|---|---|
+| #1 | PRD + tasks + API contract + skema bundle | `docs/prd-and-plan` |
+| #2 | T01 | `feat/t01-luau-wasm-wrapper` |
+| #3 | T02 | `feat/t02-luau-scheduler` |
+| #4 | T03 | `feat/t03-lune-exporter` |
+| #5 | T04 | `feat/t04-proxy-renderer` |
+| #6 | T05+T06 | `feat/t05-t06-character-aabb` |
+| #7 | T07 | `feat/t07-datamodel-instance` |
+| #8 | T08 | `feat/t08-world-bridge-remote` |
+| #9 | T09 | `feat/t09-dom-hud` |
+| #10 | T10 | `feat/t10-prompt-humanoid` |
+| #11 | T11 | `feat/t11-greenvillage-e2e` |
+| #12 | T12+T13 | `feat/t12-t13-diagnostics-parity` |
+
+## Tahap 0 — Buktikan Luau (go/no-go)
+
+### T01 — Wrapper Luau WASM (`ILuauEngine`) · estimasi 1–2 hari · PR #2
+
+- **Objektif**: Luau asli jalan di browser di balik abstraksi kita.
+- **Deliverable**: scaffold Vite+TypeScript, `ILuauEngine` (load chunk,
+  panggil host function JS dari Luau, simpan + panggil callback Luau
+  dari JS, isolasi error), catatan perbandingan paket.
+- **Gate**: (a) lisensi `luau-web` vs `@luau-rs/luau` dicek dan
+  tercatat sebelum adopsi — yang lisensinya tak jelas gugur;
+  (b) sintaks Luau typed (`type`, `+=`, backtick, `continue`) jalan;
+  (c) host function + callback dua arah terbukti tes; (d) error script
+  terisolasi masuk Output, tab tidak mati; (e) ukuran bundle tercatat.
+  Wasmoon/Fengari tidak dipakai.
+
+### T02 — Scheduler + signal murni Luau · estimasi 2–3 hari · PR #3
+
+- **Objektif**: `task.wait`/`task.spawn`/`task.defer`, Signal
+  (`Connect`/`Fire`/`Wait`), dan pola `WaitForChild` di atas scheduler
+  bootstrap murni Luau; JS hanya ekspor event mentah.
+- **Deliverable**: modul scheduler Luau + jembatan event JS minimum +
+  tes semantik (urutan resume, wait bersarang, signal wait).
+- **Gate (go/no-go proyek)**: coroutine yield/resume lintas frame
+  terbukti stabil pada skenario tes; bila gagal, berhenti dan evaluasi
+  build Emscripten sendiri dari `luau-lang/luau` sebelum lanjut.
+
+## Tahap 1 — Bundle + render proxy
+
+### T03 — Exporter Lune + skema bundle v1 · estimasi 2 hari · PR #4
+
+- **Objektif**: `.rbxl` hasil Rojo → `playtest-bundle.json` valid
+  terhadap `schemas/playtest-bundle.v1.schema.json`.
+- **Deliverable**: CLI exporter (rekomendasi PRD §6: tinggal di repo
+  ini, menerima path `.rbxl` eksternal), encoder tipe
+  (Vector3/CFrame/Color3/UDim2/Enum/Ref), manifest aset lokal +
+  placeholder, laporan kompatibilitas (yang tak ter-encode tercatat).
+- **Gate**: bundle game kecil (SpikeGame) lolos validasi skema;
+  hierarki/property non-default/attributes/tags/source Luau terbawa;
+  yang hilang tercatat di laporan, bukan hilang diam-diam.
+
+### T04 — Renderer proxy Three.js · estimasi 2–3 hari · PR #5
+
+- **Objektif**: render bundle sebagai proxy visual akurat layout.
+- **Deliverable**: loader bundle, Part Block/Ball/Cylinder/Wedge/
+  CornerWedge (fallback box untuk kelas lain + warning), material
+  proxy warna flat/prosedural sederhana, lighting dasar + shadow,
+  sky gradient, terrain proxy, placeholder aset berwarna.
+- **Gate**: screenshot berdampingan referensi (rustudio/Studio):
+  part + 1 mesh lokal + 5 material + terrain proxy dasar terlihat;
+  semua instance terhitung, yang tak didukung jadi warning tercatat.
+
+## Tahap 2 — Karakter + tabrakan
+
+### T05+T06 — Karakter + AABB · estimasi 3,5–4 hari · PR #6
+
+- **Objektif**: spawn dan jalan di map tanpa tembus.
+- **Deliverable**: avatar blok prosedural, kamera third-person
+  (drag/zoom, anti-tembus dinding), gerak WASD + lompat dengan
+  konstanta Roblox (Gravity 196.2, WalkSpeed 16, JumpHeight 7.2),
+  collider AABB statis menghormati `CanCollide`, SpawnLocation
+  (Enabled+Neutral) + respawn jatuh.
+- **Gate**: rangkaian bukti spawn → jalan → lompat naik pad →
+  tabrakan dinding tidak tembus → kamera tidak masuk dinding;
+  FPS tercatat di mesin biasa. Titik lemah AABB (tangga/slope/
+  berotasi) dicatat jujur di PR untuk bahan ADR Rapier bila perlu.
+
+## Tahap 3 — Logika game jalan
+
+### T07 — DataModel/Instance/require · estimasi 2–3 hari · PR #7
+
+- **Objektif**: Instance tree hidup di Luau.
+- **Deliverable**: Instance userdata/proxy per id stabil
+  (`__index`/`__newindex`), property generik berskema, Attributes/Tags,
+  services dasar, `require` ModuleScript dengan cache per konteks,
+  konteks server/client terpisah satu proses.
+- **Gate**: script tes Luau membaca/menulis property, menunggu
+  `WaitForChild`, require modul dua kali = instance sama per konteks;
+  akses API di luar kontrak memicu telemetry Tier 3, bukan diam.
+
+### T08 — Math/world bridge + RemoteEvent loopback · estimasi 2–3 hari · PR #8
+
+- **Objektif**: datatype + jembatan server↔client.
+- **Deliverable**: Vector3/CFrame/Color3/UDim2/Enum, Players/
+  LocalPlayer/Character/Humanoid dasar, RemoteEvent/RemoteFunction
+  loopback, TweenService dasar, property dirty → renderer sekali
+  per frame.
+- **Gate**: alur prompt/sentuh → server ubah skor → RemoteEvent →
+  client terima, terbukti tes + demo; tidak ada jalur state selain
+  RemoteEvent antara konteks.
+
+### T09 — HUD DOM overlay · estimasi 2 hari · PR #9
+
+- **Objektif**: ScreenGui tampil dan berubah dari Luau.
+- **Deliverable**: pemetaan Frame/TextLabel/TextButton/ImageLabel
+  (aset lokal/placeholder), UDim2 scale+offset, AnchorPoint, UICorner,
+  UIStroke, UIPadding, UIListLayout/UIGridLayout dasar, ZIndex/
+  DisplayOrder; BillboardGui/SurfaceGui sebagai label HTML proyeksi
+  sederhana.
+- **Gate**: HUD "Skor: 0" terbaca dan berubah dari Luau (0→10) di
+  screenshot desktop + mobile; klik tombol GUI sampai ke Luau.
+
+### T10 — ProximityPrompt + Humanoid MoveTo · estimasi 1,5–2 hari · PR #10
+
+- **Objektif**: interaksi quest/NPC dasar.
+- **Deliverable**: ProximityPrompt (jarak 10, tombol E, hold duration,
+  UI HTML, event `Triggered` ke Luau), `Touched` dasar, Humanoid
+  `MoveTo` garis lurus + `MoveToFinished` (tanpa navmesh).
+- **Gate**: prompt muncul dalam jarak dan hilang di luar; tekan E
+  memicu Luau; NPC MoveTo sampai tujuan datar dan event selesai fire.
+
+## Tahap 4 — Game nyata
+
+### T11 — GreenVillage E2E · estimasi 2–3 hari · PR #11
+
+- **Prasyarat**: audit API script GreenVillage/Desa Hijau yang
+  sebenarnya (sumber patch menyebut Terrain, SurfaceGui,
+  BillboardGui, ProximityPrompt, RemoteEvent, sebagian
+  Raycast/Pathfinding/DataStore) dan penyesuaian tier di
+  `docs/API-CONTRACT.md` lewat PR docs bila perlu. Daftar Tier 1
+  **belum final** sebelum audit ini.
+- **Objektif**: satu skenario quest GreenVillage penuh start–finish
+  di player, tanpa modifikasi script.
+- **Deliverable**: terrain proxy GreenVillage, label Billboard/
+  SurfaceGui yang dibutuhkan skenario, perbaikan shim hasil audit.
+- **Gate**: skenario selesai end-to-end dengan bukti
+  screenshot/video + daftar gap fidelity tertulis (bukan klaim
+  paritas); telemetry API hilang selama skenario = nol atau tercatat
+  sebagai pekerjaan lanjutan eksplisit.
+
+## Tahap 5 — Loop cepat + parity
+
+### T12+T13 — Diagnostik, hot-reload, parity · estimasi 3–4 hari · PR #12
+
+- **Objektif**: loop iterasi agent yang cepat dan jujur.
+- **Deliverable**: panel Output + Missing API Telemetry terbaca agent
+  (JSON), hot-reload bundle/script tanpa restart penuh, reset play
+  bersih, laporan kompatibilitas per bundle.
+- **Gate**: edit-build-lihat < 15 detik terukur; skenario T11 yang
+  sama lolos di Studio PC tanpa modifikasi manual; reset tidak
+  menyisakan state bocor antar-run.
