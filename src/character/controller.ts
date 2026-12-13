@@ -72,7 +72,7 @@ export function findSpawn(bundle: PlaytestBundle, colliders: readonly Collider[]
   const byId = new Map(colliders.map((c) => [c.instanceId, c]));
   const candidates = bundle.instances
     .filter((i) => i.className === 'SpawnLocation')
-    .filter((i) => (getBoolean(i, 'Enabled') ?? true) && (getBoolean(i, 'Neutral') ?? false))
+    .filter((i) => (getBoolean(i, 'Enabled') ?? true) && (getBoolean(i, 'Neutral') ?? true))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const inst of candidates) {
     const collider = byId.get(inst.id);
@@ -110,6 +110,9 @@ export class CharacterController {
   facingYaw = 0;
   respawnCount = 0;
   stepCount = 0;
+  /** Humanoid.WalkSpeed/JumpHeight dari Luau (T08 bridge). */
+  walkSpeed = WALK_SPEED;
+  jumpHeight = JUMP_HEIGHT;
   /** Drained by the host (Tahap 3 forwards these to Luau). */
   touchEvents: TouchEvent[] = [];
   onTouch: ((event: TouchEvent) => void) | null = null;
@@ -132,6 +135,19 @@ export class CharacterController {
   /** Ids currently in Touched state (after hysteresis). */
   get touchingIds(): ReadonlySet<string> {
     return this.touching;
+  }
+
+  /** Teleport dari Luau (HRP CFrame/Position): posisi persis,
+   *  velocity nol, state Touched dibersihkan tanpa event basi —
+   *  updateTouched berikutnya menilai kontak baru dari nol. */
+  teleport(position: Vec3): void {
+    this.touching.clear();
+    this.touchEvents = this.touchEvents.filter(
+      (e) => e.phase !== 'TouchEnded',
+    );
+    this.position = { ...position };
+    this.velocity = vec3();
+    this.grounded = false;
   }
 
   respawn(): void {
@@ -174,8 +190,8 @@ export class CharacterController {
       wishX /= wishLen;
       wishZ /= wishLen;
     }
-    this.velocity.x = wishX * WALK_SPEED;
-    this.velocity.z = wishZ * WALK_SPEED;
+    this.velocity.x = wishX * this.walkSpeed;
+    this.velocity.z = wishZ * this.walkSpeed;
 
     if (wishLen > 0.01) {
       const targetYaw = Math.atan2(-wishX, -wishZ);
@@ -190,7 +206,7 @@ export class CharacterController {
     // jump re-jumps on landing (Roblox-like); pressing mid-air after
     // walking off an edge does nothing until grounded again.
     if (input.jump && this.grounded) {
-      this.velocity.y = JUMP_VELOCITY;
+      this.velocity.y = Math.sqrt(2 * GRAVITY * Math.max(this.jumpHeight, 0));
       this.grounded = false;
     }
     // Velocity-Verlet Y integration: dy = vy*dt - g*dt^2/2 keeps the

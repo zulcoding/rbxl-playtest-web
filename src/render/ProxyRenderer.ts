@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { PlaytestBundle } from '../bundle/validateBundle';
-import { buildScene, disposeScene, type BuildOptions, type RenderReport } from './scene';
+import { applyDirtyToScene, buildScene, disposeScene, type BuildOptions, type RenderReport } from './scene';
+import type { DirtyEntry } from '../luau/DataModel';
 import { collidersFromBundle } from '../character/aabb';
 import { CharacterController, type CharacterInput } from '../character/controller';
 import { ThirdPersonCamera } from '../character/camera';
@@ -30,6 +31,7 @@ export class ProxyRenderer {
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
   private scene: THREE.Scene | null = null;
+  private objectsById = new Map<string, THREE.Object3D>();
   private raf = 0;
   private resizeObserver: ResizeObserver | null = null;
   private disposed = false;
@@ -40,6 +42,10 @@ export class ProxyRenderer {
   thirdPerson: ThirdPersonCamera | null = null;
   colliderWarnings: string[] = [];
   onPlayableFrame: ((state: PlayableState) => void) | null = null;
+  /** T08: bila dipasang, host bridge yang memajukan simulasi
+   *  (Luau step + dirty flush + controller) menggantikan advance
+   *  internal; renderer hanya sinkron avatar/kamera + render. */
+  externalFrame: ((dt: number, input: CharacterInput) => void) | null = null;
   private avatar: THREE.Group | null = null;
   private keys = new Set<string>();
   private dragging: { id: number; x: number; y: number } | null = null;
@@ -83,6 +89,7 @@ export class ProxyRenderer {
     if (this.scene) disposeScene(this.scene);
     const built = buildScene(bundle, options);
     this.scene = built.scene;
+    this.objectsById = built.objectsById;
     this.report = built.report;
     await built.ready;
 
@@ -207,6 +214,23 @@ export class ProxyRenderer {
     };
   }
 
+  /** Proxy object per instanceId (T08 bridge/tests). */
+  sceneObject(instanceId: string): THREE.Object3D | undefined {
+    return this.objectsById.get(instanceId);
+  }
+
+  /**
+   * Terapkan dirty entries Luau ke proxy Three (T08): CFrame ->
+   * position/quaternion, Size -> scale relatif baseSize, Color/
+   * Transparency -> material, Destroy -> hapus object, part runtime
+   * baru -> box proxy. Character part dilewati (avatar mesh T05).
+   * Mengembalikan jumlah entry yang benar-benar diterapkan.
+   */
+  applyWorldDirty(entries: readonly DirtyEntry[]): number {
+    if (!this.scene) return 0;
+    return applyDirtyToScene(this.scene, this.objectsById, entries);
+  }
+
   renderOnce(): void {
     if (this.scene) this.renderer.render(this.scene, this.camera);
   }
@@ -216,7 +240,7 @@ export class ProxyRenderer {
     this.lastTime = performance.now();
     const loop = (now: number) => {
       if (this.disposed) return;
-      const dt = Math.min((now - this.lastTime) / 1000, 0.5);
+      const dt = Math.min(Math.max((now - this.lastTime) / 1000, 0), 0.5);
       this.lastTime = now;
       if (dt > 0) {
         this.frames++;
@@ -227,7 +251,8 @@ export class ProxyRenderer {
         this.fpsEma = this.fpsEma === 0 ? instant : this.fpsEma * (1 - k) + instant * k;
       }
       if (this.controller && this.thirdPerson) {
-        this.controller.advance(dt, this.currentInput());
+        if (this.externalFrame) this.externalFrame(dt, this.currentInput());
+        else this.controller.advance(dt, this.currentInput());
         this.syncPlayable(dt);
         const state = this.playableState();
         if (state) this.onPlayableFrame?.(state);

@@ -18,7 +18,9 @@ import { Scheduler, type SchedulerStats } from './Scheduler';
  * menghidrasi bundle jadi Instance tree hidup. Server dan client
  * adalah dua konteks terpisah dalam satu proses JS: tree, cache
  * require, dan state script tidak berbagi apa pun; jalur antar
- * konteks satu-satunya nanti RemoteEvent loopback (T08).
+ * konteks satu-satunya RemoteEvent/RemoteFunction loopback (T08,
+ * ADR-0008) lewat payload JSON hasil serialisasi Luau (deep-clone,
+ * Instance via instanceId). Host hanya mengantre + mengantar.
  *
  * Kenapa chunk di-generate TS: luau-web tidak menyediakan
  * loadstring di dalam Luau, dan tabel JS yang dilewatkan ke Luau
@@ -46,6 +48,46 @@ export interface DataModelOptions {
   hostFunctions?: Record<string, HostFunction>;
   onOutput?: OutputSink;
   onTelemetry?: (entry: TelemetryEntry) => void;
+}
+
+/** Pesan Remote dari satu konteks ke konteks lain (T08). */
+export interface RemoteMessage {
+  from: ContextName;
+  kind: 'event' | 'invoke' | 'respond' | 'respondError';
+  remoteId: string;
+  payloadJson: string;
+  invokeId: string;
+}
+
+/** Satu entri dirty queue world bridge (mutasi Luau ter-coalesce). */
+export interface DirtyEntry {
+  id: string;
+  className: string;
+  name: string;
+  parentId: string | null;
+  destroyed: boolean;
+  characterPart: boolean;
+  props: {
+    CFrame?: { position: [number, number, number]; rotation: number[] };
+    Size?: [number, number, number];
+    Color?: [number, number, number];
+    Transparency?: number;
+    CanCollide?: boolean;
+    CanTouch?: boolean;
+    WalkSpeed?: number;
+    JumpHeight?: number;
+    Health?: number;
+  };
+}
+
+export interface AvatarState {
+  walkSpeed: number;
+  jumpHeight: number;
+  health: number;
+  hrpId: string;
+  characterId: string;
+  humanoidId: string;
+  position: { x: number; y: number; z: number };
 }
 
 export interface DataModelSnapshot {
@@ -112,7 +154,7 @@ function scriptFunction(source: string): string {
   );
   return (
     'function(script, game, workspace, require, Instance, Enum, ' +
-    `Vector3, CFrame, Color3, UDim, UDim2, BrickColor)\n${body}\nend`
+    `Vector3, CFrame, Color3, UDim, UDim2, BrickColor, TweenInfo)\n${body}\nend`
   );
 }
 
@@ -165,6 +207,10 @@ export class DataModelContext {
   readonly scheduler: Scheduler;
   readonly #dispatch: LuauCallback;
   readonly #telemetry: TelemetryEntry[] = [];
+  /** Transport Remote dipasang PlaytestContexts; konteks tunggal
+   *  tanpa pasangan mengantre di outbox (tidak terkirim). */
+  remoteTransport: ((message: RemoteMessage) => void) | null = null;
+  readonly remoteOutbox: RemoteMessage[] = [];
 
   private constructor(
     context: ContextName,
@@ -190,9 +236,27 @@ export class DataModelContext {
       );
     }
     const telemetry: TelemetryEntry[] = [];
+    const remoteBox: { ctx: DataModelContext | null } = { ctx: null };
     const scheduler = await Scheduler.create({
       hostFunctions: {
         ...options.hostFunctions,
+        __remoteSend: (
+          kind: string,
+          remoteId: string,
+          payloadJson: string,
+          invokeId: string,
+        ) => {
+          const message: RemoteMessage = {
+            from: context,
+            kind: kind as RemoteMessage['kind'],
+            remoteId: String(remoteId),
+            payloadJson: String(payloadJson),
+            invokeId: String(invokeId ?? ''),
+          };
+          const ctx = remoteBox.ctx;
+          if (ctx?.remoteTransport) ctx.remoteTransport(message);
+          else ctx?.remoteOutbox.push(message);
+        },
         __telemetry: (tier: number, api: string, detail: string) => {
           const entry: TelemetryEntry = {
             context,
@@ -211,7 +275,9 @@ export class DataModelContext {
         buildDataModelBootstrap(bundle, context),
         `datamodel-bootstrap-${context}`,
       );
-      return new DataModelContext(context, scheduler, dispatch, telemetry);
+      const ctx = new DataModelContext(context, scheduler, dispatch, telemetry);
+      remoteBox.ctx = ctx;
+      return ctx;
     } catch (err) {
       scheduler.destroy();
       throw err;
@@ -242,9 +308,79 @@ export class DataModelContext {
     };
   }
 
-  /** Maju jam virtual konteks ini (scheduler T02). */
-  step(dt: number): Promise<number> {
+  /** Maju jam virtual konteks ini (scheduler T02 + tween T08). */
+  async step(dt: number): Promise<number> {
+    // Tween update sebagai raw event fase pertama step: property
+    // hasil tween masuk dirty queue sebelum flush frame ini.
+    await this.scheduler.fireRaw('__tweenStep', dt);
     return this.scheduler.step(dt);
+  }
+
+  /** Drain dirty queue mutasi Luau (coalesce per instance). */
+  async drainDirty(): Promise<DirtyEntry[]> {
+    const [json] = await this.#dispatch('drainDirty');
+    return JSON.parse(String(json)) as DirtyEntry[];
+  }
+
+  /** Antar pesan Remote dari konteks lain ke konteks ini. */
+  async deliverRemote(message: RemoteMessage): Promise<void> {
+    if (message.kind === 'event') {
+      await this.#dispatch('remoteDeliver', message.remoteId, message.payloadJson);
+    } else if (message.kind === 'invoke') {
+      await this.#dispatch(
+        'remoteInvoke', message.remoteId, message.payloadJson, message.invokeId,
+      );
+    } else {
+      await this.#dispatch(
+        'remoteRespond', message.invokeId,
+        message.kind === 'respond', message.payloadJson,
+      );
+    }
+  }
+
+  async setAvatarState(x: number, y: number, z: number, yaw: number): Promise<void> {
+    await this.#dispatch('setAvatarState', x, y, z, yaw);
+  }
+
+  async getAvatarState(): Promise<AvatarState> {
+    const [walkSpeed, jumpHeight, health, hrpId, characterId, humanoidId, x, y, z] =
+      await this.#dispatch('getAvatarState');
+    return {
+      walkSpeed: walkSpeed as number,
+      jumpHeight: jumpHeight as number,
+      health: health as number,
+      hrpId: hrpId as string,
+      characterId: characterId as string,
+      humanoidId: humanoidId as string,
+      position: { x: x as number, y: y as number, z: z as number },
+    };
+  }
+
+  async respawnCharacter(
+    x: number, y: number, z: number,
+  ): Promise<{ characterId: string; humanoidId: string; hrpId: string }> {
+    const [characterId, humanoidId, hrpId] =
+      await this.#dispatch('respawnCharacter', x, y, z);
+    return {
+      characterId: characterId as string,
+      humanoidId: humanoidId as string,
+      hrpId: hrpId as string,
+    };
+  }
+
+  async fireTouched(instanceId: string, phase: 'Touched' | 'TouchEnded'): Promise<boolean> {
+    const [ok] = await this.#dispatch('fireTouched', instanceId, phase);
+    return ok as boolean;
+  }
+
+  async firePrompt(instanceId: string): Promise<boolean> {
+    const [ok] = await this.#dispatch('firePrompt', instanceId);
+    return ok as boolean;
+  }
+
+  async getPropertyText(instanceId: string, property: string): Promise<string> {
+    const [text] = await this.#dispatch('getPropertyText', instanceId, property);
+    return String(text);
   }
 
   stats(): Promise<SchedulerStats> {
@@ -277,10 +413,38 @@ export class DataModelContext {
 export class PlaytestContexts {
   readonly server: DataModelContext;
   readonly client: DataModelContext;
+  readonly #remoteQueue: RemoteMessage[] = [];
 
   private constructor(server: DataModelContext, client: DataModelContext) {
     this.server = server;
     this.client = client;
+    const enqueue = (message: RemoteMessage) => {
+      this.#remoteQueue.push(message);
+    };
+    server.remoteTransport = enqueue;
+    client.remoteTransport = enqueue;
+  }
+
+  /** Pesan Remote menunggu antar (diagnostik/tes). */
+  get pendingRemote(): number {
+    return this.#remoteQueue.length;
+  }
+
+  /**
+   * Antar semua pesan Remote antre ke konteks tujuan, termasuk
+   * balasan yang dihasilkan selama pengantaran (InvokeFunction
+   * handler sinkron). Handler yang yield (task.wait) membalas pada
+   * step berikutnya — tidak ada deadlock lintas konteks.
+   */
+  async deliverRemote(): Promise<number> {
+    let delivered = 0;
+    while (this.#remoteQueue.length > 0) {
+      const message = this.#remoteQueue.shift()!;
+      const target = message.from === 'server' ? this.client : this.server;
+      await target.deliverRemote(message);
+      delivered++;
+    }
+    return delivered;
   }
 
   static async create(
@@ -304,8 +468,11 @@ export class PlaytestContexts {
   }
 
   async step(dt: number): Promise<void> {
+    await this.deliverRemote();
     await this.server.step(dt);
+    await this.deliverRemote();
     await this.client.step(dt);
+    await this.deliverRemote();
   }
 
   telemetry(): TelemetryEntry[] {

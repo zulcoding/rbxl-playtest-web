@@ -11,6 +11,7 @@ import {
 import { geometryForShape } from './geometry';
 import { materialForInstance } from './materials';
 import { cframeToMatrix4, getBoolean, getCFrame, getEnumName, getString, getVector3 } from './typed';
+import type { DirtyEntry } from '../luau/DataModel';
 
 /**
  * Bundle -> THREE.Scene proxy (T04).
@@ -57,6 +58,8 @@ export interface BuiltScene {
   /** Resolves when async local meshes settled (loaded or warned). */
   ready: Promise<void>;
   bounds: THREE.Box3;
+  /** instanceId -> proxy object (T08 dirty flush target). */
+  objectsById: Map<string, THREE.Object3D>;
 }
 
 const PART_CLASSES = new Set(['Part', 'WedgePart', 'CornerWedgePart', 'SpawnLocation', 'Seat', 'VehicleSeat']);
@@ -235,6 +238,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   };
 
   const assetsById = new Map(bundle.assets.map((a) => [a.assetId, a]));
+  const objectsById = new Map<string, THREE.Object3D>();
   const meshJobs: Promise<void>[] = [];
   const bounds = new THREE.Box3();
   let hasTerrainInstance = false;
@@ -249,6 +253,8 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     }
     mesh.name = inst.name;
     mesh.userData.instanceId = inst.id;
+    mesh.userData.baseSize = size.clone();
+    objectsById.set(inst.id, mesh);
     scene.add(mesh);
     // World AABB of the rotated part: local ±Size/2 box through the
     // full CFrame matrix (position ± Size/2 would ignore rotation).
@@ -360,6 +366,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     scene,
     report,
     bounds,
+    objectsById,
     ready: Promise.all(meshJobs).then(() => undefined),
   };
 }
@@ -380,3 +387,80 @@ export function disposeScene(root: THREE.Object3D): void {
     }
   });
 }
+
+/**
+ * Terapkan dirty entries Luau ke proxy Three (T08): CFrame ->
+ * position/quaternion, Size -> scale relatif baseSize, Color/
+ * Transparency -> material, Destroy -> hapus object, part runtime
+ * baru -> box proxy. Character part dilewati (avatar mesh T05).
+ * Mengembalikan jumlah entry yang benar-benar diterapkan.
+ */
+export function applyDirtyToScene(
+  scene: THREE.Scene,
+  objectsById: Map<string, THREE.Object3D>,
+  entries: readonly DirtyEntry[],
+): number {
+    
+    let applied = 0;
+    for (const entry of entries) {
+      if (entry.characterPart || entry.className === 'Humanoid') continue;
+      let obj = objectsById.get(entry.id);
+      if (entry.destroyed) {
+        if (obj) {
+          obj.removeFromParent();
+          disposeScene(obj);
+          objectsById.delete(entry.id);
+          applied++;
+        }
+        continue;
+      }
+      if (!obj) {
+        const size = entry.props.Size ?? [2, 2, 2];
+        const mesh = new THREE.Mesh(
+          new THREE.BoxGeometry(size[0], size[1], size[2]),
+          new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0 }),
+        );
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.name = entry.name;
+        mesh.userData.instanceId = entry.id;
+        mesh.userData.baseSize = new THREE.Vector3(size[0], size[1], size[2]);
+        scene.add(mesh);
+        objectsById.set(entry.id, mesh);
+        obj = mesh;
+      }
+      const { CFrame, Size, Color, Transparency } = entry.props;
+      if (CFrame) {
+        const matrix = cframeToMatrix4({
+          position: CFrame.position, rotation: CFrame.rotation,
+        });
+        const scale = obj.scale.clone();
+        matrix.decompose(obj.position, obj.quaternion, new THREE.Vector3());
+        obj.scale.copy(scale);
+      }
+      if (Size) {
+        const base = obj.userData.baseSize as THREE.Vector3 | undefined;
+        if (base && base.x > 0 && base.y > 0 && base.z > 0) {
+          obj.scale.set(Size[0] / base.x, Size[1] / base.y, Size[2] / base.z);
+        }
+      }
+      if (Color !== undefined || Transparency !== undefined) {
+        obj.traverse((child) => {
+          if (!(child instanceof THREE.Mesh)) return;
+          const mat = child.material as THREE.MeshStandardMaterial;
+          if (!mat || !('color' in mat)) return;
+          if (Color) {
+            mat.color.setRGB(Color[0], Color[1], Color[2], THREE.SRGBColorSpace);
+            if (mat.emissiveIntensity > 0) mat.emissive.copy(mat.color);
+          }
+          if (Transparency !== undefined) {
+            mat.opacity = THREE.MathUtils.clamp(1 - Transparency, 0, 1);
+            mat.transparent = mat.opacity < 1;
+          }
+          mat.needsUpdate = true;
+        });
+      }
+      applied++;
+    }
+    return applied;
+  }
