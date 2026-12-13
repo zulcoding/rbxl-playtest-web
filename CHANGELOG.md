@@ -5,6 +5,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- T04 Dot review loop 1 (88/100): local MeshPart counted only after
+  its async loader settles — failure now reports fallback +
+  placeholder (fixture: 12 rendered / 3 fallback / 11 non-rendered,
+  0 local meshes, no `MeshPart(local)` claim) instead of rendered;
+  scene bounds use the local ±Size/2 box transformed by the full
+  CFrame matrix (rotation was ignored); placeholder box respects
+  `CastShadow=false`. 60/60 tests, headless Chromium screenshot
+  re-verified (success path unchanged: 13/2/11, 1 local mesh).
+
 ### Added
 
 - T04 proxy renderer (ADR-0005): three@0.187.0 exact pin

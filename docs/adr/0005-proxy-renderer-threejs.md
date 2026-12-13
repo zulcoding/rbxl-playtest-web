@@ -109,3 +109,14 @@ definitions `@types/three@0.187.0` terinstall dan build/tes lokal.
   audit GreenVillage membutuhkannya), Billboard/SurfaceGui (label
   HTML, T09+), kamera karakter (T05), fit bayangan map besar,
   environment map untuk metal.
+
+## Addendum — Dot review loop 1 (88/100)
+
+- Akuntansi MeshPart lokal asinkron: instance masuk bucket hanya
+  saat loader settle (rendered + `MeshPart(local)` bila sukses,
+  fallback + placeholder bila gagal); sebelum `ready` resolve
+  instance belum terhitung di bucket mana pun. Report tidak boleh
+  mengklaim mesh lokal yang belum terbukti termuat.
+- Bounds scene: box lokal ±Size/2 ditransformasi matriks CFrame
+  penuh (rotasi ikut), bukan posisi ± Size/2.
+- Box placeholder jalur gagal menghormati `CastShadow=false`.
