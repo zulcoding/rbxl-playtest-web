@@ -1804,10 +1804,66 @@ local RectStub = datatypeStub("Rect")
 -- dengan state sendiri. Circular = error jelas berisi rantai, bukan
 -- stack overflow. Modul error tidak mengotori cache: require berikut
 -- mengeksekusi ulang. Require konkuren saat modul yield (task.wait)
--- menunggu hasil yang sama, tidak mengeksekusi dua kali.
+-- menunggu hasil yang sama, tidak mengeksekusi dua kali. Circular
+-- lintas coroutine (A dimiliki co1 menunggu B, B dimiliki co2
+-- hendak menunggu A) terdeteksi dari rantai dependensi owner
+-- sebelum yield: error berisi rantai, kedua caller error, cache
+-- bersih untuk retry — bukan deadlock.
 
-local moduleCache = {} -- id -> { state, value, owner, waiters }
-local requireStack = {} -- id berurutan untuk pesan circular
+local moduleCache = {} -- id -> { state, value, owner, waiters, record }
+-- Stack require PER COROUTINE (Dot loop 1 P2): modul yang yield
+-- membiarkan coroutine lain jalan; stack global mencampur nama
+-- modul coroutine lain ke rantai circular dan pop-nya salah urut
+-- saat penyelesaian tidak LIFO.
+local requireStacks = {} -- coroutine -> { nama modul berurutan }
+-- Entry yang sedang ditunggu tiap coroutine waiter. Dipakai untuk
+-- deteksi circular lintas coroutine SEBELUM yield (Dot loop 1 B1):
+-- A dimiliki co1, B dimiliki co2, co1 menunggu B dan co2 hendak
+-- menunggu A = deadlock bila keduanya yield.
+local waitingOn = {} -- coroutine -> entry moduleCache
+
+local function pushRequire(co, name)
+	local stack = requireStacks[co]
+	if stack == nil then
+		stack = {}
+		requireStacks[co] = stack
+	end
+	table.insert(stack, name)
+end
+
+local function popRequire(co)
+	local stack = requireStacks[co]
+	if stack ~= nil then
+		table.remove(stack)
+		if #stack == 0 then
+			requireStacks[co] = nil
+		end
+	end
+end
+
+-- Ikuti rantai dependensi entry -> owner -> entry yang ditunggu
+-- owner -> owner berikutnya ... Bila rantai kembali ke coroutine
+-- pemanggil (atau berputar), kembalikan rantai nama untuk pesan
+-- circular; bila tidak, nil (aman yield sebagai waiter).
+local function findRequireCycle(current, entry)
+	local chain = { fullName(entry.record) }
+	local visited = {}
+	local owner = entry.owner
+	while owner ~= nil do
+		if owner == current or visited[owner] then
+			table.insert(chain, chain[1])
+			return table.concat(chain, " -> ")
+		end
+		visited[owner] = true
+		local waiting = waitingOn[owner]
+		if waiting == nil then
+			return nil
+		end
+		table.insert(chain, fullName(waiting.record))
+		owner = waiting.owner
+	end
+	return nil
+end
 
 local function moduleVisible(record)
 	if CONTEXT_NAME ~= "client" then
@@ -1845,29 +1901,46 @@ requireModule = function(target)
 		return entry.value
 	end
 	if entry ~= nil and entry.state == "loading" then
-		if entry.owner == coroutine.running() then
-			local chain = table.clone(requireStack)
+		local current = coroutine.running()
+		if entry.owner == current then
+			local chain = table.clone(requireStacks[current] or {})
 			table.insert(chain, fullName(record))
 			error(`circular require: {table.concat(chain, " -> ")}`, 2)
 		end
-		local result = SchedulerLib._yield(function(co)
+		-- Circular lintas coroutine: error SEBELUM yield, jangan
+		-- deadlock. Error ini menggagalkan modul pemanggil, yang
+		-- lalu meneruskan error ke waiter-nya, jadi kedua caller
+		-- error dan kedua entry keluar dari cache (bisa retry).
+		local cycle = findRequireCycle(current, entry)
+		if cycle ~= nil then
+			error(`circular require: {cycle}`, 2)
+		end
+		waitingOn[current] = entry
+		-- Protokol resume waiter = pasangan (ok, value) terpisah
+		-- dari data modul (Dot loop 1 B2): modul yang sah
+		-- mengembalikan { __requireError = "data" } adalah data,
+		-- bukan error.
+		local ok, result = SchedulerLib._yield(function(co)
 			table.insert(entry.waiters, co)
 		end)
-		if type(result) == "table" and result.__requireError ~= nil then
-			error(result.__requireError, 2)
+		waitingOn[current] = nil
+		if not ok then
+			error(result, 2)
 		end
 		return result
 	end
 	if record.sourceFn == nil then
 		error(`require({fullName(record)}): no source in bundle`, 2)
 	end
+	local owner = coroutine.running()
 	entry = {
 		state = "loading",
-		owner = coroutine.running(),
+		owner = owner,
 		waiters = {},
+		record = record,
 	}
 	moduleCache[record.id] = entry
-	table.insert(requireStack, fullName(record))
+	pushRequire(owner, fullName(record))
 	local ok, value = pcall(
 		record.sourceFn,
 		record.proxy,
@@ -1883,17 +1956,21 @@ requireModule = function(target)
 		UDim2Stub,
 		BrickColorStub
 	)
-	table.remove(requireStack)
+	popRequire(owner)
 	if not ok or value == nil then
 		local message = ok
 			and `require({fullName(record)}): ModuleScript must return a value`
 			or tostring(value)
 		moduleCache[record.id] = nil
+		-- Owner dibersihkan sebelum waiter di-resume (defer):
+		-- rantai dependensi waiter yang belum resume tidak boleh
+		-- terlihat masih dimiliki coroutine ini (false cycle).
+		entry.owner = nil
 		local waiters = entry.waiters
 		entry.waiters = {}
 		for _, co in waiters do
 			task.defer(function()
-				SchedulerLib._resume(co, { __requireError = message })
+				SchedulerLib._resume(co, false, message)
 			end)
 		end
 		error(message, 2)
@@ -1907,7 +1984,7 @@ requireModule = function(target)
 		-- Defer: thread pemilik require melanjutkan dulu; waiter
 		-- konkuren resume fase defer step berikutnya.
 		task.defer(function()
-			SchedulerLib._resume(co, value)
+			SchedulerLib._resume(co, true, value)
 		end)
 	end
 	return value

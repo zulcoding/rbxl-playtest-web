@@ -433,6 +433,11 @@ const moduleBundle = bundle(
     { id: 'game/replicatedstorage/circb', className: 'ModuleScript', name: 'CircB', parentId: 'game/replicatedstorage' },
     { id: 'game/replicatedstorage/broken', className: 'ModuleScript', name: 'Broken', parentId: 'game/replicatedstorage' },
     { id: 'game/replicatedstorage/slow', className: 'ModuleScript', name: 'Slow', parentId: 'game/replicatedstorage' },
+    { id: 'game/replicatedstorage/crossa', className: 'ModuleScript', name: 'CrossA', parentId: 'game/replicatedstorage' },
+    { id: 'game/replicatedstorage/crossb', className: 'ModuleScript', name: 'CrossB', parentId: 'game/replicatedstorage' },
+    { id: 'game/replicatedstorage/marker', className: 'ModuleScript', name: 'Marker', parentId: 'game/replicatedstorage' },
+    { id: 'game/replicatedstorage/gatea', className: 'ModuleScript', name: 'GateA', parentId: 'game/replicatedstorage' },
+    { id: 'game/replicatedstorage/gateb', className: 'ModuleScript', name: 'GateB', parentId: 'game/replicatedstorage' },
   ],
   [
     {
@@ -491,6 +496,51 @@ const moduleBundle = bundle(
         script:SetAttribute("Executions", (script:GetAttribute("Executions") or 0) + 1)
         task.wait(0.1)
         return { slow = true }
+      `,
+    },
+    {
+      instanceId: 'game/replicatedstorage/crossa',
+      runContext: 'module',
+      source: `
+        script:SetAttribute("Executions", (script:GetAttribute("Executions") or 0) + 1)
+        task.wait(0)
+        return { b = require(game.ReplicatedStorage.CrossB) }
+      `,
+    },
+    {
+      instanceId: 'game/replicatedstorage/crossb',
+      runContext: 'module',
+      source: `
+        script:SetAttribute("Executions", (script:GetAttribute("Executions") or 0) + 1)
+        task.wait(0)
+        return { a = require(game.ReplicatedStorage.CrossA) }
+      `,
+    },
+    {
+      instanceId: 'game/replicatedstorage/marker',
+      runContext: 'module',
+      source: `
+        task.wait(0)
+        return { __requireError = "data" }
+      `,
+    },
+    {
+      instanceId: 'game/replicatedstorage/gatea',
+      runContext: 'module',
+      source: `
+        task.wait(0)
+        local ok, err = pcall(function()
+          return require(game.ReplicatedStorage.CircA)
+        end)
+        return { ok = ok, err = tostring(err) }
+      `,
+    },
+    {
+      instanceId: 'game/replicatedstorage/gateb',
+      runContext: 'module',
+      source: `
+        task.wait(0.1)
+        return { name = "GateB" }
       `,
     },
   ],
@@ -571,6 +621,107 @@ describe('T07 require + isolasi konteks', () => {
     expect(records).toEqual([
       ['first', true],
       ['second', true, 1],
+    ]);
+  });
+
+  it('circular lintas coroutine: tidak deadlock, dua caller error, cache bisa retry', async () => {
+    const { ctx, records } = await makeContext(moduleBundle);
+    await ctx.run(
+      `
+      local rs = game.ReplicatedStorage
+      local function attempt(tag)
+        task.spawn(function()
+          local ok, err = pcall(function() return require(rs.CrossA) end)
+          record(tag .. "-a", ok,
+            string.find(tostring(err), "circular require") ~= nil,
+            string.find(tostring(err), "CrossA") ~= nil,
+            string.find(tostring(err), "CrossB") ~= nil)
+        end)
+        task.spawn(function()
+          local ok, err = pcall(function() return require(rs.CrossB) end)
+          record(tag .. "-b", ok,
+            string.find(tostring(err), "circular require") ~= nil,
+            string.find(tostring(err), "CrossA") ~= nil,
+            string.find(tostring(err), "CrossB") ~= nil)
+        end)
+      end
+      attempt("first")
+      __attempt = attempt
+      `,
+      'require-cross-coroutine',
+    );
+    // Bounded steps: deadlock = records tidak pernah lengkap.
+    for (let i = 0; i < 4 && records.length < 2; i++) await ctx.step(0);
+    expect(records).toHaveLength(2);
+    expect(records).toEqual(
+      expect.arrayContaining([
+        ['first-a', false, true, true, true],
+        ['first-b', false, true, true, true],
+      ]),
+    );
+    // Cache tidak macet di state loading: retry mengeksekusi ulang.
+    await ctx.run('__attempt("retry")', 'require-cross-retry');
+    for (let i = 0; i < 4 && records.length < 4; i++) await ctx.step(0);
+    expect(records).toHaveLength(4);
+    await ctx.run(
+      'record("executions", game.ReplicatedStorage.CrossA:GetAttribute("Executions"), game.ReplicatedStorage.CrossB:GetAttribute("Executions"))',
+      'require-cross-executions',
+    );
+    expect(records[4]).toEqual(['executions', 2, 2]);
+  });
+
+  it('hasil modul berbentuk {__requireError=...} adalah data valid untuk owner+waiter+cache', async () => {
+    const { ctx, records } = await makeContext(moduleBundle);
+    await ctx.run(
+      `
+      local rs = game.ReplicatedStorage
+      local ownerValue
+      task.spawn(function()
+        local ok, value = pcall(function() return require(rs.Marker) end)
+        ownerValue = value
+        record("owner", ok, value and value.__requireError)
+      end)
+      task.spawn(function()
+        local ok, value = pcall(function() return require(rs.Marker) end)
+        local cached = require(rs.Marker)
+        record("waiter", ok, value and value.__requireError,
+          value == ownerValue, cached == ownerValue)
+      end)
+      `,
+      'require-marker-data',
+    );
+    for (let i = 0; i < 4 && records.length < 2; i++) await ctx.step(0);
+    expect(records).toEqual([
+      ['owner', true, 'data'],
+      ['waiter', true, 'data', true, true],
+    ]);
+  });
+
+  it('rantai circular per-coroutine: modul coroutine lain yang belum selesai tidak ikut', async () => {
+    const { ctx, records } = await makeContext(moduleBundle);
+    await ctx.run(
+      `
+      local rs = game.ReplicatedStorage
+      task.spawn(function()
+        local gate = require(rs.GateA)
+        record("gate-a", gate.ok,
+          string.find(gate.err, "GateA") ~= nil,
+          string.find(gate.err, "GateB") ~= nil,
+          string.find(gate.err, "CircA") ~= nil,
+          string.find(gate.err, "CircB") ~= nil)
+      end)
+      task.spawn(function()
+        record("gate-b", require(rs.GateB).name)
+      end)
+      `,
+      'require-stack-per-coroutine',
+    );
+    await ctx.step(0);
+    expect(records).toEqual([['gate-a', false, true, false, true, true]]);
+    await ctx.step(0.1);
+    expect(records).toEqual([
+      ['gate-a', false, true, false, true, true],
+      ['gate-b', 'GateB'],
     ]);
   });
 
