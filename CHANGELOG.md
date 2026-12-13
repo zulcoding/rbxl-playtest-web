@@ -25,7 +25,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   dasar diangkat setinggi amplitudo supaya air tak tenggelam di
   titik terendah, opacity maksimum 0,85 walau
   WaterTransparency=0, tetangga luar grid heights diabaikan
-  (tepi dataran rata bukan batu palsu). 241 tests.
+  (tepi dataran rata bukan batu palsu). Fix loop 2 Dot PR#32:
+  gabung blok step×step menutupi daratan di sela air diganti
+  gabung run Water bersebelahan setinggi dulu (stripes 130×130
+  8.450 sel -> 65 quad persis, cakupan daratan nol); persegi
+  panjang persis masih lewat cap (checkerboard) memakai quad
+  blok ter-mask alphaMap per sel. 242 tests.
 
 - V4 material (ADR-0017, issue #16): preset 42 Enum.Material +
   tekstur prosedural lokal ter-cache (DataTexture 128x128

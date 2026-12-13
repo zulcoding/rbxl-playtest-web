@@ -905,6 +905,62 @@ describe('T11 instancing + offset-bundle centering', () => {
     expect(smallMats.scene.userData.terrainWaterCells).toBe(1);
   });
 
+  it('V5 fix Dot loop2: stripes Water/Grass tak menutup daratan, checkerboard ter-mask', () => {
+    const n = 130;
+    const heights = Array.from({ length: n }, () => Array(n).fill(1));
+    const mk = (materials: string[][]) => buildScene(mkBundle([
+      { id: 'game/terrain', className: 'Terrain', name: 'Terrain', parentId: 'game' },
+    ], { terrainProxy: {
+      cellSize: 4, bounds: { min: [0, 0, 0], max: [(n - 1) * 4, 1, (n - 1) * 4] }, heights, materials,
+    } }));
+    // Stripes kolom selang-seling: 8.450 sel Water > cap 8.192.
+    // Run vertikal digabung dulu -> 65 quad persis, luas total =
+    // luas sel Water saja, nol quad menimpa kolom Grass.
+    const stripes = Array.from({ length: n }, () =>
+      Array.from({ length: n }, (_, gx) => (gx % 2 === 0 ? 'Water' : 'Grass')));
+    const built = mk(stripes);
+    expect(built.scene.userData.terrainWaterCells).toBe(8450);
+    const water = built.scene.getObjectByName('__terrainWater') as THREE.Mesh;
+    const pos = water.geometry.getAttribute('position');
+    expect(pos.count).toBe(65 * 6);
+    let area = 0;
+    for (let q = 0; q < pos.count; q += 6) {
+      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+      for (let i = q; i < q + 6; i++) {
+        x0 = Math.min(x0, pos.getX(i)); x1 = Math.max(x1, pos.getX(i));
+        z0 = Math.min(z0, pos.getZ(i)); z1 = Math.max(z1, pos.getZ(i));
+      }
+      area += (x1 - x0) * (z1 - z0);
+      // Lebar quad tepat satu sel (4 stud): tidak melebar ke Grass.
+      expect(x1 - x0).toBeCloseTo(4, 5);
+    }
+    expect(area).toBeCloseTo(8450 * 16, 3);
+    expect((water.material as THREE.MeshStandardMaterial).alphaMap).toBeNull();
+
+    // Checkerboard: persegi panjang persis pun lewat cap -> quad
+    // blok ter-cap + alphaMap per sel (hijau 255 = Water, 0 = darat).
+    const checker = Array.from({ length: n }, (_, gz) =>
+      Array.from({ length: n }, (_, gx) => ((gx + gz) % 2 === 0 ? 'Water' : 'Grass')));
+    const built2 = mk(checker);
+    expect(built2.scene.userData.terrainWaterCells).toBe(8450);
+    const water2 = built2.scene.getObjectByName('__terrainWater') as THREE.Mesh;
+    expect(water2.geometry.getAttribute('position').count).toBeLessThanOrEqual(8192 * 6);
+    expect(water2.geometry.getAttribute('uv1')).toBeDefined();
+    const mask = (water2.material as THREE.MeshStandardMaterial).alphaMap!;
+    expect(mask).not.toBeNull();
+    expect(mask.channel).toBe(1);
+    const data = (mask.image as { data: Uint8Array }).data;
+    let maskedWater = 0;
+    for (let gz = 0; gz < n; gz++) {
+      for (let gx = 0; gx < n; gx++) {
+        const g = data[(gz * n + gx) * 4 + 1]!;
+        if ((gx + gz) % 2 === 0) { expect(g).toBe(255); maskedWater++; }
+        else expect(g).toBe(0);
+      }
+    }
+    expect(maskedWater).toBe(8450);
+  });
+
   it('V5 fix Dot: air tak tenggelam di titik terendah + opacity puncak ter-cap', () => {
     const heights = [[2, 2, 2], [2, 2, 2], [2, 2, 2]];
     const materials = [['Grass', 'Grass', 'Grass'], ['Grass', 'Water', 'Grass'], ['Grass', 'Grass', 'Grass']];

@@ -64,6 +64,27 @@ physics sama Roblox; tanpa aset cloud.
   `~/workspace/roblox/v5-terrain/v5-fix-fixture.png`
   (WaterTransparency=0, WaveSize maksimum).
 
+## Fix loop 2 (Dot PR#32, 88/100)
+
+- **Blok air tidak menutupi daratan**: gabungan blok step×step
+  loop1 membuat satu sel Water menghidupkan quad secakupan blok —
+  stripes Water/Grass 130×130 (8.450 sel) jadi 4.225 quad menutup
+  semua jalur rumput. Sekarang di atas cap run Water bersebelahan
+  setinggi digabung dulu (run vertikal, lalu kolom berurutan
+  rentang+tinggi rata-rata sama) menjadi persegi panjang persis:
+  stripes cukup 65 quad, luas total persis luas sel Water,
+  cakupan daratan nol.
+- **Mask per sel untuk sisa lewat cap**: bila persegi panjang
+  persis pun >8.192 (mis. checkerboard), quad blok step×step
+  di-mask `alphaMap` per sel (kanal uv1, NearestFilter, hijau
+  255=Water/0=darat) sehingga fragmen daratan alpha 0. Cap quad
+  tetap, cakupan air tetap persis.
+- Agregasi dua lintasan atas materials; pasangan koordinat per
+  sel tidak lagi disimpan (P3 loop2).
+- Bukti: tes regresi stripes 130 (65 quad, lebar tepat satu sel,
+  luas = 8.450 sel) + checkerboard 130 (quad ter-cap, mask
+  8.450 sel Water / daratan 0).
+
 ## Bukti
 
 - Tes: sel Water → bidang air merged (5 sel = 30 vertex),
