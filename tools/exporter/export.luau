@@ -348,7 +348,17 @@ local ASSET_PROPS: { [string]: string } = {
 }
 
 -- ------------------------------------------------------------- reading
-local game = roblox.deserializePlace(fs.readFile(inputPath))
+-- .rbxlx XML dengan deklarasi <?xml ...?> di baris pertama ditolak
+-- Lune ("Unknown document format", temuan tes Mancing+Kebun T11);
+-- strip deklarasi (+ BOM/whitespace awal) sebelum deserialize.
+-- File biner .rbxl tidak diawali pola ini, tidak tersentuh.
+local function readPlace(path: string)
+	local raw = fs.readFile(path)
+	local stripped = string.gsub(raw, "^98791", "")
+	stripped = string.gsub(stripped, "^%s*<%?xml.-%?>%s*", "", 1)
+	return roblox.deserializePlace(stripped)
+end
+local game = readPlace(inputPath)
 
 local function slug(name: string): string
 	local s = string.lower(name)

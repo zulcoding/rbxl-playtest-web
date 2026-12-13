@@ -13,19 +13,21 @@ import type { PromptEntry } from './luau/DataModel';
 import spikegameBundle from '../test/fixtures/spikegame-bundle.json';
 
 /**
- * T10 demo: bundle SpikeGame + WorldBridge + HUD DOM + prompt +
- * NPC. Prompt CoinPad tampil sebagai overlay HTML saat avatar
- * dalam MaxActivationDistance; tekan E / klik prompt -> Triggered
- * server+client -> SpikeServer skor -> RemoteEvent -> label DOM
- * "Skor: 10" (tanpa auto-fire demo lagi). NPC server Luau patroli
- * Humanoid:MoveTo bolak-balik. WASD jalan, Space lompat, E prompt,
+ * T11: player generik. Default bundle SpikeGame (demo T08–T10:
+ * prompt CoinPad -> skor, NPC MoveTo, tombol HUD). Parameter
+ * `?bundle=<url-lokal>` memuat playtest-bundle.json hasil exporter
+ * Lune dari file lokal/dev-server (mis. Desa Hijau GreenVillage
+ * gate26, diekspor ke /tmp dan disajikan terpisah — bundle game
+ * TIDAK di-commit ke repo). Script demo hanya jalan untuk
+ * SpikeGame; bundle lain menjalankan script gamenya apa adanya
+ * tanpa modifikasi. Panel menampilkan telemetry + script error
+ * (isolasi per-script T11). WASD jalan, Space lompat, E prompt,
  * drag orbit (tembus HUD non-tombol), scroll zoom.
  */
 const viewEl = document.querySelector<HTMLDivElement>('#view');
 const panelEl = document.querySelector<HTMLDivElement>('#panel');
 if (!viewEl || !panelEl) throw new Error('#view/#panel tidak ditemukan');
 
-const bundle = spikegameBundle as unknown as PlaytestBundle;
 const renderer = new ProxyRenderer(viewEl);
 
 declare global {
@@ -37,6 +39,11 @@ declare global {
       bridge?: WorldBridge;
       contexts?: PlaytestContexts;
       scoreText?: () => Promise<string>;
+      hudTexts?: () => Promise<string[]>;
+      telemetry?: () => unknown[];
+      scriptErrors?: () => unknown[];
+      output?: () => string[];
+      snapshotPng?: () => string;
       hud?: DomHud;
       prompts?: PromptOverlay;
     };
@@ -45,6 +52,13 @@ declare global {
 
 try {
   panelEl.textContent = 'memuat bundle…';
+  const bundleParam = new URLSearchParams(location.search).get('bundle');
+  const bundle = (
+    bundleParam
+      ? ((await (await fetch(bundleParam)).json()) as PlaytestBundle)
+      : (spikegameBundle as unknown as PlaytestBundle)
+  );
+  const isSpikeGame = bundle.meta.gameName === 'SpikeGame';
   const report = await renderer.loadBundle(bundle);
   panelEl.textContent = 'bundle siap, membuat konteks Luau…';
   const controller = renderer.enablePlayable(bundle);
@@ -68,17 +82,58 @@ try {
       void dispatchPromptPhase(contexts, id, phase);
     },
   });
+  // UserInputService (T11): input fisik host -> sinyal Luau client.
+  const keyNameFor = (code: string): string => {
+    if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+    if (/^Digit[0-9]$/.test(code)) {
+      return ['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six',
+        'Seven', 'Eight', 'Nine'][Number(code.slice(5))]!;
+    }
+    const map: Record<string, string> = {
+      Space: 'Space', ShiftLeft: 'LeftShift', ShiftRight: 'RightShift',
+      ControlLeft: 'LeftControl', ControlRight: 'RightControl',
+      AltLeft: 'LeftAlt', Tab: 'Tab', Enter: 'Return',
+      Escape: 'Escape', Backspace: 'Backspace',
+      ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left',
+      ArrowRight: 'Right',
+    };
+    return map[code] ?? '';
+  };
   window.addEventListener('keydown', (event) => {
     promptOverlay.keyDown(event.code, event.repeat);
+    const keyName = keyNameFor(event.code);
+    if (keyName && !event.repeat) {
+      void contexts.client.fireUserInput('InputBegan', keyName, 'Keyboard', 0, 0);
+    }
   });
   window.addEventListener('keyup', (event) => {
     promptOverlay.keyUp(event.code);
+    const keyName = keyNameFor(event.code);
+    if (keyName) {
+      void contexts.client.fireUserInput('InputEnded', keyName, 'Keyboard', 0, 0);
+    }
+  });
+  viewEl.addEventListener('pointerdown', (event) => {
+    void contexts.client.fireUserInput(
+      'InputBegan', '',
+      event.pointerType === 'touch' ? 'Touch' : 'MouseButton1',
+      event.clientX, event.clientY,
+    );
+  });
+  viewEl.addEventListener('pointerup', (event) => {
+    void contexts.client.fireUserInput(
+      'InputEnded', '',
+      event.pointerType === 'touch' ? 'Touch' : 'MouseButton1',
+      event.clientX, event.clientY,
+    );
   });
   window.addEventListener('blur', () => promptOverlay.blur());
   let promptEntries: PromptEntry[] = [];
   let hudRefreshQueued = false;
   let hudRefreshAgain = false;
-  const refreshHud = () => {
+  let lastHudRefresh = 0;
+  let hudRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  const refreshHudNow = () => {
     // Dirty yang datang saat refresh berjalan tidak boleh
     // tertelan (B1): tandai dan ulangi sekali sesudahnya,
     // supaya prompt yang server pindahkan/destroy di tengah
@@ -112,12 +167,29 @@ try {
       }
     })();
   };
+  // Throttle snapshot HUD/prompt maks 4x/detik (T11 perf: snapshot
+  // GUI Desa besar; tween HUD sedikit kurang halus = degradasi
+  // kualitas yang diizinkan, state quest tetap akurat <=250ms).
+  const refreshHud = () => {
+    const wait = 250 - (performance.now() - lastHudRefresh);
+    if (wait <= 0) {
+      lastHudRefresh = performance.now();
+      refreshHudNow();
+    } else if (!hudRefreshTimer) {
+      hudRefreshTimer = setTimeout(() => {
+        hudRefreshTimer = null;
+        lastHudRefresh = performance.now();
+        refreshHudNow();
+      }, wait);
+    }
+  };
   bridge.onGuiDirty = refreshHud;
   window.addEventListener('resize', () => refreshHud());
   panelEl.textContent = 'konteks siap, sinkron avatar…';
   await bridge.syncInitial();
   panelEl.textContent = 'menjalankan script bundle…';
   await contexts.runBundleScripts();
+  if (isSpikeGame) {
   // Demo world mutation dari server Luau: prompt -> tween pad.
   await contexts.server.run(
     `
@@ -220,6 +292,7 @@ try {
     `,
     't09-demo-client',
   );
+  }
   refreshHud();
   window.__playtest = {
     state: () => renderer.playableState(),
@@ -241,9 +314,29 @@ try {
       };
       return find(snapshot.screen);
     },
+    hudTexts: async () => {
+      const snapshot = await contexts.client.guiSnapshot();
+      const texts: string[] = [];
+      const walk = (nodes: typeof snapshot.screen) => {
+        for (const node of nodes) {
+          const text = node.props.Text;
+          if (typeof text === 'string' && text !== '') texts.push(text);
+          walk(node.children);
+        }
+      };
+      walk(snapshot.screen);
+      walk(snapshot.world);
+      return texts;
+    },
+    telemetry: () => contexts.telemetry(),
+    scriptErrors: () => contexts.scriptErrors(),
+    output: () => [...output],
+    snapshotPng: () => renderer.snapshotPng(),
   };
 
-  let scoreLine = 'T10 prompt+NPC: label = Skor: 0';
+  let scoreLine = isSpikeGame
+    ? 'T10 prompt+NPC: label = Skor: 0'
+    : `T11 ${bundle.meta.gameName}: scriptErrors=${contexts.scriptErrors().length}`;
   let frameInFlight = false;
   let accumulated = 0;
   renderer.externalFrame = (dt, input) => {
@@ -257,20 +350,29 @@ try {
         await bridge.frame(stepDt, input);
         if (bridge.stats.frames % 15 === 0) {
           const text = await window.__playtest!.scoreText!();
+          const telemetry = contexts.telemetry();
+          const scriptErrors = contexts.scriptErrors();
           scoreLine =
-            `T10 prompt+NPC: label "${text}" · promptEls=${promptOverlay.elementCount} ` +
+            `${isSpikeGame ? 'T10 prompt+NPC' : `T11 ${bundle.meta.gameName}`}: ` +
+            (text ? `label "${text}" · ` : '') +
+            `promptEls=${promptOverlay.elementCount} ` +
             `visible=${promptOverlay.visibleIds.join(',') || '-'} ` +
             `triggers=${promptOverlay.stats.triggers} ` +
             `moves=${bridge.stats.moveRequests}/${bridge.stats.moveFinishedTrue} ` +
-            `telemetry=${contexts.telemetry().length}`;
+            `telemetry=${telemetry.length} scriptErrors=${scriptErrors.length}` +
+            (scriptErrors.length
+              ? ` (${scriptErrors.map((e) => e.instanceId.split('/').pop()).join(',')})`
+              : '');
           document.body.dataset.score = text;
           document.body.dataset.promptVisible =
             promptOverlay.visibleIds.join(',');
           document.body.dataset.triggers =
             String(promptOverlay.stats.triggers);
+          document.body.dataset.telemetry = String(telemetry.length);
+          document.body.dataset.scriptErrors = String(scriptErrors.length);
         }
       } catch (err) {
-        scoreLine = `T10 ERROR: ${err instanceof Error ? err.message : String(err)}`;
+        scoreLine = `ERROR: ${err instanceof Error ? err.message : String(err)}`;
       } finally {
         frameInFlight = false;
       }

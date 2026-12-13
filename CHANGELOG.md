@@ -7,6 +7,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- T11 GreenVillage E2E (ADR-0012, gap `docs/t11-gap-fidelity.md`):
+  isolasi per-script (compile chunk terpisah; script syntax-error
+  masuk Output/telemetry/`scriptErrors()`, DataModel + script lain
+  tetap jalan — Desa gate26 tepat 1 error `dh-awanserver`, 17
+  jalan), instancing `InstancedMesh` (Desa 8870 part -> 392 grup,
+  draw call approx 8873 -> 393; Wedge exact-size, degradasi
+  kualitas shadow 1024/pixel-ratio 1,5/LOD segmen dengan siluet
+  part tetap sama), terrain proxy tanpa heights tidak digambar
+  (tidak menutupi kamera), sky/fog/shadow dipusatkan median part,
+  audit API Desa final Tier 1 (DataStore mock in-memory, HttpService
+  JSON, ContentProvider stub tier2, UserInputService host,
+  RunService Heartbeat/RenderStepped/Stepped, PivotTo/GetPivot,
+  BindableEvent/Function, Raycast subset AABB, UIGradient/
+  CanvasGroup/UIScale DOM, Enum Font/CoreGuiType,
+  LocalTransparencyModifier), registry snapshot prompt/GUI +
+  whitelist props + throttle HUD 4x/detik, player memuat bundle
+  lokal `?bundle=`. Exporter strip deklarasi XML `.rbxlx`.
+  Fold-in Dot T10: TriggerEnded hanya konteks yang Triggered-nya
+  terkirim + vektor BLAKE3 resmi. Bundle/script game Desa tidak
+  di-commit. 202 tests.
+
 - Importer .rbx (Roblox Archives) read-only (ADR-0011), direkonsiliasi
   ke spec resmi (create.roblox.com/docs/format/rbx): ZIP STORE (tanpa
   kompresi, dienforce) + ZIP64, UTF-8, path maks 128, case-sensitive,

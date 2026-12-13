@@ -197,7 +197,7 @@ describe('T07 hidrasi bundle + Instance tree hidup', () => {
       `
       record("new-service", (pcall(function() return Instance.new("Workspace") end)))
       record("new-unknown", (pcall(function() return Instance.new("NoSuchClass") end)))
-      record("getservice-unknown", (pcall(function() return game:GetService("DataStoreService") end)))
+      record("getservice-unknown", (pcall(function() return game:GetService("TeleportService") end)))
       record("tween", (pcall(function() return game:GetService("TweenService"):Create() end)))
       record("vector3", Vector3.new(1, 2, 3).Magnitude > 3)
       `,
@@ -207,7 +207,7 @@ describe('T07 hidrasi bundle + Instance tree hidup', () => {
     expect(ctx.telemetry().map((e) => e.api)).toEqual([
       'Instance.new("Workspace")',
       'Instance.new("NoSuchClass")',
-      'game:GetService("DataStoreService")',
+      'game:GetService("TeleportService")',
     ]);
   });
 });

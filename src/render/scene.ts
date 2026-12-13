@@ -8,13 +8,13 @@ import {
   type BundleWarning,
   type PlaytestBundle,
 } from '../bundle/validateBundle';
-import { geometryForShape } from './geometry';
+import { geometryForShape, wedgeGeometry, type ShapeKind } from './geometry';
 import { materialForInstance } from './materials';
 import { cframeToMatrix4, getBoolean, getCFrame, getEnumName, getString, getVector3 } from './typed';
 import type { DirtyEntry } from '../luau/DataModel';
 
 /**
- * Bundle -> THREE.Scene proxy (T04).
+ * Bundle -> THREE.Scene proxy (T04, instancing T11).
  *
  * Every instance is counted exactly once:
  * - rendered:      real proxy geometry (Part shapes, SpawnLocation,
@@ -31,6 +31,30 @@ import type { DirtyEntry } from '../luau/DataModel';
  * Async local MeshParts enter a bucket only when their loader
  * settles (rendered on success, fallback on failure), so counts
  * sum to total once `ready` resolves — never before.
+ *
+ * Instancing (T11): bundle parts (incl. fallback boxes and MeshPart
+ * placeholders; NOT local-mesh MeshParts) are grouped into
+ * THREE.InstancedMesh by (geometry kind, material params, opacity,
+ * castShadow). Per-instance color rides instanceColor (group material
+ * color is white); emissive color is part of the group key because
+ * instanceColor only multiplies diffuse, not emissive. Wedges group
+ * by exact Size too: three's instancing normal transform does not
+ * inverse-transpose the instance scale, so a unit wedge scaled
+ * non-uniformly would light its slope with a skewed normal. Block /
+ * Ball / Cylinder unit geometries are safe under their instance scale
+ * (box face normals stay axial; ball scale is uniform d; cylinder
+ * scale is axial + uniform radial).
+ *
+ * objectsById keeps one handle per instance: for instanced parts the
+ * handle is a Mesh that is NOT added to the scene — it carries the
+ * instance's position/quaternion/scale-ratio, name, baseSize and its
+ * own resolved material, plus userData.instancedRef pointing at the
+ * (InstancedMesh, index) slot. applyDirtyToScene writes through the
+ * handle into the instance matrix/color. A dirty change that cannot
+ * be expressed per-instance (Transparency change, Color change on an
+ * emissive material) PROMOTES the part: the instance slot is hidden
+ * (zero scale) and a real individual Mesh takes over in the scene
+ * and in objectsById, preserving transform/scale/material.
  */
 
 export interface RenderReport {
@@ -43,6 +67,14 @@ export interface RenderReport {
   shapesUsed: string[];
   localMeshesLoaded: number;
   warnings: BundleWarning[];
+  /** Approx draw calls = Mesh/LineSegments count in the scene graph
+   *  (InstancedMesh counts once; shadow pass not included).
+   *  Refreshed when async local meshes settle. */
+  drawCallsApprox: number;
+  /** Number of InstancedMesh groups built for bundle parts. */
+  instancedGroups: number;
+  /** Bundle parts rendered through an InstancedMesh slot. */
+  instancedParts: number;
 }
 
 export interface BuildOptions {
@@ -52,13 +84,27 @@ export interface BuildOptions {
   loadMeshObject?: (url: string, asset: BundleAsset) => Promise<THREE.Object3D>;
 }
 
+/** Where an instanced part lives: slot `index` of `mesh`. */
+export interface InstancedRef {
+  mesh: THREE.InstancedMesh;
+  index: number;
+  /** Shape name for rebuilding exact geometry on promotion. */
+  shapeName: string;
+  /** Instance scale at handle scale 1 (unit-geometry extents). */
+  shapeScale: THREE.Vector3;
+}
+
 export interface BuiltScene {
   scene: THREE.Scene;
   report: RenderReport;
   /** Resolves when async local meshes settled (loaded or warned). */
   ready: Promise<void>;
   bounds: THREE.Box3;
-  /** instanceId -> proxy object (T08 dirty flush target). */
+  /**
+   * instanceId -> proxy object (T08 dirty flush target). Instanced
+   * parts map to a handle Mesh that is not in the scene graph (see
+   * header); its transform/material mirror the instance slot.
+   */
   objectsById: Map<string, THREE.Object3D>;
 }
 
@@ -82,11 +128,37 @@ const CUT_LIST_NON_RENDERED = new Set([
   'Trail', 'Fire', 'Smoke', 'Sparkles', 'Atmosphere', 'Sky',
 ]);
 
+/**
+ * Emissive is only "on" with a non-black emissive color:
+ * MeshStandardMaterial defaults emissiveIntensity=1 with black
+ * emissive, so intensity alone must never count as glowing.
+ */
+function emissiveActive(mat: THREE.MeshStandardMaterial): boolean {
+  return mat.emissiveIntensity > 0 && mat.emissive.getHex() !== 0;
+}
+
 function shapeForInstance(inst: BundleInstance): string {
   if (inst.className === 'WedgePart') return 'Wedge';
   if (inst.className === 'CornerWedgePart') return 'CornerWedge';
   if (inst.className === 'Part') return getEnumName(inst, 'Shape') ?? 'Block';
   return 'Block'; // SpawnLocation/Seat/VehicleSeat are boxes in proxy
+}
+
+/**
+ * Kind + warning for a shape without building geometry (instancing
+ * shares unit geometry). Mirrors geometryForShape's mapping exactly.
+ */
+function kindForShape(shape: string): { kind: ShapeKind; warning?: string } {
+  switch (shape) {
+    case 'Block': return { kind: 'Block' };
+    case 'Ball': return { kind: 'Ball' };
+    case 'Cylinder': return { kind: 'Cylinder' };
+    case 'Wedge': return { kind: 'Wedge' };
+    case 'CornerWedge':
+      return { kind: 'CornerWedgeFallback', warning: 'CornerWedge rendered as fallback box (explicit T04 fallback)' };
+    default:
+      return { kind: 'FallbackBox', warning: `unknown Part Shape '${shape}', fallback box used` };
+  }
 }
 
 async function defaultLoadMesh(url: string): Promise<THREE.Object3D> {
@@ -128,8 +200,8 @@ function fitMeshToSize(
   });
 }
 
-function skyGradient(): THREE.Mesh {
-  const geo = new THREE.SphereGeometry(800, 24, 16);
+function skyGradient(radius: number, center: THREE.Vector3): THREE.Mesh {
+  const geo = new THREE.SphereGeometry(radius, 24, 16);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -148,6 +220,12 @@ function skyGradient(): THREE.Mesh {
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = '__skyGradient';
+  // Centered on the bundle's robust center with radius beyond the
+  // bundle bounds (T11): a village at x~900 used to sit OUTSIDE the
+  // old origin-centered r800 sphere, so the sky was backface-culled.
+  mesh.position.copy(center);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = -999;
   return mesh;
 }
 
@@ -158,16 +236,25 @@ interface TerrainProxyData {
   materials?: string[][];
 }
 
-function terrainProxyMesh(data: TerrainProxyData | null): THREE.Group {
+/**
+ * Heightfield terrain proxy — ONLY when the bundle carries real
+ * height data. Without heights there is deliberately NO fake ground
+ * plane/grid (T11 decision): the old default 80x80 plane+grid at the
+ * origin covered the camera in origin-spawn games and was useless
+ * 900 studs from an offset village; bundles carry their own ground
+ * parts. No grid overlay either — it poked through the heightfield.
+ * The plane sits at the data bounds, polygonOffset pushes it behind
+ * coplanar part faces, depthWrite stays on (it is opaque ground).
+ */
+function terrainProxyMesh(data: TerrainProxyData): THREE.Group {
   const group = new THREE.Group();
   group.name = '__terrainProxy';
   let minX = -40, maxX = 40, minZ = -40, maxZ = 40, cell = 8;
-  let heights: number[][] | null = null;
-  if (data && Array.isArray(data.bounds?.min) && Array.isArray(data.bounds?.max)) {
+  const heights = data.heights!;
+  if (Array.isArray(data.bounds?.min) && Array.isArray(data.bounds?.max)) {
     minX = data.bounds.min[0] ?? minX; maxX = data.bounds.max[0] ?? maxX;
     minZ = data.bounds.min[2] ?? minZ; maxZ = data.bounds.max[2] ?? maxZ;
     if (typeof data.cellSize === 'number' && data.cellSize > 0) cell = data.cellSize;
-    if (Array.isArray(data.heights) && data.heights.length > 0) heights = data.heights;
   }
   const width = Math.max(maxX - minX, cell);
   const depth = Math.max(maxZ - minZ, cell);
@@ -175,28 +262,70 @@ function terrainProxyMesh(data: TerrainProxyData | null): THREE.Group {
   const segZ = Math.max(1, Math.round(depth / cell));
   const geo = new THREE.PlaneGeometry(width, depth, segX, segZ);
   geo.rotateX(-Math.PI / 2);
-  if (heights) {
-    const pos = geo.getAttribute('position');
-    for (let i = 0; i < pos.count; i++) {
-      const gx = Math.min(segX, Math.max(0, Math.round(((pos.getX(i) + width / 2) / width) * segX)));
-      const gz = Math.min(segZ, Math.max(0, Math.round(((pos.getZ(i) + depth / 2) / depth) * segZ)));
-      const h = heights[gz]?.[gx];
-      if (typeof h === 'number' && Number.isFinite(h)) pos.setY(i, h);
-    }
-    geo.computeVertexNormals();
+  const pos = geo.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const gx = Math.min(segX, Math.max(0, Math.round(((pos.getX(i) + width / 2) / width) * segX)));
+    const gz = Math.min(segZ, Math.max(0, Math.round(((pos.getZ(i) + depth / 2) / depth) * segZ)));
+    const h = heights[gz]?.[gx];
+    if (typeof h === 'number' && Number.isFinite(h)) pos.setY(i, h);
   }
+  geo.computeVertexNormals();
   const ground = new THREE.Mesh(
     geo,
-    new THREE.MeshStandardMaterial({ color: 0x5d9c46, roughness: 1, metalness: 0 }),
+    new THREE.MeshStandardMaterial({
+      color: 0x5d9c46, roughness: 1, metalness: 0,
+      polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+    }),
   );
   ground.position.set((minX + maxX) / 2, -0.05, (minZ + maxZ) / 2);
   ground.receiveShadow = true;
+  ground.renderOrder = -1;
   group.add(ground);
-  const grid = new THREE.GridHelper(Math.max(width, depth), Math.max(segX, segZ), 0x2e5d23, 0x4a7d38);
-  grid.scale.set(width / Math.max(width, depth), 1, depth / Math.max(width, depth));
-  grid.position.set((minX + maxX) / 2, 0.3, (minZ + maxZ) / 2);
-  group.add(grid);
   return group;
+}
+
+/** Median per axis — robust center ignoring stray far-away parts. */
+function medianCenter(positions: THREE.Vector3[]): THREE.Vector3 {
+  if (positions.length === 0) return new THREE.Vector3();
+  const axis = (get: (p: THREE.Vector3) => number) => {
+    const vals = positions.map(get).sort((a, b) => a - b);
+    return vals[Math.floor(vals.length / 2)]!;
+  };
+  return new THREE.Vector3(axis((p) => p.x), axis((p) => p.y), axis((p) => p.z));
+}
+
+/** p95 distance from center — robust scene radius. */
+function robustRadius(positions: THREE.Vector3[], center: THREE.Vector3): number {
+  if (positions.length === 0) return 0;
+  const dists = positions.map((p) => p.distanceTo(center)).sort((a, b) => a - b);
+  return dists[Math.min(dists.length - 1, Math.floor(dists.length * 0.95))]!;
+}
+
+function countDrawCalls(scene: THREE.Scene): number {
+  let n = 0;
+  scene.traverse((obj) => {
+    if ((obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) && obj.visible) n++;
+  });
+  return n;
+}
+
+interface InstanceEntry {
+  handle: THREE.Mesh;
+  color: THREE.Color;
+  shapeScale: THREE.Vector3;
+  shapeName: string;
+}
+
+interface InstanceGroup {
+  kind: ShapeKind;
+  wedgeSize: THREE.Vector3 | null;
+  castShadow: boolean;
+  roughness: number;
+  metalness: number;
+  emissive: THREE.Color;
+  emissiveIntensity: number;
+  opacity: number;
+  entries: InstanceEntry[];
 }
 
 export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): BuiltScene {
@@ -206,21 +335,6 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   }
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0xcfe8f7, 180, 700);
-  scene.add(skyGradient());
-
-  const hemi = new THREE.HemisphereLight(0xd6ecff, 0x5d7a4a, 1.15);
-  scene.add(hemi);
-  const sun = new THREE.DirectionalLight(0xfff2d9, 2.6);
-  sun.position.set(60, 90, 35);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.left = -70; sun.shadow.camera.right = 70;
-  sun.shadow.camera.top = 70; sun.shadow.camera.bottom = -70;
-  sun.shadow.camera.near = 10; sun.shadow.camera.far = 260;
-  sun.shadow.bias = -0.0004;
-  scene.add(sun);
-  scene.add(sun.target);
 
   const report: RenderReport = {
     total: bundle.instances.length,
@@ -228,6 +342,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     byClass: {}, materialsUsed: [], shapesUsed: [],
     localMeshesLoaded: 0,
     warnings: [...(bundle.warnings ?? [])],
+    drawCallsApprox: 0, instancedGroups: 0, instancedParts: 0,
   };
   const warn = (code: string, instanceId: string | null, detail: string) =>
     report.warnings.push({ code, instanceId, detail });
@@ -241,21 +356,11 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   const objectsById = new Map<string, THREE.Object3D>();
   const meshJobs: Promise<void>[] = [];
   const bounds = new THREE.Box3();
-  let hasTerrainInstance = false;
+  const partPositions: THREE.Vector3[] = [];
+  const terrainIds: string[] = [];
+  const groups = new Map<string, InstanceGroup>();
 
-  const placeMesh = (inst: BundleInstance, mesh: THREE.Object3D, size: THREE.Vector3) => {
-    const cf = getCFrame(inst);
-    const matrix = cf ? cframeToMatrix4(cf) : new THREE.Matrix4();
-    if (cf) {
-      matrix.decompose(mesh.position, mesh.quaternion, new THREE.Vector3());
-    } else {
-      warn('missing-cframe', inst.id, `${inst.className} '${inst.name}' has no CFrame; placed at origin`);
-    }
-    mesh.name = inst.name;
-    mesh.userData.instanceId = inst.id;
-    mesh.userData.baseSize = size.clone();
-    objectsById.set(inst.id, mesh);
-    scene.add(mesh);
+  const expandBounds = (size: THREE.Vector3, matrix: THREE.Matrix4) => {
     // World AABB of the rotated part: local ±Size/2 box through the
     // full CFrame matrix (position ± Size/2 would ignore rotation).
     const half = size.clone().multiplyScalar(0.5);
@@ -263,11 +368,92 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     bounds.union(local.applyMatrix4(matrix));
   };
 
+  /** Position a proxy object (real mesh or instanced handle) + bookkeeping. */
+  const placeObject = (inst: BundleInstance, obj: THREE.Object3D, size: THREE.Vector3) => {
+    const cf = getCFrame(inst);
+    const matrix = cf ? cframeToMatrix4(cf) : new THREE.Matrix4();
+    if (cf) {
+      matrix.decompose(obj.position, obj.quaternion, new THREE.Vector3());
+    } else {
+      warn('missing-cframe', inst.id, `${inst.className} '${inst.name}' has no CFrame; placed at origin`);
+    }
+    obj.name = inst.name;
+    obj.userData.instanceId = inst.id;
+    obj.userData.baseSize = size.clone();
+    objectsById.set(inst.id, obj);
+    partPositions.push(obj.position.clone());
+    expandBounds(size, matrix);
+  };
+
+  const placeMesh = (inst: BundleInstance, mesh: THREE.Object3D, size: THREE.Vector3) => {
+    placeObject(inst, mesh, size);
+    scene.add(mesh);
+  };
+
+  /**
+   * Queue a part into an InstancedMesh group. The handle Mesh (not
+   * added to the scene) carries transform + its own resolved material
+   * for objectsById/dirty semantics; the group material is rebuilt
+   * from params with white color (instanceColor carries the tint).
+   * Transparency: exact opacity is part of the key, so transparent
+   * parts form their own groups (per-instance opacity does not
+   * exist); a dirty Transparency change promotes to a real Mesh.
+   * castShadow is part of the key (no per-instance shadow flag).
+   */
+  const placeInstanced = (
+    inst: BundleInstance, kind: ShapeKind, size: THREE.Vector3,
+    material: THREE.MeshStandardMaterial,
+  ) => {
+    const castShadow = getBoolean(inst, 'CastShadow') ?? true;
+    const safe = new THREE.Vector3(
+      Math.max(Math.abs(size.x), 0.01), Math.max(Math.abs(size.y), 0.01), Math.max(Math.abs(size.z), 0.01));
+    let shapeScale: THREE.Vector3;
+    let shapeName: string;
+    switch (kind) {
+      case 'Ball': {
+        const d = Math.min(safe.x, safe.y, safe.z);
+        shapeScale = new THREE.Vector3(d, d, d); shapeName = 'Ball'; break;
+      }
+      case 'Cylinder': {
+        const d = Math.min(safe.y, safe.z);
+        shapeScale = new THREE.Vector3(safe.x, d, d); shapeName = 'Cylinder'; break;
+      }
+      case 'Wedge':
+        shapeScale = new THREE.Vector3(1, 1, 1); shapeName = 'Wedge'; break;
+      default:
+        shapeScale = safe.clone(); shapeName = 'Block'; break;
+    }
+    const r3 = (n: number) => Math.round(n * 1000) / 1000;
+    const emissiveKey = emissiveActive(material) ? material.emissive.getHexString() : '-';
+    const wedgeKey = kind === 'Wedge' ? `${r3(safe.x)},${r3(safe.y)},${r3(safe.z)}` : '-';
+    const key = [
+      kind, wedgeKey, castShadow ? 'cast' : 'nocast',
+      r3(material.roughness), r3(material.metalness),
+      emissiveActive(material) ? r3(material.emissiveIntensity) : 0, emissiveKey, r3(material.opacity),
+    ].join('|');
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        kind, wedgeSize: kind === 'Wedge' ? safe.clone() : null, castShadow,
+        roughness: material.roughness, metalness: material.metalness,
+        emissive: material.emissive.clone(),
+        emissiveIntensity: emissiveActive(material) ? material.emissiveIntensity : 0,
+        opacity: material.opacity, entries: [],
+      };
+      groups.set(key, group);
+    }
+    const handle = new THREE.Mesh(undefined, material);
+    handle.castShadow = castShadow;
+    handle.receiveShadow = true;
+    placeObject(inst, handle, size);
+    group.entries.push({ handle, color: material.color.clone(), shapeScale, shapeName });
+    report.instancedParts++;
+  };
+
   for (const inst of bundle.instances) {
     if (inst.className === 'Terrain') {
-      hasTerrainInstance = true;
+      terrainIds.push(inst.id);
       count(inst, 'rendered');
-      warn('terrain-proxy', inst.id, 'Terrain rendered as ground plane/grid proxy (Smooth Terrain cut in v1)');
       continue;
     }
 
@@ -301,6 +487,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
                 count(inst, 'rendered');
                 if (!report.shapesUsed.includes('MeshPart(local)')) report.shapesUsed.push('MeshPart(local)');
                 report.localMeshesLoaded++;
+                report.drawCallsApprox = countDrawCalls(scene);
               })
               .catch((err: unknown) => {
                 warn('mesh-load-failed', inst.id,
@@ -311,34 +498,30 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
                 holder.add(box);
                 count(inst, 'fallback');
                 if (!report.shapesUsed.includes('MeshPart(placeholder)')) report.shapesUsed.push('MeshPart(placeholder)');
+                report.drawCallsApprox = countDrawCalls(scene);
               }),
           );
           continue;
         }
         warn('mesh-placeholder', inst.id,
           `MeshPart '${inst.name}' has no local mesh asset (${meshId ?? 'no MeshId'}); colored box placeholder shown`);
-        const mesh = new THREE.Mesh(new THREE.BoxGeometry(size.x, size.y, size.z), material);
-        mesh.castShadow = getBoolean(inst, 'CastShadow') ?? true;
-        mesh.receiveShadow = true;
-        placeMesh(inst, mesh, size);
+        placeInstanced(inst, 'Block', size, material);
         count(inst, 'fallback');
         if (!report.shapesUsed.includes('MeshPart(placeholder)')) report.shapesUsed.push('MeshPart(placeholder)');
         continue;
       }
 
       const shape = FALLBACK_BOX_CLASSES.has(inst.className) ? 'FallbackBox' : shapeForInstance(inst);
-      const { geometry, kind, warning } = geometryForShape(
-        shape === 'FallbackBox' ? '__fallback__' : shape, size);
+      const { kind, warning } = FALLBACK_BOX_CLASSES.has(inst.className)
+        ? { kind: 'FallbackBox' as ShapeKind, warning: undefined }
+        : kindForShape(shape);
       if (FALLBACK_BOX_CLASSES.has(inst.className)) {
         warn('fallback-box', inst.id, `${inst.className} '${inst.name}' rendered as fallback box`);
       } else if (warning) {
         warn(kind === 'CornerWedgeFallback' ? 'cornerwedge-fallback' : 'fallback-box', inst.id, warning);
       }
       if (!report.shapesUsed.includes(kind)) report.shapesUsed.push(kind);
-      const mesh = new THREE.Mesh(geometry, material);
-      mesh.castShadow = getBoolean(inst, 'CastShadow') ?? true;
-      mesh.receiveShadow = true;
-      placeMesh(inst, mesh, size);
+      placeInstanced(inst, kind, size, material);
       count(inst, kind === 'CornerWedgeFallback' || kind === 'FallbackBox' ? 'fallback' : 'rendered');
       continue;
     }
@@ -352,15 +535,143 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     }
   }
 
-  const terrainData = (bundle.terrainProxy ?? null) as TerrainProxyData | null;
-  if (hasTerrainInstance || terrainData) {
-    scene.add(terrainProxyMesh(terrainData));
-    if (!hasTerrainInstance) {
-      warn('terrain-proxy', null, 'terrainProxy data rendered as ground plane/grid proxy');
+  // --- Finalize instanced groups -----------------------------------
+  // Shared unit geometries per build. Ball/Cylinder segment counts
+  // are lower than geometryForShape's single-mesh ones: thousands of
+  // instanced balls at 32x20 would be millions of triangles for
+  // ~3-stud parts; 20x14 / 20-seg is visually equivalent at playtest
+  // distance. Wedges keep exact-Size geometry (see header).
+  const unitGeometries = new Map<string, THREE.BufferGeometry>();
+  const geometryForGroup = (group: InstanceGroup): THREE.BufferGeometry => {
+    const key = group.kind === 'Wedge'
+      ? `Wedge:${group.wedgeSize!.x},${group.wedgeSize!.y},${group.wedgeSize!.z}`
+      : group.kind;
+    let geo = unitGeometries.get(key);
+    if (geo) return geo;
+    switch (group.kind) {
+      case 'Ball': geo = new THREE.SphereGeometry(0.5, 20, 14); break;
+      case 'Cylinder': {
+        geo = new THREE.CylinderGeometry(0.5, 0.5, 1, 20);
+        geo.rotateZ(-Math.PI / 2); // Three Y axis -> Roblox X axis
+        break;
+      }
+      case 'Wedge': geo = wedgeGeometry(group.wedgeSize!); break;
+      default: geo = new THREE.BoxGeometry(1, 1, 1); break;
     }
+    unitGeometries.set(key, geo);
+    return geo;
+  };
+
+  const tmpMatrix = new THREE.Matrix4();
+  const tmpScale = new THREE.Vector3();
+  for (const group of groups.values()) {
+    const material = new THREE.MeshStandardMaterial({
+      color: 0xffffff, // instanceColor carries the resolved tint
+      roughness: group.roughness,
+      metalness: group.metalness,
+      transparent: group.opacity < 1,
+      opacity: group.opacity,
+      // Transparent instances must not occlude as invisible depth
+      // (Transparency=1 parts especially); opaque keeps depth write.
+      depthWrite: group.opacity >= 1,
+    });
+    if (group.emissiveIntensity > 0) {
+      material.emissive = group.emissive.clone();
+      material.emissiveIntensity = group.emissiveIntensity;
+    }
+    const mesh = new THREE.InstancedMesh(geometryForGroup(group), material, group.entries.length);
+    mesh.name = `__instanced:${group.kind}`;
+    mesh.castShadow = group.castShadow;
+    mesh.receiveShadow = true;
+    // No spatial splitting: groups are already ~100 draw calls for a
+    // whole village, and dirty moves would stale any bounding sphere.
+    // frustumCulled=false guarantees moved instances never vanish;
+    // boundingSphere is still computed for raycast/debug consumers.
+    mesh.frustumCulled = false;
+    group.entries.forEach((entry, index) => {
+      tmpScale.copy(entry.shapeScale).multiply(entry.handle.scale);
+      tmpMatrix.compose(entry.handle.position, entry.handle.quaternion, tmpScale);
+      mesh.setMatrixAt(index, tmpMatrix);
+      mesh.setColorAt(index, entry.color);
+      entry.handle.userData.instancedRef = {
+        mesh, index, shapeName: entry.shapeName, shapeScale: entry.shapeScale,
+      } satisfies InstancedRef;
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
+    scene.add(mesh);
+    report.instancedGroups++;
   }
 
   if (bounds.isEmpty()) bounds.set(new THREE.Vector3(-10, 0, -10), new THREE.Vector3(10, 10, 10));
+
+  // --- Sky / fog / sun centered on the bundle (T11) -----------------
+  // Robust (median/p95) center+radius: stray parts hundreds of studs
+  // away and clouds at y~155 must not drag the shadow camera or sky
+  // off the playable village. Bounds still report the true union.
+  const center = partPositions.length > 0
+    ? medianCenter(partPositions)
+    : bounds.getCenter(new THREE.Vector3());
+  const radius = Math.max(robustRadius(partPositions, center), 10);
+  const boundsSize = bounds.getSize(new THREE.Vector3());
+  const skyRadius = Math.min(6000, Math.max(800, boundsSize.length() * 1.2, radius * 4));
+  scene.add(skyGradient(skyRadius, center));
+  scene.userData.skyRadius = skyRadius;
+  scene.userData.sceneCenter = center.clone();
+  scene.fog = new THREE.Fog(
+    0xcfe8f7,
+    Math.max(250, radius * 1.5),
+    Math.max(900, radius * 6),
+  );
+
+  const hemi = new THREE.HemisphereLight(0xd6ecff, 0x5d7a4a, 1.15);
+  scene.add(hemi);
+  const sun = new THREE.DirectionalLight(0xfff2d9, 2.6);
+  // Shadow frustum sized to the robust radius, capped at ±160 studs
+  // so a 2048 map keeps usable texel density over the village core.
+  const shadowHalf = THREE.MathUtils.clamp(radius * 1.15, 70, 160);
+  const sunDir = new THREE.Vector3(60, 90, 35).normalize();
+  const sunDist = shadowHalf * 3 + 120;
+  sun.position.copy(center).addScaledVector(sunDir, sunDist);
+  sun.target.position.copy(center);
+  sun.castShadow = true;
+  // Shadow map 1024 (degradasi kualitas T11, siluet tetap sama).
+  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.camera.left = -shadowHalf; sun.shadow.camera.right = shadowHalf;
+  sun.shadow.camera.top = shadowHalf; sun.shadow.camera.bottom = -shadowHalf;
+  sun.shadow.camera.near = Math.max(1, sunDist - shadowHalf * 2.5);
+  sun.shadow.camera.far = sunDist + shadowHalf * 2.5;
+  sun.shadow.bias = -0.0004;
+  scene.add(sun);
+  scene.add(sun.target);
+
+  // --- Terrain proxy (see terrainProxyMesh decision) ----------------
+  const terrainData = (bundle.terrainProxy ?? null) as TerrainProxyData | null;
+  const hasHeights = !!terrainData && Array.isArray(terrainData.heights) && terrainData.heights.length > 0;
+  if (hasHeights) {
+    scene.add(terrainProxyMesh(terrainData));
+    if (terrainIds.length > 0) {
+      for (const id of terrainIds) {
+        warn('terrain-proxy', id, 'Terrain rendered as heightfield proxy plane from terrainProxy heights (Smooth Terrain cut in v1)');
+      }
+    } else {
+      warn('terrain-proxy', null, 'terrainProxy heights rendered as heightfield proxy plane');
+    }
+  } else if (terrainIds.length > 0 || terrainData) {
+    // No height data: no fake plane/grid (it covered the camera at
+    // origin spawns and sat 900 studs from offset villages). Terrain
+    // still counts as rendered per T04 accounting; the warning says
+    // plainly that nothing was drawn for it.
+    const detail = 'Terrain has no height data in bundle; no fake ground plane rendered (Smooth Terrain cut in v1)';
+    if (terrainIds.length > 0) {
+      for (const id of terrainIds) warn('terrain-proxy', id, detail);
+    } else {
+      warn('terrain-proxy', null, detail);
+    }
+  }
+
+  report.drawCallsApprox = countDrawCalls(scene);
 
   return {
     scene,
@@ -374,6 +685,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
 /** Dispose geometries/materials/textures under a scene graph. */
 export function disposeScene(root: THREE.Object3D): void {
   root.traverse((obj) => {
+    if (obj instanceof THREE.InstancedMesh) obj.dispose(); // instance buffers
     if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
       obj.geometry?.dispose();
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -388,11 +700,56 @@ export function disposeScene(root: THREE.Object3D): void {
   });
 }
 
+/** Write a handle's transform into its instance slot. */
+function writeInstanceMatrix(ref: InstancedRef, handle: THREE.Object3D): void {
+  const scale = ref.shapeScale.clone().multiply(handle.scale);
+  const matrix = new THREE.Matrix4().compose(handle.position, handle.quaternion, scale);
+  ref.mesh.setMatrixAt(ref.index, matrix);
+  ref.mesh.instanceMatrix.needsUpdate = true;
+}
+
+/** Hide an instance slot (destroy / promotion). */
+function hideInstance(ref: InstancedRef): void {
+  ref.mesh.setMatrixAt(ref.index, new THREE.Matrix4().makeScale(0, 0, 0));
+  ref.mesh.instanceMatrix.needsUpdate = true;
+}
+
+/**
+ * Promote an instanced part to a real individual Mesh (dirty change
+ * that instance slots cannot express). Preserves transform, scale
+ * ratio, baseSize and the handle's own material; the slot is hidden
+ * and objectsById now points at the scene Mesh.
+ */
+function promoteInstanced(
+  scene: THREE.Scene,
+  objectsById: Map<string, THREE.Object3D>,
+  id: string,
+  handle: THREE.Mesh,
+): THREE.Mesh {
+  const ref = handle.userData.instancedRef as InstancedRef;
+  hideInstance(ref);
+  const baseSize = handle.userData.baseSize as THREE.Vector3;
+  const mesh = new THREE.Mesh(geometryForShape(ref.shapeName, baseSize).geometry, handle.material);
+  mesh.position.copy(handle.position);
+  mesh.quaternion.copy(handle.quaternion);
+  mesh.scale.copy(handle.scale);
+  mesh.castShadow = ref.mesh.castShadow;
+  mesh.receiveShadow = true;
+  mesh.name = handle.name;
+  mesh.userData.instanceId = id;
+  mesh.userData.baseSize = baseSize.clone();
+  scene.add(mesh);
+  objectsById.set(id, mesh);
+  return mesh;
+}
+
 /**
  * Terapkan dirty entries Luau ke proxy Three (T08): CFrame ->
  * position/quaternion, Size -> scale relatif baseSize, Color/
  * Transparency -> material, Destroy -> hapus object, part runtime
  * baru -> box proxy. Character part dilewati (avatar mesh T05).
+ * Part instanced (T11) ditulis ke slot InstancedMesh-nya; perubahan
+ * Transparency / Color emissive mempromosikannya jadi Mesh individu.
  * Mengembalikan jumlah entry yang benar-benar diterapkan.
  */
 export function applyDirtyToScene(
@@ -400,7 +757,6 @@ export function applyDirtyToScene(
   objectsById: Map<string, THREE.Object3D>,
   entries: readonly DirtyEntry[],
 ): number {
-    
     let applied = 0;
     for (const entry of entries) {
       // Entry GUI (T09) dirender DOM, bukan box proxy Three.
@@ -408,8 +764,15 @@ export function applyDirtyToScene(
       let obj = objectsById.get(entry.id);
       if (entry.destroyed) {
         if (obj) {
-          obj.removeFromParent();
-          disposeScene(obj);
+          const ref = obj.userData.instancedRef as InstancedRef | undefined;
+          if (ref) {
+            // Slot disembunyikan; geometry/material grup tetap dipakai
+            // instance lain, jangan di-dispose.
+            hideInstance(ref);
+          } else {
+            obj.removeFromParent();
+            disposeScene(obj);
+          }
           objectsById.delete(entry.id);
           applied++;
         }
@@ -439,7 +802,49 @@ export function applyDirtyToScene(
         objectsById.set(entry.id, mesh);
         obj = mesh;
       }
-      const { CFrame, Size, Color, Transparency } = entry.props;
+      const { CFrame, Size, Color, Transparency, LocalTransparencyModifier } = entry.props;
+      // Opacity efektif Roblox: (1-Transparency) *
+      // (1-LocalTransparencyModifier). Keduanya dilacak per-object
+      // dan hanya diperbarui bila key-nya benar-benar berubah di
+      // entry ini, supaya LTM client tidak menimpa Transparency
+      // server dengan salinan basi (merge per-property Dot PR#9).
+      const opacityChanged =
+        (Transparency !== undefined && applies('Transparency')) ||
+        (LocalTransparencyModifier !== undefined &&
+          applies('LocalTransparencyModifier'));
+      if (Transparency !== undefined && applies('Transparency')) {
+        obj.userData.transparency = Transparency;
+      }
+      if (
+        LocalTransparencyModifier !== undefined &&
+        applies('LocalTransparencyModifier')
+      ) {
+        obj.userData.localTransparencyModifier = LocalTransparencyModifier;
+      }
+      const effectiveOpacity = THREE.MathUtils.clamp(
+        (1 - ((obj.userData.transparency as number | undefined) ?? Transparency ?? 0)) *
+          (1 -
+            ((obj.userData.localTransparencyModifier as number | undefined) ??
+              LocalTransparencyModifier ??
+              0)),
+        0,
+        1,
+      );
+      // Promosi instanced -> Mesh individu bila perubahan tidak bisa
+      // diekspresikan per-instance: opacity slot tidak ada, dan
+      // instanceColor tidak mengubah emissive grup.
+      const instancedRef = obj.userData.instancedRef as InstancedRef | undefined;
+      if (instancedRef && obj instanceof THREE.Mesh) {
+        const handleMat = obj.material as THREE.MeshStandardMaterial;
+        const transparencyDiverges = opacityChanged
+          && Math.abs(effectiveOpacity - handleMat.opacity) > 1e-3;
+        const emissiveColorDiverges = Color !== undefined && applies('Color')
+          && emissiveActive(handleMat);
+        if (transparencyDiverges || emissiveColorDiverges) {
+          obj = promoteInstanced(scene, objectsById, entry.id, obj);
+        }
+      }
+      const ref = obj.userData.instancedRef as InstancedRef | undefined;
       if (CFrame && applies('CFrame')) {
         const matrix = cframeToMatrix4({
           position: CFrame.position, rotation: CFrame.rotation,
@@ -454,24 +859,38 @@ export function applyDirtyToScene(
           obj.scale.set(Size[0] / base.x, Size[1] / base.y, Size[2] / base.z);
         }
       }
+      if (ref && ((CFrame && applies('CFrame')) || (Size && applies('Size')))) {
+        writeInstanceMatrix(ref, obj);
+      }
       if (
         (Color !== undefined && applies('Color')) ||
-        (Transparency !== undefined && applies('Transparency'))
+        opacityChanged
       ) {
-        obj.traverse((child) => {
-          if (!(child instanceof THREE.Mesh)) return;
-          const mat = child.material as THREE.MeshStandardMaterial;
-          if (!mat || !('color' in mat)) return;
-          if (Color && applies('Color')) {
-            mat.color.setRGB(Color[0], Color[1], Color[2], THREE.SRGBColorSpace);
-            if (mat.emissiveIntensity > 0) mat.emissive.copy(mat.color);
-          }
-          if (Transparency !== undefined && applies('Transparency')) {
-            mat.opacity = THREE.MathUtils.clamp(1 - Transparency, 0, 1);
-            mat.transparent = mat.opacity < 1;
-          }
-          mat.needsUpdate = true;
-        });
+        if (ref && Color && applies('Color')) {
+          // Warna per-instance; material handle ikut disinkronkan
+          // agar promosi berikutnya membawa warna terakhir.
+          const color = new THREE.Color().setRGB(Color[0], Color[1], Color[2], THREE.SRGBColorSpace);
+          ref.mesh.setColorAt(ref.index, color);
+          if (ref.mesh.instanceColor) ref.mesh.instanceColor.needsUpdate = true;
+          const handleMat = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
+          if (handleMat && 'color' in handleMat) handleMat.color.copy(color);
+        } else {
+          obj.traverse((child) => {
+            if (!(child instanceof THREE.Mesh)) return;
+            const mat = child.material as THREE.MeshStandardMaterial;
+            if (!mat || !('color' in mat)) return;
+            if (Color && applies('Color')) {
+              mat.color.setRGB(Color[0], Color[1], Color[2], THREE.SRGBColorSpace);
+              if (emissiveActive(mat)) mat.emissive.copy(mat.color);
+            }
+            if (opacityChanged) {
+              mat.opacity = effectiveOpacity;
+              mat.transparent = mat.opacity < 1;
+              mat.depthWrite = mat.opacity >= 1;
+            }
+            mat.needsUpdate = true;
+          });
+        }
       }
       applied++;
     }

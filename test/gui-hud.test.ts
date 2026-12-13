@@ -947,3 +947,94 @@ describe('T09 Dot PR#9 fix loop 2 (cross-context)', () => {
       el(hud, billboardId!).style.display === 'none').toBe(true);
   });
 });
+
+describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
+  it('gradient CSS dari ColorSequence+Rotation, CanvasGroup opacity, UIScale transform, FredokaOne', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const snapshot: GuiSnapshot = {
+      screen: [
+        node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+          node('frame', 'Frame', 'StartFrame', {
+            Size: udim2(1, 0, 1, 0), Visible: true,
+            BackgroundColor3: color(0.35, 0.75, 0.47),
+            BackgroundTransparency: 0, BorderSizePixel: 0,
+          }, [
+            node('grad', 'UIGradient', 'Grad', {
+              // [time,r,g,b] x3 seperti encodeGuiValue Luau.
+              Color: {
+                __t: 'ColorSequence',
+                v: [0, 80 / 255, 200 / 255, 235 / 255,
+                  0.55, 110 / 255, 215 / 255, 140 / 255,
+                  1, 250 / 255, 225 / 255, 130 / 255],
+              },
+              Transparency: { __t: 'NumberSequence', v: [0, 0, 0, 1, 0, 0] },
+              Rotation: 90, Enabled: true,
+            }),
+          ]),
+          node('group', 'CanvasGroup', 'Group', {
+            Position: udim2(1, -162, 0, 108), Size: udim2(0, 150, 0, 52),
+            Visible: true, BackgroundTransparency: 1,
+            GroupTransparency: 0.25, BorderSizePixel: 0,
+          }, [
+            node('label', 'TextLabel', 'Label', {
+              Text: 'Desa Hijau Asri', Size: udim2(1, 0, 0, 40),
+              Visible: true, BackgroundTransparency: 1,
+              Font: enumV('FredokaOne'), TextScaled: true,
+              TextStrokeTransparency: 0.55,
+              TextStrokeColor3: color(0, 0, 0),
+              TextColor3: color(1, 1, 1),
+            }, [
+              node('scale', 'UIScale', 'Scale', { Scale: 0.8 }),
+            ]),
+          ]),
+        ]),
+      ],
+      world: [],
+    };
+    hud.update(snapshot, { width: 800, height: 600 });
+    const frame = el(hud, 'frame');
+    // Rotation 90 Roblox (atas->bawah) = CSS 180deg, 3 stop.
+    expect(frame.style.backgroundImage).toContain('linear-gradient(180deg');
+    expect(frame.style.backgroundImage).toContain('rgba(80,200,235,1) 0%');
+    expect(frame.style.backgroundImage).toContain('55%');
+    expect(frame.style.backgroundImage).toContain('rgba(250,225,130,1) 100%');
+    // Modifier tidak jadi kotak DOM sendiri.
+    expect(el(hud, 'grad').parent).toBeNull();
+    expect(el(hud, 'scale').parent).toBeNull();
+    const group = el(hud, 'group');
+    expect(group.style.opacity).toBe('0.75');
+    expect(group.style.display).toBe('flex');
+    const label = el(hud, 'label');
+    expect(label.parent).toBe(group);
+    expect(label.style.transform).toContain('scale(0.8)');
+    expect(label.style.fontFamily).toContain('Fredoka One');
+    expect(label.style.textShadow).toContain('rgba(0,0,0,0.449');
+    // TextScaled: font mengecil mengikuti kotak 150x40, bukan 14px pas.
+    const fontSize = Number.parseFloat(label.style.fontSize ?? '');
+    expect(fontSize).toBeGreaterThan(8);
+    expect(fontSize).toBeLessThan(40);
+    expect(label.textContent).toBe('Desa Hijau Asri');
+  });
+
+  it('UIGradient Enabled=false dan tanpa gradient: backgroundImage bersih', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    hud.update({
+      screen: [node('g', 'ScreenGui', 'G', { Enabled: true }, [
+        node('f', 'Frame', 'F', {
+          Size: udim2(0, 100, 0, 100), Visible: true,
+          BackgroundColor3: color(1, 0, 0), BackgroundTransparency: 0,
+        }, [
+          node('grad', 'UIGradient', 'Grad', {
+            Color: { __t: 'ColorSequence', v: [0, 1, 0, 0, 1, 0, 0, 1] },
+            Rotation: 0, Enabled: false,
+          }),
+        ]),
+      ])],
+      world: [],
+    }, { width: 400, height: 300 });
+    expect(el(hud, 'f').style.backgroundImage).toBe('');
+    expect(el(hud, 'f').style.backgroundColor).toContain('255,0,0');
+  });
+});

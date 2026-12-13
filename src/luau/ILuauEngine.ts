@@ -32,6 +32,15 @@ export type HostFunction = (...args: never[]) => unknown;
 /** Callback Luau yang disimpan JS, bisa dipanggil di tick/frame lain. */
 export type LuauCallback = (...args: unknown[]) => Promise<unknown[]>;
 
+/**
+ * Fungsi Luau mentah hasil compile chunk `return function(...) ... end`.
+ * Berbeda dari LuauCallback (wrapper JS async), nilai ini bisa
+ * diserahkan kembali ke Luau sebagai function asli (T11: registrasi
+ * script bundle per-script supaya syntax error satu script tidak
+ * membunuh chunk bootstrap DataModel).
+ */
+export type LuauFunction = (...args: unknown[]) => unknown;
+
 export interface LuauEngineOptions {
   hostFunctions?: Record<string, HostFunction>;
   onOutput?: OutputSink;
@@ -55,5 +64,12 @@ export interface ILuauEngine {
    * mengembalikan [] — callback lain tidak terpengaruh.
    */
   captureCallback(source: string, chunkName: string): Promise<LuauCallback>;
+  /**
+   * Compile chunk yang mengembalikan satu function Luau dan kembalikan
+   * function mentahnya (bisa diteruskan lagi ke Luau). Error compile
+   * masuk Output level 'error' lalu melempar TypeError — pemanggil
+   * per-script menangkapnya dan melanjutkan script lain (T11).
+   */
+  compileFunction(source: string, chunkName: string): Promise<LuauFunction>;
   destroy(): void;
 }

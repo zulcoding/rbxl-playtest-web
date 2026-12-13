@@ -3,7 +3,8 @@ import * as THREE from 'three';
 import { cframeToMatrix4 } from '../src/render/typed';
 import { geometryExtents, geometryForShape, wedgeGeometry } from '../src/render/geometry';
 import { MATERIAL_PROXIES, materialForInstance } from '../src/render/materials';
-import { buildScene } from '../src/render/scene';
+import { applyDirtyToScene, buildScene, type InstancedRef } from '../src/render/scene';
+import type { DirtyEntry } from '../src/luau/DataModel';
 import type { BundleInstance, PlaytestBundle } from '../src/bundle/validateBundle';
 import fixture from './fixtures/renderer-fixture-bundle.json';
 import spikegame from './fixtures/spikegame-bundle.json';
@@ -153,9 +154,10 @@ describe('buildScene counting + warnings (fixture)', () => {
     expect(codes).toContain('mesh-placeholder');
     expect(codes).toContain('terrain-proxy');
     expect(codes).toContain('unsupported-class'); // WeldConstraint + ParticleEmitter
-    // Explicit CFrames: parts are NOT stacked at origin.
+    // Explicit CFrames: parts are NOT stacked at origin. Instanced
+    // parts live in objectsById as handles (not scene children, T11).
     const names = new Map<string, THREE.Vector3>();
-    built.scene.traverse((o) => { if (o.userData.instanceId) names.set(o.name, o.position.clone()); });
+    for (const o of built.objectsById.values()) names.set(o.name, o.position.clone());
     expect(names.get('CoinPad')!.x).toBe(-20);
     expect(names.get('ShapeBall')!.x).toBe(-17);
     expect(names.get('StarMesh')!.x).toBe(23);
@@ -270,5 +272,201 @@ describe('buildScene counting + warnings (fixture)', () => {
     expect(r.rendered + r.fallback + r.nonRendered).toBe(r.total);
     expect(r.warnings.map((w) => w.code)).toContain('cframe-position-unverified');
     expect(r.warnings.map((w) => w.code)).toContain('unsupported-class');
+  });
+});
+
+describe('T11 instancing + offset-bundle centering', () => {
+  const part = (
+    id: string, name: string, pos: [number, number, number],
+    extra: Record<string, unknown> = {}, className = 'Part',
+  ): BundleInstance => ({
+    id, className, name, parentId: 'game',
+    properties: {
+      Size: { $type: 'Vector3', value: [2, 2, 2] },
+      CFrame: { $type: 'CFrame', value: { position: pos, rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+      ...extra,
+    },
+  });
+  const mkBundle = (instances: BundleInstance[], extra: Partial<PlaytestBundle> = {}): PlaytestBundle => ({
+    schemaVersion: 1,
+    meta: { gameName: 'T11', exportedAt: '1970-01-01T00:00:00Z', exporterVersion: 't' },
+    instances: [
+      { id: 'game', className: 'DataModel', name: 'DataModel', parentId: null },
+      ...instances,
+    ],
+    scripts: [], assets: [], ...extra,
+  });
+  const dirty = (id: string, props: DirtyEntry['props'], changed: string[]): DirtyEntry => ({
+    id, className: 'Part', name: id, parentId: 'game', destroyed: false,
+    characterPart: false, inWorkspace: true, positionChanged: changed.includes('CFrame'),
+    changed, gui: false, props,
+  });
+  const mat = (name: string) => ({ $type: 'Enum', value: { enum: 'Material', name } });
+  const col = (r: number, g: number, b: number) => ({ $type: 'Color3', value: [r, g, b] });
+
+  it('many-part bundle: draw calls << part count, counts still sum', () => {
+    const instances: BundleInstance[] = [];
+    const materials = ['Grass', 'Wood', 'Slate', 'SmoothPlastic', 'Neon'];
+    for (let i = 0; i < 600; i++) {
+      const kind = i % 4;
+      instances.push(part(`game/p${i}`, `P${i}`,
+        [900 + (i % 30) * 4, 10 + (i % 5), -110 + Math.floor(i / 30) * 4],
+        {
+          Material: mat(materials[i % materials.length]!),
+          Color: col([1, 0.2, 0.4, 0.9][i % 4]!, [0.3, 0.8, 0.4, 0.9][i % 4]!, [0.2, 0.3, 0.9, 0.1][i % 4]!),
+          CastShadow: i % 3 !== 0,
+          ...(kind === 1 ? { Shape: { $type: 'Enum', value: { enum: 'PartType', name: 'Ball' } } } : {}),
+          ...(kind === 2 ? { Shape: { $type: 'Enum', value: { enum: 'PartType', name: 'Cylinder' } } } : {}),
+          ...(i % 11 === 0 ? { Transparency: 0.5 } : {}),
+        },
+        kind === 3 ? 'WedgePart' : 'Part'));
+    }
+    const built = buildScene(mkBundle(instances));
+    const r = built.report;
+    expect(r.rendered + r.fallback + r.nonRendered).toBe(r.total);
+    expect(r.instancedParts).toBe(600);
+    expect(r.instancedGroups).toBeGreaterThan(0);
+    expect(r.instancedGroups).toBeLessThan(100);
+    // Sky + groups only; nowhere near one draw per part.
+    expect(r.drawCallsApprox).toBeLessThan(110);
+    expect(r.drawCallsApprox).toBeLessThan(r.instancedParts / 4);
+    let instancedMeshes = 0;
+    let slots = 0;
+    built.scene.traverse((o) => {
+      if (o instanceof THREE.InstancedMesh) { instancedMeshes++; slots += o.count; }
+    });
+    expect(instancedMeshes).toBe(r.instancedGroups);
+    expect(slots).toBe(600);
+    // Every part still addressable by id with its own position.
+    expect(built.objectsById.size).toBe(600);
+    expect(built.objectsById.get('game/p0')!.position.x).toBe(900);
+  });
+
+  it('dirty move/color/destroy on an instanced part writes its slot', () => {
+    const built = buildScene(mkBundle([
+      part('game/a', 'A', [900, 10, -100], { Material: mat('Wood'), Color: col(1, 0, 0) }),
+      part('game/b', 'B', [904, 10, -100], { Material: mat('Wood'), Color: col(0, 0, 1) }),
+    ]));
+    const handle = built.objectsById.get('game/a')!;
+    const ref = handle.userData.instancedRef as InstancedRef;
+    expect(ref).toBeDefined();
+    expect(handle.parent).toBeNull(); // handle, not a scene child
+
+    const applied = applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('game/a', {
+        CFrame: { position: [950, 30, -60], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+        Color: [0, 1, 0],
+      }, ['CFrame', 'Color']),
+    ]);
+    expect(applied).toBe(1);
+    expect(handle.position.toArray()).toEqual([950, 30, -60]);
+    const m = new THREE.Matrix4();
+    ref.mesh.getMatrixAt(ref.index, m);
+    expect(new THREE.Vector3().setFromMatrixPosition(m).toArray()).toEqual([950, 30, -60]);
+    const c = new THREE.Color();
+    ref.mesh.getColorAt(ref.index, c);
+    expect(c.g).toBeGreaterThan(c.r);
+    expect(c.g).toBeGreaterThan(c.b);
+    // Sibling slot untouched.
+    const other = built.objectsById.get('game/b')!.userData.instancedRef as InstancedRef;
+    const m2 = new THREE.Matrix4();
+    other.mesh.getMatrixAt(other.index, m2);
+    expect(new THREE.Vector3().setFromMatrixPosition(m2).x).toBe(904);
+
+    const appliedDestroy = applyDirtyToScene(built.scene, built.objectsById, [
+      { ...dirty('game/a', {}, ['Destroyed']), destroyed: true },
+    ]);
+    expect(appliedDestroy).toBe(1);
+    expect(built.objectsById.has('game/a')).toBe(false);
+    ref.mesh.getMatrixAt(ref.index, m);
+    expect(new THREE.Vector3().setFromMatrixScale(m).length()).toBe(0); // hidden slot
+    expect(ref.mesh.parent).toBe(built.scene); // group survives for siblings
+  });
+
+  it('dirty Transparency promotes instanced part to a real Mesh, transform preserved', () => {
+    const built = buildScene(mkBundle([
+      part('game/a', 'A', [900, 10, -100], { Material: mat('Wood') }),
+      part('game/b', 'B', [904, 10, -100], { Material: mat('Wood') }),
+    ]));
+    const ref = built.objectsById.get('game/a')!.userData.instancedRef as InstancedRef;
+    applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('game/a', {
+        CFrame: { position: [910, 12, -90], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+        Size: [4, 2, 6],
+        Transparency: 0.25,
+      }, ['CFrame', 'Size', 'Transparency']),
+    ]);
+    const obj = built.objectsById.get('game/a')!;
+    expect(obj).toBeInstanceOf(THREE.Mesh);
+    expect(obj.parent).toBe(built.scene);
+    expect(obj.userData.instancedRef).toBeUndefined();
+    expect(obj.position.toArray()).toEqual([910, 12, -90]);
+    expect(obj.scale.toArray()).toEqual([2, 1, 3]); // Size/baseSize ratio kept
+    const material = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
+    expect(material.opacity).toBeCloseTo(0.75);
+    expect(material.transparent).toBe(true);
+    const m = new THREE.Matrix4();
+    ref.mesh.getMatrixAt(ref.index, m);
+    expect(new THREE.Vector3().setFromMatrixScale(m).length()).toBe(0); // slot hidden
+  });
+
+  it('terrain without height data: no fake plane/grid, warning + counts intact', () => {
+    const built = buildScene(mkBundle([
+      { id: 'game/terrain', className: 'Terrain', name: 'Terrain', parentId: 'game' },
+      part('game/a', 'A', [900, 10, -100]),
+    ]));
+    const r = built.report;
+    expect(r.rendered + r.fallback + r.nonRendered).toBe(r.total);
+    expect(r.warnings.map((w) => w.code)).toContain('terrain-proxy');
+    expect(built.scene.getObjectByName('__terrainProxy')).toBeUndefined();
+    let lineSegments = 0;
+    built.scene.traverse((o) => { if (o instanceof THREE.LineSegments) lineSegments++; });
+    expect(lineSegments).toBe(0);
+  });
+
+  it('terrain with heights: plane at data bounds, no grid above ground', async () => {
+    const built = buildScene(bundle, {
+      loadMeshObject: async () => new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)),
+    });
+    await built.ready;
+    const proxy = built.scene.getObjectByName('__terrainProxy');
+    expect(proxy).toBeDefined();
+    let lineSegments = 0;
+    built.scene.traverse((o) => { if (o instanceof THREE.LineSegments) lineSegments++; });
+    expect(lineSegments).toBe(0); // grid removed
+    const ground = proxy!.children[0] as THREE.Mesh;
+    expect(ground.position.x).toBeCloseTo(0); // fixture bounds -34..34
+    expect(ground.position.y).toBeLessThanOrEqual(0);
+    expect((ground.material as THREE.MeshStandardMaterial).depthWrite).toBe(true);
+  });
+
+  it('sky/fog/shadow centered on offset bundle, shadow frustum capped', () => {
+    const instances: BundleInstance[] = [];
+    for (let i = 0; i < 40; i++) {
+      instances.push(part(`game/p${i}`, `P${i}`,
+        [900 + (i % 8) * 10, 10, -110 + Math.floor(i / 8) * 10]));
+    }
+    // Stray far part must not drag the center away from the village.
+    instances.push(part('game/stray', 'Stray', [881, 0, -567]));
+    const built = buildScene(mkBundle(instances));
+    const sky = built.scene.getObjectByName('__skyGradient') as THREE.Mesh;
+    expect(sky).toBeDefined();
+    expect(Math.abs(sky.position.x - 935)).toBeLessThan(30);
+    expect(Math.abs(sky.position.z - (-90))).toBeLessThan(30);
+    const skyRadius = (sky.geometry as THREE.SphereGeometry).parameters.radius;
+    expect(skyRadius).toBeGreaterThanOrEqual(800);
+    // Village camera is inside the sky sphere.
+    expect(sky.position.distanceTo(new THREE.Vector3(921, 12, -99))).toBeLessThan(skyRadius);
+    expect(built.scene.userData.skyRadius).toBe(skyRadius);
+
+    let sun: THREE.DirectionalLight | undefined;
+    built.scene.traverse((o) => { if (o instanceof THREE.DirectionalLight) sun = o; });
+    expect(sun).toBeDefined();
+    expect(Math.abs(sun!.target.position.x - sky.position.x)).toBeLessThan(1);
+    expect(sun!.shadow.camera.right).toBeLessThanOrEqual(160);
+    expect(sun!.shadow.camera.right).toBeGreaterThanOrEqual(70);
+    const fog = built.scene.fog as THREE.Fog;
+    expect(fog.near).toBeGreaterThanOrEqual(180);
+    expect(fog.far).toBeGreaterThan(fog.near);
   });
 });

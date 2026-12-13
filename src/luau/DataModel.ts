@@ -24,9 +24,12 @@ import { Scheduler, type SchedulerStats } from './Scheduler';
  *
  * Kenapa chunk di-generate TS: luau-web tidak menyediakan
  * loadstring di dalam Luau, dan tabel JS yang dilewatkan ke Luau
- * mengindeks array dari 0. Jadi TS menyematkan literal bundle +
- * source ModuleScript/Script sebagai fungsi literal ke template
- * bootstrap. Tiap invokasi script/modul menerima local
+ * mengindeks array dari 0. Jadi TS menyematkan literal bundle ke
+ * template bootstrap. Source ModuleScript/Script dikompilasi
+ * PER-SCRIPT sebagai chunk terpisah (T11) lalu fungsi Luau-nya
+ * diregistrasi ke bootstrap: syntax error satu script tercatat di
+ * Output/telemetry/scriptErrors() dan tidak membunuh DataModel
+ * maupun script lain. Tiap invokasi script/modul menerima local
  * script/game/workspace/require/Instance/Enum sendiri.
  *
  * Host function __telemetry didaftarkan sekali saat engine dibuat
@@ -48,6 +51,14 @@ export interface DataModelOptions {
   hostFunctions?: Record<string, HostFunction>;
   onOutput?: OutputSink;
   onTelemetry?: (entry: TelemetryEntry) => void;
+}
+
+/** Script bundle yang gagal compile (T11 isolasi per-script). */
+export interface ScriptError {
+  context: ContextName;
+  instanceId: string;
+  runContext: string;
+  message: string;
 }
 
 /** Pesan Remote dari satu konteks ke konteks lain (T08). */
@@ -91,6 +102,7 @@ export interface DirtyEntry {
     Size?: [number, number, number];
     Color?: [number, number, number];
     Transparency?: number;
+    LocalTransparencyModifier?: number;
     CanCollide?: boolean;
     CanTouch?: boolean;
     WalkSpeed?: number;
@@ -220,9 +232,15 @@ export async function dispatchPromptTrigger(
   }
   const ok = await contexts.server.firePrompt(instanceId);
   if (!ok) return false;
-  await contexts.client.firePrompt(instanceId);
+  // TriggerEnded hanya ke konteks yang Triggered-nya benar-benar
+  // terkirim (Dot T10 nonblocking): salinan client yang gagal
+  // revalidasi (mis. prompt client sudah pindah/destroy) tidak
+  // menerima TriggerEnded yatim.
+  const clientOk = await contexts.client.firePrompt(instanceId);
   await contexts.server.firePromptPhase(instanceId, 'TriggerEnded');
-  await contexts.client.firePromptPhase(instanceId, 'TriggerEnded');
+  if (clientOk) {
+    await contexts.client.firePromptPhase(instanceId, 'TriggerEnded');
+  }
   return true;
 }
 
@@ -315,38 +333,21 @@ export function luauLiteral(value: unknown): string {
 }
 
 /**
- * Bungkus source script/modul jadi fungsi literal. Header mode
+ * Bungkus source script/modul jadi chunk `return function(...) ... end`
+ * yang dikompilasi terpisah per script (T11). Header mode
  * --!strict/--!nonstrict/--!nocheck hanya sah di baris pertama
- * chunk; di dalam fungsi harus dibuang (mode chunk bootstrap yang
- * berlaku). Urutan argumen harus sama dengan pemanggilan di
- * datamodel.luau (runScriptRecord/requireModule).
+ * chunk; di dalam fungsi harus dibuang. Urutan argumen harus sama
+ * dengan pemanggilan di datamodel.luau (runScriptRecord/requireModule).
  */
-function scriptFunction(source: string): string {
+function scriptChunk(source: string): string {
   const body = source.replace(
     /^--!(?:strict|nonstrict|nocheck)[^\n]*\n?/,
     '',
   );
   return (
-    'function(script, game, workspace, require, Instance, Enum, ' +
+    'return function(script, game, workspace, require, Instance, Enum, ' +
     `Vector3, CFrame, Color3, UDim, UDim2, BrickColor, TweenInfo)\n${body}\nend`
   );
-}
-
-function functionsTable(
-  bundle: PlaytestBundle,
-  runContext: 'module' | 'server' | 'client',
-): string {
-  const entries = bundle.scripts
-    .filter((script) =>
-      runContext === 'module'
-        ? script.runContext === 'module'
-        : script.runContext !== 'module',
-    )
-    .map(
-      (script) =>
-        `[${luauString(script.instanceId)}]=${scriptFunction(script.source)}`,
-    );
-  return `{${entries.join(',\n')}}`;
 }
 
 /** Generate chunk bootstrap DataModel untuk satu konteks. */
@@ -361,19 +362,9 @@ export function buildDataModelBootstrap(
       runContext,
     })),
   });
-  // Token diganti berurutan; source script disisipkan paling akhir
-  // supaya isi script tidak pernah ikut ter-scan penggantian token.
   return datamodelTemplate
     .replace('__RBXL_CONTEXT_NAME__', context)
-    .replace('__RBXL_BUNDLE_LITERAL__', bundleLiteral)
-    .replace(
-      '__RBXL_MODULE_FUNCTIONS__',
-      functionsTable(bundle, 'module'),
-    )
-    .replace(
-      '__RBXL_SCRIPT_FUNCTIONS__',
-      functionsTable(bundle, context),
-    );
+    .replace('__RBXL_BUNDLE_LITERAL__', bundleLiteral);
 }
 
 export class DataModelContext {
@@ -381,6 +372,7 @@ export class DataModelContext {
   readonly scheduler: Scheduler;
   readonly #dispatch: LuauCallback;
   readonly #telemetry: TelemetryEntry[] = [];
+  readonly #scriptErrors: ScriptError[] = [];
   /** Transport Remote dipasang PlaytestContexts; konteks tunggal
    *  tanpa pasangan mengantre di outbox (tidak terkirim). */
   remoteTransport: ((message: RemoteMessage) => void) | null = null;
@@ -451,6 +443,39 @@ export class DataModelContext {
       );
       const ctx = new DataModelContext(context, scheduler, dispatch, telemetry);
       remoteBox.ctx = ctx;
+      // T11 isolasi per-script: compile tiap ModuleScript + script
+      // konteks ini sebagai chunk terpisah. Yang gagal compile
+      // (syntax error) tercatat Output (engine) + telemetry +
+      // scriptErrors(), sourceFn-nya tidak terdaftar sehingga
+      // dilewati runner — DataModel dan script lain tetap jalan.
+      for (const script of bundle.scripts) {
+        if (script.runContext !== 'module' && script.runContext !== context) {
+          continue;
+        }
+        try {
+          const fn = await scheduler.engine.compileFunction(
+            scriptChunk(script.source),
+            script.instanceId,
+          );
+          await dispatch('registerScriptFn', script.instanceId, fn);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          ctx.#scriptErrors.push({
+            context,
+            instanceId: script.instanceId,
+            runContext: script.runContext,
+            message,
+          });
+          const entry: TelemetryEntry = {
+            context,
+            tier: 3,
+            api: `ScriptCompile:${script.instanceId}`,
+            detail: message,
+          };
+          telemetry.push(entry);
+          options.onTelemetry?.(entry);
+        }
+      }
       return ctx;
     } catch (err) {
       scheduler.destroy();
@@ -602,6 +627,20 @@ export class DataModelContext {
     return ok as boolean;
   }
 
+  /** Input fisik host -> UserInputService client (T11). */
+  async fireUserInput(
+    phase: 'InputBegan' | 'InputEnded' | 'InputChanged',
+    keyName: string,
+    inputTypeName: string,
+    x: number,
+    y: number,
+  ): Promise<boolean> {
+    const [ok] = await this.#dispatch(
+      'fireUserInput', phase, keyName, inputTypeName, x, y,
+    );
+    return ok as boolean;
+  }
+
   async getPropertyText(instanceId: string, property: string): Promise<string> {
     const [text] = await this.#dispatch('getPropertyText', instanceId, property);
     return String(text);
@@ -623,6 +662,11 @@ export class DataModelContext {
   /** Salinan daftar Missing API Telemetry konteks ini. */
   telemetry(): TelemetryEntry[] {
     return [...this.#telemetry];
+  }
+
+  /** Script bundle yang gagal compile di konteks ini (T11). */
+  scriptErrors(): ScriptError[] {
+    return [...this.#scriptErrors];
   }
 
   destroy(): void {
@@ -701,6 +745,10 @@ export class PlaytestContexts {
 
   telemetry(): TelemetryEntry[] {
     return [...this.server.telemetry(), ...this.client.telemetry()];
+  }
+
+  scriptErrors(): ScriptError[] {
+    return [...this.server.scriptErrors(), ...this.client.scriptErrors()];
   }
 
   destroy(): void {

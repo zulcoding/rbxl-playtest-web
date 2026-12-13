@@ -2,9 +2,12 @@
 --
 -- Satu chunk ini = satu konteks (server ATAU client). TS
 -- (src/luau/DataModel.ts) meng-generate chunk per konteks: literal
--- bundle + fungsi ModuleScript/Script tertanam (luau-web tidak punya
--- loadstring di dalam Luau, jadi source dikompilasi sebagai fungsi
--- literal; tiap invokasi dapat local script/game/require sendiri).
+-- bundle saja. Source ModuleScript/Script dikompilasi host PER-SCRIPT
+-- sebagai chunk terpisah lalu diregistrasi lewat dispatch
+-- "registerScriptFn" (T11): syntax error satu script (mis.
+-- dh-awanserver Desa) tercatat Output/telemetry dan tidak membunuh
+-- DataModel maupun script lain. Tiap invokasi dapat local
+-- script/game/require sendiri.
 -- Konteks server/client = dua LuauState terpisah dalam satu proses
 -- JS: tree, cache require, dan state script tidak berbagi apa pun.
 -- Jalur server<->client satu-satunya nanti RemoteEvent (T08).
@@ -23,8 +26,6 @@
 
 local CONTEXT_NAME = "__RBXL_CONTEXT_NAME__"
 local BUNDLE = __RBXL_BUNDLE_LITERAL__
-local MODULE_FNS = __RBXL_MODULE_FUNCTIONS__
-local SCRIPT_FNS = __RBXL_SCRIPT_FUNCTIONS__
 
 local SignalClass = Signal
 local SchedulerLib = Scheduler
@@ -32,6 +33,16 @@ local SchedulerLib = Scheduler
 local function failTier3(api, detail)
 	__telemetry(3, api, detail)
 	error(`[Tier3] {api}: {detail}`, 3)
+end
+
+-- Tier 2 (T11): stub kosmetik tercatat telemetry + return netral,
+-- tidak pernah error. Log sekali per kunci supaya stub yang
+-- dipanggil tiap frame (Sound:Play, Emit) tidak membanjiri panel.
+local tier2Logged = {}
+local function logTier2Once(key, api, detail)
+	if tier2Logged[key] then return end
+	tier2Logged[key] = true
+	__telemetry(2, api, detail)
 end
 
 -- Hierarki class (subset; class tak dikenal = turunan Instance) -----
@@ -66,6 +77,10 @@ local CLASS_PARENT = {
 	ModuleScript = "Instance",
 	RemoteEvent = "Instance",
 	RemoteFunction = "Instance",
+	BindableEvent = "Instance",
+	BindableFunction = "Instance",
+	Beam = "Instance",
+	ParticleEmitter = "Instance",
 	ProximityPrompt = "Instance",
 	ValueBase = "Instance",
 	IntValue = "ValueBase",
@@ -84,14 +99,18 @@ local CLASS_PARENT = {
 	SurfaceGui = "LayerCollector",
 	GuiObject = "GuiBase2d",
 	Frame = "GuiObject",
+	CanvasGroup = "GuiObject",
 	TextLabel = "GuiObject",
-	TextButton = "GuiObject",
+	GuiButton = "GuiObject",
+	TextButton = "GuiButton",
 	TextBox = "GuiObject",
 	ImageLabel = "GuiObject",
-	ImageButton = "GuiObject",
+	ImageButton = "GuiButton",
 	ScrollingFrame = "GuiObject",
 	ViewportFrame = "GuiObject",
 	UICorner = "Instance",
+	UIGradient = "Instance",
+	UIScale = "Instance",
 	UIStroke = "Instance",
 	UIPadding = "Instance",
 	UIGridStyleLayout = "Instance",
@@ -122,6 +141,10 @@ local CLASS_PARENT = {
 	TweenService = "Instance",
 	RunService = "Instance",
 	SoundService = "Instance",
+	DataStoreService = "Instance",
+	HttpService = "Instance",
+	ContentProvider = "Instance",
+	UserInputService = "Instance",
 }
 
 local function classChain(className)
@@ -154,6 +177,8 @@ for _, name in {
 	"Seat", "Model", "Folder", "Configuration", "Tool", "Humanoid",
 	"Camera", "Attachment", "Decal", "Texture", "Script", "LocalScript",
 	"ModuleScript", "RemoteEvent", "RemoteFunction", "ProximityPrompt",
+	"BindableEvent", "BindableFunction", "Beam", "ParticleEmitter",
+	"CanvasGroup", "UIGradient", "UIScale",
 	"IntValue", "NumberValue", "StringValue", "BoolValue", "ObjectValue",
 	"Color3Value", "Vector3Value", "CFrameValue", "BrickColorValue",
 	"ScreenGui", "BillboardGui", "SurfaceGui", "Frame", "TextLabel",
@@ -172,6 +197,11 @@ local SERVICES = {
 	"ServerStorage", "StarterGui", "StarterPlayer", "StarterPack",
 	"Lighting", "CollectionService", "TweenService", "RunService",
 	"SoundService",
+	-- T11 (audit script Desa gate26): DataStore mock in-memory,
+	-- HttpService JSON, ContentProvider stub, UserInputService
+	-- sinyal+props (wiring input host = main/coordinator).
+	"DataStoreService", "HttpService", "ContentProvider",
+	"UserInputService",
 }
 local SERVICE_SET = {}
 for _, name in SERVICES do
@@ -201,8 +231,20 @@ local ENUM_SUBSET = {
 		Foil = 1072, CorrodedMetal = 1040, Granite = 832, Slate = 800,
 		Sand = 1296, Fabric = 1312, Ice = 1536, ForceField = 1584 },
 	PartType = { Ball = 0, Block = 1, Cylinder = 2, Wedge = 3, CornerWedge = 4 },
-	KeyCode = { E = 101, F = 102, Q = 113, R = 114, Space = 32,
+	KeyCode = { A = 97, B = 98, C = 99, D = 100, E = 101, F = 102,
+		G = 103, H = 104, I = 105, J = 106, K = 107, L = 108, M = 109,
+		N = 110, O = 111, P = 112, Q = 113, R = 114, S = 115, T = 116,
+		U = 117, V = 118, W = 119, X = 120, Y = 121, Z = 122,
+		Space = 32, LeftShift = 304, RightShift = 303,
+		LeftControl = 306, RightControl = 305, LeftAlt = 308,
+		Tab = 9, Return = 13, Escape = 27, Backspace = 8,
+		Up = 273, Down = 274, Left = 276, Right = 275,
+		One = 49, Two = 50, Three = 51, Four = 52, Five = 53,
+		Six = 54, Seven = 55, Eight = 56, Nine = 57, Zero = 48,
+		Unknown = 0,
 		ButtonX = 1203, ButtonY = 1204, ButtonA = 1200, ButtonB = 1201 },
+	UserInputState = { Begin = 0, Change = 1, End = 2, Cancel = 3,
+		None = 4 },
 	EasingStyle = { Linear = 0, Sine = 1, Back = 2, Quad = 3, Quart = 4,
 		Quint = 5, Bounce = 6, Elastic = 7, Exponential = 8, Circular = 9, Cubic = 10 },
 	EasingDirection = { In = 0, Out = 1, InOut = 2 },
@@ -213,7 +255,17 @@ local ENUM_SUBSET = {
 	CameraType = { Fixed = 0, Attach = 1, Watch = 2, Track = 3, Follow = 4,
 		Custom = 5, Scriptable = 6, Orbital = 7 },
 	Font = { Legacy = 0, Arial = 1, ArialBold = 2, SourceSans = 3,
-		SourceSansBold = 4, Gotham = 16, GothamBold = 17, Code = 25 },
+		SourceSansBold = 4, Gotham = 16, GothamBold = 17, Code = 25,
+		GothamMedium = 18, Montserrat = 37, FredokaOne = 38,
+		Nunito = 39 },
+	UserInputType = { MouseButton1 = 0, MouseButton2 = 1,
+		MouseButton3 = 2, MouseWheel = 3, MouseMovement = 4,
+		Touch = 7, Keyboard = 8, Focus = 9, Gamepad1 = 12 },
+	CoreGuiType = { PlayerList = 0, Health = 1, Backpack = 2,
+		Chat = 3, All = 4, EmotesMenu = 5 },
+	RaycastFilterType = { Include = 0, Exclude = 1 },
+	AssetFetchStatus = { Success = 0, Failure = 1, Loading = 2,
+		TimedOut = 3, None = 4 },
 	AutomaticSize = { None = 0, X = 1, Y = 2, XY = 3 },
 	TextXAlignment = { Left = 0, Center = 1, Right = 2 },
 	TextYAlignment = { Top = 0, Center = 1, Bottom = 2 },
@@ -305,6 +357,26 @@ local function typedField(data, key)
 		elseif key == "RepeatCount" then return data.repeatCount
 		elseif key == "Reverses" then return data.reverses
 		elseif key == "DelayTime" then return data.delayTime end
+	elseif kind == "ColorSequence" or kind == "NumberSequence" then
+		-- Keypoints: array proxy keypoint (Time/Value[/Envelope]);
+		-- script Desa membaca beam.Color.Keypoints[1].Value.
+		if key == "Keypoints" then return data.keypoints end
+	elseif kind == "ColorSequenceKeypoint"
+		or kind == "NumberSequenceKeypoint" then
+		if key == "Time" then return data.time
+		elseif key == "Value" then return data.value
+		elseif key == "Envelope" then return data.envelope or 0 end
+	elseif kind == "RaycastParams" then
+		if key == "FilterType" then return data.filterType
+		elseif key == "FilterDescendantsInstances" then
+			return data.filterDescendants
+		elseif key == "IgnoreWater" then return data.ignoreWater
+		elseif key == "RespectCanCollide" then
+			return data.respectCanCollide
+		elseif key == "BruteForceAllSlow" then
+			return data.bruteForceAllSlow
+		elseif key == "CollisionGroup" then
+			return data.collisionGroup end
 	elseif kind == "EnumItem" then
 		if key == "Name" then return data.name
 		elseif key == "Value" then return data.value
@@ -317,8 +389,13 @@ local function typedEquals(a, b)
 	local da, db = typedData[a], typedData[b]
 	if da == nil or db == nil or da.kind ~= db.kind then return false end
 	for key, value in da do
-		if key == "r" then
+		if key == "r" and da.kind == "CFrame" then
 			for i = 1, 9 do if value[i] ~= db.r[i] then return false end end
+		elseif key == "keypoints" then
+			if #value ~= #db.keypoints then return false end
+			for i = 1, #value do
+				if value[i] ~= db.keypoints[i] then return false end
+			end
 		elseif key ~= "enumTypeProxy" and db[key] ~= value then
 			return false
 		end
@@ -427,6 +504,19 @@ local function typedArith(op, a, b)
 	if op == "mul" and kindA == "CFrame" and kindB == "Vector3" then
 		return cframePoint(a, b)
 	end
+	-- CFrame +/- Vector3 (T11: NPC warga Desa): translasi posisi,
+	-- rotasi tetap.
+	if kindA == "CFrame" and kindB == "Vector3"
+		and (op == "add" or op == "sub") then
+		local sign = op == "add" and 1 or -1
+		return makeTyped("CFrame", {
+			x = da.x + sign * db.x, y = da.y + sign * db.y,
+			z = da.z + sign * db.z, r = table.clone(da.r),
+		})
+	end
+	if op == "add" and kindA == "Vector3" and kindB == "CFrame" then
+		return typedArith("add", b, a)
+	end
 	if kindA == "Vector3" and kindB == "Vector3" then
 		if op == "add" then return makeTyped("Vector3", { x = da.x + db.x, y = da.y + db.y, z = da.z + db.z })
 		elseif op == "sub" then return makeTyped("Vector3", { x = da.x - db.x, y = da.y - db.y, z = da.z - db.z })
@@ -468,7 +558,43 @@ makeTyped = function(kind, data)
 			if methods ~= nil and methods[key] ~= nil then return methods[key] end
 			failTier3(`{kind}.{tostring(key)}`, "datatype member di luar subset T08")
 		end,
-		__newindex = function() error(`{kind} is read-only`, 2) end,
+		__newindex = function(_, key, value)
+			-- RaycastParams satu-satunya datatype mutable (T11):
+			-- script meng-set FilterType/FilterDescendantsInstances
+			-- sesudah .new(). Field lain tetap read-only.
+			if kind == "RaycastParams" then
+				if key == "FilterType" then
+					local d = type(value) == "table"
+						and typedData[value] or nil
+					if d == nil or d.kind ~= "EnumItem"
+						or d.enumName ~= "RaycastFilterType" then
+						error("RaycastParams.FilterType harus "
+							.. "Enum.RaycastFilterType", 2)
+					end
+					data.filterType = value
+					return
+				elseif key == "FilterDescendantsInstances" then
+					if type(value) ~= "table" then
+						error("RaycastParams.FilterDescendantsInstances"
+							.. " harus tabel Instance", 2)
+					end
+					data.filterDescendants = value
+					return
+				elseif key == "IgnoreWater"
+					or key == "RespectCanCollide"
+					or key == "BruteForceAllSlow" then
+					local field = key == "IgnoreWater" and "ignoreWater"
+						or key == "RespectCanCollide"
+						and "respectCanCollide" or "bruteForceAllSlow"
+					data[field] = value == true
+					return
+				elseif key == "CollisionGroup" then
+					data.collisionGroup = tostring(value)
+					return
+				end
+			end
+			error(`{kind} is read-only`, 2)
+		end,
 		__eq = typedEquals,
 		__add = function(a, b) return typedArith("add", a, b) end,
 		__sub = function(a, b) return typedArith("sub", a, b) end,
@@ -495,7 +621,10 @@ makeTyped = function(kind, data)
 			elseif kind == "NumberRange" then return `{d.min} {d.max}`
 			elseif kind == "Rect" then return `{d.minx}, {d.miny}, {d.maxx}, {d.maxy}`
 			elseif kind == "EnumItem" then return `Enum.{d.enumName}.{d.name}`
-			elseif kind == "TweenInfo" then return `TweenInfo({d.time})` end
+			elseif kind == "TweenInfo" then return `TweenInfo({d.time})`
+			elseif kind == "ColorSequence"
+				or kind == "NumberSequence" then
+				return `{kind}({#d.keypoints} keypoints)` end
 			return kind
 		end,
 		__metatable = "The metatable is locked",
@@ -689,6 +818,24 @@ local function decodeTyped(value)
 	elseif kind == "Rect" then
 		return makeTyped("Rect", { minx = v.min[1], miny = v.min[2],
 			maxx = v.max[1], maxy = v.max[2] })
+	elseif kind == "ColorSequence" then
+		local keypoints = {}
+		for _, kp in v do
+			table.insert(keypoints, makeTyped("ColorSequenceKeypoint", {
+				time = kp[1],
+				value = makeTyped("Color3",
+					{ r = kp[2][1], g = kp[2][2], b = kp[2][3] }),
+			}))
+		end
+		return makeTyped("ColorSequence", { keypoints = keypoints })
+	elseif kind == "NumberSequence" then
+		local keypoints = {}
+		for _, kp in v do
+			table.insert(keypoints, makeTyped("NumberSequenceKeypoint", {
+				time = kp[1], value = kp[2], envelope = kp[3] or 0,
+			}))
+		end
+		return makeTyped("NumberSequence", { keypoints = keypoints })
 	elseif kind == "Ref" then
 		return { __refId = v }
 	end
@@ -731,6 +878,12 @@ local IDENTITY_CFRAME = TV("CFrame", {
 	position = { 0, 0, 0 },
 	rotation = { 1, 0, 0, 0, 1, 0, 0, 0, 1 },
 })
+-- Default sequence (T11): format decodeTyped ColorSequence =
+-- { {time, {r,g,b}}, ... }, NumberSequence = { {time, value, env} }.
+local WHITE_COLOR_SEQUENCE = TV("ColorSequence",
+	{ { 0, { 1, 1, 1 } }, { 1, { 1, 1, 1 } } })
+local ZERO_NUMBER_SEQUENCE = TV("NumberSequence",
+	{ { 0, 0, 0 }, { 1, 0, 0 } })
 
 local PROPERTY_SCHEMA = {
 	Instance = {
@@ -744,6 +897,9 @@ local PROPERTY_SCHEMA = {
 		BrickColor = P("BrickColor", TV("BrickColor", 194)),
 		Material = P("Enum", TV("Enum", { enum = "Material", name = "Plastic" })),
 		Transparency = P("number", 0),
+		-- T11: fade lokal per-client (rak quest Desa); visual
+		-- di renderer host, di sini skema + dirty saja.
+		LocalTransparencyModifier = P("number", 0),
 		Reflectance = P("number", 0),
 		Anchored = P("boolean", false),
 		CanCollide = P("boolean", true),
@@ -902,6 +1058,8 @@ local PROPERTY_SCHEMA = {
 		RichText = P("boolean", false),
 		LineHeight = P("number", 1),
 		TextTransparency = P("number", 0),
+		TextStrokeTransparency = P("number", 1),
+		TextStrokeColor3 = P("Color3", TV("Color3", { 0, 0, 0 })),
 	},
 	TextButton = {
 		Text = P("string", "Button"),
@@ -917,6 +1075,8 @@ local PROPERTY_SCHEMA = {
 		RichText = P("boolean", false),
 		LineHeight = P("number", 1),
 		TextTransparency = P("number", 0),
+		TextStrokeTransparency = P("number", 1),
+		TextStrokeColor3 = P("Color3", TV("Color3", { 0, 0, 0 })),
 	},
 	TextBox = {
 		Text = P("string", ""),
@@ -1005,6 +1165,10 @@ local PROPERTY_SCHEMA = {
 		SoundId = P("string", ""),
 		Looped = P("boolean", false),
 		Playing = P("boolean", false),
+		-- T11 stub: aset audio tidak dimuat; safePlay script
+		-- mengecek IsLoaded/TimeLength sebelum Play.
+		IsLoaded = P("boolean", false),
+		TimeLength = P("number", 0),
 		TimePosition = P("number", 0),
 	},
 	PointLight = {
@@ -1085,12 +1249,95 @@ local PROPERTY_SCHEMA = {
 	},
 	DataModel = {
 		PlaceId = P("number", 0),
+		PlaceVersion = P("number", 0),
 		GameId = P("number", 0),
 		JobId = P("string", ""),
 	},
 	Team = {
 		TeamColor = P("BrickColor", TV("BrickColor", 194)),
 		AutoAssignable = P("boolean", true),
+	},
+	-- T11: class kosmetik audit Desa. Color/Transparency/Size
+	-- sequence bertipe "any" toleran (ColorSequence/NumberSequence/
+	-- Color3) — snapshot GUI meng-encode ketiganya, DomHud render
+	-- gradient; Beam/ParticleEmitter visual Tier 2 (tidak dirender).
+	Beam = {
+		Attachment0 = P("Ref", nil),
+		Attachment1 = P("Ref", nil),
+		Width0 = P("number", 1),
+		Width1 = P("number", 1),
+		Color = P("any", WHITE_COLOR_SEQUENCE),
+		Transparency = P("any", ZERO_NUMBER_SEQUENCE),
+		FaceCamera = P("boolean", false),
+		Enabled = P("boolean", true),
+		Texture = P("string", ""),
+		TextureLength = P("number", 1),
+		TextureSpeed = P("number", 1),
+		Segments = P("number", 10),
+		CurveSize0 = P("number", 0),
+		CurveSize1 = P("number", 0),
+		LightEmission = P("number", 0),
+		LightInfluence = P("number", 1),
+		ZOffset = P("number", 0),
+	},
+	ParticleEmitter = {
+		Rate = P("number", 20),
+		Lifetime = P("NumberRange",
+			TV("NumberRange", { min = 5, max = 10 })),
+		Speed = P("NumberRange", TV("NumberRange", { min = 5, max = 5 })),
+		SpreadAngle = P("Vector2", TV("Vector2", { 0, 0 })),
+		Enabled = P("boolean", true),
+		Texture = P("string", ""),
+		Color = P("any", WHITE_COLOR_SEQUENCE),
+		Size = P("any", TV("NumberSequence",
+			{ { 0, 1, 0 }, { 1, 1, 0 } })),
+		Transparency = P("any", ZERO_NUMBER_SEQUENCE),
+		Rotation = P("NumberRange",
+			TV("NumberRange", { min = 0, max = 0 })),
+		RotSpeed = P("NumberRange",
+			TV("NumberRange", { min = 0, max = 0 })),
+		Acceleration = P("Vector3", TV("Vector3", { 0, 0, 0 })),
+		Drag = P("number", 0),
+		LockedToPart = P("boolean", false),
+		LightEmission = P("number", 0),
+		LightInfluence = P("number", 1),
+		ZOffset = P("number", 0),
+		VelocityInheritance = P("number", 0),
+		EmissionDirection = P("Enum",
+			TV("Enum", { enum = "NormalId", name = "Top" })),
+	},
+	UIGradient = {
+		Color = P("any", WHITE_COLOR_SEQUENCE),
+		Transparency = P("any", ZERO_NUMBER_SEQUENCE),
+		Rotation = P("number", 0),
+		Enabled = P("boolean", true),
+		Offset = P("Vector2", TV("Vector2", { 0, 0 })),
+	},
+	UIScale = {
+		Scale = P("number", 1),
+	},
+	CanvasGroup = {
+		GroupTransparency = P("number", 0),
+		GroupColor3 = P("Color3", TV("Color3", { 1, 1, 1 })),
+	},
+	ScrollingFrame = {
+		CanvasSize = P("UDim2", TV("UDim2", { 0, 0, 0, 0 })),
+		CanvasPosition = P("Vector2", TV("Vector2", { 0, 0 })),
+		ScrollBarThickness = P("number", 12),
+		ScrollingEnabled = P("boolean", true),
+		AutomaticCanvasSize = P("Enum",
+			TV("Enum", { enum = "AutomaticSize", name = "None" })),
+	},
+	UserInputService = {
+		-- T11: props statis desktop; sinyal InputBegan/Ended/
+		-- Changed di-fire host lewat dispatch fireUserInput.
+		TouchEnabled = P("boolean", false),
+		KeyboardEnabled = P("boolean", true),
+		MouseEnabled = P("boolean", true),
+		GamepadEnabled = P("boolean", false),
+		AccelerometerEnabled = P("boolean", false),
+		GyroscopeEnabled = P("boolean", false),
+		VREnabled = P("boolean", false),
 	},
 }
 
@@ -1127,8 +1374,6 @@ local NOT_YET = {
 	},
 	BaseScript = { Source = "Script.Source (tidak terbaca runtime)" },
 	ModuleScript = { Source = "ModuleScript.Source (tidak terbaca runtime)" },
-	Sound = { Play = "Sound:Play (Tier 2 stub belum T07)", Stop = "Sound:Stop (Tier 2 stub belum T07)" },
-	Workspace = { Raycast = "Workspace:Raycast (Tier 2/3, audit T11)" },
 }
 
 local function notYetLabel(className, key)
@@ -1144,6 +1389,18 @@ end
 -- Record instance + proxy ---------------------------------------------
 
 local recordsById = {}
+-- Registry hidup untuk snapshot host (T11 perf): promptSnapshot /
+-- guiSnapshot tidak lagi memindai 9630 record tiap refresh.
+local promptRecords = {}
+local worldGuiRecords = {}
+local function registerLiveRecord(record)
+	if record.className == "ProximityPrompt" then
+		promptRecords[record] = true
+	elseif record.className == "BillboardGui"
+		or record.className == "SurfaceGui" then
+		worldGuiRecords[record] = true
+	end
+end
 local proxyToRecord = {}
 local liveCount = 0
 local runtimeCounter = 0
@@ -1174,6 +1431,13 @@ local EVENT_NAMES = {
 	MoveToFinished = true, Touched = true, TouchEnded = true,
 	MouseButton1Click = true, MouseButton1Down = true,
 	MouseButton1Up = true, Activated = true,
+	-- T11: RunService frame signals (di-fire __tweenStep),
+	-- BindableEvent.Event, input (UserInputService + GuiObject;
+	-- host belum me-wire input fisik, sinyal connectable saja).
+	Heartbeat = true, RenderStepped = true, Stepped = true,
+	Event = true,
+	InputBegan = true, InputEnded = true, InputChanged = true,
+	MouseEnter = true, MouseLeave = true, MouseMoved = true,
 }
 local EVENT_CLASS = {
 	Died = "Humanoid", CharacterAdded = "Player",
@@ -1187,14 +1451,21 @@ local EVENT_CLASS = {
 	Touched = "BasePart", TouchEnded = "BasePart",
 	MouseButton1Click = "GuiButton", MouseButton1Down = "GuiButton",
 	MouseButton1Up = "GuiButton", Activated = "GuiButton",
+	Heartbeat = "RunService", RenderStepped = "RunService",
+	Stepped = "RunService", Event = "BindableEvent",
 }
 local function eventAllowed(record, key)
 	if not EVENT_NAMES[key] then return false end
-	local cls = EVENT_CLASS[key]
-	if cls == "GuiButton" then
-		return record.className == "TextButton"
-			or record.className == "ImageButton"
+	if key == "InputBegan" or key == "InputEnded"
+		or key == "InputChanged" then
+		return record.className == "UserInputService"
+			or isAClass(record.className, "GuiObject")
 	end
+	if key == "MouseEnter" or key == "MouseLeave"
+		or key == "MouseMoved" then
+		return isAClass(record.className, "GuiObject")
+	end
+	local cls = EVENT_CLASS[key]
 	return cls == nil or isAClass(record.className, cls)
 end
 
@@ -1278,6 +1549,11 @@ end
 -- Origin flag: tulis dari controller/avatar host (suppressDirty>0)
 -- tidak masuk antrean, jadi tidak ada echo flush.
 local dirtySet = {}
+-- State input fisik host (T11 UserInputService): diisi dispatch
+-- fireUserInput dari main.ts, dibaca IsKeyDown/GetMouseLocation.
+local keysDown = {}
+local mouseButtonsDown = {}
+local mousePosition = { x = 0, y = 0 }
 local dirtyOrder = {}
 local suppressDirty = 0
 -- Antrean Humanoid:MoveTo (T10): script hanya mencatat niat;
@@ -1296,7 +1572,8 @@ local resetGuiOnSpawn -- forward T09, diisi blok PlayerGui
 local runLocalScriptsIn -- forward T09, diisi runner script
 local DIRTY_KEYS = {
 	CFrame = true, Position = true, Size = true, Color = true,
-	Transparency = true, CanCollide = true, CanTouch = true,
+	Transparency = true, LocalTransparencyModifier = true,
+	CanCollide = true, CanTouch = true,
 	WalkSpeed = true, JumpHeight = true, Health = true,
 	-- Ancestry/destroy eksplisit (Dot PR#9 loop 2): host merge
 	-- per-property dari daftar `changed`, jadi Parent/Destroyed
@@ -1317,6 +1594,7 @@ local GUI_CLASSES = {
 	ImageLabel = true, ImageButton = true, ScrollingFrame = true,
 	CanvasGroup = true, UICorner = true, UIStroke = true,
 	UIPadding = true, UIListLayout = true, UIGridLayout = true,
+	UIGradient = true, UIScale = true,
 }
 local function isGuiClass(className)
 	return GUI_CLASSES[className] == true
@@ -1469,6 +1747,23 @@ local function setPropertyValue(record, key, value)
 	record.properties[key] = value
 	markDirty(record, key)
 	firePropertyChanged(record, key, value)
+	if (key == "Size" or key == "Position" or key == "AnchorPoint")
+		and isGuiClass(record.className) then
+		-- AbsoluteSize/AbsolutePosition terhitung (T11): sinyalnya
+		-- ikut fire untuk record + descendant GUI.
+		local function fireAbsolute(node)
+			local sizeSignal = node.propSignals.AbsoluteSize
+			if sizeSignal ~= nil then sizeSignal:Fire() end
+			local posSignal = node.propSignals.AbsolutePosition
+			if posSignal ~= nil then posSignal:Fire() end
+		end
+		fireAbsolute(record)
+		for _, descendant in descendantsOf(record) do
+			if isGuiClass(descendant.className) then
+				fireAbsolute(descendant)
+			end
+		end
+	end
 	if record.className == "Humanoid" and key == "Health" then
 		if value <= 0 and not record._diedFired then
 			record._diedFired = true
@@ -1510,10 +1805,18 @@ setParent = function(record, newParent)
 		end
 		record.parent = nil
 		fireSignal(oldParent, "ChildRemoved", record.proxy)
-		local cursor = oldParent
-		while cursor ~= nil do
-			fireSignal(cursor, "DescendantRemoving", record.proxy)
-			cursor = cursor.parent
+		-- T11: DescendantRemoving untuk record + semua descendant
+		-- subtree yang pindah (semantik Roblox), bukan root saja.
+		local removing = { record }
+		for _, descendant in descendantsOf(record) do
+			table.insert(removing, descendant)
+		end
+		for _, node in removing do
+			local cursor = oldParent
+			while cursor ~= nil do
+				fireSignal(cursor, "DescendantRemoving", node.proxy)
+				cursor = cursor.parent
+			end
 		end
 	end
 	record.parent = newParent
@@ -1523,10 +1826,19 @@ setParent = function(record, newParent)
 		-- (waiter dicabut sebelum resume di scheduler).
 		SchedulerLib._resolveChildWaiters(newParent.proxy, record.name, record.proxy)
 		fireSignal(newParent, "ChildAdded", record.proxy)
-		local cursor = newParent
-		while cursor ~= nil do
-			fireSignal(cursor, "DescendantAdded", record.proxy)
-			cursor = cursor.parent
+		-- T11: DescendantAdded record + descendant subtree ke
+		-- semua ancestor baru (quest Desa: root.DescendantAdded
+		-- untuk part yang di-parent di bawah root).
+		local added = { record }
+		for _, descendant in descendantsOf(record) do
+			table.insert(added, descendant)
+		end
+		for _, node in added do
+			local cursor = newParent
+			while cursor ~= nil do
+				fireSignal(cursor, "DescendantAdded", node.proxy)
+				cursor = cursor.parent
+			end
 		end
 	end
 	fireSignal(record, "AncestryChanged", record.proxy, newParent and newParent.proxy or nil)
@@ -1646,6 +1958,8 @@ destroyRecord = function(record)
 		end
 	end
 	record.destroyed = true
+	promptRecords[record] = nil
+	worldGuiRecords[record] = nil
 	record.parentLocked = true
 	markDirty(record, "Destroyed")
 	recordsById[record.id] = nil
@@ -1698,6 +2012,7 @@ local function finishClone(record, idMap)
 	local copy = idMap[record]
 	makeProxy(copy)
 	recordsById[copy.id] = copy
+	registerLiveRecord(copy)
 	liveCount += 1
 	if copy.className == "ObjectValue" then
 		objectValues[copy] = true
@@ -2055,6 +2370,444 @@ local function invokeRemote(record, api, want, args)
 	return table.unpack(results, 1, results.n)
 end
 
+
+-- T11 API shim (audit script Desa gate26) ---------------------------
+-- Jam virtual konteks: maju di __tweenStep (fase pertama step
+-- host), sumber GetServerTimeNow + argumen Stepped. Server/client
+-- jam terpisah tapi di-step dt sama oleh host, jadi aproksimasi
+-- sinkron. Heartbeat/RenderStepped/Stepped di-fire di KEDUA
+-- konteks sesudah update tween (Roblox: RenderStepped client
+-- saja, Heartbeat sesudah fisika; di sini satu fase frame).
+local virtualTime = 0
+local guidCounter = 0
+local renderStepCallbacks = {} -- name -> { priority, fn }
+local bindToCloseCallbacks = {}
+local dataStoreMocks = {} -- "name\0scope" -> store proxy
+
+local function modelPivot(record)
+	-- WorldPivot tersimpan (semantik Roblox: hanya PivotTo yang
+	-- mengubahnya; part digeser manual tidak menggeser pivot).
+	-- Awal: PrimaryPart CFrame, else centroid descendant BasePart
+	-- rotasi identitas, else origin.
+	if record._worldPivot ~= nil then
+		return record._worldPivot
+	end
+	local stored = record.properties.WorldPivot
+	if stored ~= nil and typedData[stored] ~= nil
+		and typedData[stored].kind == "CFrame" then
+		record._worldPivot = stored
+		return stored
+	end
+	local primary = getPropertyValue(record, "PrimaryPart")
+	local primaryRecord = type(primary) == "table"
+		and proxyToRecord[primary] or nil
+	local pivot
+	if primaryRecord ~= nil and not primaryRecord.destroyed
+		and isAClass(primaryRecord.className, "BasePart") then
+		pivot = getPropertyValue(primaryRecord, "CFrame")
+	else
+		local sx, sy, sz, n = 0, 0, 0, 0
+		for _, descendant in descendantsOf(record) do
+			if isAClass(descendant.className, "BasePart")
+				and not descendant.destroyed then
+				local cf = typedData[
+					getPropertyValue(descendant, "CFrame")]
+				sx += cf.x; sy += cf.y; sz += cf.z; n += 1
+			end
+		end
+		pivot = n > 0 and makeCFrame(sx / n, sy / n, sz / n)
+			or makeCFrame(0, 0, 0)
+	end
+	record._worldPivot = pivot
+	return pivot
+end
+
+local function pivotTo(record, target)
+	local data = type(target) == "table" and typedData[target] or nil
+	if data == nil or data.kind ~= "CFrame" then
+		error("PivotTo: argumen harus CFrame", 3)
+	end
+	if isAClass(record.className, "BasePart") then
+		setPropertyValue(record, "CFrame", target)
+		return
+	end
+	-- Semua descendant BasePart digeser delta = target * pivot^-1
+	-- (dirty+Changed per part lewat setPropertyValue); pivot Model
+	-- bersarang ikut digeser delta yang sama.
+	local delta = cframeMultiply(target,
+		TYPED_METHODS.CFrame.Inverse(modelPivot(record)))
+	for _, descendant in descendantsOf(record) do
+		if descendant._worldPivot ~= nil then
+			descendant._worldPivot = cframeMultiply(delta,
+				descendant._worldPivot)
+		end
+		if isAClass(descendant.className, "BasePart")
+			and not descendant.destroyed then
+			setPropertyValue(descendant, "CFrame", cframeMultiply(
+				delta, getPropertyValue(descendant, "CFrame")))
+		end
+	end
+	record._worldPivot = target
+end
+
+-- Workspace:Raycast subset AABB (T11): ray vs world-AABB tiap
+-- descendant BasePart (part berotasi = AABB pembungkusnya,
+-- aproksimasi terdokumentasi; Terrain voxel dikecualikan, tanah
+-- Desa adalah Part). CanQuery=false dilewati (kecuali
+-- RespectCanCollide belum dimodelkan), Filter Exclude/Include
+-- atas subtree FilterDescendantsInstances. Origin di dalam part
+-- tidak hit (backface). Direction = vektor penuh, |direction|
+-- adalah jarak maksimum (semantik Roblox).
+local function raycastWorkspace(record, origin, direction, params)
+	local o = type(origin) == "table" and typedData[origin] or nil
+	local d = type(direction) == "table" and typedData[direction] or nil
+	if o == nil or o.kind ~= "Vector3" or d == nil
+		or d.kind ~= "Vector3" then
+		error("Workspace:Raycast: origin/direction harus Vector3", 3)
+	end
+	local filterTypeName = "Exclude"
+	local filterRoots = {}
+	if params ~= nil then
+		local pd = type(params) == "table" and typedData[params] or nil
+		if pd == nil or pd.kind ~= "RaycastParams" then
+			error("Workspace:Raycast: argumen ketiga harus "
+				.. "RaycastParams atau nil", 3)
+		end
+		filterTypeName = typedData[pd.filterType].name
+		for _, instance in pd.filterDescendants do
+			local root = type(instance) == "table"
+				and proxyToRecord[instance] or nil
+			if root ~= nil then
+				table.insert(filterRoots, root)
+			end
+		end
+	end
+	local dirLen = math.sqrt(d.x ^ 2 + d.y ^ 2 + d.z ^ 2)
+	if dirLen == 0 then
+		return nil
+	end
+	local bestT, bestPart, bestNormal = nil, nil, nil
+	for _, part in descendantsOf(record) do
+		if part.destroyed or part.className == "Terrain"
+			or not isAClass(part.className, "BasePart")
+			or part.properties.CanQuery == false then
+			continue
+		end
+		if #filterRoots > 0 then
+			local inside = false
+			local cursor = part
+			while cursor ~= nil and not inside do
+				for _, root in filterRoots do
+					if cursor == root then
+						inside = true
+						break
+					end
+				end
+				cursor = cursor.parent
+			end
+			if filterTypeName == "Exclude" and inside then
+				continue
+			end
+			if filterTypeName == "Include" and not inside then
+				continue
+			end
+		end
+		-- Akses properties langsung (bukan getPropertyValue):
+		-- Raycast dipanggil tiap frame atas ribuan part Desa.
+		local cfData
+		if part.properties.CFrame ~= nil then
+			cfData = typedData[part.properties.CFrame]
+		elseif part.properties.Position ~= nil then
+			local pos = typedData[part.properties.Position]
+			cfData = { x = pos.x, y = pos.y, z = pos.z,
+				r = IDENTITY_ROTATION }
+		else
+			cfData = { x = 0, y = 0, z = 0, r = IDENTITY_ROTATION }
+		end
+		local size = part.properties.Size ~= nil
+			and typedData[part.properties.Size]
+			or { x = 4, y = 1, z = 2 }
+		local r = cfData.r
+		local half = {
+			(math.abs(r[1]) * size.x + math.abs(r[2]) * size.y
+				+ math.abs(r[3]) * size.z) / 2,
+			(math.abs(r[4]) * size.x + math.abs(r[5]) * size.y
+				+ math.abs(r[6]) * size.z) / 2,
+			(math.abs(r[7]) * size.x + math.abs(r[8]) * size.y
+				+ math.abs(r[9]) * size.z) / 2,
+		}
+		local center = { cfData.x, cfData.y, cfData.z }
+		local originArr = { o.x, o.y, o.z }
+		local dirArr = { d.x, d.y, d.z }
+		local tMin, tMax = -math.huge, math.huge
+		local normalAxis, normalSign = nil, 0
+		local missed = false
+		for axis = 1, 3 do
+			local lo = center[axis] - half[axis]
+			local hi = center[axis] + half[axis]
+			if math.abs(dirArr[axis]) < 1e-12 then
+				if originArr[axis] < lo or originArr[axis] > hi then
+					missed = true
+					break
+				end
+			else
+				local t1 = (lo - originArr[axis]) / dirArr[axis]
+				local t2 = (hi - originArr[axis]) / dirArr[axis]
+				local tNear = math.min(t1, t2)
+				local tFar = math.max(t1, t2)
+				if tNear > tMin then
+					tMin = tNear
+					normalAxis = axis
+					normalSign = dirArr[axis] > 0 and -1 or 1
+				end
+				tMax = math.min(tMax, tFar)
+				if tMin > tMax then
+					missed = true
+					break
+				end
+			end
+		end
+		if missed or tMin < 0 or tMin > 1 or normalAxis == nil then
+			continue
+		end
+		if bestT == nil or tMin < bestT then
+			bestT, bestPart = tMin, part
+			bestNormal = { 0, 0, 0 }
+			bestNormal[normalAxis] = normalSign
+		end
+	end
+	if bestPart == nil then
+		return nil
+	end
+	return {
+		Position = makeTyped("Vector3", {
+			x = o.x + d.x * bestT, y = o.y + d.y * bestT,
+			z = o.z + d.z * bestT }),
+		Normal = makeTyped("Vector3", {
+			x = bestNormal[1], y = bestNormal[2], z = bestNormal[3] }),
+		Material = getPropertyValue(bestPart, "Material"),
+		Instance = bestPart.proxy,
+		Distance = bestT * dirLen,
+	}
+end
+
+-- AbsoluteSize/AbsolutePosition terhitung (T11): UDim2 terhadap
+-- parent GUI, akar ScreenGui = viewport asumsi 1280x720 (ukuran
+-- canvas host tidak diketahui shim; layout script Desa memakai
+-- AbsoluteSize hanya untuk skala proporsional).
+local GUI_VIEWPORT = { x = 1280, y = 720 }
+local function isGuiContainer(record)
+	return record ~= nil and (isAClass(record.className, "GuiObject")
+		or record.className == "ScreenGui"
+		or record.className == "BillboardGui"
+		or record.className == "SurfaceGui")
+end
+local absoluteSizeOf
+absoluteSizeOf = function(record)
+	local size = getPropertyValue(record, "Size")
+	local sd = size ~= nil and typedData[size] or nil
+	if sd == nil then
+		return GUI_VIEWPORT.x, GUI_VIEWPORT.y
+	end
+	local parentW, parentH = GUI_VIEWPORT.x, GUI_VIEWPORT.y
+	if isGuiContainer(record.parent) then
+		parentW, parentH = absoluteSizeOf(record.parent)
+	end
+	return math.max(0, sd.xs * parentW + sd.xo),
+		math.max(0, sd.ys * parentH + sd.yo)
+end
+local absolutePositionOf
+absolutePositionOf = function(record)
+	local w, h = absoluteSizeOf(record)
+	local px, py = 0, 0
+	local parentW, parentH = GUI_VIEWPORT.x, GUI_VIEWPORT.y
+	if isGuiContainer(record.parent) then
+		px, py = absolutePositionOf(record.parent)
+		parentW, parentH = absoluteSizeOf(record.parent)
+	end
+	local pos = getPropertyValue(record, "Position")
+	local pd = pos ~= nil and typedData[pos] or nil
+	local anchor = getPropertyValue(record, "AnchorPoint")
+	local ad = anchor ~= nil and typedData[anchor] or nil
+	return px + (pd and pd.xs * parentW + pd.xo or 0)
+			- (ad and ad.x * w or 0),
+		py + (pd and pd.ys * parentH + pd.yo or 0)
+			- (ad and ad.y * h or 0)
+end
+
+local function attachmentWorldCFrame(record)
+	local localCf = getPropertyValue(record, "CFrame")
+	local parent = record.parent
+	if parent ~= nil and isAClass(parent.className, "BasePart") then
+		return cframeMultiply(getPropertyValue(parent, "CFrame"), localCf)
+	end
+	if parent ~= nil and isAClass(parent.className, "Model")
+		and parent.className ~= "Workspace" then
+		return cframeMultiply(modelPivot(parent), localCf)
+	end
+	return localCf
+end
+
+-- JSON polos HttpService (T11): tabel Luau array/dict string-key,
+-- tanpa datatype/Instance (error jelas). Tabel kosong = "[]"
+-- (semantik HttpService Roblox).
+local jsonEncodeValue
+jsonEncodeValue = function(value, seen)
+	local t = type(value)
+	if value == nil then return "null" end
+	if t == "boolean" then return tostring(value) end
+	if t == "number" then
+		if value ~= value or value == math.huge
+			or value == -math.huge then
+			error("HttpService:JSONEncode: angka non-finite", 3)
+		end
+		return string.format("%.17g", value)
+	end
+	if t == "string" then return `"{jsonEscape(value)}"` end
+	if t ~= "table" or typedData[value] ~= nil
+		or proxyToRecord[value] ~= nil then
+		error(`HttpService:JSONEncode: tipe {t} tidak bisa di-encode`, 3)
+	end
+	if seen[value] then
+		error("HttpService:JSONEncode: tabel siklik", 3)
+	end
+	local count, maxIndex, isArray = 0, 0, true
+	for key in value do
+		count += 1
+		if type(key) == "number" and key >= 1
+			and key == math.floor(key) then
+			maxIndex = math.max(maxIndex, key)
+		else
+			isArray = false
+		end
+	end
+	seen[value] = true
+	local out
+	if count == 0 then
+		out = "[]"
+	elseif isArray and count == maxIndex then
+		local parts = {}
+		for i = 1, count do
+			table.insert(parts, jsonEncodeValue(value[i], seen))
+		end
+		out = `[{table.concat(parts, ",")}]`
+	else
+		local keys = {}
+		for key in value do
+			if type(key) ~= "string" then
+				seen[value] = nil
+				error("HttpService:JSONEncode: kunci dict harus string", 3)
+			end
+			table.insert(keys, key)
+		end
+		table.sort(keys)
+		local parts = {}
+		for _, key in keys do
+			table.insert(parts,
+				`"{jsonEscape(key)}":{jsonEncodeValue(value[key], seen)}`)
+		end
+		out = `\{{table.concat(parts, ",")}\}`
+	end
+	seen[value] = nil
+	return out
+end
+
+local function stripJsonMarkers(value)
+	if type(value) ~= "table" then
+		return value
+	end
+	local out = {}
+	if value.__jsonArray ~= nil then
+		for i = 1, value.__jsonArray do
+			out[i] = stripJsonMarkers(value[i])
+		end
+	else
+		for key, item in value do
+			out[key] = stripJsonMarkers(item)
+		end
+	end
+	return out
+end
+
+-- DataStore mock in-memory per konteks (T11 Tier 2): tidak
+-- persisten, tidak menyeberang server/client, nilai plain table
+-- di-deepcopy dua arah supaya mutasi caller tidak bocor.
+local function deepcopyPlain(value, seen)
+	if type(value) ~= "table" then
+		if type(value) == "function" or type(value) == "thread" then
+			error("DataStore: function/thread tidak bisa disimpan", 3)
+		end
+		return value
+	end
+	if typedData[value] ~= nil or proxyToRecord[value] ~= nil then
+		error("DataStore: datatype/Instance tidak bisa disimpan", 3)
+	end
+	seen = seen or {}
+	if seen[value] then
+		error("DataStore: tabel siklik tidak bisa disimpan", 3)
+	end
+	seen[value] = true
+	local out = {}
+	for key, item in value do
+		out[key] = deepcopyPlain(item, seen)
+	end
+	seen[value] = nil
+	return out
+end
+
+local function makeDataStore(name)
+	local data = {}
+	local function keyOf(key)
+		if type(key) ~= "string" or key == "" then
+			error("DataStore: key harus string non-kosong", 3)
+		end
+		return key
+	end
+	local store = {
+		GetAsync = function(_, key)
+			return deepcopyPlain(data[keyOf(key)])
+		end,
+		SetAsync = function(_, key, value)
+			data[keyOf(key)] = deepcopyPlain(value)
+		end,
+		UpdateAsync = function(_, key, transform)
+			if type(transform) ~= "function" then
+				error("DataStore:UpdateAsync: transform harus function", 3)
+			end
+			local old = deepcopyPlain(data[keyOf(key)])
+			local new = transform(old)
+			if new == nil then
+				-- Semantik Roblox: return nil = batalkan update.
+				return old
+			end
+			data[keyOf(key)] = deepcopyPlain(new)
+			return deepcopyPlain(new)
+		end,
+		RemoveAsync = function(_, key)
+			local old = data[keyOf(key)]
+			data[keyOf(key)] = nil
+			return deepcopyPlain(old)
+		end,
+		IncrementAsync = function(_, key, delta)
+			local value = (data[keyOf(key)] or 0) + (delta or 1)
+			data[keyOf(key)] = value
+			return value
+		end,
+		OnUpdate = function()
+			logTier2Once(`DataStore:OnUpdate:{name}`,
+				"DataStore:OnUpdate",
+				"mock in-memory satu konteks, callback tidak dipanggil")
+		end,
+	}
+	return setmetatable(store, {
+		__index = function(_, key)
+			failTier3(`DataStore.{tostring(key)}`,
+				"member DataStore di luar subset T11")
+		end,
+		__metatable = "The metatable is locked",
+	})
+end
+
 local CLASS_METHODS = {
 	RemoteEvent = {
 		FireServer = function(self, ...)
@@ -2098,6 +2851,14 @@ local CLASS_METHODS = {
 			local record = assertRecord(self, "Humanoid:TakeDamage")
 			setPropertyValue(record, "Health",
 				math.max(getPropertyValue(record, "Health") - num(amount, "TakeDamage amount"), 0))
+		end,
+		UnequipTools = function(self)
+			local record = assertRecord(self, "Humanoid:UnequipTools")
+			-- Tier 2: Tool di Character tidak dimodelkan sebagai
+			-- equip fisik; tidak ada yang perlu dilepas.
+			logTier2Once(`Humanoid:UnequipTools:{record.id}`,
+				"Humanoid:UnequipTools",
+				"stub Tier 2, equip Tool tidak dimodelkan")
 		end,
 		-- MoveTo (T10, ADR-0010): catat niat gerak garis lurus
 		-- datar; host bridge mensimulasikan AABB + facing +
@@ -2177,6 +2938,11 @@ local CLASS_METHODS = {
 		end,
 	},
 	Player = {
+		UnequipTools = function(self)
+			assertRecord(self, "Player:UnequipTools")
+			logTier2Once("Player:UnequipTools", "Player:UnequipTools",
+				"stub Tier 2, equip Tool tidak dimodelkan")
+		end,
 		LoadCharacter = function(self)
 			assertRecord(self, "Player:LoadCharacter")
 			-- Respawn di posisi HRP sekarang; host bridge menyinkronkan
@@ -2184,6 +2950,155 @@ local CLASS_METHODS = {
 			local pos = hrpRecord and typedData[getPropertyValue(hrpRecord, "CFrame")]
 				or { x = 0, y = 5, z = 0 }
 			respawnCharacter(pos.x, pos.y, pos.z)
+		end,
+	},
+	-- T11: PivotTo/GetPivot Model + BasePart. Model tanpa part:
+	-- pivot origin tersimpan, PivotTo hanya menggeser pivot.
+	Model = {
+		PivotTo = function(self, target)
+			pivotTo(assertRecord(self, "Model:PivotTo"), target)
+		end,
+		GetPivot = function(self)
+			return modelPivot(assertRecord(self, "Model:GetPivot"))
+		end,
+		MoveTo = function(self, position)
+			local record = assertRecord(self, "Model:MoveTo")
+			local pos = type(position) == "table"
+				and typedData[position] or nil
+			if pos == nil or pos.kind ~= "Vector3" then
+				error("Model:MoveTo: argumen harus Vector3", 2)
+			end
+			local pivot = typedData[modelPivot(record)]
+			pivotTo(record, makeCFrame(pos.x, pos.y, pos.z,
+				table.clone(pivot.r)))
+		end,
+		GetBoundingBox = function(self)
+			local record = assertRecord(self, "Model:GetBoundingBox")
+			-- AABB dunia semua descendant BasePart (rotasi part =
+			-- AABB pembungkus), CFrame identitas di pusat.
+			local minX, minY, minZ = math.huge, math.huge, math.huge
+			local maxX, maxY, maxZ = -math.huge, -math.huge, -math.huge
+			local any = false
+			for _, part in descendantsOf(record) do
+				if isAClass(part.className, "BasePart")
+					and not part.destroyed then
+					any = true
+					local cf = typedData[
+						getPropertyValue(part, "CFrame")]
+					local size = typedData[
+						getPropertyValue(part, "Size")]
+					local r = cf.r
+					local hx = (math.abs(r[1]) * size.x
+						+ math.abs(r[2]) * size.y
+						+ math.abs(r[3]) * size.z) / 2
+					local hy = (math.abs(r[4]) * size.x
+						+ math.abs(r[5]) * size.y
+						+ math.abs(r[6]) * size.z) / 2
+					local hz = (math.abs(r[7]) * size.x
+						+ math.abs(r[8]) * size.y
+						+ math.abs(r[9]) * size.z) / 2
+					minX = math.min(minX, cf.x - hx)
+					maxX = math.max(maxX, cf.x + hx)
+					minY = math.min(minY, cf.y - hy)
+					maxY = math.max(maxY, cf.y + hy)
+					minZ = math.min(minZ, cf.z - hz)
+					maxZ = math.max(maxZ, cf.z + hz)
+				end
+			end
+			if not any then
+				return modelPivot(record),
+					makeTyped("Vector3", { x = 0, y = 0, z = 0 })
+			end
+			return makeCFrame((minX + maxX) / 2, (minY + maxY) / 2,
+					(minZ + maxZ) / 2),
+				makeTyped("Vector3", { x = maxX - minX,
+					y = maxY - minY, z = maxZ - minZ })
+		end,
+	},
+	BasePart = {
+		PivotTo = function(self, target)
+			pivotTo(assertRecord(self, "BasePart:PivotTo"), target)
+		end,
+		GetPivot = function(self)
+			local record = assertRecord(self, "BasePart:GetPivot")
+			return getPropertyValue(record, "CFrame")
+		end,
+	},
+	Workspace = {
+		Raycast = function(self, origin, direction, params)
+			return raycastWorkspace(
+				assertRecord(self, "Workspace:Raycast"),
+				origin, direction, params)
+		end,
+		GetServerTimeNow = function(self)
+			assertRecord(self, "Workspace:GetServerTimeNow")
+			return virtualTime
+		end,
+	},
+	BindableEvent = {
+		Fire = function(self, ...)
+			local record = assertRecord(self, "BindableEvent:Fire")
+			getSignal(record, "Event"):Fire(...)
+		end,
+	},
+	BindableFunction = {
+		Invoke = function(self, ...)
+			local record = assertRecord(self, "BindableFunction:Invoke")
+			if record._onInvoke == nil then
+				-- Roblox yield selamanya; runner error jelas.
+				error(`BindableFunction "{record.name}": `
+					.. "OnInvoke belum di-set", 2)
+			end
+			return record._onInvoke(...)
+		end,
+	},
+	-- Sound Tier 2 (T11): tidak ada audio; Play/Stop/Pause/Resume
+	-- tercatat sekali per instance+method, Playing ikut berubah.
+	Sound = {
+		Play = function(self)
+			local record = assertRecord(self, "Sound:Play")
+			logTier2Once(`Sound:Play:{record.id}`, "Sound:Play",
+				"stub Tier 2, audio tidak dimuat/diputar")
+			setPropertyValue(record, "Playing", true)
+		end,
+		Stop = function(self)
+			local record = assertRecord(self, "Sound:Stop")
+			logTier2Once(`Sound:Stop:{record.id}`, "Sound:Stop",
+				"stub Tier 2, audio tidak dimuat/diputar")
+			setPropertyValue(record, "Playing", false)
+		end,
+		Pause = function(self)
+			local record = assertRecord(self, "Sound:Pause")
+			logTier2Once(`Sound:Pause:{record.id}`, "Sound:Pause",
+				"stub Tier 2, audio tidak dimuat/diputar")
+			setPropertyValue(record, "Playing", false)
+		end,
+		Resume = function(self)
+			local record = assertRecord(self, "Sound:Resume")
+			logTier2Once(`Sound:Resume:{record.id}`, "Sound:Resume",
+				"stub Tier 2, audio tidak dimuat/diputar")
+			setPropertyValue(record, "Playing", true)
+		end,
+	},
+	ParticleEmitter = {
+		Emit = function(self, _count)
+			local record = assertRecord(self, "ParticleEmitter:Emit")
+			logTier2Once(`ParticleEmitter:Emit:{record.id}`,
+				"ParticleEmitter:Emit",
+				"stub Tier 2, partikel tidak dirender")
+		end,
+	},
+	Tool = {
+		Activate = function(self)
+			local record = assertRecord(self, "Tool:Activate")
+			logTier2Once(`Tool:Activate:{record.id}`, "Tool:Activate",
+				"stub Tier 2, equip/aktivasi Tool tidak dimodelkan")
+		end,
+		Deactivate = function(self)
+			local record = assertRecord(self, "Tool:Deactivate")
+			logTier2Once(`Tool:Deactivate:{record.id}`,
+				"Tool:Deactivate",
+				"stub Tier 2, equip/aktivasi Tool tidak dimodelkan")
 		end,
 	},
 }
@@ -2397,7 +3312,28 @@ local function updateTweens(dt)
 end
 
 SchedulerLib.onRaw("__tweenStep", function(dt)
+	-- T11: jam virtual + RunService frame signals di fase yang
+	-- sama, sesudah tween. Stepped(time, dt), Heartbeat(dt),
+	-- RenderStepped(dt) — ketiganya di kedua konteks (dokumen di
+	-- blok T11). BindToRenderStep callback ikut di sini.
+	virtualTime += dt
 	updateTweens(dt)
+	local runService = serviceRecords.RunService
+	if runService ~= nil then
+		fireSignal(runService, "Stepped", virtualTime, dt)
+		fireSignal(runService, "Heartbeat", dt)
+		fireSignal(runService, "RenderStepped", dt)
+	end
+	local callbacks = {}
+	for _, entry in renderStepCallbacks do
+		table.insert(callbacks, entry)
+	end
+	table.sort(callbacks, function(a, b)
+		return a.priority < b.priority
+	end)
+	for _, entry in callbacks do
+		task.spawn(entry.fn, dt)
+	end
 end)
 
 
@@ -2614,6 +3550,8 @@ function METHODS.GetPropertyChangedSignal(self, name)
 	if schemaFor(record.className)[name] == nil
 		and record.properties[name] == nil
 		and name ~= "Name" and name ~= "Parent"
+		and name ~= "AbsoluteSize" and name ~= "AbsolutePosition"
+		and name ~= "WorldPivot" and name ~= "WorldPosition"
 	then
 		failTier3(
 			`GetPropertyChangedSignal("{name}")`,
@@ -2667,6 +3605,18 @@ local SERVICE_METHODS = {
 		end,
 		IsLoaded = function()
 			return true
+		end,
+		BindToClose = function(self, callback)
+			assertRecord(self, "game:BindToClose")
+			if type(callback) ~= "function" then
+				error("game:BindToClose: argumen harus function", 2)
+			end
+			-- Tier 2: runner tidak punya fase shutdown; callback
+			-- disimpan, tidak pernah dipanggil (save Desa tetap
+			-- jalan lewat PlayerRemoving/interval).
+			table.insert(bindToCloseCallbacks, callback)
+			logTier2Once("game:BindToClose", "game:BindToClose",
+				"stub Tier 2, callback shutdown tidak dipanggil")
 		end,
 	},
 	CollectionService = {
@@ -2734,6 +3684,21 @@ local SERVICE_METHODS = {
 		IsRunning = function()
 			return true
 		end,
+		BindToRenderStep = function(self, name, priority, callback)
+			assertRecord(self, "RunService:BindToRenderStep")
+			if type(name) ~= "string" or type(callback) ~= "function" then
+				error("RunService:BindToRenderStep: "
+					.. "name string + callback function", 2)
+			end
+			renderStepCallbacks[name] = {
+				priority = type(priority) == "number" and priority or 0,
+				fn = callback,
+			}
+		end,
+		UnbindFromRenderStep = function(self, name)
+			assertRecord(self, "RunService:UnbindFromRenderStep")
+			renderStepCallbacks[name] = nil
+		end,
 	},
 	Players = {
 		GetPlayers = function()
@@ -2757,6 +3722,134 @@ local SERVICE_METHODS = {
 				error("TweenService:Create: argumen kedua harus TweenInfo", 2)
 			end
 			return createTween(record, info, propertyTable)
+		end,
+	},
+	-- T11 service audit Desa --------------------------------------
+	DataStoreService = {
+		GetDataStore = function(self, name, scope)
+			assertRecord(self, "DataStoreService:GetDataStore")
+			if type(name) ~= "string" or name == "" then
+				error("GetDataStore: name harus string non-kosong", 2)
+			end
+			local key = name .. "\0" .. tostring(scope or "")
+			local store = dataStoreMocks[key]
+			if store == nil then
+				store = makeDataStore(name)
+				dataStoreMocks[key] = store
+				logTier2Once(`DataStoreService:GetDataStore:{key}`,
+					"DataStoreService:GetDataStore",
+					`mock in-memory "{name}" per konteks, `
+						.. "tidak persisten/tidak menyeberang konteks")
+			end
+			return store
+		end,
+		GetOrderedDataStore = function(self, name, scope)
+			-- Ordered subset = mock yang sama (tanpa GetSortedAsync).
+			return SERVICE_METHODS.DataStoreService.GetDataStore(
+				self, name, scope)
+		end,
+	},
+	HttpService = {
+		JSONEncode = function(self, value)
+			assertRecord(self, "HttpService:JSONEncode")
+			return jsonEncodeValue(value, {})
+		end,
+		JSONDecode = function(self, text)
+			assertRecord(self, "HttpService:JSONDecode")
+			if type(text) ~= "string" then
+				error("HttpService:JSONDecode: argumen harus string", 2)
+			end
+			return stripJsonMarkers(jsonDecode(text))
+		end,
+		GenerateGUID = function(self, wrapInCurlyBraces)
+			assertRecord(self, "HttpService:GenerateGUID")
+			-- Pseudo-GUID deterministik dari jam virtual+counter;
+			-- cukup untuk id lokal, bukan kriptografis.
+			guidCounter += 1
+			local guid = string.format(
+				"%08x-%04x-4%03x-%04x-%012x",
+				math.floor(virtualTime * 1000) % 0x100000000,
+				guidCounter % 0x10000, guidCounter % 0x1000,
+				0x8000 + guidCounter % 0x4000,
+				(guidCounter * 2654435761) % 0x1000000000000)
+			return wrapInCurlyBraces and ("{" .. guid .. "}") or guid
+		end,
+		UrlEncode = function(self, text)
+			assertRecord(self, "HttpService:UrlEncode")
+			return (tostring(text):gsub("[^%w%-_%.~]",
+				function(ch)
+					return string.format("%%%02X", string.byte(ch))
+				end))
+		end,
+		-- GetAsync/PostAsync/RequestAsync: network = cut list,
+		-- tetap Tier 3 lewat member tak dikenal.
+	},
+	ContentProvider = {
+		PreloadAsync = function(self, assets, callback)
+			assertRecord(self, "ContentProvider:PreloadAsync")
+			logTier2Once("ContentProvider:PreloadAsync",
+				"ContentProvider:PreloadAsync",
+				"stub Tier 2, aset tidak dimuat, langsung selesai")
+			if type(callback) == "function"
+				and type(assets) == "table" then
+				for _, asset in assets do
+					task.spawn(callback, asset,
+						enumItem("AssetFetchStatus", "Success"))
+				end
+			end
+		end,
+	},
+	UserInputService = {
+		-- Sinyal InputBegan/Ended/Changed di-fire host (main.ts
+		-- keydown/keyup/pointer -> dispatch fireUserInput).
+		IsKeyDown = function(self, keyCode)
+			assertRecord(self, "UserInputService:IsKeyDown")
+			local data = type(keyCode) == "table" and typedData[keyCode] or nil
+			return data ~= nil and keysDown[data.name] == true
+		end,
+		IsMouseButtonPressed = function(self, button)
+			assertRecord(self, "UserInputService:IsMouseButtonPressed")
+			local data = type(button) == "table" and typedData[button] or nil
+			return data ~= nil and mouseButtonsDown[data.name] == true
+		end,
+		GetMouseLocation = function(self)
+			assertRecord(self, "UserInputService:GetMouseLocation")
+			return makeTyped("Vector2",
+				{ x = mousePosition.x, y = mousePosition.y })
+		end,
+		GetKeysPressed = function(self)
+			assertRecord(self, "UserInputService:GetKeysPressed")
+			local out = {}
+			for name in keysDown do
+				table.insert(out, enumItem("KeyCode", name))
+			end
+			table.sort(out, function(a, b)
+				return typedData[a].name < typedData[b].name
+			end)
+			return out
+		end,
+	},
+	StarterGui = {
+		SetCoreGuiEnabled = function(self, _coreGuiType, _enabled)
+			assertRecord(self, "StarterGui:SetCoreGuiEnabled")
+			logTier2Once("StarterGui:SetCoreGuiEnabled",
+				"StarterGui:SetCoreGuiEnabled",
+				"stub Tier 2, core GUI Roblox tidak dirender")
+		end,
+		GetCoreGuiEnabled = function(self, _coreGuiType)
+			assertRecord(self, "StarterGui:GetCoreGuiEnabled")
+			return true
+		end,
+		SetCore = function(self, _name, _value)
+			assertRecord(self, "StarterGui:SetCore")
+			logTier2Once("StarterGui:SetCore", "StarterGui:SetCore",
+				"stub Tier 2, core GUI Roblox tidak dirender")
+		end,
+		GetCore = function(self, _name)
+			assertRecord(self, "StarterGui:GetCore")
+			logTier2Once("StarterGui:GetCore", "StarterGui:GetCore",
+				"stub Tier 2, core GUI Roblox tidak dirender")
+			return nil
 		end,
 	},
 }
@@ -2793,6 +3886,29 @@ makeProxy = function(record)
 			elseif (key == "OnServerInvoke" or key == "OnClientInvoke")
 				and record.className == "RemoteFunction" then
 				return record[key == "OnServerInvoke" and "_onServerInvoke" or "_onClientInvoke"]
+			elseif key == "OnInvoke"
+				and record.className == "BindableFunction" then
+				return record._onInvoke
+			elseif key == "WorldPivot"
+				and isAClass(record.className, "Model")
+				and record.className ~= "Workspace" then
+				return modelPivot(record)
+			elseif key == "WorldCFrame"
+				and record.className == "Attachment" then
+				return attachmentWorldCFrame(record)
+			elseif key == "WorldPosition"
+				and record.className == "Attachment" then
+				local cf = typedData[attachmentWorldCFrame(record)]
+				return makeTyped("Vector3",
+					{ x = cf.x, y = cf.y, z = cf.z })
+			elseif key == "AbsoluteSize"
+				and isAClass(record.className, "GuiObject") then
+				local w, h = absoluteSizeOf(record)
+				return makeTyped("Vector2", { x = w, y = h })
+			elseif key == "AbsolutePosition"
+				and isAClass(record.className, "GuiObject") then
+				local x, y = absolutePositionOf(record)
+				return makeTyped("Vector2", { x = x, y = y })
 			end
 			-- Method service menang atas method Instance generik:
 			-- CollectionService:AddTag(instance, tag) beda tanda
@@ -2859,6 +3975,19 @@ makeProxy = function(record)
 					error(`{key} harus function atau nil`, 2)
 				end
 				record[key == "OnServerInvoke" and "_onServerInvoke" or "_onClientInvoke"] = value
+			elseif key == "OnInvoke"
+				and record.className == "BindableFunction" then
+				if value ~= nil and type(value) ~= "function" then
+					error("OnInvoke harus function atau nil", 2)
+				end
+				record._onInvoke = value
+			elseif key == "WorldPivot"
+				and isAClass(record.className, "Model")
+				and record.className ~= "Workspace" then
+				pivotTo(record, value)
+			elseif (key == "AbsoluteSize" or key == "AbsolutePosition"
+				or key == "WorldPosition" or key == "WorldCFrame") then
+				error(`{record.className}.{key} is read-only`, 2)
 			elseif key == "LocalPlayer" and record.className == "Players" then
 				error("Players.LocalPlayer is read-only", 2)
 			elseif eventAllowed(record, key) or METHODS[key] ~= nil
@@ -2898,6 +4027,7 @@ local function newRecord(id, className, name)
 	}
 	makeProxy(record)
 	recordsById[id] = record
+	registerLiveRecord(record)
 	liveCount += 1
 	if className == "ObjectValue" then
 		objectValues[record] = true
@@ -2989,19 +4119,11 @@ for _, serviceName in SERVICES do
 	serviceRecords[serviceName] = found
 end
 
--- Source script/module tertanam TS sebagai fungsi literal.
-for id, fn in MODULE_FNS do
-	local record = bundleRecords[id]
-	if record ~= nil then
-		record.sourceFn = fn
-	end
-end
-for id, fn in SCRIPT_FNS do
-	local record = bundleRecords[id]
-	if record ~= nil then
-		record.sourceFn = fn
-	end
-end
+-- Source script/module TIDAK tertanam di chunk ini (T11 isolasi
+-- per-script): host mengompilasi tiap source terpisah dan
+-- meregistrasi fungsi Luau-nya lewat dispatch registerScriptFn
+-- sesudah bootstrap. Script yang gagal compile sourceFn-nya tetap
+-- nil -> runScriptRecord melewatinya, error sudah tercatat host.
 
 -- Player/Character/Humanoid (T08, single-player) ---------------------
 -- Satu Player lokal per konteks (id sama "player:local" supaya
@@ -3167,16 +4289,66 @@ local function encodeGuiValue(value)
 		return { __t = kind, v = {
 			position = jsonArray({ data.x, data.y, data.z }),
 			rotation = jsonArray(table.clone(data.r)) } }
+	elseif kind == "ColorSequence" then
+		-- Flatten [time, r, g, b, ...] untuk DomHud gradient.
+		local flat = {}
+		for _, keypoint in data.keypoints do
+			local kp = typedData[keypoint]
+			local color = typedData[kp.value]
+			table.insert(flat, kp.time)
+			table.insert(flat, color.r)
+			table.insert(flat, color.g)
+			table.insert(flat, color.b)
+		end
+		return { __t = kind, v = jsonArray(flat) }
+	elseif kind == "NumberSequence" then
+		-- Flatten [time, value, envelope, ...].
+		local flat = {}
+		for _, keypoint in data.keypoints do
+			local kp = typedData[keypoint]
+			table.insert(flat, kp.time)
+			table.insert(flat, kp.value)
+			table.insert(flat, kp.envelope or 0)
+		end
+		return { __t = kind, v = jsonArray(flat) }
 	end
 	return nil
 end
 
+-- Hanya property yang benar-benar dibaca DomHud (T11 perf:
+-- snapshot Desa 1,46MB -> jauh lebih kecil; props lain tetap
+-- hidup di Luau, hanya tidak dikirim ke host DOM).
+local GUI_SNAPSHOT_PROPS = {
+	Active = true, AlwaysOnTop = true, AnchorPoint = true,
+	BackgroundColor3 = true, BackgroundTransparency = true,
+	BorderColor3 = true, BorderSizePixel = true,
+	CellPadding = true, CellSize = true, ClipsDescendants = true,
+	Color = true, CornerRadius = true, DisplayOrder = true,
+	Enabled = true, Face = true, FillDirection = true,
+	FillDirectionMaxCells = true, Font = true,
+	GroupTransparency = true, HorizontalAlignment = true,
+	Image = true, ImageColor3 = true, ImageTransparency = true,
+	LayoutOrder = true, LineHeight = true, MaxDistance = true,
+	Padding = true, PaddingBottom = true, PaddingLeft = true,
+	PaddingRight = true, PaddingTop = true, Position = true,
+	Rotation = true, Scale = true, ScaleType = true, Size = true,
+	SortOrder = true, StudsOffset = true, Text = true,
+	TextColor3 = true, TextScaled = true, TextSize = true,
+	TextStrokeColor3 = true, TextStrokeTransparency = true,
+	TextTransparency = true, TextWrapped = true,
+	TextXAlignment = true, TextYAlignment = true,
+	Thickness = true, Transparency = true,
+	VerticalAlignment = true, Visible = true, ZIndex = true,
+}
+
 local function guiNode(record)
 	local props = {}
 	for key in schemaFor(record.className) do
-		local encoded = encodeGuiValue(getPropertyValue(record, key))
-		if encoded ~= nil then
-			props[key] = encoded
+		if GUI_SNAPSHOT_PROPS[key] then
+			local encoded = encodeGuiValue(getPropertyValue(record, key))
+			if encoded ~= nil then
+				props[key] = encoded
+			end
 		end
 	end
 	local children = {}
@@ -3243,10 +4415,8 @@ local function guiSnapshotJson()
 		end
 	end
 	local world = {}
-	for _, record in recordsById do
-		if (record.className == "BillboardGui"
-			or record.className == "SurfaceGui") and not record.destroyed
-			and guiAncestryVisible(record) then
+	for record in worldGuiRecords do
+		if not record.destroyed and guiAncestryVisible(record) then
 			local adornee = adorneeOf(record)
 			if adornee ~= nil and isAClass(adornee.className, "BasePart") then
 				local node = guiNode(record)
@@ -3305,6 +4475,8 @@ local function drainDirtyJson()
 				props.Size = jsonArray({ size.x, size.y, size.z })
 				props.Color = jsonArray({ color.r, color.g, color.b })
 				props.Transparency = getPropertyValue(record, "Transparency")
+				props.LocalTransparencyModifier = getPropertyValue(
+					record, "LocalTransparencyModifier")
 				props.CanCollide = getPropertyValue(record, "CanCollide")
 				props.CanTouch = getPropertyValue(record, "CanTouch")
 			elseif record.className == "Humanoid" then
@@ -3378,9 +4550,8 @@ end
 
 local function promptSnapshotJson()
 	local prompts = {}
-	for _, record in recordsById do
-		if record.className == "ProximityPrompt" and not record.destroyed
-			and isInWorkspace(record) then
+	for record in promptRecords do
+		if not record.destroyed and isInWorkspace(record) then
 			local part, offset = promptAnchor(record)
 			if part ~= nil then
 				local cf = typedData[getPropertyValue(part, "CFrame")]
@@ -3772,6 +4943,101 @@ local TweenInfoLib = datatypeLib("TweenInfo", {
 })
 
 
+
+-- Datatype sequence + RaycastParams (T11) ---------------------------
+local function color3Value(value, what)
+	local data = type(value) == "table" and typedData[value] or nil
+	if data == nil or data.kind ~= "Color3" then
+		error(`{what} harus Color3`, 3)
+	end
+	return value
+end
+local ColorSequenceKeypointLib = datatypeLib("ColorSequenceKeypoint", {
+	new = function(time, color)
+		return makeTyped("ColorSequenceKeypoint", {
+			time = num(time or 0, "ColorSequenceKeypoint.new time"),
+			value = color3Value(color, "ColorSequenceKeypoint.new color"),
+		})
+	end,
+})
+local NumberSequenceKeypointLib = datatypeLib("NumberSequenceKeypoint", {
+	new = function(time, value, envelope)
+		return makeTyped("NumberSequenceKeypoint", {
+			time = num(time or 0, "NumberSequenceKeypoint.new time"),
+			value = num(value or 0, "NumberSequenceKeypoint.new value"),
+			envelope = num(envelope or 0,
+				"NumberSequenceKeypoint.new envelope"),
+		})
+	end,
+})
+local function sequenceKeypoints(arg, keypointKind, what)
+	-- Tabel keypoint -> validasi + urut waktu (salinan).
+	local keypoints = {}
+	for _, keypoint in arg do
+		local data = type(keypoint) == "table"
+			and typedData[keypoint] or nil
+		if data == nil or data.kind ~= keypointKind then
+			error(`{what}: isi tabel harus {keypointKind}`, 3)
+		end
+		table.insert(keypoints, keypoint)
+	end
+	if #keypoints == 0 then
+		error(`{what}: tabel keypoint kosong`, 3)
+	end
+	table.sort(keypoints, function(a, b)
+		return typedData[a].time < typedData[b].time
+	end)
+	return keypoints
+end
+local ColorSequenceLib = datatypeLib("ColorSequence", {
+	new = function(a, b)
+		if type(a) == "table" and typedData[a] == nil then
+			return makeTyped("ColorSequence", {
+				keypoints = sequenceKeypoints(a,
+					"ColorSequenceKeypoint", "ColorSequence.new") })
+		end
+		local first = color3Value(a, "ColorSequence.new")
+		local second = b ~= nil
+			and color3Value(b, "ColorSequence.new") or first
+		return makeTyped("ColorSequence", { keypoints = {
+			makeTyped("ColorSequenceKeypoint",
+				{ time = 0, value = first }),
+			makeTyped("ColorSequenceKeypoint",
+				{ time = 1, value = second }),
+		} })
+	end,
+})
+local NumberSequenceLib = datatypeLib("NumberSequence", {
+	new = function(a, b)
+		if type(a) == "table" and typedData[a] == nil then
+			return makeTyped("NumberSequence", {
+				keypoints = sequenceKeypoints(a,
+					"NumberSequenceKeypoint", "NumberSequence.new") })
+		end
+		local first = num(a or 0, "NumberSequence.new")
+		local second = b ~= nil and num(b, "NumberSequence.new")
+			or first
+		return makeTyped("NumberSequence", { keypoints = {
+			makeTyped("NumberSequenceKeypoint",
+				{ time = 0, value = first, envelope = 0 }),
+			makeTyped("NumberSequenceKeypoint",
+				{ time = 1, value = second, envelope = 0 }),
+		} })
+	end,
+})
+local RaycastParamsLib = datatypeLib("RaycastParams", {
+	new = function()
+		return makeTyped("RaycastParams", {
+			filterType = enumItem("RaycastFilterType", "Exclude"),
+			filterDescendants = {},
+			ignoreWater = false,
+			respectCanCollide = false,
+			bruteForceAllSlow = false,
+			collisionGroup = "Default",
+		})
+	end,
+})
+
 -- require(ModuleScript) ------------------------------------------------
 -- Cache per konteks (chunk ini). Identitas hasil sama persis untuk
 -- require berulang di konteks sama; konteks lain mengeksekusi ulang
@@ -4041,12 +5307,33 @@ UDim = UDimLib
 UDim2 = UDim2Lib
 BrickColor = BrickColorLib
 NumberRange = NumberRangeLib
+ColorSequence = ColorSequenceLib
+ColorSequenceKeypoint = ColorSequenceKeypointLib
+NumberSequence = NumberSequenceLib
+NumberSequenceKeypoint = NumberSequenceKeypointLib
+RaycastParams = RaycastParamsLib
 Rect = RectLib
 Vector2 = Vector2Lib
 TweenInfo = TweenInfoLib
 
 return function(action, ...)
-	if action == "runBundleScripts" then
+	if action == "registerScriptFn" then
+		-- T11: fungsi script/module hasil compile per-script host.
+		-- Clone StarterGui yang sudah dibuat saat bootstrap ikut
+		-- diperbarui; clone respawn berikutnya menyalin sourceFn
+		-- dari record sumber yang kini sudah terisi.
+		local id, fn = ...
+		local record = bundleRecords[id]
+		if record == nil or type(fn) ~= "function" then
+			return false
+		end
+		record.sourceFn = fn
+		local clone = starterCloneBySource[record]
+		if clone ~= nil then
+			clone.sourceFn = fn
+		end
+		return true
+	elseif action == "runBundleScripts" then
 		return runBundleScripts()
 	elseif action == "runScript" then
 		local id = ...
@@ -4235,6 +5522,47 @@ return function(action, ...)
 		getSignal(record, "MouseButton1Up"):Fire()
 		getSignal(record, "MouseButton1Click"):Fire()
 		getSignal(record, "Activated"):Fire()
+		return true
+	elseif action == "fireUserInput" then
+		-- Input fisik host (T11): phase InputBegan/InputEnded/
+		-- InputChanged, keyName KeyCode ("" bila bukan keyboard),
+		-- inputTypeName UserInputType, x/y posisi pointer.
+		-- gameProcessedEvent selalu false (host tidak menelan
+		-- input untuk core GUI; prompt E tetap jalan paralel).
+		local phase, keyName, inputTypeName, x, y = ...
+		local service = serviceRecords.UserInputService
+		if service == nil then return false end
+		if phase ~= "InputBegan" and phase ~= "InputEnded"
+			and phase ~= "InputChanged" then
+			return false
+		end
+		mousePosition.x = type(x) == "number" and x or mousePosition.x
+		mousePosition.y = type(y) == "number" and y or mousePosition.y
+		if keyName ~= nil and keyName ~= "" then
+			if phase == "InputBegan" then keysDown[keyName] = true
+			elseif phase == "InputEnded" then keysDown[keyName] = nil end
+		end
+		if inputTypeName == "MouseButton1"
+			or inputTypeName == "MouseButton2"
+			or inputTypeName == "Touch" then
+			if phase == "InputBegan" then
+				mouseButtonsDown[inputTypeName] = true
+			elseif phase == "InputEnded" then
+				mouseButtonsDown[inputTypeName] = nil
+			end
+		end
+		local stateName = phase == "InputBegan" and "Begin"
+			or phase == "InputEnded" and "End" or "Change"
+		local inputObject = {
+			UserInputType = enumItem("UserInputType", inputTypeName),
+			UserInputState = enumItem("UserInputState", stateName),
+			KeyCode = enumItem("KeyCode",
+				(keyName ~= nil and keyName ~= "") and keyName or "Unknown"),
+			Position = makeTyped("Vector3",
+				{ x = mousePosition.x, y = mousePosition.y, z = 0 }),
+			Delta = makeTyped("Vector3", { x = 0, y = 0, z = 0 }),
+		}
+		getSignal(service, phase):Fire(inputObject, false)
 		return true
 	elseif action == "getPropertyText" then
 		local instanceId, property = ...

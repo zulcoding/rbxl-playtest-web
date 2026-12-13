@@ -1,0 +1,52 @@
+# T11 — Daftar gap fidelity GreenVillage/Desa Hijau
+
+Hasil audit 18 script Desa gate26 + E2E headless (ADR-0012).
+Aturan gate: missing API yang mempengaruhi hasil quest
+(skor/progres/dialog/kemenangan/state yang dibaca script) =
+gagal, harus diperbaiki. Di bawah ini hanya gap kosmetik /
+di luar skenario, tercatat eksplisit sebagai pekerjaan lanjutan.
+Bukan klaim paritas Roblox.
+
+## Quest-affecting: tidak ada yang tersisa di skenario E2E
+
+Telemetry selama E2E Desa hanya:
+
+- `ScriptCompile:dh-awanserver` (syntax error script game
+  sendiri, terisolasi; awan tidak bergerak — kosmetik, dan
+  perbaikan source adalah milik thread Desa, bukan player).
+- Stub Tier 2 disengaja: `ContentProvider:PreloadAsync`,
+  `DataStoreService:GetDataStore` (mock in-memory),
+  `game:BindToClose`, `StarterGui:SetCoreGuiEnabled`.
+
+## Gap kosmetik / visual (boleh ditunda, tercatat)
+
+| Gap | Dampak | Catatan |
+|---|---|---|
+| Smooth Terrain voxel tidak dirender, tidak jadi collider, Raycast mengecualikan Terrain | Tanah/bukit terrain asli tidak terlihat; ground Desa dari Part tetap ada | Cut list v1; proxy hanya bila bundle membawa heights |
+| ParticleEmitter/Beam/Trail/Fire/Smoke tidak dirender (schema + Emit stub tier2) | Efek visual hilang | Script tidak error |
+| Sound tidak bunyi (Play stub tier2, IsLoaded=false) | Audio hilang | `safePlay` Desa memang mengecek IsLoaded |
+| Lighting/Atmosphere/Sky/PointLight proxy kasar | Nuansa cahaya beda | Sky gradient + fog + 1 sun shadow |
+| Material proxy flat per Material enum, tanpa tekstur | Permukaan polos | Aset cloud tidak di-fetch (cut list) |
+| MeshPart tanpa mesh lokal = box placeholder | Siluet MeshPart beda | Desa gate26 hampir semua Part/Wedge |
+| BillboardGui/SurfaceGui = label HTML proyeksi kamera | Bukan permukaan 3D, tidak ter-occlude persis | Teks terbaca, MaxDistance/belakang kamera benar |
+| CanvasGroup GroupColor3 tint tidak dimodelkan; UIScale visual saja | Warna grup beda tipis | Opacity grup benar |
+| TextScaled aproksimasi, RichText polos, Font FredokaOne fallback rounded lokal | Tipografi tidak piksel-persis | Teks + layout terbaca |
+| Avatar HRP+Head proxy, tanpa animasi R6/R15, Tool visual seadanya | Karakter kaku | Movement/collision sesuai controller |
+| Shadow 1024 + pixel ratio maks 1,5 + LOD segmen Ball/Cylinder | Kualitas gambar turun | Diizinkan Rizky; siluet/bentuk part tetap sama |
+| Snapshot HUD/prompt maks 4x/detik | Tween HUD kurang halus, prompt telat <=250ms | State quest tetap akurat |
+| Transparansi antar-instance satu grup tanpa sorting | Artefak urutan gambar mungkin | depthWrite=false untuk transparan |
+
+## Gap perilaku di luar skenario (state bisa beda)
+
+| Gap | Dampak | Catatan |
+|---|---|---|
+| DataStore mock in-memory per konteks, hilang saat reset, tidak menyeberang server/client | Save tidak persisten antar sesi | Tercatat tier2 keras; persistence = keputusan produk |
+| Raycast AABB: part rotasi memakai AABB pembungkus, RespectCanCollide disimpan tapi tidak mengubah perilaku | Hit bisa beda di part miring | Berry groundY Desa terbukti jalan |
+| PivotTo centroid bila tanpa PrimaryPart; GetBoundingBox AABB | Pivot model tanpa PrimaryPart aproksimasi | Semantik WorldPivot tersimpan, idempoten |
+| Heartbeat/RenderStepped/Stepped di-fire kedua konteks per step host | Urutan frame tidak persis Roblox | dt virtual deterministik |
+| UserInputService gameProcessedEvent selalu false; GuiObject InputBegan host belum di-wire | Script yang membedakan input tertelan core GUI bisa beda | Keyboard/pointer utama terbukti |
+| HttpService request nyata Tier 3 (JSON saja Tier 1) | Script HTTP eksternal error jelas | Cut list |
+| PathfindingService belum ada (MoveTo garis lurus saja) | NPC bisa nyangkut di rintangan | Desa gate26 tidak memakainya |
+| `typeof(instance)` / datatype = `"table"` | Script yang mengecek typeof Instance gagal | Keterbatasan luau-web, ADR-0007 |
+| AABB collision: tangga/slope tanpa auto-climb, part rotasi over-bound, terrain bukan collider | Jalan di tangga/slope quest bisa beda; avatar E2E sempat ter-pin di tiang lampu/arch Desa | ADR-0006, revisit trigger tercatat |
+| FPS headless SwiftShader ~2; FPS GPU/laptop belum terukur | Performa mesin biasa belum terbukti | Draw call 8873 -> 393 terukur |

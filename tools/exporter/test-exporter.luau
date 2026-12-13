@@ -191,6 +191,32 @@ local okCombined, combined = attributeCase(
 	"B3 combined"
 )
 
+-- ------------------------------------------------------------ case C
+-- .rbxlx XML dengan deklarasi <?xml?> baris pertama: Lune menolak
+-- "Unknown document format" (temuan Mancing+Kebun T11); exporter
+-- men-strip deklarasi sebelum deserialize.
+do
+	local rbxlxPath = workDir .. "/xml-decl.rbxlx"
+	local jsonPath = workDir .. "/xml-decl.json"
+	fs.writeFile(rbxlxPath, '<?xml version="1.0" encoding="utf-8"?>\n'
+		.. '<roblox version="4"><Item class="Workspace" referent="RBX0">'
+		.. '<Properties><string name="Name">Workspace</string></Properties>'
+		.. '<Item class="Part" referent="RBX1"><Properties>'
+		.. '<string name="Name">XmlPart</string></Properties></Item>'
+		.. '</Item></roblox>')
+	local result = process.exec(luneBin, {
+		"run", "tools/exporter/export.luau", "--",
+		rbxlxPath, jsonPath, "--deterministic", "--game-name", "XmlDecl",
+	})
+	check(result.ok, "C: .rbxlx with <?xml?> declaration exports"
+		.. (if result.ok then "" else " (stderr: " .. tostring(result.stderr) .. ")"))
+	if result.ok then
+		local bundle = serde.decode("json", fs.readFile(jsonPath))
+		check(byId(bundle)["game/workspace/xmlpart"] ~= nil,
+			"C: XmlPart present in bundle")
+	end
+end
+
 -- Combined fixture for CI shape coverage: id collision + marker
 -- attributes in one bundle (schema + TS validator run in CI).
 if fixturePath ~= nil then
