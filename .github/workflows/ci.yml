@@ -48,7 +48,7 @@ jobs:
           # the Lune exporter locally must be schema-valid too. Lune
           # itself is not installed in CI (ADR-0004).
           import glob
-          for path in sorted(glob.glob("schemas/fixtures/semantic-*.json")) + ["test/fixtures/spikegame-bundle.json"]:
+          for path in sorted(glob.glob("schemas/fixtures/semantic-*.json")) + ["test/fixtures/spikegame-bundle.json", "test/fixtures/exporter-edge-cases-bundle.json"]:
               errors = check(path)
               if errors:
                   for e in errors:

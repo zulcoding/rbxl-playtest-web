@@ -77,10 +77,16 @@ end
 -- ------------------------------------------------- deterministic JSON
 -- Arrays are wrapped so empty arrays stay [] (not {}); object keys are
 -- sorted byte-wise; numbers use a stable format (-0 becomes 0).
-local NULL = { __isNull = true }
+-- Markers are identity-based, never data keys: NULL is a unique
+-- sentinel table compared with ==, and array items live under a
+-- unique table key. User data (e.g. attributes literally named
+-- __isNull/__isArray/items) therefore cannot collide with the writer
+-- (Dot PR #4 fix loop 1).
+local NULL = {}
+local ARRAY_ITEMS = {}
 
 local function arr(items)
-	return { __isArray = true, items = items }
+	return { [ARRAY_ITEMS] = items }
 end
 
 local function escapeString(s: string): string
@@ -127,7 +133,7 @@ end
 local encodeJson
 encodeJson = function(value, indent: number): string
 	local t = typeof(value)
-	if value == nil or (t == "table" and value.__isNull) then
+	if value == nil or value == NULL then
 		return "null"
 	elseif t == "boolean" then
 		return if value then "true" else "false"
@@ -135,13 +141,14 @@ encodeJson = function(value, indent: number): string
 		return formatNumber(value)
 	elseif t == "string" then
 		return escapeString(value)
-	elseif t == "table" and value.__isArray then
-		if #value.items == 0 then
+	elseif t == "table" and value[ARRAY_ITEMS] ~= nil then
+		local items = value[ARRAY_ITEMS]
+		if #items == 0 then
 			return "[]"
 		end
 		local parts = {}
 		local pad = string.rep("  ", indent + 1)
-		for _, item in value.items do
+		for _, item in items do
 			table.insert(parts, pad .. encodeJson(item, indent + 1))
 		end
 		return "[\n" .. table.concat(parts, ",\n") .. "\n" .. string.rep("  ", indent) .. "]"
@@ -374,17 +381,22 @@ local function assignIds(instance, id: string, parentId)
 		end
 		return a.idx < b.idx
 	end)
+	-- Every final id is marked used; on collision search suffixes
+	-- until unique. Recording only the base id broke siblings named
+	-- Part, Part, Part-2 (part, part-2, part-2 duplicate — Dot PR #4
+	-- fix loop 1); they now get part, part-2, part-2-2.
 	local used = {}
 	for _, entry in decorated do
-		local base = slug(entry.child.Name)
-		local childId = id .. "/" .. base
+		local baseId = id .. "/" .. slug(entry.child.Name)
+		local childId = baseId
 		if used[childId] then
-			local n = used[childId] + 1
-			used[childId] = n
-			childId = childId .. "-" .. n
-		else
-			used[childId] = 1
+			local n = 2
+			while used[baseId .. "-" .. n] do
+				n += 1
+			end
+			childId = baseId .. "-" .. n
 		end
+		used[childId] = true
 		assignIds(entry.child, childId, id)
 	end
 end

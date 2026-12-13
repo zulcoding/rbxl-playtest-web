@@ -7,6 +7,7 @@ import danglingParent from "../schemas/fixtures/semantic-dangling-parent.json";
 import refMissing from "../schemas/fixtures/semantic-ref-missing.json";
 import scriptTargetMissing from "../schemas/fixtures/semantic-script-target-missing.json";
 import spikeGameBundle from "./fixtures/spikegame-bundle.json";
+import edgeCasesBundle from "./fixtures/exporter-edge-cases-bundle.json";
 import {
   validateBundleSemantics,
   type PlaytestBundle,
@@ -147,5 +148,46 @@ describe("exported SpikeGame bundle fixture (T03 gate, Lune run locally)", () =>
       }
     };
     assertSorted(bundle);
+  });
+});
+
+// Dot PR #4 fix loop 1: exported locally by tools/exporter/
+// test-exporter.luau --write-fixture (Lune not in CI, ADR-0004);
+// CI covers the stored shape here + schema validation in ci.yml.
+describe("exporter edge-case bundle fixture (Dot PR#4 loop 1)", () => {
+  const bundle = load(edgeCasesBundle);
+  const byId = new Map(bundle.instances.map((i) => [i.id, i]));
+
+  it("is semantically valid; Part/Part/Part-2 siblings get distinct ids", () => {
+    expect(validateBundleSemantics(bundle)).toEqual([]);
+    const ids = bundle.instances.map((i) => i.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(byId.get("game/workspace/part")?.attributes?.Marker).toBe("first");
+    expect(byId.get("game/workspace/part-2")?.attributes?.Marker).toBe("second");
+    expect(byId.get("game/workspace/part-2-2")?.attributes?.Marker).toBe("dash");
+  });
+
+  it("ObjectValue Refs resolve to the correct sibling each", () => {
+    expect(byId.get("game/workspace/reffirst")?.properties?.Value).toEqual({
+      $type: "Ref",
+      value: "game/workspace/part",
+    });
+    expect(byId.get("game/workspace/refsecond")?.properties?.Value).toEqual({
+      $type: "Ref",
+      value: "game/workspace/part-2",
+    });
+    expect(byId.get("game/workspace/refdash")?.properties?.Value).toEqual({
+      $type: "Ref",
+      value: "game/workspace/part-2-2",
+    });
+  });
+
+  it("marker-named attributes survive verbatim, not null/array", () => {
+    expect(byId.get("game/workspace/attrholder")?.attributes).toEqual({
+      Normal: "keep",
+      __isArray: true,
+      __isNull: true,
+      items: 7,
+    });
   });
 });
