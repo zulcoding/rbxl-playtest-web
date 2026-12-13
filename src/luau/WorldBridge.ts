@@ -1,13 +1,19 @@
-import { worldAabb, vec3, type Collider } from '../character/aabb';
-import type {
-  CharacterController,
-  CharacterInput,
+import { worldAabb, vec3, type Collider, type Vec3 } from '../character/aabb';
+import {
+  FIXED_DT,
+  type CharacterController,
+  type CharacterInput,
 } from '../character/controller';
+import {
+  horizontalDistance, MOVE_TO_TIMEOUT, NpcMover,
+} from '../character/moveto';
 import type { ProxyRenderer } from '../render/ProxyRenderer';
 import type {
   AvatarState,
+  ContextName,
   DirtyEntry,
   GuiWorldOverride,
+  MoveRequest,
   PlaytestContexts,
 } from './DataModel';
 
@@ -40,6 +46,19 @@ export interface BridgeStats {
   respawns: number;
   touchForwarded: number;
   guiSyncs: number;
+  moveRequests: number;
+  moveFinishedTrue: number;
+  moveFinishedFalse: number;
+}
+
+/** MoveTo aktif yang disimulasikan host (T10). */
+interface ActiveMove {
+  request: MoveRequest;
+  requester: ContextName;
+  target: Vec3;
+  walkSpeed: number;
+  elapsed: number;
+  mover: NpcMover | null; // null = player (controller utama)
 }
 
 export class WorldBridge {
@@ -52,7 +71,23 @@ export class WorldBridge {
     respawns: 0,
     touchForwarded: 0,
     guiSyncs: 0,
+    moveRequests: 0,
+    moveFinishedTrue: 0,
+    moveFinishedFalse: 0,
   };
+  /** MoveTo aktif per humanoidId (NPC + player), T10. */
+  private readonly activeMoves = new Map<string, ActiveMove>();
+  private moveAccumulator = 0;
+
+  get activeMoveCount(): number {
+    return this.activeMoves.size;
+  }
+
+  /** Posisi NPC yang sedang MoveTo (panel/tes), atau null. */
+  npcPosition(humanoidId: string): Vec3 | null {
+    const move = this.activeMoves.get(humanoidId);
+    return move?.mover ? { ...move.mover.position } : null;
+  }
   /**
    * Dipanggil sesudah flush bila ada dirty GUI client (T09) ATAU
    * part berubah CFrame/Size/ancestry/destroy (B1 Dot PR#9: label
@@ -143,7 +178,10 @@ export class WorldBridge {
    *  CFrame/Size/ancestry/destroy (bukan mutasi visual saja). */
   private static needsGuiRefresh(entries: DirtyEntry[]): boolean {
     return entries.some((entry) => {
-      if (entry.gui || entry.destroyed) return true;
+      // Prompt (T10) ikut refresh overlay yang sama: Enabled/teks/
+      // hold berubah atau part jangkar bergerak/destroy.
+      if (entry.gui || entry.destroyed ||
+        entry.className === 'ProximityPrompt') return true;
       const changed = entry.changed ?? [];
       return changed.includes('CFrame') || changed.includes('Size') ||
         changed.includes('Parent');
@@ -226,6 +264,24 @@ export class WorldBridge {
     this.controller.walkSpeed = avatar.walkSpeed;
     this.controller.jumpHeight = avatar.jumpHeight;
 
+    // MoveTo (T10): Destroy Humanoid/HRP/Model membatalkan gerak
+    // diam (tanpa MoveToFinished); WalkSpeed NPC berubah live.
+    for (const entry of [...serverEntries, ...clientEntries]) {
+      if (entry.destroyed) {
+        for (const [humanoidId, move] of [...this.activeMoves]) {
+          if (entry.id === humanoidId ||
+            entry.id === move.request.hrpId ||
+            entry.id === move.request.modelId) {
+            this.activeMoves.delete(humanoidId);
+          }
+        }
+      }
+      if (entry.className === 'Humanoid' &&
+        entry.props.WalkSpeed !== undefined) {
+        const move = this.activeMoves.get(entry.id);
+        if (move) move.walkSpeed = entry.props.WalkSpeed;
+      }
+    }
     for (const entry of serverEntries) {
       this.applyCollider(entry);
       if (
@@ -270,16 +326,200 @@ export class WorldBridge {
     return applied;
   }
 
+  /** Ambil niat MoveTo baru dari kedua konteks (T10). Request
+   *  baru untuk Humanoid yang sama menggantikan yang aktif tanpa
+   *  MoveToFinished untuk yang lama. */
+  private async drainMoveRequests(): Promise<void> {
+    for (const contextName of ['server', 'client'] as const) {
+      const requests = await this.contexts[contextName].drainMoveRequests();
+      for (const request of requests) {
+        this.stats.moveRequests++;
+        const existing = this.activeMoves.get(request.humanoidId);
+        this.activeMoves.set(request.humanoidId, {
+          request,
+          requester: contextName,
+          target: vec3(
+            request.target[0], request.target[1], request.target[2],
+          ),
+          walkSpeed: request.walkSpeed,
+          elapsed: 0,
+          // NPC yang sudah bergerak mempertahankan badan fisiknya
+          // (posisi/velocity), hanya target yang berganti.
+          mover: request.isPlayer
+            ? null
+            : existing?.mover ?? new NpcMover(vec3(
+              request.position[0], request.position[1],
+              request.position[2],
+            )),
+        });
+      }
+    }
+  }
+
+  /** Target part MoveTo(point, part): posisi live part bila ada. */
+  private resolveMoveTarget(move: ActiveMove): Vec3 {
+    const partId = move.request.targetPartId;
+    if (!partId) return move.target;
+    const override = this.guiWorldOverrides.get(partId);
+    if (override && !override.destroyed) {
+      return vec3(
+        override.position[0], override.position[1], override.position[2],
+      );
+    }
+    const collider = this.controller.colliders.find(
+      (c) => c.instanceId === partId,
+    );
+    if (collider) {
+      return vec3(
+        (collider.box.min.x + collider.box.max.x) / 2,
+        (collider.box.min.y + collider.box.max.y) / 2,
+        (collider.box.min.z + collider.box.max.z) / 2,
+      );
+    }
+    return move.target;
+  }
+
+  /**
+   * Majukan semua MoveTo aktif + avatar player satu frame (T10).
+   * Player auto-move memakai controller utama dengan speed clamp
+   * anti-overshoot; input manual membatalkan auto-move diam
+   * (tanpa finished palsu). NPC disimulasikan NpcMover, hasilnya
+   * ditulis balik ke Luau server (dirty -> Three/AABB) + client
+   * (suppress, tanpa echo). Selesai -> MoveToFinished(true);
+   * timeout 8 detik (termasuk terblokir dinding) -> (false).
+   */
+  private async advanceMoves(
+    dt: number,
+    input: CharacterInput,
+  ): Promise<void> {
+    const playerMove = [...this.activeMoves.values()]
+      .find((move) => move.mover === null);
+    const manual = input.forward !== 0 || input.right !== 0 || input.jump;
+    if (playerMove && manual) {
+      this.activeMoves.delete(playerMove.request.humanoidId);
+    }
+    const finished: Array<{ move: ActiveMove; reached: boolean }> = [];
+    let npcMoved = false;
+
+    this.moveAccumulator += Math.min(Math.max(dt, 0), 0.1);
+    let steps = 0;
+    while (this.moveAccumulator >= FIXED_DT) {
+      this.moveAccumulator -= FIXED_DT;
+      steps++;
+      let playerStepped = false;
+      for (const move of [...this.activeMoves.values()]) {
+        const target = this.resolveMoveTarget(move);
+        move.elapsed += FIXED_DT;
+        let arrived = false;
+        if (move.mover) {
+          arrived = move.mover.stepFixed(
+            target, move.walkSpeed, this.controller.colliders,
+            new Set(move.request.partIds),
+          );
+          npcMoved = true;
+        } else {
+          const dx = target.x - this.controller.position.x;
+          const dz = target.z - this.controller.position.z;
+          const dist = Math.hypot(dx, dz);
+          playerStepped = true;
+          if (dist <= 1e-6) {
+            this.controller.walkSpeed = 0;
+            this.controller.step(
+              { forward: 0, right: 0, jump: false, yaw: input.yaw },
+              FIXED_DT,
+            );
+            arrived = true;
+          } else {
+            this.controller.walkSpeed = Math.max(
+              0, Math.min(move.walkSpeed, dist / FIXED_DT),
+            );
+            this.controller.step(
+              {
+                forward: 1, right: 0, jump: false,
+                yaw: Math.atan2(-dx, -dz),
+              },
+              FIXED_DT,
+            );
+            arrived = horizontalDistance(
+              this.controller.position, target,
+            ) <= 1e-4;
+          }
+        }
+        if (arrived) {
+          finished.push({ move, reached: true });
+          this.activeMoves.delete(move.request.humanoidId);
+        } else if (move.elapsed >= MOVE_TO_TIMEOUT) {
+          finished.push({ move, reached: false });
+          this.activeMoves.delete(move.request.humanoidId);
+        }
+      }
+      if (!playerStepped) {
+        // Player tidak auto-move step ini (manual/idle, atau
+        // auto-move baru selesai): gerak biasa per fixed step.
+        this.controller.step(input, FIXED_DT);
+      }
+    }
+    void steps;
+
+    // Sinkron NPC: konteks peminta = otoritas dirty (Three/AABB);
+    // konteks lain suppress. NPC runtime (Instance.new) hanya ada
+    // di konteks pembuatnya — id runtime konteks lain bisa
+    // tabrakan, jadi jangan ditulis ke sana.
+    const syncNpc = async (move: ActiveMove): Promise<boolean> => {
+      if (!move.mover) return true;
+      const p = move.mover.position;
+      const primary = move.requester;
+      const ok = await this.contexts[primary].setNpcState(
+        move.request.hrpId, p.x, p.y, p.z, move.mover.facingYaw, false,
+      );
+      if (!ok) return false;
+      if (!move.request.hrpId.startsWith('runtime:')) {
+        const other = primary === 'server' ? 'client' : 'server';
+        await this.contexts[other].setNpcState(
+          move.request.hrpId, p.x, p.y, p.z, move.mover.facingYaw, true,
+        );
+      }
+      return true;
+    };
+    for (const move of this.activeMoves.values()) {
+      if (!move.mover) continue;
+      if (!await syncNpc(move)) {
+        this.activeMoves.delete(move.request.humanoidId);
+      }
+    }
+    // NPC yang baru selesai juga harus sinkron posisi akhirnya.
+    for (const { move } of finished) {
+      if (!move.mover) continue;
+      await syncNpc(move);
+      npcMoved = true;
+    }
+    if (npcMoved) await this.flushDirty();
+    for (const { move, reached } of finished) {
+      if (!move.mover && this.avatar) {
+        this.controller.walkSpeed = this.avatar.walkSpeed;
+      }
+      if (reached) this.stats.moveFinishedTrue++;
+      else this.stats.moveFinishedFalse++;
+      await this.contexts[move.requester].fireMoveToFinished(
+        move.request.humanoidId, reached,
+      );
+    }
+  }
+
   /** Satu frame penuh host (lihat urutan di header). */
   async frame(dt: number, input: CharacterInput): Promise<void> {
     this.stats.frames++;
     await this.contexts.step(dt);
     await this.flushDirty();
-
-    this.controller.advance(dt, input);
+    await this.drainMoveRequests();
+    await this.advanceMoves(dt, input);
 
     if (this.controller.respawnCount !== this.lastRespawnCount) {
       this.lastRespawnCount = this.controller.respawnCount;
+      // Auto-move player batal diam saat respawn (Character baru).
+      for (const [humanoidId, move] of [...this.activeMoves]) {
+        if (!move.mover) this.activeMoves.delete(humanoidId);
+      }
       // Event Touched dari respawn itu sendiri basi: buang, jangan
       // diteruskan ke Character baru.
       this.controller.drainTouchEvents();
