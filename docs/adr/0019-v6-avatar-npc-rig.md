@@ -73,6 +73,18 @@ physics sama Roblox; tanpa aset cloud.
   saja (72->60 tris, rig+anggota lain utuh).
 - Tes 251/251, build hijau.
 
+## Fix loop 2 (Dot PR#33, 88/100)
+
+- P2: cabang dirty Torso dulu menulis opacity ke seluruh mesh
+  rig (traverse grup jangkar), jadi `Head.Transparency=1` lalu
+  Torso 0,5 -> 0 memunculkan Head lagi (opacity 0 -> 0,5 -> 1);
+  transparansi awal Torso dari bundle juga terlewat. Sekarang
+  awal + perubahan Torso (Color/opacity) hanya mengenai
+  `rig.limb('Torso')`, grup tetap jangkar transformasi saja.
+  Tes urutan persis Dot: Head tetap 0 di tiap langkah, lengan
+  tetap opak, Torso awal 0,5 dari bundle terbaca 0,5.
+- Tes 252/252, build hijau.
+
 ## Batasan jujur
 
 - Aksesori hanya cap/scarf tekstur; bentuk Handle asli tidak

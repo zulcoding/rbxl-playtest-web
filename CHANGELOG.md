@@ -20,7 +20,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ("Left Arm"/"Right Leg") terdeteksi; handle anggota terhubung
   ke mesh rig-nya sehingga Transparency/Color/Destroy
   per-anggota (mis. Head) mengenai mesh tampil, bukan dummy
-  kosong. Tes 251/251.
+  kosong. Fix loop 2 Dot PR#33: transparansi Torso (awal bundle
+  + dirty) hanya ke mesh Torso, tidak lagi memunculkan Head yang
+  disembunyikan per-anggota. Tes 252/252.
 - V5 terrain+air (ADR-0018, issue #17): heightfield proxy pindah
   ke src/render/terrain.ts, warna per-vertex dari grid materials
   (tint preset V4 + tekstur rumput prosedural terkompensasi mean

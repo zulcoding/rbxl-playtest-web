@@ -627,6 +627,21 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         group.name = inst.name;
         const scale = THREE.MathUtils.clamp(size.y / 2, 0.25, 4);
         group.scale.setScalar(scale);
+        // Transparansi awal Torso hanya ke mesh Torso rig; grup
+        // tetap jangkar transformasi saja (Dot PR#33 loop2: cabang
+        // Torso dulu menulis opacity ke seluruh mesh rig, jadi
+        // Head yang disembunyikan muncul lagi).
+        const transparency = getNumber(inst, 'Transparency') ?? 0;
+        if (transparency > 0) {
+          group.userData.transparency = transparency;
+          const torsoMesh = rigOf(group)!.limb('Torso');
+          const mats = Array.isArray(torsoMesh.material) ? torsoMesh.material : [torsoMesh.material];
+          for (const mat of mats) {
+            mat.opacity = 1 - transparency;
+            mat.transparent = mat.opacity < 1;
+            mat.depthWrite = mat.opacity >= 1;
+          }
+        }
         placeObject(inst, group, size);
         scene.add(group);
         characterRigs.push({ group, prevPosition: group.position.clone() });
@@ -1273,12 +1288,15 @@ export function applyDirtyToScene(
             std.needsUpdate = true;
           }
         } else if (obj.userData.characterRig) {
-          // Warna Torso hanya ke mesh Torso rig; opacity ke semua.
-          obj.traverse((child) => {
-            if (!(child instanceof THREE.Mesh)) return;
-            const mats = Array.isArray(child.material) ? child.material : [child.material];
+          // Warna + opacity Torso hanya ke mesh Torso rig; grup
+          // jangkar transformasi saja. Menulis opacity ke seluruh
+          // rig memunculkan lagi anggota yang disembunyikan
+          // per-anggota (Head.Transparency=1, Dot PR#33 loop2).
+          const torsoMesh = rigOf(obj)?.limb('Torso');
+          if (torsoMesh) {
+            const mats = Array.isArray(torsoMesh.material) ? torsoMesh.material : [torsoMesh.material];
             for (const mat of mats) {
-              if (Color && applies('Color') && child.name === 'Torso') {
+              if (Color && applies('Color')) {
                 (mat as THREE.MeshStandardMaterial).color.setRGB(Color[0], Color[1], Color[2], THREE.SRGBColorSpace);
               }
               if (opacityChanged) {
@@ -1288,7 +1306,7 @@ export function applyDirtyToScene(
               }
               mat.needsUpdate = true;
             }
-          });
+          }
         } else {
           obj.traverse((child) => {
             if (!(child instanceof THREE.Mesh)) return;

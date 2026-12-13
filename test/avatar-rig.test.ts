@@ -165,6 +165,46 @@ describe('V6 rig R6', () => {
     expect(characterTriangleCount(torso)).toBe(60);
   });
 
+  it('transparansi Torso (awal + dirty) hanya mesh Torso, Head tersembunyi tetap 0', () => {
+    // Awal dari bundle: Torso 0.5 tembus sebagian, anggota lain opak.
+    const initial = npcBundle();
+    initial.instances.find((i) => i.name === 'Torso')!.properties!.Transparency = 0.5;
+    const builtInitial = buildScene(initial);
+    const rigInitial = rigOf(builtInitial.objectsById.get('game/workspace/npc/torso')!)!;
+    expect((rigInitial.limb('Torso').material as THREE.MeshStandardMaterial).opacity).toBe(0.5);
+    expect((rigInitial.limb('LeftArm').material as THREE.MeshStandardMaterial).opacity).toBe(1);
+
+    // Urutan Dot PR#33 loop2: Head disembunyikan, Torso 0.5 lalu 0 —
+    // opacity Head harus tetap 0, lengan tetap opak di tiap langkah.
+    const built = buildScene(npcBundle());
+    const rig = rigOf(built.objectsById.get('game/workspace/npc/torso')!)!;
+    const opacityOf = (name: 'Head' | 'Torso' | 'LeftArm' | 'RightArm') => {
+      const mesh = rig.limb(name);
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      return mats.map((m) => m.opacity);
+    };
+    const dirty = (id: string, name: string, transparency: number): DirtyEntry => ({
+      id, className: 'Part', name, parentId: 'game/workspace/npc',
+      destroyed: false, characterPart: false, inWorkspace: true,
+      positionChanged: false, changed: ['Transparency'], gui: false,
+      props: { Transparency: transparency },
+    });
+    applyDirtyToScene(built.scene, built.objectsById,
+      [dirty('game/workspace/npc/head', 'Head', 1)]);
+    expect(opacityOf('Head')).toEqual([0, 0, 0, 0, 0, 0]);
+    applyDirtyToScene(built.scene, built.objectsById,
+      [dirty('game/workspace/npc/torso', 'Torso', 0.5)]);
+    expect(opacityOf('Torso')).toEqual([0.5]);
+    expect(opacityOf('Head')).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(opacityOf('LeftArm')).toEqual([1]);
+    expect(opacityOf('RightArm')).toEqual([1]);
+    applyDirtyToScene(built.scene, built.objectsById,
+      [dirty('game/workspace/npc/torso', 'Torso', 0)]);
+    expect(opacityOf('Torso')).toEqual([1]);
+    expect(opacityOf('Head')).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(opacityOf('LeftArm')).toEqual([1]);
+  });
+
   it('model part kustom tidak di-rig (siluet asli dipertahankan)', () => {
     const built = buildScene(npcBundle([{
       id: 'game/workspace/npc/cape', className: 'Part', name: 'Cape',
