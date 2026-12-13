@@ -25,6 +25,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- T09 HUD DOM overlay (ADR-0009): PlayerGui clone StarterGui di
+  client (LocalScript jalan dari clone, ResetOnSpawn clone ulang),
+  snapshot GUI client + dirty flag `gui` di WorldBridge, DomHud
+  reconcile per instance id (Frame/TextLabel/TextButton/ImageLabel
+  placeholder deterministik tanpa fetch cloud, UDim2+AnchorPoint,
+  Visible/ZIndex/DisplayOrder, UICorner/UIStroke/UIPadding,
+  UIListLayout/UIGridLayout dasar, teks selalu textContent anti-XSS,
+  pointer tembus kecuali tombol/Active), BillboardGui/SurfaceGui
+  label HTML proyeksi (belakang kamera/MaxDistance tersembunyi),
+  klik DOM -> MouseButton1Down/Up/Click/Activated Luau, tween GUI
+  reaktif, cleanup Destroy/reset tanpa orphan. E2E SpikeGame
+  "Skor: 0" -> Remote -> DOM "Skor: 10" screenshot desktop+mobile,
+  klik nyata CDP -> "Klik: 1". 135/135 tests.
+
 - T08 math/world bridge + Remote loopback (ADR-0008): datatype nilai
   murni Luau (Vector3/Vector2 aritmetika+Dot/Cross/Lerp, CFrame
   new/lookAt/Angles/fromAxisAngle/fromMatrix/multiply/Inverse/
