@@ -76,11 +76,36 @@ export function worldAabb(
   };
 }
 
+/**
+ * True iff walking parentId ancestry reaches a Workspace. Parts
+ * stored in ReplicatedStorage/ServerStorage (or unparented) are
+ * templates, not world geometry: they must not become invisible
+ * colliders, shift spawn/bounds, or block the avatar at load
+ * (Dot loop 2). Cycle-safe; dangling parents end the walk.
+ */
+function isWorkspaceDescendant(
+  inst: PlaytestBundle['instances'][number],
+  byId: Map<string, PlaytestBundle['instances'][number]>,
+): boolean {
+  const seen = new Set<string>();
+  let cursor = inst.parentId !== null ? byId.get(inst.parentId) : undefined;
+  while (cursor && !seen.has(cursor.id)) {
+    if (cursor.className === 'Workspace') return true;
+    seen.add(cursor.id);
+    cursor = cursor.parentId !== null ? byId.get(cursor.parentId) : undefined;
+  }
+  return false;
+}
+
 export function collidersFromBundle(bundle: PlaytestBundle): ColliderBuild {
   const colliders: Collider[] = [];
   const warnings: string[] = [];
+  const byId = new Map(bundle.instances.map((inst) => [inst.id, inst]));
   for (const inst of bundle.instances) {
     if (!COLLIDER_CLASSES.has(inst.className)) continue;
+    // Ancestry filter runs before spawn/bounds are derived from
+    // these colliders in CharacterController.
+    if (!isWorkspaceDescendant(inst, byId)) continue;
     const sizeV = getVector3(inst, 'Size');
     const size = sizeV ? vec3(sizeV.x, sizeV.y, sizeV.z) : vec3(2, 2, 2);
     if (!sizeV) warnings.push(`${inst.className} '${inst.name}' has no Size; 2x2x2 collider assumed`);

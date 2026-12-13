@@ -66,9 +66,15 @@ export class WorldBridge {
     const p = this.controller.position;
     await this.contexts.server.setAvatarState(p.x, p.y, p.z, this.controller.facingYaw);
     await this.contexts.client.setAvatarState(p.x, p.y, p.z, this.controller.facingYaw);
-    // Buang dirty awal (PlayerAdded defer dsb belum jalan; character
-    // dibuat tanpa dirty) supaya flush pertama bersih.
-    await this.contexts.server.drainDirty();
+    // Dirty awal server diterapkan ke collider saja (terfilter
+    // inWorkspace di applyCollider), bukan dibuang membabi buta:
+    // collider awal sudah terfilter ancestry di collidersFromBundle,
+    // dan mutasi sebelum syncInitial (mis. part ReplicatedStorage
+    // dipindah ke Workspace) tetap konsisten. Dirty client visual
+    // dibuang supaya flush pertama bersih.
+    for (const entry of await this.contexts.server.drainDirty()) {
+      this.applyCollider(entry);
+    }
     await this.contexts.client.drainDirty();
     this.avatar = await this.contexts.server.getAvatarState();
     return this.avatar;

@@ -733,6 +733,88 @@ describe('T08 dirty queue + world bridge', () => {
     expect(count('InnerWall')).toBe(0);
   });
 
+  it('B2 initial load: Part + Model lama di ReplicatedStorage bukan collider', async () => {
+    const partProps = (
+      size: [number, number, number],
+      position: [number, number, number],
+    ) => ({
+      Size: typed('Vector3', size),
+      CFrame: typed('CFrame', {
+        position, rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+      }),
+      Anchored: true,
+    });
+    const b = bundle([
+      ...root,
+      {
+        // Tepat menimpa spawn: sebelum fix avatar terblokir dinding
+        // tak terlihat sejak load, sebelum mutasi Luau apa pun.
+        id: 'game/replicatedstorage/storedwall', className: 'Part',
+        name: 'StoredWall', parentId: 'game/replicatedstorage',
+        properties: partProps([10, 10, 1], [8, 5, 8]),
+      },
+      {
+        id: 'game/replicatedstorage/storedmodel', className: 'Model',
+        name: 'StoredModel', parentId: 'game/replicatedstorage',
+      },
+      {
+        // Jauh di luar world: bounds/killY/spawn tidak boleh bergeser.
+        id: 'game/replicatedstorage/storedmodel/innerwall',
+        className: 'Part', name: 'StoredInnerWall',
+        parentId: 'game/replicatedstorage/storedmodel',
+        properties: partProps([4, 4, 1], [1000, 1000, 1000]),
+      },
+    ]);
+    const { contexts } = await makeContexts(b);
+    const controller = new CharacterController(b);
+    const bridge = new WorldBridge(contexts, null, controller);
+    await bridge.syncInitial();
+    const count = (name: string) =>
+      controller.colliders.filter((c) => c.name === name).length;
+
+    expect(count('StoredWall')).toBe(0);
+    expect(count('StoredInnerWall')).toBe(0);
+    expect(controller.spawn.instanceId).toBe('game/workspace/spawn');
+    expect(controller.spawn.position).toEqual({ x: 8, y: 3.5, z: 8 });
+    expect(controller.position).toEqual({ x: 8, y: 3.5, z: 8 });
+    expect(controller.killY).toBe(-51);
+    const bounds = controller.colliders.reduce(
+      (acc, c) => ({
+        min: {
+          x: Math.min(acc.min.x, c.box.min.x),
+          y: Math.min(acc.min.y, c.box.min.y),
+          z: Math.min(acc.min.z, c.box.min.z),
+        },
+        max: {
+          x: Math.max(acc.max.x, c.box.max.x),
+          y: Math.max(acc.max.y, c.box.max.y),
+          z: Math.max(acc.max.z, c.box.max.z),
+        },
+      }),
+      {
+        min: { x: Infinity, y: Infinity, z: Infinity },
+        max: { x: -Infinity, y: -Infinity, z: -Infinity },
+      },
+    );
+    expect(bounds).toEqual({
+      min: { x: -20, y: -1, z: -20 },
+      max: { x: 20, y: 1, z: 20 },
+    });
+
+    await contexts.server.run(
+      `game:GetService("ReplicatedStorage").StoredWall.Parent = workspace`,
+      'stored-wall-ws',
+    );
+    await bridge.flushDirty();
+    expect(count('StoredWall')).toBe(1);
+    await contexts.server.run(
+      `game:GetService("ReplicatedStorage").StoredModel.Parent = workspace`,
+      'stored-model-ws',
+    );
+    await bridge.flushDirty();
+    expect(count('StoredInnerWall')).toBe(1);
+  });
+
   it('P2 origin: flush sesudah setAvatarState frame sama tanpa echo', async () => {
     const b = bundle(root);
     const { contexts } = await makeContexts(b);
