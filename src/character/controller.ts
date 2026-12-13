@@ -203,6 +203,12 @@ export class CharacterController {
     this.moveAxis('y', dy);
     this.moveAxis('x', this.velocity.x * dt);
     this.moveAxis('z', this.velocity.z * dt);
+    // Y sets grounded before horizontal movement, so walking off a
+    // ledge this tick would leave a stale grounded=true and the next
+    // tick's jump check (which runs before Y) would air-jump.
+    // Revalidate: grounded stands only if support still overlaps
+    // under the avatar after the X/Z move.
+    if (this.grounded && !this.hasSupport()) this.grounded = false;
 
     if (this.position.y < this.killY) {
       this.respawn();
@@ -235,20 +241,28 @@ export class CharacterController {
     if (axis === 'y' && delta < 0 && !this.grounded) this.probeGrounded();
   }
 
-  /** Standing exactly on a top face counts as grounded (no jitter:
-   *  position is snapped to top + half height by Y resolution). */
-  private probeGrounded(): void {
+  /** Support = a collidable top face exactly at feet level with XZ
+   *  overlap under the avatar box. */
+  private hasSupport(): boolean {
     const feet = this.position.y - AVATAR_HALF.y;
+    const b = this.box;
     for (const collider of this.colliders) {
       if (!collider.canCollide) continue;
       if (Math.abs(collider.box.max.y - feet) > 1e-4) continue;
-      const b = this.box;
       if (b.min.x < collider.box.max.x && b.max.x > collider.box.min.x &&
           b.min.z < collider.box.max.z && b.max.z > collider.box.min.z) {
-        this.grounded = true;
-        if (this.velocity.y < 0) this.velocity.y = 0;
-        return;
+        return true;
       }
+    }
+    return false;
+  }
+
+  /** Standing exactly on a top face counts as grounded (no jitter:
+   *  position is snapped to top + half height by Y resolution). */
+  private probeGrounded(): void {
+    if (this.hasSupport()) {
+      this.grounded = true;
+      if (this.velocity.y < 0) this.velocity.y = 0;
     }
   }
 

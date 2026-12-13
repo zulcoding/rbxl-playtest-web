@@ -271,22 +271,21 @@ describe('movement + collision', () => {
     expect(c.position.y).toBeCloseTo(2.5, 9);
   });
 
-  it('walking off edge: grounded drops, jump input mid-air does nothing (no air jump)', () => {
-    const c = world([{ name: 'Ledge', size: [6, 3, 6], pos: [0, 1.5, 0] }]); // top 3
-    c.position = { x: 0, y: 5.5, z: 0 };
+  it('walking off edge: grounded drops the tick support ends, no air jump next tick', () => {
+    const c = world([{ name: 'Ledge', size: [6, 3, 6], pos: [0, 1.5, 0] }]); // x in [-3, 3], top 3
+    // Dot repro: center x=3.9 still overlaps the ledge (box minX 2.9 < 3).
+    c.position = { x: 3.9, y: 5.5, z: 0 };
     settle(c);
     expect(c.grounded).toBe(true);
-    // Walk east off the ledge.
-    let airborne = false;
-    for (let i = 0; i < 60 && !airborne; i++) {
-      c.step(input({ right: 1 }));
-      airborne = !c.grounded && c.position.x > 4;
-    }
-    expect(airborne).toBe(true);
-    const vyBefore = c.velocity.y;
+    // One step right: center 4.1667, box minX 3.1667 — fully past the
+    // edge. Grounded must drop THIS tick, not one tick later: Y runs
+    // before X, so without post-horizontal revalidation the stale
+    // grounded flag would allow a jump on the next tick (air jump).
+    c.step(input({ right: 1 }));
+    expect(c.box.min.x).toBeGreaterThan(3);
+    expect(c.grounded).toBe(false);
     c.step(input({ jump: true }));
-    expect(c.velocity.y).toBeLessThan(vyBefore); // gravity only, no jump impulse
-    expect(c.velocity.y).toBeLessThan(0);
+    expect(c.velocity.y).toBeLessThan(0); // gravity only, no jump impulse
   });
 
   it('CanCollide=false passes through; absent CanCollide defaults to collide', () => {

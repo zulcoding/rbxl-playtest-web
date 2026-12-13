@@ -123,6 +123,7 @@ export class ProxyRenderer {
 
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
     const canvas = this.renderer.domElement;
     canvas.style.touchAction = 'none';
     canvas.addEventListener('pointerdown', this.onPointerDown);
@@ -142,6 +143,11 @@ export class ProxyRenderer {
   };
   private onKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
+  };
+  /** Focus loss swallows keyup — clear held keys so the avatar does
+   *  not keep walking/jumping while the window is unfocused. */
+  private onBlur = (): void => {
+    this.keys.clear();
   };
   private onPointerDown = (e: PointerEvent): void => {
     this.dragging = { id: e.pointerId, x: e.clientX, y: e.clientY };
@@ -242,6 +248,7 @@ export class ProxyRenderer {
     window.removeEventListener('resize', this.resize);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
     const canvas = this.renderer.domElement;
     canvas.removeEventListener('pointerdown', this.onPointerDown);
     canvas.removeEventListener('pointermove', this.onPointerMove);
