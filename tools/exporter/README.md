@@ -43,3 +43,19 @@ GuiObject, TextLabel, ProximityPrompt, value objects, Lighting,
 dst), hanya nilai non-default kecuali layout-critical
 (`CFrame`/`Size`/`Position`/`Text`/`Value` selalu). Menambah
 property = menambah allowlist + tes di PR yang sama.
+
+## Importer .rbx (Roblox Archives)
+
+`.rbx` diimpor read-only ke bundle v1 yang sama oleh `tools/rbx-import/`
+sesuai spec resmi (create.roblox.com/docs/format/rbx): ZIP STORE + ZIP64,
+`manifest.jsonl` (header/package/content) + `objects/<digest>`, place
+tertanam sebagai objek `Place.rbxl` yang diekstrak lalu diekspor Lune
+seperti `.rbxl` biasa:
+
+```sh
+node --experimental-strip-types tools/rbx-import/cli.ts Game.rbx playtest-bundle.json [--deterministic] [--game-name Name] [--lune path]
+```
+
+Nilai `digestAlgorithm` di spec masih placeholder; ejaan SHA-256 /
+BLAKE3-128 diterima sebagai asumsi terdokumentasi, selain itu fail-loud.
+Detail + sisa ketidakpastian: `docs/rbx-archive-format.md`, ADR-0011.

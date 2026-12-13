@@ -5,8 +5,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Importer .rbx (Roblox Archives) read-only (ADR-0011), direkonsiliasi
+  ke spec resmi (create.roblox.com/docs/format/rbx): ZIP STORE (tanpa
+  kompresi, dienforce) + ZIP64, UTF-8, path maks 128, case-sensitive,
+  `manifest.jsonl` root wajib (header versi 1 -> package place/model ->
+  content, path unik relatif), objek `objects/<digest>` terverifikasi
+  hash; `Place.rbxl` tertanam diekstrak dan diekspor Lune exporter yang
+  sama -> bundle v1 identik jalur .rbxl. Script content record
+  dilog, asset-only jadi placeholder + warning. Nilai
+  `digestAlgorithm` spec masih placeholder: ejaan SHA-256/BLAKE3-128
+  diterima sebagai asumsi terdokumentasi, selain itu fail-loud; paket
+  model ditolak sampai layout nyatanya terinspeksi. Fixture spec-nyata
+  membenamkan Place.rbxl asli 966 byte (Rojo) + objek script. 153/153 tests.
+
 ### Fixed
 
+- .rbx importer Dot loop 1 (PR #11, 84): B1 CLI arg parsing ketat —
+  nilai opsi tidak pernah jadi positional, tepat `<input> <output>`
+  wajib dan harus path berbeda, validasi sebelum file apa pun
+  dibaca/ditulis (`sample.rbx --game-name Demo` tanpa output gagal
+  exit 2, tidak membuat file `Demo`). B2 pemrosesan manifest
+  terbatas: maks 10.000 record, 16 MiB teks manifest, 16 MiB total
+  teks script; hash + decode script di-cache per digest (dua path
+  berbagi objek diproses sekali). P2 bounds metadata ZIP: panjang
+  blok extra/ZIP64 divalidasi terhadap sentinel, name/extra/comment
+  central directory wajib muat di dalam CD yang berakhir sebelum
+  EOCD. 160/160 tests.
 - T10 Dot loop 1 (PR #10, 85): B1 server otoritatif prompt
   bundle — `mergePromptEntries` membuang salinan client bundle
   (prompt yang server pindahkan ke ReplicatedStorage/Destroy/
