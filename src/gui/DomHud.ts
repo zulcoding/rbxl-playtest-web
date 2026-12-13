@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import type {
   GuiNode, GuiSnapshot, GuiValue, GuiWorldOverride,
 } from '../luau/DataModel';
+import {
+  resolveLabelLayout, type LabelBox, type PlacedLabel,
+} from './layoutLabels';
 
 /**
  * DomHud (T09, ADR-0009) — renderer DOM untuk GUI client Luau.
@@ -237,6 +240,12 @@ export class DomHud {
   private snapshot: GuiSnapshot = { screen: [], world: [] };
   private worldOverrides: ReadonlyMap<string, GuiWorldOverride> = new Map();
   private viewport: HudViewport = { width: 0, height: 0 };
+  /** Ukuran final (ter-clamp) terakhir label dunia di-layout;
+   *  viewport berubah tanpa snapshot baru -> layout anak diulangi
+   *  dengan lebar final, bukan lebar asli sebelum clamp. */
+  private readonly worldLayoutSize = new Map<
+    string, { width: number; height: number }
+  >();
   /** Statistik reconcile untuk panel/tes. */
   readonly stats = { updates: 0, created: 0, removed: 0, clicks: 0 };
 
@@ -315,9 +324,11 @@ export class DomHud {
     for (const node of snapshot.world) {
       const el = this.ensure(node, seen);
       this.root.appendChild(el);
-      const size = udim2(node.props.Size, [0, 200, 0, 50]);
-      const width = Math.max(0, size[0] * viewport.width + size[1]);
-      const height = Math.max(0, size[2] * viewport.height + size[3]);
+      // Layout anak langsung dengan lebar final ter-clamp viewport
+      // (mobile 390: billboard 600 -> anak 100% = 374, bukan 600
+      // yang terpotong). updateProjection mengulangi bila viewport
+      // berubah tanpa snapshot baru.
+      const { width, height } = this.worldLabelSize(node, viewport);
       Object.assign(el.style, {
         position: 'absolute', pointerEvents: 'none',
         width: `${width}px`, height: `${height}px`,
@@ -325,21 +336,85 @@ export class DomHud {
         zIndex: bool(node.props.AlwaysOnTop, false) ? '900' : '100',
         display: 'none', // updateProjection yang menampilkan
       });
+      this.worldLayoutSize.set(node.id, { width, height });
       this.layoutChildren(node, el, width, height, seen);
     }
     for (const [id, record] of [...this.elements]) {
       if (!seen.has(id)) {
         record.el.remove();
         this.elements.delete(id);
+        this.worldLayoutSize.delete(id);
         this.stats.removed++;
       }
     }
   }
 
+  /**
+   * Rect elemen HUD layar yang terlihat (teks/tombol/gambar daun)
+   * untuk obstacle anti-overlap label dunia + prompt (V7).
+   * Diukur dari DOM nyata; tanpa layout (tes fake DOM) = kosong.
+   */
+  screenRects(): Array<Omit<LabelBox, 'id'>> {
+    const rootRect = typeof this.root.getBoundingClientRect === 'function'
+      ? this.root.getBoundingClientRect() : null;
+    if (!rootRect || rootRect.width === 0) return [];
+    // HANYA turunan ScreenGui. Anak BillboardGui/SurfaceGui ikut
+    // terhitung = posisi label frame sebelumnya jadi obstacle
+    // dirinya sendiri: label digeser menjauhi dirinya, frame
+    // berikutnya obstacle pindah dan label balik — berkedip
+    // walau kamera diam (Dot PR#34 P1).
+    const screenIds = new Set<string>();
+    const collect = (node: GuiNode): void => {
+      screenIds.add(node.id);
+      for (const child of node.children) collect(child);
+    };
+    for (const node of this.snapshot.screen) collect(node);
+    const rects: Array<Omit<LabelBox, 'id'>> = [];
+    for (const { el, node } of this.elements.values()) {
+      if (!screenIds.has(node.id)) continue;
+      if (!TEXT_CLASSES.has(node.className) &&
+          !IMAGE_CLASSES.has(node.className)) continue;
+      if (typeof el.getBoundingClientRect !== 'function') continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      // Elemen tersembunyi (display none) rect-nya 0, sudah terfilter.
+      rects.push({
+        left: r.left - rootRect.left, top: r.top - rootRect.top,
+        width: r.width, height: r.height,
+      });
+    }
+    return rects;
+  }
+
+  /** Ukuran final label dunia: Size UDim2 dengan lebar ter-cap
+   *  viewport-16px (mobile) supaya teks wrap di dalam kotak yang
+   *  ter-clamp dan anak di-layout terhadap lebar yang sama. */
+  private worldLabelSize(
+    node: GuiNode,
+    viewport: HudViewport,
+  ): { width: number; height: number } {
+    const size = udim2(node.props.Size, [0, 200, 0, 50]);
+    return {
+      width: Math.min(
+        Math.max(0, size[0] * viewport.width + size[1]),
+        Math.max(0, viewport.width - 16),
+      ),
+      height: Math.max(0, size[2] * viewport.height + size[3]),
+    };
+  }
+
   /** Posisikan Billboard/Surface dari kamera; sembunyikan yang di
-   *  belakang kamera / melebihi MaxDistance / Enabled=false. */
-  updateProjection(camera: THREE.PerspectiveCamera, viewport: HudViewport): void {
+   *  belakang kamera / melebihi MaxDistance / Enabled=false.
+   *  V7: kotak label di-clamp ke viewport + anti-overlap antar
+   *  label dan terhadap `obstacles` (prompt quest + HUD layar
+   *  yang sudah ditempatkan menang). Return rect final. */
+  updateProjection(
+    camera: THREE.PerspectiveCamera,
+    viewport: HudViewport,
+    obstacles: readonly Omit<LabelBox, 'id'>[] = [],
+  ): PlacedLabel[] {
     this.viewport = viewport;
+    const wanted: LabelBox[] = [];
     for (const node of this.snapshot.world) {
       const record = this.elements.get(node.id);
       if (!record) continue;
@@ -364,10 +439,38 @@ export class DomHud {
         el.style.display = 'none';
         continue;
       }
-      el.style.display = 'block';
-      el.style.left = `${projected.x}px`;
-      el.style.top = `${projected.y}px`;
+      const { width, height } = this.worldLabelSize(node, viewport);
+      el.style.width = `${width}px`;
+      el.style.height = `${height}px`;
+      // Viewport berubah (resize/rotasi) tanpa snapshot baru:
+      // layout anak diulangi dengan lebar final supaya isi
+      // billboard tidak terpotong / tidak basi (Dot PR#34 P2).
+      const laidOut = this.worldLayoutSize.get(node.id);
+      if (!laidOut || laidOut.width !== width ||
+          laidOut.height !== height) {
+        this.worldLayoutSize.set(node.id, { width, height });
+        this.layoutChildren(node, el, width, height, new Set());
+      }
+      wanted.push({
+        id: node.id,
+        left: projected.x - width / 2,
+        top: projected.y - height / 2,
+        width,
+        height,
+        // AlwaysOnTop lebih penting: digeser belakangan.
+        priority: bool(node.props.AlwaysOnTop, false) ? 10 : 20,
+      });
     }
+    const placed = resolveLabelLayout(wanted, viewport, obstacles);
+    for (const box of placed) {
+      const el = this.elements.get(box.id)?.el;
+      if (!el) continue;
+      el.style.display = 'block';
+      el.style.left = `${box.left + box.width / 2}px`;
+      el.style.top = `${box.top + box.height / 2}px`;
+      el.dataset.labelMoved = box.moved ? '1' : '';
+    }
+    return placed;
   }
 
   /** Titik jangkar dunia: adornee + StudsOffset (Billboard) atau
@@ -635,9 +738,11 @@ export class DomHud {
       Object.assign(el.style, {
         color: colorCss(props.TextColor3, textAlpha),
         fontFamily: fontFamilyCss(enumName(props.Font, 'Legacy')),
+        // V7 kontras: tanpa TextStroke pun teks HUD tetap terbaca
+        // di atas langit/terrain terang (bayangan halus default).
         textShadow: strokeAlpha > 0
           ? `0 1px 2px ${colorCss(props.TextStrokeColor3, strokeAlpha)}`
-          : '',
+          : '0 1px 2px rgba(0,0,0,0.55)',
         fontSize: `${fontSize}px`,
         fontWeight: enumName(props.Font, 'Legacy').includes('Bold') ? '700' : '400',
         justifyContent: xAlign === 'Left' ? 'flex-start'
@@ -646,6 +751,7 @@ export class DomHud {
           : yAlign === 'Bottom' ? 'flex-end' : 'center',
         textAlign: xAlign.toLowerCase(),
         whiteSpace: bool(props.TextWrapped, false) ? 'normal' : 'nowrap',
+        overflowWrap: bool(props.TextWrapped, false) ? 'anywhere' : 'normal',
         lineHeight: String(num(props.LineHeight, 1)),
       });
     }
@@ -693,6 +799,7 @@ export class DomHud {
   dispose(): void {
     this.root.remove();
     this.elements.clear();
+    this.worldLayoutSize.clear();
     this.snapshot = { screen: [], world: [] };
     this.worldOverrides = new Map();
   }

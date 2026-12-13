@@ -9,6 +9,7 @@ import {
 import { WorldBridge } from './luau/WorldBridge';
 import { DomHud } from './gui/DomHud';
 import { PromptOverlay } from './gui/PromptOverlay';
+import { isDebugToggleKey, parseDebugParam } from './gui/debugToggle';
 import type { PromptEntry } from './luau/DataModel';
 import spikegameBundle from '../test/fixtures/spikegame-bundle.json';
 
@@ -29,6 +30,29 @@ const panelEl = document.querySelector<HTMLDivElement>('#panel');
 if (!viewEl || !panelEl) throw new Error('#view/#panel tidak ditemukan');
 
 const renderer = new ProxyRenderer(viewEl);
+
+// V7 debug overlay toggle: default on, ?debug=0 mulai off,
+// F3/backquote/tombol header toggle. Screenshot agent bersih
+// tanpa panel, diagnosis tetap bisa menyalakan lagi.
+let debugOn = parseDebugParam(location.search);
+const applyDebug = () => {
+  panelEl.style.display = debugOn ? '' : 'none';
+  document.body.dataset.debug = debugOn ? '1' : '0';
+  const btn = document.querySelector<HTMLButtonElement>('#debugToggle');
+  if (btn) btn.textContent = debugOn ? 'Debug: on (F3)' : 'Debug: off (F3)';
+};
+applyDebug();
+document.querySelector('#debugToggle')?.addEventListener('click', () => {
+  debugOn = !debugOn;
+  applyDebug();
+});
+window.addEventListener('keydown', (event) => {
+  if (isDebugToggleKey(event.code)) {
+    event.preventDefault();
+    debugOn = !debugOn;
+    applyDebug();
+  }
+});
 
 declare global {
   interface Window {
@@ -387,17 +411,25 @@ try {
   let lastPanel = 0;
   let lastPromptUpdate = performance.now();
   renderer.onPlayableFrame = (state) => {
-    hud.updateProjection(renderer.activeCamera, {
+    const viewport = {
       width: viewEl.clientWidth, height: viewEl.clientHeight,
-    });
+    };
     const nowMs = performance.now();
-    promptOverlay.update(
+    // V7 anti-overlap: prompt quest ditempatkan dulu (menang),
+    // billboard menghindari prompt + HUD layar; semua ter-clamp
+    // tepi viewport, tidak saling menutupi.
+    const screenRects = hud.screenRects();
+    const promptRects = promptOverlay.update(
       promptEntries, controller.position, renderer.activeCamera,
-      { width: viewEl.clientWidth, height: viewEl.clientHeight },
+      viewport,
       controller.colliders,
       Math.min((nowMs - lastPromptUpdate) / 1000, 0.1),
+      screenRects,
     );
     lastPromptUpdate = nowMs;
+    hud.updateProjection(renderer.activeCamera, viewport, [
+      ...screenRects, ...promptRects,
+    ]);
     document.body.dataset.fps = state.fps.toFixed(1);
     document.body.dataset.frames = String(state.frames);
     document.body.dataset.drawCalls = String(state.drawCalls);
