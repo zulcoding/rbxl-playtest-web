@@ -270,6 +270,9 @@ export class ProxyRenderer {
       const p = this.controller?.position;
       lighting.follow(p ? new THREE.Vector3(p.x, p.y, p.z) : this.controls.target);
     }
+    // V5: animasi bidang air ringan (no-op bila bundle tanpa air).
+    const terrainUpdate = this.scene.userData.terrainUpdate as ((t: number) => void) | undefined;
+    terrainUpdate?.(this.elapsed);
     if (this.camera.position.distanceToSquared(this.lastCullCameraPos) > 25) {
       this.lastCullCameraPos.copy(this.camera.position);
       this.distanceCulled = updateDistanceCulling(this.distanceCullHandles, this.camera.position);

@@ -7,6 +7,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- V5 terrain+air (ADR-0018, issue #17): heightfield proxy pindah
+  ke src/render/terrain.ts, warna per-vertex dari grid materials
+  (tint preset V4 + tekstur rumput prosedural terkompensasi mean
+  linear, lereng curam blend Rock), sel Water jadi bidang air
+  transparan merged 1 draw call (depthWrite=false, renderOrder
+  di atas tanah, properti WaterColor/WaterTransparency/
+  WaterWaveSize/WaterWaveSpeed dari instance Terrain), animasi
+  ringan naik-turun+offset tekstur, cap segmen 192/sumbu.
+  Tanpa heights tetap tidak ada bidang palsu (T11); exporter
+  belum mengisi terrainProxy, Desa/Mancing/Kebun tanahnya part
+  bundle sendiri. Screenshot fixture danau + Mancing/Kebun
+  (Desa capture timeout headless). 238 tests.
+
 - V4 material (ADR-0017, issue #16): preset 42 Enum.Material +
   tekstur prosedural lokal ter-cache (DataTexture 128x128
   deterministik, map+bumpMap; grain/planks/brick/cells/veins/

@@ -782,6 +782,72 @@ describe('T11 instancing + offset-bundle centering', () => {
     expect((ground.material as THREE.MeshStandardMaterial).depthWrite).toBe(true);
   });
 
+  it('V5 terrain: vertex color per material + bidang air transparan non-oklusif', () => {
+    const heights = [
+      [3, 3, 3, 3, 3],
+      [2, 1, 0.5, 1, 2],
+      [2, 0.5, 0, 0.5, 2],
+      [2, 1, 0.5, 1, 2],
+      [3, 3, 3, 3, 3],
+    ];
+    const materials = [
+      ['Grass', 'Grass', 'Grass', 'Grass', 'Grass'],
+      ['Grass', 'Sand', 'Water', 'Sand', 'Grass'],
+      ['Grass', 'Water', 'Water', 'Water', 'Grass'],
+      ['Grass', 'Sand', 'Water', 'Sand', 'Grass'],
+      ['Grass', 'Grass', 'Grass', 'Grass', 'Grass'],
+    ];
+    const built = buildScene(mkBundle([
+      { id: 'game/terrain', className: 'Terrain', name: 'Terrain', parentId: 'game',
+        properties: {
+          WaterColor: { $type: 'Color3', value: [0.1, 0.4, 0.5] },
+          WaterTransparency: 0.4, WaterWaveSize: 0.2, WaterWaveSpeed: 10,
+        } },
+      part('game/a', 'A', [0, 6, 0]),
+    ], { terrainProxy: { cellSize: 8, bounds: { min: [-16, 0, -16], max: [16, 3, 16] }, heights, materials } }));
+    const proxy = built.scene.getObjectByName('__terrainProxy')!;
+    const ground = proxy.getObjectByName('__terrainGround') as THREE.Mesh;
+    const water = proxy.getObjectByName('__terrainWater') as THREE.Mesh;
+    expect(water).toBeDefined();
+    expect(built.scene.userData.terrainWaterCells).toBe(5);
+    // 1 draw call air (merged), transparan, tidak menulis depth.
+    const wmat = water.material as THREE.MeshStandardMaterial;
+    expect(wmat.transparent).toBe(true);
+    expect(wmat.depthWrite).toBe(false);
+    expect(wmat.opacity).toBeCloseTo(0.6, 5);
+    expect(water.renderOrder).toBeGreaterThan(ground.renderOrder);
+    expect(water.geometry.getAttribute('position').count).toBe(5 * 6);
+    // Vertex color: rumput, pasir, dasar air berbeda.
+    const colorAttr = ground.geometry.getAttribute('color');
+    expect(colorAttr).toBeDefined();
+    const seen = new Set<string>();
+    for (let i = 0; i < colorAttr.count; i++) {
+      seen.add([colorAttr.getX(i), colorAttr.getY(i), colorAttr.getZ(i)].map((v) => v.toFixed(3)).join(','));
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(3);
+    expect((ground.material as THREE.MeshStandardMaterial).vertexColors).toBe(true);
+    // Animasi ringan: update menggerakkan bidang terbatas amplitudo.
+    const update = built.scene.userData.terrainUpdate as (t: number) => void;
+    update(1.0);
+    expect(Math.abs(water.position.y)).toBeLessThanOrEqual(0.2 * 0.4 + 1e-9);
+    expect(wmat.opacity).toBeGreaterThan(0.5);
+    expect(wmat.opacity).toBeLessThanOrEqual(0.6 + 1e-9);
+  });
+
+  it('V5 terrain tanpa sel Water: tidak ada bidang air; grid raksasa di-cap', () => {
+    const n = 300;
+    const heights = Array.from({ length: n + 1 }, () => Array(n + 1).fill(1));
+    const built = buildScene(mkBundle([
+      { id: 'game/terrain', className: 'Terrain', name: 'Terrain', parentId: 'game' },
+    ], { terrainProxy: { cellSize: 4, bounds: { min: [0, 0, 0], max: [n * 4, 1, n * 4] }, heights } }));
+    const proxy = built.scene.getObjectByName('__terrainProxy')!;
+    expect(proxy.getObjectByName('__terrainWater')).toBeUndefined();
+    expect(built.scene.userData.terrainWaterCells).toBe(0);
+    const ground = proxy.getObjectByName('__terrainGround') as THREE.Mesh;
+    // Segmen ter-cap 192/sumbu (degradasi kualitas, bentuk tetap).
+    expect(ground.geometry.getAttribute('position').count).toBe(193 * 193);
+  });
+
   it('sky/fog/shadow centered on offset bundle, shadow frustum capped', () => {
     const instances: BundleInstance[] = [];
     for (let i = 0; i < 40; i++) {
