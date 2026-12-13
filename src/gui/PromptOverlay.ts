@@ -82,17 +82,27 @@ function hasLineOfSight(
 }
 
 /**
- * Prompt yang boleh tampil: Enabled + dalam jarak + LOS, lalu
- * eksklusivitas. Urutan deterministik jarak lalu id.
+ * Prompt yang boleh tampil: Enabled + dalam jarak + LOS +
+ * tidak di belakang kamera, lalu eksklusivitas. Filter
+ * belakang kamera SEBELUM pemilihan pemenang per tombol
+ * (Dot PR#10 P2): prompt E tersembunyi di belakang kamera
+ * tidak boleh memblokir prompt E di depan. Urutan
+ * deterministik jarak lalu id.
  */
 export function selectVisiblePrompts(
   entries: readonly PromptEntry[],
   avatar: Vec3,
   colliders: readonly Collider[],
+  camera?: THREE.PerspectiveCamera,
+  viewport?: HudViewport,
 ): VisiblePrompt[] {
   const candidates: VisiblePrompt[] = [];
   for (const entry of entries) {
     if (!entry.enabled) continue;
+    if (camera && viewport &&
+      projectWorldPoint(camera, entry.position, viewport).behind) {
+      continue;
+    }
     const max = entry.maxActivationDistance > 0
       ? entry.maxActivationDistance : 10;
     const distance = Math.hypot(
@@ -191,7 +201,9 @@ export class PromptOverlay {
     colliders: readonly Collider[],
     dt: number,
   ): void {
-    this.visible = selectVisiblePrompts(entries, avatar, colliders);
+    this.visible = selectVisiblePrompts(
+      entries, avatar, colliders, camera, viewport,
+    );
     const seen = new Set<string>();
     for (const { entry } of this.visible) {
       seen.add(entry.id);

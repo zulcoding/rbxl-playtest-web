@@ -1,6 +1,11 @@
 import { ProxyRenderer, type PlayableState } from './render/ProxyRenderer';
 import type { PlaytestBundle } from './bundle/validateBundle';
-import { PlaytestContexts } from './luau/DataModel';
+import {
+  dispatchPromptPhase,
+  dispatchPromptTrigger,
+  mergePromptEntries,
+  PlaytestContexts,
+} from './luau/DataModel';
 import { WorldBridge } from './luau/WorldBridge';
 import { DomHud } from './gui/DomHud';
 import { PromptOverlay } from './gui/PromptOverlay';
@@ -55,17 +60,12 @@ try {
   });
   const promptOverlay = new PromptOverlay(viewEl, {
     onTrigger: (id) => {
-      // Triggered Roblox ter-replikasi: server + client.
-      void (async () => {
-        await contexts.server.firePrompt(id);
-        await contexts.client.firePrompt(id);
-        await contexts.server.firePromptPhase(id, 'TriggerEnded');
-        await contexts.client.firePromptPhase(id, 'TriggerEnded');
-      })();
+      // Bundle: server revalidasi dulu, client hanya bila lolos.
+      // Runtime: hanya konteks pemilik (Dot PR#10 B1+B2).
+      void dispatchPromptTrigger(contexts, id);
     },
     onHoldPhase: (id, phase) => {
-      void contexts.server.firePromptPhase(id, phase);
-      void contexts.client.firePromptPhase(id, phase);
+      void dispatchPromptPhase(contexts, id, phase);
     },
   });
   window.addEventListener('keydown', (event) => {
@@ -77,26 +77,36 @@ try {
   window.addEventListener('blur', () => promptOverlay.blur());
   let promptEntries: PromptEntry[] = [];
   let hudRefreshQueued = false;
+  let hudRefreshAgain = false;
   const refreshHud = () => {
-    if (hudRefreshQueued) return;
+    // Dirty yang datang saat refresh berjalan tidak boleh
+    // tertelan (B1): tandai dan ulangi sekali sesudahnya,
+    // supaya prompt yang server pindahkan/destroy di tengah
+    // hold benar-benar hilang dari pilihan overlay.
+    if (hudRefreshQueued) {
+      hudRefreshAgain = true;
+      return;
+    }
     hudRefreshQueued = true;
     void (async () => {
       try {
-        const snapshot = await contexts.client.guiSnapshot();
-        hud.update(snapshot, {
-          width: viewEl.clientWidth, height: viewEl.clientHeight,
-        }, bridge.guiWorldOverrides);
-        hud.updateProjection(renderer.activeCamera, {
-          width: viewEl.clientWidth, height: viewEl.clientHeight,
-        });
-        const [serverPrompts, clientPrompts] = await Promise.all([
-          contexts.server.promptSnapshot(),
-          contexts.client.promptSnapshot(),
-        ]);
-        const byId = new Map<string, PromptEntry>();
-        for (const entry of clientPrompts) byId.set(entry.id, entry);
-        for (const entry of serverPrompts) byId.set(entry.id, entry);
-        promptEntries = [...byId.values()];
+        do {
+          hudRefreshAgain = false;
+          const snapshot = await contexts.client.guiSnapshot();
+          hud.update(snapshot, {
+            width: viewEl.clientWidth, height: viewEl.clientHeight,
+          }, bridge.guiWorldOverrides);
+          hud.updateProjection(renderer.activeCamera, {
+            width: viewEl.clientWidth, height: viewEl.clientHeight,
+          });
+          const [serverPrompts, clientPrompts] = await Promise.all([
+            contexts.server.promptSnapshot(),
+            contexts.client.promptSnapshot(),
+          ]);
+          // Server otoritatif prompt bundle; salinan client
+          // bundle dibuang (B1), runtime client tetap tampil.
+          promptEntries = mergePromptEntries(serverPrompts, clientPrompts);
+        } while (hudRefreshAgain);
       } finally {
         hudRefreshQueued = false;
       }

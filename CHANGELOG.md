@@ -7,6 +7,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- T10 Dot loop 1 (PR #10, 85): B1 server otoritatif prompt
+  bundle — `mergePromptEntries` membuang salinan client bundle
+  (prompt yang server pindahkan ke ReplicatedStorage/Destroy/
+  disable di tengah hold tidak tetap terpilih), `firePrompt`
+  me-revalidasi Enabled + descendant Workspace + jangkar part
+  Workspace sebelum aktivasi, dan client hanya di-fire bila
+  server lolos (nol Triggered dua konteks; refresh HUD yang
+  sibuk tidak menelan dirty berikutnya). B2 id runtime
+  ter-namespace per konteks (`runtime:server:N` /
+  `runtime:client:N` untuk Instance.new + Clone) dan event
+  prompt runtime hanya ke pemilik — nomor counter sama, aksi
+  beda, klik hanya memicu pemilik. P2 filter belakang kamera
+  sebelum pemilihan pemenang per tombol: prompt E tersembunyi
+  tidak memblokir prompt E di depan. 160/160 tests.
 - T09 Dot loop 2 (PR #9, 88): dirty entry membawa daftar
   `changed` (property yang benar-benar ditulis, termasuk
   Parent/Destroyed) dan host merge per-property — Color client

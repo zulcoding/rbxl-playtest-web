@@ -149,6 +149,8 @@ export interface GuiWorldOverride {
 export interface PromptEntry {
   id: string;
   name: string;
+  /** Konteks snapshot asal entry ini. */
+  owner: ContextName;
   /** Part induk (jangkar posisi + eksklusi LOS). */
   parentId: string;
   position: [number, number, number];
@@ -162,6 +164,81 @@ export interface PromptEntry {
   clickablePrompt: boolean;
   exclusivity: string;
   uiOffset: [number, number];
+}
+
+/**
+ * Pemilik prompt dari id-nya: prompt runtime ter-namespace
+ * `runtime:server:N` / `runtime:client:N` (Dot PR#10 B2) hanya
+ * ada di konteks pembuatnya; id lain = prompt bundle yang
+ * ter-replikasi ke kedua konteks. Null = bundle.
+ */
+export function promptRuntimeOwner(id: string): ContextName | null {
+  if (id.startsWith('runtime:server:')) return 'server';
+  if (id.startsWith('runtime:client:')) return 'client';
+  return null;
+}
+
+/**
+ * Gabung snapshot prompt server+client (Dot PR#10 B1): server
+ * otoritatif untuk prompt bundle — salinan client bundle selalu
+ * dibuang, jadi prompt yang server pindahkan ke storage /
+ * destroy / disable tidak tetap terpilih dari salinan client
+ * yang basi. Prompt runtime client (LocalScript) tetap tampil;
+ * prompt runtime server datang dari snapshot server.
+ */
+export function mergePromptEntries(
+  server: readonly PromptEntry[],
+  client: readonly PromptEntry[],
+): PromptEntry[] {
+  const merged = [...server];
+  for (const entry of client) {
+    if (promptRuntimeOwner(entry.id) === 'client') merged.push(entry);
+  }
+  return merged;
+}
+
+/**
+ * Route Triggered prompt (B1+B2): prompt runtime hanya ke
+ * konteks pemilik; prompt bundle di-revalidasi server dulu
+ * (Enabled + Workspace + jangkar di firePrompt Luau) dan
+ * client hanya di-fire bila server lolos — server memindahkan
+ * prompt ke storage/destroy/disable di tengah hold = nol
+ * Triggered di kedua konteks. TriggerEnded hanya sesudah
+ * Triggered yang benar-benar terkirim.
+ */
+export async function dispatchPromptTrigger(
+  contexts: PlaytestContexts,
+  instanceId: string,
+): Promise<boolean> {
+  const owner = promptRuntimeOwner(instanceId);
+  if (owner) {
+    const ok = await contexts[owner].firePrompt(instanceId);
+    if (ok) {
+      await contexts[owner].firePromptPhase(instanceId, 'TriggerEnded');
+    }
+    return ok;
+  }
+  const ok = await contexts.server.firePrompt(instanceId);
+  if (!ok) return false;
+  await contexts.client.firePrompt(instanceId);
+  await contexts.server.firePromptPhase(instanceId, 'TriggerEnded');
+  await contexts.client.firePromptPhase(instanceId, 'TriggerEnded');
+  return true;
+}
+
+/** Route fase hold: runtime hanya pemilik, bundle kedua konteks. */
+export async function dispatchPromptPhase(
+  contexts: PlaytestContexts,
+  instanceId: string,
+  phase: 'PromptButtonHoldBegan' | 'PromptButtonHoldEnded',
+): Promise<void> {
+  const owner = promptRuntimeOwner(instanceId);
+  if (owner) {
+    await contexts[owner].firePromptPhase(instanceId, phase);
+    return;
+  }
+  await contexts.server.firePromptPhase(instanceId, phase);
+  await contexts.client.firePromptPhase(instanceId, phase);
 }
 
 /** Niat Humanoid:MoveTo dari Luau, disimulasikan host (T10). */

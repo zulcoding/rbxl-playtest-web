@@ -32,18 +32,31 @@ kamera tersembunyi, orphan DOM 0.
    posisi part jangkar. Prompt di storage/unparented tidak
    dikirim. Mutasi prompt/part masuk dirty queue yang sama;
    WorldBridge me-refresh overlay bersama HUD. Host menggabung
-   snapshot server+client (server menang per id) supaya prompt
-   runtime LocalScript juga tampil. `Triggered` di-fire ke
-   server DAN client (semantik replikasi Roblox), plus
-   `PromptButtonHoldBegan/Ended` dan `TriggerEnded`.
+   snapshot server+client dengan server otoritatif untuk prompt
+   bundle (`mergePromptEntries`, Dot PR#10 loop 1 B1): salinan
+   client bundle selalu dibuang, jadi prompt yang server
+   pindahkan ke storage/destroy/disable di tengah hold tidak
+   tetap terpilih dari salinan basi; prompt runtime client
+   tetap tampil. Id runtime ter-namespace per konteks
+   (`runtime:server:N` / `runtime:client:N`, B2) untuk
+   `Instance.new` + Clone, jadi counter sama tidak tabrakan.
+   `Triggered` prompt bundle di-revalidasi server dulu
+   (Enabled + descendant Workspace + jangkar part Workspace di
+   `firePrompt`) dan client hanya di-fire bila server lolos —
+   gagal = nol `Triggered` dua konteks; prompt runtime hanya
+   ke konteks pemilik. Plus `PromptButtonHoldBegan/Ended` dan
+   `TriggerEnded` (hanya sesudah Triggered terkirim).
 2. **Seleksi + overlay HTML host** (`src/gui/PromptOverlay.ts`):
    Enabled + jarak avatar <= MaxActivationDistance + LOS AABB
    (raycast collider `CanCollide`, part jangkar dikecualikan,
    toleransi ujung 0,5 stud) bila `RequiresLineOfSight`.
    Eksklusivitas: `OnePerButton` = terdekat per tombol,
    `OneGlobally` = satu global, `AlwaysShow` selalu tampil;
-   urutan deterministik jarak lalu id. Elemen diproyeksikan
-   kamera (belakang kamera = sembunyi, tidak flip), teks
+   urutan deterministik jarak lalu id. Filter belakang kamera
+   berjalan SEBELUM pemilihan pemenang per tombol (P2): prompt
+   E tersembunyi di belakang kamera tidak memblokir prompt E
+   di depan, dan tidak terpilih sama sekali. Elemen
+   diproyeksikan kamera (tidak flip), teks
    `textContent` saja. Klik/tahan elemen `ClickablePrompt`
    `stopPropagation` (kamera orbit tidak berputar); elemen lain
    `pointer-events: none`.
@@ -65,8 +78,9 @@ kamera tersembunyi, orphan DOM 0.
      Hasil ditulis balik `setNpcState`: semua BasePart Model
      digeser delta HRP + diputar yaw, dirty ke Three/AABB di
      konteks peminta, suppress di konteks lain. NPC runtime
-     (`Instance.new`) hanya ditulis ke konteks pembuatnya — id
-     runtime konteks lain bisa tabrakan.
+     (`Instance.new`) hanya ditulis ke konteks pembuatnya —
+     instance runtime memang hanya ada di konteks itu (id
+     `runtime:<konteks>:N`).
    - Player: controller utama auto-move dengan input override;
      input manual membatalkan diam (tanpa finished palsu),
      respawn juga membatalkan.
@@ -106,7 +120,12 @@ kamera tersembunyi, orphan DOM 0.
 
 ## Bukti
 
-- 156/156 tests (16 baru `test/prompt-npc.test.ts`): snapshot
+- 160/160 tests (20 `test/prompt-npc.test.ts`, termasuk Dot
+  loop 1: P2 belakang kamera tidak memblokir depan, B1 merge
+  server otoritatif + storage/destroy/disable tengah hold =
+  nol Triggered dua konteks lalu re-enable tepat sekali, B2
+  runtime server/client nomor counter sama aksi beda klik
+  hanya pemilik): snapshot
   default/storage/runtime, nearest-only/tie/AlwaysShow/per-
   tombol, LOS, overlay XSS/belakang kamera/orphan 0, klik +
   ClickablePrompt=false, repeat, hold progress + semua jalur

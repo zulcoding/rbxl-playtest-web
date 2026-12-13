@@ -1147,6 +1147,14 @@ local recordsById = {}
 local proxyToRecord = {}
 local liveCount = 0
 local runtimeCounter = 0
+-- Id runtime ter-namespace per konteks (Dot PR#10 B2):
+-- runtime:server:N dan runtime:client:N tidak pernah tabrakan
+-- walau counter kedua konteks sama; host me-route event prompt
+-- runtime hanya ke konteks pemiliknya.
+local function nextRuntimeId()
+	runtimeCounter += 1
+	return `runtime:{CONTEXT_NAME}:{runtimeCounter}`
+end
 local gameRecord = nil
 local serviceRecords = {}
 local tagRegistry = {} -- tag -> { [record] = true }
@@ -1661,9 +1669,8 @@ cloneRecord = function(record, idMap)
 	if getPropertyValue(record, "Archivable") == false then
 		return nil
 	end
-	runtimeCounter += 1
 	local copy = {
-		id = `runtime:{runtimeCounter}`,
+		id = nextRuntimeId(),
 		className = record.className,
 		name = record.name,
 		parent = nil,
@@ -3328,32 +3335,54 @@ end
 -- PrimaryPart). Host overlay HTML yang menilai jarak/LOS/hold;
 -- teks selalu textContent di host (XSS). Prompt di storage /
 -- unparented / parent bukan part tidak dikirim (tidak tampil).
+-- Jangkar part prompt: parent BasePart, Attachment di part, atau
+-- Model ber-PrimaryPart. Part jangkar wajib hidup + descendant
+-- Workspace (PrimaryPart bisa menunjuk part storage).
+local function promptAnchor(record)
+	local parent = record.parent
+	local part = nil
+	local offset = { 0, 0, 0 }
+	if parent ~= nil and isAClass(parent.className, "BasePart") then
+		part = parent
+	elseif parent ~= nil and parent.className == "Attachment"
+		and parent.parent ~= nil
+		and isAClass(parent.parent.className, "BasePart") then
+		part = parent.parent
+		local pos = typedData[getPropertyValue(parent, "Position")]
+		if pos ~= nil then offset = { pos.x, pos.y, pos.z } end
+	elseif parent ~= nil and parent.className == "Model" then
+		local primary = getPropertyValue(parent, "PrimaryPart")
+		local target = type(primary) == "table"
+			and proxyToRecord[primary] or nil
+		if target ~= nil and isAClass(target.className, "BasePart") then
+			part = target
+		end
+	end
+	if part == nil or part.destroyed or not isInWorkspace(part) then
+		return nil, offset
+	end
+	return part, offset
+end
+
+-- Revalidasi sebelum aktivasi (Dot PR#10 B1): prompt yang server
+-- pindahkan ke storage / disable / destroy di tengah hold tidak
+-- boleh Triggered, walau snapshot overlay host belum refresh.
+local function promptActivatable(record)
+	return record ~= nil
+		and record.className == "ProximityPrompt"
+		and not record.destroyed
+		and getPropertyValue(record, "Enabled") == true
+		and isInWorkspace(record)
+		and promptAnchor(record) ~= nil
+end
+
 local function promptSnapshotJson()
 	local prompts = {}
 	for _, record in recordsById do
 		if record.className == "ProximityPrompt" and not record.destroyed
 			and isInWorkspace(record) then
-			local parent = record.parent
-			local part = nil
-			local offset = { 0, 0, 0 }
-			if parent ~= nil and isAClass(parent.className, "BasePart") then
-				part = parent
-			elseif parent ~= nil and parent.className == "Attachment"
-				and parent.parent ~= nil
-				and isAClass(parent.parent.className, "BasePart") then
-				part = parent.parent
-				local pos = typedData[getPropertyValue(parent, "Position")]
-				if pos ~= nil then offset = { pos.x, pos.y, pos.z } end
-			elseif parent ~= nil and parent.className == "Model" then
-				local primary = getPropertyValue(parent, "PrimaryPart")
-				local target = type(primary) == "table"
-					and proxyToRecord[primary] or nil
-				if target ~= nil and not target.destroyed
-					and isAClass(target.className, "BasePart") then
-					part = target
-				end
-			end
-			if part ~= nil and not part.destroyed then
+			local part, offset = promptAnchor(record)
+			if part ~= nil then
 				local cf = typedData[getPropertyValue(part, "CFrame")]
 				local keyData = typedData[
 					getPropertyValue(record, "KeyboardKeyCode")]
@@ -3363,6 +3392,7 @@ local function promptSnapshotJson()
 					getPropertyValue(record, "UIOffset")]
 				table.insert(prompts, {
 					id = record.id, name = record.name,
+					owner = CONTEXT_NAME,
 					parentId = part.id,
 					position = jsonArray({
 						cf.x + offset[1], cf.y + offset[2],
@@ -3472,9 +3502,8 @@ local InstanceLib = setmetatable({}, {
 						"class tidak creatable / di luar kontrak T07"
 					)
 				end
-				runtimeCounter += 1
 				local record = newRecord(
-					`runtime:{runtimeCounter}`, className, className
+					nextRuntimeId(), className, className
 				)
 				if parent ~= nil then
 					setParent(record, assertRecord(parent, "Instance.new parent"))
@@ -4156,7 +4185,10 @@ return function(action, ...)
 	elseif action == "firePrompt" then
 		local instanceId = ...
 		local record = recordsById[instanceId]
-		if record == nil or record.destroyed then return false end
+		-- Revalidasi Enabled + Workspace + jangkar tepat sebelum
+		-- aktivasi (B1): server otoritatif untuk prompt bundle,
+		-- konteks pemilik untuk prompt runtime.
+		if not promptActivatable(record) then return false end
 		getSignal(record, "Triggered"):Fire(playerRecord.proxy)
 		return true
 	elseif action == "guiSnapshot" then
@@ -4179,7 +4211,10 @@ return function(action, ...)
 		-- TriggerEnded sesudah Triggered selesai/di-reset.
 		local instanceId, phase = ...
 		local record = recordsById[instanceId]
-		if record == nil or record.destroyed then return false end
+		if record == nil or record.destroyed
+			or record.className ~= "ProximityPrompt" then
+			return false
+		end
 		if phase ~= "PromptButtonHoldBegan"
 			and phase ~= "PromptButtonHoldEnded"
 			and phase ~= "TriggerEnded" then

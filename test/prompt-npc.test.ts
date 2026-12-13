@@ -7,6 +7,8 @@ import type {
 import { vec3, type Collider } from '../src/character/aabb';
 import { CharacterController, IDLE_INPUT } from '../src/character/controller';
 import {
+  dispatchPromptTrigger,
+  mergePromptEntries,
   PlaytestContexts,
   type PromptEntry,
 } from '../src/luau/DataModel';
@@ -205,7 +207,7 @@ async function makeWorld(extra: BundleInstance[] = []) {
 
 function promptEntry(over: Partial<PromptEntry> = {}): PromptEntry {
   return {
-    id: 'p1', name: 'Prompt', parentId: 'pad',
+    id: 'p1', name: 'Prompt', owner: 'server', parentId: 'pad',
     position: [0, 1, 0], enabled: true,
     actionText: 'Ambil', objectText: 'Koin',
     holdDuration: 0, maxActivationDistance: 10,
@@ -342,7 +344,10 @@ describe('T10 prompt overlay HTML', () => {
     behind.lookAt(0, 4, 40);
     behind.updateMatrixWorld();
     overlay.update([evil], vec3(0, 1, 3), behind, VIEWPORT, [], 0);
-    expect(el.style.display).toBe('none');
+    // Belakang kamera = tidak terpilih sama sekali (P2), elemen
+    // dicabut, E tidak memicu.
+    expect(overlay.visibleIds).toEqual([]);
+    expect(overlay.elementCount).toBe(0);
     expect(overlay.keyDown('KeyE')).toBe(false);
     expect(triggered).toEqual([]);
     // Destroy/hilang dari snapshot: elemen dicabut, orphan 0.
@@ -487,10 +492,7 @@ describe('T10 prompt overlay HTML', () => {
       container as unknown as HTMLElement,
       {
         onTrigger: (id) => {
-          void (async () => {
-            await contexts.server.firePrompt(id);
-            await contexts.client.firePrompt(id);
-          })();
+          void dispatchPromptTrigger(contexts, id);
         },
       },
     );
@@ -504,6 +506,272 @@ describe('T10 prompt overlay HTML', () => {
     await frames(3);
     expect(records).toContainEqual(['server-triggered', 'Player', 'Player']);
     expect(records).toContainEqual(['client-triggered', 'Player']);
+  });
+});
+
+describe('T10 Dot PR#10 loop1 B1/B2/P2', () => {
+  it('P2 prompt E belakang kamera tidak memblokir prompt E depan', () => {
+    const container = installFakeDom();
+    const triggered: string[] = [];
+    const overlay = new PromptOverlay(
+      container as unknown as HTMLElement,
+      { onTrigger: (id) => triggered.push(id) },
+    );
+    // Kamera z=14 menatap origin: z=20 di belakang kamera dan
+    // lebih dekat avatar (z=12) daripada prompt depan z=0.
+    const behind = promptEntry({
+      id: 'behind', position: [0, 1, 20], maxActivationDistance: 30,
+    });
+    const front = promptEntry({
+      id: 'front', position: [0, 1, 0], maxActivationDistance: 30,
+    });
+    const avatar = vec3(0, 1, 12);
+    const camera = cameraAt([0, 4, 14]);
+    expect(selectVisiblePrompts(
+      [behind, front], avatar, [], camera, VIEWPORT,
+    ).map((v) => v.entry.id)).toEqual(['front']);
+    overlay.update([behind, front], avatar, camera, VIEWPORT, [], 0);
+    expect(overlay.visibleIds).toEqual(['front']);
+    expect(overlay.keyDown('KeyE')).toBe(true);
+    expect(triggered).toEqual(['front']);
+    overlay.dispose();
+  });
+
+  it('B1 merge server otoritatif: salinan client bundle dibuang', () => {
+    const serverEntry = promptEntry({
+      id: 'game/workspace/pada/prompt', actionText: 'Server',
+      enabled: false,
+    });
+    const clientCopy = promptEntry({
+      id: 'game/workspace/pada/prompt', owner: 'client',
+      actionText: 'Client basi', enabled: true,
+    });
+    const clientRuntime = promptEntry({
+      id: 'runtime:client:7', owner: 'client', actionText: 'Lokal',
+    });
+    // Server masih punya prompt: entry server yang menang.
+    expect(mergePromptEntries(
+      [serverEntry], [clientCopy, clientRuntime],
+    )).toEqual([serverEntry, clientRuntime]);
+    // Server memindahkan/destroy: client copy tidak tetap terpilih.
+    expect(mergePromptEntries([], [clientCopy, clientRuntime]))
+      .toEqual([clientRuntime]);
+  });
+
+  it('B1 server pindah storage/destroy/disable tengah hold = nol Triggered', async () => {
+    const container = installFakeDom();
+    const { contexts, controller, records, frames } = await makeWorld();
+    for (const [ctx, label] of [
+      [contexts.server, 'server'], [contexts.client, 'client'],
+    ] as const) {
+      await ctx.run(`
+        for _, padName in { "PadA", "PadB" } do
+          workspace[padName]:FindFirstChildOfClass("ProximityPrompt")
+            .Triggered:Connect(function()
+              record("${label}-triggered", padName)
+            end)
+        end
+      `, `t10-b1-${label}`);
+    }
+    // Hold 1 detik menurut server (otoritatif); salinan client
+    // tetap HoldDuration bundle 0.
+    await contexts.server.run(`
+      workspace.PadA:FindFirstChildOfClass("ProximityPrompt")
+        .HoldDuration = 1
+      workspace.PadB:FindFirstChildOfClass("ProximityPrompt")
+        .HoldDuration = 1
+    `, 't10-b1-hold');
+    const overlay = new PromptOverlay(
+      container as unknown as HTMLElement,
+      { onTrigger: (id) => { void dispatchPromptTrigger(contexts, id); } },
+    );
+    controller.teleport(vec3(0, 3, 3));
+    const merged = async () => mergePromptEntries(
+      await contexts.server.promptSnapshot(),
+      await contexts.client.promptSnapshot(),
+    );
+    const update = async (dt: number) => overlay.update(
+      await merged(), controller.position, cameraAt([0, 5, 14]),
+      VIEWPORT, controller.colliders, dt,
+    );
+    // Hold PadA, lalu server pindahkan ke ReplicatedStorage.
+    await update(0);
+    expect(overlay.visibleIds).toEqual(['game/workspace/pada/prompt']);
+    expect(overlay.keyDown('KeyE')).toBe(true);
+    await update(0.4);
+    expect(overlay.holdProgress).toBeCloseTo(0.4);
+    await contexts.server.run(`
+      workspace.PadA:FindFirstChildOfClass("ProximityPrompt").Parent =
+        game:GetService("ReplicatedStorage")
+    `, 't10-b1-storage');
+    await update(1);
+    await frames(3);
+    expect(overlay.visibleIds).not.toContain('game/workspace/pada/prompt');
+    expect(overlay.elementFor('game/workspace/pada/prompt')).toBeUndefined();
+    expect(records.filter((r) => String(r[0]).endsWith('-triggered')))
+      .toEqual([]);
+    overlay.keyUp('KeyE');
+    // Revalidasi langsung walau overlay belum refresh: dispatch
+    // prompt storage ditolak server, client tidak ikut di-fire.
+    expect(await dispatchPromptTrigger(
+      contexts, 'game/workspace/pada/prompt',
+    )).toBe(false);
+    await frames(3);
+    expect(records.filter((r) => String(r[0]).endsWith('-triggered')))
+      .toEqual([]);
+    // Hold PadB, lalu server Destroy di tengah hold.
+    await update(0);
+    expect(overlay.visibleIds).toEqual(['game/workspace/padb/prompt']);
+    expect(overlay.keyDown('KeyE')).toBe(true);
+    await update(0.4);
+    await contexts.server.run(`
+      workspace.PadB:FindFirstChildOfClass("ProximityPrompt"):Destroy()
+    `, 't10-b1-destroy');
+    await update(1);
+    await frames(3);
+    expect(overlay.visibleIds).toEqual([]);
+    expect(overlay.elementCount).toBe(0);
+    expect(records.filter((r) => String(r[0]).endsWith('-triggered')))
+      .toEqual([]);
+    overlay.keyUp('KeyE');
+    // Enabled=false server saja juga menolak aktivasi; kembali
+    // ke Workspace + Enabled = Triggered tepat sekali dua konteks.
+    await contexts.server.run(`
+      local prompt = game:GetService("ReplicatedStorage")
+        :FindFirstChildOfClass("ProximityPrompt")
+      prompt.Parent = workspace.PadA
+      prompt.Enabled = false
+      prompt.HoldDuration = 0
+    `, 't10-b1-disable');
+    expect(await dispatchPromptTrigger(
+      contexts, 'game/workspace/pada/prompt',
+    )).toBe(false);
+    await contexts.server.run(`
+      workspace.PadA:FindFirstChildOfClass("ProximityPrompt")
+        .Enabled = true
+    `, 't10-b1-enable');
+    expect(await dispatchPromptTrigger(
+      contexts, 'game/workspace/pada/prompt',
+    )).toBe(true);
+    await frames(3);
+    expect(records.filter((r) => String(r[0]).endsWith('-triggered')))
+      .toEqual([
+        ['server-triggered', 'PadA'],
+        ['client-triggered', 'PadA'],
+      ]);
+    overlay.dispose();
+  });
+
+  it('B2 runtime server/client nomor sama: klik hanya pemilik', async () => {
+    const container = installFakeDom();
+    const { contexts, controller, records, frames } = await makeWorld();
+    // Samakan counter runtime kedua konteks: buat prompt probe
+    // nonaktif, baca nomornya, isi filler di konteks tertinggal,
+    // lalu prompt asli berikutnya bernomor sama di kedua konteks.
+    const probe = async (
+      ctx: typeof contexts.server, pad: string,
+    ): Promise<number> => {
+      await ctx.run(`
+        local prompt = Instance.new("ProximityPrompt")
+        prompt.Name = "ProbePrompt"
+        prompt.Enabled = false
+        prompt.Parent = workspace.${pad}
+      `, 't10-b2-probe');
+      const entry = (await ctx.promptSnapshot())
+        .find((p) => p.name === 'ProbePrompt');
+      const match = entry?.id.match(/:(\d+)$/);
+      if (!match) throw new Error(`probe id aneh: ${entry?.id}`);
+      return Number(match[1]);
+    };
+    const serverN = await probe(contexts.server, 'PadA');
+    const clientN = await probe(contexts.client, 'PadB');
+    const fill = async (
+      ctx: typeof contexts.server, count: number,
+    ) => {
+      if (count <= 0) return;
+      await ctx.run(`
+        for _ = 1, ${count} do Instance.new("Folder") end
+      `, 't10-b2-fill');
+    };
+    await fill(contexts.server, clientN - serverN);
+    await fill(contexts.client, serverN - clientN);
+    await contexts.server.run(`
+      local prompt = Instance.new("ProximityPrompt")
+      prompt.Name = "ServerRuntime"
+      prompt.ActionText = "Aksi Server"
+      prompt.Parent = workspace.PadA
+      prompt.Triggered:Connect(function()
+        record("server-runtime-triggered")
+      end)
+    `, 't10-b2-server');
+    await contexts.client.run(`
+      local prompt = Instance.new("ProximityPrompt")
+      prompt.Name = "ClientRuntime"
+      prompt.ActionText = "Aksi Client"
+      prompt.Parent = workspace.PadB
+      prompt.Triggered:Connect(function()
+        record("client-runtime-triggered")
+      end)
+    `, 't10-b2-client');
+    // Prompt bundle dimatikan server supaya hanya runtime tampil.
+    await contexts.server.run(`
+      workspace.PadA:FindFirstChildOfClass("ProximityPrompt")
+        .Enabled = false
+      workspace.PadB:FindFirstChildOfClass("ProximityPrompt")
+        .Enabled = false
+    `, 't10-b2-bundle-off');
+    const entries = mergePromptEntries(
+      await contexts.server.promptSnapshot(),
+      await contexts.client.promptSnapshot(),
+    );
+    const serverEntry = entries.find((p) => p.name === 'ServerRuntime');
+    const clientEntry = entries.find((p) => p.name === 'ClientRuntime');
+    expect(serverEntry?.id).toMatch(/^runtime:server:\d+$/);
+    expect(clientEntry?.id).toMatch(/^runtime:client:\d+$/);
+    // Nomor counter sama, namespace beda, aksi beda.
+    expect(serverEntry?.id.split(':')[2])
+      .toBe(clientEntry?.id.split(':')[2]);
+    expect(serverEntry?.actionText).toBe('Aksi Server');
+    expect(clientEntry?.actionText).toBe('Aksi Client');
+    const overlay = new PromptOverlay(
+      container as unknown as HTMLElement,
+      { onTrigger: (id) => { void dispatchPromptTrigger(contexts, id); } },
+    );
+    controller.teleport(vec3(0, 3, 3));
+    overlay.update(entries, controller.position, cameraAt([0, 5, 14]),
+      VIEWPORT, controller.colliders, 0);
+    // Terdekat = runtime server di PadA; klik hanya server.
+    expect(overlay.visibleIds).toEqual([serverEntry?.id]);
+    const serverEl = overlay.elementFor(serverEntry!.id) as
+      unknown as FakeElement;
+    serverEl.dispatch('pointerdown');
+    await frames(3);
+    expect(records.filter((r) => String(r[0]).includes('runtime')))
+      .toEqual([['server-runtime-triggered']]);
+    // Matikan runtime server: runtime client tampil, klik hanya
+    // client (nomor sama tidak ikut memicu server).
+    await contexts.server.run(`
+      for _, child in workspace.PadA:GetChildren() do
+        if child.Name == "ServerRuntime" then child.Enabled = false end
+      end
+    `, 't10-b2-server-off');
+    const next = mergePromptEntries(
+      await contexts.server.promptSnapshot(),
+      await contexts.client.promptSnapshot(),
+    );
+    overlay.update(next, controller.position, cameraAt([0, 5, 14]),
+      VIEWPORT, controller.colliders, 0);
+    expect(overlay.visibleIds).toEqual([clientEntry?.id]);
+    const clientEl = overlay.elementFor(clientEntry!.id) as
+      unknown as FakeElement;
+    clientEl.dispatch('pointerdown');
+    await frames(3);
+    expect(records.filter((r) => String(r[0]).includes('runtime')))
+      .toEqual([
+        ['server-runtime-triggered'],
+        ['client-runtime-triggered'],
+      ]);
+    overlay.dispose();
   });
 });
 
