@@ -48,6 +48,12 @@ export interface TerrainProxy {
 /** Cap segmen per sumbu: grid lebih rapat di-sample stride (kualitas turun, bentuk tetap). */
 export const TERRAIN_MAX_SEGMENTS = 192;
 
+/** Cap quad air: sel Water lebih banyak digabung per blok (cakupan tetap, resolusi turun). */
+export const TERRAIN_WATER_MAX_QUADS = 8192;
+
+/** Opacity air maksimum: non-oklusif walau WaterTransparency=0 (ADR-0018). */
+export const TERRAIN_WATER_MAX_OPACITY = 0.85;
+
 const DEFAULT_GRASS = 0x5d9c46;
 const WATER_BED = 0x77683f;
 const ROCK_TINT = MATERIAL_PROXIES.Rock!.tint;
@@ -100,11 +106,16 @@ export function buildTerrainProxy(
     pos.setY(i, h);
     color.setHex(materialTint(data.materials?.[gz]?.[gx]));
     // Lereng curam terbaca sebagai batu (variasi warna saja, bentuk
-    // tetap): gradien > 0,7 stud/stud (~35 derajat).
-    const slope = Math.max(
-      Math.abs(heightAt(gx + 1, gz) - h), Math.abs(heightAt(gx - 1, gz) - h),
-      Math.abs(heightAt(gx, gz + 1) - h), Math.abs(heightAt(gx, gz - 1) - h),
-    ) / cell;
+    // tetap): gradien > 0,7 stud/stud (~35 derajat). Tetangga di
+    // luar grid heights diabaikan — dulu terbaca tinggi 0 sehingga
+    // tepi dataran tinggi rata jadi batu palsu (Dot PR#32).
+    let slope = 0;
+    for (const [nx, nz] of [[gx + 1, gz], [gx - 1, gz], [gx, gz + 1], [gx, gz - 1]] as const) {
+      const nh = heights[nz]?.[nx];
+      if (typeof nh === 'number' && Number.isFinite(nh)) {
+        slope = Math.max(slope, Math.abs(nh - h) / cell);
+      }
+    }
     if (slope > 0.7 && data.materials?.[gz]?.[gx] !== 'Water') {
       color.lerp(rock, Math.min(0.65, (slope - 0.7) / 1.5));
     }
@@ -138,26 +149,78 @@ export function buildTerrainProxy(
   group.add(ground);
 
   // --- Bidang air: quad per sel Water, satu geometri merged -------
+  // Pemindaian dibatasi dimensi materials yang tervalidasi (Dot
+  // PR#32): tanpa materials tidak dipindai sama sekali, dan grid
+  // materials lebih kecil dari bounds tidak memindai area kosong di
+  // luar data. Geometri di-cap TERRAIN_WATER_MAX_QUADS quad: sel
+  // Water melebihi cap digabung per blok step×step (blok berisi air
+  // = satu quad secakupan blok, tinggi rata-rata selnya) sehingga
+  // cakupan/siluet air tetap, resolusi saja yang turun. Di bawah
+  // cap (termasuk satu sel renggang di grid raksasa) quad persis
+  // per sel.
+  const waveSize = Math.min(0.5, Math.max(0, waterProps.waveSize ?? 0.15));
+  const waveAmp = waveSize * 0.4;
   const waterQuads: number[] = [];
   const waterUvs: number[] = [];
   let waterCells = 0;
   const cellW = width / rawSegX;
   const cellD = depth / rawSegZ;
-  for (let gz = 0; gz <= rawSegZ; gz++) {
-    for (let gx = 0; gx <= rawSegX; gx++) {
-      if (data.materials?.[gz]?.[gx] !== 'Water') continue;
-      waterCells++;
-      const cx = minX + gx * cellW;
-      const cz = minZ + gz * cellD;
-      const y = heightAt(gx, gz) + 0.08;
-      const x0 = cx - cellW / 2, x1 = cx + cellW / 2;
-      const z0 = cz - cellD / 2, z1 = cz + cellD / 2;
+  const materials = Array.isArray(data.materials) ? data.materials : null;
+  if (materials) {
+    const scanRows = Math.min(rawSegZ + 1, materials.length);
+    let scanCols = 0;
+    const cells: number[] = []; // pasangan gx,gz sel Water
+    for (let gz = 0; gz < scanRows; gz++) {
+      const row = materials[gz];
+      if (!Array.isArray(row)) continue;
+      const cols = Math.min(rawSegX + 1, row.length);
+      scanCols = Math.max(scanCols, cols);
+      for (let gx = 0; gx < cols; gx++) {
+        if (row[gx] !== 'Water') continue;
+        waterCells++;
+        cells.push(gx, gz);
+      }
+    }
+    // Quad dasar diangkat setinggi amplitudo gelombang: titik
+    // terendah animasi tetap 0,08 di atas dasar, tidak pernah
+    // tenggelam di bawah tanah datar (Dot PR#32).
+    const emitQuad = (gx0: number, gz0: number, gx1: number, gz1: number, y: number) => {
+      const x0 = minX + gx0 * cellW - cellW / 2, x1 = minX + gx1 * cellW + cellW / 2;
+      const z0 = minZ + gz0 * cellD - cellD / 2, z1 = minZ + gz1 * cellD + cellD / 2;
       // Dua segitiga menghadap atas (+Y).
       waterQuads.push(
         x0, y, z0, x0, y, z1, x1, y, z0,
         x1, y, z0, x0, y, z1, x1, y, z1,
       );
-      waterUvs.push(gx, gz, gx, gz + 1, gx + 1, gz, gx + 1, gz, gx, gz + 1, gx + 1, gz + 1);
+      waterUvs.push(gx0, gz0, gx0, gz1 + 1, gx1 + 1, gz0, gx1 + 1, gz0, gx0, gz1 + 1, gx1 + 1, gz1 + 1);
+    };
+    if (waterCells <= TERRAIN_WATER_MAX_QUADS) {
+      for (let i = 0; i < cells.length; i += 2) {
+        const gx = cells[i]!, gz = cells[i + 1]!;
+        emitQuad(gx, gz, gx, gz, heightAt(gx, gz) + 0.08 + waveAmp);
+      }
+    } else {
+      let step = Math.ceil(Math.sqrt(waterCells / TERRAIN_WATER_MAX_QUADS));
+      while (Math.ceil(scanCols / step) * Math.ceil(scanRows / step) > TERRAIN_WATER_MAX_QUADS) step++;
+      const blockCols = Math.ceil(scanCols / step);
+      const blocks = new Map<number, { count: number; sumY: number }>();
+      for (let i = 0; i < cells.length; i += 2) {
+        const gx = cells[i]!, gz = cells[i + 1]!;
+        const key = Math.floor(gz / step) * blockCols + Math.floor(gx / step);
+        const block = blocks.get(key) ?? { count: 0, sumY: 0 };
+        block.count++;
+        block.sumY += heightAt(gx, gz);
+        blocks.set(key, block);
+      }
+      for (const [key, block] of blocks) {
+        const bx = key % blockCols, bz = Math.floor(key / blockCols);
+        emitQuad(
+          bx * step, bz * step,
+          Math.min((bx + 1) * step - 1, scanCols - 1),
+          Math.min((bz + 1) * step - 1, scanRows - 1),
+          block.sumY / block.count + 0.08 + waveAmp,
+        );
+      }
     }
   }
 
@@ -172,7 +235,10 @@ export function buildTerrainProxy(
     const wmap = wtex.map.clone();
     wmap.needsUpdate = true;
     const transparency = Math.min(0.95, Math.max(0, waterProps.transparency ?? 0.3));
-    const baseOpacity = 1 - transparency;
+    // Cap opacity maksimum (Dot PR#32): WaterTransparency=0 tidak
+    // boleh membuat air opak menutupi objek di belakangnya;
+    // osilasi update() tidak pernah melewati baseOpacity.
+    const baseOpacity = Math.min(TERRAIN_WATER_MAX_OPACITY, 1 - transparency);
     const wmat = new THREE.MeshStandardMaterial({
       color: (waterProps.color ?? new THREE.Color(0x0c5460)).clone()
         .multiplyScalar(1 / wtex.mapMeanLinear),
@@ -192,12 +258,11 @@ export function buildTerrainProxy(
     water.renderOrder = 2;
     water.receiveShadow = false;
     group.add(water);
-    const waveSize = Math.min(0.5, Math.max(0, waterProps.waveSize ?? 0.15));
     const waveSpeed = Math.min(30, Math.max(0, waterProps.waveSpeed ?? 10));
     const mesh = water;
     update = (t: number) => {
       const phase = t * (0.4 + waveSpeed * 0.08);
-      mesh.position.y = Math.sin(phase) * waveSize * 0.4;
+      mesh.position.y = Math.sin(phase) * waveAmp;
       wmap.offset.set((t * 0.015) % 1, (t * 0.01) % 1);
       wmat.opacity = baseOpacity * (0.94 + 0.06 * Math.sin(phase * 0.7));
     };

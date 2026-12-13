@@ -38,6 +38,32 @@ physics sama Roblox; tanpa aset cloud.
   stride (degradasi kualitas sesuai aturan Rizky); bentuk makro
   tetap. Draw call terrain+air = 2.
 
+## Fix loop 1 (Dot PR#32, 84/100)
+
+- **Cap pemindaian + geometri air**: pindai sel Water dibatasi
+  dimensi `materials` tervalidasi (tanpa materials tidak dipindai
+  sama sekali; materials lebih kecil dari bounds tidak memindai
+  area kosong). Quad air di-cap 8.192: sel melebihi cap digabung
+  per blok step×step (blok berisi air = satu quad secakupan blok,
+  tinggi rata-rata) — grid 301×301 penuh Water tidak lagi 543.606
+  vertex, cakupan tetap sebidang penuh; satu sel renggang di grid
+  raksasa tetap satu quad persis selnya.
+- **Air tidak tenggelam**: quad dasar diangkat setinggi amplitudo
+  gelombang (waveSize×0,4), titik terendah animasi tetap 0,08 di
+  atas dasar — WaveSize 0,5/Speed 10 di tanah datar tidak lagi
+  hilang di bawah permukaan.
+- **Opacity maksimum 0,85**: `WaterTransparency=0` tidak membuat
+  air opak; puncak osilasi opacity tetap ≤0,85 sehingga objek di
+  belakang air terbaca (non-oklusif ADR ini benar-benar berlaku).
+- **Tepi grid bukan batu palsu**: gradien lereng hanya dari
+  tetangga di dalam grid heights; tetangga luar grid diabaikan
+  (dulu terbaca tinggi 0, tepi dataran tinggi rata jadi Rock).
+- Bukti: 3 tes regresi baru (padat/renggang/tanpa-materials,
+  titik terendah + puncak opacity disapu t=0..20, tepi dataran
+  rata satu warna), screenshot fixture
+  `~/workspace/roblox/v5-terrain/v5-fix-fixture.png`
+  (WaterTransparency=0, WaveSize maksimum).
+
 ## Bukti
 
 - Tes: sel Water → bidang air merged (5 sel = 30 vertex),
