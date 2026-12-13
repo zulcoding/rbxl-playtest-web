@@ -27,12 +27,12 @@ butuh tes; menurunkannya butuh catatan alasan.
 | Area | Permukaan | Task | Status |
 |---|---|---|---|
 | Scheduler | `task.wait/spawn/defer/delay`, coroutine yield/resume | T02 | TERBUKTI (tes gate a–e + stress 100 coroutine/1800 step, ADR-0003) — dengan aproksimasi runner: `task.defer` resume di fase defer step berikutnya, bukan akhir resumption cycle persis Roblox; `task.wait(0)` resume step berikutnya. Jangan bergantung pada perbedaan defer-vs-wait(0) sub-frame |
-| Signal | `Connect`, `Once`, `Fire`, `Wait`, `Disconnect` | T02 | TERBUKTI (pola `WaitForChild` terbukti di FakeInstance minimal; Instance penuh tetap T07 TARGET) |
-| Instance | `Name`, `ClassName`, `Parent`, `FindFirstChild`, `WaitForChild`, `GetChildren`, `GetDescendants`, `IsA`, `Destroy`, property generik berskema | T07 | TARGET |
-| Attributes/Tags | `GetAttribute`, `SetAttribute`, `GetAttributes`, `HasTag`, `AddTag`, `RemoveTag`, `GetTags` | T07 | TARGET |
-| Module | `require(ModuleScript)` + cache per konteks | T07 | TARGET |
+| Signal | `Connect`, `Once`, `Fire`, `Wait`, `Disconnect` | T02 | TERBUKTI (pola `WaitForChild` kini di Instance asli T07; FakeInstance dihapus) |
+| Instance | `Name`, `ClassName`, `Parent`, `FindFirstChild`, `WaitForChild`, `GetChildren`, `GetDescendants`, `IsA`, `Clone`, `Destroy`, `Changed`, `GetPropertyChangedSignal`, property generik berskema, `Instance.new` class creatable | T07 | TERBUKTI (tes E2E Luau T07, ADR-0007; `typeof(instance)` = `"table"` keterbatasan luau-web) |
+| Attributes/Tags | `GetAttribute`, `SetAttribute`, `GetAttributes`, `GetAttributeChangedSignal`, `AttributeChanged`, `HasTag`, `AddTag`, `RemoveTag`, `GetTags`, CollectionService `GetTagged`/`GetInstanceAddedSignal`/`GetInstanceRemovedSignal` | T07 | TERBUKTI (tes propagasi T07) |
+| Module | `require(ModuleScript)` + cache per konteks (circular/error/konkuren aman, server-only tak terlihat client) | T07 | TERBUKTI (tes require T07) |
 | Datatype | `Vector3`, `CFrame` (dasar), `Color3`, `UDim2`, `UDim`, `Enum` (subset terpakai), `BrickColor` (dasar) | T08 | TARGET |
-| Services | `game:GetService` untuk Players, Workspace, ReplicatedStorage, ServerScriptService, StarterGui, StarterPlayer, TweenService, CollectionService (subset) | T07–T08 | TARGET |
+| Services | `game:GetService` untuk Workspace, Players, ReplicatedStorage, ServerScriptService, ServerStorage, StarterGui, StarterPlayer, StarterPack, Lighting, CollectionService, TweenService, RunService (`IsServer`/`IsClient`), SoundService | T07–T08 | TERBUKTI sebagian T07 (service ada + CollectionService/RunService subset; TweenService:Create, Players.LocalPlayer = T08 Tier 3 berlabel sampai tiba) |
 | Player/karakter | `Players.LocalPlayer`, `Character`, `Humanoid` (Health, WalkSpeed, JumpHeight, `MoveTo`, `MoveToFinished`), `HumanoidRootPart` | T08, T10 | TARGET |
 | Remote | `RemoteEvent:FireServer/FireClient/OnServerEvent/OnClientEvent`, `RemoteFunction` loopback dasar | T08 | TARGET |
 | Tween | `TweenService:Create` + `Play` untuk property numerik/UDim2/Color3 dasar | T08 | TARGET |
@@ -43,6 +43,10 @@ butuh tes; menurunkannya butuh catatan alasan.
 | Output | `print`/`warn` ke panel Output + log agent | T01 | TARGET |
 
 ## Tier 2 — stub/mock + log
+
+Catatan T07: stub Tier 2 di bawah **belum diimplementasi**; aksesnya
+saat ini fail-loud Tier 3 berlabel (telemetry + error), bukan stub
+diam. Status Tier 2 berlaku sesudah task stub-nya tiba.
 
 | Area | Perilaku stub |
 |---|---|
