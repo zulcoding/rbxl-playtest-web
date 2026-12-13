@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { OutputEntry } from '../src/luau/ILuauEngine';
 import { Scheduler } from '../src/luau/Scheduler';
+import { DataModelContext } from '../src/luau/DataModel';
+import type { PlaytestBundle } from '../src/bundle/validateBundle';
 
 let scheduler: Scheduler | undefined;
 
@@ -82,12 +84,54 @@ describe('T02 gate (c): Disconnect', () => {
   });
 });
 
-describe('T02 gate (d): WaitForChild tepat satu kali', () => {
+describe('T02 gate (d): WaitForChild tepat satu kali (Instance asli T07)', () => {
+  // FakeInstance T02 diganti Instance tree asli T07; semantik gate
+  // yang sama dibuktikan lewat DataModelContext.
+  const bundle: PlaytestBundle = {
+    schemaVersion: 1,
+    meta: {
+      gameName: 'T02GateD',
+      exportedAt: '2026-12-13T00:00:00Z',
+      exporterVersion: '0.1.0',
+    },
+    instances: [
+      { id: 'game', className: 'DataModel', name: 'DataModel', parentId: null },
+      {
+        id: 'game/workspace',
+        className: 'Workspace',
+        name: 'Workspace',
+        parentId: 'game',
+      },
+    ],
+    scripts: [],
+    assets: [],
+  };
+
+  async function makeDataModel(): Promise<{
+    ctx: DataModelContext;
+    output: OutputEntry[];
+    records: unknown[][];
+  }> {
+    const output: OutputEntry[] = [];
+    const records: unknown[][] = [];
+    const ctx = await DataModelContext.create(bundle, 'server', {
+      hostFunctions: {
+        record: (...args: unknown[]) => {
+          records.push(args);
+        },
+      },
+      onOutput: (entry) => output.push(entry),
+    });
+    scheduler = ctx.scheduler;
+    return { ctx, output, records };
+  }
+
   it('child ditambah/dihapus/ditambah lagi: resume sekali', async () => {
-    const { scheduler, records } = await makeScheduler();
-    await scheduler.run(
+    const { ctx, records } = await makeDataModel();
+    await ctx.run(
       `
-      local parent = FakeInstance.new("Parent")
+      local parent = Instance.new("Folder", workspace)
+      parent.Name = "Parent"
       __parent = parent
       task.spawn(function()
         local child = parent:WaitForChild("Kid")
@@ -97,27 +141,31 @@ describe('T02 gate (d): WaitForChild tepat satu kali', () => {
       'waitforchild-setup',
     );
     expect(records).toEqual([]);
-    await scheduler.run(
+    await ctx.run(
       `
       local parent = __parent
-      local kid = FakeInstance.new("Kid")
-      parent:AddChild(kid)
-      parent:RemoveChild("Kid")
-      parent:AddChild(FakeInstance.new("Kid"))
+      local kid = Instance.new("Part")
+      kid.Name = "Kid"
+      kid.Parent = parent
+      kid.Parent = nil
+      local kid2 = Instance.new("Part", parent)
+      kid2.Name = "Kid"
       `,
       'waitforchild-add',
     );
     expect(records).toEqual([['waited', 'Kid']]);
-    await scheduler.step(1);
+    await ctx.step(1);
     expect(records).toEqual([['waited', 'Kid']]);
+    expect((await ctx.stats()).childWaiters).toBe(0);
   });
 
   it('child sudah ada: langsung return tanpa step; timeout: nil + warn', async () => {
-    const { scheduler, records, output } = await makeScheduler();
-    await scheduler.run(
+    const { ctx, records, output } = await makeDataModel();
+    await ctx.run(
       `
-      local parent = FakeInstance.new("Parent")
-      parent:AddChild(FakeInstance.new("Here"))
+      local parent = Instance.new("Folder", workspace)
+      local here = Instance.new("Part", parent)
+      here.Name = "Here"
       record("existing", parent:WaitForChild("Here").Name)
       task.spawn(function()
         record("timeout-result", parent:WaitForChild("Missing", 0.2))
@@ -126,9 +174,9 @@ describe('T02 gate (d): WaitForChild tepat satu kali', () => {
       'waitforchild-existing',
     );
     expect(records).toEqual([['existing', 'Here']]);
-    await scheduler.step(0.1);
+    await ctx.step(0.1);
     expect(records).toHaveLength(1);
-    await scheduler.step(0.1);
+    await ctx.step(0.1);
     expect(records[1]?.[0]).toBe('timeout-result');
     // Luau nil menyeberang ke JS sebagai null (luau-web).
     expect(records[1]?.[1]).toBeNull();

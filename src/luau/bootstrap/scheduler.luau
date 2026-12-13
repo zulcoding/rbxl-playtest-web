@@ -6,8 +6,10 @@
 -- batas WASM-JS: coroutine hanya di-resume dari dalam Luau.
 --
 -- Chunk ini di-capture JS sebagai satu dispatch function dan
--- memasang global: task, Signal, FakeInstance (pola WaitForChild
--- minimal T02, Instance penuh = T07), Scheduler { onRaw, now }.
+-- memasang global: task, Signal, Scheduler { onRaw, now }.
+-- WaitForChild hidup di bootstrap DataModel (T07); scheduler hanya
+-- menyediakan registri waiter anak generik (parent = token opaque,
+-- biasanya proxy Instance) + hook suspend/resume internal.
 -- Error callback dikirim ke host __outputError (didaftarkan saat
 -- engine dibuat; env luau-web readonly sesudah create).
 --
@@ -196,75 +198,51 @@ function SignalClass:Wait()
 	})
 end
 
--- FakeInstance (pola WaitForChild minimal; Instance penuh = T07) -----
+-- Registri waiter WaitForChild generik (dipakai DataModel T07) -----
+-- Parent adalah token opaque (proxy Instance); scheduler tidak tahu
+-- apa-apa soal Instance. Waiter dicabut SEBELUM resume, jadi
+-- add/remove/add tidak pernah me-resume thread yang sama dua kali.
 
-local FakeInstanceClass = {}
-FakeInstanceClass.__index = FakeInstanceClass
-
-function FakeInstanceClass.new(name)
-	return setmetatable({
-		Name = name,
-		Parent = nil,
-		ChildAdded = SignalClass.new(),
-		_children = {},
-	}, FakeInstanceClass)
+local function addChildWaiter(parent, name, deadline, co)
+	table.insert(childWaiters, {
+		parent = parent,
+		name = name,
+		co = co,
+		deadline = deadline,
+	})
 end
 
-function FakeInstanceClass:FindFirstChild(name)
-	return self._children[name]
-end
-
-function FakeInstanceClass:AddChild(child)
-	self._children[child.Name] = child
-	child.Parent = self
-	self.ChildAdded:Fire(child)
-	-- Resume waiter WaitForChild yang cocok tepat satu kali:
-	-- waiter dicabut sebelum resume, jadi remove/add lagi sesudahnya
-	-- tidak me-resume thread yang sama dua kali.
+local function takeChildWaiters(parent, name)
 	local remaining = {}
-	local toResume = {}
+	local taken = {}
 	for _, waiter in childWaiters do
-		if waiter.parent == self and waiter.name == child.Name then
-			table.insert(toResume, waiter)
+		if waiter.parent == parent and (name == nil or waiter.name == name) then
+			table.insert(taken, waiter)
 		else
 			table.insert(remaining, waiter)
 		end
 	end
 	childWaiters = remaining
-	for _, waiter in toResume do
-		resumeThread(waiter.co, child)
-	end
-	return child
+	return taken
 end
 
-function FakeInstanceClass:RemoveChild(name)
-	local child = self._children[name]
-	if child ~= nil then
-		self._children[name] = nil
-		child.Parent = nil
+local function resolveChildWaiters(parent, name, value)
+	local taken = takeChildWaiters(parent, name)
+	for _, waiter in taken do
+		resumeThread(waiter.co, value)
 	end
-	return child
+	return #taken
 end
 
-function FakeInstanceClass:WaitForChild(name, timeout)
-	local existing = self._children[name]
-	if existing ~= nil then
-		return existing
+local function cancelChildWaiters(parent, reason)
+	local taken = takeChildWaiters(parent, nil)
+	for _, waiter in taken do
+		warn(
+			`WaitForChild("{waiter.name}") cancelled ({reason}); returning nil`
+		)
+		resumeThread(waiter.co, nil)
 	end
-	local deadline = nil
-	if timeout ~= nil then
-		deadline = now + math.max(timeout, 0)
-	end
-	return coroutine.yield({
-		__onSuspend = function(co)
-			table.insert(childWaiters, {
-				parent = self,
-				name = name,
-				co = co,
-				deadline = deadline,
-			})
-		end,
-	})
+	return #taken
 end
 
 -- Raw event dari JS ---------------------------------------------------
@@ -286,6 +264,28 @@ end
 
 function SchedulerLib.now()
 	return now
+end
+
+-- Hook internal untuk bootstrap DataModel (T07). Bukan API game:
+-- script game tidak boleh bergantung pada nama berawalan underscore.
+function SchedulerLib._yield(registerFn)
+	return coroutine.yield({ __onSuspend = registerFn })
+end
+
+function SchedulerLib._resume(co, ...)
+	return resumeThread(co, ...)
+end
+
+function SchedulerLib._addChildWaiter(parent, name, deadline, co)
+	addChildWaiter(parent, name, deadline, co)
+end
+
+function SchedulerLib._resolveChildWaiters(parent, name, value)
+	return resolveChildWaiters(parent, name, value)
+end
+
+function SchedulerLib._cancelChildWaiters(parent, reason)
+	return cancelChildWaiters(parent, reason)
 end
 
 -- Step ----------------------------------------------------------------
@@ -374,7 +374,6 @@ end
 -- global bare — terverifikasi T02).
 task = taskLib
 Signal = SignalClass
-FakeInstance = FakeInstanceClass
 Scheduler = SchedulerLib
 
 return function(action, ...)
