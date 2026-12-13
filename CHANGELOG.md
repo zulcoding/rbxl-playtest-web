@@ -7,6 +7,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- T10 Dot loop 1 (PR #10, 85): B1 server otoritatif prompt
+  bundle — `mergePromptEntries` membuang salinan client bundle
+  (prompt yang server pindahkan ke ReplicatedStorage/Destroy/
+  disable di tengah hold tidak tetap terpilih), `firePrompt`
+  me-revalidasi Enabled + descendant Workspace + jangkar part
+  Workspace sebelum aktivasi, dan client hanya di-fire bila
+  server lolos (nol Triggered dua konteks; refresh HUD yang
+  sibuk tidak menelan dirty berikutnya). B2 id runtime
+  ter-namespace per konteks (`runtime:server:N` /
+  `runtime:client:N` untuk Instance.new + Clone) dan event
+  prompt runtime hanya ke pemilik — nomor counter sama, aksi
+  beda, klik hanya memicu pemilik. P2 filter belakang kamera
+  sebelum pemilihan pemenang per tombol: prompt E tersembunyi
+  tidak memblokir prompt E di depan. 160/160 tests.
 - T09 Dot loop 2 (PR #9, 88): dirty entry membawa daftar
   `changed` (property yang benar-benar ditulis, termasuk
   Parent/Destroyed) dan host merge per-property — Color client
@@ -49,6 +63,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- T10 ProximityPrompt + Humanoid MoveTo (ADR-0010): snapshot
+  prompt server+client, overlay HTML Object/Action/E + progress
+  hold (MaxActivationDistance default 10, Enabled, LOS AABB,
+  terdekat per tombol deterministik, AlwaysShow, belakang kamera
+  sembunyi, teks textContent, klik/tahan tanpa memutar kamera,
+  hold reset saat lepas/keluar jarak/disable/destroy, repeat
+  diabaikan, Triggered(player) server+client); `Humanoid:MoveTo`
+  garis lurus datar disimulasikan host AABB (NPC + player
+  auto-move, WalkSpeed live, facing, clamp overshoot,
+  zero-distance, cancel tanpa finished palsu, Destroy bersih,
+  timeout 8 detik/terblokir MoveToFinished(false), dirty sync
+  Model NPC); Touched/TouchEnded hysteresis tanpa flicker tepi
+  termasuk CanCollide=false + TouchEnded saat collider dicabut.
+  156/156 tests, screenshot prompt E + Skor 0->10.
 - T09 HUD DOM overlay (ADR-0009): PlayerGui clone StarterGui di
   client (LocalScript jalan dari clone, ResetOnSpawn clone ulang),
   snapshot GUI client + dirty flag `gui` di WorldBridge, DomHud

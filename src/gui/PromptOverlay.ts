@@ -1,0 +1,400 @@
+import type * as THREE from 'three';
+import { raycastAabb, vec3, type Collider, type Vec3 } from '../character/aabb';
+import type { PromptEntry } from '../luau/DataModel';
+import { projectWorldPoint, type HudViewport } from './DomHud';
+
+/**
+ * PromptOverlay (T10, ADR-0010) — UI HTML ProximityPrompt.
+ *
+ * Sumber = snapshot prompt server+client (DataModel.promptSnapshot,
+ * digabung host). Overlay menilai tiap frame: Enabled, jarak avatar
+ * <= MaxActivationDistance (default 10), line-of-sight AABB bila
+ * RequiresLineOfSight, eksklusivitas (default OnePerButton =
+ * terdekat per tombol, tie-break id deterministik; AlwaysShow
+ * selalu tampil). Elemen diproyeksikan dari kamera; di belakang
+ * kamera tersembunyi (tidak flip). Teks Luau selalu textContent.
+ *
+ * Interaksi: tombol keyboard (default E, repeat diabaikan) atau
+ * klik/tahan elemen (ClickablePrompt) — pointerdown/up
+ * stopPropagation supaya tidak memutar kamera orbit. HoldDuration
+ * > 0 menampilkan progress; lepas tombol/klik, keluar jarak,
+ * Enabled=false, atau Destroy me-reset hold tanpa Triggered.
+ * Selesai hold / tekan sesaat = Triggered tepat sekali; tombol
+ * harus dilepas dulu sebelum bisa memicu lagi.
+ */
+
+export interface PromptOverlayOptions {
+  onTrigger: (instanceId: string) => void;
+  onHoldPhase?: (
+    instanceId: string,
+    phase: 'PromptButtonHoldBegan' | 'PromptButtonHoldEnded',
+  ) => void;
+}
+
+export interface VisiblePrompt {
+  entry: PromptEntry;
+  distance: number;
+}
+
+/** Enum.KeyCode name -> KeyboardEvent.code (subset umum). */
+export function keyCodeToCode(name: string): string {
+  if (/^[A-Z]$/.test(name)) return `Key${name}`;
+  if (/^[0-9]$/.test(name)) return `Digit${name}`;
+  const map: Record<string, string> = {
+    Space: 'Space', Return: 'Enter', Escape: 'Escape',
+    LeftShift: 'ShiftLeft', RightShift: 'ShiftRight',
+    LeftControl: 'ControlLeft', RightControl: 'ControlRight',
+    LeftAlt: 'AltLeft', RightAlt: 'AltRight',
+    Tab: 'Tab', Backspace: 'Backspace',
+    One: 'Digit1', Two: 'Digit2', Three: 'Digit3', Four: 'Digit4',
+    Five: 'Digit5', Six: 'Digit6', Seven: 'Digit7', Eight: 'Digit8',
+    Nine: 'Digit9', Zero: 'Digit0',
+  };
+  if (map[name]) return map[name];
+  if (/^F([1-9]|1[0-2])$/.test(name)) return name;
+  return 'KeyE';
+}
+
+function hasLineOfSight(
+  avatar: Vec3,
+  entry: PromptEntry,
+  colliders: readonly Collider[],
+): boolean {
+  const eye = vec3(avatar.x, avatar.y + 1.5, avatar.z);
+  const target = vec3(
+    entry.position[0], entry.position[1], entry.position[2],
+  );
+  const dx = target.x - eye.x;
+  const dy = target.y - eye.y;
+  const dz = target.z - eye.z;
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist <= 1e-6) return true;
+  const dir = vec3(dx / dist, dy / dist, dz / dist);
+  for (const collider of colliders) {
+    if (!collider.canCollide) continue;
+    if (collider.instanceId === entry.parentId) continue;
+    const hit = raycastAabb(eye, dir, collider.box, dist);
+    // Toleransi 0.5 stud di ujung: part jangkar/permukaan dekat
+    // prompt tidak memblokir prompt-nya sendiri.
+    if (hit !== null && hit < dist - 0.5) return false;
+  }
+  return true;
+}
+
+/**
+ * Prompt yang boleh tampil: Enabled + dalam jarak + LOS +
+ * tidak di belakang kamera, lalu eksklusivitas. Filter
+ * belakang kamera SEBELUM pemilihan pemenang per tombol
+ * (Dot PR#10 P2): prompt E tersembunyi di belakang kamera
+ * tidak boleh memblokir prompt E di depan. Urutan
+ * deterministik jarak lalu id.
+ */
+export function selectVisiblePrompts(
+  entries: readonly PromptEntry[],
+  avatar: Vec3,
+  colliders: readonly Collider[],
+  camera?: THREE.PerspectiveCamera,
+  viewport?: HudViewport,
+): VisiblePrompt[] {
+  const candidates: VisiblePrompt[] = [];
+  for (const entry of entries) {
+    if (!entry.enabled) continue;
+    if (camera && viewport &&
+      projectWorldPoint(camera, entry.position, viewport).behind) {
+      continue;
+    }
+    const max = entry.maxActivationDistance > 0
+      ? entry.maxActivationDistance : 10;
+    const distance = Math.hypot(
+      entry.position[0] - avatar.x,
+      entry.position[1] - avatar.y,
+      entry.position[2] - avatar.z,
+    );
+    if (distance > max) continue;
+    if (entry.requiresLineOfSight &&
+      !hasLineOfSight(avatar, entry, colliders)) continue;
+    candidates.push({ entry, distance });
+  }
+  candidates.sort((a, b) =>
+    a.distance - b.distance ||
+    (a.entry.id < b.entry.id ? -1 : a.entry.id > b.entry.id ? 1 : 0));
+  const seenKeys = new Set<string>();
+  return candidates.filter(({ entry }) => {
+    if (entry.exclusivity === 'AlwaysShow') return true;
+    const key = entry.exclusivity === 'OneGlobally'
+      ? '*' : entry.keyboardKeyCode;
+    if (seenKeys.has(key)) return false;
+    seenKeys.add(key);
+    return true;
+  });
+}
+
+interface ElementRecord {
+  el: HTMLElement;
+  objectEl: HTMLElement;
+  actionEl: HTMLElement;
+  keyEl: HTMLElement;
+  progressEl: HTMLElement;
+  entry: PromptEntry;
+}
+
+interface HoldState {
+  id: string;
+  source: 'key' | 'pointer';
+  code: string;
+  elapsed: number;
+}
+
+export class PromptOverlay {
+  readonly root: HTMLElement;
+  private readonly elements = new Map<string, ElementRecord>();
+  private visible: VisiblePrompt[] = [];
+  private hold: HoldState | null = null;
+  /** Tombol yang sudah memicu dan belum dilepas (anti repeat). */
+  private readonly consumedCodes = new Set<string>();
+  readonly stats = { triggers: 0, holdsStarted: 0, holdsReset: 0 };
+
+  constructor(
+    container: HTMLElement,
+    private readonly options: PromptOverlayOptions,
+  ) {
+    this.root = document.createElement('div');
+    this.root.dataset.rbxlPrompts = '1';
+    Object.assign(this.root.style, {
+      position: 'absolute', inset: '0', overflow: 'hidden',
+      pointerEvents: 'none',
+    });
+    container.appendChild(this.root);
+  }
+
+  get elementCount(): number {
+    return this.elements.size;
+  }
+
+  get visibleIds(): string[] {
+    return this.visible.map((v) => v.entry.id);
+  }
+
+  get holdProgress(): number {
+    if (!this.hold) return 0;
+    const entry = this.visible.find(
+      (v) => v.entry.id === this.hold!.id,
+    )?.entry;
+    if (!entry || entry.holdDuration <= 0) return 0;
+    return Math.min(1, this.hold.elapsed / entry.holdDuration);
+  }
+
+  elementFor(instanceId: string): HTMLElement | undefined {
+    return this.elements.get(instanceId)?.el;
+  }
+
+  /**
+   * Reconcile + posisikan elemen, majukan hold sebesar dt.
+   * Hold yang prompt-nya hilang dari daftar terlihat (keluar
+   * jarak/disable/destroy/LOS) di-reset tanpa Triggered.
+   */
+  update(
+    entries: readonly PromptEntry[],
+    avatar: Vec3,
+    camera: THREE.PerspectiveCamera,
+    viewport: HudViewport,
+    colliders: readonly Collider[],
+    dt: number,
+  ): void {
+    this.visible = selectVisiblePrompts(
+      entries, avatar, colliders, camera, viewport,
+    );
+    const seen = new Set<string>();
+    for (const { entry } of this.visible) {
+      seen.add(entry.id);
+      const record = this.ensure(entry);
+      this.root.appendChild(record.el);
+      // textContent saja — markup Luau tidak pernah diparse.
+      if (record.objectEl.textContent !== entry.objectText) {
+        record.objectEl.textContent = entry.objectText;
+      }
+      record.objectEl.style.display = entry.objectText ? 'block' : 'none';
+      if (record.actionEl.textContent !== entry.actionText) {
+        record.actionEl.textContent = entry.actionText;
+      }
+      if (record.keyEl.textContent !== entry.keyboardKeyCode) {
+        record.keyEl.textContent = entry.keyboardKeyCode;
+      }
+      const projected = projectWorldPoint(camera, entry.position, viewport);
+      record.el.style.display = projected.behind ? 'none' : 'flex';
+      record.el.style.left = `${projected.x + entry.uiOffset[0]}px`;
+      record.el.style.top = `${projected.y + entry.uiOffset[1]}px`;
+      record.el.style.pointerEvents = entry.clickablePrompt
+        ? 'auto' : 'none';
+      record.el.dataset.behind = projected.behind ? '1' : '';
+    }
+    for (const [id, record] of [...this.elements]) {
+      if (!seen.has(id)) {
+        record.el.remove();
+        this.elements.delete(id);
+      }
+    }
+    if (this.hold) {
+      const current = this.visible.find((v) => v.entry.id === this.hold!.id);
+      const record = this.elements.get(this.hold.id);
+      if (!current || record?.el.dataset.behind === '1') {
+        this.resetHold();
+      } else {
+        this.hold.elapsed += Math.max(0, dt);
+        if (this.hold.elapsed >= current.entry.holdDuration) {
+          const { id, code, source } = this.hold;
+          this.hold = null;
+          if (source === 'key') this.consumedCodes.add(code);
+          this.options.onHoldPhase?.(id, 'PromptButtonHoldEnded');
+          this.fire(id);
+        }
+      }
+    }
+    // Progress bar semua elemen (yang tidak di-hold = 0).
+    for (const [id, record] of this.elements) {
+      const progress = this.hold?.id === id ? this.holdProgress : 0;
+      record.progressEl.style.width = `${Math.round(progress * 100)}%`;
+      record.el.dataset.holdProgress = progress.toFixed(3);
+    }
+  }
+
+  /** Keydown host: repeat diabaikan; prompt terdekat per tombol. */
+  keyDown(code: string, repeat = false): boolean {
+    if (repeat || this.consumedCodes.has(code)) return false;
+    if (this.hold?.source === 'key' && this.hold.code === code) {
+      return false;
+    }
+    const target = this.visible.find(
+      (v) => keyCodeToCode(v.entry.keyboardKeyCode) === code &&
+        this.elements.get(v.entry.id)?.el.dataset.behind !== '1',
+    );
+    if (!target) return false;
+    this.beginActivation(target.entry, 'key', code);
+    return true;
+  }
+
+  keyUp(code: string): void {
+    this.consumedCodes.delete(code);
+    if (this.hold?.source === 'key' && this.hold.code === code) {
+      this.resetHold();
+    }
+  }
+
+  /** Fokus hilang: semua hold/reset (keyup bisa hilang). */
+  blur(): void {
+    this.consumedCodes.clear();
+    if (this.hold) this.resetHold();
+  }
+
+  private beginActivation(
+    entry: PromptEntry,
+    source: 'key' | 'pointer',
+    code: string,
+  ): void {
+    if (entry.holdDuration > 0) {
+      if (this.hold?.id === entry.id) return;
+      if (this.hold) this.resetHold();
+      this.hold = { id: entry.id, source, code, elapsed: 0 };
+      this.stats.holdsStarted++;
+      this.options.onHoldPhase?.(entry.id, 'PromptButtonHoldBegan');
+    } else {
+      if (source === 'key') this.consumedCodes.add(code);
+      this.fire(entry.id);
+    }
+  }
+
+  private resetHold(): void {
+    if (!this.hold) return;
+    const { id } = this.hold;
+    this.hold = null;
+    this.stats.holdsReset++;
+    this.options.onHoldPhase?.(id, 'PromptButtonHoldEnded');
+  }
+
+  private fire(id: string): void {
+    this.stats.triggers++;
+    this.options.onTrigger(id);
+  }
+
+  private ensure(entry: PromptEntry): ElementRecord {
+    let record = this.elements.get(entry.id);
+    if (!record) {
+      const el = document.createElement('div');
+      el.dataset.instanceId = entry.id;
+      el.dataset.className = 'ProximityPrompt';
+      Object.assign(el.style, {
+        position: 'absolute', transform: 'translate(-50%,-100%)',
+        display: 'flex', flexDirection: 'column', alignItems: 'center',
+        gap: '2px', padding: '6px 12px', borderRadius: '10px',
+        backgroundColor: 'rgba(17,24,39,0.82)', color: '#fff',
+        fontFamily: 'system-ui, sans-serif', textAlign: 'center',
+        userSelect: 'none', cursor: 'pointer', zIndex: '950',
+        minWidth: '96px', boxSizing: 'border-box',
+      });
+      const objectEl = document.createElement('div');
+      Object.assign(objectEl.style, {
+        fontSize: '12px', opacity: '0.75', lineHeight: '1.2',
+      });
+      const row = document.createElement('div');
+      Object.assign(row.style, {
+        display: 'flex', alignItems: 'center', gap: '8px',
+      });
+      const keyEl = document.createElement('div');
+      Object.assign(keyEl.style, {
+        fontSize: '13px', fontWeight: '700', lineHeight: '1',
+        border: '1px solid rgba(255,255,255,0.65)', borderRadius: '5px',
+        padding: '3px 7px', backgroundColor: 'rgba(255,255,255,0.14)',
+      });
+      const actionEl = document.createElement('div');
+      Object.assign(actionEl.style, {
+        fontSize: '16px', fontWeight: '600', lineHeight: '1.2',
+      });
+      const progressWrap = document.createElement('div');
+      Object.assign(progressWrap.style, {
+        width: '100%', height: '4px', borderRadius: '2px',
+        backgroundColor: 'rgba(255,255,255,0.22)', overflow: 'hidden',
+      });
+      const progressEl = document.createElement('div');
+      Object.assign(progressEl.style, {
+        width: '0%', height: '100%', backgroundColor: '#4ade80',
+      });
+      progressWrap.appendChild(progressEl);
+      row.appendChild(keyEl);
+      row.appendChild(actionEl);
+      el.appendChild(objectEl);
+      el.appendChild(row);
+      el.appendChild(progressWrap);
+      const id = entry.id;
+      el.addEventListener('pointerdown', (event) => {
+        event.stopPropagation();
+        const current = this.visible.find((v) => v.entry.id === id);
+        if (current?.entry.clickablePrompt) {
+          this.beginActivation(current.entry, 'pointer', '');
+        }
+      });
+      const release = (event: Event) => {
+        event.stopPropagation();
+        if (this.hold?.source === 'pointer' && this.hold.id === id) {
+          this.resetHold();
+        }
+      };
+      el.addEventListener('pointerup', release);
+      el.addEventListener('pointerleave', release);
+      el.addEventListener('pointercancel', release);
+      el.addEventListener('click', (event) => event.stopPropagation());
+      record = { el, objectEl, actionEl, keyEl, progressEl, entry };
+      this.elements.set(entry.id, record);
+    }
+    record.entry = entry;
+    record.el.dataset.name = entry.name;
+    return record;
+  }
+
+  /** Reset sesi: cabut semua elemen (orphan 0). */
+  dispose(): void {
+    this.blur();
+    this.root.remove();
+    this.elements.clear();
+    this.visible = [];
+  }
+}

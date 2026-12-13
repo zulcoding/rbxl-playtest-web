@@ -145,6 +145,115 @@ export interface GuiWorldOverride {
   destroyed: boolean;
 }
 
+/** Satu ProximityPrompt hidup dari snapshot Luau (T10). */
+export interface PromptEntry {
+  id: string;
+  name: string;
+  /** Konteks snapshot asal entry ini. */
+  owner: ContextName;
+  /** Part induk (jangkar posisi + eksklusi LOS). */
+  parentId: string;
+  position: [number, number, number];
+  enabled: boolean;
+  actionText: string;
+  objectText: string;
+  holdDuration: number;
+  maxActivationDistance: number;
+  requiresLineOfSight: boolean;
+  keyboardKeyCode: string;
+  clickablePrompt: boolean;
+  exclusivity: string;
+  uiOffset: [number, number];
+}
+
+/**
+ * Pemilik prompt dari id-nya: prompt runtime ter-namespace
+ * `runtime:server:N` / `runtime:client:N` (Dot PR#10 B2) hanya
+ * ada di konteks pembuatnya; id lain = prompt bundle yang
+ * ter-replikasi ke kedua konteks. Null = bundle.
+ */
+export function promptRuntimeOwner(id: string): ContextName | null {
+  if (id.startsWith('runtime:server:')) return 'server';
+  if (id.startsWith('runtime:client:')) return 'client';
+  return null;
+}
+
+/**
+ * Gabung snapshot prompt server+client (Dot PR#10 B1): server
+ * otoritatif untuk prompt bundle — salinan client bundle selalu
+ * dibuang, jadi prompt yang server pindahkan ke storage /
+ * destroy / disable tidak tetap terpilih dari salinan client
+ * yang basi. Prompt runtime client (LocalScript) tetap tampil;
+ * prompt runtime server datang dari snapshot server.
+ */
+export function mergePromptEntries(
+  server: readonly PromptEntry[],
+  client: readonly PromptEntry[],
+): PromptEntry[] {
+  const merged = [...server];
+  for (const entry of client) {
+    if (promptRuntimeOwner(entry.id) === 'client') merged.push(entry);
+  }
+  return merged;
+}
+
+/**
+ * Route Triggered prompt (B1+B2): prompt runtime hanya ke
+ * konteks pemilik; prompt bundle di-revalidasi server dulu
+ * (Enabled + Workspace + jangkar di firePrompt Luau) dan
+ * client hanya di-fire bila server lolos — server memindahkan
+ * prompt ke storage/destroy/disable di tengah hold = nol
+ * Triggered di kedua konteks. TriggerEnded hanya sesudah
+ * Triggered yang benar-benar terkirim.
+ */
+export async function dispatchPromptTrigger(
+  contexts: PlaytestContexts,
+  instanceId: string,
+): Promise<boolean> {
+  const owner = promptRuntimeOwner(instanceId);
+  if (owner) {
+    const ok = await contexts[owner].firePrompt(instanceId);
+    if (ok) {
+      await contexts[owner].firePromptPhase(instanceId, 'TriggerEnded');
+    }
+    return ok;
+  }
+  const ok = await contexts.server.firePrompt(instanceId);
+  if (!ok) return false;
+  await contexts.client.firePrompt(instanceId);
+  await contexts.server.firePromptPhase(instanceId, 'TriggerEnded');
+  await contexts.client.firePromptPhase(instanceId, 'TriggerEnded');
+  return true;
+}
+
+/** Route fase hold: runtime hanya pemilik, bundle kedua konteks. */
+export async function dispatchPromptPhase(
+  contexts: PlaytestContexts,
+  instanceId: string,
+  phase: 'PromptButtonHoldBegan' | 'PromptButtonHoldEnded',
+): Promise<void> {
+  const owner = promptRuntimeOwner(instanceId);
+  if (owner) {
+    await contexts[owner].firePromptPhase(instanceId, phase);
+    return;
+  }
+  await contexts.server.firePromptPhase(instanceId, phase);
+  await contexts.client.firePromptPhase(instanceId, phase);
+}
+
+/** Niat Humanoid:MoveTo dari Luau, disimulasikan host (T10). */
+export interface MoveRequest {
+  humanoidId: string;
+  hrpId: string;
+  modelId: string | null;
+  isPlayer: boolean;
+  target: [number, number, number];
+  targetPartId: string | null;
+  walkSpeed: number;
+  position: [number, number, number];
+  partIds: string[];
+}
+
 export interface AvatarState {
   walkSpeed: number;
   jumpHeight: number;
@@ -447,6 +556,44 @@ export class DataModelContext {
   async guiSnapshot(): Promise<GuiSnapshot> {
     const [json] = await this.#dispatch('guiSnapshot');
     return JSON.parse(String(json)) as GuiSnapshot;
+  }
+
+  /** Snapshot ProximityPrompt Workspace konteks ini (T10). */
+  async promptSnapshot(): Promise<PromptEntry[]> {
+    const [json] = await this.#dispatch('promptSnapshot');
+    return JSON.parse(String(json)) as PromptEntry[];
+  }
+
+  /** Drain antrean Humanoid:MoveTo konteks ini (T10). */
+  async drainMoveRequests(): Promise<MoveRequest[]> {
+    const [json] = await this.#dispatch('drainMoveRequests');
+    return JSON.parse(String(json)) as MoveRequest[];
+  }
+
+  /** Host selesai/gagal MoveTo -> MoveToFinished(reached) (T10). */
+  async fireMoveToFinished(humanoidId: string, reached: boolean): Promise<boolean> {
+    const [ok] = await this.#dispatch('fireMoveToFinished', humanoidId, reached);
+    return ok as boolean;
+  }
+
+  /** Tulis posisi/yaw NPC hasil simulasi host ke Luau (T10). */
+  async setNpcState(
+    hrpId: string, x: number, y: number, z: number, yaw: number,
+    suppressDirty: boolean,
+  ): Promise<boolean> {
+    const [ok] = await this.#dispatch(
+      'setNpcState', hrpId, x, y, z, yaw, suppressDirty,
+    );
+    return ok as boolean;
+  }
+
+  /** Fase hold prompt dari host overlay (T10). */
+  async firePromptPhase(
+    instanceId: string,
+    phase: 'PromptButtonHoldBegan' | 'PromptButtonHoldEnded' | 'TriggerEnded',
+  ): Promise<boolean> {
+    const [ok] = await this.#dispatch('firePromptPhase', instanceId, phase);
+    return ok as boolean;
   }
 
   /** Klik tombol GUI dari host DOM -> sinyal Luau client (T09). */
