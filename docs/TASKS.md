@@ -121,7 +121,7 @@ wajib ada di body PR.
 
 ## Tahap 3 — Logika game jalan
 
-### T07 — DataModel/Instance/require · estimasi 2–3 hari · PR #7
+### T07 — DataModel/Instance/require · estimasi 2–3 hari · PR #7 · SELESAI lokal (ADR-0007, 102/102 tes, screenshot panel demo; branch `feat/t07-datamodel-shim` nama Gemini, bukan `feat/t07-datamodel-instance` di peta PR; menunggu review/merge)
 
 - **Objektif**: Instance tree hidup di Luau.
 - **Deliverable**: Instance userdata/proxy per id stabil
