@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { cframeToMatrix4 } from '../src/render/typed';
 import { geometryExtents, geometryForShape, wedgeGeometry } from '../src/render/geometry';
 import { MATERIAL_PROXIES, materialForInstance } from '../src/render/materials';
-import { applyDirtyToScene, buildScene, type InstancedRef } from '../src/render/scene';
+import { applyDirtyToScene, buildScene, updateDistanceCulling, type InstancedRef } from '../src/render/scene';
 import type { DirtyEntry } from '../src/luau/DataModel';
 import type { BundleInstance, PlaytestBundle } from '../src/bundle/validateBundle';
 import fixture from './fixtures/renderer-fixture-bundle.json';
@@ -326,9 +326,10 @@ describe('T11 instancing + offset-bundle centering', () => {
     expect(r.rendered + r.fallback + r.nonRendered).toBe(r.total);
     expect(r.instancedParts).toBe(600);
     expect(r.instancedGroups).toBeGreaterThan(0);
-    expect(r.instancedGroups).toBeLessThan(100);
-    // Sky + groups only; nowhere near one draw per part.
-    expect(r.drawCallsApprox).toBeLessThan(110);
+    // V1 chunk sel XZ menaikkan jumlah grup (tradeoff frustum
+    // culling), tetap jauh di bawah satu draw per part.
+    expect(r.instancedGroups).toBeLessThan(160);
+    expect(r.drawCallsApprox).toBeLessThan(170);
     expect(r.drawCallsApprox).toBeLessThan(r.instancedParts / 4);
     let instancedMeshes = 0;
     let slots = 0;
@@ -554,5 +555,173 @@ describe('T11 instancing + offset-bundle centering', () => {
     const fog = built.scene.fog as THREE.Fog;
     expect(fog.near).toBeGreaterThanOrEqual(180);
     expect(fog.far).toBeGreaterThan(fog.near);
+  });
+
+  it('V1: chunk sel XZ terpisah + frustumCulled aktif', () => {
+    const built = buildScene(mkBundle([
+      part('game/a', 'A', [0, 10, 0]),
+      part('game/b', 'B', [500, 10, 0]),
+    ]));
+    const refA = built.objectsById.get('game/a')!.userData.instancedRef as InstancedRef;
+    const refB = built.objectsById.get('game/b')!.userData.instancedRef as InstancedRef;
+    expect(refA.mesh).not.toBe(refB.mesh);
+    expect(refA.mesh.frustumCulled).toBe(true);
+    expect(refA.mesh.boundingSphere).not.toBeNull();
+  });
+
+  it('V1: dirty move jauh memperluas boundingSphere chunk', () => {
+    const built = buildScene(mkBundle([part('game/a', 'A', [0, 10, 0])]));
+    const ref = built.objectsById.get('game/a')!.userData.instancedRef as InstancedRef;
+    const before = ref.mesh.boundingSphere!.radius;
+    applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('game/a', { CFrame: { position: [800, 10, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } }, ['CFrame']),
+    ]);
+    expect(ref.mesh.boundingSphere!.radius).toBeGreaterThan(before + 700);
+  });
+
+  it('V1: distance culling part kecil >150, histeresis, bentuk utuh saat kembali', () => {
+    const small = { Size: { $type: 'Vector3', value: [1, 1, 1] } };
+    const built = buildScene(mkBundle([
+      part('game/small', 'Small', [200, 10, 0], small),
+      part('game/big', 'Big', [200, 10, 10]),
+    ]));
+    expect(built.report.distanceCullCandidates).toBe(1);
+    const cam = new THREE.Vector3(0, 10, 0);
+    expect(updateDistanceCulling(built.distanceCullHandles, cam)).toBe(1);
+    const handle = built.objectsById.get('game/small')!;
+    const ref = handle.userData.instancedRef as InstancedRef;
+    const m = new THREE.Matrix4();
+    ref.mesh.getMatrixAt(ref.index, m);
+    expect(new THREE.Vector3().setFromMatrixScale(m).length()).toBe(0);
+    // Histeresis: 145 stud masih culled, 100 tampil lagi skala utuh.
+    expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(55, 10, 0))).toBe(1);
+    expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(100, 10, 0))).toBe(0);
+    ref.mesh.getMatrixAt(ref.index, m);
+    expect(new THREE.Vector3().setFromMatrixScale(m).toArray()).toEqual([1, 1, 1]);
+    // Part besar tidak pernah jadi kandidat.
+    expect(built.objectsById.get('game/big')!.userData.distanceCullCandidate).toBeUndefined();
+  });
+
+  it('V1: dirty move saat culled tetap tersembunyi, tampil di posisi baru', () => {
+    const small = { Size: { $type: 'Vector3', value: [1, 1, 1] } };
+    const built = buildScene(mkBundle([part('game/s', 'S', [200, 10, 0], small)]));
+    expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(0, 10, 0))).toBe(1);
+    applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('game/s', { CFrame: { position: [210, 12, 5], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } }, ['CFrame']),
+    ]);
+    const handle = built.objectsById.get('game/s')!;
+    const ref = handle.userData.instancedRef as InstancedRef;
+    const m = new THREE.Matrix4();
+    ref.mesh.getMatrixAt(ref.index, m);
+    expect(new THREE.Vector3().setFromMatrixScale(m).length()).toBe(0);
+    expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(200, 10, 0))).toBe(0);
+    ref.mesh.getMatrixAt(ref.index, m);
+    expect(new THREE.Vector3().setFromMatrixPosition(m).toArray()).toEqual([210, 12, 5]);
+  });
+
+  it('V1 fix Dot PR#27 P1: destroy saat ter-cull, slot lama tetap skala nol saat kamera dekat', () => {
+    const small = { Size: { $type: 'Vector3', value: [1, 1, 1] } };
+    const built = buildScene(mkBundle([part('game/s', 'S', [200, 10, 0], small)]));
+    const handle = built.objectsById.get('game/s')!;
+    const ref = handle.userData.instancedRef as InstancedRef;
+    expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(0, 10, 0))).toBe(1);
+    applyDirtyToScene(built.scene, built.objectsById, [
+      { ...dirty('game/s', {}, ['Destroyed']), destroyed: true },
+    ]);
+    expect(built.objectsById.has('game/s')).toBe(false);
+    expect(handle.userData.instancedRef).toBeUndefined();
+    // Kamera mendekat ke posisi lama: slot tidak boleh hidup lagi.
+    expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(200, 10, 0))).toBe(0);
+    const m = new THREE.Matrix4();
+    ref.mesh.getMatrixAt(ref.index, m);
+    expect(new THREE.Vector3().setFromMatrixScale(m).length()).toBe(0);
+  });
+
+  it('V1 fix Dot PR#27 P1: promosi saat ter-cull, slot lama tetap skala nol saat kamera dekat', () => {
+    const small = { Size: { $type: 'Vector3', value: [1, 1, 1] } };
+    const built = buildScene(mkBundle([part('game/s', 'S', [200, 10, 0], small)]));
+    const handle = built.objectsById.get('game/s')!;
+    const ref = handle.userData.instancedRef as InstancedRef;
+    expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(0, 10, 0))).toBe(1);
+    // Transparency berubah -> promosi jadi Mesh individu.
+    applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('game/s', { Transparency: 0.5 }, ['Transparency']),
+    ]);
+    const promoted = built.objectsById.get('game/s')!;
+    expect(promoted).not.toBe(handle);
+    expect(promoted.parent).toBe(built.scene);
+    expect(handle.userData.instancedRef).toBeUndefined();
+    expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(200, 10, 0))).toBe(0);
+    const m = new THREE.Matrix4();
+    ref.mesh.getMatrixAt(ref.index, m);
+    expect(new THREE.Vector3().setFromMatrixScale(m).length()).toBe(0);
+  });
+
+  it('V1 fix Dot PR#27 P2: kamera diam, part pindah 200 -> 10 tampil lagi tanpa cek kamera', () => {
+    const small = { Size: { $type: 'Vector3', value: [1, 1, 1] } };
+    const built = buildScene(mkBundle([part('game/s', 'S', [200, 10, 0], small)]));
+    expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(0, 10, 0))).toBe(1);
+    // Kamera tidak bergerak: tidak ada updateDistanceCulling lagi,
+    // dirty CFrame sendiri yang mengevaluasi ulang.
+    applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('game/s', { CFrame: { position: [10, 10, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } }, ['CFrame']),
+    ]);
+    const handle = built.objectsById.get('game/s')!;
+    expect(handle.userData.distanceCulled).toBe(false);
+    const ref = handle.userData.instancedRef as InstancedRef;
+    const m = new THREE.Matrix4();
+    ref.mesh.getMatrixAt(ref.index, m);
+    expect(new THREE.Vector3().setFromMatrixPosition(m).toArray()).toEqual([10, 10, 0]);
+    expect(new THREE.Vector3().setFromMatrixScale(m).toArray()).toEqual([1, 1, 1]);
+  });
+
+  it('V1 fix Dot PR#27 P2: part kecil membesar >= 2 stud keluar kandidat dan tampil', () => {
+    const small = { Size: { $type: 'Vector3', value: [1, 1, 1] } };
+    const built = buildScene(mkBundle([part('game/s', 'S', [200, 10, 0], small)]));
+    expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(0, 10, 0))).toBe(1);
+    applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('game/s', { Size: [4, 4, 4] }, ['Size']),
+    ]);
+    const handle = built.objectsById.get('game/s')!;
+    expect(handle.userData.distanceCullCandidate).toBeUndefined();
+    expect(handle.userData.distanceCulled).toBe(false);
+    const ref = handle.userData.instancedRef as InstancedRef;
+    const m = new THREE.Matrix4();
+    ref.mesh.getMatrixAt(ref.index, m);
+    expect(new THREE.Vector3().setFromMatrixScale(m).toArray()).toEqual([4, 4, 4]);
+    // Kamera jauh pun tidak men-cull lagi: bukan part kecil.
+    expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(0, 10, 0))).toBe(0);
+    ref.mesh.getMatrixAt(ref.index, m);
+    expect(new THREE.Vector3().setFromMatrixScale(m).toArray()).toEqual([4, 4, 4]);
+  });
+
+  it('V1 fix Dot PR#27 P2: wedge besar dirty move, sphere chunk menampung sudut wedge di tepi frustum', () => {
+    const big = { Size: { $type: 'Vector3', value: [100, 20, 100] } };
+    const built = buildScene(mkBundle([
+      part('game/w', 'W', [0, 10, 0], big, 'WedgePart'),
+    ]));
+    const ref = built.objectsById.get('game/w')!.userData.instancedRef as InstancedRef;
+    const sphere = ref.mesh.boundingSphere!;
+    // Sphere awal dari geometri exact-Size menampung sudut wedge.
+    expect(sphere.center.distanceTo(new THREE.Vector3(50, 20, 50)))
+      .toBeLessThanOrEqual(sphere.radius + 1e-3);
+    applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('game/w', { CFrame: { position: [500, 10, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } }, ['CFrame']),
+    ]);
+    // Sesudah pindah, sphere harus tetap menampung sudut terjauh
+    // wedge (550,20,50) — dulu hanya meluas +1 (shapeScale wedge).
+    expect(sphere.center.distanceTo(new THREE.Vector3(550, 20, 50)))
+      .toBeLessThanOrEqual(sphere.radius + 1e-3);
+    // Tepi frustum: kamera melihat -Z, pusat wedge (x=500) di luar
+    // frustum sempit, tepi wedge (x=450) masuk — chunk tidak boleh
+    // ter-cull.
+    const cam = new THREE.PerspectiveCamera(30, 1, 0.1, 2000);
+    cam.position.set(400, 10, 200);
+    cam.lookAt(400, 10, 0);
+    cam.updateMatrixWorld();
+    const frustum = new THREE.Frustum().setFromProjectionMatrix(
+      new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+    ref.mesh.updateMatrixWorld();
+    expect(frustum.intersectsObject(ref.mesh)).toBe(true);
   });
 });

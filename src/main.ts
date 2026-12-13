@@ -400,6 +400,9 @@ try {
     lastPromptUpdate = nowMs;
     document.body.dataset.fps = state.fps.toFixed(1);
     document.body.dataset.frames = String(state.frames);
+    document.body.dataset.drawCalls = String(state.drawCalls);
+    document.body.dataset.triangles = String(state.triangles);
+    document.body.dataset.distanceCulled = String(state.distanceCulled);
     const now = performance.now();
     if (now - lastPanel < 250) return;
     lastPanel = now;
@@ -408,7 +411,7 @@ try {
       ...header,
       scoreLine,
       `pos (${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}) grounded=${state.grounded} respawn=${state.respawnCount} camDist=${state.cameraDistance.toFixed(2)}`,
-      `fps ${state.fps.toFixed(1)} (frames ${state.frames}) touching: ${state.touching.join(', ') || '-'}`,
+      `fps ${state.fps.toFixed(1)} (frames ${state.frames}) drawCalls=${state.drawCalls} tris=${state.triangles} culled=${state.distanceCulled} touching: ${state.touching.join(', ') || '-'}`,
       output.slice(-2).join(' · '),
     ].join('\n');
   };

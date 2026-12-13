@@ -7,6 +7,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- V1 instancing lanjutan + culling (ADR-0013, issue #12): chunk
+  sel XZ 384 stud + frustum culling (boundingSphere chunk membesar
+  monoton saat dirty move), distance culling part kecil <2 stud
+  >150 stud histeresis 140 (Desa 673 ter-cull di spawn), LOD
+  segmen Ball 12x9/Cylinder 12 (segitiga Desa 2,01 jt -> 0,84 jt),
+  draw call nyata `renderer.info` di panel. Benchmark headless
+  SwiftShader Desa/Mancing/Kebun di ADR-0013; baseline GPU laptop
+  belum terverifikasi. Bentuk objek tetap, degradasi kualitas saja.
+  Fix loop 1 Dot PR#27 (84): slot lama destroy/promosi diputus dari
+  handle culling (tidak muncul lagi saat kamera dekat), kandidat
+  dievaluasi ulang saat dirty CFrame/Size walau kamera diam
+  (termasuk membesar >=2 stud keluar kandidat), radius perluasan
+  boundingSphere chunk dari setengah diagonal ukuran part (wedge
+  besar tidak ter-cull di tepi frustum). 213 tests.
+
 - T11 GreenVillage E2E (ADR-0012, gap `docs/t11-gap-fidelity.md`):
   isolasi per-script (compile chunk terpisah; script syntax-error
   masuk Output/telemetry/`scriptErrors()`, DataModel + script lain

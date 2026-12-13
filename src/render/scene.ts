@@ -75,6 +75,8 @@ export interface RenderReport {
   instancedGroups: number;
   /** Bundle parts rendered through an InstancedMesh slot. */
   instancedParts: number;
+  /** Small instanced parts eligible for distance culling (V1). */
+  distanceCullCandidates: number;
 }
 
 export interface BuildOptions {
@@ -106,6 +108,8 @@ export interface BuiltScene {
    * header); its transform/material mirror the instance slot.
    */
   objectsById: Map<string, THREE.Object3D>;
+  /** Handles of small instanced parts for distance culling (V1). */
+  distanceCullHandles: THREE.Object3D[];
 }
 
 const PART_CLASSES = new Set(['Part', 'WedgePart', 'CornerWedgePart', 'SpawnLocation', 'Seat', 'VehicleSeat']);
@@ -351,7 +355,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     byClass: {}, materialsUsed: [], shapesUsed: [],
     localMeshesLoaded: 0,
     warnings: [...(bundle.warnings ?? [])],
-    drawCallsApprox: 0, instancedGroups: 0, instancedParts: 0,
+    drawCallsApprox: 0, instancedGroups: 0, instancedParts: 0, distanceCullCandidates: 0,
   };
   const warn = (code: string, instanceId: string | null, detail: string) =>
     report.warnings.push({ code, instanceId, detail });
@@ -368,6 +372,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   const partPositions: THREE.Vector3[] = [];
   const terrainIds: string[] = [];
   const groups = new Map<string, InstanceGroup>();
+  const distanceCullHandles: THREE.Object3D[] = [];
 
   const expandBounds = (size: THREE.Vector3, matrix: THREE.Matrix4) => {
     // World AABB of the rotated part: local ±Size/2 box through the
@@ -435,8 +440,13 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     const r3 = (n: number) => Math.round(n * 1000) / 1000;
     const emissiveKey = emissiveActive(material) ? material.emissive.getHexString() : '-';
     const wedgeKey = kind === 'Wedge' ? `${r3(safe.x)},${r3(safe.y)},${r3(safe.z)}` : '-';
+    // V1 spatial chunking: grup dipecah per sel XZ 384 stud supaya
+    // frustum culling Three bisa membuang chunk di luar kamera.
+    // Bentuk part tidak berubah; hanya pengelompokan draw call.
+    const cfPos = getCFrame(inst)?.position ?? [0, 0, 0];
+    const cellKey = `${Math.floor(cfPos[0] / 384)},${Math.floor(cfPos[2] / 384)}`;
     const key = [
-      kind, wedgeKey, castShadow ? 'cast' : 'nocast',
+      kind, wedgeKey, cellKey, castShadow ? 'cast' : 'nocast',
       r3(material.roughness), r3(material.metalness),
       emissiveActive(material) ? r3(material.emissiveIntensity) : 0, emissiveKey, r3(material.opacity),
     ].join('|');
@@ -457,6 +467,12 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     placeObject(inst, handle, size);
     group.entries.push({ handle, color: material.color.clone(), shapeScale, shapeName });
     report.instancedParts++;
+    // Kandidat distance culling: part kecil (dimensi maks < 2 stud).
+    if (Math.max(safe.x, safe.y, safe.z) < 2) {
+      handle.userData.distanceCullCandidate = true;
+      distanceCullHandles.push(handle);
+      report.distanceCullCandidates++;
+    }
   };
 
   for (const inst of bundle.instances) {
@@ -548,7 +564,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   // Shared unit geometries per build. Ball/Cylinder segment counts
   // are lower than geometryForShape's single-mesh ones: thousands of
   // instanced balls at 32x20 would be millions of triangles for
-  // ~3-stud parts; 20x14 / 20-seg is visually equivalent at playtest
+  // ~3-stud parts; 12x9 / 12-seg (V1) is visually equivalent at playtest
   // distance. Wedges keep exact-Size geometry (see header).
   const unitGeometries = new Map<string, THREE.BufferGeometry>();
   const geometryForGroup = (group: InstanceGroup): THREE.BufferGeometry => {
@@ -558,9 +574,9 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     let geo = unitGeometries.get(key);
     if (geo) return geo;
     switch (group.kind) {
-      case 'Ball': geo = new THREE.SphereGeometry(0.5, 20, 14); break;
+      case 'Ball': geo = new THREE.SphereGeometry(0.5, 12, 9); break; // V1 LOD segmen
       case 'Cylinder': {
-        geo = new THREE.CylinderGeometry(0.5, 0.5, 1, 20);
+        geo = new THREE.CylinderGeometry(0.5, 0.5, 1, 12); // V1 LOD segmen
         geo.rotateZ(-Math.PI / 2); // Three Y axis -> Roblox X axis
         break;
       }
@@ -592,11 +608,11 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     mesh.name = `__instanced:${group.kind}`;
     mesh.castShadow = group.castShadow;
     mesh.receiveShadow = true;
-    // No spatial splitting: groups are already ~100 draw calls for a
-    // whole village, and dirty moves would stale any bounding sphere.
-    // frustumCulled=false guarantees moved instances never vanish;
-    // boundingSphere is still computed for raycast/debug consumers.
-    mesh.frustumCulled = false;
+    // V1: chunk sel XZ + frustumCulled=true. Dirty move memperluas
+    // boundingSphere (monoton, tidak pernah menyusut) di
+    // writeInstanceMatrix, jadi part yang pindah tidak pernah
+    // hilang karena sphere basi.
+    mesh.frustumCulled = true;
     group.entries.forEach((entry, index) => {
       tmpScale.copy(entry.shapeScale).multiply(entry.handle.scale);
       tmpMatrix.compose(entry.handle.position, entry.handle.quaternion, tmpScale);
@@ -687,6 +703,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     report,
     bounds,
     objectsById,
+    distanceCullHandles,
     ready: Promise.all(meshJobs).then(() => undefined),
   };
 }
@@ -711,16 +728,94 @@ export function disposeScene(root: THREE.Object3D): void {
 
 /** Write a handle's transform into its instance slot. */
 function writeInstanceMatrix(ref: InstancedRef, handle: THREE.Object3D): void {
+  if (handle.userData.distanceCulled) {
+    // Tetap tersembunyi sampai updateDistanceCulling menampilkannya
+    // lagi di posisi handle terbaru.
+    hideInstance(ref);
+    return;
+  }
   const scale = ref.shapeScale.clone().multiply(handle.scale);
   const matrix = new THREE.Matrix4().compose(handle.position, handle.quaternion, scale);
   ref.mesh.setMatrixAt(ref.index, matrix);
   ref.mesh.instanceMatrix.needsUpdate = true;
+  // Perluas boundingSphere chunk agar frustum culling tidak membuang
+  // part yang dirty-move keluar sel asalnya (V1). Radius dari
+  // setengah diagonal ukuran efektif part, BUKAN shapeScale: wedge
+  // shapeScale-nya (1,1,1) karena geometrinya exact-Size, jadi
+  // wedge besar dulu hanya memperluas sphere +1 stud dan chunk-nya
+  // bisa ter-cull padahal badan wedge masih di tepi frustum
+  // (Dot PR#27 P2).
+  const sphere = ref.mesh.boundingSphere;
+  if (sphere) {
+    const base = handle.userData.baseSize as THREE.Vector3 | undefined;
+    const r = base
+      ? 0.5 * Math.hypot(base.x * handle.scale.x, base.y * handle.scale.y, base.z * handle.scale.z)
+      : Math.max(scale.x, scale.y, scale.z);
+    const d = sphere.center.distanceTo(handle.position) + r;
+    if (d > sphere.radius) sphere.radius = d;
+  }
+}
+
+/**
+ * V1 distance culling: part kecil (<2 stud) lebih jauh dari 150 stud
+ * dari kamera disembunyikan (slot skala nol), tampil lagi di <140
+ * (histeresis anti-kedip). Bentuk objek tidak berubah — degradasi
+ * kualitas jarak jauh saja, sesuai aturan Rizky. Part yang sudah
+ * dipromosikan/destroy (tanpa instancedRef) dilewati.
+ * Mengembalikan jumlah part yang sedang ter-cull.
+ */
+export function updateDistanceCulling(
+  handles: readonly THREE.Object3D[],
+  cameraPosition: THREE.Vector3,
+  farDistance = 150,
+  nearDistance = 140,
+): number {
+  let culled = 0;
+  for (const handle of handles) {
+    const ref = handle.userData.instancedRef as InstancedRef | undefined;
+    // Tanpa ref = slot sudah diputus (destroy/promosi); tanpa flag
+    // kandidat = part membesar >= 2 stud, bukan part kecil lagi.
+    if (!ref || !handle.userData.distanceCullCandidate) continue;
+    // Posisi kamera cek terakhir disimpan per handle: dirty
+    // CFrame/Size mengevaluasi ulang kandidat terhadap kamera ini
+    // walau kamera diam (cek berkala hanya saat kamera bergerak).
+    const lastCam = (handle.userData.lastCullCameraPosition ??=
+      new THREE.Vector3()) as THREE.Vector3;
+    lastCam.copy(cameraPosition);
+    const dist = handle.position.distanceTo(cameraPosition);
+    if (!handle.userData.distanceCulled && dist > farDistance) {
+      handle.userData.distanceCulled = true;
+      hideInstance(ref);
+    } else if (handle.userData.distanceCulled && dist < nearDistance) {
+      handle.userData.distanceCulled = false;
+      writeInstanceMatrix(ref, handle);
+    }
+    if (handle.userData.distanceCulled) culled++;
+  }
+  return culled;
 }
 
 /** Hide an instance slot (destroy / promotion). */
 function hideInstance(ref: InstancedRef): void {
   ref.mesh.setMatrixAt(ref.index, new THREE.Matrix4().makeScale(0, 0, 0));
   ref.mesh.instanceMatrix.needsUpdate = true;
+}
+
+/**
+ * Putuskan handle dari slot instanced-nya selamanya (destroy /
+ * promosi): slot diskala-nol DAN referensi di handle dihapus.
+ * Handle lama masih ada di distanceCullHandles; tanpa pemutusan
+ * ini, part kecil yang ter-cull lalu di-destroy/dipromosikan akan
+ * MUNCUL LAGI sebagai duplikat saat kamera mendekat dan
+ * updateDistanceCulling menulis ulang slot lamanya (Dot PR#27 P1).
+ */
+function severInstancedRef(handle: THREE.Object3D): void {
+  const ref = handle.userData.instancedRef as InstancedRef | undefined;
+  if (ref) hideInstance(ref);
+  delete handle.userData.instancedRef;
+  delete handle.userData.distanceCulled;
+  delete handle.userData.distanceCullCandidate;
+  delete handle.userData.lastCullCameraPosition;
 }
 
 /**
@@ -736,7 +831,7 @@ function promoteInstanced(
   handle: THREE.Mesh,
 ): THREE.Mesh {
   const ref = handle.userData.instancedRef as InstancedRef;
-  hideInstance(ref);
+  severInstancedRef(handle);
   const baseSize = handle.userData.baseSize as THREE.Vector3;
   const mesh = new THREE.Mesh(geometryForShape(ref.shapeName, baseSize).geometry, handle.material);
   mesh.position.copy(handle.position);
@@ -786,9 +881,11 @@ export function applyDirtyToScene(
         if (obj) {
           const ref = obj.userData.instancedRef as InstancedRef | undefined;
           if (ref) {
-            // Slot disembunyikan; geometry/material grup tetap dipakai
-            // instance lain, jangan di-dispose.
-            hideInstance(ref);
+            // Slot disembunyikan + referensi diputus (handle lama di
+            // distanceCullHandles tidak boleh menghidupkannya lagi);
+            // geometry/material grup tetap dipakai instance lain,
+            // jangan di-dispose.
+            severInstancedRef(obj);
           } else {
             obj.removeFromParent();
             disposeScene(obj);
@@ -886,6 +983,36 @@ export function applyDirtyToScene(
         }
       }
       if (ref && ((CFrame && applies('CFrame')) || (Size && applies('Size')))) {
+        // Evaluasi ulang kandidat distance culling saat CFrame/Size
+        // berubah (Dot PR#27 P2): cek berkala hanya jalan bila
+        // kamera bergerak, jadi part yang pindah 200 -> 10 stud
+        // saat kamera diam dulu tetap tersembunyi. Ukuran efektif
+        // membesar >= 2 stud = bukan part kecil lagi, tampilkan
+        // permanen; selain itu nilai jarak ke kamera cek terakhir
+        // dengan histeresis yang sama.
+        if (obj.userData.distanceCullCandidate) {
+          const base = obj.userData.baseSize as THREE.Vector3 | undefined;
+          const maxDim = base
+            ? Math.max(
+              Math.abs(base.x * obj.scale.x),
+              Math.abs(base.y * obj.scale.y),
+              Math.abs(base.z * obj.scale.z))
+            : 0;
+          if (maxDim >= 2) {
+            delete obj.userData.distanceCullCandidate;
+            obj.userData.distanceCulled = false;
+          } else {
+            const lastCam = obj.userData.lastCullCameraPosition as
+              THREE.Vector3 | undefined;
+            if (!lastCam) {
+              obj.userData.distanceCulled = false;
+            } else {
+              const dist = obj.position.distanceTo(lastCam);
+              if (dist > 150) obj.userData.distanceCulled = true;
+              else if (dist < 140) obj.userData.distanceCulled = false;
+            }
+          }
+        }
         writeInstanceMatrix(ref, obj);
       }
       if (
