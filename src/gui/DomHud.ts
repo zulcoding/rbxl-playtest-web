@@ -193,13 +193,19 @@ export class DomHud {
       world: snapshot.world.flatMap((node) => {
         const override = node.adorneeId
           ? worldOverrides.get(node.adorneeId) : undefined;
-        if (!override) return [node];
+        if (!override) {
+          // Target di storage menurut client dan belum ada gerakan
+          // server tercatat: node ada (bisa dihidupkan override
+          // nanti) tapi tidak dirender (Dot PR#9 loop 2 B2).
+          return node.adorneeInWorkspace === false ? [] : [node];
+        }
         if (override.destroyed || !override.inWorkspace) return [];
         return [{
           ...node,
           adorneePosition: override.position,
           adorneeSize: override.size,
           adorneeRotation: override.rotation,
+          adorneeInWorkspace: true,
         }];
       }),
     };
@@ -256,7 +262,8 @@ export class DomHud {
         ? this.worldOverrides.get(node.adorneeId) : undefined;
       if (
         !bool(node.props.Enabled, true) || !node.adorneePosition ||
-        override?.destroyed || override?.inWorkspace === false
+        override?.destroyed || override?.inWorkspace === false ||
+        (!override && node.adorneeInWorkspace === false)
       ) {
         el.style.display = 'none';
         continue;

@@ -777,3 +777,173 @@ describe('T09 Dot PR#9 fix loop 1', () => {
     ]);
   });
 });
+
+describe('T09 Dot PR#9 fix loop 2 (cross-context)', () => {
+  const typed = (type: string, value: unknown) => ({ $type: type, value });
+  const signProps = {
+    Size: typed('Vector3', [6, 2, 1]),
+    CFrame: typed('CFrame', {
+      position: [0, 4, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+    }),
+    Anchored: true,
+  };
+
+  async function bridgeHud(
+    instances: BundleInstance[],
+    setup: string,
+  ) {
+    const container = installFakeDom();
+    const ctx = await contexts(instances);
+    await ctx.client.run(setup, 't09-loop2-setup');
+    const bridge = new WorldBridge(
+      ctx, null, new CharacterController(bundle(instances)),
+    );
+    const hud = makeHud(container);
+    const camera = new THREE.PerspectiveCamera(60, 4 / 3, 0.1, 500);
+    camera.position.set(0, 4, 10);
+    camera.lookAt(0, 4, 0);
+    camera.updateMatrixWorld();
+    const viewport = { width: 800, height: 600 };
+    const refresh = async () => {
+      const snapshot = await ctx.client.guiSnapshot();
+      hud.update(snapshot, viewport, bridge.guiWorldOverrides);
+      hud.updateProjection(camera, viewport);
+      return snapshot;
+    };
+    bridge.onGuiDirty = () => { void refresh(); };
+    await bridge.syncInitial();
+    await refresh();
+    return { ctx, bridge, hud, refresh };
+  }
+
+  const billboardSetup = (parentExpr: string, adorneeExpr?: string) => `
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "SignBillboard"
+    billboard.Size = UDim2.new(0, 200, 0, 50)
+    billboard.MaxDistance = 20
+    ${adorneeExpr ? `billboard.Adornee = ${adorneeExpr}` : ''}
+    billboard.Parent = ${parentExpr}
+    local label = Instance.new("TextLabel")
+    label.Text = "Halo"
+    label.Size = UDim2.new(1, 0, 1, 0)
+    label.Parent = billboard
+  `;
+
+  it('B1: Color client saja tidak menimpa CFrame/inWorkspace/destroy server', async () => {
+    const instances: BundleInstance[] = [
+      ...root,
+      {
+        id: 'game/workspace/sign', className: 'Part', name: 'Sign',
+        parentId: 'game/workspace', properties: signProps,
+      },
+    ];
+    const { ctx, bridge, hud, refresh } = await bridgeHud(
+      instances, billboardSetup('workspace.Sign'),
+    );
+    const billboardId = findNode(
+      (await ctx.client.guiSnapshot()).world, 'SignBillboard',
+    )!.id;
+    expect(el(hud, billboardId).style.display).toBe('block');
+
+    // Server menjauhkan part melewati MaxDistance (kamera diam),
+    // lalu client HANYA mengubah Color: entry client membawa
+    // CFrame basi konteks client, tidak boleh menghidupkan label.
+    await ctx.server.run(
+      'workspace.Sign.Position = Vector3.new(0, 4, -100)',
+      't09-loop2-server-far',
+    );
+    await bridge.flushDirty();
+    await refresh();
+    expect(el(hud, billboardId).style.display).toBe('none');
+
+    await ctx.client.run(
+      'workspace.Sign.Color = Color3.new(1, 0, 0)',
+      't09-loop2-client-color',
+    );
+    await bridge.flushDirty();
+    await refresh();
+    expect(bridge.guiWorldOverrides.get('game/workspace/sign')?.position)
+      .toEqual([0, 4, -100]);
+    expect(el(hud, billboardId).style.display).toBe('none');
+
+    // Server memindahkan part ke ReplicatedStorage (dekat lagi),
+    // Color client berikutnya tidak boleh menimpa inWorkspace.
+    await ctx.server.run(`
+      workspace.Sign.Position = Vector3.new(0, 4, 0)
+      workspace.Sign.Parent = game:GetService("ReplicatedStorage")
+    `, 't09-loop2-server-storage');
+    await bridge.flushDirty();
+    await refresh();
+    expect(hud.elementFor(billboardId)).toBeUndefined();
+
+    await ctx.client.run(
+      'workspace.Sign.Color = Color3.new(0, 1, 0)',
+      't09-loop2-client-color2',
+    );
+    await bridge.flushDirty();
+    await refresh();
+    expect(bridge.guiWorldOverrides.get('game/workspace/sign')?.inWorkspace)
+      .toBe(false);
+    expect(hud.elementFor(billboardId)).toBeUndefined();
+
+    // Destroy server tidak boleh dibatalkan mutasi visual client.
+    await ctx.server.run(`
+      game:GetService("ReplicatedStorage").Sign.Parent = workspace
+      workspace.Sign:Destroy()
+    `, 't09-loop2-server-destroy');
+    await bridge.flushDirty();
+    await refresh();
+    await ctx.client.run(
+      'workspace.Sign.Color = Color3.new(0, 0, 1)',
+      't09-loop2-client-color3',
+    );
+    await bridge.flushDirty();
+    await refresh();
+    expect(bridge.guiWorldOverrides.get('game/workspace/sign')?.destroyed)
+      .toBe(true);
+    expect(hud.elementFor(billboardId)).toBeUndefined();
+  });
+
+  it('B2: server memindah target RS->Workspace menampilkan label PlayerGui, kembali sembunyi', async () => {
+    const instances: BundleInstance[] = [
+      ...root,
+      {
+        id: 'game/replicatedstorage/sign', className: 'Part', name: 'Sign',
+        parentId: 'game/replicatedstorage', properties: signProps,
+      },
+    ];
+    const { ctx, bridge, hud, refresh } = await bridgeHud(
+      instances,
+      billboardSetup(
+        'game:GetService("Players").LocalPlayer.PlayerGui',
+        'game:GetService("ReplicatedStorage").Sign',
+      ),
+    );
+    const snapshot0 = await ctx.client.guiSnapshot();
+    const billboardId = findNode(snapshot0.world, 'SignBillboard')?.id;
+    // Node harus sampai ke DomHud (bisa dihidupkan override server)
+    // tapi tidak tampil selama target masih di ReplicatedStorage.
+    expect(billboardId).toBeDefined();
+    expect(hud.elementFor(billboardId!) === undefined ||
+      el(hud, billboardId!).style.display === 'none').toBe(true);
+
+    // Gerakan HANYA server: snapshot client tetap melihat part di
+    // ReplicatedStorage, label tampil lewat override bridge.
+    await ctx.server.run(
+      'game:GetService("ReplicatedStorage").Sign.Parent = workspace',
+      't09-loop2-server-to-workspace',
+    );
+    await bridge.flushDirty();
+    await refresh();
+    expect(el(hud, billboardId!).style.display).toBe('block');
+
+    await ctx.server.run(
+      'workspace.Sign.Parent = game:GetService("ReplicatedStorage")',
+      't09-loop2-server-back-storage',
+    );
+    await bridge.flushDirty();
+    await refresh();
+    expect(hud.elementFor(billboardId!) === undefined ||
+      el(hud, billboardId!).style.display === 'none').toBe(true);
+  });
+});

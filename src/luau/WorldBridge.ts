@@ -79,54 +79,75 @@ export class WorldBridge {
     this.lastRespawnCount = controller.respawnCount;
   }
 
-  /** Catat keadaan live part dari entry dirty (server lalu client,
-   *  visual client menang sama seperti applyWorldDirty). */
+  /**
+   * Catat keadaan live part dari entry dirty (server lalu client)
+   * dengan merge PER-PROPERTY dari `entry.changed` (Dot PR#9
+   * loop 2 B1): hanya CFrame/Size/Parent yang benar-benar ditulis
+   * konteks asal yang menimpa override. Entry Color client saja
+   * membawa CFrame/Size/inWorkspace basi konteks client dan tidak
+   * boleh menghidupkan label yang server jauhkan / pindahkan ke
+   * storage / destroy. Destroy tidak pernah dibatalkan entry
+   * non-destroyed berikutnya (part hancur tidak bisa dimutasi di
+   * konteks asalnya; entry client sesudah destroy server adalah
+   * salinan client yang masih hidup, bukan kebangkitan).
+   */
   private recordGuiWorldOverrides(entries: DirtyEntry[]): void {
     for (const entry of entries) {
+      const prev = this.guiWorldOverrides.get(entry.id);
       if (entry.destroyed) {
-        const prev = this.guiWorldOverrides.get(entry.id);
-        if (prev) {
-          this.guiWorldOverrides.set(entry.id, {
-            ...prev, destroyed: true, inWorkspace: false,
-          });
-        } else if (entry.props.CFrame && entry.props.Size) {
-          this.guiWorldOverrides.set(entry.id, {
-            position: entry.props.CFrame.position,
-            size: entry.props.Size,
-            rotation: entry.props.CFrame.rotation,
-            inWorkspace: false,
-            destroyed: true,
-          });
-        } else {
-          // Part yang belum pernah tercatat lalu destroyed: tandai
-          // supaya label adornee-nya sembunyi, posisi tak relevan.
-          this.guiWorldOverrides.set(entry.id, {
-            position: [0, 0, 0], size: [0, 0, 0],
-            rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
-            inWorkspace: false, destroyed: true,
-          });
-        }
+        this.guiWorldOverrides.set(entry.id, prev
+          ? { ...prev, destroyed: true, inWorkspace: false }
+          : {
+              // Part belum pernah tercatat lalu destroyed: tandai
+              // supaya label adornee-nya sembunyi, posisi tak relevan.
+              position: [0, 0, 0], size: [0, 0, 0],
+              rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+              inWorkspace: false, destroyed: true,
+            });
         continue;
       }
-      if (entry.props.CFrame && entry.props.Size) {
-        this.guiWorldOverrides.set(entry.id, {
-          position: entry.props.CFrame.position,
-          size: entry.props.Size,
-          rotation: entry.props.CFrame.rotation,
-          inWorkspace: entry.inWorkspace,
-          destroyed: false,
-        });
+      if (prev?.destroyed) continue;
+      const changed = new Set(entry.changed ?? []);
+      const relevant =
+        changed.has('CFrame') || changed.has('Size') || changed.has('Parent');
+      // Tanpa override sebelumnya dan tanpa perubahan relevan
+      // (mis. Color saja) tidak ada yang perlu dicatat: snapshot
+      // client masih akurat untuk part ini.
+      if (!prev && !relevant) continue;
+      const next: GuiWorldOverride = prev ? { ...prev } : {
+        // Seed dari props penuh entry pertama yang relevan
+        // (ancestry/CFrame/Size): nilai konteks asal saat itu.
+        position: entry.props.CFrame?.position ?? [0, 0, 0],
+        size: entry.props.Size ?? [0, 0, 0],
+        rotation: entry.props.CFrame?.rotation ??
+          [1, 0, 0, 0, 1, 0, 0, 0, 1],
+        inWorkspace: entry.inWorkspace,
+        destroyed: false,
+      };
+      if (changed.has('CFrame') && entry.props.CFrame) {
+        next.position = entry.props.CFrame.position;
+        next.rotation = entry.props.CFrame.rotation;
       }
+      if (changed.has('Size') && entry.props.Size) {
+        next.size = entry.props.Size;
+      }
+      if (changed.has('Parent')) {
+        next.inWorkspace = entry.inWorkspace;
+      }
+      next.destroyed = false;
+      this.guiWorldOverrides.set(entry.id, next);
     }
   }
 
-  /** Refresh HUD perlu bila GUI berubah atau part mana pun berubah
-   *  (CFrame/Size/ancestry/destroy terbawa entry part). */
+  /** Refresh HUD perlu bila GUI berubah atau part berubah
+   *  CFrame/Size/ancestry/destroy (bukan mutasi visual saja). */
   private static needsGuiRefresh(entries: DirtyEntry[]): boolean {
-    return entries.some(
-      (entry) => entry.gui || entry.destroyed ||
-        (entry.props.CFrame !== undefined && entry.props.Size !== undefined),
-    );
+    return entries.some((entry) => {
+      if (entry.gui || entry.destroyed) return true;
+      const changed = entry.changed ?? [];
+      return changed.includes('CFrame') || changed.includes('Size') ||
+        changed.includes('Parent');
+    });
   }
 
   /** Sinkron awal: HRP Luau ke posisi spawn controller. */
@@ -221,18 +242,24 @@ export class WorldBridge {
         this.stats.teleports++;
       }
     }
+    // Override server dicatat dulu: entry client untuk part yang
+    // sudah destroyed (server) tidak boleh membuat ulang proxy
+    // Three / menghidupkan label (Dot PR#9 loop 2 B1).
+    this.recordGuiWorldOverrides(serverEntries);
+    const liveClientEntries = clientEntries.filter(
+      (entry) => !this.guiWorldOverrides.get(entry.id)?.destroyed,
+    );
     let applied = 0;
     if (this.renderer) {
       applied += this.renderer.applyWorldDirty(serverEntries);
-      applied += this.renderer.applyWorldDirty(clientEntries);
+      applied += this.renderer.applyWorldDirty(liveClientEntries);
     } else {
       applied = serverEntries.filter(
         (e) => !e.characterPart && e.className !== 'Humanoid',
       ).length;
     }
     this.stats.entriesApplied += applied;
-    this.recordGuiWorldOverrides(serverEntries);
-    this.recordGuiWorldOverrides(clientEntries);
+    this.recordGuiWorldOverrides(liveClientEntries);
     if (
       WorldBridge.needsGuiRefresh(serverEntries) ||
       WorldBridge.needsGuiRefresh(clientEntries)

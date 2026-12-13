@@ -415,6 +415,15 @@ export function applyDirtyToScene(
         }
         continue;
       }
+      // Merge per-property (Dot PR#9 loop 2 B1): props entry
+      // membawa nilai penuh konteks asal, tapi hanya key di
+      // `changed` yang boleh menimpa mesh — Color client saja
+      // tidak boleh mengembalikan posisi server. Mesh baru
+      // di-seed dari props penuh (entry Parent part runtime).
+      const changed = entry.changed ? new Set(entry.changed) : null;
+      const isNew = !obj;
+      const applies = (key: string) =>
+        changed === null || changed.has(key) || isNew;
       if (!obj) {
         const size = entry.props.Size ?? [2, 2, 2];
         const mesh = new THREE.Mesh(
@@ -431,7 +440,7 @@ export function applyDirtyToScene(
         obj = mesh;
       }
       const { CFrame, Size, Color, Transparency } = entry.props;
-      if (CFrame) {
+      if (CFrame && applies('CFrame')) {
         const matrix = cframeToMatrix4({
           position: CFrame.position, rotation: CFrame.rotation,
         });
@@ -439,22 +448,25 @@ export function applyDirtyToScene(
         matrix.decompose(obj.position, obj.quaternion, new THREE.Vector3());
         obj.scale.copy(scale);
       }
-      if (Size) {
+      if (Size && applies('Size')) {
         const base = obj.userData.baseSize as THREE.Vector3 | undefined;
         if (base && base.x > 0 && base.y > 0 && base.z > 0) {
           obj.scale.set(Size[0] / base.x, Size[1] / base.y, Size[2] / base.z);
         }
       }
-      if (Color !== undefined || Transparency !== undefined) {
+      if (
+        (Color !== undefined && applies('Color')) ||
+        (Transparency !== undefined && applies('Transparency'))
+      ) {
         obj.traverse((child) => {
           if (!(child instanceof THREE.Mesh)) return;
           const mat = child.material as THREE.MeshStandardMaterial;
           if (!mat || !('color' in mat)) return;
-          if (Color) {
+          if (Color && applies('Color')) {
             mat.color.setRGB(Color[0], Color[1], Color[2], THREE.SRGBColorSpace);
             if (mat.emissiveIntensity > 0) mat.emissive.copy(mat.color);
           }
-          if (Transparency !== undefined) {
+          if (Transparency !== undefined && applies('Transparency')) {
             mat.opacity = THREE.MathUtils.clamp(1 - Transparency, 0, 1);
             mat.transparent = mat.opacity < 1;
           }

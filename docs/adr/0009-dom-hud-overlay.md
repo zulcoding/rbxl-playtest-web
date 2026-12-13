@@ -43,11 +43,21 @@ flip label belakang kamera, orphan DOM, fallback ImageLabel.
    server+client — snapshot client tidak melihat gerakan part
    server, jadi posisi/ukuran/rotasi + `inWorkspace` live
    ditimpakan DomHud saat refresh; part keluar Workspace/destroyed
-   menyembunyikan labelnya. Host mengambil `guiSnapshot()` (pohon
-   ScreenGui PlayerGui + Billboard/Surface yang GUI-nya descendant
-   Workspace/PlayerGui DAN part targetnya descendant Workspace —
-   B2 Dot PR#9: storage/StarterGui/server-only/unparented tidak
-   dirender; props berskema ter-encode plain JSON, adornee
+   menyembunyikan labelnya. Merge override (dan proxy Three)
+   per-property dari daftar `changed` entry dirty (loop 2 Dot
+   PR#9): hanya CFrame/Size/Parent yang benar-benar ditulis
+   konteks asal yang menimpa — Color client saja membawa nilai
+   basi konteks client dan tidak menghidupkan label yang server
+   jauhkan/pindahkan ke storage/destroy; destroy tidak pernah
+   dibatalkan entry client berikutnya. Host mengambil
+   `guiSnapshot()` (pohon ScreenGui PlayerGui + Billboard/Surface
+   yang GUI-nya descendant Workspace/PlayerGui — B2 Dot PR#9:
+   GUI di storage/StarterGui/server-only/unparented tidak
+   dirender; part target di storage tetap mengirim node dengan
+   `adorneeInWorkspace=false` yang disembunyikan DomHud, supaya
+   gerakan server saja target ReplicatedStorage -> Workspace bisa
+   menghidupkan label lewat override dan kembali menyembunyikan;
+   props berskema ter-encode plain JSON, adornee
    posisi/ukuran/rotasi) lalu DomHud reconcile elemen per instance
    id. Snapshot kecil untuk skala internal; reconcile menangani
    reparent, Destroy, reset, dan hasil Tween tiap frame dengan
@@ -90,7 +100,7 @@ flip label belakang kamera, orphan DOM, fallback ImageLabel.
 
 ## Bukti gate
 
-- 138/138 tests (17 di `test/gui-hud.test.ts`): layout murni
+- 140/140 tests (19 di `test/gui-hud.test.ts`): layout murni
   UDim2/AnchorPoint, DisplayOrder/ZIndex/Visible/Enabled/
   corner/stroke, XSS textContent, list/grid/padding, placeholder
   vs aset lokal, proyeksi depan/belakang/MaxDistance, cleanup
@@ -104,7 +114,14 @@ flip label belakang kamera, orphan DOM, fallback ImageLabel.
   kembali -> tampil; B2 Model Billboard/Surface di
   ReplicatedStorage -> Workspace -> storage = hide-show-hide;
   P2 ResetOnSpawn di-Destroy sebelum respawn -> clone baru +
-  LocalScript tepat sekali.
+  LocalScript tepat sekali. Fix loop 2 Dot 88 (cross-context):
+  kamera diam MaxDistance 20, server memindah Sign ke z=-100 lalu
+  client hanya mengubah Color -> label tetap sembunyi (override
+  posisi server utuh), sama untuk server ke ReplicatedStorage dan
+  destroy server; BillboardGui PlayerGui dengan Adornee part
+  bundle di ReplicatedStorage hide -> server saja memindah target
+  ke Workspace = tampil -> kembali storage = sembunyi, lewat
+  WorldBridge -> DOM.
 - Screenshot Chromium headless (SwiftShader, bukan klaim GPU):
   desktop 1280x800 dan mobile 390x844 — label "Skor: 10", tombol
   "Klik +1", placeholder ImageLabel, billboard "CoinPad" terbaca;

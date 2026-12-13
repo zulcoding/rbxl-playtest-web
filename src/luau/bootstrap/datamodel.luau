@@ -1281,10 +1281,19 @@ local DIRTY_KEYS = {
 	CFrame = true, Position = true, Size = true, Color = true,
 	Transparency = true, CanCollide = true, CanTouch = true,
 	WalkSpeed = true, JumpHeight = true, Health = true,
+	-- Ancestry/destroy eksplisit (Dot PR#9 loop 2): host merge
+	-- per-property dari daftar `changed`, jadi Parent/Destroyed
+	-- harus tercatat sebagai key, bukan entry tanpa key.
+	Parent = true, Destroyed = true, Name = true,
 }
 -- key opsional: Position/CFrame menandai positionChanged eksplisit
 -- pada entry ter-coalesce (Dot PR#8 B1) — mutasi visual saja
 -- (Transparency/Color) tidak boleh terbaca host sebagai teleport.
+-- Semua key yang benar-benar ditulis tercatat di flags.changed
+-- (Dot PR#9 loop 2 B1): entry tetap membawa props penuh konteks
+-- ini, tapi host hanya boleh menimpakan property di `changed` —
+-- Color client saja tidak boleh menimpa CFrame/Size/inWorkspace
+-- server dengan nilai basi konteks client.
 local GUI_CLASSES = {
 	ScreenGui = true, BillboardGui = true, SurfaceGui = true,
 	Frame = true, TextLabel = true, TextButton = true, TextBox = true,
@@ -1310,12 +1319,22 @@ local function markDirty(record, key)
 	end
 	local flags = dirtySet[record]
 	if flags == nil then
-		flags = { positionChanged = false }
+		flags = { positionChanged = false, changed = {}, changedSet = {} }
 		dirtySet[record] = flags
 		table.insert(dirtyOrder, record)
 	end
+	if key ~= nil and not flags.changedSet[key] then
+		flags.changedSet[key] = true
+		table.insert(flags.changed, key)
+	end
 	if key == "Position" or key == "CFrame" then
 		flags.positionChanged = true
+		-- Position menulis CFrame.Position (rotasi dipertahankan):
+		-- CFrame ikut berubah walau yang ditulis Position.
+		if not flags.changedSet.CFrame then
+			flags.changedSet.CFrame = true
+			table.insert(flags.changed, "CFrame")
+		end
 	end
 end
 
@@ -1504,9 +1523,9 @@ setParent = function(record, newParent)
 	-- Ancestry berubah: part keturunan ikut dirty supaya host
 	-- menambah/mencabut collider saat ancestor pindah masuk/keluar
 	-- Workspace (Dot PR#8 B2), bukan hanya record yang di-reparent.
-	markDirty(record)
+	markDirty(record, "Parent")
 	for _, descendant in descendantsOf(record) do
-		markDirty(descendant)
+		markDirty(descendant, "Parent")
 	end
 end
 
@@ -1597,7 +1616,7 @@ destroyRecord = function(record)
 	cancelTweensFor(record)
 	record.destroyed = true
 	record.parentLocked = true
-	markDirty(record)
+	markDirty(record, "Destroyed")
 	recordsById[record.id] = nil
 	liveCount -= 1
 	-- Semua sinyal diputus; thread Signal:Wait resume nil.
@@ -2713,7 +2732,7 @@ makeProxy = function(record)
 					return
 				end
 				record.name = value
-				markDirty(record)
+				markDirty(record, "Name")
 				firePropertyChanged(record, "Name", value)
 				if record.parent ~= nil then
 					SchedulerLib._resolveChildWaiters(
@@ -3080,9 +3099,13 @@ end
 
 -- B2 Dot PR#9: Billboard/Surface hanya tampil bila GUI-nya
 -- descendant Workspace atau PlayerGui DAN part target (adornee /
--- parent BasePart) descendant Workspace. Di ReplicatedStorage /
--- StarterGui / server-only / unparented = tidak dirender, sama
--- seperti collider B2 PR#8 (bukan label hantu dari storage).
+-- parent BasePart) descendant Workspace. GUI di ReplicatedStorage
+-- / StarterGui / server-only / unparented = node tidak dikirim.
+-- Loop 2: target di storage TIDAK membuang node — node dikirim
+-- dengan adorneeInWorkspace=false dan DomHud menyembunyikannya,
+-- supaya gerakan server saja (target RS -> Workspace, snapshot
+-- client tetap basi) bisa menghidupkan label lewat override
+-- bridge tanpa node baru dari client.
 local function guiAncestryVisible(record)
 	local cursor = record.parent
 	while cursor ~= nil do
@@ -3119,8 +3142,7 @@ local function guiSnapshotJson()
 			or record.className == "SurfaceGui") and not record.destroyed
 			and guiAncestryVisible(record) then
 			local adornee = adorneeOf(record)
-			if adornee ~= nil and isAClass(adornee.className, "BasePart")
-				and partInWorkspace(adornee) then
+			if adornee ~= nil and isAClass(adornee.className, "BasePart") then
 				local node = guiNode(record)
 				local cf = typedData[getPropertyValue(adornee, "CFrame")]
 				local size = typedData[getPropertyValue(adornee, "Size")]
@@ -3128,6 +3150,7 @@ local function guiSnapshotJson()
 				node.adorneePosition = jsonArray({ cf.x, cf.y, cf.z })
 				node.adorneeSize = jsonArray({ size.x, size.y, size.z })
 				node.adorneeRotation = jsonArray(table.clone(cf.r))
+				node.adorneeInWorkspace = partInWorkspace(adornee)
 				table.insert(world, node)
 			end
 		end
@@ -3192,6 +3215,7 @@ local function drainDirtyJson()
 			characterPart = isCharacterPart(record),
 			inWorkspace = isInWorkspace(record),
 			positionChanged = flags ~= nil and flags.positionChanged or false,
+			changed = jsonArray(flags ~= nil and flags.changed or {}),
 			gui = isGuiClass(record.className),
 			props = props,
 		})

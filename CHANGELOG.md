@@ -7,6 +7,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- T09 Dot loop 2 (PR #9, 88): dirty entry membawa daftar
+  `changed` (property yang benar-benar ditulis, termasuk
+  Parent/Destroyed) dan host merge per-property — Color client
+  saja tidak lagi menimpa CFrame/Size/inWorkspace/destroy server
+  dengan nilai basi konteks client (label tetap sembunyi saat
+  server menjauhkan part melewati MaxDistance, memindahkannya ke
+  ReplicatedStorage, atau men-destroy-nya; proxy Three sama).
+  Snapshot GUI mengirim node Billboard/Surface yang targetnya di
+  storage dengan `adorneeInWorkspace=false` (disembunyikan DomHud)
+  supaya gerakan server saja target ReplicatedStorage ->
+  Workspace menampilkan label PlayerGui dan kembali
+  menyembunyikannya. 140/140 tests.
 - T09 Dot loop 1 (PR #9, 86): B1 label Billboard/Surface tidak
   lagi basi saat part bergerak tanpa mutasi GUI — WorldBridge
   refresh HUD pada dirty part (CFrame/Size/ancestry/destroy) dan

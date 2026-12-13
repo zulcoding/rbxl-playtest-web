@@ -75,6 +75,15 @@ export interface DirtyEntry {
    * (Transparency/Color) = false, bukan teleport HRP.
    */
   positionChanged: boolean;
+  /**
+   * Property yang benar-benar ditulis Luau frame ini (Dot PR#9
+   * loop 2), termasuk "Parent"/"Destroyed" untuk ancestry/destroy
+   * dan "CFrame" bila Position ditulis. `props` tetap membawa
+   * nilai penuh konteks asal, tapi host merge per-property hanya
+   * dari daftar ini: Color client saja tidak boleh menimpa
+   * CFrame/Size/inWorkspace server dengan nilai basi client.
+   */
+  changed: string[];
   /** Entry GUI (T09): host me-refresh snapshot DOM client. */
   gui: boolean;
   props: {
@@ -107,6 +116,12 @@ export interface GuiNode {
   adorneePosition?: [number, number, number];
   adorneeSize?: [number, number, number];
   adorneeRotation?: number[];
+  /**
+   * Target descendant Workspace menurut konteks client (Dot PR#9
+   * loop 2). false = node tetap dikirim tapi DomHud sembunyi,
+   * kecuali override bridge (gerakan server) bilang sebaliknya.
+   */
+  adorneeInWorkspace?: boolean;
 }
 
 export interface GuiSnapshot {
