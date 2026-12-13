@@ -5,6 +5,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- T03 Lune exporter (ADR-0004): CLI `tools/exporter/export.luau`
+  (.rbxl eksternal -> playtest-bundle.json skema v1), encoder tipe
+  Vector3/CFrame/Color3/UDim2/UDim/Enum/Ref/BrickColor/NumberRange/
+  Rect, allowlist property per grup class (non-default saja kecuali
+  layout-critical), attributes/tags/source Luau terbawa, manifest
+  aset + placeholder (+ `--asset-map`), laporan kompatibilitas
+  `warnings[]` (field opsional baru di skema, non-breaking) untuk
+  class cut-list/unknown dan nilai tak ter-encode. Mode
+  `--deterministic` byte-identical antar-run. Validasi semantik di
+  exporter + validator TS independen (`src/bundle/validateBundle.ts`)
+  dengan 6 fixture negatif; bundle SpikeGame hasil ekspor di-commit
+  sebagai fixture gate. Lune tidak diinstall di CI (jujur di ADR-0004):
+  CI memvalidasi skema + fixture + validator TS. Temuan: Lune tidak
+  bisa membaca `BasePart.Position` — authoring Rojo wajib `CFrame`,
+  exporter memberi warning `cframe-position-unverified`. 41/41 tes.
+
 ### Fixed
 
 - Dot review fix loop 1 (PR #3, 87/100): scheduler `step()` now

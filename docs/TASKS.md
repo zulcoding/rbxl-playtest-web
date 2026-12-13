@@ -70,7 +70,7 @@ wajib ada di body PR.
 
 ## Tahap 1 — Bundle + render proxy
 
-### T03 — Exporter Lune + skema bundle v1 · estimasi 2 hari · PR #4
+### T03 — Exporter Lune + skema bundle v1 · estimasi 2 hari · PR #4 · SELESAI (ADR-0004; gate: bundle SpikeGame valid skema+semantik, deterministik byte-identical, 6 fixture semantik-negatif ditolak, warning cut-list tercatat; Lune diverifikasi lokal, CI menjalankan skema+validator TS)
 
 - **Objektif**: `.rbxl` hasil Rojo → `playtest-bundle.json` valid
   terhadap `schemas/playtest-bundle.v1.schema.json`.
