@@ -10,7 +10,7 @@ import {
 } from '../bundle/validateBundle';
 import { cornerWedgeGeometry, geometryForShape, triangleCount, trussGeometry, wedgeGeometry, type ShapeKind } from './geometry';
 import { applyRuntimeColor, BRICK_COLORS, materialColorPolicy, materialForInstance } from './materials';
-import { animateCharacter, buildAvatar, type BodyColors } from '../character/avatar';
+import { animateCharacter, buildAvatar, rigOf, type BodyColors, type LimbName } from '../character/avatar';
 import { createFog, createLighting, skyGradient } from './lighting';
 import { cframeToMatrix4, getBoolean, getBrickColorNumber, getCFrame, getColor3, getEnumName, getNumber, getString, getVector3 } from './typed';
 import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from './terrain';
@@ -326,11 +326,26 @@ interface InstanceGroup {
 }
 
 
-/** Anggota R6 yang dikenali rig V6. */
+/** Anggota R6 yang dikenali rig V6 (nama kanonis internal). */
 const R6_LIMBS = ['Head', 'Torso', 'LeftArm', 'RightArm', 'LeftLeg', 'RightLeg'] as const;
+
+/**
+ * Nama anggota R6 standar Roblox memakai spasi ("Left Arm",
+ * "Right Leg"); nama tanpa spasi juga diterima (fixture lama).
+ * Keduanya dipetakan ke nama kanonis rig.
+ */
+const R6_ALIASES: Record<string, LimbName> = {
+  Head: 'Head', Torso: 'Torso',
+  LeftArm: 'LeftArm', 'Left Arm': 'LeftArm',
+  RightArm: 'RightArm', 'Right Arm': 'RightArm',
+  LeftLeg: 'LeftLeg', 'Left Leg': 'LeftLeg',
+  RightLeg: 'RightLeg', 'Right Leg': 'RightLeg',
+};
 
 interface CharacterModel {
   limbs: Map<string, BundleInstance>;
+  /** instanceId anggota -> nama kanonis rig (6 anggota saja). */
+  canonicalById: Map<string, LimbName>;
   accessoryColor: THREE.Color | null;
   colors: Partial<BodyColors>;
 }
@@ -366,11 +381,14 @@ function detectCharacters(bundle: PlaytestBundle): Map<string, CharacterModel> {
     const kids = children.get(model.id) ?? [];
     if (!kids.some((k) => k.className === 'Humanoid')) continue;
     const limbs = new Map<string, BundleInstance>();
+    const canonicalById = new Map<string, LimbName>();
     let accessoryColor: THREE.Color | null = null;
     let custom = false;
     for (const kid of kids) {
-      if ((R6_LIMBS as readonly string[]).includes(kid.name) && kid.className === 'Part') {
-        limbs.set(kid.name, kid);
+      const canonical = R6_ALIASES[kid.name];
+      if (canonical && kid.className === 'Part') {
+        limbs.set(canonical, kid);
+        canonicalById.set(kid.id, canonical);
       } else if (kid.name === 'HumanoidRootPart' && kid.className === 'Part') {
         limbs.set(kid.name, kid);
       } else if (kid.className === 'Accessory') {
@@ -402,7 +420,7 @@ function detectCharacters(bundle: PlaytestBundle): Map<string, CharacterModel> {
       color ??= partColor(limbs.get(name)!);
       if (color) colors[limbKey[name]] = color;
     }
-    const character: CharacterModel = { limbs, accessoryColor, colors };
+    const character: CharacterModel = { limbs, canonicalById, accessoryColor, colors };
     for (const limb of limbs.values()) result.set(limb.id, character);
   }
   return result;
@@ -469,6 +487,21 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   const groups = new Map<string, InstanceGroup>();
   const distanceCullHandles: THREE.Object3D[] = [];
   const characters = detectCharacters(bundle);
+  // Rig dibangun di muka per model: urutan anggota di bundle tidak
+  // dijamin (Head bisa sebelum Torso), dan handle dummy tiap
+  // anggota harus terhubung ke mesh rig-nya sejak awal supaya
+  // dirty Transparency/Color/Destroy per-anggota mengenai mesh
+  // yang tampil, bukan objek kosong (Dot PR#33 P2).
+  const rigGroupByModel = new Map<CharacterModel, THREE.Group>();
+  for (const character of new Set(characters.values())) {
+    const group = buildAvatar({
+      colors: character.colors,
+      accessory: character.accessoryColor ? 'cap' : 'none',
+      ...(character.accessoryColor ? { accessoryColor: character.accessoryColor } : {}),
+    });
+    group.userData.characterRig = true;
+    rigGroupByModel.set(character, group);
+  }
   const characterRigs: SceneCharacterRig[] = [];
   scene.userData.characterRigs = characterRigs;
 
@@ -588,14 +621,10 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       // berjangkar di Torso; anggota lain jadi handle dummy supaya
       // dirty MoveTo per-part tetap aman tanpa menggambar dobel.
       const size = getVector3(inst, 'Size') ?? new THREE.Vector3(2, 2, 2);
-      if (inst.name === 'Torso') {
-        const group = buildAvatar({
-          colors: character.colors,
-          accessory: character.accessoryColor ? 'cap' : 'none',
-          ...(character.accessoryColor ? { accessoryColor: character.accessoryColor } : {}),
-        });
+      const canonical = character.canonicalById.get(inst.id);
+      const group = rigGroupByModel.get(character)!;
+      if (canonical === 'Torso') {
         group.name = inst.name;
-        group.userData.characterRig = true;
         const scale = THREE.MathUtils.clamp(size.y / 2, 0.25, 4);
         group.scale.setScalar(scale);
         placeObject(inst, group, size);
@@ -605,6 +634,24 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         if (!report.shapesUsed.includes('CharacterRig(R6)')) report.shapesUsed.push('CharacterRig(R6)');
       } else {
         const dummy = new THREE.Object3D();
+        // Hubungkan ID anggota ke mesh rig yang tampil: transformasi
+        // tetap milik rig (dummy menyerap CFrame/Size dirty), tapi
+        // visual (Transparency/Color) + Destroy mengenai mesh ini.
+        if (canonical) {
+          const limbMesh = rigOf(group)!.limb(canonical);
+          dummy.userData.rigLimbMesh = limbMesh;
+          dummy.userData.rigLimbName = canonical;
+          const transparency = getNumber(inst, 'Transparency') ?? 0;
+          if (transparency > 0) {
+            dummy.userData.transparency = transparency;
+            const mats = Array.isArray(limbMesh.material) ? limbMesh.material : [limbMesh.material];
+            for (const mat of mats) {
+              mat.opacity = 1 - transparency;
+              mat.transparent = mat.opacity < 1;
+              mat.depthWrite = mat.opacity >= 1;
+            }
+          }
+        }
         placeObject(inst, dummy, size);
       }
       count(inst, 'rendered');
@@ -1043,8 +1090,15 @@ export function applyDirtyToScene(
       let obj = objectsById.get(entry.id);
       if (entry.destroyed) {
         if (obj) {
+          const rigLimbMesh = obj.userData.rigLimbMesh as THREE.Mesh | undefined;
           const ref = obj.userData.instancedRef as InstancedRef | undefined;
-          if (ref) {
+          if (rigLimbMesh) {
+            // Anggota rig (mis. Head:Destroy): lepas mesh anggota itu
+            // saja dari rig; anggota lain + transformasi rig utuh.
+            rigLimbMesh.removeFromParent();
+            disposeScene(rigLimbMesh);
+            delete obj.userData.rigLimbMesh;
+          } else if (ref) {
             // Slot disembunyikan + referensi diputus (handle lama di
             // distanceCullHandles tidak boleh menghidupkannya lagi);
             // geometry/material grup tetap dipakai instance lain,
@@ -1201,6 +1255,23 @@ export function applyDirtyToScene(
           const color = applyRuntimeColor(handleMat, Color);
           ref.mesh.setColorAt(ref.index, color);
           if (ref.mesh.instanceColor) ref.mesh.instanceColor.needsUpdate = true;
+        } else if (obj.userData.rigLimbMesh) {
+          // Anggota rig non-Torso: visual ke mesh anggota itu saja;
+          // transformasi dummy tidak menggerakkan rig.
+          const limbMesh = obj.userData.rigLimbMesh as THREE.Mesh;
+          const mats = Array.isArray(limbMesh.material) ? limbMesh.material : [limbMesh.material];
+          for (const mat of mats) {
+            const std = mat as THREE.MeshStandardMaterial;
+            if (Color && applies('Color')) {
+              std.color.setRGB(Color[0], Color[1], Color[2], THREE.SRGBColorSpace);
+            }
+            if (opacityChanged) {
+              std.opacity = effectiveOpacity;
+              std.transparent = std.opacity < 1;
+              std.depthWrite = std.opacity >= 1;
+            }
+            std.needsUpdate = true;
+          }
         } else if (obj.userData.characterRig) {
           // Warna Torso hanya ke mesh Torso rig; opacity ke semua.
           obj.traverse((child) => {

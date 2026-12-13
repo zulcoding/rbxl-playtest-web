@@ -4,7 +4,8 @@ import {
   avatarExtents, buildAvatar, CHARACTER_TRIANGLE_BUDGET,
   characterTriangleCount, rigOf,
 } from '../src/character/avatar';
-import { animateSceneCharacters, buildScene } from '../src/render/scene';
+import { animateSceneCharacters, applyDirtyToScene, buildScene } from '../src/render/scene';
+import type { DirtyEntry } from '../src/luau/DataModel';
 import type { BundleInstance, PlaytestBundle } from '../src/bundle/validateBundle';
 
 const cf = (x: number, y: number, z: number) => ({
@@ -114,6 +115,54 @@ describe('V6 rig R6', () => {
     const head = built.objectsById.get('game/workspace/npc/head')!;
     expect(head).not.toBeInstanceOf(THREE.Mesh);
     expect(head.parent).toBeNull();
+  });
+
+  it('nama R6 standar berspasi (Left Arm/Right Leg) terdeteksi jadi rig', () => {
+    const bundle = npcBundle();
+    const spaced: Record<string, string> = {
+      LeftArm: 'Left Arm', RightArm: 'Right Arm',
+      LeftLeg: 'Left Leg', RightLeg: 'Right Leg',
+    };
+    for (const inst of bundle.instances) {
+      if (spaced[inst.name]) inst.name = spaced[inst.name]!;
+    }
+    const built = buildScene(bundle);
+    expect(built.report.characterRigs).toBe(1);
+    const torso = built.objectsById.get('game/workspace/npc/torso')!;
+    expect(characterTriangleCount(torso)).toBe(72);
+    // Handle anggota berspasi terhubung ke mesh rig kanonisnya.
+    const leftArm = built.objectsById.get('game/workspace/npc/leftarm')!;
+    expect((leftArm.userData.rigLimbMesh as THREE.Mesh).name).toBe('LeftArm');
+  });
+
+  it('Head.Transparency=1 lalu Head:Destroy mengenai mesh rig, anggota lain utuh', () => {
+    const built = buildScene(npcBundle());
+    const torso = built.objectsById.get('game/workspace/npc/torso')!;
+    const rig = rigOf(torso)!;
+    const headMesh = rig.limb('Head');
+    const dirty = (props: DirtyEntry['props'], changed: string[], destroyed = false): DirtyEntry => ({
+      id: 'game/workspace/npc/head', className: 'Part', name: 'Head',
+      parentId: 'game/workspace/npc', destroyed, characterPart: false,
+      inWorkspace: true, positionChanged: false, changed, gui: false, props,
+    });
+    // Transparency per-anggota: hanya material Head yang tembus.
+    applyDirtyToScene(built.scene, built.objectsById, [dirty({ Transparency: 1 }, ['Transparency'])]);
+    const headMats = Array.isArray(headMesh.material) ? headMesh.material : [headMesh.material];
+    for (const mat of headMats) expect(mat.opacity).toBe(0);
+    const torsoMat = rig.limb('Torso').material as THREE.MeshStandardMaterial;
+    expect(torsoMat.opacity).toBe(1);
+    expect(headMesh.parent).not.toBeNull(); // masih di rig, hanya tembus
+    // Color per-anggota juga ke mesh Head saja.
+    applyDirtyToScene(built.scene, built.objectsById, [dirty({ Color: [0, 1, 0] }, ['Color'])]);
+    expect((headMats[0] as THREE.MeshStandardMaterial).color.g).toBeGreaterThan(0.9);
+    // Destroy terpisah: mesh Head lepas, rig + anggota lain tetap.
+    const applied = applyDirtyToScene(built.scene, built.objectsById, [dirty({}, ['Destroyed'], true)]);
+    expect(applied).toBe(1);
+    expect(headMesh.parent).toBeNull();
+    expect(built.objectsById.has('game/workspace/npc/head')).toBe(false);
+    expect(torso.parent).toBe(built.scene);
+    expect(rig.limb('Torso').parent).not.toBeNull();
+    expect(characterTriangleCount(torso)).toBe(60);
   });
 
   it('model part kustom tidak di-rig (siluet asli dipertahankan)', () => {

@@ -54,6 +54,25 @@ physics sama Roblox; tanpa aset cloud.
   terbukti lewat fixture; screenshot Desa capture timeout headless
   SwiftShader (preseden V4/V5), Mancing spawn terambil.
 
+## Fix loop 1 (Dot PR#33, 82/100)
+
+- P1: nama anggota R6 standar Roblox berspasi ("Left Arm",
+  "Right Leg", dst) dulu tidak terdeteksi (0/6) — hanya nama
+  tanpa spasi fixture yang lolos. Alias eksplisit memetakan
+  kedua ejaan ke nama kanonis rig; tes bundle berspasi
+  `characterRigs=1`.
+- P2: ID anggota non-Torso dulu handle dummy kosong di luar
+  scene, jadi `Head.Transparency=1`/`Head:Destroy` tidak
+  mengenai mesh yang tampil. Rig kini dibangun di muka per
+  model dan handle dummy tiap anggota terhubung ke mesh rig
+  kanonisnya (`userData.rigLimbMesh`): Transparency/Color
+  dirty + Destroy mengenai mesh anggota itu saja, transformasi
+  tetap milik rig (dummy menyerap CFrame/Size). Transparency
+  awal bundle per-anggota juga diterapkan. Tes: Head tembus
+  (Torso tetap opak) -> Color hijau -> Destroy lepas mesh Head
+  saja (72->60 tris, rig+anggota lain utuh).
+- Tes 251/251, build hijau.
+
 ## Batasan jujur
 
 - Aksesori hanya cap/scarf tekstur; bentuk Handle asli tidak
