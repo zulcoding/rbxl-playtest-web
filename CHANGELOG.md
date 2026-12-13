@@ -7,6 +7,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- T04 proxy renderer (ADR-0005): three@0.187.0 exact pin
+  (+ @types/three@0.187.0), WebGLRenderer + OrbitControls debug
+  camera, bundle loader with semantic validation and total instance
+  accounting (rendered/fallback/non-rendered, exporter + renderer
+  warnings surfaced, never silent). Part Block/Ball/Cylinder
+  (Roblox X axis)/Wedge (high edge +Z) geometry, CornerWedge explicit
+  fallback box + warning, flat material proxy (11 materials in
+  fixture, Color3/BrickColor tint, transparency), MeshPart local
+  OBJ/GLTF mesh or colored placeholder + warning, terrain plane/grid
+  proxy, sky gradient, hemisphere + directional shadows, resize +
+  dispose. Explicit-CFrame renderer fixture (26 instances, generator
+  tools/fixtures/make-renderer-fixture.mjs, self-made star.obj)
+  replaces origin-stacked SpikeGame layout for visual gate; fixture
+  schema-validated in CI. Headless Chromium screenshot gate passed;
+  demo chunk 679.73 kB (gzip 171.04 kB). 58/58 tests.
+
+### Added
+
 - T03 Lune exporter (ADR-0004): CLI `tools/exporter/export.luau`
   (.rbxl eksternal -> playtest-bundle.json skema v1), encoder tipe
   Vector3/CFrame/Color3/UDim2/UDim/Enum/Ref/BrickColor/NumberRange/

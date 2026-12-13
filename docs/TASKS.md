@@ -89,7 +89,7 @@ wajib ada di body PR.
   target. Tiap kasus punya tes/fixture negatif yang membuktikan
   penolakan, bukan hanya bundle valid yang lolos.
 
-### T04 — Renderer proxy Three.js · estimasi 2–3 hari · PR #5
+### T04 — Renderer proxy Three.js · estimasi 2–3 hari · PR #5 · SELESAI lokal (ADR-0005, 58/58 tes, screenshot gate lulus; menunggu review/merge)
 
 - **Objektif**: render bundle sebagai proxy visual akurat layout.
   Three.js di-pin `three@0.187.0`, import map/ES module,
