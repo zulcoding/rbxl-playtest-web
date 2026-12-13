@@ -20,15 +20,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   WaitForChild on the T02 scheduler (existing/delayed/timeout/
   parent-destroy, no leaked waiters; FakeInstance removed, T02 gate
   (d) adapted to real Instance), require(ModuleScript) per-context
-  cache (identical ref, circular chain error, error module not
-  cached, concurrent require executes once, server-only modules
-  invisible to client), Tier 3 Missing API Telemetry recorded host
+  cache (identical ref, circular chain error incl. cross-coroutine
+  cycle detection before yield — both callers error, cache
+  retryable, no deadlock; per-coroutine require stack; waiter
+  resume via separate (ok, value) pair so a module returning
+  `{__requireError="data"}` is valid data for owner/waiter/cache;
+  error module not cached, concurrent require executes once,
+  server-only modules invisible to client), Tier 3 Missing API Telemetry recorded host
   side for every out-of-contract access (unknown member/property/
   service, wrong-kind write, not-yet-task APIs labelled T08/T10).
   Typed bundle values decode to frozen component tables; Enum item
   identity; datatype constructors Tier 3 until T08. Demo panel line
   proves live tree in Chromium (28 instances, 13 services,
-  telemetry=0). 99/99 tests.
+  telemetry=0). 102/102 tests.
 
 ### Added
 

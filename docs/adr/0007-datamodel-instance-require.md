@@ -74,10 +74,20 @@ Batasan yang membentuk desain (terverifikasi probe):
    hasil identik untuk require berulang; konteks lain eksekusi
    ulang state sendiri. Circular = error berisi rantai
    (`circular require: A -> B -> A`), bukan stack overflow.
-   Modul error / return nil = tidak masuk cache, require berikut
-   eksekusi ulang. Require konkuren saat modul yield menunggu
-   hasil yang sama (eksekusi sekali; waiter resume fase defer
-   step berikutnya supaya thread pemilik melanjutkan dulu).
+   Stack require per coroutine (modul yield tidak mencampur nama
+   modul coroutine lain ke rantai). Circular lintas coroutine —
+   A dimiliki co1 yang menunggu B, B dimiliki co2 yang hendak
+   menunggu A — terdeteksi sebelum yield dengan mengikuti rantai
+   dependensi owner -> entry yang ditunggu; error berisi rantai,
+   kedua caller error, kedua entry keluar cache (retry
+   mengeksekusi ulang), bukan deadlock. Modul error / return nil
+   = tidak masuk cache, require berikut eksekusi ulang. Require
+   konkuren saat modul yield menunggu hasil yang sama (eksekusi
+   sekali; waiter resume fase defer step berikutnya supaya thread
+   pemilik melanjutkan dulu) lewat protokol resume pasangan
+   `(ok, value)` yang terpisah dari data modul — modul yang sah
+   mengembalikan `{ __requireError = "data" }` diterima owner,
+   waiter, dan cache sebagai data identik, bukan error.
    ModuleScript di ServerScriptService/ServerStorage tidak
    terlihat dari client (Tier 3). Clone ModuleScript dapat id
    baru = cache terpisah, eksekusi segar.
@@ -112,6 +122,6 @@ Batasan yang membentuk desain (terverifikasi probe):
   diterima untuk loop internal (bukan distribusi publik).
 - Property berubah tidak (set nilai sama) tidak memicu Changed;
   dicatat sebagai semantik runner.
-- Bukti: 99/99 tes (15 tes T07 baru + gate T02 (d) diadaptasi),
+- Bukti: 102/102 tes (18 tes T07 + gate T02 (d) diadaptasi),
   build sukses, screenshot Chromium panel demo: 28 instance
   hidup, 13 service, telemetry=0, CoinPad terbaca dari Luau.
