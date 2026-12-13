@@ -20,14 +20,39 @@ jobs:
             test -s "$f" || { echo "missing or empty: $f"; exit 1; }
           done
           echo "required docs ok"
-      - name: Bundle schema is valid JSON (when present)
+      - name: Bundle schema + fixtures validate
         run: |
-          if [ -f schemas/playtest-bundle.v1.schema.json ]; then
-            python3 -m json.tool schemas/playtest-bundle.v1.schema.json > /dev/null
-            echo "schema json ok"
-          else
-            echo "schema not present yet (lands in PR #1), skipping"
-          fi
+          python3 -m pip install --quiet jsonschema
+          python3 - <<'PY'
+          import json, pathlib, sys
+          import jsonschema
+          schema = json.loads(pathlib.Path(
+              "schemas/playtest-bundle.v1.schema.json").read_text())
+          jsonschema.Draft202012Validator.check_schema(schema)
+          print("schema itself ok (Draft 2020-12)")
+          validator = jsonschema.Draft202012Validator(schema)
+
+          def check(path):
+              data = json.loads(pathlib.Path(path).read_text())
+              return sorted(validator.iter_errors(data),
+                            key=lambda e: list(e.absolute_path))
+
+          errors = check("schemas/fixtures/valid-minimal.json")
+          if errors:
+              for e in errors:
+                  print("valid-minimal REJECTED (must pass):", e.message)
+              sys.exit(1)
+          print("valid-minimal PASS")
+          for name in ("invalid-vector3-value.json",
+                       "invalid-asset-no-localpath.json"):
+              errors = check(f"schemas/fixtures/{name}")
+              if not errors:
+                  print(f"{name} PASSED (must be rejected) — CI FAIL")
+                  sys.exit(1)
+              print(f"{name} REJECTED as expected:",
+                    "; ".join(e.message for e in errors[:3]))
+          print("fixture validation ok")
+          PY
       - name: No secret-like patterns committed
         run: |
           if grep -RInE '(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)' \

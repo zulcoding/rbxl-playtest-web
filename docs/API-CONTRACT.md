@@ -3,8 +3,11 @@
 Kontrak permukaan API Roblox yang didukung player ini. Ini batas
 anti-emulator kita: yang tidak ada di Tier 1 tidak dijanjikan.
 
-- **Tier 1 — didukung + dites.** Perilaku dijamin untuk pola quest/
-  NPC/UI game kita; tiap baris punya tes semantik saat task-nya mendarat.
+- **Tier 1 — target didukung + dites.** Tabel Tier 1 di bawah adalah
+  **TARGET**, bukan janji yang sudah terbukti: tiap baris berstatus
+  TARGET sampai tes semantik task-nya benar-benar lolos, baru statusnya
+  berubah jadi TERBUKTI di PR task tersebut. Perilaku dijamin untuk
+  pola quest/NPC/UI game kita hanya setelah status itu berubah.
 - **Tier 2 — stub/mock + log.** Dipanggil tidak error, mengembalikan
   nilai netral, dan **selalu tercatat di log/telemetry** supaya tidak
   memberi false confidence.
@@ -19,25 +22,25 @@ DataStore. Sebelum T11 wajib audit API script GreenVillage yang
 sebenarnya dan sesuaikan tier lewat PR docs. Menaikkan API ke Tier 1
 butuh tes; menurunkannya butuh catatan alasan.
 
-## Tier 1 — didukung + dites
+## Tier 1 — target didukung + dites (TARGET sampai tes lolos)
 
-| Area | Permukaan | Task |
-|---|---|---|
-| Scheduler | `task.wait/spawn/defer/delay`, coroutine yield/resume | T02 |
-| Signal | `Connect`, `Once`, `Fire`, `Wait`, `Disconnect` | T02 |
-| Instance | `Name`, `ClassName`, `Parent`, `FindFirstChild`, `WaitForChild`, `GetChildren`, `GetDescendants`, `IsA`, `Destroy`, property generik berskema | T07 |
-| Attributes/Tags | `GetAttribute`, `SetAttribute`, `GetAttributes`, `HasTag`, `AddTag`, `RemoveTag`, `GetTags` | T07 |
-| Module | `require(ModuleScript)` + cache per konteks | T07 |
-| Datatype | `Vector3`, `CFrame` (dasar), `Color3`, `UDim2`, `UDim`, `Enum` (subset terpakai), `BrickColor` (dasar) | T08 |
-| Services | `game:GetService` untuk Players, Workspace, ReplicatedStorage, ServerScriptService, StarterGui, StarterPlayer, TweenService, CollectionService (subset) | T07–T08 |
-| Player/karakter | `Players.LocalPlayer`, `Character`, `Humanoid` (Health, WalkSpeed, JumpHeight, `MoveTo`, `MoveToFinished`), `HumanoidRootPart` | T08, T10 |
-| Remote | `RemoteEvent:FireServer/FireClient/OnServerEvent/OnClientEvent`, `RemoteFunction` loopback dasar | T08 |
-| Tween | `TweenService:Create` + `Play` untuk property numerik/UDim2/Color3 dasar | T08 |
-| Interaksi | `ProximityPrompt.Triggered` (jarak, hold), `BasePart.Touched` dasar | T10 |
-| GUI | ScreenGui: Frame, TextLabel, TextButton, ImageLabel (lokal/placeholder), UICorner, UIStroke, UIPadding, UIListLayout/UIGridLayout dasar, `Visible`, `Text`, klik | T09 |
-| GUI label | BillboardGui/SurfaceGui sebagai proyeksi label HTML sederhana (teks terbaca, bukan paritas piksel) | T09, T11 |
-| World | SpawnLocation spawn/respawn, `CanCollide` AABB, Transparency/Color/Material proxy | T04–T06 |
-| Output | `print`/`warn` ke panel Output + log agent | T01 |
+| Area | Permukaan | Task | Status |
+|---|---|---|---|
+| Scheduler | `task.wait/spawn/defer/delay`, coroutine yield/resume | T02 | TARGET |
+| Signal | `Connect`, `Once`, `Fire`, `Wait`, `Disconnect` | T02 | TARGET |
+| Instance | `Name`, `ClassName`, `Parent`, `FindFirstChild`, `WaitForChild`, `GetChildren`, `GetDescendants`, `IsA`, `Destroy`, property generik berskema | T07 | TARGET |
+| Attributes/Tags | `GetAttribute`, `SetAttribute`, `GetAttributes`, `HasTag`, `AddTag`, `RemoveTag`, `GetTags` | T07 | TARGET |
+| Module | `require(ModuleScript)` + cache per konteks | T07 | TARGET |
+| Datatype | `Vector3`, `CFrame` (dasar), `Color3`, `UDim2`, `UDim`, `Enum` (subset terpakai), `BrickColor` (dasar) | T08 | TARGET |
+| Services | `game:GetService` untuk Players, Workspace, ReplicatedStorage, ServerScriptService, StarterGui, StarterPlayer, TweenService, CollectionService (subset) | T07–T08 | TARGET |
+| Player/karakter | `Players.LocalPlayer`, `Character`, `Humanoid` (Health, WalkSpeed, JumpHeight, `MoveTo`, `MoveToFinished`), `HumanoidRootPart` | T08, T10 | TARGET |
+| Remote | `RemoteEvent:FireServer/FireClient/OnServerEvent/OnClientEvent`, `RemoteFunction` loopback dasar | T08 | TARGET |
+| Tween | `TweenService:Create` + `Play` untuk property numerik/UDim2/Color3 dasar | T08 | TARGET |
+| Interaksi | `ProximityPrompt.Triggered` (jarak, hold), `BasePart.Touched` dasar | T10 | TARGET |
+| GUI | ScreenGui: Frame, TextLabel, TextButton, ImageLabel (lokal/placeholder), UICorner, UIStroke, UIPadding, UIListLayout/UIGridLayout dasar, `Visible`, `Text`, klik | T09 | TARGET |
+| GUI label | BillboardGui/SurfaceGui sebagai proyeksi label HTML sederhana (teks terbaca, bukan paritas piksel) | T09, T11 | TARGET |
+| World | SpawnLocation spawn/respawn, `CanCollide` AABB, Transparency/Color/Material proxy | T04–T06 | TARGET |
+| Output | `print`/`warn` ke panel Output + log agent | T01 | TARGET |
 
 ## Tier 2 — stub/mock + log
 

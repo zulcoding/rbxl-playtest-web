@@ -2,6 +2,50 @@
     "$defs": {
         "asset": {
             "additionalProperties": false,
+            "allOf": [
+                {
+                    "if": {
+                        "properties": {
+                            "placeholder": {
+                                "const": false
+                            }
+                        },
+                        "required": [
+                            "placeholder"
+                        ]
+                    },
+                    "then": {
+                        "properties": {
+                            "localPath": {
+                                "minLength": 1,
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "localPath"
+                        ]
+                    }
+                },
+                {
+                    "if": {
+                        "properties": {
+                            "placeholder": {
+                                "const": true
+                            }
+                        },
+                        "required": [
+                            "placeholder"
+                        ]
+                    },
+                    "then": {
+                        "not": {
+                            "required": [
+                                "localPath"
+                            ]
+                        }
+                    }
+                }
+            ],
             "properties": {
                 "assetId": {
                     "minLength": 1,
@@ -16,7 +60,8 @@
                     ]
                 },
                 "localPath": {
-                    "description": "Path relative to the bundle/assets-local folder. Absent when placeholder is true.",
+                    "description": "Path relative to the bundle/assets-local folder. Required non-empty when placeholder is false; must be absent when placeholder is true.",
+                    "minLength": 1,
                     "type": "string"
                 },
                 "placeholder": {
@@ -26,6 +71,53 @@
             "required": [
                 "assetId",
                 "placeholder"
+            ],
+            "type": "object"
+        },
+        "cframe": {
+            "additionalProperties": false,
+            "properties": {
+                "position": {
+                    "$ref": "#/$defs/vector3"
+                },
+                "rotation": {
+                    "items": {
+                        "type": "number"
+                    },
+                    "maxItems": 9,
+                    "minItems": 9,
+                    "type": "array"
+                }
+            },
+            "required": [
+                "position",
+                "rotation"
+            ],
+            "type": "object"
+        },
+        "color3": {
+            "items": {
+                "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+        },
+        "enumValue": {
+            "additionalProperties": false,
+            "properties": {
+                "enum": {
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "name": {
+                    "minLength": 1,
+                    "type": "string"
+                }
+            },
+            "required": [
+                "enum",
+                "name"
             ],
             "type": "object"
         },
@@ -78,6 +170,38 @@
             ],
             "type": "object"
         },
+        "numberRange": {
+            "additionalProperties": false,
+            "properties": {
+                "max": {
+                    "type": "number"
+                },
+                "min": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "min",
+                "max"
+            ],
+            "type": "object"
+        },
+        "rect": {
+            "additionalProperties": false,
+            "properties": {
+                "max": {
+                    "$ref": "#/$defs/vector2"
+                },
+                "min": {
+                    "$ref": "#/$defs/vector2"
+                }
+            },
+            "required": [
+                "min",
+                "max"
+            ],
+            "type": "object"
+        },
         "script": {
             "additionalProperties": false,
             "properties": {
@@ -117,21 +241,175 @@
                     "additionalProperties": false,
                     "properties": {
                         "$type": {
-                            "enum": [
-                                "Vector3",
-                                "Vector2",
-                                "CFrame",
-                                "Color3",
-                                "UDim2",
-                                "UDim",
-                                "Enum",
-                                "BrickColor",
-                                "Ref",
-                                "NumberRange",
-                                "Rect"
-                            ]
+                            "const": "Vector3"
                         },
-                        "value": {}
+                        "value": {
+                            "$ref": "#/$defs/vector3"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "Vector2"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/vector2"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "CFrame"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/cframe"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "Color3"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/color3"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "UDim2"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/udim2"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "UDim"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/udim"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "Enum"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/enumValue"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "BrickColor"
+                        },
+                        "value": {
+                            "type": "integer"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "Ref"
+                        },
+                        "value": {
+                            "minLength": 1,
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "NumberRange"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/numberRange"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "Rect"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/rect"
+                        }
                     },
                     "required": [
                         "$type",
@@ -140,7 +418,33 @@
                     "type": "object"
                 }
             ],
-            "description": "Explicitly typed property/attribute value. Plain JSON scalars are allowed for string/number/boolean; compound Roblox types carry a $type tag."
+            "description": "Explicitly typed property/attribute value. Plain JSON scalars allowed; compound Roblox types carry a $type tag with a per-type value shape (see PRD section 7). Any other shape is invalid."
+        },
+        "udim": {
+            "description": "[scale, offset]",
+            "items": {
+                "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+        },
+        "udim2": {
+            "description": "[xScale, xOffset, yScale, yOffset]",
+            "items": {
+                "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+        },
+        "vector2": {
+            "items": {
+                "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
         },
         "vector3": {
             "items": {

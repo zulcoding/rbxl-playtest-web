@@ -46,14 +46,27 @@ wajib ada di body PR.
 
 ### T02 — Scheduler + signal murni Luau · estimasi 2–3 hari · PR #3
 
-- **Objektif**: `task.wait`/`task.spawn`/`task.defer`, Signal
-  (`Connect`/`Fire`/`Wait`), dan pola `WaitForChild` di atas scheduler
-  bootstrap murni Luau; JS hanya ekspor event mentah.
+- **Objektif**: seluruh permukaan scheduler/signal Tier 1 di
+  `docs/API-CONTRACT.md` — `task.wait`/`task.spawn`/`task.defer`/
+  `task.delay`, Signal (`Connect`/`Once`/`Fire`/`Wait`/`Disconnect`),
+  dan pola `WaitForChild` — di atas scheduler bootstrap murni Luau;
+  JS hanya ekspor event mentah. Scope T02 dan daftar Tier 1 harus
+  sama persis; tidak ada janji Tier 1 yang ditunda diam-diam ke task
+  berikutnya.
 - **Deliverable**: modul scheduler Luau + jembatan event JS minimum +
-  tes semantik (urutan resume, wait bersarang, signal wait).
+  tes semantik wajib di bawah, dijalankan pada binding WASM terpilih
+  (hasil T01).
 - **Gate (go/no-go proyek)**: coroutine yield/resume lintas frame
-  terbukti stabil pada skenario tes; bila gagal, berhenti dan evaluasi
-  build Emscripten sendiri dari `luau-lang/luau` sebelum lanjut.
+  terbukti stabil, **dan** tes berikut lolos sebagai bukti wajib
+  sebelum T03 dibuka: (a) `task.delay` resume setelah jeda yang
+  diminta, melintasi beberapa frame; (b) `Once` yang di-`Fire` dua
+  kali hanya menjalankan callback satu kali; (c) `Disconnect` sebelum
+  `Fire` membuat callback tidak pernah dipanggil; (d) `WaitForChild`
+  resume tepat satu kali saat child muncul (tidak dobel bila child
+  ditambah/dihapus lagi); (e) satu callback yang error tidak
+  menghentikan callback lain pada signal yang sama dan error-nya
+  masuk Output. Bila gate gagal, berhenti dan evaluasi build
+  Emscripten sendiri dari `luau-lang/luau` sebelum lanjut.
 
 ## Tahap 1 — Bundle + render proxy
 
@@ -67,7 +80,14 @@ wajib ada di body PR.
   placeholder, laporan kompatibilitas (yang tak ter-encode tercatat).
 - **Gate**: bundle game kecil (SpikeGame) lolos validasi skema;
   hierarki/property non-default/attributes/tags/source Luau terbawa;
-  yang hilang tercatat di laporan, bukan hilang diam-diam.
+  yang hilang tercatat di laporan, bukan hilang diam-diam. Selain
+  skema JSON, exporter wajib **validasi semantik** dan menolak bundle
+  (error jelas, menyebut id yang bermasalah) untuk: id instance
+  duplikat; siklus parent termasuk self-parent dan `parentId` yang
+  menunjuk id tidak ada (dangling); nilai `Ref` yang targetnya tidak
+  ada di `instances[]`; dan `scripts[].instanceId` tanpa instance
+  target. Tiap kasus punya tes/fixture negatif yang membuktikan
+  penolakan, bukan hanya bundle valid yang lolos.
 
 ### T04 — Renderer proxy Three.js · estimasi 2–3 hari · PR #5
 
@@ -155,8 +175,12 @@ wajib ada di body PR.
   SurfaceGui yang dibutuhkan skenario, perbaikan shim hasil audit.
 - **Gate**: skenario selesai end-to-end dengan bukti
   screenshot/video + daftar gap fidelity tertulis (bukan klaim
-  paritas); telemetry API hilang selama skenario = nol atau tercatat
-  sebagai pekerjaan lanjutan eksplisit.
+  paritas). Missing API Telemetry selama skenario dinilai dampaknya:
+  API hilang yang **mempengaruhi hasil quest** (skor, progres, dialog,
+  kemenangan, atau state yang dibaca script) **menggagalkan gate** —
+  harus diperbaiki/dinaikkan tier-nya, bukan ditunda. Hanya gap
+  kosmetik (visual/audio tanpa efek ke logika) yang boleh ditunda,
+  dan itu pun tercatat eksplisit sebagai pekerjaan lanjutan.
 
 ## Tahap 5 — Loop cepat + parity
 

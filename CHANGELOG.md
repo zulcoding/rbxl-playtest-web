@@ -5,6 +5,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Dot review fix loop 1 (PR #1, 87/100): T02 scope now explicitly
+  covers the full Tier 1 scheduler/signal surface (`task.delay`,
+  `Once`, `Disconnect`, single-resume `WaitForChild`, callback error
+  isolation) as mandatory gate evidence before T03; bundle schema
+  validates per-type `$type` value shapes and asset
+  placeholder/localPath rules, with valid + negative fixtures checked
+  in CI; T03 semantic validation and T11 quest-affecting missing-API
+  gate failure made explicit; Tier 1 table marked TARGET until tests
+  pass.
+
 ### Added
 
 - Repository bootstrap: README, MIT license, CONTRIBUTING workflow,

@@ -109,8 +109,32 @@ Studio PC: parity gate akhir
 - `scripts[]`: `instanceId`, `runContext` (server/client/module),
   `source` Luau apa adanya.
 - `assets[]`: manifest `assetId` → file lokal atau `placeholder: true`.
+  Aturan keras skema: `placeholder: false` wajib `localPath` non-kosong;
+  `placeholder: true` wajib **tanpa** `localPath`.
 - `terrainProxy`: opsional; grid material/height sederhana + bounds,
   atau `null` bila game tanpa terrain.
+
+Encoding tipe (`$type` + `value`, bentuk `value` divalidasi per tipe
+oleh skema — bentuk lain ditolak):
+
+| `$type` | Bentuk `value` |
+|---|---|
+| `Vector3` / `Color3` | array 3 angka |
+| `Vector2` | array 2 angka |
+| `CFrame` | objek `{position: Vector3, rotation: array 9 angka}` saja |
+| `UDim` | array 2 angka `[scale, offset]` |
+| `UDim2` | array 4 angka `[xScale, xOffset, yScale, yOffset]` |
+| `Enum` | objek `{enum: string, name: string}` (keduanya non-kosong) |
+| `BrickColor` | integer (nomor BrickColor) |
+| `Ref` | string id instance non-kosong, atau `null` |
+| `NumberRange` | objek `{min: angka, max: angka}` |
+| `Rect` | objek `{min: Vector2, max: Vector2}` |
+
+Fixture skema di `schemas/fixtures/` (valid + negatif) divalidasi CI
+setiap PR; fixture negatif yang lolos = CI gagal. Di luar skema JSON,
+exporter T03 juga wajib validasi semantik: id duplikat, siklus/self/
+dangling `parentId`, target `Ref` hilang, dan `scripts[].instanceId`
+tanpa target harus ditolak dengan error jelas.
 
 Detail normatif ada di `schemas/playtest-bundle.v1.schema.json`.
 Perubahan skema yang breaking menaikkan `schemaVersion` dan butuh ADR.
@@ -122,11 +146,11 @@ Detail task T01–T13, gate per task, dan pemetaan PR ada di
 
 | Tahap | Isi | Acceptance (gate tahap) |
 |---|---|---|
-| 0 | T01 wrapper Luau WASM, T02 scheduler murni Luau | **Go/no-go**: sintaks Luau typed jalan, callback signal, `task.wait`/`WaitForChild`/`Signal:Wait` resume benar, error script terisolasi. Gagal = berhenti/putar arah sebelum bangun renderer. |
-| 1 | T03 exporter Lune + skema, T04 renderer proxy | Part + 1 mesh lokal + 5 material + terrain proxy dasar ter-render; instance tak didukung tercatat warning. |
+| 0 | T01 wrapper Luau WASM, T02 scheduler murni Luau | **Go/no-go**: sintaks Luau typed jalan; seluruh permukaan Tier 1 T02 terbukti tes sebelum T03 — `task.wait/spawn/defer/delay`, Signal `Connect/Once/Fire/Wait/Disconnect` (Once fire dua kali = sekali jalan, Disconnect sebelum Fire = tidak pernah dipanggil), `WaitForChild` resume tepat sekali, satu callback error tidak menghentikan callback lain. Gagal = berhenti/putar arah sebelum bangun renderer. |
+| 1 | T03 exporter Lune + skema, T04 renderer proxy | Bundle lolos skema + validasi semantik exporter (id duplikat, siklus/dangling parent, Ref/script target hilang ditolak); part + 1 mesh lokal + 5 material + terrain proxy dasar ter-render; instance tak didukung tercatat warning. |
 | 2 | T05+T06 karakter + AABB | Spawn, jalan WASD, lompat, `CanCollide` tidak tembus, kamera tidak masuk dinding. |
 | 3 | T07 DataModel/Instance/require, T08 math/world bridge + RemoteEvent, T09 HUD DOM, T10 Prompt + Humanoid MoveTo | Luau asli mengubah skor + HUD lewat prompt/sentuh; quest kecil jalan end-to-end tanpa modifikasi script. |
-| 4 | T11 GreenVillage E2E | Skenario penuh start–finish di GreenVillage (setelah audit API pra-T11, §10). |
+| 4 | T11 GreenVillage E2E | Skenario penuh start–finish di GreenVillage (setelah audit API pra-T11, §10); missing API yang mempengaruhi hasil quest menggagalkan gate, hanya gap kosmetik yang boleh ditunda tercatat. |
 | 5 | T12+T13 diagnostik + hot-reload + parity | Edit-build-lihat < 15 detik; skenario yang sama lolos Studio PC tanpa modifikasi manual. |
 
 Total estimasi: player berguna game kecil ±12–20 hari; sampai tahap 5
