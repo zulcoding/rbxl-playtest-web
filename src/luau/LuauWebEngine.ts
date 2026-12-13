@@ -3,6 +3,7 @@ import type {
   ILuauEngine,
   LuauCallback,
   LuauEngineOptions,
+  LuauFunction,
   OutputSink,
 } from './ILuauEngine';
 
@@ -87,6 +88,30 @@ export class LuauWebEngine implements ILuauEngine {
         return [];
       }
     };
+  }
+
+  async compileFunction(
+    source: string,
+    chunkName: string,
+  ): Promise<LuauFunction> {
+    let result: unknown[];
+    try {
+      const fn = this.#state.loadstring(source, chunkName, true);
+      result = asTuple(await fn());
+    } catch (err) {
+      const message = errorMessage(err);
+      this.#onOutput({ level: 'error', message, chunkName });
+      throw new TypeError(`chunk "${chunkName}" failed: ${message}`);
+    }
+    const [callback] = result;
+    if (typeof callback !== 'function') {
+      const message =
+        `compileFunction contract violated: chunk "${chunkName}" ` +
+        `must return a Luau function, got ${typeof callback}`;
+      this.#onOutput({ level: 'error', message, chunkName });
+      throw new TypeError(message);
+    }
+    return callback as LuauFunction;
   }
 
   destroy(): void {

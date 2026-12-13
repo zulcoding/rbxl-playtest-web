@@ -1,0 +1,669 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import type {
+  BundleInstance,
+  PlaytestBundle,
+} from '../src/bundle/validateBundle';
+import type { OutputEntry } from '../src/luau/ILuauEngine';
+import {
+  DataModelContext,
+  type ContextName,
+  type GuiNode,
+} from '../src/luau/DataModel';
+
+/**
+ * T11 API shim: permukaan API hasil audit 18 script Desa gate26
+ * (services DataStore/Http/ContentProvider/UserInput, PivotTo,
+ * Heartbeat/RenderStepped, Bindable, Raycast AABB, sequence,
+ * UIGradient/CanvasGroup/UIScale) + stub Tier 2 kosmetik.
+ */
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()?.();
+});
+
+function bundle(instances: BundleInstance[]): PlaytestBundle {
+  return {
+    schemaVersion: 1,
+    meta: {
+      gameName: 'T11Fixture',
+      exportedAt: '2026-12-13T00:00:00Z',
+      exporterVersion: '0.1.0',
+    },
+    instances,
+    scripts: [],
+    assets: [],
+  };
+}
+
+const root: BundleInstance[] = [
+  { id: 'game', className: 'DataModel', name: 'DataModel', parentId: null },
+  { id: 'game/workspace', className: 'Workspace', name: 'Workspace', parentId: 'game' },
+  {
+    id: 'game/replicatedstorage',
+    className: 'ReplicatedStorage',
+    name: 'ReplicatedStorage',
+    parentId: 'game',
+  },
+  {
+    id: 'game/serverscriptservice',
+    className: 'ServerScriptService',
+    name: 'ServerScriptService',
+    parentId: 'game',
+  },
+  { id: 'game/startergui', className: 'StarterGui', name: 'StarterGui', parentId: 'game' },
+];
+
+async function makeContext(
+  context: ContextName = 'server',
+): Promise<{
+  ctx: DataModelContext;
+  output: OutputEntry[];
+  records: unknown[][];
+}> {
+  const output: OutputEntry[] = [];
+  const records: unknown[][] = [];
+  const ctx = await DataModelContext.create(bundle([...root]), context, {
+    hostFunctions: {
+      record: (...args: unknown[]) => {
+        records.push(args);
+      },
+    },
+    onOutput: (entry) => output.push(entry),
+  });
+  cleanups.push(() => ctx.destroy());
+  return { ctx, output, records };
+}
+
+function findNode(nodes: GuiNode[], name: string): GuiNode | undefined {
+  for (const n of nodes) {
+    if (n.name === name) return n;
+    const inner = findNode(n.children, name);
+    if (inner) return inner;
+  }
+  return undefined;
+}
+
+describe('T11 service audit Desa', () => {
+  it('DataStoreService mock: Get/Set/Update/Remove + deepcopy + tier2 sekali', async () => {
+    const { ctx, records } = await makeContext();
+    await ctx.run(
+      `
+      local DSS = game:GetService("DataStoreService")
+      local store = DSS:GetDataStore("DesaHijauAsri")
+      record("same-store", DSS:GetDataStore("DesaHijauAsri") == store)
+      record("empty", store:GetAsync("k1"))
+      store:SetAsync("k1", { coins = 5, nested = { fase = "cari" } })
+      local got = store:GetAsync("k1")
+      record("roundtrip", got.coins, got.nested.fase)
+      got.coins = 999
+      record("deepcopy-out", store:GetAsync("k1").coins)
+      local updated = store:UpdateAsync("k1", function(old)
+        old.coins += 10
+        return old
+      end)
+      record("update", updated.coins, store:GetAsync("k1").coins)
+      local kept = store:UpdateAsync("k1", function(old) return nil end)
+      record("update-cancel", kept.coins, store:GetAsync("k1").coins)
+      record("increment", store:IncrementAsync("counter", 3),
+        store:IncrementAsync("counter", 2))
+      record("remove", store:RemoveAsync("k1").coins, store:GetAsync("k1"))
+      game:BindToClose(function() end)
+      record("place", game.PlaceId, game.PlaceVersion, game.JobId)
+      `,
+      'datastore',
+    );
+    expect(records).toEqual([
+      ['same-store', true],
+      ['empty', null],
+      ['roundtrip', 5, 'cari'],
+      ['deepcopy-out', 5],
+      ['update', 15, 15],
+      ['update-cancel', 15, 15],
+      ['increment', 3, 5],
+      ['remove', 15, null],
+      ['place', 0, 0, ''],
+    ]);
+    const telemetry = ctx.telemetry();
+    expect(telemetry.filter((e) => e.tier === 3)).toEqual([]);
+    expect(
+      telemetry.filter((e) => e.api === 'DataStoreService:GetDataStore'),
+    ).toHaveLength(1);
+    expect(telemetry.map((e) => e.api)).toContain('game:BindToClose');
+  });
+
+  it('HttpService JSON roundtrip + GUID; ContentProvider stub; StarterGui core', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local Http = game:GetService("HttpService")
+      local data = { v = 1, name = "ikan", flags = { true, false },
+        nested = { fase = "jual", skor = 2.5 } }
+      local encoded = Http:JSONEncode(data)
+      local decoded = Http:JSONDecode(encoded)
+      record("json", decoded.v, decoded.name, decoded.flags[1],
+        decoded.flags[2], decoded.nested.fase, decoded.nested.skor)
+      record("json-array", Http:JSONEncode({ 1, 2, 3 }),
+        Http:JSONDecode("[4,5]")[2])
+      record("json-empty", Http:JSONEncode({}))
+      local guid = Http:GenerateGUID(false)
+      record("guid", #guid, string.sub(guid, 9, 9),
+        Http:GenerateGUID(true) ~= guid)
+      local CP = game:GetService("ContentProvider")
+      local sound = Instance.new("Sound")
+      local calls = 0
+      CP:PreloadAsync({ sound }, function(asset, status)
+        calls += 1
+        record("preload-cb", asset == sound, tostring(status))
+      end)
+      record("preload", calls)
+      local StarterGui = game:GetService("StarterGui")
+      StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false)
+      record("core", StarterGui:GetCoreGuiEnabled(Enum.CoreGuiType.All),
+        tostring(Enum.CoreGuiType.PlayerList),
+        tostring(Enum.Font.FredokaOne),
+        tostring(Enum.UserInputType.Touch),
+        tostring(Enum.RaycastFilterType.Exclude))
+      `,
+      'http-content-core',
+    );
+    expect(records).toEqual([
+      ['json', 1, 'ikan', true, false, 'jual', 2.5],
+      ['json-array', '[1,2,3]', 5],
+      ['json-empty', '[]'],
+      ['guid', 36, '-', true],
+      ['preload-cb', true, 'Enum.AssetFetchStatus.Success'],
+      ['preload', 1],
+      [
+        'core', true, 'Enum.CoreGuiType.PlayerList',
+        'Enum.Font.FredokaOne', 'Enum.UserInputType.Touch',
+        'Enum.RaycastFilterType.Exclude',
+      ],
+    ]);
+    expect(ctx.telemetry().filter((e) => e.tier === 3)).toEqual([]);
+    expect(ctx.telemetry().map((e) => e.api)).toEqual(
+      expect.arrayContaining([
+        'ContentProvider:PreloadAsync',
+        'StarterGui:SetCoreGuiEnabled',
+      ]),
+    );
+  });
+
+  it('UserInputService: sinyal connectable + props + IsKeyDown', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local UIS = game:GetService("UserInputService")
+      record("props", UIS.TouchEnabled, UIS.KeyboardEnabled,
+        UIS.MouseEnabled, UIS.GamepadEnabled)
+      record("methods", UIS:IsKeyDown(Enum.KeyCode.E),
+        UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1),
+        UIS:GetMouseLocation().X, #UIS:GetKeysPressed())
+      UIS.InputBegan:Connect(function() end)
+      UIS.InputEnded:Connect(function() end)
+      UIS.InputChanged:Connect(function() end)
+      local button = Instance.new("TextButton")
+      button.InputBegan:Connect(function() end)
+      button.InputEnded:Connect(function() end)
+      record("connected", true)
+      `,
+      'uis',
+    );
+    expect(records).toEqual([
+      ['props', false, true, true, false],
+      ['methods', false, false, 0, 0],
+      ['connected', true],
+    ]);
+    expect(ctx.telemetry()).toEqual([]);
+  });
+});
+
+describe('T11 frame signals + jam virtual', () => {
+  it('Heartbeat/RenderStepped/Stepped fire per step, GetServerTimeNow maju', async () => {
+    const { ctx, records } = await makeContext();
+    await ctx.run(
+      `
+      local RunService = game:GetService("RunService")
+      record("studio", RunService:IsStudio(), RunService:IsServer())
+      RunService.Heartbeat:Connect(function(dt)
+        record("heartbeat", dt, workspace:GetServerTimeNow())
+      end)
+      RunService.RenderStepped:Connect(function(dt)
+        record("render", dt)
+      end)
+      RunService.Stepped:Connect(function(t, dt)
+        record("stepped", t, dt)
+      end)
+      RunService:BindToRenderStep("probe", 100, function(dt)
+        record("bindstep", dt)
+      end)
+      record("t0", workspace:GetServerTimeNow())
+      `,
+      'frame-connect',
+    );
+    await ctx.step(0.5);
+    await ctx.step(0.25);
+    await ctx.run(
+      `
+      game:GetService("RunService"):UnbindFromRenderStep("probe")
+      record("t-end", workspace:GetServerTimeNow())
+      `,
+      'frame-end',
+    );
+    await ctx.step(0.25);
+    expect(records).toEqual([
+      ['studio', false, true],
+      ['t0', 0],
+      ['stepped', 0.5, 0.5],
+      ['heartbeat', 0.5, 0.5],
+      ['render', 0.5],
+      ['bindstep', 0.5],
+      ['stepped', 0.75, 0.25],
+      ['heartbeat', 0.25, 0.75],
+      ['render', 0.25],
+      ['bindstep', 0.25],
+      ['t-end', 0.75],
+      ['stepped', 1, 0.25],
+      ['heartbeat', 0.25, 1],
+      ['render', 0.25],
+    ]);
+    expect(ctx.telemetry()).toEqual([]);
+  });
+});
+
+describe('T11 PivotTo/GetPivot/WorldPivot', () => {
+  it('Model PrimaryPart + centroid + BasePart; PivotTo berulang tidak spin', async () => {
+    const { ctx, records } = await makeContext();
+    await ctx.run(
+      `
+      local model = Instance.new("Model", workspace)
+      local a = Instance.new("Part", model)
+      a.Size = Vector3.new(2, 2, 2)
+      a.CFrame = CFrame.new(0, 1, 0)
+      local b = Instance.new("Part", model)
+      b.Size = Vector3.new(2, 2, 2)
+      b.CFrame = CFrame.new(4, 1, 0)
+      model.PrimaryPart = a
+      record("pivot-primary", model:GetPivot().Position.X,
+        model.WorldPivot.Position.Y)
+      model:PivotTo(CFrame.new(10, 5, 0))
+      record("moved", a.Position.X, a.Position.Y, b.Position.X,
+        model:GetPivot().Position.X)
+      -- Centroid model tanpa PrimaryPart + rotasi: target sama
+      -- dua kali harus idempoten (pivot tersimpan).
+      local m2 = Instance.new("Model", workspace)
+      local c = Instance.new("Part", m2)
+      c.CFrame = CFrame.new(0, 0, 0)
+      local d = Instance.new("Part", m2)
+      d.CFrame = CFrame.new(2, 0, 0)
+      record("centroid", m2:GetPivot().Position.X)
+      local target = CFrame.new(10, 0, 0) * CFrame.Angles(0, math.rad(90), 0)
+      m2:PivotTo(target)
+      local firstC = c.Position
+      local firstD = d.Position
+      m2:PivotTo(target)
+      record("idempotent",
+        math.abs(c.Position.X - firstC.X) < 1e-9,
+        math.abs(c.Position.Z - firstC.Z) < 1e-9,
+        math.abs(d.Position.X - firstD.X) < 1e-9,
+        m2:GetPivot().Position.X)
+      record("rotated", math.abs(firstC.X - 10) < 1e-6,
+        math.abs(math.abs(firstC.Z) - 1) < 1e-6)
+      -- BasePart pivot = CFrame sendiri
+      a:PivotTo(CFrame.new(1, 2, 3))
+      record("part-pivot", a:GetPivot().Position.Z, a.Position.X)
+      -- WorldPivot write = PivotTo; GetBoundingBox AABB
+      model.WorldPivot = CFrame.new(0, 0, 0)
+      local cf, size = model:GetBoundingBox()
+      record("bbox", cf.Position.X, size.X, size.Y)
+      `,
+      'pivot',
+    );
+    expect(records).toEqual([
+      ['pivot-primary', 0, 1],
+      ['moved', 10, 5, 14, 10],
+      ['centroid', 1],
+      ['idempotent', true, true, true, 10],
+      ['rotated', true, true],
+      ['part-pivot', 3, 1],
+      // Pivot tersimpan (10,5,0); WorldPivot=(0,0,0) delta
+      // (-10,-5,0): a (1,2,3)->(-9,-3,3), b (14,5,0)->(4,0,0);
+      // bbox X -10..5 = 15 pusat -2.5, Y -4..1 = 5.
+      ['bbox', -2.5, 15, 5],
+    ]);
+    expect(ctx.telemetry()).toEqual([]);
+  });
+});
+
+describe('T11 Bindable + DescendantAdded', () => {
+  it('BindableEvent Fire/Event, BindableFunction Invoke/OnInvoke', async () => {
+    const { ctx, records } = await makeContext();
+    await ctx.run(
+      `
+      local ev = Instance.new("BindableEvent", game.ServerScriptService)
+      ev.Name = "DH_AddCoins"
+      ev.Event:Connect(function(player, amount)
+        record("event", amount)
+      end)
+      ev:Fire(nil, 3)
+      local fn = Instance.new("BindableFunction", game.ServerScriptService)
+      fn.OnInvoke = function(player, kind)
+        return true, kind .. "-tier"
+      end
+      local ok, tier = fn:Invoke(nil, "rod")
+      record("invoke", ok, tier, type(fn.OnInvoke))
+      local bare = Instance.new("BindableFunction")
+      record("invoke-bare", (pcall(function() return bare:Invoke() end)))
+      `,
+      'bindable',
+    );
+    expect(records).toEqual([
+      ['event', 3],
+      ['invoke', true, 'rod-tier', 'function'],
+      ['invoke-bare', false],
+    ]);
+  });
+
+  it('DescendantAdded/ChildAdded fire untuk subtree yang di-parent', async () => {
+    const { ctx, records } = await makeContext();
+    await ctx.run(
+      `
+      local rootFolder = Instance.new("Folder", workspace)
+      rootFolder.Name = "Root"
+      workspace.DescendantAdded:Connect(function(d)
+        record("ws-desc", d.Name)
+      end)
+      rootFolder.ChildAdded:Connect(function(c)
+        record("root-child", c.Name)
+      end)
+      rootFolder.DescendantAdded:Connect(function(d)
+        record("root-desc", d.Name)
+      end)
+      local model = Instance.new("Model")
+      model.Name = "Shelf"
+      local part = Instance.new("Part", model)
+      part.Name = "ShelfPart"
+      model.Parent = rootFolder
+      local loose = Instance.new("Part")
+      loose.Name = "Loose"
+      loose.Parent = rootFolder
+      `,
+      'descendant-added',
+    );
+    expect(records).toEqual([
+      ['root-child', 'Shelf'],
+      ['root-desc', 'Shelf'],
+      ['ws-desc', 'Shelf'],
+      ['root-desc', 'ShelfPart'],
+      ['ws-desc', 'ShelfPart'],
+      ['root-child', 'Loose'],
+      ['root-desc', 'Loose'],
+      ['ws-desc', 'Loose'],
+    ]);
+  });
+});
+
+describe('T11 Workspace:Raycast AABB', () => {
+  it('hit part di bawah, Exclude/Include, CanQuery skip, miss nil', async () => {
+    const { ctx, records } = await makeContext();
+    await ctx.run(
+      `
+      local ground = Instance.new("Part", workspace)
+      ground.Name = "Ground"
+      ground.Size = Vector3.new(20, 1, 20)
+      ground.CFrame = CFrame.new(50, 0, 0)
+      ground.Material = Enum.Material.Grass
+      local blocker = Instance.new("Part", workspace)
+      blocker.Name = "Blocker"
+      blocker.Size = Vector3.new(4, 1, 4)
+      blocker.CFrame = CFrame.new(50, 5, 0)
+      local ghost = Instance.new("Part", workspace)
+      ghost.Name = "Ghost"
+      ghost.Size = Vector3.new(4, 1, 4)
+      ghost.CFrame = CFrame.new(50, 8, 0)
+      ghost.CanQuery = false
+      -- Tanpa params: Ghost CanQuery=false dilewati, Blocker kena.
+      local hit = workspace:Raycast(Vector3.new(50, 300, 0),
+        Vector3.new(0, -600, 0))
+      record("hit", hit.Instance.Name, hit.Position.Y,
+        hit.Normal.Y, hit.Distance, tostring(hit.Material))
+      -- Exclude subtree Blocker (groundY berry): Ground kena.
+      local params = RaycastParams.new()
+      params.FilterType = Enum.RaycastFilterType.Exclude
+      params.FilterDescendantsInstances = { blocker }
+      local hit2 = workspace:Raycast(Vector3.new(50, 300, 0),
+        Vector3.new(0, -600, 0), params)
+      record("exclude", hit2.Instance.Name, hit2.Position.Y)
+      -- Include hanya Ground.
+      params.FilterType = Enum.RaycastFilterType.Include
+      params.FilterDescendantsInstances = { ground }
+      local hit3 = workspace:Raycast(Vector3.new(50, 300, 0),
+        Vector3.new(0, -600, 0), params)
+      record("include", hit3.Instance.Name, hit3.Position.Y)
+      -- Jarak maksimum = |direction|: 10 stud tidak sampai Blocker.
+      record("short", workspace:Raycast(Vector3.new(50, 300, 0),
+        Vector3.new(0, -10, 0)))
+      -- Di luar footprint: miss.
+      record("miss", workspace:Raycast(Vector3.new(100, 300, 0),
+        Vector3.new(0, -600, 0)))
+      record("params-props", tostring(params.FilterType),
+        params.IgnoreWater, params.CollisionGroup)
+      `,
+      'raycast',
+    );
+    expect(records).toEqual([
+      ['hit', 'Blocker', 5.5, 1, 294.5, 'Enum.Material.Plastic'],
+      ['exclude', 'Ground', 0.5],
+      ['include', 'Ground', 0.5],
+      ['short', null],
+      ['miss', null],
+      ['params-props', 'Enum.RaycastFilterType.Include', false, 'Default'],
+    ]);
+    expect(ctx.telemetry()).toEqual([]);
+  });
+});
+
+describe('T11 stub kosmetik + class baru', () => {
+  it('Sound/ParticleEmitter/Beam/Attachment/UnequipTools/LocalTransparencyModifier', async () => {
+    const { ctx, records } = await makeContext();
+    await ctx.run(
+      `
+      local sound = Instance.new("Sound", workspace)
+      sound.SoundId = "rbxasset://sounds/electronicpingshort.wav"
+      record("sound-props", sound.IsLoaded, sound.TimeLength)
+      sound:Play()
+      record("sound-playing", sound.Playing)
+      sound:Stop()
+      record("sound-stopped", sound.Playing)
+      local emitter = Instance.new("ParticleEmitter", workspace)
+      emitter.Color = ColorSequence.new(Color3.fromRGB(255, 220, 80))
+      emitter.Size = NumberSequence.new(0.55)
+      emitter.Rate = 0
+      emitter.Lifetime = NumberRange.new(0.8, 1.5)
+      emitter.Speed = NumberRange.new(7, 13)
+      emitter.SpreadAngle = Vector2.new(180, 180)
+      emitter:Emit(60)
+      record("emitter", emitter.Rate, emitter.Lifetime.Min,
+        emitter.Speed.Max, emitter.SpreadAngle.X,
+        emitter.Color.Keypoints[1].Value.R,
+        emitter.Size.Keypoints[1].Value)
+      local part = Instance.new("Part", workspace)
+      part.CFrame = CFrame.new(10, 0, 0)
+      local att = Instance.new("Attachment", part)
+      att.Position = Vector3.new(0, 3, 0)
+      record("att-world", att.WorldPosition.X, att.WorldPosition.Y)
+      local beam = Instance.new("Beam", part)
+      beam.Attachment0 = att
+      beam.Attachment1 = att
+      beam.Width0 = 0.6
+      beam.Width1 = 0.6
+      beam.Transparency = NumberSequence.new(0.25)
+      beam.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(80, 200, 235)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(250, 225, 130)),
+      })
+      beam.FaceCamera = true
+      record("beam", beam.Width0, beam.FaceCamera,
+        beam.Attachment1.WorldPosition.Y,
+        #beam.Color.Keypoints, beam.Color.Keypoints[2].Time,
+        beam.Transparency.Keypoints[1].Value)
+      local player = game:GetService("Players"):GetPlayers()[1]
+      local hum = player.Character:FindFirstChildOfClass("Humanoid")
+      hum:UnequipTools()
+      player:UnequipTools()
+      part.LocalTransparencyModifier = 0.75
+      record("ltm", part.LocalTransparencyModifier)
+      local tool = Instance.new("Tool")
+      tool.ToolTip = "Ikan Gurame"
+      tool.CanBeDropped = false
+      tool.Grip = CFrame.new(0, -0.1, -0.3)
+      record("tool", tool.ToolTip, tool.CanBeDropped, tool.Grip.Position.Z)
+      `,
+      'cosmetic',
+    );
+    expect(records).toEqual([
+      ['sound-props', false, 0],
+      ['sound-playing', true],
+      ['sound-stopped', false],
+      ['emitter', 0, 0.8, 13, 180, 1, 0.55],
+      ['att-world', 10, 3],
+      ['beam', 0.6, true, 3, 2, 1, 0.25],
+      ['ltm', 0.75],
+      ['tool', 'Ikan Gurame', false, -0.3],
+    ]);
+    const telemetry = ctx.telemetry();
+    expect(telemetry.filter((e) => e.tier === 3)).toEqual([]);
+    expect(telemetry.map((e) => e.api)).toEqual(
+      expect.arrayContaining([
+        'Sound:Play', 'Sound:Stop', 'ParticleEmitter:Emit',
+        'Humanoid:UnequipTools',
+      ]),
+    );
+    // LocalTransparencyModifier masuk dirty queue untuk renderer host.
+    const dirty = await ctx.drainDirty();
+    const partEntry = dirty.find((e) => e.changed.includes('LocalTransparencyModifier'));
+    expect(partEntry).toBeDefined();
+    expect(
+      (partEntry?.props as Record<string, unknown>).LocalTransparencyModifier,
+    ).toBe(0.75);
+  });
+
+  it('UIGradient/CanvasGroup/UIScale masuk snapshot GUI + AbsoluteSize', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local player = game:GetService("Players").LocalPlayer
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "Hud"
+      gui.IgnoreGuiInset = false
+      gui.Parent = player:WaitForChild("PlayerGui")
+      local frame = Instance.new("Frame", gui)
+      frame.Name = "StartFrame"
+      frame.Size = UDim2.new(1, 0, 1, 0)
+      local grad = Instance.new("UIGradient", frame)
+      grad.Name = "Grad"
+      grad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(80, 200, 235)),
+        ColorSequenceKeypoint.new(0.55, Color3.fromRGB(110, 215, 140)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(250, 225, 130)),
+      })
+      grad.Rotation = 90
+      local group = Instance.new("CanvasGroup", gui)
+      group.Name = "Group"
+      group.Size = UDim2.new(0, 150, 0, 52)
+      group.GroupTransparency = 0.25
+      local label = Instance.new("TextLabel", group)
+      label.Name = "Label"
+      label.Text = "Desa"
+      label.Font = Enum.Font.FredokaOne
+      label.TextScaled = true
+      label.TextStrokeTransparency = 0.55
+      local scale = Instance.new("UIScale", label)
+      scale.Name = "Scale"
+      scale.Scale = 0.8
+      record("absolute", frame.AbsoluteSize.X, frame.AbsoluteSize.Y,
+        group.AbsoluteSize.X)
+      frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        record("absolute-changed", frame.AbsoluteSize.X)
+      end)
+      frame.Size = UDim2.new(0.5, 0, 1, 0)
+      `,
+      'gui-new-classes',
+    );
+    expect(records).toEqual([
+      ['absolute', 1280, 720, 150],
+      ['absolute-changed', 640],
+    ]);
+    const snapshot = await ctx.guiSnapshot();
+    const grad = findNode(snapshot.screen, 'Grad');
+    expect(grad?.className).toBe('UIGradient');
+    expect(grad?.props.Rotation).toBe(90);
+    const color = grad?.props.Color as { __t: string; v: number[] };
+    expect(color.__t).toBe('ColorSequence');
+    expect(color.v).toHaveLength(12);
+    expect(color.v[0]).toBe(0);
+    expect(color.v[4]).toBeCloseTo(0.55);
+    const group = findNode(snapshot.screen, 'Group');
+    expect(group?.className).toBe('CanvasGroup');
+    expect(group?.props.GroupTransparency).toBe(0.25);
+    expect(findNode(snapshot.screen, 'Label')?.props.Font).toEqual({
+      __enum: 'FredokaOne',
+    });
+    const scale = findNode(snapshot.screen, 'Scale');
+    expect(scale?.className).toBe('UIScale');
+    expect(scale?.props.Scale).toBe(0.8);
+    expect(ctx.telemetry()).toEqual([]);
+  });
+
+  it('stdlib Luau: os.clock/math/string/table tersedia untuk script Desa', async () => {
+    const { ctx, records } = await makeContext();
+    await ctx.run(
+      `
+      record("os", type(os), type(os and os.clock),
+        os and type(os.clock()) or "none")
+      record("math", math.clamp(5, 0, 3), math.floor(1.9))
+      record("string", string.format("%s %.1f", "ikan", 1.25),
+        string.sub("Desa", 1, 2))
+      local t = { 3, 1, 2 }
+      table.sort(t)
+      record("table", t[1], t[3], table.concat(t, ","))
+      record("typeof", typeof(Vector3.new()), type(task), type(coroutine))
+      `,
+      'stdlib',
+    );
+    expect(records[0]).toEqual(['os', 'table', 'function', 'number']);
+    expect(records.slice(1)).toEqual([
+      ['math', 3, 1],
+      ['string', 'ikan 1.2', 'De'],
+      ['table', 1, 3, '1,2,3'],
+      // typeof datatype = 'table' (keterbatasan luau-web, ADR-0007).
+      ['typeof', 'table', 'table', 'table'],
+    ]);
+  });
+});
+
+describe('T11 regresi E2E Desa', () => {
+  it('CFrame +/- Vector3 dan Color3 equality tidak error', async () => {
+    const { ctx, records } = await makeContext();
+    await ctx.run(
+      `
+      local cf = CFrame.new(10, 5, -2) + Vector3.new(1, 2, 3)
+      record("cf-add", cf.Position.X, cf.Position.Y, cf.Position.Z)
+      local back = cf - Vector3.new(1, 2, 3)
+      record("cf-sub", back.Position.X, back.Position.Y, back.Position.Z)
+      local swapped = Vector3.new(0, 1, 0) + CFrame.new(1, 1, 1)
+      record("vec-add-cf", swapped.Position.Y)
+      record("color-eq",
+        Color3.fromRGB(255, 0, 0) == Color3.fromRGB(255, 0, 0),
+        Color3.fromRGB(255, 0, 0) == Color3.fromRGB(0, 255, 0))
+      `,
+      'cf-arith',
+    );
+    expect(records).toEqual([
+      ['cf-add', 11, 7, 1],
+      ['cf-sub', 10, 5, -2],
+      ['vec-add-cf', 2],
+      ['color-eq', true, false],
+    ]);
+  });
+});

@@ -79,7 +79,9 @@ export class ProxyRenderer {
     const w = Math.max(this.container.clientWidth, 1);
     const h = Math.max(this.container.clientHeight, 1);
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // Degradasi kualitas yang diizinkan Rizky (T11): resolusi render
+    // dibatasi 1.5x — bentuk/siluet objek tidak berubah.
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   };
@@ -100,7 +102,10 @@ export class ProxyRenderer {
     const dir = new THREE.Vector3(0.62, 0.48, 1).normalize();
     this.camera.position.copy(center).addScaledVector(dir, radius * 1.18);
     this.camera.near = Math.max(radius / 100, 0.1);
-    this.camera.far = Math.max(radius * 30, 600);
+    // Sky sphere is centered on the bundle with radius beyond its
+    // bounds (T11); far plane must stay beyond it or sky clips.
+    const skyRadius = (this.scene.userData.skyRadius as number | undefined) ?? 0;
+    this.camera.far = Math.max(radius * 30, 600, skyRadius * 1.3);
     this.camera.updateProjectionMatrix();
     this.controls.update();
     this.renderOnce();
@@ -125,7 +130,10 @@ export class ProxyRenderer {
     this.scene.add(this.avatar);
     this.controls.enabled = false;
     this.camera.near = 0.1;
-    this.camera.far = 800;
+    // Beyond the bundle-centered sky sphere (T11), else sky clips in
+    // playable mode for offset/large bundles.
+    const skyRadius = (this.scene.userData.skyRadius as number | undefined) ?? 0;
+    this.camera.far = Math.max(800, skyRadius * 1.3);
     this.camera.updateProjectionMatrix();
 
     window.addEventListener('keydown', this.onKeyDown);
@@ -238,6 +246,13 @@ export class ProxyRenderer {
 
   renderOnce(): void {
     if (this.scene) this.renderer.render(this.scene, this.camera);
+  }
+
+  /** PNG canvas sesudah render sinkron (bukti visual headless T11;
+   *  overlay HUD DOM tidak ikut — itu dibuktikan panel/teks). */
+  snapshotPng(): string {
+    this.renderOnce();
+    return this.renderer.domElement.toDataURL('image/png');
   }
 
   start(): void {

@@ -45,9 +45,20 @@ describe("blake3 (hash verification primitive)", () => {
     expect(blake3Hex(new TextEncoder().encode("abc"))).toBe(
       "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85",
     );
-    const input = Uint8Array.from({ length: 5000 }, (_, i) => i % 251);
-    expect(blake3Hex(input, 16)).toHaveLength(32);
-    expect(blake3Hex(input, 16)).toBe(blake3Hex(input, 16));
+    // Vektor resmi BLAKE3 (test_vectors.json, input i % 251):
+    // len 1 dan len 1024 (batas satu chunk -> tree hashing),
+    // independen dari implementasi kita (Dot T10 fold-in T11).
+    const pattern = (n: number) =>
+      Uint8Array.from({ length: n }, (_, i) => i % 251);
+    expect(blake3Hex(pattern(1))).toBe(
+      "2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213",
+    );
+    expect(blake3Hex(pattern(1024))).toBe(
+      "42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7",
+    );
+    expect(blake3Hex(pattern(1024), 16)).toBe(
+      "42214739f095a406f3fc83deb889744a",
+    );
   });
 });
 
@@ -296,7 +307,8 @@ describe("CLI argument parsing (Dot loop 1 B1)", () => {
     }
     expect(status2).toBe(2);
     expect(readFileSync(join(dir, "sample.rbx"))).toEqual(before);
-  });
+    // Spawn dua proses node; timeout longgar untuk host sibuk (T11).
+  }, 60_000);
 });
 
 describe(".rbx import -> bundle (Lune exporter path)", () => {

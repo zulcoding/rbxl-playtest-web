@@ -40,6 +40,8 @@ type UDim2 = [number, number, number, number];
 
 const MODIFIERS = new Set([
   'UICorner', 'UIStroke', 'UIPadding', 'UIListLayout', 'UIGridLayout',
+  // T11: modifier visual, bukan kotak layout sendiri.
+  'UIGradient', 'UIScale',
 ]);
 const BUTTONS = new Set(['TextButton', 'ImageButton']);
 const TEXT_CLASSES = new Set(['TextLabel', 'TextButton', 'TextBox']);
@@ -83,6 +85,90 @@ function colorCss(value: GuiValue | undefined, alpha = 1): string {
   const v = typed(value) ?? [0.64, 0.64, 0.65];
   const c = (x: number) => Math.round(THREE.MathUtils.clamp(x, 0, 1) * 255);
   return `rgba(${c(v[0] ?? 0)},${c(v[1] ?? 0)},${c(v[2] ?? 0)},${alpha})`;
+}
+
+function typedKind(value: GuiValue | undefined): string | null {
+  if (value && typeof value === 'object' && '__t' in value) {
+    return (value as { __t: string }).__t;
+  }
+  return null;
+}
+
+/** Alpha NumberSequence ter-encode [time,value,env,...] di waktu t
+ *  (interpolasi linear antar keypoint; 1 = transparan penuh). */
+function sequenceAlpha(value: GuiValue | undefined, t: number): number {
+  const v = typed(value);
+  if (!v || typedKind(value) !== 'NumberSequence' || v.length < 3) {
+    return 1;
+  }
+  const points: Array<[number, number]> = [];
+  for (let i = 0; i + 2 < v.length + 1 && i + 1 < v.length; i += 3) {
+    points.push([v[i] ?? 0, v[i + 1] ?? 0]);
+  }
+  if (points.length === 0) return 1;
+  const first = points[0] as [number, number];
+  const last = points[points.length - 1] as [number, number];
+  let transparency = last[1];
+  if (t <= first[0]) {
+    transparency = first[1];
+  } else {
+    for (let i = 1; i < points.length; i++) {
+      const [t1, v1] = points[i] as [number, number];
+      if (t <= t1) {
+        const [t0, v0] = points[i - 1] as [number, number];
+        const span = t1 - t0;
+        transparency = span > 0 ? v0 + ((v1 - v0) * (t - t0)) / span : v1;
+        break;
+      }
+    }
+  }
+  return 1 - THREE.MathUtils.clamp(transparency, 0, 1);
+}
+
+/**
+ * CSS linear-gradient dari UIGradient (T11). Color ter-encode
+ * ColorSequence [time,r,g,b,...] atau Color3 polos; Transparency
+ * NumberSequence jadi alpha per stop. Rotasi Roblox 0 = kiri->kanan,
+ * 90 = atas->bawah; CSS 0deg = ke atas, jadi sudut CSS = rotasi+90.
+ */
+export function gradientCss(gradient: GuiNode): string | null {
+  if (!bool(gradient.props.Enabled, true)) return null;
+  const color = gradient.props.Color;
+  const v = typed(color);
+  if (!v) return null;
+  const c = (x: number) => Math.round(THREE.MathUtils.clamp(x, 0, 1) * 255);
+  const stops: string[] = [];
+  if (typedKind(color) === 'ColorSequence') {
+    for (let i = 0; i + 3 < v.length + 1 && i + 3 <= v.length - 1; i += 4) {
+      const t = THREE.MathUtils.clamp(v[i] ?? 0, 0, 1);
+      const alpha = sequenceAlpha(gradient.props.Transparency, t);
+      stops.push(
+        `rgba(${c(v[i + 1] ?? 0)},${c(v[i + 2] ?? 0)},${c(v[i + 3] ?? 0)},${alpha}) ${Math.round(t * 100)}%`,
+      );
+    }
+  } else if (v.length >= 3) {
+    const alpha = sequenceAlpha(gradient.props.Transparency, 0);
+    stops.push(`rgba(${c(v[0] ?? 0)},${c(v[1] ?? 0)},${c(v[2] ?? 0)},${alpha}) 0%`);
+    stops.push(`rgba(${c(v[0] ?? 0)},${c(v[1] ?? 0)},${c(v[2] ?? 0)},${alpha}) 100%`);
+  }
+  if (stops.length === 0) return null;
+  const angle = num(gradient.props.Rotation, 0) + 90;
+  return `linear-gradient(${angle}deg, ${stops.join(', ')})`;
+}
+
+/** Font Roblox -> stack CSS lokal (tanpa fetch font cloud). */
+export function fontFamilyCss(font: string): string {
+  if (font === 'FredokaOne' || font === 'Nunito') {
+    return "'Fredoka One', 'Baloo 2', ui-rounded, 'Comic Sans MS', system-ui, sans-serif";
+  }
+  if (font === 'Code') return 'ui-monospace, monospace';
+  if (font.startsWith('Gotham') || font === 'Montserrat') {
+    return "Montserrat, 'Segoe UI', system-ui, sans-serif";
+  }
+  if (font === 'Cartoon') {
+    return "'Comic Sans MS', ui-rounded, system-ui, sans-serif";
+  }
+  return 'system-ui, sans-serif';
 }
 
 /** Kotak piksel GuiObject: UDim2 scale+offset terhadap parent,
@@ -489,6 +575,16 @@ export class DomHud {
       ? colorCss(stroke.props.Color, 1 - num(stroke.props.Transparency, 0))
       : colorCss(props.BorderColor3);
     const interactive = BUTTONS.has(node.className) || bool(props.Active, false);
+    const gradient = node.children.find((c) => c.className === 'UIGradient');
+    const gradientImage = gradient ? gradientCss(gradient) : null;
+    const uiScale = node.children.find((c) => c.className === 'UIScale');
+    const scale = uiScale ? num(uiScale.props.Scale, 1) : 1;
+    const rotation = num(props.Rotation, 0);
+    const transforms: string[] = [];
+    if (rotation !== 0) transforms.push(`rotate(${rotation}deg)`);
+    // UIScale: skala visual saja (layout anak tidak berubah),
+    // poros tengah sebagai aproksimasi AnchorPoint.
+    if (scale !== 1) transforms.push(`scale(${scale})`);
     Object.assign(el.style, {
       position: 'absolute',
       left: `${box.left}px`, top: `${box.top}px`,
@@ -502,8 +598,17 @@ export class DomHud {
       pointerEvents: interactive ? 'auto' : 'none',
       overflow: bool(props.ClipsDescendants, false) ||
         node.className === 'ScrollingFrame' ? 'hidden' : 'visible',
-      transform: num(props.Rotation, 0) !== 0
-        ? `rotate(${num(props.Rotation, 0)}deg)` : '',
+      transform: transforms.join(' '),
+      transformOrigin: scale !== 1 ? 'center' : '',
+      // UIGradient menimpa BackgroundColor3; tanpa gradient,
+      // backgroundImage dikosongkan supaya tidak basi.
+      backgroundImage: gradientImage ?? '',
+      // CanvasGroup: GroupTransparency = opacity grup (anak ikut).
+      // GroupColor3 tint tidak dimodelkan (butuh filter per anak).
+      opacity: node.className === 'CanvasGroup'
+        ? String(1 - THREE.MathUtils.clamp(
+            num(props.GroupTransparency, 0), 0, 1))
+        : '',
       fontFamily: 'system-ui, sans-serif',
       margin: '0', padding: '0',
     });
@@ -524,8 +629,15 @@ export class DomHud {
       }
       const xAlign = enumName(props.TextXAlignment, 'Center');
       const yAlign = enumName(props.TextYAlignment, 'Center');
+      const strokeAlpha = 1 - THREE.MathUtils.clamp(
+        num(props.TextStrokeTransparency, 1), 0, 1,
+      );
       Object.assign(el.style, {
         color: colorCss(props.TextColor3, textAlpha),
+        fontFamily: fontFamilyCss(enumName(props.Font, 'Legacy')),
+        textShadow: strokeAlpha > 0
+          ? `0 1px 2px ${colorCss(props.TextStrokeColor3, strokeAlpha)}`
+          : '',
         fontSize: `${fontSize}px`,
         fontWeight: enumName(props.Font, 'Legacy').includes('Bold') ? '700' : '400',
         justifyContent: xAlign === 'Left' ? 'flex-start'

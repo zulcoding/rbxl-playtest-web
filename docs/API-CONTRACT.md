@@ -15,12 +15,10 @@ anti-emulator kita: yang tidak ada di Tier 1 tidak dijanjikan.
   + konteks pemanggil) dan error yang jelas di Output. Tidak pernah
   diam-diam mengembalikan nilai palsu yang terlihat berhasil.
 
-**Daftar ini belum final.** Audit sumber patch Desa Hijau/GreenVillage
-menunjukkan pemakaian Terrain, SurfaceGui, BillboardGui,
-ProximityPrompt, RemoteEvent, dan sebagian Raycast/Pathfinding/
-DataStore. Sebelum T11 wajib audit API script GreenVillage yang
-sebenarnya dan sesuaikan tier lewat PR docs. Menaikkan API ke Tier 1
-butuh tes; menurunkannya butuh catatan alasan.
+**Tier 1 final hasil audit T11** (18 script Desa gate26 +
+telemetry E2E, ADR-0012, gap di `docs/t11-gap-fidelity.md`).
+Menaikkan API ke Tier 1 butuh tes; menurunkannya butuh catatan
+alasan.
 
 ## Tier 1 — target didukung + dites (TARGET sampai tes lolos)
 
@@ -31,22 +29,24 @@ butuh tes; menurunkannya butuh catatan alasan.
 | Instance | `Name`, `ClassName`, `Parent`, `FindFirstChild`, `WaitForChild`, `GetChildren`, `GetDescendants`, `IsA`, `Clone`, `Destroy`, `Changed`, `GetPropertyChangedSignal`, property generik berskema, `Instance.new` class creatable | T07 | TERBUKTI (tes E2E Luau T07, ADR-0007; `typeof(instance)` = `"table"` keterbatasan luau-web) |
 | Attributes/Tags | `GetAttribute`, `SetAttribute`, `GetAttributes`, `GetAttributeChangedSignal`, `AttributeChanged`, `HasTag`, `AddTag`, `RemoveTag`, `GetTags`, CollectionService `GetTagged`/`GetInstanceAddedSignal`/`GetInstanceRemovedSignal` | T07 | TERBUKTI (tes propagasi T07) |
 | Module | `require(ModuleScript)` + cache per konteks (circular/error/konkuren aman, server-only tak terlihat client) | T07 | TERBUKTI (tes require T07) |
-| Datatype | `Vector3`/`Vector2`, `CFrame` (new/lookAt/Angles/multiply/Inverse/Lerp), `Color3`, `UDim2`, `UDim`, `Enum` (subset tervalidasi), `BrickColor(number)`, `NumberRange`, `Rect`, `TweenInfo` | T08 | TERBUKTI (tes datatype + lookAt degenerat T08, ADR-0008; Lerp rotasi CFrame aproksimasi nlerp) |
-| Services | `game:GetService` untuk Workspace, Players, ReplicatedStorage, ServerScriptService, ServerStorage, StarterGui, StarterPlayer, StarterPack, Lighting, CollectionService, TweenService, RunService (`IsServer`/`IsClient`), SoundService | T07–T08 | TERBUKTI (T07 service + CollectionService/RunService; T08 TweenService:Create + Players.LocalPlayer/GetPlayers) |
+| Datatype | `Vector3`/`Vector2`, `CFrame` (new/lookAt/Angles/multiply/Inverse/Lerp, `+/- Vector3`), `Color3` (+ equality), `UDim2`, `UDim`, `Enum` (subset tervalidasi incl. Font.FredokaOne, CoreGuiType, UserInputType, RaycastFilterType), `BrickColor(number)`, `NumberRange`, `Rect`, `TweenInfo`, `ColorSequence`/`NumberSequence` + keypoint, `RaycastParams` | T08, T11 | TERBUKTI (tes datatype + lookAt degenerat T08, ADR-0008; Lerp rotasi CFrame aproksimasi nlerp) |
+| Services | `game:GetService` untuk Workspace, Players, ReplicatedStorage, ServerScriptService, ServerStorage, StarterGui, StarterPlayer, StarterPack, Lighting, CollectionService, TweenService, RunService (`IsServer`/`IsClient`, Heartbeat/RenderStepped/Stepped, BindToRenderStep), SoundService, HttpService (JSON nyata), UserInputService (InputBegan/Ended/Changed host, IsKeyDown, GetMouseLocation) | T07–T08, T11 | TERBUKTI (T07 service + CollectionService/RunService; T08 TweenService:Create + Players.LocalPlayer/GetPlayers; T11 RunService frame signal, HttpService JSON, UserInputService keyboard/pointer, `workspace:GetServerTimeNow`, `game:BindToClose` tier2) |
 | Player/karakter | `Players.LocalPlayer` (client), `Character`, `Humanoid` (Health, WalkSpeed, JumpHeight, TakeDamage, Died, `MoveTo`/`MoveToFinished`), `HumanoidRootPart`, CharacterAdded/Removing, PlayerAdded | T08, T10 | TERBUKTI (T08 Player/Humanoid/respawn; T10 MoveTo NPC+player garis lurus datar, timeout 8 detik, ADR-0010) |
 | Remote | `RemoteEvent:FireServer/FireClient/FireAllClients/OnServerEvent/OnClientEvent`, `RemoteFunction:InvokeServer/InvokeClient` + OnServerInvoke/OnClientInvoke | T08 | TERBUKTI (deep-clone payload, Instance via id, siklik/function/thread ditolak, handler yield/missing/throwing; ADR-0008) |
 | Tween | `TweenService:Create` + Tween `Play`/`Pause`/`Cancel`/`Completed`/`PlaybackState`, goal number/Vector3/Vector2/CFrame/Color3/UDim/UDim2, easing subset | T08 | TERBUKTI (tes tween konflik/destroy/restart T08) |
 | Interaksi | `ProximityPrompt` (Enabled, ActionText/ObjectText, HoldDuration, MaxActivationDistance, RequiresLineOfSight, KeyboardKeyCode, ClickablePrompt, Exclusivity, `Triggered`/`TriggerEnded`/`PromptButtonHoldBegan`/`Ended`), `BasePart.Touched`/`TouchEnded` | T08, T10 | TERBUKTI (T10 overlay HTML jarak/LOS/E/klik/hold/reset/repeat, Touched hysteresis tepi + CanCollide=false; ADR-0010) |
-| GUI | ScreenGui: Frame, TextLabel, TextButton, ImageLabel (lokal/placeholder), UICorner, UIStroke, UIPadding, UIListLayout/UIGridLayout dasar, `Visible`, `Text`, klik | T09 | TERBUKTI (T09: PlayerGui clone StarterGui, snapshot+dirty reaktif, klik Down/Up/Click/Activated, tween, XSS textContent) |
-| GUI label | BillboardGui/SurfaceGui sebagai proyeksi label HTML sederhana (teks terbaca, bukan paritas piksel) | T09, T11 | TERBUKTI dasar T09 (proyeksi kamera, belakang/MaxDistance sembunyi); paritas GreenVillage T11 |
-| World | SpawnLocation spawn/respawn, `CanCollide` AABB, Transparency/Color/Material proxy, dirty Luau -> Three+AABB sekali/frame | T04–T08 | TERBUKTI (T04–T06 renderer/controller, T08 dirty flush + teleport/WalkSpeed bridge) |
+| GUI | ScreenGui: Frame, TextLabel, TextButton, ImageLabel (lokal/placeholder), UICorner, UIStroke, UIPadding, UIListLayout/UIGridLayout dasar, `Visible`, `Text`, klik, UIGradient, UIScale, CanvasGroup (opacity), ScrollingFrame minimal, TextStroke, Font FredokaOne fallback | T09, T11 | TERBUKTI (T09: PlayerGui clone StarterGui, snapshot+dirty reaktif, klik Down/Up/Click/Activated, tween, XSS textContent; T11 gradient/group/scale/stroke DOM) |
+| GUI label | BillboardGui/SurfaceGui sebagai proyeksi label HTML sederhana (teks terbaca, bukan paritas piksel) | T09, T11 | TERBUKTI (T09 proyeksi kamera, belakang/MaxDistance sembunyi; T11 Desa 55 label warung/quest terbaca) |
+| World | SpawnLocation spawn/respawn, `CanCollide` AABB, Transparency/Color/Material proxy, dirty Luau -> Three+AABB sekali/frame, Model/BasePart `PivotTo`/`GetPivot`/`WorldPivot`/`MoveTo`/`GetBoundingBox`, `LocalTransparencyModifier`, DescendantAdded/Removing subtree | T04–T08, T11 | TERBUKTI (T04–T06 renderer/controller, T08 dirty flush + teleport/WalkSpeed bridge; T11 pivot/bounding/LTM, instancing 8871 part) |
+| Bindable | `BindableEvent:Fire`/`Event`, `BindableFunction:Invoke`/`OnInvoke` | T11 | TERBUKTI (tes T11) |
+| Raycast | `Workspace:Raycast` subset AABB (CanQuery, Filter Exclude/Include, Terrain dikecualikan) | T11 | TERBUKTI subset (tes T11; part rotasi = AABB pembungkus) |
 | Output | `print`/`warn` ke panel Output + log agent | T01 | TARGET |
 
 ## Tier 2 — stub/mock + log
 
-Catatan T07: stub Tier 2 di bawah **belum diimplementasi**; aksesnya
-saat ini fail-loud Tier 3 berlabel (telemetry + error), bukan stub
-diam. Status Tier 2 berlaku sesudah task stub-nya tiba.
+Stub Tier 2 terimplementasi T11: log telemetry tier2 sekali per
+area, nilai netral, tidak error. Yang belum ada stub-nya tetap
+fail-loud Tier 3 berlabel.
 
 | Area | Perilaku stub |
 |---|---|
@@ -56,10 +56,10 @@ diam. Status Tier 2 berlaku sesudah task stub-nya tiba.
 | `Animation`/`Animator` | Tidak menganimasi; `Play` tercatat log |
 | `DataStoreService` | In-memory per sesi playtest, hilang saat reset; tercatat log keras (bukan persistence) |
 | `PathfindingService` | `CreatePath`/`ComputeAsync` gagal jujur atau garis lurus bila aman; tercatat log — NPC Tier 1 hanya `MoveTo` garis lurus |
-| `Raycast` (`Workspace:Raycast`) | Subset AABB sederhana bila dibutuhkan audit T11; di luar itu Tier 3 |
-| `UserInputService` | Subset keyboard/mouse dasar untuk prompt/UI; sisanya log |
+| `ContentProvider` | `PreloadAsync` callback Success + log tier2; aset cloud tidak di-fetch |
+| `StarterGui` core | `SetCoreGuiEnabled`/`SetCore`/`GetCore` netral + log tier2 |
 | `MarketplaceService`, `BadgeService`, `TeleportService` | Nilai netral + log; tidak ada transaksi/teleport nyata |
-| `HttpService` | `JSONEncode/JSONDecode` boleh Tier 1 bila audit butuh; request HTTP nyata Tier 3 |
+| `HttpService` request | `GetAsync`/`PostAsync` Tier 3; JSON Tier 1 (di atas) |
 
 ## Tier 3 — fail-loud (Missing API Telemetry)
 
