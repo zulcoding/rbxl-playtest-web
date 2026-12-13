@@ -1116,12 +1116,8 @@ end
 -- Member yang dikenal tapi task-nya belum tiba: fail-loud berlabel,
 -- bukan nil diam. Kunci: class -> member -> label API.
 local NOT_YET = {
-	-- ProximityPrompt.Triggered / BasePart.Touched sinyalnya hidup T08
-	-- (di-fire host bridge); jarak/tombol E/hold = T10.
-	Humanoid = {
-		MoveTo = "Humanoid:MoveTo (T10)",
-		MoveToFinished = "Humanoid.MoveToFinished (T10)",
-	},
+	-- ProximityPrompt (jarak/E/hold) + Humanoid:MoveTo hidup T10
+	-- (host bridge + overlay HTML, ADR-0010).
 	BasePart = {
 		ApplyImpulse = "BasePart:ApplyImpulse (fisika Tier 3)",
 	},
@@ -1165,7 +1161,9 @@ local EVENT_NAMES = {
 	Died = true, CharacterAdded = true, CharacterRemoving = true,
 	PlayerAdded = true, PlayerRemoving = true,
 	OnServerEvent = true, OnClientEvent = true,
-	Triggered = true, Touched = true, TouchEnded = true,
+	Triggered = true, TriggerEnded = true,
+	PromptButtonHoldBegan = true, PromptButtonHoldEnded = true,
+	MoveToFinished = true, Touched = true, TouchEnded = true,
 	MouseButton1Click = true, MouseButton1Down = true,
 	MouseButton1Up = true, Activated = true,
 }
@@ -1174,6 +1172,10 @@ local EVENT_CLASS = {
 	CharacterRemoving = "Player", PlayerAdded = "Players",
 	PlayerRemoving = "Players", OnServerEvent = "RemoteEvent",
 	OnClientEvent = "RemoteEvent", Triggered = "ProximityPrompt",
+	TriggerEnded = "ProximityPrompt",
+	PromptButtonHoldBegan = "ProximityPrompt",
+	PromptButtonHoldEnded = "ProximityPrompt",
+	MoveToFinished = "Humanoid",
 	Touched = "BasePart", TouchEnded = "BasePart",
 	MouseButton1Click = "GuiButton", MouseButton1Down = "GuiButton",
 	MouseButton1Up = "GuiButton", Activated = "GuiButton",
@@ -1270,6 +1272,13 @@ end
 local dirtySet = {}
 local dirtyOrder = {}
 local suppressDirty = 0
+-- Antrean Humanoid:MoveTo (T10): script hanya mencatat niat;
+-- host bridge yang mensimulasikan gerak AABB (NPC) / controller
+-- (player) dan mem-fire MoveToFinished. Satu request per Humanoid:
+-- MoveTo baru menggantikan yang lama TANPA MoveToFinished untuk
+-- yang lama (semantik Roblox, gate T10).
+local moveRequestQueue = {}
+local moveRequestByHumanoid = {}
 local playerRecord = nil
 local characterRecord = nil
 local humanoidRecord = nil
@@ -1309,8 +1318,10 @@ local function markDirty(record, key)
 	-- GUI (T09): semua tulis property + ancestry/destroy masuk dirty
 	-- supaya host me-refresh snapshot DOM; world part tetap terfilter
 	-- DIRTY_KEYS supaya mutasi visual non-bridge tidak membanjiri.
-	if isGuiClass(record.className) then
-		-- lolos
+	if isGuiClass(record.className)
+		or record.className == "ProximityPrompt" then
+		-- lolos: GUI + prompt (T10) semua tulis masuk dirty supaya
+		-- host me-refresh snapshot DOM/prompt (Enabled/teks/hold).
 	elseif isAClass(record.className, "BasePart")
 		or record.className == "Humanoid" then
 		if key ~= nil and not DIRTY_KEYS[key] then return end
@@ -1614,6 +1625,18 @@ destroyRecord = function(record)
 		removeTag(record, tag)
 	end
 	cancelTweensFor(record)
+	-- MoveTo (T10): request antre yang menyentuh record ini
+	-- (Humanoid/HRP/Model) dibatalkan diam — Destroy tidak pernah
+	-- mem-fire MoveToFinished. Request yang sudah di host
+	-- dibatalkan bridge dari dirty Destroyed.
+	for i = #moveRequestQueue, 1, -1 do
+		local req = moveRequestQueue[i]
+		if req.humanoid == record or req.hrp == record
+			or req.model == record then
+			moveRequestByHumanoid[req.humanoid] = nil
+			table.remove(moveRequestQueue, i)
+		end
+	end
 	record.destroyed = true
 	record.parentLocked = true
 	markDirty(record, "Destroyed")
@@ -2068,6 +2091,82 @@ local CLASS_METHODS = {
 			local record = assertRecord(self, "Humanoid:TakeDamage")
 			setPropertyValue(record, "Health",
 				math.max(getPropertyValue(record, "Health") - num(amount, "TakeDamage amount"), 0))
+		end,
+		-- MoveTo (T10, ADR-0010): catat niat gerak garis lurus
+		-- datar; host bridge mensimulasikan AABB + facing +
+		-- timeout 8 detik dan mem-fire MoveToFinished(reached).
+		-- MoveTo baru menggantikan yang lama tanpa finished palsu.
+		MoveTo = function(self, point, part)
+			local record = assertRecord(self, "Humanoid:MoveTo")
+			if record.destroyed then
+				error("Humanoid:MoveTo: Humanoid sudah Destroy", 2)
+			end
+			local data = type(point) == "table" and typedData[point] or nil
+			if data == nil or data.kind ~= "Vector3" then
+				error("Humanoid:MoveTo: argumen pertama harus Vector3", 2)
+			end
+			for _, axis in { "x", "y", "z" } do
+				local v = data[axis]
+				if type(v) ~= "number" or v ~= v
+					or v == math.huge or v == -math.huge then
+					error("Humanoid:MoveTo: target harus finite (bukan NaN/inf)", 2)
+				end
+			end
+			local targetPart = nil
+			if part ~= nil then
+				targetPart = assertRecord(part, "Humanoid:MoveTo part")
+				if not isAClass(targetPart.className, "BasePart") then
+					error("Humanoid:MoveTo: argumen part harus BasePart", 2)
+				end
+			end
+			local model = record.parent
+			local root = nil
+			if model ~= nil then
+				local primary = getPropertyValue(model, "PrimaryPart")
+				root = type(primary) == "table"
+					and proxyToRecord[primary] or nil
+				if root == nil or root.destroyed then
+					root = findChildRecord(model, "HumanoidRootPart", false)
+						or findChildRecord(model, "Torso", false)
+						or findChildRecord(model, "UpperTorso", false)
+				end
+			end
+			if root == nil or root.destroyed then
+				error(
+					"Humanoid:MoveTo: tidak ada HumanoidRootPart/PrimaryPart di Model",
+					2)
+			end
+			local partIds = {}
+			if model ~= nil then
+				for _, descendant in descendantsOf(model) do
+					if isAClass(descendant.className, "BasePart") then
+						table.insert(partIds, descendant.id)
+					end
+				end
+			end
+			local cf = typedData[getPropertyValue(root, "CFrame")]
+			local request = {
+				humanoid = record, hrp = root, model = model,
+				humanoidId = record.id, hrpId = root.id,
+				modelId = model and model.id or nil,
+				isPlayer = record == humanoidRecord,
+				target = { data.x, data.y, data.z },
+				targetPartId = targetPart and targetPart.id or nil,
+				walkSpeed = getPropertyValue(record, "WalkSpeed"),
+				position = { cf.x, cf.y, cf.z },
+				partIds = partIds,
+			}
+			local old = moveRequestByHumanoid[record]
+			if old ~= nil then
+				for i, queued in moveRequestQueue do
+					if queued == old then
+						table.remove(moveRequestQueue, i)
+						break
+					end
+				end
+			end
+			moveRequestByHumanoid[record] = request
+			table.insert(moveRequestQueue, request)
 		end,
 	},
 	Player = {
@@ -3224,6 +3323,142 @@ local function drainDirtyJson()
 	return jsonEncodePlain(jsonArray(entries))
 end
 
+-- ProximityPrompt snapshot (T10): prompt descendant Workspace yang
+-- parent-nya BasePart (atau Attachment di part / Model ber-
+-- PrimaryPart). Host overlay HTML yang menilai jarak/LOS/hold;
+-- teks selalu textContent di host (XSS). Prompt di storage /
+-- unparented / parent bukan part tidak dikirim (tidak tampil).
+local function promptSnapshotJson()
+	local prompts = {}
+	for _, record in recordsById do
+		if record.className == "ProximityPrompt" and not record.destroyed
+			and isInWorkspace(record) then
+			local parent = record.parent
+			local part = nil
+			local offset = { 0, 0, 0 }
+			if parent ~= nil and isAClass(parent.className, "BasePart") then
+				part = parent
+			elseif parent ~= nil and parent.className == "Attachment"
+				and parent.parent ~= nil
+				and isAClass(parent.parent.className, "BasePart") then
+				part = parent.parent
+				local pos = typedData[getPropertyValue(parent, "Position")]
+				if pos ~= nil then offset = { pos.x, pos.y, pos.z } end
+			elseif parent ~= nil and parent.className == "Model" then
+				local primary = getPropertyValue(parent, "PrimaryPart")
+				local target = type(primary) == "table"
+					and proxyToRecord[primary] or nil
+				if target ~= nil and not target.destroyed
+					and isAClass(target.className, "BasePart") then
+					part = target
+				end
+			end
+			if part ~= nil and not part.destroyed then
+				local cf = typedData[getPropertyValue(part, "CFrame")]
+				local keyData = typedData[
+					getPropertyValue(record, "KeyboardKeyCode")]
+				local exclData = typedData[
+					getPropertyValue(record, "Exclusivity")]
+				local uiOffset = typedData[
+					getPropertyValue(record, "UIOffset")]
+				table.insert(prompts, {
+					id = record.id, name = record.name,
+					parentId = part.id,
+					position = jsonArray({
+						cf.x + offset[1], cf.y + offset[2],
+						cf.z + offset[3] }),
+					enabled = getPropertyValue(record, "Enabled"),
+					actionText = getPropertyValue(record, "ActionText"),
+					objectText = getPropertyValue(record, "ObjectText"),
+					holdDuration = getPropertyValue(record, "HoldDuration"),
+					maxActivationDistance = getPropertyValue(
+						record, "MaxActivationDistance"),
+					requiresLineOfSight = getPropertyValue(
+						record, "RequiresLineOfSight"),
+					keyboardKeyCode = keyData and keyData.name or "E",
+					clickablePrompt = getPropertyValue(
+						record, "ClickablePrompt"),
+					exclusivity = exclData and exclData.name
+						or "OnePerButton",
+					uiOffset = jsonArray(uiOffset
+						and { uiOffset.x, uiOffset.y } or { 0, 0 }),
+				})
+			end
+		end
+	end
+	table.sort(prompts, function(a, b) return a.id < b.id end)
+	return jsonEncodePlain(jsonArray(prompts))
+end
+
+-- Drain antrean MoveTo (T10) -> JSON untuk host bridge.
+local function drainMoveRequestsJson()
+	local out = {}
+	for _, req in moveRequestQueue do
+		table.insert(out, {
+			humanoidId = req.humanoidId, hrpId = req.hrpId,
+			modelId = req.modelId, isPlayer = req.isPlayer,
+			target = jsonArray(req.target),
+			targetPartId = req.targetPartId,
+			walkSpeed = req.walkSpeed,
+			position = jsonArray(req.position),
+			partIds = jsonArray(req.partIds),
+		})
+	end
+	moveRequestQueue = {}
+	moveRequestByHumanoid = {}
+	return jsonEncodePlain(jsonArray(out))
+end
+
+-- Tulis keadaan NPC hasil simulasi host (T10): semua BasePart
+-- descendant Model digeser delta HRP + diputar yawDelta mengelilingi
+-- HRP, jadi Head/limb mengikuti. suppress=true untuk konteks
+-- client (visual dari dirty server; tidak ada echo ganda).
+local function setNpcState(hrpId, x, y, z, yaw, suppress)
+	local hrp = recordsById[hrpId]
+	-- Id runtime konteks lain bisa tabrakan dengan instance class
+	-- lain di konteks ini: hanya BasePart yang sah jadi HRP NPC.
+	if hrp == nil or hrp.destroyed
+		or not isAClass(hrp.className, "BasePart") then
+		return false
+	end
+	local model = hrp.parent
+	local oldCf = typedData[getPropertyValue(hrp, "CFrame")]
+	if oldCf == nil then return false end
+	local oldYaw = math.atan2(oldCf.r[3], oldCf.r[9])
+	local yawDelta = yaw - oldYaw
+	local cosD, sinD = math.cos(yawDelta), math.sin(yawDelta)
+	local parts = {}
+	if model ~= nil then
+		for _, descendant in descendantsOf(model) do
+			if isAClass(descendant.className, "BasePart")
+				and not descendant.destroyed then
+				table.insert(parts, descendant)
+			end
+		end
+	end
+	if #parts == 0 then parts = { hrp } end
+	if suppress then suppressDirty += 1 end
+	for _, part in parts do
+		local cf = typedData[getPropertyValue(part, "CFrame")]
+		local ox, oy, oz = cf.x - oldCf.x, cf.y - oldCf.y, cf.z - oldCf.z
+		local rx = cosD * ox + sinD * oz
+		local rz = -sinD * ox + cosD * oz
+		-- Rotasi baru = R(yawDelta) * rotasi lama.
+		local r = cf.r
+		local rotated = {
+			cosD * r[1] + sinD * r[7], cosD * r[2] + sinD * r[8],
+			cosD * r[3] + sinD * r[9],
+			r[4], r[5], r[6],
+			-sinD * r[1] + cosD * r[7], -sinD * r[2] + cosD * r[8],
+			-sinD * r[3] + cosD * r[9],
+		}
+		setPropertyValue(part, "CFrame",
+			makeCFrame(x + rx, y + oy, z + rz, rotated))
+	end
+	if suppress then suppressDirty -= 1 end
+	return true
+end
+
 
 -- Instance.new / Enum / stub datatype ----------------------------------
 
@@ -3926,6 +4161,32 @@ return function(action, ...)
 		return true
 	elseif action == "guiSnapshot" then
 		return guiSnapshotJson()
+	elseif action == "promptSnapshot" then
+		return promptSnapshotJson()
+	elseif action == "drainMoveRequests" then
+		return drainMoveRequestsJson()
+	elseif action == "fireMoveToFinished" then
+		local humanoidId, reached = ...
+		local record = recordsById[humanoidId]
+		if record == nil or record.destroyed then return false end
+		getSignal(record, "MoveToFinished"):Fire(reached == true)
+		return true
+	elseif action == "setNpcState" then
+		local hrpId, x, y, z, yaw, suppress = ...
+		return setNpcState(hrpId, x, y, z, yaw, suppress == true)
+	elseif action == "firePromptPhase" then
+		-- Fase hold host (T10): PromptButtonHoldBegan/Ended +
+		-- TriggerEnded sesudah Triggered selesai/di-reset.
+		local instanceId, phase = ...
+		local record = recordsById[instanceId]
+		if record == nil or record.destroyed then return false end
+		if phase ~= "PromptButtonHoldBegan"
+			and phase ~= "PromptButtonHoldEnded"
+			and phase ~= "TriggerEnded" then
+			return false
+		end
+		getSignal(record, phase):Fire(playerRecord.proxy)
+		return true
 	elseif action == "fireGuiClick" then
 		local id = ...
 		local record = recordsById[id]

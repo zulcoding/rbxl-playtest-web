@@ -119,6 +119,9 @@ export class CharacterController {
 
   private accumulator = 0;
   private touching = new Set<string>();
+  /** Nama part saat Touched, supaya TouchEnded tetap bernama benar
+   *  walau collider-nya sudah dicabut (Destroy/reparent). */
+  private touchingNames = new Map<string, string>();
 
   constructor(bundle: PlaytestBundle, colliders?: Collider[]) {
     this.colliders = colliders ?? collidersFromBundle(bundle).colliders;
@@ -142,6 +145,7 @@ export class CharacterController {
    *  updateTouched berikutnya menilai kontak baru dari nol. */
   teleport(position: Vec3): void {
     this.touching.clear();
+    this.touchingNames.clear();
     this.touchEvents = this.touchEvents.filter(
       (e) => e.phase !== 'TouchEnded',
     );
@@ -153,6 +157,7 @@ export class CharacterController {
   respawn(): void {
     for (const id of this.touching) this.emitTouch('TouchEnded', id);
     this.touching.clear();
+    this.touchingNames.clear();
     this.position = { ...this.spawn.position };
     this.velocity = vec3();
     this.grounded = false;
@@ -284,6 +289,17 @@ export class CharacterController {
 
   private updateTouched(): void {
     const box = this.box;
+    // Collider yang hilang (Destroy/reparent keluar Workspace) atau
+    // CanTouch dimatikan saat sedang disentuh: TouchEnded tepat
+    // sekali, bukan state basi yang meledak saat respawn (T10).
+    for (const id of [...this.touching]) {
+      const collider = this.colliders.find((c) => c.instanceId === id);
+      if (!collider || !collider.canTouch) {
+        this.touching.delete(id);
+        this.emitTouch('TouchEnded', id, collider?.name ?? this.touchingNames.get(id));
+        this.touchingNames.delete(id);
+      }
+    }
     for (const collider of this.colliders) {
       if (!collider.canTouch) continue;
       const id = collider.instanceId;
@@ -291,9 +307,11 @@ export class CharacterController {
         if (!overlaps(box, expand(collider.box, TOUCH_EXIT_EPS), 0)) {
           this.touching.delete(id);
           this.emitTouch('TouchEnded', id, collider.name);
+          this.touchingNames.delete(id);
         }
       } else if (overlaps(box, expand(collider.box, TOUCH_ENTER_EPS), 0)) {
         this.touching.add(id);
+        this.touchingNames.set(id, collider.name);
         this.emitTouch('Touched', id, collider.name);
       }
     }

@@ -145,6 +145,38 @@ export interface GuiWorldOverride {
   destroyed: boolean;
 }
 
+/** Satu ProximityPrompt hidup dari snapshot Luau (T10). */
+export interface PromptEntry {
+  id: string;
+  name: string;
+  /** Part induk (jangkar posisi + eksklusi LOS). */
+  parentId: string;
+  position: [number, number, number];
+  enabled: boolean;
+  actionText: string;
+  objectText: string;
+  holdDuration: number;
+  maxActivationDistance: number;
+  requiresLineOfSight: boolean;
+  keyboardKeyCode: string;
+  clickablePrompt: boolean;
+  exclusivity: string;
+  uiOffset: [number, number];
+}
+
+/** Niat Humanoid:MoveTo dari Luau, disimulasikan host (T10). */
+export interface MoveRequest {
+  humanoidId: string;
+  hrpId: string;
+  modelId: string | null;
+  isPlayer: boolean;
+  target: [number, number, number];
+  targetPartId: string | null;
+  walkSpeed: number;
+  position: [number, number, number];
+  partIds: string[];
+}
+
 export interface AvatarState {
   walkSpeed: number;
   jumpHeight: number;
@@ -447,6 +479,44 @@ export class DataModelContext {
   async guiSnapshot(): Promise<GuiSnapshot> {
     const [json] = await this.#dispatch('guiSnapshot');
     return JSON.parse(String(json)) as GuiSnapshot;
+  }
+
+  /** Snapshot ProximityPrompt Workspace konteks ini (T10). */
+  async promptSnapshot(): Promise<PromptEntry[]> {
+    const [json] = await this.#dispatch('promptSnapshot');
+    return JSON.parse(String(json)) as PromptEntry[];
+  }
+
+  /** Drain antrean Humanoid:MoveTo konteks ini (T10). */
+  async drainMoveRequests(): Promise<MoveRequest[]> {
+    const [json] = await this.#dispatch('drainMoveRequests');
+    return JSON.parse(String(json)) as MoveRequest[];
+  }
+
+  /** Host selesai/gagal MoveTo -> MoveToFinished(reached) (T10). */
+  async fireMoveToFinished(humanoidId: string, reached: boolean): Promise<boolean> {
+    const [ok] = await this.#dispatch('fireMoveToFinished', humanoidId, reached);
+    return ok as boolean;
+  }
+
+  /** Tulis posisi/yaw NPC hasil simulasi host ke Luau (T10). */
+  async setNpcState(
+    hrpId: string, x: number, y: number, z: number, yaw: number,
+    suppressDirty: boolean,
+  ): Promise<boolean> {
+    const [ok] = await this.#dispatch(
+      'setNpcState', hrpId, x, y, z, yaw, suppressDirty,
+    );
+    return ok as boolean;
+  }
+
+  /** Fase hold prompt dari host overlay (T10). */
+  async firePromptPhase(
+    instanceId: string,
+    phase: 'PromptButtonHoldBegan' | 'PromptButtonHoldEnded' | 'TriggerEnded',
+  ): Promise<boolean> {
+    const [ok] = await this.#dispatch('firePromptPhase', instanceId, phase);
+    return ok as boolean;
   }
 
   /** Klik tombol GUI dari host DOM -> sinyal Luau client (T09). */
