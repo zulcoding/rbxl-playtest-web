@@ -60,8 +60,12 @@ export interface LabelMetrics {
   /** Ruang layout DOM (piksel, sebelum clamp viewport). */
   layoutWidth: number;
   layoutHeight: number;
-  /** Skala CSS dari ruang layout ke ukuran tampil. */
-  scale: number;
+  /** Skala CSS per sumbu dari ruang layout ke ukuran tampil.
+   *  Independen (Dot PR#46 P2-01): dimensi campuran stud/offset
+   *  dan CanvasSize tak sebanding muka tidak boleh meminjam
+   *  skala sumbu lain — aspek fisik harus persis. */
+  scaleX: number;
+  scaleY: number;
   displayWidth: number;
   displayHeight: number;
 }
@@ -82,17 +86,13 @@ export function billboardMetrics(
   const atten = offsetAttenuation(distance);
   const effectiveWidth = Math.max(0, size[0] * pps + size[1] * atten);
   const effectiveHeight = Math.max(0, size[2] * pps + size[3] * atten);
-  const scale = layoutWidth > 0
-    ? effectiveWidth / layoutWidth
-    : layoutHeight > 0
-      ? effectiveHeight / layoutHeight
-      : 1;
   return {
     layoutWidth,
     layoutHeight,
-    scale,
-    displayWidth: layoutWidth * scale,
-    displayHeight: layoutHeight * scale,
+    scaleX: layoutWidth > 0 ? effectiveWidth / layoutWidth : 1,
+    scaleY: layoutHeight > 0 ? effectiveHeight / layoutHeight : 1,
+    displayWidth: effectiveWidth,
+    displayHeight: effectiveHeight,
   };
 }
 
@@ -113,13 +113,14 @@ export function surfaceMetrics(
     : Math.max(0, faceStuds[1] * ppsProp);
   const pps = pixelsPerStud(distance, viewportHeight, fovDeg);
   const displayWidth = Math.max(0, faceStuds[0] * pps);
-  const scale = layoutWidth > 0 ? displayWidth / layoutWidth : 1;
+  const displayHeight = Math.max(0, faceStuds[1] * pps);
   return {
     layoutWidth,
     layoutHeight,
-    scale,
+    scaleX: layoutWidth > 0 ? displayWidth / layoutWidth : 1,
+    scaleY: layoutHeight > 0 ? displayHeight / layoutHeight : 1,
     displayWidth,
-    displayHeight: layoutHeight * scale,
+    displayHeight,
   };
 }
 
@@ -195,7 +196,7 @@ export function hasWorldContent(node: WorldContentNode): boolean {
   return false;
 }
 
-/** Teks gabungan untuk kunci duplikat persis. */
+/** Teks gabungan (diagnostik; bukan kunci duplikat lagi). */
 export function worldContentText(node: WorldContentNode): string {
   const parts: string[] = [];
   const walk = (n: WorldContentNode): void => {
@@ -208,6 +209,42 @@ export function worldContentText(node: WorldContentNode): string {
   };
   walk(node);
   return parts.join('\n');
+}
+
+function stableValue(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'undefined';
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(stableValue).join(',')}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(
+    ([k, v]) => `${JSON.stringify(k)}:${stableValue(v)}`,
+  ).join(',')}}`;
+}
+
+/**
+ * Identitas visual konservatif untuk duplikat persis (Dot
+ * PR#46 P2-04): seluruh subtree terlihat (kelas + semua props
+ * + anak), bukan teks saja — label gambar-saja yang beda,
+ * warna/font/ukuran beda, tidak pernah bertabrakan. Props
+ * tak relevan yang beda hanya membuat duplikat tidak
+ * digabung (aman), tidak pernah menghilangkan label beda.
+ */
+export function worldVisualIdentity(node: WorldContentNode): string {
+  const walk = (n: WorldContentNode): string => {
+    const children = n.children
+      .filter((c) => c.props.Visible !== false)
+      .map(walk)
+      .join(',');
+    return `${n.className}(${stableValue(n.props)})[${children}]`;
+  };
+  return node.children
+    .filter((c) => c.props.Visible !== false)
+    .map(walk)
+    .join(',');
 }
 
 export interface LabelCandidate {
@@ -227,17 +264,20 @@ export function selectWorldLabels<T extends LabelCandidate>(
   candidates: readonly T[],
   cap = MAX_WORLD_LABELS,
 ): T[] {
+  // Prioritas dulu, baru dedupe (Dot PR#46 P2-04): duplikat
+  // AlwaysOnTop tidak boleh kalah dari label biasa yang
+  // kebetulan lebih dulu di daftar kandidat.
+  const sorted = [...candidates].sort((a, b) =>
+    Number(b.alwaysOnTop) - Number(a.alwaysOnTop) ||
+    a.distance - b.distance ||
+    a.id.localeCompare(b.id));
   const seen = new Set<string>();
-  const unique = candidates.filter((c) => {
+  const unique = sorted.filter((c) => {
     if (!c.dedupeKey) return true;
     if (seen.has(c.dedupeKey)) return false;
     seen.add(c.dedupeKey);
     return true;
   });
-  unique.sort((a, b) =>
-    Number(b.alwaysOnTop) - Number(a.alwaysOnTop) ||
-    a.distance - b.distance ||
-    a.id.localeCompare(b.id));
   return unique.slice(0, cap);
 }
 
@@ -247,38 +287,73 @@ export function selectWorldLabels<T extends LabelCandidate>(
  * (Desa 8.870 collider; scan penuh per label per frame mahal).
  * Collider raksasa (terrain proxy dsb) masuk daftar selalu-cek.
  */
+interface GridEntry {
+  collider: Collider;
+  /** Kunci sel tempat collider terdaftar; kosong = raksasa. */
+  keys: string[];
+}
+
 export class OcclusionGrid {
-  private readonly cells = new Map<string, Collider[]>();
-  private readonly huge: Collider[] = [];
+  private readonly cells = new Map<string, Set<Collider>>();
+  private readonly huge = new Set<Collider>();
+  private readonly entries = new Map<string, GridEntry>();
   private readonly cellSize: number;
 
   constructor(colliders: readonly Collider[], cellSize = 32) {
     this.cellSize = cellSize;
-    for (const collider of colliders) {
-      if (!collider.canCollide) continue;
-      const { min, max } = collider.box;
-      const spanX = Math.floor(max.x / cellSize) - Math.floor(min.x / cellSize);
-      const spanY = Math.floor(max.y / cellSize) - Math.floor(min.y / cellSize);
-      const spanZ = Math.floor(max.z / cellSize) - Math.floor(min.z / cellSize);
-      if (spanX > 8 || spanY > 8 || spanZ > 8) {
-        this.huge.push(collider);
-        continue;
-      }
-      for (let x = Math.floor(min.x / cellSize); x <= Math.floor(max.x / cellSize); x++) {
-        for (let y = Math.floor(min.y / cellSize); y <= Math.floor(max.y / cellSize); y++) {
-          for (let z = Math.floor(min.z / cellSize); z <= Math.floor(max.z / cellSize); z++) {
-            const key = `${x},${y},${z}`;
-            const list = this.cells.get(key);
-            if (list) list.push(collider);
-            else this.cells.set(key, [collider]);
-          }
+    for (const collider of colliders) this.upsert(collider);
+  }
+
+  /** Masukkan/perbarui satu collider (bergerak, resize,
+   *  CanCollide berubah): pendaftaran sel lama dicabut dulu
+   *  supaya grid tidak basi (Dot PR#46 P2-02). */
+  upsert(collider: Collider): void {
+    this.remove(collider.instanceId);
+    if (!collider.canCollide) return;
+    const cs = this.cellSize;
+    const { min, max } = collider.box;
+    const x0 = Math.floor(min.x / cs), x1 = Math.floor(max.x / cs);
+    const y0 = Math.floor(min.y / cs), y1 = Math.floor(max.y / cs);
+    const z0 = Math.floor(min.z / cs), z1 = Math.floor(max.z / cs);
+    if (x1 - x0 > 8 || y1 - y0 > 8 || z1 - z0 > 8) {
+      this.huge.add(collider);
+      this.entries.set(collider.instanceId, { collider, keys: [] });
+      return;
+    }
+    const keys: string[] = [];
+    for (let x = x0; x <= x1; x++) {
+      for (let y = y0; y <= y1; y++) {
+        for (let z = z0; z <= z1; z++) {
+          const key = `${x},${y},${z}`;
+          keys.push(key);
+          const set = this.cells.get(key);
+          if (set) set.add(collider);
+          else this.cells.set(key, new Set([collider]));
         }
       }
+    }
+    this.entries.set(collider.instanceId, { collider, keys });
+  }
+
+  remove(instanceId: string): void {
+    const entry = this.entries.get(instanceId);
+    if (!entry) return;
+    this.entries.delete(instanceId);
+    this.huge.delete(entry.collider);
+    for (const key of entry.keys) {
+      const set = this.cells.get(key);
+      if (!set) continue;
+      set.delete(entry.collider);
+      if (set.size === 0) this.cells.delete(key);
     }
   }
 
   /** true bila ada collider (selain adornee sendiri) memblokir
-   *  garis kamera -> jangkar, toleransi 0.5 stud di ujung. */
+   *  garis kamera -> jangkar, toleransi 0.5 stud di ujung.
+   *  Traversal voxel DDA eksak (Amanatides & Woo): setiap sel
+   *  yang dipotong sinar dikunjungi, termasuk diagonal dan
+   *  lewat sudut sel (Dot PR#46 P2-03; marching setengah sel
+   *  lama bisa melompati sel sudut). */
   isOccluded(
     origin: Vec3Tuple,
     target: Vec3Tuple,
@@ -302,19 +377,114 @@ export class OcclusionGrid {
     for (const collider of this.huge) {
       if (blockedBy(collider)) return true;
     }
-    // Marching sel sepanjang sinar (langkah setengah sel).
-    const steps = Math.max(1, Math.ceil(dist / (this.cellSize / 2)));
-    for (let i = 0; i <= steps; i++) {
-      const t = (i / steps) * dist;
-      const x = Math.floor((origin[0] + dir.x * t) / this.cellSize);
-      const y = Math.floor((origin[1] + dir.y * t) / this.cellSize);
-      const z = Math.floor((origin[2] + dir.z * t) / this.cellSize);
-      const list = this.cells.get(`${x},${y},${z}`);
-      if (!list) continue;
-      for (const collider of list) {
+    const cs = this.cellSize;
+    const cell = [
+      Math.floor(origin[0] / cs),
+      Math.floor(origin[1] / cs),
+      Math.floor(origin[2] / cs),
+    ];
+    const step = [0, 0, 0];
+    const tMax = [Infinity, Infinity, Infinity];
+    const tDelta = [Infinity, Infinity, Infinity];
+    const dirs = [dir.x, dir.y, dir.z];
+    for (let axis = 0; axis < 3; axis++) {
+      const d = dirs[axis]!;
+      if (Math.abs(d) < 1e-12) continue;
+      step[axis] = d > 0 ? 1 : -1;
+      const boundary = (cell[axis]! + (d > 0 ? 1 : 0)) * cs;
+      tMax[axis] = (boundary - origin[axis]!) / d;
+      tDelta[axis] = cs / Math.abs(d);
+    }
+    const visit = (x: number, y: number, z: number): boolean => {
+      const set = this.cells.get(`${x},${y},${z}`);
+      if (!set) return false;
+      for (const collider of set) {
         if (blockedBy(collider)) return true;
       }
+      return false;
+    };
+    let t = 0;
+    // Batas iterasi: sel yang dipotong sinar <= dist/cs per
+    // sumbu; +4 untuk sel awal/sudut.
+    const maxSteps = Math.ceil(dist / cs) * 3 + 4;
+    for (let i = 0; i < maxSteps && t <= dist; i++) {
+      if (visit(cell[0]!, cell[1]!, cell[2]!)) return true;
+      const next = Math.min(tMax[0]!, tMax[1]!, tMax[2]!);
+      if (!Number.isFinite(next) || next > dist) break;
+      // Sumbu yang seri (sinar lewat tepi/sudut sel persis):
+      // kunjungi juga sel sisi yang hanya disentuh di titik
+      // sudut itu sebelum melangkah diagonal.
+      const tied = [0, 1, 2].filter(
+        (axis) => Math.abs(tMax[axis]! - next) < 1e-9,
+      );
+      if (tied.length > 1) {
+        const subsets = 1 << tied.length;
+        for (let mask = 1; mask < subsets - 1; mask++) {
+          const side = [...cell];
+          tied.forEach((axis, bit) => {
+            if (mask & (1 << bit)) side[axis]! += step[axis]!;
+          });
+          if (visit(side[0]!, side[1]!, side[2]!)) return true;
+        }
+      }
+      for (const axis of tied) {
+        cell[axis]! += step[axis]!;
+        tMax[axis]! += tDelta[axis]!;
+      }
+      t = next;
     }
     return false;
+  }
+}
+
+/**
+ * Cache grid occlusion dengan revisi geometri (Dot PR#46
+ * P2-02): array collider dimutasi in-place oleh bridge/studio
+ * (elemen diganti, pintu/dinding bergerak tanpa panjang
+ * berubah), jadi identitas+panjang tidak cukup. Snapshot
+ * box+CanCollide per instanceId dibandingkan tiap panggilan;
+ * yang berubah di-upsert inkremental, yang hilang di-remove,
+ * sisanya tidak disentuh (tanpa rebuild 8.870 collider).
+ */
+export class OcclusionGridCache {
+  private grid: OcclusionGrid | null = null;
+  private snapshot = new Map<string, readonly number[]>();
+
+  get(colliders: readonly Collider[]): OcclusionGrid {
+    if (!this.grid) {
+      this.grid = new OcclusionGrid(colliders);
+      this.snapshot = new Map(colliders.map((c) => [
+        c.instanceId, OcclusionGridCache.signature(c),
+      ]));
+      return this.grid;
+    }
+    const seen = new Set<string>();
+    for (const collider of colliders) {
+      seen.add(collider.instanceId);
+      const sig = OcclusionGridCache.signature(collider);
+      const prev = this.snapshot.get(collider.instanceId);
+      if (
+        !prev || prev.length !== sig.length ||
+        prev.some((v, i) => v !== sig[i])
+      ) {
+        this.grid.upsert(collider);
+        this.snapshot.set(collider.instanceId, sig);
+      }
+    }
+    for (const id of [...this.snapshot.keys()]) {
+      if (!seen.has(id)) {
+        this.grid.remove(id);
+        this.snapshot.delete(id);
+      }
+    }
+    return this.grid;
+  }
+
+  private static signature(c: Collider): readonly number[] {
+    const { min, max } = c.box;
+    return [
+      min.x, min.y, min.z, max.x, max.y, max.z,
+      c.canCollide ? 1 : 0,
+    ];
   }
 }

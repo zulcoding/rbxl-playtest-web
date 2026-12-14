@@ -16,7 +16,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   culling, skip label kosong/duplikat persis, cap 32 label
   terdekat, z-layer dunia di bawah ScreenGui. Exporter
   SurfaceGui +MaxDistance; schema CanvasSize auto.
-  Tes world-labels 9 baru.
+  Tes world-labels 9 baru. Fix loop 1 Dot PR#46: skala
+  XY independen (aspek fisik persis, clamp viewport tidak
+  mengubah ukuran tampil), occlusion grid revisi geometri
+  inkremental (collider bergerak tidak basi), traversal
+  voxel DDA eksak diagonal/sudut, dedupe identitas visual
+  penuh + prioritas sebelum dedupe. Tes 13.
 
 ### Added
 

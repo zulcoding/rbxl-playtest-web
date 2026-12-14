@@ -79,3 +79,28 @@ Modul murni `src/gui/worldLabels.ts`, DomHud mengintegrasikan:
   script game tidak diubah dan tidak perlu cabang web.
 - FPS GPU laptop >=60 masih belum terverifikasi (headless
   SwiftShader saja).
+
+## Fix loop 1 (Dot PR#46, 82/100)
+
+- **P2-01 aspek XY independen**: `LabelMetrics.scale` tunggal
+  diganti `scaleX`/`scaleY`; display billboard campuran
+  stud/offset dan SurfaceGui CanvasSize tak sebanding muka
+  kini persis per sumbu. Clamp layout viewport (lebar+tinggi)
+  diserap skala per sumbu sehingga ukuran fisik tampil tidak
+  berubah oleh clamp.
+- **P2-02 grid revisi geometri**: `OcclusionGridCache`
+  membandingkan snapshot box+CanCollide per instanceId tiap
+  panggilan; collider bergerak (array+panjang sama, elemen
+  diganti bridge/studio) di-upsert inkremental, yang hilang
+  di-remove — tanpa rebuild penuh, tanpa grid basi.
+- **P2-03 DDA voxel eksak**: traversal Amanatides & Woo
+  mengunjungi setiap sel yang dipotong sinar; seri tepi/sudut
+  mengunjungi sel sisi yang disentuh titik sudut. Marching
+  setengah sel dihapus.
+- **P2-04 dedupe identitas visual**: kunci = subtree terlihat
+  penuh (kelas+props+anak, gambar beda tidak bertabrakan) +
+  jangkar persis tanpa pembulatan; sortir prioritas
+  AlwaysOnTop/jarak sebelum dedupe.
+- Tes world-labels 9 -> 13 (aspek campuran/canvas, DDA
+  diagonal+sudut+sisi, revisi pintu geser/CanCollide/hilang,
+  identitas gambar + AlwaysOnTop menang dedupe).

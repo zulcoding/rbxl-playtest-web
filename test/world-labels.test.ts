@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  OcclusionGrid, billboardMetrics, distanceFade, faceNormalWorld,
-  hasWorldContent, isBackface, offsetAttenuation, pixelsPerStud,
-  selectWorldLabels, surfaceMetrics,
+  OcclusionGrid, OcclusionGridCache, billboardMetrics,
+  distanceFade, faceNormalWorld, hasWorldContent, isBackface,
+  offsetAttenuation, pixelsPerStud, selectWorldLabels,
+  surfaceMetrics, worldVisualIdentity,
 } from '../src/gui/worldLabels';
 import type { Collider } from '../src/character/aabb';
 
@@ -46,7 +47,8 @@ describe('V8 world labels', () => {
     // Offset Desa 170x40: dekat (<=25) persis, 50 stud setengah,
     // 70 stud (MaxDistance Desa) jauh lebih kecil dari konstan.
     const close = billboardMetrics([0, 170, 0, 40], 14, 600, 60);
-    expect(close.scale).toBe(1);
+    expect(close.scaleX).toBe(1);
+    expect(close.scaleY).toBe(1);
     expect(close.displayWidth).toBe(170);
     const mid = billboardMetrics([0, 170, 0, 40], 50, 600, 60);
     expect(mid.displayWidth).toBeCloseTo(85, 6);
@@ -173,5 +175,94 @@ describe('V8 world labels', () => {
     );
     expect(near.displayWidth).toBe(170);
     expect(far.displayWidth).toBeCloseTo(170 * 25 / 60, 4);
+  });
+
+  it('aspek XY independen: canvas tak sebanding + campuran stud/offset (Dot P2-01)', () => {
+    // Papan 6x2 stud, CanvasSize 800x600 (aspek 1,33 vs muka 3):
+    // tinggi tampil wajib 2 stud terproyeksi, bukan layout*scaleX.
+    const m = surfaceMetrics([6, 2], [800, 600], 50, 12, 600, 60);
+    const pps = pixelsPerStud(12, 600, 60);
+    expect(m.displayWidth).toBeCloseTo(6 * pps, 6);
+    expect(m.displayHeight).toBeCloseTo(2 * pps, 6);
+    expect(m.displayWidth / m.displayHeight).toBeCloseTo(3, 6);
+    expect(m.scaleX).not.toBeCloseTo(m.scaleY, 3);
+    // Billboard campuran: lebar scale-stud, tinggi offset piksel.
+    const mixed = billboardMetrics([4, 0, 0, 40], 50, 600, 60);
+    expect(mixed.displayWidth)
+      .toBeCloseTo(4 * pixelsPerStud(50, 600, 60), 6);
+    expect(mixed.displayHeight).toBeCloseTo(40 * 0.5, 6);
+    // Sebaliknya: lebar offset, tinggi scale-stud.
+    const mixed2 = billboardMetrics([0, 170, 1, 0], 50, 600, 60);
+    expect(mixed2.displayWidth).toBeCloseTo(85, 6);
+    expect(mixed2.displayHeight)
+      .toBeCloseTo(pixelsPerStud(50, 600, 60), 6);
+  });
+
+  it('occlusion DDA: diagonal + sudut sel tidak terlewat (Dot P2-03)', () => {
+    // Sinar diagonal 45 derajat di bidang XZ melewati sudut sel
+    // (32,32) persis; dinding kecil tepat di sudut itu.
+    const corner = new OcclusionGrid([
+      collider('corner', [31, 0, 31], [33, 10, 33]),
+    ], 32);
+    expect(corner.isOccluded([0, 5, 0], [64, 5, 64])).toBe(true);
+    // Dinding hanya di sel sisi sudut (x>=32, z<32) yang disentuh
+    // sinar tepat di titik sudut (32,32): tetap terdeteksi.
+    const side = new OcclusionGrid([
+      collider('side', [32, 0, 30], [34, 10, 32]),
+    ], 32);
+    expect(side.isOccluded([0, 5, 0], [64, 5, 64])).toBe(true);
+    // Diagonal 3D menembus sel yang tidak dilewati marching kasar.
+    const diag = new OcclusionGrid([
+      collider('diag', [40, 40, -2], [44, 44, 2]),
+    ], 32);
+    expect(diag.isOccluded([0, 0, 0], [80, 80, 0])).toBe(true);
+    // Jalur diagonal bebas tetap bebas.
+    expect(diag.isOccluded([0, 60, 0], [80, 60, 0])).toBe(false);
+  });
+
+  it('grid revisi: collider bergerak array+panjang sama (Dot P2-02)', () => {
+    const wall = collider('door', [20, 0, -1], [24, 10, 1]);
+    const colliders = [wall];
+    const cache = new OcclusionGridCache();
+    // Pintu di x=20..24, jalur x=0 bebas.
+    expect(cache.get(colliders)
+      .isOccluded([0, 5, 20], [0, 5, -10])).toBe(false);
+    // Pintu geser menutup jalur: elemen diganti in-place,
+    // array + panjang sama persis (bridge/studio).
+    colliders[0] = collider('door', [-2, 0, -1], [2, 10, 1]);
+    expect(cache.get(colliders)
+      .isOccluded([0, 5, 20], [0, 5, -10])).toBe(true);
+    // Pintu dibuka lagi + CanCollide mati: bebas lagi.
+    colliders[0] = collider('door', [-2, 0, -1], [2, 10, 1], false);
+    expect(cache.get(colliders)
+      .isOccluded([0, 5, 20], [0, 5, -10])).toBe(false);
+    // Collider hilang dari array: tidak memblokir dari kuburan.
+    colliders[0] = collider('door', [-2, 0, -1], [2, 10, 1]);
+    expect(cache.get(colliders)
+      .isOccluded([0, 5, 20], [0, 5, -10])).toBe(true);
+    colliders.length = 0;
+    expect(cache.get(colliders)
+      .isOccluded([0, 5, 20], [0, 5, -10])).toBe(false);
+  });
+
+  it('dedupe identitas visual + prioritas dulu (Dot P2-04)', () => {
+    const img = (image: string) => ({
+      className: 'BillboardGui', props: {},
+      children: [{
+        className: 'ImageLabel',
+        props: { Image: image, Visible: true }, children: [],
+      }],
+    });
+    // Gambar beda = identitas beda (dulu teks kosong bertabrakan).
+    expect(worldVisualIdentity(img('rbxassetid://1')))
+      .not.toBe(worldVisualIdentity(img('rbxassetid://2')));
+    expect(worldVisualIdentity(img('rbxassetid://1')))
+      .toBe(worldVisualIdentity(img('rbxassetid://1')));
+    // AlwaysOnTop menang dedupe walau kandidat biasa lebih dulu.
+    const selected = selectWorldLabels([
+      { id: 'plain', distance: 10, alwaysOnTop: false, dedupeKey: 'K' },
+      { id: 'quest', distance: 50, alwaysOnTop: true, dedupeKey: 'K' },
+    ]);
+    expect(selected.map((c) => c.id)).toEqual(['quest']);
   });
 });

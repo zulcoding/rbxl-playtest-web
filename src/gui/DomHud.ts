@@ -6,9 +6,10 @@ import {
   resolveLabelLayout, type LabelBox, type PlacedLabel,
 } from './layoutLabels';
 import {
-  OcclusionGrid, billboardMetrics, distanceFade, faceNormalWorld,
-  hasWorldContent, isBackface, selectWorldLabels, surfaceMetrics,
-  worldContentText, type LabelMetrics,
+  OcclusionGridCache, billboardMetrics, distanceFade,
+  faceNormalWorld, hasWorldContent, isBackface,
+  selectWorldLabels, surfaceMetrics, worldVisualIdentity,
+  type LabelMetrics,
 } from './worldLabels';
 import type { Collider } from '../character/aabb';
 
@@ -252,11 +253,9 @@ export class DomHud {
   private readonly worldLayoutSize = new Map<
     string, { width: number; height: number }
   >();
-  /** Grid occlusion V8, dibangun ulang hanya bila array
-   *  collider berganti identitas (rebuild scene). */
-  private occlusionCache: {
-    colliders: readonly Collider[]; length: number; grid: OcclusionGrid;
-  } | null = null;
+  /** Grid occlusion V8 dengan revisi geometri: collider yang
+   *  bergerak di-upsert inkremental (Dot PR#46 P2-02). */
+  private readonly occlusionCache = new OcclusionGridCache();
   /** Statistik reconcile untuk panel/tes. */
   readonly stats = { updates: 0, created: 0, removed: 0, clicks: 0 };
 
@@ -432,12 +431,22 @@ export class DomHud {
         distance, viewport.height, fovDeg,
       );
     }
+    const width = Math.min(
+      metrics.layoutWidth, Math.max(0, viewport.width - 16),
+    );
+    const height = Math.min(
+      metrics.layoutHeight, Math.max(0, viewport.height - 16),
+    );
     return {
       ...metrics,
-      width: Math.min(
-        metrics.layoutWidth, Math.max(0, viewport.width - 16),
-      ),
-      height: metrics.layoutHeight,
+      width,
+      height,
+      // Clamp layout (mobile) tidak mengubah ukuran fisik
+      // tampil: skala per sumbu menyerap selisih clamp
+      // (Dot PR#46 P2-01).
+      scaleX: width > 0 ? metrics.displayWidth / width : metrics.scaleX,
+      scaleY: height > 0
+        ? metrics.displayHeight / height : metrics.scaleY,
     };
   }
 
@@ -451,20 +460,8 @@ export class DomHud {
     return { width, height };
   }
 
-  private occlusionGrid(colliders: readonly Collider[]): OcclusionGrid {
-    // Array collider dimutasi in-place (bridge/studio): identitas
-    // + panjang jadi kunci; part yang berpindah tempat tanpa
-    // tambah/kurang bisa basi sesaat (occlusion aproksimasi).
-    if (
-      this.occlusionCache?.colliders !== colliders ||
-      this.occlusionCache.length !== colliders.length
-    ) {
-      this.occlusionCache = {
-        colliders, length: colliders.length,
-        grid: new OcclusionGrid(colliders),
-      };
-    }
-    return this.occlusionCache.grid;
+  private occlusionGrid(colliders: readonly Collider[]) {
+    return this.occlusionCache.get(colliders);
   }
 
   /** Posisikan Billboard/Surface dari kamera (V8 paritas):
@@ -555,9 +552,10 @@ export class DomHud {
         id: node.id,
         distance: projected.distance,
         alwaysOnTop,
-        dedupeKey: `${worldContentText(node)}|${point.map(
-          (v) => Math.round(v * 2) / 2,
-        ).join(',')}`,
+        // Identitas visual penuh + jangkar persis (tanpa
+        // pembulatan): label berdekatan/beda gambar tidak
+        // bertabrakan (Dot PR#46 P2-04).
+        dedupeKey: `${worldVisualIdentity(node)}|${point.join(',')}`,
         node, el, x: projected.x, y: projected.y, fade, metrics,
       });
     }
@@ -586,8 +584,8 @@ export class DomHud {
           node, el, metrics.width, metrics.height, new Set(),
         );
       }
-      const displayWidth = metrics.width * metrics.scale;
-      const displayHeight = metrics.height * metrics.scale;
+      const displayWidth = metrics.width * metrics.scaleX;
+      const displayHeight = metrics.height * metrics.scaleY;
       wanted.push({
         id: node.id,
         left: candidate.x - displayWidth / 2,
@@ -599,8 +597,8 @@ export class DomHud {
       });
       el.style.opacity = String(candidate.fade);
       el.style.transform =
-        `translate(-50%,-50%) scale(${metrics.scale})`;
-      el.dataset.labelScale = metrics.scale.toFixed(3);
+        `translate(-50%,-50%) scale(${metrics.scaleX},${metrics.scaleY})`;
+      el.dataset.labelScale = metrics.scaleX.toFixed(3);
       el.dataset.labelDistance = candidate.distance.toFixed(1);
     }
     this.root.dataset.worldLabelsVisible = String(selected.length);
