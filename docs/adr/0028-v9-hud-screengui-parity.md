@@ -1,0 +1,102 @@
+# ADR-0028: V9 paritas HUD ScreenGui (ss-compare P1)
+
+Status: diterima (issue #42, task 2 dari 5 prioritas Gemini Neon
+ss-compare PC vs player 2026-12-14).
+
+## Konteks
+
+Screenshot pasangan ss-compare + probe DOM 960x600 (view
+960x526): (1) tombol MAIN Desa di luar layar — script layout
+responsif menghitung posisi offset-pixel dari
+`AbsoluteSize` yang di shim diasumsikan 1280x720, jadi MAIN
+di (535,600) pada view 526px; judul tipis di dalam kotak
+border gelap. (2) HUD Kebun hilang total — bukan styling:
+`WarungClient`/`FarmClient` macet `WaitForChild("KebunAction")`
+karena RemoteEvent itu dibuat server runtime dan tidak ada
+replikasi server->client; hanya SurfaceGui statis yang tampil.
+(3) Mancing: label transparan tampil sebagai kotak border
+gelap di mana-mana. Akar bersama: viewport GUI fiktif,
+replikasi tidak ada, default/styling GUI menyimpang dari
+Roblox (diverifikasi `Instance.new` via Lune).
+
+## Keputusan
+
+- **Viewport host sebenarnya**: `DataModelOptions.guiViewport`
+  disematkan ke bootstrap; player mengoper
+  `viewEl.clientWidth/Height` sebelum script jalan dan
+  `setGuiViewport` (resize window + ResizeObserver) sesudahnya.
+  `AbsoluteSize/AbsolutePosition` (termasuk ScreenGui =
+  viewport) dan `Camera.ViewportSize` membaca nilai itu;
+  sinyal `GetPropertyChangedSignal("AbsoluteSize")` fire saat
+  resize. `workspace.CurrentCamera` selalu ada (record API
+  saja; kamera render Three tetap milik host, FieldOfView
+  Luau tidak menggerakkan renderer). IgnoreGuiInset tidak
+  menambah inset: host tidak punya topbar Roblox.
+- **Replikasi server->client subset Roblox**: mutasi server
+  (property/Parent/Name/atribut/tag/destroy) di bawah
+  Workspace/ReplicatedStorage/ReplicatedFirst/Lighting/
+  PlayerGui diteruskan host ke client tiap step sebelum
+  client step (`PlaytestContexts.syncReplication`), urut
+  kedalaman, props berskema penuh format typed bundle,
+  sinyal ChildAdded/DescendantAdded/property/atribut seperti
+  mutasi lokal. Destroy/keluar root menghapus salinan client.
+  ServerStorage/ServerScriptService/StarterGui tidak
+  tereplikasi; subtree character/player/camera dikecualikan
+  (sinkron host terpisah, isi PlayerGui tetap tereplikasi).
+  Source script tidak tereplikasi (LocalScript buatan server
+  di PlayerGui tidak jalan di client — batas dicatat).
+  Dispatch prompt bundle menyinkronkan replikasi dulu supaya
+  revalidasi tidak memakai salinan client basi.
+- **Border/transparansi**: alpha BorderSizePixel mengikuti
+  BackgroundTransparency (label transparan = tanpa kotak);
+  UIStroke `Enabled=false` tidak digambar; `ApplyStrokeMode
+  Contextual` pada teks = outline huruf, `Border` = kotak.
+- **Teks**: bobot font display (FredokaOne/GothamBold 700,
+  Black 900, SemiBold 600, Medium 500, Light 300), outline
+  asli `-webkit-text-stroke` dari TextStrokeTransparency/
+  Color3 atau UIStroke Contextual, TextScaled mengisi kotak
+  per baris (bukan faktor 0,62), RichText subset aman
+  (`<b><i><u><s><font color/size><br/>`, span textContent,
+  tidak pernah innerHTML), placeholder TextBox.
+- **Layout**: AutomaticSize X/Y/XY dari extent konten,
+  UISizeConstraint/UIAspectRatioConstraint/
+  UITextSizeConstraint, UIListLayout Wraps, UIGridLayout
+  StartCorner + alignment grid, ScrollingFrame anak terhadap
+  CanvasSize/AutomaticCanvasSize + overflow auto +
+  CanvasPosition, urutan DOM mengikuti ZIndex. ZIndexBehavior
+  Global belum flatten lintas-subtree penuh (stacking context
+  DOM per parent tetap; DisplayOrder + ZIndex sibling +
+  paint order yang berlaku) — batas dicatat.
+- **Default Roblox** (Lune `Instance.new`): TextSize 8,
+  ZIndexBehavior Global, LightInfluence 0, UIStroke Enabled,
+  UIListLayout HorizontalAlignment Left + SortOrder Name +
+  Wraps false, UIGridLayout SortOrder Name, Active tombol/
+  TextBox true, ClipsDescendants CanvasGroup/ScrollingFrame
+  true, CanvasSize ScrollingFrame (0,0,2,0). BillboardGui
+  MaxDistance tetap 0 = tak terbatas di snapshot (inf Roblox
+  tidak bisa JSON; soft-cap V8 yang menangani).
+- **Exporter**: allowlist Font/LineHeight/TextStroke*/
+  RichText/AutomaticSize/SizeConstraint/UIGradient/UIScale/
+  CanvasGroup/ScrollingFrame/constraint/Wraps/StartCorner/
+  FillDirectionMaxCells/Adornee/ZIndexBehavior/SliceScale/
+  TileSize/Modal/PlaceholderColor3; encoder
+  ColorSequence/NumberSequence. Default save-back disinkronkan
+  supaya round-trip compare tidak menandai prop baru.
+
+## Bukti
+
+- Tes `test/hud-parity.test.ts` 7 baru: viewport 960x526
+  layout MAIN di dalam layar + resize sinyal, default Roblox,
+  replikasi RemoteEvent/Folder runtime + WaitForChild +
+  kartu GUI server, ServerStorage tidak tereplikasi +
+  destroy menghapus salinan, border transparan/UIStroke,
+  RichText aman, AutomaticSize/constraint/Wraps/StartCorner/
+  ScrollingFrame.
+- Screenshot probe 960x600 Desa/Kebun/Mancing di
+  `~/workspace/roblox/v9-hud/` (di luar repo): MAIN Desa
+  terlihat, kartu Pesanan Kebun tampil sesudah Main, Mancing
+  tanpa kotak border stray. Gradient judul Desa tetap warna
+  authored script gate26 (cyan->kuning); screenshot PC hijau
+  lebih tua dari bundle gate26, jadi tidak dioverfit.
+- Batas jujur: FPS tetap SwiftShader headless; paritas
+  Studio PC adalah gate akhir.

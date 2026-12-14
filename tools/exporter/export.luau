@@ -232,6 +232,58 @@ encodeValue = function(value, instanceId: string, what: string, quiet: boolean?)
 				max = arr({ value.Max.X, value.Max.Y }),
 			},
 		}
+	elseif t == "ColorSequence" then
+		local keypoints = {}
+		for _, kp in value.Keypoints do
+			table.insert(keypoints, arr({
+				kp.Time, arr({ kp.Value.R, kp.Value.G, kp.Value.B }) }))
+		end
+		return { ["$type"] = "ColorSequence", value = arr(keypoints) }
+	elseif t == "NumberSequence" then
+		local keypoints = {}
+		for _, kp in value.Keypoints do
+			table.insert(keypoints, arr({ kp.Time, kp.Value, kp.Envelope }))
+		end
+		return { ["$type"] = "NumberSequence", value = arr(keypoints) }
+	elseif t == "Font" then
+		-- FontFace modern -> Enum.Font legacy shim (V9): property
+		-- Font lama tidak terbaca refleksi Lune, FontFace terbaca.
+		-- Family rbxasset://fonts/families/<Nama>.json + Weight.
+		local family = string.match(value.Family, "([^/]+)%.json$") or ""
+		local weight = value.Weight.Name
+		local base = ({
+			LegacyArial = "Legacy", Arial = "Arial",
+			SourceSansPro = "SourceSans", GothamSSm = "Gotham",
+			Montserrat = "Montserrat", FredokaOne = "FredokaOne",
+			Nunito = "Nunito", Cartoon = "Cartoon", Code = "Code",
+			RobotoMono = "Code",
+		})[family]
+		if base == nil then
+			if not quiet then
+				warn("unencodable-value", instanceId,
+					what .. " font family " .. family ..
+					" belum dipetakan; Font Legacy dipakai")
+			end
+			base = "Legacy"
+		end
+		local name = base
+		if weight == "Bold" or weight == "ExtraBold"
+			or weight == "Heavy" then
+			if base == "Gotham" or base == "SourceSans"
+				or base == "Montserrat" or base == "Arial" then
+				name = base .. "Bold"
+			end
+		elseif weight == "SemiBold" and base == "Montserrat" then
+			name = "MontserratSemiBold"
+		elseif weight == "Medium" then
+			if base == "Gotham" or base == "Montserrat" then
+				name = base .. "Medium"
+			end
+		elseif weight == "Black" and base == "Gotham" then
+			name = "GothamBlack"
+		end
+		return { ["$type"] = "Enum",
+			value = { enum = "Font", name = name } }
 	elseif t == "Instance" then
 		local targetId = idByInstance[value]
 		if targetId == nil then
@@ -273,25 +325,33 @@ local ALLOWLIST: { [string]: { string } } = {
 	Humanoid = { "Health", "MaxHealth", "WalkSpeed", "JumpHeight", "JumpPower", "UseJumpPower", "DisplayName", "HipHeight" },
 	ProximityPrompt = { "ActionText", "ObjectText", "MaxActivationDistance", "HoldDuration", "RequiresLineOfSight", "Enabled", "KeyboardKeyCode", "Style" },
 	ScreenGui = { "Enabled", "DisplayOrder", "ResetOnSpawn", "IgnoreGuiInset", "ZIndexBehavior" },
-	GuiObject = { "Position", "Size", "AnchorPoint", "BackgroundColor3", "BackgroundTransparency", "BorderSizePixel", "BorderColor3", "Visible", "ZIndex", "Rotation", "LayoutOrder", "ClipsDescendants", "Active" },
-	TextLabel = { "Text", "TextColor3", "TextSize", "TextScaled", "TextWrapped", "TextXAlignment", "TextYAlignment", "TextTransparency", "RichText" },
-	TextButton = { "Text", "TextColor3", "TextSize", "TextScaled", "TextWrapped", "TextXAlignment", "TextYAlignment", "TextTransparency", "RichText", "AutoButtonColor" },
-	TextBox = { "Text", "TextColor3", "TextSize", "TextScaled", "TextWrapped", "TextXAlignment", "TextYAlignment", "PlaceholderText", "ClearTextOnFocus" },
-	ImageLabel = { "Image", "ImageColor3", "ImageTransparency", "ScaleType" },
-	ImageButton = { "Image", "ImageColor3", "ImageTransparency", "ScaleType", "AutoButtonColor" },
+	GuiObject = { "Position", "Size", "AnchorPoint", "BackgroundColor3", "BackgroundTransparency", "BorderSizePixel", "BorderColor3", "Visible", "ZIndex", "Rotation", "LayoutOrder", "ClipsDescendants", "Active", "AutomaticSize", "SizeConstraint", "Selectable" },
+	TextLabel = { "Text", "TextColor3", "TextSize", "FontFace", "TextScaled", "TextWrapped", "TextXAlignment", "TextYAlignment", "TextTransparency", "TextStrokeTransparency", "TextStrokeColor3", "LineHeight", "RichText" },
+	TextButton = { "Text", "TextColor3", "TextSize", "FontFace", "TextScaled", "TextWrapped", "TextXAlignment", "TextYAlignment", "TextTransparency", "TextStrokeTransparency", "TextStrokeColor3", "LineHeight", "RichText", "AutoButtonColor", "Modal" },
+	TextBox = { "Text", "TextColor3", "TextSize", "FontFace", "TextScaled", "TextWrapped", "TextXAlignment", "TextYAlignment", "TextTransparency", "TextStrokeTransparency", "TextStrokeColor3", "LineHeight", "RichText", "PlaceholderText", "PlaceholderColor3", "ClearTextOnFocus", "MultiLine", "TextEditable" },
+	ImageLabel = { "Image", "ImageColor3", "ImageTransparency", "ScaleType", "SliceScale", "TileSize" },
+	ImageButton = { "Image", "ImageColor3", "ImageTransparency", "ScaleType", "SliceScale", "TileSize", "AutoButtonColor" },
 	UICorner = { "CornerRadius" },
-	UIStroke = { "Color", "Thickness", "Transparency", "ApplyStrokeMode" },
+	UIStroke = { "Enabled", "Color", "Thickness", "Transparency", "ApplyStrokeMode" },
 	UIPadding = { "PaddingLeft", "PaddingRight", "PaddingTop", "PaddingBottom" },
-	UIListLayout = { "FillDirection", "Padding", "HorizontalAlignment", "VerticalAlignment", "SortOrder" },
-	UIGridLayout = { "CellSize", "CellPadding", "FillDirection", "HorizontalAlignment", "VerticalAlignment", "SortOrder" },
+	UIListLayout = { "FillDirection", "Padding", "HorizontalAlignment", "VerticalAlignment", "SortOrder", "Wraps" },
+	UIGridLayout = { "CellSize", "CellPadding", "FillDirection", "FillDirectionMaxCells", "HorizontalAlignment", "VerticalAlignment", "SortOrder", "StartCorner" },
+	UIGradient = { "Color", "Transparency", "Rotation", "Enabled", "Offset" },
+	UIScale = { "Scale" },
+	CanvasGroup = { "GroupTransparency", "GroupColor3" },
+	ScrollingFrame = { "CanvasSize", "CanvasPosition", "ScrollBarThickness", "ScrollingEnabled", "AutomaticCanvasSize" },
+	UIAspectRatioConstraint = { "AspectRatio", "AspectType", "DominantAxis" },
+	UISizeConstraint = { "MaxSize", "MinSize" },
+	UITextSizeConstraint = { "MaxTextSize", "MinTextSize" },
+	Frame = { "Style" },
 	Script = { "Disabled", "RunContext" },
 	LocalScript = { "Disabled" },
 	Sound = { "SoundId", "Volume", "Looped", "PlaybackSpeed", "Playing" },
 	PointLight = { "Brightness", "Range", "Color", "Shadows" },
 	SpotLight = { "Brightness", "Range", "Color", "Shadows", "Angle", "Face" },
 	SurfaceLight = { "Brightness", "Range", "Color", "Shadows", "Angle", "Face" },
-	BillboardGui = { "Size", "StudsOffset", "MaxDistance", "AlwaysOnTop", "Enabled", "LightInfluence" },
-	SurfaceGui = { "Face", "CanvasSize", "AlwaysOnTop", "Enabled", "LightInfluence", "PixelsPerStud", "MaxDistance" },
+	BillboardGui = { "Size", "StudsOffset", "MaxDistance", "AlwaysOnTop", "Enabled", "LightInfluence", "ZIndexBehavior", "Active", "Adornee" },
+	SurfaceGui = { "Face", "CanvasSize", "AlwaysOnTop", "Enabled", "LightInfluence", "PixelsPerStud", "MaxDistance", "ZIndexBehavior", "Active", "Adornee" },
 	WeldConstraint = { "Part0", "Part1" },
 	Weld = { "Part0", "Part1", "C0", "C1", "Enabled" },
 	Motor6D = { "Part0", "Part1", "C0", "C1" },
@@ -536,7 +596,8 @@ for _, entry in ordered do
 			end
 			continue
 		end
-		properties[prop] = encoded
+		-- FontFace diekspor sebagai Font (Enum legacy) untuk shim.
+		properties[if prop == "FontFace" then "Font" else prop] = encoded
 		hasProperties = true
 	end
 

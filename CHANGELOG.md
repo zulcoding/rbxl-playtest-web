@@ -7,6 +7,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- V9 paritas HUD ScreenGui (ADR-0028, issue #42, P1
+  ss-compare): viewport GUI host sebenarnya untuk
+  AbsoluteSize/Camera.ViewportSize (MAIN Desa tidak lagi
+  keluar layar; resize mem-fire sinyal AbsoluteSize),
+  replikasi server->client subset Roblox (RemoteEvent/Folder/
+  part/GUI PlayerGui runtime server terlihat client —
+  HUD Kebun + kartu Pesanan hidup; ServerStorage tetap
+  privat, destroy menghapus salinan), border mengikuti
+  BackgroundTransparency (kotak stray Mancing hilang),
+  UIStroke Enabled/ApplyStrokeMode, bobot font display +
+  outline teks asli + TextScaled mengisi kotak, RichText
+  subset aman, AutomaticSize/constraint/Wraps/StartCorner/
+  ScrollingFrame CanvasSize, default Roblox (TextSize 8,
+  ZIndexBehavior Global, SortOrder Name, LightInfluence 0),
+  exporter allowlist GUI lengkap + encoder
+  ColorSequence/NumberSequence. Tes hud-parity 7 baru.
 - V8 paritas BillboardGui/SurfaceGui (ADR-0027, issue #41,
   P0 ss-compare): skala perspektif sejati (Size scale=stud,
   offset penuh <=25 stud lalu atenuasi), fade MaxDistance +

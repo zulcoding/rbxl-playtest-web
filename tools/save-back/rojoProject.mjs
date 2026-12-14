@@ -563,12 +563,17 @@ const GUI_OBJECT_DEFAULTS = {
   BackgroundTransparency: 0, BorderSizePixel: 1,
   BorderColor3: DARK, Visible: true, ZIndex: 1, Rotation: 0,
   LayoutOrder: 0, ClipsDescendants: false, Active: false,
+  AutomaticSize: dEnum('AutomaticSize', 'None'),
+  SizeConstraint: dEnum('SizeConstraint', 'RelativeXY'),
+  Selectable: false,
 };
 const TEXT_DEFAULTS = {
   TextColor3: DARK, TextSize: 8, TextScaled: false,
   TextWrapped: false, TextXAlignment: dEnum('TextXAlignment', 'Center'),
   TextYAlignment: dEnum('TextYAlignment', 'Center'),
   TextTransparency: 0, RichText: false,
+  Font: dEnum('Font', 'Legacy'), LineHeight: 1,
+  TextStrokeTransparency: 1, TextStrokeColor3: dColor(0, 0, 0),
 };
 const LAYER_GUI_DEFAULTS = {
   Enabled: true, ResetOnSpawn: true,
@@ -625,20 +630,23 @@ const CLASS_DEFAULTS = {
   Frame: { Style: dEnum('FrameStyle', 'Custom') },
   TextLabel: { ...TEXT_DEFAULTS },
   TextButton: {
-    ...TEXT_DEFAULTS, Active: true, AutoButtonColor: true,
+    ...TEXT_DEFAULTS, Active: true, AutoButtonColor: true, Modal: false,
     Style: dEnum('ButtonStyle', 'Custom'),
   },
   TextBox: {
     ...TEXT_DEFAULTS, Active: true, PlaceholderText: '',
-    ClearTextOnFocus: true,
+    PlaceholderColor3: GREY, ClearTextOnFocus: true,
+    MultiLine: false, TextEditable: true,
   },
   ImageLabel: {
     Image: '', ImageColor3: WHITE, ImageTransparency: 0,
     ScaleType: dEnum('ScaleType', 'Stretch'),
+    SliceScale: 1, TileSize: dUDim2(1, 0, 1, 0),
   },
   ImageButton: {
     Image: '', ImageColor3: WHITE, ImageTransparency: 0,
     ScaleType: dEnum('ScaleType', 'Stretch'), Active: true,
+    SliceScale: 1, TileSize: dUDim2(1, 0, 1, 0),
     AutoButtonColor: true, Style: dEnum('ButtonStyle', 'Custom'),
   },
   UICorner: { CornerRadius: dUDim(0, 8) },
@@ -656,7 +664,7 @@ const CLASS_DEFAULTS = {
     Padding: dUDim(0, 0),
     HorizontalAlignment: dEnum('HorizontalAlignment', 'Left'),
     VerticalAlignment: dEnum('VerticalAlignment', 'Top'),
-    SortOrder: dEnum('SortOrder', 'Name'),
+    SortOrder: dEnum('SortOrder', 'Name'), Wraps: false,
   },
   UIGridLayout: {
     CellSize: dUDim2(0, 100, 0, 100),
@@ -665,7 +673,40 @@ const CLASS_DEFAULTS = {
     HorizontalAlignment: dEnum('HorizontalAlignment', 'Left'),
     VerticalAlignment: dEnum('VerticalAlignment', 'Top'),
     SortOrder: dEnum('SortOrder', 'Name'),
+    FillDirectionMaxCells: 0,
+    StartCorner: dEnum('StartCorner', 'TopLeft'),
   },
+  UIGradient: {
+    Color: {
+      $type: 'ColorSequence',
+      value: [[0, [1, 1, 1]], [1, [1, 1, 1]]],
+    },
+    Transparency: {
+      $type: 'NumberSequence',
+      value: [[0, 0, 0], [1, 0, 0]],
+    },
+    Rotation: 0, Enabled: true, Offset: dV2(0, 0),
+  },
+  UIScale: { Scale: 1 },
+  CanvasGroup: {
+    ClipsDescendants: true, GroupTransparency: 0, GroupColor3: WHITE,
+  },
+  ScrollingFrame: {
+    ClipsDescendants: true, CanvasSize: dUDim2(0, 0, 2, 0),
+    CanvasPosition: dV2(0, 0), ScrollBarThickness: 12,
+    ScrollingEnabled: true,
+    AutomaticCanvasSize: dEnum('AutomaticSize', 'None'),
+  },
+  UIAspectRatioConstraint: {
+    AspectRatio: 1,
+    AspectType: dEnum('AspectType', 'FitWithinMaxSize'),
+    DominantAxis: dEnum('DominantAxis', 'Width'),
+  },
+  UISizeConstraint: {
+    MaxSize: { $type: 'Vector2', value: [Infinity, Infinity] },
+    MinSize: dV2(0, 0),
+  },
+  UITextSizeConstraint: { MaxTextSize: 100, MinTextSize: 1 },
   Script: {
     Disabled: false, RunContext: dEnum('RunContext', 'Legacy'),
   },
@@ -688,13 +729,13 @@ const CLASS_DEFAULTS = {
     // jadi nilai finite yang hilang selalu error.
     MaxDistance: { $type: 'NonFinite', value: 'Infinity' },
     AlwaysOnTop: false, LightInfluence: 0, Brightness: 1,
-    ClipsDescendants: false, Active: false,
+    ClipsDescendants: false, Active: false, Adornee: dRefNull(),
   },
   SurfaceGui: {
     Face: dEnum('NormalId', 'Front'), CanvasSize: dV2(800, 600),
     AlwaysOnTop: false, LightInfluence: 0, PixelsPerStud: 50,
     Brightness: 1, ClipsDescendants: false, Active: true,
-    MaxDistance: 0,
+    MaxDistance: 0, Adornee: dRefNull(),
   },
   WeldConstraint: { Part0: dRefNull(), Part1: dRefNull() },
   Weld: {

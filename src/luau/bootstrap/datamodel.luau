@@ -26,6 +26,16 @@
 
 local CONTEXT_NAME = "__RBXL_CONTEXT_NAME__"
 local BUNDLE = __RBXL_BUNDLE_LITERAL__
+-- V9: ukuran viewport GUI host sebenarnya (px CSS view player),
+-- disematkan TS saat bootstrap dan diperbarui dispatch
+-- setGuiViewport saat resize. AbsoluteSize/AbsolutePosition dan
+-- Camera.ViewportSize membaca nilai ini — bukan asumsi 1280x720
+-- lama yang membuat layout offset-pixel Desa (MAIN) keluar layar
+-- pada view 960x526.
+local GUI_VIEWPORT = {
+	x = __RBXL_GUI_VIEWPORT_W__,
+	y = __RBXL_GUI_VIEWPORT_H__,
+}
 
 local SignalClass = Signal
 local SchedulerLib = Scheduler
@@ -276,6 +286,11 @@ local ENUM_SUBSET = {
 	SortOrder = { Name = 0, Custom = 1, LayoutOrder = 2 },
 	ZIndexBehavior = { Sibling = 0, Global = 1 },
 	ApplyStrokeMode = { Contextual = 0, Border = 1 },
+	AspectType = { FitWithinMaxSize = 0, ScaleWithParentSize = 1 },
+	DominantAxis = { Width = 0, Height = 1 },
+	SizeConstraint = { RelativeXY = 0, RelativeXX = 1, RelativeYY = 2 },
+	FrameStyle = { Custom = 0, ChatBlue = 1, RobloxSquare = 2,
+		RobloxRound = 3, ChatGreen = 4, ChatRed = 5, DropShadow = 6 },
 	StartCorner = { TopLeft = 0, TopRight = 1, BottomLeft = 2, BottomRight = 3 },
 	ProximityPromptExclusivity = { OnePerButton = 0, OneGlobally = 1, AlwaysShow = 2 },
 	ProximityPromptStyle = { Default = 0, Custom = 1 },
@@ -1046,10 +1061,13 @@ local PROPERTY_SCHEMA = {
 	Frame = {
 		Style = P("Enum", TV("Enum", { enum = "FrameStyle", name = "Custom" })),
 	},
+	GuiButton = {
+		Active = P("boolean", true),
+	},
 	TextLabel = {
 		Text = P("string", "Label"),
 		TextColor3 = P("Color3", TV("Color3", { 0, 0, 0 })),
-		TextSize = P("number", 14),
+		TextSize = P("number", 8),
 		Font = P("Enum", TV("Enum", { enum = "Font", name = "Legacy" })),
 		TextScaled = P("boolean", false),
 		TextWrapped = P("boolean", false),
@@ -1064,7 +1082,7 @@ local PROPERTY_SCHEMA = {
 	TextButton = {
 		Text = P("string", "Button"),
 		TextColor3 = P("Color3", TV("Color3", { 0, 0, 0 })),
-		TextSize = P("number", 14),
+		TextSize = P("number", 8),
 		Font = P("Enum", TV("Enum", { enum = "Font", name = "Legacy" })),
 		TextScaled = P("boolean", false),
 		TextWrapped = P("boolean", false),
@@ -1081,9 +1099,21 @@ local PROPERTY_SCHEMA = {
 	TextBox = {
 		Text = P("string", ""),
 		PlaceholderText = P("string", ""),
+		PlaceholderColor3 = P("Color3",
+			TV("Color3", { 0.639216, 0.635294, 0.647059 })),
 		TextColor3 = P("Color3", TV("Color3", { 0, 0, 0 })),
-		TextSize = P("number", 14),
+		TextSize = P("number", 8),
 		Font = P("Enum", TV("Enum", { enum = "Font", name = "Legacy" })),
+		TextScaled = P("boolean", false),
+		TextWrapped = P("boolean", false),
+		TextXAlignment = P("Enum", TV("Enum", { enum = "TextXAlignment", name = "Center" })),
+		TextYAlignment = P("Enum", TV("Enum", { enum = "TextYAlignment", name = "Center" })),
+		RichText = P("boolean", false),
+		LineHeight = P("number", 1),
+		TextTransparency = P("number", 0),
+		TextStrokeTransparency = P("number", 1),
+		TextStrokeColor3 = P("Color3", TV("Color3", { 0, 0, 0 })),
+		Active = P("boolean", true),
 		ClearTextOnFocus = P("boolean", true),
 		MultiLine = P("boolean", false),
 		TextEditable = P("boolean", true),
@@ -1093,19 +1123,26 @@ local PROPERTY_SCHEMA = {
 		ImageColor3 = P("Color3", TV("Color3", { 1, 1, 1 })),
 		ImageTransparency = P("number", 0),
 		ScaleType = P("Enum", TV("Enum", { enum = "ScaleType", name = "Stretch" })),
+		SliceScale = P("number", 1),
+		TileSize = P("UDim2", TV("UDim2", { 1, 0, 1, 0 })),
 	},
 	ImageButton = {
 		Image = P("string", ""),
 		ImageColor3 = P("Color3", TV("Color3", { 1, 1, 1 })),
 		ImageTransparency = P("number", 0),
+		ScaleType = P("Enum", TV("Enum", { enum = "ScaleType", name = "Stretch" })),
+		SliceScale = P("number", 1),
+		TileSize = P("UDim2", TV("UDim2", { 1, 0, 1, 0 })),
 		AutoButtonColor = P("boolean", true),
+	},
+	LayerCollector = {
+		ZIndexBehavior = P("Enum", TV("Enum", { enum = "ZIndexBehavior", name = "Global" })),
 	},
 	ScreenGui = {
 		Enabled = P("boolean", true),
 		ResetOnSpawn = P("boolean", true),
 		DisplayOrder = P("number", 0),
 		IgnoreGuiInset = P("boolean", false),
-		ZIndexBehavior = P("Enum", TV("Enum", { enum = "ZIndexBehavior", name = "Sibling" })),
 	},
 	BillboardGui = {
 		Enabled = P("boolean", true),
@@ -1115,7 +1152,7 @@ local PROPERTY_SCHEMA = {
 		StudsOffset = P("Vector3", TV("Vector3", { 0, 0, 0 })),
 		MaxDistance = P("number", 0),
 		Adornee = P("Ref", nil),
-		LightInfluence = P("number", 1),
+		LightInfluence = P("number", 0),
 	},
 	SurfaceGui = {
 		Enabled = P("boolean", true),
@@ -1126,13 +1163,14 @@ local PROPERTY_SCHEMA = {
 		CanvasSize = P("Vector2", TV("Vector2", { 0, 0 })),
 		PixelsPerStud = P("number", 50),
 		Adornee = P("Ref", nil),
-		LightInfluence = P("number", 1),
+		LightInfluence = P("number", 0),
 		MaxDistance = P("number", 0),
 	},
 	UICorner = {
 		CornerRadius = P("UDim", TV("UDim", { 0, 8 })),
 	},
 	UIStroke = {
+		Enabled = P("boolean", true),
 		Color = P("Color3", TV("Color3", { 0, 0, 0 })),
 		Thickness = P("number", 1),
 		Transparency = P("number", 0),
@@ -1146,17 +1184,18 @@ local PROPERTY_SCHEMA = {
 	},
 	UIListLayout = {
 		FillDirection = P("Enum", TV("Enum", { enum = "FillDirection", name = "Vertical" })),
-		HorizontalAlignment = P("Enum", TV("Enum", { enum = "HorizontalAlignment", name = "Center" })),
+		HorizontalAlignment = P("Enum", TV("Enum", { enum = "HorizontalAlignment", name = "Left" })),
 		VerticalAlignment = P("Enum", TV("Enum", { enum = "VerticalAlignment", name = "Top" })),
+		Wraps = P("boolean", false),
 		Padding = P("UDim", TV("UDim", { 0, 0 })),
-		SortOrder = P("Enum", TV("Enum", { enum = "SortOrder", name = "LayoutOrder" })),
+		SortOrder = P("Enum", TV("Enum", { enum = "SortOrder", name = "Name" })),
 	},
 	UIGridLayout = {
 		CellSize = P("UDim2", TV("UDim2", { 0, 100, 0, 100 })),
 		CellPadding = P("UDim2", TV("UDim2", { 0, 5, 0, 5 })),
 		FillDirectionMaxCells = P("number", 0),
 		FillDirection = P("Enum", TV("Enum", { enum = "FillDirection", name = "Horizontal" })),
-		SortOrder = P("Enum", TV("Enum", { enum = "SortOrder", name = "LayoutOrder" })),
+		SortOrder = P("Enum", TV("Enum", { enum = "SortOrder", name = "Name" })),
 		StartCorner = P("Enum", TV("Enum", { enum = "StartCorner", name = "TopLeft" })),
 		HorizontalAlignment = P("Enum", TV("Enum", { enum = "HorizontalAlignment", name = "Left" })),
 		VerticalAlignment = P("Enum", TV("Enum", { enum = "VerticalAlignment", name = "Top" })),
@@ -1319,11 +1358,30 @@ local PROPERTY_SCHEMA = {
 		Scale = P("number", 1),
 	},
 	CanvasGroup = {
+		ClipsDescendants = P("boolean", true),
 		GroupTransparency = P("number", 0),
 		GroupColor3 = P("Color3", TV("Color3", { 1, 1, 1 })),
 	},
+	UIAspectRatioConstraint = {
+		AspectRatio = P("number", 1),
+		AspectType = P("Enum",
+			TV("Enum", { enum = "AspectType", name = "FitWithinMaxSize" })),
+		DominantAxis = P("Enum",
+			TV("Enum", { enum = "DominantAxis", name = "Width" })),
+	},
+	UISizeConstraint = {
+		-- MaxSize default Roblox = (inf, inf); JSON snapshot/DomHud
+		-- memperlakukan nilai sangat besar sebagai tak terbatas.
+		MaxSize = P("Vector2", TV("Vector2", { 1e9, 1e9 })),
+		MinSize = P("Vector2", TV("Vector2", { 0, 0 })),
+	},
+	UITextSizeConstraint = {
+		MaxTextSize = P("number", 100),
+		MinTextSize = P("number", 1),
+	},
 	ScrollingFrame = {
-		CanvasSize = P("UDim2", TV("UDim2", { 0, 0, 0, 0 })),
+		ClipsDescendants = P("boolean", true),
+		CanvasSize = P("UDim2", TV("UDim2", { 0, 0, 2, 0 })),
 		CanvasPosition = P("Vector2", TV("Vector2", { 0, 0 })),
 		ScrollBarThickness = P("number", 12),
 		ScrollingEnabled = P("boolean", true),
@@ -1404,6 +1462,23 @@ local function registerLiveRecord(record)
 	end
 end
 local proxyToRecord = {}
+-- V9 replikasi server->client: record yang berubah sejak drain
+-- terakhir (property/parent/name/atribut/tag/destroy). Drain di
+-- konteks server menyaring ancestry yang tereplikasi Roblox
+-- (Workspace/ReplicatedStorage/ReplicatedFirst/Lighting/PlayerGui)
+-- dan host menerapkannya ke konteks client sebelum client step.
+-- Tanpa ini RemoteEvent/Folder yang dibuat server runtime
+-- (KebunAction/KebunState) tidak pernah terlihat client dan
+-- LocalScript macet di WaitForChild — HUD Kebun hilang total.
+-- Satu tabel state (bukan banyak local): chunk bootstrap dekat
+-- limit 200 local register Luau.
+local replicationState = { set = {}, order = {}, ids = {} }
+function replicationState.mark(record)
+	if CONTEXT_NAME ~= "server" then return end
+	if replicationState.set[record] then return end
+	replicationState.set[record] = true
+	table.insert(replicationState.order, record)
+end
 local liveCount = 0
 local runtimeCounter = 0
 -- Id runtime ter-namespace per konteks (Dot PR#10 B2):
@@ -1597,6 +1672,8 @@ local GUI_CLASSES = {
 	CanvasGroup = true, UICorner = true, UIStroke = true,
 	UIPadding = true, UIListLayout = true, UIGridLayout = true,
 	UIGradient = true, UIScale = true,
+	UIAspectRatioConstraint = true, UISizeConstraint = true,
+	UITextSizeConstraint = true, ViewportFrame = true,
 }
 local function isGuiClass(className)
 	return GUI_CLASSES[className] == true
@@ -1742,12 +1819,14 @@ local function setPropertyValue(record, key, value)
 		record.properties.CFrame = cf
 		record.properties.Position = typedField(typedData[cf], "Position")
 		markDirty(record, key)
+		replicationState.mark(record)
 		firePropertyChanged(record, "CFrame", cf)
 		firePropertyChanged(record, "Position", record.properties.Position)
 		return
 	end
 	record.properties[key] = value
 	markDirty(record, key)
+	replicationState.mark(record)
 	firePropertyChanged(record, key, value)
 	if (key == "Size" or key == "Position" or key == "AnchorPoint")
 		and isGuiClass(record.className) then
@@ -1857,8 +1936,10 @@ setParent = function(record, newParent)
 	-- menambah/mencabut collider saat ancestor pindah masuk/keluar
 	-- Workspace (Dot PR#8 B2), bukan hanya record yang di-reparent.
 	markDirty(record, "Parent")
+	replicationState.mark(record)
 	for _, descendant in descendantsOf(record) do
 		markDirty(descendant, "Parent")
+		replicationState.mark(descendant)
 	end
 end
 
@@ -1881,6 +1962,7 @@ local function addTag(record, tag)
 	record.tags[tag] = true
 	table.insert(record.tagsList, tag)
 	registerTag(record, tag)
+	replicationState.mark(record)
 	local signal = tagAddedSignals[tag]
 	if signal ~= nil then
 		signal:Fire(record.proxy)
@@ -1902,6 +1984,7 @@ local function removeTag(record, tag)
 	if set ~= nil then
 		set[record] = nil
 	end
+	replicationState.mark(record)
 	local signal = tagRemovedSignals[tag]
 	if signal ~= nil then
 		signal:Fire(record.proxy)
@@ -1960,6 +2043,7 @@ destroyRecord = function(record)
 		end
 	end
 	record.destroyed = true
+	replicationState.mark(record)
 	promptRecords[record] = nil
 	worldGuiRecords[record] = nil
 	record.parentLocked = true
@@ -2593,11 +2677,12 @@ local function raycastWorkspace(record, origin, direction, params)
 	}
 end
 
--- AbsoluteSize/AbsolutePosition terhitung (T11): UDim2 terhadap
--- parent GUI, akar ScreenGui = viewport asumsi 1280x720 (ukuran
--- canvas host tidak diketahui shim; layout script Desa memakai
--- AbsoluteSize hanya untuk skala proporsional).
-local GUI_VIEWPORT = { x = 1280, y = 720 }
+-- AbsoluteSize/AbsolutePosition terhitung (T11, V9 viewport host
+-- sebenarnya): UDim2 terhadap parent GUI, akar ScreenGui =
+-- GUI_VIEWPORT (ukuran view player px CSS, diperbarui host saat
+-- resize). Layout offset-pixel script (Desa MAIN di
+-- UDim2.new(0, W/2, 0, rowY) dari AbsoluteSize) hanya benar bila
+-- viewport ini sama dengan view yang dirender DomHud.
 local function isGuiContainer(record)
 	return record ~= nil and (isAClass(record.className, "GuiObject")
 		or record.className == "ScreenGui"
@@ -2606,6 +2691,9 @@ local function isGuiContainer(record)
 end
 local absoluteSizeOf
 absoluteSizeOf = function(record)
+	if record.className == "ScreenGui" then
+		return GUI_VIEWPORT.x, GUI_VIEWPORT.y
+	end
 	local size = getPropertyValue(record, "Size")
 	local sd = size ~= nil and typedData[size] or nil
 	if sd == nil then
@@ -3525,6 +3613,7 @@ function METHODS.SetAttribute(self, name, value)
 		return
 	end
 	record.attributes[name] = value
+	replicationState.mark(record)
 	fireSignal(record, "AttributeChanged", name)
 	local signal = record.attrSignals[name]
 	if signal ~= nil then
@@ -3903,12 +3992,18 @@ makeProxy = function(record)
 				local cf = typedData[attachmentWorldCFrame(record)]
 				return makeTyped("Vector3",
 					{ x = cf.x, y = cf.y, z = cf.z })
+			elseif key == "ViewportSize"
+				and record.className == "Camera" then
+				return makeTyped("Vector2",
+					{ x = GUI_VIEWPORT.x, y = GUI_VIEWPORT.y })
 			elseif key == "AbsoluteSize"
-				and isAClass(record.className, "GuiObject") then
+				and (isAClass(record.className, "GuiObject")
+					or isAClass(record.className, "LayerCollector")) then
 				local w, h = absoluteSizeOf(record)
 				return makeTyped("Vector2", { x = w, y = h })
 			elseif key == "AbsolutePosition"
-				and isAClass(record.className, "GuiObject") then
+				and (isAClass(record.className, "GuiObject")
+					or isAClass(record.className, "LayerCollector")) then
 				local x, y = absolutePositionOf(record)
 				return makeTyped("Vector2", { x = x, y = y })
 			end
@@ -3957,6 +4052,7 @@ makeProxy = function(record)
 				end
 				record.name = value
 				markDirty(record, "Name")
+				replicationState.mark(record)
 				firePropertyChanged(record, "Name", value)
 				if record.parent ~= nil then
 					SchedulerLib._resolveChildWaiters(
@@ -4202,6 +4298,17 @@ end
 -- ScreenGui ResetOnSpawn=true di-clone ulang tiap respawn dan
 -- LocalScript-nya jalan lagi; ResetOnSpawn=false bertahan.
 -- Konteks server punya PlayerGui kosong (tidak dirender host).
+-- V9: CurrentCamera selalu ada (Roblox); ViewportSize-nya =
+-- viewport GUI host. Kamera render Three tetap milik host —
+-- record ini hanya permukaan API Luau (FieldOfView dsb tersimpan,
+-- tidak menggerakkan renderer; dicatat ADR-0028).
+do
+	local cameraRecord = newRecord("camera:local", "Camera", "Camera")
+	cameraRecord.parent = serviceRecords.Workspace
+	table.insert(serviceRecords.Workspace.children, cameraRecord)
+	serviceRecords.Workspace.properties.CurrentCamera = cameraRecord.proxy
+end
+
 local playerGuiRecord = newRecord("player:local/playergui", "PlayerGui", "PlayerGui")
 playerGuiRecord.parent = playerRecord
 table.insert(playerRecord.children, playerGuiRecord)
@@ -4321,26 +4428,36 @@ end
 -- snapshot Desa 1,46MB -> jauh lebih kecil; props lain tetap
 -- hidup di Luau, hanya tidak dikirim ke host DOM).
 local GUI_SNAPSHOT_PROPS = {
-	Active = true, AlwaysOnTop = true, AnchorPoint = true, CanvasSize = true,
+	Active = true, AlwaysOnTop = true, AnchorPoint = true,
+	ApplyStrokeMode = true, AspectRatio = true, AspectType = true,
+	AutomaticCanvasSize = true, AutomaticSize = true,
 	BackgroundColor3 = true, BackgroundTransparency = true,
 	BorderColor3 = true, BorderSizePixel = true,
+	CanvasPosition = true, CanvasSize = true,
 	CellPadding = true, CellSize = true, ClipsDescendants = true,
 	Color = true, CornerRadius = true, DisplayOrder = true,
-	Enabled = true, Face = true, FillDirection = true,
-	FillDirectionMaxCells = true, Font = true,
-	GroupTransparency = true, HorizontalAlignment = true,
+	DominantAxis = true, Enabled = true, Face = true,
+	FillDirection = true, FillDirectionMaxCells = true, Font = true,
+	GroupColor3 = true, GroupTransparency = true,
+	HorizontalAlignment = true, IgnoreGuiInset = true,
 	Image = true, ImageColor3 = true, ImageTransparency = true,
 	LayoutOrder = true, LineHeight = true, MaxDistance = true,
+	MaxSize = true, MaxTextSize = true, MinSize = true,
+	MinTextSize = true, Offset = true,
 	Padding = true, PaddingBottom = true, PaddingLeft = true, PixelsPerStud = true,
-	PaddingRight = true, PaddingTop = true, Position = true,
-	Rotation = true, Scale = true, ScaleType = true, Size = true,
-	SortOrder = true, StudsOffset = true, Text = true,
-	TextColor3 = true, TextScaled = true, TextSize = true,
+	PaddingRight = true, PaddingTop = true, PlaceholderColor3 = true,
+	PlaceholderText = true, Position = true, RichText = true,
+	Rotation = true, Scale = true, ScaleType = true,
+	ScrollBarThickness = true, ScrollingEnabled = true,
+	Size = true, SizeConstraint = true, SliceScale = true,
+	SortOrder = true, StartCorner = true, StudsOffset = true,
+	Text = true, TextColor3 = true, TextScaled = true, TextSize = true,
 	TextStrokeColor3 = true, TextStrokeTransparency = true,
 	TextTransparency = true, TextWrapped = true,
 	TextXAlignment = true, TextYAlignment = true,
-	Thickness = true, Transparency = true,
-	VerticalAlignment = true, Visible = true, ZIndex = true,
+	Thickness = true, TileSize = true, Transparency = true,
+	VerticalAlignment = true, Visible = true, Wraps = true,
+	ZIndex = true, ZIndexBehavior = true,
 }
 
 local function guiNode(record)
@@ -4438,6 +4555,297 @@ local function guiSnapshotJson()
 		screen = jsonArray(screen), world = jsonArray(world),
 	})
 end
+
+-- Replikasi server->client (V9) -----------------------------------
+-- Semantik Roblox subset single-player: instance di bawah
+-- Workspace/ReplicatedStorage/ReplicatedFirst/Lighting/PlayerGui
+-- milik server terlihat client; ServerStorage/ServerScriptService/
+-- StarterGui/StarterPlayer tidak. Character/player/camera punya
+-- id sama di kedua konteks dan disinkronkan host terpisah, jadi
+-- subtree-nya dikecualikan (kecuali isi PlayerGui).
+do
+local REPLICABLE_ROOTS = {
+	Workspace = true, ReplicatedStorage = true,
+	ReplicatedFirst = true, Lighting = true,
+}
+local function isReplicable(record)
+	if record.destroyed or record == gameRecord
+		or record == playerRecord or record == playerGuiRecord
+		or record.id == "camera:local" then
+		return false
+	end
+	local cursor = record.parent
+	while cursor ~= nil do
+		if cursor == characterRecord then
+			return false
+		end
+		if cursor == playerGuiRecord then
+			return true
+		end
+		if REPLICABLE_ROOTS[cursor.className]
+			and cursor.parent == gameRecord then
+			return true
+		end
+		cursor = cursor.parent
+	end
+	return false
+end
+
+-- Encode nilai property/atribut ke format typed bundle supaya
+-- decodeTyped di konteks penerima bisa merekonstruksinya persis.
+local function encodeTypedValue(value)
+	if value == nil then
+		return { __nil = true }
+	end
+	local t = type(value)
+	if t == "boolean" or t == "number" or t == "string" then
+		return value
+	end
+	if t ~= "table" then
+		return nil
+	end
+	local target = proxyToRecord[value]
+	if target ~= nil then
+		return { ["$type"] = "Ref", value = target.id }
+	end
+	local data = typedData[value]
+	if data == nil then
+		return nil
+	end
+	local kind = data.kind
+	if kind == "Vector3" then
+		return { ["$type"] = kind,
+			value = jsonArray({ data.x, data.y, data.z }) }
+	elseif kind == "Vector2" then
+		return { ["$type"] = kind, value = jsonArray({ data.x, data.y }) }
+	elseif kind == "Color3" then
+		return { ["$type"] = kind,
+			value = jsonArray({ data.r, data.g, data.b }) }
+	elseif kind == "UDim" then
+		return { ["$type"] = kind,
+			value = jsonArray({ data.scale, data.offset }) }
+	elseif kind == "UDim2" then
+		return { ["$type"] = kind,
+			value = jsonArray({ data.xs, data.xo, data.ys, data.yo }) }
+	elseif kind == "CFrame" then
+		return { ["$type"] = kind, value = {
+			position = jsonArray({ data.x, data.y, data.z }),
+			rotation = jsonArray(table.clone(data.r)) } }
+	elseif kind == "EnumItem" then
+		return { ["$type"] = "Enum",
+			value = { enum = data.enumName, name = data.name } }
+	elseif kind == "BrickColor" then
+		return { ["$type"] = kind, value = data.number }
+	elseif kind == "NumberRange" then
+		return { ["$type"] = kind, value = { min = data.min, max = data.max } }
+	elseif kind == "Rect" then
+		return { ["$type"] = kind, value = {
+			min = jsonArray({ data.minx, data.miny }),
+			max = jsonArray({ data.maxx, data.maxy }) } }
+	elseif kind == "ColorSequence" then
+		local keypoints = {}
+		for _, keypoint in data.keypoints do
+			local kp = typedData[keypoint]
+			local color = typedData[kp.value]
+			table.insert(keypoints, jsonArray({
+				kp.time, jsonArray({ color.r, color.g, color.b }) }))
+		end
+		return { ["$type"] = kind, value = jsonArray(keypoints) }
+	elseif kind == "NumberSequence" then
+		local keypoints = {}
+		for _, keypoint in data.keypoints do
+			local kp = typedData[keypoint]
+			table.insert(keypoints, jsonArray({
+				kp.time, kp.value, kp.envelope or 0 }))
+		end
+		return { ["$type"] = kind, value = jsonArray(keypoints) }
+	end
+	return nil
+end
+
+local function replicationDepth(record)
+	local depth = 0
+	local cursor = record.parent
+	while cursor ~= nil do
+		depth += 1
+		cursor = cursor.parent
+	end
+	return depth
+end
+
+-- Drain perubahan server -> JSON entry upsert/remove. Upsert
+-- membawa property berskema penuh (nilai efektif termasuk
+-- default) + atribut + tag; remove untuk instance yang pernah
+-- terkirim lalu destroy / keluar root tereplikasi.
+function replicationState.drain()
+	if CONTEXT_NAME ~= "server" then
+		return "[]"
+	end
+	local records = replicationState.order
+	replicationState.set, replicationState.order = {}, {}
+	table.sort(records, function(a, b)
+		return replicationDepth(a) < replicationDepth(b)
+	end)
+	local entries = {}
+	for _, record in records do
+		if isReplicable(record) then
+			local props = {}
+			for key in schemaFor(record.className) do
+				local encoded = encodeTypedValue(
+					getPropertyValue(record, key))
+				if encoded ~= nil then
+					props[key] = encoded
+				end
+			end
+			-- Property bundle di luar skema ikut menyeberang.
+			for key, value in record.properties do
+				if props[key] == nil then
+					local encoded = encodeTypedValue(value)
+					if encoded ~= nil then
+						props[key] = encoded
+					end
+				end
+			end
+			local attributes = {}
+			for key, value in record.attributes do
+				local encoded = encodeTypedValue(value)
+				if encoded ~= nil then
+					attributes[key] = encoded
+				end
+			end
+			replicationState.ids[record.id] = true
+			table.insert(entries, {
+				id = record.id, className = record.className,
+				name = record.name,
+				parentId = record.parent and record.parent.id or nil,
+				props = props, attributes = attributes,
+				tags = jsonArray(table.clone(record.tagsList)),
+			})
+		elseif replicationState.ids[record.id] then
+			replicationState.ids[record.id] = nil
+			table.insert(entries, { id = record.id, remove = true })
+		end
+	end
+	return jsonEncodePlain(jsonArray(entries))
+end
+
+-- Terapkan entry replikasi di client: buat record baru (parent
+-- terakhir supaya ChildAdded/WaitForChild melihat props final)
+-- atau perbarui salinan yang ada (bundle/replikasi sebelumnya)
+-- dengan sinyal property/ancestry seperti mutasi lokal.
+function replicationState.apply(json)
+	local entries = stripJsonMarkers(jsonDecode(json))
+	local applied = 0
+	local pendingRefs = {}
+	local function decodeValue(encoded)
+		if type(encoded) == "table" and encoded.__nil then
+			return nil, true
+		end
+		local value = decodeTyped(encoded)
+		if type(value) == "table" and rawget(value, "__refId") ~= nil then
+			local target = recordsById[rawget(value, "__refId")]
+			return target and target.proxy or nil, target == nil
+		end
+		return value, false
+	end
+	for _, entry in entries do
+		if entry.remove then
+			local record = recordsById[entry.id]
+			if record ~= nil and not record.destroyed then
+				destroyRecord(record)
+				applied += 1
+			end
+		else
+			local record = recordsById[entry.id]
+			local isNew = record == nil
+			if isNew then
+				record = newRecord(entry.id, entry.className, entry.name)
+			elseif record.name ~= entry.name then
+				record.name = entry.name
+				markDirty(record, "Name")
+				firePropertyChanged(record, "Name", entry.name)
+			end
+			for key, encoded in entry.props or {} do
+				local value, unresolved = decodeValue(encoded)
+				if unresolved and type(encoded) == "table"
+					and encoded["$type"] == "Ref" then
+					table.insert(pendingRefs,
+						{ record = record, key = key, id = encoded.value })
+				end
+				if isNew then
+					record.properties[key] = value
+				else
+					local old = getPropertyValue(record, key)
+					local same = old == value
+						or (type(old) == "table" and type(value) == "table"
+							and typedKind[old] ~= nil
+							and typedEquals(old, value))
+					if not same then
+						-- Property di luar skema: tulis langsung +
+						-- sinyal, setPropertyValue akan Tier3.
+						if schemaFor(record.className)[key] ~= nil then
+							setPropertyValue(record, key, value)
+						else
+							record.properties[key] = value
+							markDirty(record, key)
+							firePropertyChanged(record, key, value)
+						end
+					end
+				end
+			end
+			for key, encoded in entry.attributes or {} do
+				local value = decodeValue(encoded)
+				if record.attributes[key] ~= value then
+					record.attributes[key] = value
+					if not isNew then
+						fireSignal(record, "AttributeChanged", key)
+						local signal = record.attrSignals[key]
+						if signal ~= nil then signal:Fire(value) end
+					end
+				end
+			end
+			if not isNew then
+				for key in record.attributes do
+					if (entry.attributes or {})[key] == nil then
+						record.attributes[key] = nil
+						fireSignal(record, "AttributeChanged", key)
+					end
+				end
+			end
+			local wantTags = {}
+			for _, tag in entry.tags or {} do
+				wantTags[tag] = true
+				if not record.tags[tag] then
+					addTag(record, tag)
+				end
+			end
+			for _, tag in table.clone(record.tagsList) do
+				if not wantTags[tag] then
+					removeTag(record, tag)
+				end
+			end
+			local parent = entry.parentId ~= nil
+				and recordsById[entry.parentId] or nil
+			if parent ~= nil and record.parent ~= parent then
+				setParent(record, parent)
+			elseif isNew and parent == nil then
+				-- Parent belum tereplikasi (seharusnya tidak terjadi
+				-- karena drain urut kedalaman): jangan bocorkan
+				-- record yatim ke tree client.
+				destroyRecord(record)
+			end
+			applied += 1
+		end
+	end
+	for _, pending in pendingRefs do
+		local target = recordsById[pending.id]
+		if target ~= nil and not pending.record.destroyed then
+			pending.record.properties[pending.key] = target.proxy
+		end
+	end
+	return applied
+end
+end -- do replikasi
 
 -- Drain dirty queue -> JSON untuk host bridge (sekali per frame).
 local function isCharacterPart(record)
@@ -5359,6 +5767,39 @@ return function(action, ...)
 			tagged, table.concat(serviceNames, ",")
 	elseif action == "drainDirty" then
 		return drainDirtyJson()
+	elseif action == "setGuiViewport" then
+		-- V9: host resize -> AbsoluteSize/Position + ViewportSize
+		-- sinyal fire supaya layout responsif script jalan lagi.
+		local w, h = ...
+		if type(w) ~= "number" or type(h) ~= "number"
+			or w ~= w or h ~= h or w <= 0 or h <= 0
+			or w == math.huge or h == math.huge then
+			return false
+		end
+		if GUI_VIEWPORT.x == w and GUI_VIEWPORT.y == h then
+			return false
+		end
+		GUI_VIEWPORT.x, GUI_VIEWPORT.y = w, h
+		for _, record in recordsById do
+			if isAClass(record.className, "GuiObject")
+				or isAClass(record.className, "LayerCollector") then
+				local sizeSignal = record.propSignals.AbsoluteSize
+				if sizeSignal ~= nil then sizeSignal:Fire() end
+				local posSignal = record.propSignals.AbsolutePosition
+				if posSignal ~= nil then posSignal:Fire() end
+			end
+		end
+		local camera = recordsById["camera:local"]
+		if camera ~= nil then
+			local signal = camera.propSignals.ViewportSize
+			if signal ~= nil then signal:Fire() end
+		end
+		return true
+	elseif action == "drainReplication" then
+		return replicationState.drain()
+	elseif action == "applyReplication" then
+		local json = ...
+		return replicationState.apply(json)
 	elseif action == "remoteDeliver" then
 		-- Event dari konteks lain (host bridge). Server menerima
 		-- argumen player pertama; client hanya payload.

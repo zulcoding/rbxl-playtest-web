@@ -35,7 +35,7 @@ alasan.
 | Remote | `RemoteEvent:FireServer/FireClient/FireAllClients/OnServerEvent/OnClientEvent`, `RemoteFunction:InvokeServer/InvokeClient` + OnServerInvoke/OnClientInvoke | T08 | TERBUKTI (deep-clone payload, Instance via id, siklik/function/thread ditolak, handler yield/missing/throwing; ADR-0008) |
 | Tween | `TweenService:Create` + Tween `Play`/`Pause`/`Cancel`/`Completed`/`PlaybackState`, goal number/Vector3/Vector2/CFrame/Color3/UDim/UDim2, easing subset | T08 | TERBUKTI (tes tween konflik/destroy/restart T08) |
 | Interaksi | `ProximityPrompt` (Enabled, ActionText/ObjectText, HoldDuration, MaxActivationDistance, RequiresLineOfSight, KeyboardKeyCode, ClickablePrompt, Exclusivity, `Triggered`/`TriggerEnded`/`PromptButtonHoldBegan`/`Ended`), `BasePart.Touched`/`TouchEnded` | T08, T10 | TERBUKTI (T10 overlay HTML jarak/LOS/E/klik/hold/reset/repeat, Touched hysteresis tepi + CanCollide=false; ADR-0010) |
-| GUI | ScreenGui: Frame, TextLabel, TextButton, ImageLabel (lokal/placeholder), UICorner, UIStroke, UIPadding, UIListLayout/UIGridLayout dasar, `Visible`, `Text`, klik, UIGradient, UIScale, CanvasGroup (opacity), ScrollingFrame minimal, TextStroke, Font FredokaOne fallback | T09, T11 | TERBUKTI (T09: PlayerGui clone StarterGui, snapshot+dirty reaktif, klik Down/Up/Click/Activated, tween, XSS textContent; T11 gradient/group/scale/stroke DOM) |
+| GUI | ScreenGui: Frame, TextLabel, TextButton, TextBox, ImageLabel/ImageButton (lokal/placeholder), UICorner, UIStroke (Enabled/ApplyStrokeMode), UIPadding, UIListLayout (Wraps)/UIGridLayout (StartCorner), AutomaticSize, UIAspectRatioConstraint/UISizeConstraint/UITextSizeConstraint, `Visible`, `Text`, RichText subset, klik, UIGradient (+Offset), UIScale, CanvasGroup (opacity), ScrollingFrame (CanvasSize/AutomaticCanvasSize), TextStroke outline, Font display tebal, `AbsoluteSize/AbsolutePosition` viewport host + `Camera.ViewportSize` | T09, T11, V9 | TERBUKTI (T09: PlayerGui clone StarterGui, snapshot+dirty reaktif, klik Down/Up/Click/Activated, tween, XSS textContent; T11 gradient/group/scale/stroke DOM; V9 viewport sebenarnya, border transparan, RichText span textContent, tes hud-parity) |
 | GUI label | BillboardGui/SurfaceGui sebagai proyeksi label HTML sederhana (teks terbaca, bukan paritas piksel) | T09, T11 | TERBUKTI (T09 proyeksi kamera, belakang/MaxDistance sembunyi; T11 Desa 55 label warung/quest terbaca) |
 | World | SpawnLocation spawn/respawn, `CanCollide` AABB, Transparency/Color/Material proxy, dirty Luau -> Three+AABB sekali/frame, Model/BasePart `PivotTo`/`GetPivot`/`WorldPivot`/`MoveTo`/`GetBoundingBox`, `LocalTransparencyModifier`, DescendantAdded/Removing subtree | T04–T08, T11 | TERBUKTI (T04–T06 renderer/controller, T08 dirty flush + teleport/WalkSpeed bridge; T11 pivot/bounding/LTM, instancing 8871 part) |
 | Bindable | `BindableEvent:Fire`/`Event`, `BindableFunction:Invoke`/`OnInvoke` | T11 | TERBUKTI (tes T11) |
@@ -65,8 +65,10 @@ fail-loud Tier 3 berlabel.
 
 Semua yang tidak tercantum di Tier 1/2, termasuk secara eksplisit:
 
-- Multiplayer/replikasi (`Players.PlayerAdded` untuk pemain lain,
-  `ReplicatedFirst` networking, dsb.)
+- Multiplayer (`Players.PlayerAdded` untuk pemain lain, networking
+  antar pemain). Replikasi single-player server->client subset
+  (Workspace/ReplicatedStorage/ReplicatedFirst/Lighting/PlayerGui,
+  V9 ADR-0028) adalah Tier 1; di luar subset itu fail-loud.
 - Smooth Terrain voxel API (`Terrain:ReadVoxels/WriteVoxels/FillBlock`
   dan kawan-kawan) — terrain hanya proxy render.
 - Fisika rigidbody/constraints (`BodyVelocity`, `HingeConstraint`,

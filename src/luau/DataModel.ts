@@ -51,6 +51,14 @@ export interface DataModelOptions {
   hostFunctions?: Record<string, HostFunction>;
   onOutput?: OutputSink;
   onTelemetry?: (entry: TelemetryEntry) => void;
+  /**
+   * Ukuran viewport GUI host (px CSS view player) untuk
+   * AbsoluteSize/AbsolutePosition/Camera.ViewportSize (V9).
+   * Default 1280x720 hanya untuk tes/headless tanpa view;
+   * player selalu mengoper ukuran view sebenarnya dan
+   * memperbaruinya lewat setGuiViewport saat resize.
+   */
+  guiViewport?: { width: number; height: number };
 }
 
 /** Script bundle yang gagal compile (T11 isolasi per-script). */
@@ -230,6 +238,10 @@ export async function dispatchPromptTrigger(
     }
     return ok;
   }
+  // Salinan client harus mutakhir sebelum revalidasi (V9):
+  // prompt yang server kembalikan ke Workspace di antara frame
+  // tereplikasi dulu, bukan ditolak dari salinan basi.
+  await contexts.syncReplication();
   const ok = await contexts.server.firePrompt(instanceId);
   if (!ok) return false;
   // TriggerEnded hanya ke konteks yang Triggered-nya benar-benar
@@ -354,7 +366,12 @@ function scriptChunk(source: string): string {
 export function buildDataModelBootstrap(
   bundle: PlaytestBundle,
   context: ContextName,
+  guiViewport: { width: number; height: number } = {
+    width: 1280, height: 720,
+  },
 ): string {
+  const width = Math.max(1, Math.round(guiViewport.width) || 1280);
+  const height = Math.max(1, Math.round(guiViewport.height) || 720);
   const bundleLiteral = luauLiteral({
     instances: bundle.instances,
     scripts: bundle.scripts.map(({ instanceId, runContext }) => ({
@@ -364,7 +381,9 @@ export function buildDataModelBootstrap(
   });
   return datamodelTemplate
     .replace('__RBXL_CONTEXT_NAME__', context)
-    .replace('__RBXL_BUNDLE_LITERAL__', bundleLiteral);
+    .replace('__RBXL_BUNDLE_LITERAL__', bundleLiteral)
+    .replace('__RBXL_GUI_VIEWPORT_W__', String(width))
+    .replace('__RBXL_GUI_VIEWPORT_H__', String(height));
 }
 
 export class DataModelContext {
@@ -438,7 +457,7 @@ export class DataModelContext {
     });
     try {
       const dispatch = await scheduler.engine.captureCallback(
-        buildDataModelBootstrap(bundle, context),
+        buildDataModelBootstrap(bundle, context, options.guiViewport),
         `datamodel-bootstrap-${context}`,
       );
       const ctx = new DataModelContext(context, scheduler, dispatch, telemetry);
@@ -538,6 +557,33 @@ export class DataModelContext {
   async drainDirty(): Promise<DirtyEntry[]> {
     const [json] = await this.#dispatch('drainDirty');
     return JSON.parse(String(json)) as DirtyEntry[];
+  }
+
+  /**
+   * Perbarui viewport GUI host (V9): AbsoluteSize/Position dan
+   * Camera.ViewportSize di Luau mengikuti ukuran view sebenarnya;
+   * sinyal GetPropertyChangedSignal("AbsoluteSize") fire.
+   */
+  async setGuiViewport(width: number, height: number): Promise<boolean> {
+    const [changed] = await this.#dispatch(
+      'setGuiViewport',
+      Math.max(1, Math.round(width)),
+      Math.max(1, Math.round(height)),
+    );
+    return changed as boolean;
+  }
+
+  /** Drain entry replikasi server->client (V9, konteks server). */
+  async drainReplication(): Promise<string> {
+    const [json] = await this.#dispatch('drainReplication');
+    return String(json);
+  }
+
+  /** Terapkan entry replikasi dari server (V9, konteks client). */
+  async applyReplication(json: string): Promise<number> {
+    if (json === '[]') return 0;
+    const [applied] = await this.#dispatch('applyReplication', json);
+    return applied as number;
   }
 
   /** Antar pesan Remote dari konteks lain ke konteks ini. */
@@ -754,9 +800,28 @@ export class PlaytestContexts {
     return { server, client };
   }
 
+  /** Viewport GUI host ke kedua konteks (V9). */
+  async setGuiViewport(width: number, height: number): Promise<void> {
+    await this.server.setGuiViewport(width, height);
+    await this.client.setGuiViewport(width, height);
+  }
+
+  /**
+   * Replikasi server->client (V9): instance runtime server
+   * (RemoteEvent/Folder/part/GUI PlayerGui) dan mutasi instance
+   * bundle di root tereplikasi terlihat client; destroy/keluar
+   * root menghapus salinan client.
+   */
+  async syncReplication(): Promise<number> {
+    return this.client.applyReplication(
+      await this.server.drainReplication(),
+    );
+  }
+
   async step(dt: number): Promise<void> {
     await this.deliverRemote();
     await this.server.step(dt);
+    await this.syncReplication();
     await this.deliverRemote();
     await this.client.step(dt);
     await this.deliverRemote();
