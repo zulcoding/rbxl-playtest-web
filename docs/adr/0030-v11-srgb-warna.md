@@ -72,6 +72,21 @@ linear (V4). Yang salah bukan konversi, tapi tiga hal lain:
   lagi membuat Glass melonjak opaque, dan Transparency/LTM
   authored di-seed ke handle supaya merge per-property tidak
   memakai nilai basi konteks lain.
+- **Fix loop 2 Dot PR#49 (88/100)**: merge registry sekarang
+  benar-benar per-`changed`. "Baru" untuk Attachment/
+  PointLight berarti belum ada state registry, bukan belum
+  ada mesh — keduanya tidak pernah punya mesh, jadi `isNew`
+  berbasis mesh selalu true dan snapshot basi konteks asal
+  (Enabled/Color/Parent/CFrame/Name) menimpa registry walau
+  key-nya tidak berubah; entry pertama tetap di-seed snapshot
+  penuh. Ancestry diproses untuk semua kelas: dirty Luau kini
+  membawa Parent/Destroyed Folder/Model/dll (sebelumnya
+  terfilter, jadi Folder yang pindah ke ServerStorage tidak
+  pernah sampai host dan lampu subtree-nya tetap menyala dari
+  ancestry basi), host hanya menulis parent bila Parent
+  benar-benar berubah, dan Model.PrimaryPart runtime ikut
+  dirty (`props.PrimaryPartId`; berubah + absen = nil)
+  sebagai jangkar lampu Model.
 - **Tidak diubah**: ACES tone mapping + exposure (fog
   pre-tonemap V2 bergantung padanya), FogColor/FogStart/FogEnd
   bundle (menerapkannya mentah memutus seam sky/fog V2 —

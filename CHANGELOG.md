@@ -26,6 +26,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   saat LTM berubah, tidak melonjak opaque). Tes color-v11
   +4 (posisi dunia/move/destroy, runtime create/update,
   dirty Luau, opacity konsisten).
+  Fix loop 2 Dot PR#49: merge registry Attachment/PointLight
+  per-`changed` sungguhan ("baru" = belum ada state registry,
+  bukan belum ada mesh) — snapshot basi Enabled/Color/Parent/
+  CFrame/Name tidak lagi menimpa registry; ancestry semua
+  kelas masuk dirty Luau (Folder/Model pindah keluar
+  Workspace mematikan lampu subtree-nya) + Model.PrimaryPart
+  runtime sebagai jangkar lampu. Tes color-v11 +4 (snapshot
+  basi, seed registry baru, ancestry ancestor, dirty Luau
+  Folder/PrimaryPart).
 
 - V10 kamera occlusion/zoom + free-cam QA (ADR-0029, issue
   #43, P1 ss-compare): occluder kamera = CanQuery +

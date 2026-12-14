@@ -1349,13 +1349,47 @@ export function applyDirtyToScene(
 ): number {
     let applied = 0;
     for (const entry of entries) {
+      // Merge per-property (Dot PR#9 loop 2 B1): props entry
+      // membawa nilai penuh konteks asal, tapi hanya key di
+      // `changed` yang boleh menimpa keadaan host — snapshot basi
+      // konteks lain tidak boleh mengembalikan nilai yang sudah
+      // berubah. Entry yang belum dikenal host di-seed dari
+      // snapshot penuh (Instance.new + Parent satu frame).
+      const changed = entry.changed ? new Set(entry.changed) : null;
+      const registry = pointLightRegistry(scene);
+      const registryKnown = registry.parents.has(entry.id)
+        || registry.attachments.has(entry.id)
+        || registry.lights.has(entry.id);
+      const registryApplies = (key: string) =>
+        changed === null || changed.has(key) || !registryKnown;
+      // Ancestry registry untuk SEMUA kelas (Dot PR49 loop2):
+      // Folder/Model ancestor yang pindah keluar Workspace harus
+      // memperbarui rantai parent, kalau tidak PointLight di
+      // subtree-nya dinilai dari ancestry basi. Hanya Parent yang
+      // benar-benar berubah (atau entry pertama) yang menulis;
+      // parentId snapshot basi entry lain diabaikan. Destroy
+      // tidak menulis parent (sudah nil sesudah destroy).
+      let ancestryChanged = false;
+      if (!entry.destroyed && registryApplies('Parent')) {
+        ancestryChanged = registry.parents.get(entry.id) !== entry.parentId;
+        registry.parents.set(entry.id, entry.parentId);
+        if (entry.className === 'Workspace' && !registry.workspaceId) {
+          registry.workspaceId = entry.id;
+        }
+      }
       // Entry GUI (T09) dirender DOM, bukan box proxy Three.
       // PointLight/Attachment tetap diproses walau di bawah
       // character (lampu mengikuti rig), part character dilewati.
+      // Ancestry di atas tetap berlaku untuk entry yang dilewati.
       if (entry.gui || entry.className === 'Humanoid'
         || (entry.characterPart
           && entry.className !== 'PointLight'
-          && entry.className !== 'Attachment')) continue;
+          && entry.className !== 'Attachment')) {
+        if (ancestryChanged && registry.lights.size > 0) {
+          syncPointLights(scene, objectsById);
+        }
+        continue;
+      }
       let obj = objectsById.get(entry.id);
       if (entry.destroyed) {
         // Destroy parent part/Attachment mencabut lampu di
@@ -1387,32 +1421,29 @@ export function applyDirtyToScene(
         }
         continue;
       }
-      // Merge per-property (Dot PR#9 loop 2 B1): props entry
-      // membawa nilai penuh konteks asal, tapi hanya key di
-      // `changed` yang boleh menimpa mesh — Color client saja
-      // tidak boleh mengembalikan posisi server. Mesh baru
-      // di-seed dari props penuh (entry Parent part runtime).
-      const changed = entry.changed ? new Set(entry.changed) : null;
       const isNew = !obj;
       const applies = (key: string) =>
         changed === null || changed.has(key) || isNew;
       // Attachment/PointLight runtime (V11 fix Dot PR49): update
-      // registry, bukan box proxy. Merge per-property sama seperti
-      // part: hanya key di `changed` (atau entry baru) yang menimpa.
+      // registry, bukan box proxy. "Baru" di sini berarti belum
+      // ada state registry, BUKAN belum ada mesh (Dot PR49
+      // loop2): Attachment/PointLight tidak pernah punya mesh,
+      // jadi isNew berbasis mesh selalu true dan snapshot basi
+      // Enabled/Color/Parent/CFrame/Name ikut menimpa registry
+      // walau key-nya tidak ada di `changed`.
       if (entry.className === 'Attachment' || entry.className === 'PointLight') {
-        const registry = pointLightRegistry(scene);
-        if (applies('Parent') || !registry.parents.has(entry.id)) {
-          registry.parents.set(entry.id, entry.parentId);
-        }
         if (entry.className === 'Attachment') {
           const existing = registry.attachments.get(entry.id);
+          const stateApplies = (key: string) =>
+            changed === null || changed.has(key) || !existing;
           const state: AttachmentState = existing ?? {
-            parentId: entry.parentId,
+            parentId: registry.parents.get(entry.id) ?? entry.parentId,
             localPosition: new THREE.Vector3(),
             localQuaternion: new THREE.Quaternion(),
           };
-          if (applies('Parent')) state.parentId = entry.parentId;
-          if (entry.props.CFrame && (applies('CFrame') || applies('Position') || !existing)) {
+          if (stateApplies('Parent')) state.parentId = entry.parentId;
+          if (entry.props.CFrame
+            && (stateApplies('CFrame') || stateApplies('Position'))) {
             const matrix = cframeToMatrix4(entry.props.CFrame);
             matrix.decompose(
               state.localPosition, state.localQuaternion, new THREE.Vector3());
@@ -1420,27 +1451,30 @@ export function applyDirtyToScene(
           registry.attachments.set(entry.id, state);
         } else {
           const existing = registry.lights.get(entry.id);
+          const stateApplies = (key: string) =>
+            changed === null || changed.has(key) || !existing;
           const state: PointLightState = existing ?? {
-            id: entry.id, name: entry.name, parentId: entry.parentId,
+            id: entry.id, name: entry.name,
+            parentId: registry.parents.get(entry.id) ?? entry.parentId,
             brightness: 1, range: 8, color: new THREE.Color(0xffffff),
             enabled: true, light: null,
           };
-          state.name = entry.name;
-          if (applies('Parent')) state.parentId = entry.parentId;
+          if (stateApplies('Name')) state.name = entry.name;
+          if (stateApplies('Parent')) state.parentId = entry.parentId;
           if (entry.props.Brightness !== undefined
-            && (applies('Brightness') || !existing)) {
+            && stateApplies('Brightness')) {
             state.brightness = Math.max(0, entry.props.Brightness);
           }
-          if (entry.props.Range !== undefined && (applies('Range') || !existing)) {
+          if (entry.props.Range !== undefined && stateApplies('Range')) {
             state.range = Math.max(1, entry.props.Range);
           }
-          if (entry.props.Color && (applies('Color') || !existing)) {
+          if (entry.props.Color && stateApplies('Color')) {
             state.color.setRGB(
               entry.props.Color[0], entry.props.Color[1], entry.props.Color[2],
               THREE.SRGBColorSpace);
           }
           if (entry.props.Enabled !== undefined
-            && (applies('Enabled') || !existing)) {
+            && stateApplies('Enabled')) {
             state.enabled = entry.props.Enabled;
           }
           registry.lights.set(entry.id, state);
@@ -1453,6 +1487,26 @@ export function applyDirtyToScene(
         // Bukan kelas part yang didukung (mis. ProximityPrompt
         // toggle Enabled): tidak ada mesh yang dibuat/diperbarui
         // di Three — overlay DOM yang menanganinya (Dot PR#26 P2).
+        // Ancestry/PrimaryPart registry tetap diproses: Model
+        // PrimaryPart adalah jangkar PointLight di bawahnya, dan
+        // Folder/Model yang pindah ancestry mengubah keanggotaan
+        // Workspace lampu di subtree-nya (Dot PR49 loop2).
+        let registryUpdated = ancestryChanged;
+        if (entry.className === 'Model' && registryApplies('PrimaryPart')) {
+          if (entry.props.PrimaryPartId) {
+            registryUpdated = registryUpdated
+              || registry.modelPrimaryParts.get(entry.id)
+                !== entry.props.PrimaryPartId;
+            registry.modelPrimaryParts.set(entry.id, entry.props.PrimaryPartId);
+          } else if (changed?.has('PrimaryPart')) {
+            registryUpdated = registryUpdated
+              || registry.modelPrimaryParts.delete(entry.id);
+          }
+        }
+        if (registryUpdated && registry.lights.size > 0) {
+          syncPointLights(scene, objectsById);
+          applied++;
+        }
         continue;
       }
       if (!obj) {
@@ -1645,13 +1699,13 @@ export function applyDirtyToScene(
       }
       // Lampu berjangkar part ini mengikuti move/reparent; part
       // runtime baru juga bisa jadi jangkar lampu yang entry-nya
-      // datang lebih dulu dalam batch yang sama.
-      const registry = pointLightRegistry(scene);
-      if (applies('Parent') || !registry.parents.has(entry.id)) {
-        registry.parents.set(entry.id, entry.parentId);
-      }
+      // datang lebih dulu dalam batch yang sama. Ancestry sudah
+      // ditulis di awal loop hanya bila Parent benar-benar
+      // berubah — parentId snapshot basi tidak menimpanya lagi
+      // di sini (Dot PR49 loop2).
       if (registry.lights.size > 0
-        && (isNew || applies('CFrame') || applies('Parent'))) {
+        && (isNew || ancestryChanged || changed === null
+          || changed.has('CFrame'))) {
         syncPointLights(scene, objectsById);
       }
       applied++;

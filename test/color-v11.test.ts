@@ -266,6 +266,256 @@ describe('V11 Lighting bundle', () => {
     expect(pointLights(built.scene)).toHaveLength(0);
   });
 
+  it('snapshot basi tidak menimpa registry: hanya key changed yang berlaku (Dot PR49 loop2)', () => {
+    // Attachment/PointLight tidak punya mesh di objectsById, jadi
+    // isNew berbasis mesh selalu true dan dulu semua key snapshot
+    // konteks asal (Enabled/Color/Parent/CFrame/Name basi) ikut
+    // menimpa registry walau tidak ada di `changed`.
+    const part = (id: string, x: number): BundleInstance => ({
+      id, className: 'Part', name: id, parentId: null,
+      properties: {
+        Size: { $type: 'Vector3', value: [2, 2, 2] },
+        CFrame: { $type: 'CFrame', value: { position: [x, 2, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+      },
+    });
+    const built = buildScene(bundleOf([
+      part('base-a', 0), part('base-b', 100),
+      {
+        id: 'att-a', className: 'Attachment', name: 'AttA', parentId: 'base-a',
+        properties: {
+          CFrame: { $type: 'CFrame', value: { position: [1, 2, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+        },
+      },
+      {
+        id: 'att-b', className: 'Attachment', name: 'AttB', parentId: 'base-b',
+        properties: {
+          CFrame: { $type: 'CFrame', value: { position: [0, 2, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+        },
+      },
+      {
+        id: 'lamp', className: 'PointLight', name: 'Lamp', parentId: 'att-a',
+        properties: {
+          Brightness: 1, Range: 12, Enabled: true,
+          Color: { $type: 'Color3', value: [1, 0, 0] },
+        },
+      },
+    ]));
+    const red = new THREE.Color().setRGB(1, 0, 0, THREE.SRGBColorSpace);
+    const blue = new THREE.Color().setRGB(0, 0, 1, THREE.SRGBColorSpace);
+    expect(pointLights(built.scene)).toHaveLength(1);
+    expect(pointLights(built.scene)[0]!.position.toArray()).toEqual([1, 4, 0]);
+    expect(pointLights(built.scene)[0]!.color.getHex()).toBe(red.getHex());
+
+    // Brightness saja yang berubah; snapshot membawa Enabled=false,
+    // Color biru, Parent att-b, Name basi — semua harus diabaikan.
+    const staleLamp = dirty('lamp', 'PointLight', 'att-b', {
+      Brightness: 3, Range: 99, Color: [0, 0, 1], Enabled: false,
+    }, ['Brightness']);
+    staleLamp.name = 'NamaBasi';
+    applyDirtyToScene(built.scene, built.objectsById, [staleLamp]);
+    expect(pointLights(built.scene)).toHaveLength(1);
+    expect(pointLights(built.scene)[0]!.position.toArray()).toEqual([1, 4, 0]);
+    expect(pointLights(built.scene)[0]!.color.getHex()).toBe(red.getHex());
+    expect(pointLights(built.scene)[0]!.distance).toBe(12);
+    expect(pointLights(built.scene)[0]!.intensity).toBeCloseTo(3 * 12 * 1.5);
+    expect(pointLights(built.scene)[0]!.name).toBe('__pointLight:Lamp');
+
+    // Attachment: Name saja berubah, snapshot CFrame/Parent basi
+    // tidak boleh menggeser lampu.
+    applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('att-a', 'Attachment', 'base-b', {
+        CFrame: { position: [50, 50, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+      }, ['Name']),
+    ]);
+    expect(pointLights(built.scene)[0]!.position.toArray()).toEqual([1, 4, 0]);
+
+    // Enabled=false benar-benar berubah -> mati; Color berubah saat
+    // mati (snapshot Enabled=true basi) -> tetap mati, warna baru
+    // tersimpan; Enabled=true (snapshot Color merah basi) -> nyala
+    // biru di posisi lama.
+    applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('lamp', 'PointLight', 'att-a', {
+        Brightness: 3, Range: 12, Color: [1, 0, 0], Enabled: false,
+      }, ['Enabled']),
+    ]);
+    expect(pointLights(built.scene)).toHaveLength(0);
+    applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('lamp', 'PointLight', 'att-a', {
+        Brightness: 3, Range: 12, Color: [0, 0, 1], Enabled: true,
+      }, ['Color']),
+    ]);
+    expect(pointLights(built.scene)).toHaveLength(0);
+    applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('lamp', 'PointLight', 'att-b', {
+        Brightness: 3, Range: 12, Color: [1, 0, 0], Enabled: true,
+      }, ['Enabled']),
+    ]);
+    expect(pointLights(built.scene)).toHaveLength(1);
+    expect(pointLights(built.scene)[0]!.color.getHex()).toBe(blue.getHex());
+    expect(pointLights(built.scene)[0]!.position.toArray()).toEqual([1, 4, 0]);
+
+    // Parent benar-benar berubah -> pindah ke att-b; Name berubah
+    // -> nama ikut.
+    const moved = dirty('lamp', 'PointLight', 'att-b', {
+      Brightness: 3, Range: 12, Color: [0, 0, 1], Enabled: true,
+    }, ['Parent', 'Name']);
+    moved.name = 'LampPindah';
+    applyDirtyToScene(built.scene, built.objectsById, [moved]);
+    expect(pointLights(built.scene)[0]!.position.toArray()).toEqual([100, 4, 0]);
+    expect(pointLights(built.scene)[0]!.name).toBe('__pointLight:LampPindah');
+  });
+
+  it('registry baru di-seed snapshot penuh walau changed hanya Parent (Dot PR49 loop2)', () => {
+    const built = buildScene(bundleOf([{
+      id: 'base', className: 'Part', name: 'Base', parentId: null,
+      properties: {
+        Size: { $type: 'Vector3', value: [2, 2, 2] },
+        CFrame: { $type: 'CFrame', value: { position: [0, 2, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+      },
+    }]));
+    // Instance.new + Parent dalam satu frame: changed hanya Parent,
+    // tapi props snapshot membawa nilai awal lengkap.
+    applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('att', 'Attachment', 'base', {
+        CFrame: { position: [2, 3, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+      }, ['Parent']),
+      dirty('lamp', 'PointLight', 'att', {
+        Brightness: 2, Range: 20, Color: [0, 1, 0], Enabled: true,
+      }, ['Parent']),
+    ]);
+    expect(pointLights(built.scene)).toHaveLength(1);
+    expect(pointLights(built.scene)[0]!.position.toArray()).toEqual([2, 5, 0]);
+    expect(pointLights(built.scene)[0]!.distance).toBe(20);
+    expect(pointLights(built.scene)[0]!.intensity).toBeCloseTo(2 * 20 * 1.5);
+  });
+
+  it('ancestry ancestor berubah: Folder/Model keluar Workspace mematikan lampu (Dot PR49 loop2)', () => {
+    const built = buildScene(bundleOf([
+      { id: 'game', className: 'DataModel', name: 'DataModel', parentId: null },
+      { id: 'ws', className: 'Workspace', name: 'Workspace', parentId: 'game' },
+      { id: 'storage', className: 'ServerStorage', name: 'ServerStorage', parentId: 'game' },
+      { id: 'folder', className: 'Folder', name: 'Folder', parentId: 'ws' },
+      {
+        id: 'base', className: 'Part', name: 'Base', parentId: 'folder',
+        properties: {
+          Size: { $type: 'Vector3', value: [2, 2, 2] },
+          CFrame: { $type: 'CFrame', value: { position: [0, 2, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+        },
+      },
+      {
+        id: 'att', className: 'Attachment', name: 'Att', parentId: 'base',
+        properties: {
+          CFrame: { $type: 'CFrame', value: { position: [0, 2, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+        },
+      },
+      {
+        id: 'lamp', className: 'PointLight', name: 'Lamp', parentId: 'att',
+        properties: { Brightness: 1, Range: 12, Enabled: true },
+      },
+    ]));
+    expect(pointLights(built.scene)).toHaveLength(1);
+
+    // Snapshot basi ancestor (Parent tidak di changed) tidak boleh
+    // memindahkan folder; Parent asli ke ServerStorage mematikan.
+    applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('folder', 'Folder', 'storage', {}, ['Name']),
+    ]);
+    expect(pointLights(built.scene)).toHaveLength(1);
+    applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('folder', 'Folder', 'storage', {}, ['Parent']),
+      // Entry descendant ala Luau: Parent langsung tidak berubah.
+      dirty('base', 'Part', 'folder', {
+        CFrame: { position: [0, 2, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+      }, ['Parent']),
+      dirty('lamp', 'PointLight', 'att', {
+        Brightness: 1, Range: 12, Enabled: true,
+      }, ['Parent']),
+    ]);
+    expect(pointLights(built.scene)).toHaveLength(0);
+
+    applyDirtyToScene(built.scene, built.objectsById, [
+      dirty('folder', 'Folder', 'ws', {}, ['Parent']),
+    ]);
+    expect(pointLights(built.scene)).toHaveLength(1);
+    expect(pointLights(built.scene)[0]!.position.toArray()).toEqual([0, 4, 0]);
+  });
+
+  it('dirty Luau membawa ancestry Folder + PrimaryPart Model (Dot PR49 loop2)', async () => {
+    const bundle = bundleOf([
+      { id: 'game', className: 'DataModel', name: 'DataModel', parentId: null },
+      { id: 'game/workspace', className: 'Workspace', name: 'Workspace', parentId: 'game' },
+      { id: 'game/serverstorage', className: 'ServerStorage', name: 'ServerStorage', parentId: 'game' },
+      { id: 'folder', className: 'Folder', name: 'LampFolder', parentId: 'game/workspace' },
+      {
+        id: 'base', className: 'Part', name: 'Base', parentId: 'folder',
+        properties: {
+          Size: { $type: 'Vector3', value: [2, 2, 2] },
+          CFrame: { $type: 'CFrame', value: { position: [0, 2, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+        },
+      },
+      {
+        id: 'att', className: 'Attachment', name: 'Att', parentId: 'base',
+        properties: {
+          CFrame: { $type: 'CFrame', value: { position: [0, 2, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+        },
+      },
+      {
+        id: 'lamp', className: 'PointLight', name: 'Lamp', parentId: 'att',
+        properties: { Brightness: 1, Range: 12, Enabled: true },
+      },
+      { id: 'model', className: 'Model', name: 'LampModel', parentId: 'game/workspace' },
+      {
+        id: 'model-base', className: 'Part', name: 'ModelBase', parentId: 'model',
+        properties: {
+          Size: { $type: 'Vector3', value: [2, 2, 2] },
+          CFrame: { $type: 'CFrame', value: { position: [30, 2, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+        },
+      },
+      {
+        id: 'model-lamp', className: 'PointLight', name: 'ModelLamp', parentId: 'model',
+        properties: { Brightness: 1, Range: 12, Enabled: true },
+      },
+    ]);
+    const built = buildScene(bundle);
+    // ModelLamp belum punya PrimaryPart: hanya lampu folder menyala.
+    expect(pointLights(built.scene)).toHaveLength(1);
+
+    const ctx = await DataModelContext.create(bundle, 'server', {
+      hostFunctions: {}, onOutput: () => undefined,
+    });
+    try {
+      await ctx.run(`
+        local model = workspace.LampModel
+        model.PrimaryPart = model.ModelBase
+        workspace.LampFolder.Parent = game:GetService("ServerStorage")
+      `, 'v11-ancestry');
+      const entries = await ctx.drainDirty();
+      const folderEntry = entries.find((e) => e.id === 'folder');
+      expect(folderEntry?.changed).toContain('Parent');
+      expect(folderEntry?.parentId).toBe('game/serverstorage');
+      const modelEntry = entries.find((e) => e.id === 'model');
+      expect(modelEntry?.changed).toContain('PrimaryPart');
+      expect(modelEntry?.props.PrimaryPartId).toBe('model-base');
+
+      applyDirtyToScene(built.scene, built.objectsById, entries);
+      // Lampu folder mati (keluar Workspace), lampu model menyala
+      // di PrimaryPart-nya.
+      expect(pointLights(built.scene)).toHaveLength(1);
+      expect(pointLights(built.scene)[0]!.position.toArray()).toEqual([30, 2, 0]);
+
+      await ctx.run(`
+        game:GetService("ServerStorage").LampFolder.Parent = workspace
+        workspace.LampModel.PrimaryPart = nil
+      `, 'v11-ancestry-back');
+      const back = await ctx.drainDirty();
+      applyDirtyToScene(built.scene, built.objectsById, back);
+      expect(pointLights(built.scene)).toHaveLength(1);
+      expect(pointLights(built.scene)[0]!.position.toArray()).toEqual([0, 4, 0]);
+    } finally {
+      ctx.destroy();
+    }
+  });
+
   it('dirty Luau membawa Attachment/PointLight runtime + destroy parent', async () => {
     const ctx = await DataModelContext.create(bundleOf([
       { id: 'game', className: 'DataModel', name: 'DataModel', parentId: null },
