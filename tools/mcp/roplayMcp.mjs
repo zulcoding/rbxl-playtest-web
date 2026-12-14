@@ -1,0 +1,1777 @@
+// roplayMcp.mjs — RoPlay MCP read-only MVP (ADR-0032).
+//
+// Transport: stdio (lokal) + Streamable HTTP stateless (POST JSON,
+// untuk custom connector Gemini di belakang HTTPS reverse proxy).
+// Tool TIDAK mengubah source game/place: satu-satunya tulisan
+// adalah artefak capture di outputDir yang dikonfigurasi operator
+// dan cache bundle turunan milik bundle server bila mode serverUrl
+// dipakai. Edit sandbox/export = Phase 2 HOLD (butuh kontrak
+// auth/rebuild/diff terpisah; lihat docs/mcp-gemini-loop.md).
+//
+// Tanpa dependency baru: JSON-RPC MCP, HTTP statis bundle/dist,
+// dan CDP Chromium headless semuanya Node stdlib + WebSocket global
+// (Node >= 22). stdout stdio khusus protokol; log ke stderr dan
+// selalu ter-redact (path rahasia/token tidak pernah dicatat).
+
+import { spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { createReadStream, existsSync, readdirSync } from 'node:fs';
+import {
+  mkdir, readFile, readdir, realpath, stat, writeFile,
+} from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { homedir } from 'node:os';
+import {
+  basename, extname, join, resolve, sep,
+} from 'node:path';
+import { deflateSync } from 'node:zlib';
+
+export const MCP_PROTOCOL_VERSIONS = [
+  '2025-06-18', '2025-03-26', '2024-11-05',
+];
+export const CAPTURE_DEFAULT = { width: 800, height: 450, quality: 80 };
+export const CAPTURE_HI_RES = { width: 1280, height: 720, quality: 85 };
+const PLACE_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$/;
+const MAX_BUNDLE_BYTES = 64 * 1024 * 1024;
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.map': 'application/json; charset=utf-8',
+};
+
+export class McpToolError extends Error {}
+
+function isRecord(v) {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+function sha256(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+function clampInt(v, min, max, fallback) {
+  if (v === undefined) return fallback;
+  if (!Number.isInteger(v) || v < min || v > max) {
+    throw new McpToolError(`nilai harus integer ${min}..${max}`);
+  }
+  return v;
+}
+function vec3(v, name) {
+  if (!Array.isArray(v) || v.length !== 3
+    || v.some((n) => typeof n !== 'number' || !Number.isFinite(n))) {
+    throw new McpToolError(`${name} harus [x,y,z] angka finite`);
+  }
+  return v;
+}
+function strictArgs(args, allowed) {
+  if (args === undefined) return {};
+  if (!isRecord(args)) throw new McpToolError('arguments harus object');
+  for (const key of Object.keys(args)) {
+    if (!allowed.includes(key)) {
+      throw new McpToolError(`argument tidak dikenal: ${key}`);
+    }
+  }
+  return args;
+}
+function slug(v, fallback = 'shot') {
+  const s = String(v ?? '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
+  return s || fallback;
+}
+export function redactLogText(text, secrets = []) {
+  let out = String(text);
+  for (const secret of secrets) {
+    if (secret) out = out.split(secret).join('[redacted]');
+  }
+  // Defense-in-depth: path MCP dan query token tidak masuk log
+  // walau caller lupa mendaftarkan secret-nya.
+  out = out.replace(/\/mcp\/[^\s"'?]+/g, '/mcp/[redacted]');
+  out = out.replace(/([?&](?:token|secret|key)=)[^&\s"']+/gi, '$1[redacted]');
+  out = out.replace(/(authorization:\s*bearer\s+)[^\s"']+/gi, '$1[redacted]');
+  return out;
+}
+
+// ----------------------------------------------------------------
+// Spike 0 ping_image: PNG 128x128 dibuat murni (zlib stdlib),
+// kode acak 6 karakter + warna latar. Jawaban TIDAK dikembalikan
+// di text/structuredContent — Gemini harus membaca gambarnya.
+// ----------------------------------------------------------------
+const FONT_5X7 = {
+  A: [0x7e, 0x11, 0x11, 0x11, 0x7e], B: [0x7f, 0x49, 0x49, 0x49, 0x36],
+  C: [0x3e, 0x41, 0x41, 0x41, 0x22], D: [0x7f, 0x41, 0x41, 0x22, 0x1c],
+  E: [0x7f, 0x49, 0x49, 0x49, 0x41], F: [0x7f, 0x48, 0x48, 0x48, 0x40],
+  G: [0x3e, 0x41, 0x49, 0x49, 0x2e], H: [0x7f, 0x08, 0x08, 0x08, 0x7f],
+  J: [0x02, 0x01, 0x41, 0x3e, 0x40], K: [0x7f, 0x08, 0x14, 0x22, 0x41],
+  L: [0x7f, 0x01, 0x01, 0x01, 0x01], M: [0x7f, 0x20, 0x10, 0x20, 0x7f],
+  N: [0x7f, 0x10, 0x08, 0x04, 0x7f], P: [0x7f, 0x48, 0x48, 0x48, 0x30],
+  Q: [0x3e, 0x41, 0x51, 0x21, 0x5e], R: [0x7f, 0x48, 0x4c, 0x4a, 0x31],
+  S: [0x32, 0x49, 0x49, 0x49, 0x26], T: [0x40, 0x40, 0x7f, 0x40, 0x40],
+  U: [0x7e, 0x01, 0x01, 0x01, 0x7e], V: [0x7c, 0x02, 0x01, 0x02, 0x7c],
+  W: [0x7e, 0x01, 0x0e, 0x01, 0x7e], X: [0x63, 0x14, 0x08, 0x14, 0x63],
+  Y: [0x60, 0x10, 0x0f, 0x10, 0x60], Z: [0x61, 0x51, 0x49, 0x45, 0x43],
+  2: [0x42, 0x61, 0x51, 0x49, 0x46], 3: [0x22, 0x41, 0x49, 0x49, 0x36],
+  4: [0x18, 0x14, 0x12, 0x7f, 0x10], 5: [0x7a, 0x49, 0x49, 0x49, 0x32],
+  6: [0x3e, 0x49, 0x49, 0x49, 0x26], 7: [0x40, 0x47, 0x48, 0x50, 0x60],
+  8: [0x36, 0x49, 0x49, 0x49, 0x36], 9: [0x32, 0x49, 0x49, 0x49, 0x3e],
+};
+const PING_COLORS = [
+  ['merah', [220, 38, 38]], ['biru', [37, 99, 235]],
+  ['hijau', [22, 163, 74]], ['kuning', [234, 179, 8]],
+  ['ungu', [147, 51, 234]], ['oranye', [234, 88, 12]],
+];
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body));
+  return Buffer.concat([len, body, crc]);
+}
+export function makePingImage({ code, colorIndex } = {}) {
+  const alphabet = Object.keys(FONT_5X7).join('');
+  const bytes = randomBytes(6);
+  const finalCode = (code
+    ?? [...bytes].map((b) => alphabet[b % alphabet.length]).join('')
+  ).toUpperCase();
+  const [colorName, bg] = PING_COLORS[
+    (colorIndex ?? randomBytes(1)[0]) % PING_COLORS.length];
+  const size = 128;
+  const raw = Buffer.alloc(size * (1 + size * 3));
+  const fg = colorName === 'kuning' ? [17, 24, 39] : [255, 255, 255];
+  const scale = 3;
+  const textW = finalCode.length * 6 * scale - scale;
+  const x0 = Math.floor((size - textW) / 2);
+  const y0 = Math.floor((size - 7 * scale) / 2);
+  for (let y = 0; y < size; y++) {
+    const row = y * (1 + size * 3);
+    raw[row] = 0;
+    for (let x = 0; x < size; x++) {
+      let rgb = bg;
+      const gx = Math.floor((x - x0) / scale);
+      const gy = Math.floor((y - y0) / scale);
+      if (gx >= 0 && gy >= 0 && gy < 7 && gx % 6 < 5) {
+        const glyph = FONT_5X7[finalCode[Math.floor(gx / 6)]];
+        if (glyph && (glyph[gx % 6] >> (6 - gy)) & 1) rgb = fg;
+      }
+      raw.set(rgb, row + 1 + x * 3);
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  ihdr[8] = 8; ihdr[9] = 2; // 8-bit RGB
+  const png = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  return { png, code: finalCode, colorName, width: size, height: size };
+}
+
+// ----------------------------------------------------------------
+// Bundle access (operator-configured sources only; tool args never
+// carry arbitrary paths/URLs -> no traversal/SSRF surface).
+// ----------------------------------------------------------------
+function typedPosition(inst) {
+  const p = inst?.properties?.CFrame?.value?.position;
+  return Array.isArray(p) && p.length === 3
+    && p.every((n) => Number.isFinite(n)) ? p : null;
+}
+function typedSize(inst) {
+  const s = inst?.properties?.Size?.value;
+  return Array.isArray(s) && s.length === 3
+    && s.every((n) => Number.isFinite(n)) ? s : null;
+}
+function typedExtents(inst) {
+  const size = typedSize(inst) ?? [0, 0, 0];
+  const r = inst?.properties?.CFrame?.value?.rotation
+    ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  // AABB part terotasi: |R| * size/2. Tanpa ini silinder danau
+  // TMII (Size Y=260 terotasi) membuat bounds Y +-130 palsu.
+  return [0, 1, 2].map((a) => (
+    Math.abs(r[a * 3] ?? 0) * Math.abs(size[0])
+    + Math.abs(r[a * 3 + 1] ?? 0) * Math.abs(size[1])
+    + Math.abs(r[a * 3 + 2] ?? 0) * Math.abs(size[2])
+  ) / 2);
+}
+export function bundleSummary(bundle, bundleHash) {
+  const classes = {};
+  let min = [Infinity, Infinity, Infinity];
+  let max = [-Infinity, -Infinity, -Infinity];
+  let positioned = 0;
+  for (const inst of bundle.instances ?? []) {
+    classes[inst.className] = (classes[inst.className] ?? 0) + 1;
+    const p = typedPosition(inst);
+    if (!p) continue;
+    positioned++;
+    const extent = typedExtents(inst);
+    for (let a = 0; a < 3; a++) {
+      min[a] = Math.min(min[a], p[a] - extent[a]);
+      max[a] = Math.max(max[a], p[a] + extent[a]);
+    }
+  }
+  const spawn = (bundle.instances ?? [])
+    .find((i) => i.className === 'SpawnLocation');
+  const warningCodes = {};
+  for (const w of bundle.warnings ?? []) {
+    warningCodes[w.code] = (warningCodes[w.code] ?? 0) + 1;
+  }
+  return {
+    gameName: bundle.meta?.gameName ?? null,
+    exportedAt: bundle.meta?.exportedAt ?? null,
+    exporterVersion: bundle.meta?.exporterVersion ?? null,
+    bundleHash,
+    instanceCount: bundle.instances?.length ?? 0,
+    scriptCount: bundle.scripts?.length ?? 0,
+    assetCount: bundle.assets?.length ?? 0,
+    placeholderAssets: (bundle.assets ?? [])
+      .filter((a) => a.placeholder).length,
+    warningCount: bundle.warnings?.length ?? 0,
+    warningCodes,
+    classes: Object.fromEntries(Object.entries(classes)
+      .sort((a, b) => b[1] - a[1]).slice(0, 24)),
+    bounds: positioned ? { min, max } : null,
+    spawn: spawn ? {
+      id: spawn.id, name: spawn.name, position: typedPosition(spawn),
+    } : null,
+  };
+}
+export function cameraPresets(bundle) {
+  const byId = new Map((bundle.instances ?? []).map((i) => [i.id, i]));
+  const summary = bundleSummary(bundle, null);
+  const presets = [];
+  if (summary.spawn?.position) {
+    const [x, y, z] = summary.spawn.position;
+    // Kamera di sisi dalam map menghadap spawn: preset lama
+    // di belakang spawn TMII masuk papan gerbang (dogfood).
+    const center = summary.bounds
+      ? summary.bounds.min.map(
+        (v, a) => (v + summary.bounds.max[a]) / 2)
+      : [x, y, z - 1];
+    const dx = center[0] - x;
+    const dz = center[2] - z;
+    const len = Math.hypot(dx, dz) || 1;
+    const inward = [dx / len, dz / len];
+    presets.push({
+      name: 'spawn',
+      lookAt: [x + inward[0] * 8, y + 6, z + inward[1] * 8],
+      camera: [
+        x + inward[0] * 32 - inward[1] * 14, y + 18,
+        z + inward[1] * 32 + inward[0] * 14,
+      ],
+      fov: 70,
+    });
+  }
+  if (summary.bounds) {
+    const { min, max } = summary.bounds;
+    const center = min.map((v, a) => (v + max[a]) / 2);
+    const span = Math.max(max[0] - min[0], max[2] - min[2], 40);
+    const groundY = summary.spawn?.position?.[1] ?? min[1];
+    presets.push({
+      name: 'overview', lookAt: [center[0], groundY + 4, center[2]],
+      camera: [center[0], groundY + span * 0.34, center[2] + span * 0.42],
+      fov: 70,
+    });
+  }
+  for (const inst of bundle.instances ?? []) {
+    if (presets.length >= 40) break;
+    if (inst.className !== 'ProximityPrompt') continue;
+    const parent = byId.get(inst.parentId);
+    const p = parent ? typedPosition(parent) : null;
+    if (!p) continue;
+    const label = inst.properties?.ObjectText
+      ?? inst.properties?.ActionText ?? inst.name;
+    presets.push({
+      name: slug(label, inst.name), label: String(label),
+      targetPath: parent.id, lookAt: [p[0], p[1] + 5, p[2]],
+      camera: [p[0], p[1] + 24, p[2] + 42], fov: 70,
+    });
+  }
+  return presets;
+}
+function semanticErrors(bundle) {
+  const errors = [];
+  const byId = new Map();
+  for (const inst of bundle.instances ?? []) {
+    if (byId.has(inst.id)) errors.push(`duplicate instance id '${inst.id}'`);
+    byId.set(inst.id, inst);
+  }
+  for (const inst of bundle.instances ?? []) {
+    if (inst.parentId !== null && inst.parentId !== undefined
+      && !byId.has(inst.parentId)) {
+      errors.push(`dangling parentId '${inst.parentId}' on '${inst.id}'`);
+    }
+  }
+  const scriptTargets = new Set();
+  for (const script of bundle.scripts ?? []) {
+    if (!byId.has(script.instanceId)) {
+      errors.push(`script target missing '${script.instanceId}'`);
+    }
+    if (scriptTargets.has(script.instanceId)) {
+      errors.push(`duplicate script entry '${script.instanceId}'`);
+    }
+    scriptTargets.add(script.instanceId);
+  }
+  return errors;
+}
+
+// ----------------------------------------------------------------
+// Chromium CDP warm pool: 1 browser, 1 warm tab per place,
+// idle TTL, per-place lock queue (atomic set-camera+screenshot),
+// concurrency 1/place. deviceScaleFactor=1 selalu.
+// ----------------------------------------------------------------
+export function findChromium(explicit) {
+  const candidates = [
+    explicit, process.env.ROPLAY_MCP_CHROMIUM, process.env.CHROME_BIN,
+    '/usr/bin/chromium', '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable',
+  ].filter(Boolean);
+  for (const c of candidates) if (existsSync(c)) return c;
+  const cache = join(homedir(), '.cache', 'ms-playwright');
+  if (existsSync(cache)) {
+    for (const dir of readdirSync(cache)) {
+      for (const rel of [
+        'chrome-headless-shell-linux64/chrome-headless-shell',
+        'chrome-linux64/chrome', 'chrome-linux/chrome',
+      ]) {
+        const p = join(cache, dir, rel);
+        if (existsSync(p)) return p;
+      }
+    }
+  }
+  return null;
+}
+export class CdpClient {
+  constructor(wsUrl, options = {}) {
+    this.timeoutMs = options.timeoutMs ?? 30_000;
+    this.ws = new WebSocket(wsUrl);
+    this.nextId = 1;
+    this.pending = new Map();
+    this.events = [];
+    this.closed = false;
+    this.ready = new Promise((resolvePromise, reject) => {
+      const timer = setTimeout(() => {
+        const error = new McpToolError(
+          `CDP websocket timeout ${this.timeoutMs}ms`);
+        error.retryableCdp = true;
+        this.fail(error);
+        reject(error);
+      }, this.timeoutMs);
+      this.ws.addEventListener('open', () => {
+        clearTimeout(timer);
+        resolvePromise();
+      }, { once: true });
+      this.ws.addEventListener('error', () => {
+        clearTimeout(timer);
+        const error = new McpToolError('CDP websocket error');
+        error.retryableCdp = true;
+        this.fail(error);
+        reject(error);
+      }, { once: true });
+    });
+    // Kegagalan ready ditangani caller send(); cegah unhandled
+    // rejection bila socket gagal sebelum send pertama.
+    this.ready.catch(() => {});
+    this.ws.addEventListener('close', () => {
+      const error = new McpToolError('CDP websocket tertutup');
+      error.retryableCdp = true;
+      this.fail(error);
+    });
+    this.ws.addEventListener('message', (event) => {
+      let msg;
+      try { msg = JSON.parse(String(event.data)); } catch { return; }
+      if (msg.id && this.pending.has(msg.id)) {
+        const pending = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        clearTimeout(pending.timer);
+        if (msg.error) {
+          const error = new McpToolError(
+            msg.error.message ?? 'CDP error');
+          error.retryableCdp = true;
+          pending.reject(error);
+        } else pending.resolvePromise(msg.result ?? {});
+      } else if (msg.method) {
+        this.events.push(msg);
+        if (this.events.length > 200) this.events.shift();
+      }
+    });
+  }
+  fail(error) {
+    if (this.closed) return;
+    this.closed = true;
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
+    this.pending.clear();
+    try { this.ws.close(); } catch { /* sudah tutup */ }
+  }
+  async send(method, params = {}, timeoutMs = this.timeoutMs) {
+    await this.ready;
+    if (this.closed) {
+      const error = new McpToolError('CDP websocket tertutup');
+      error.retryableCdp = true;
+      throw error;
+    }
+    const id = this.nextId++;
+    const result = new Promise((resolvePromise, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        const error = new McpToolError(
+          `CDP ${method} timeout ${timeoutMs}ms`);
+        error.retryableCdp = true;
+        // State protokol sesudah timeout tidak pasti; tutup socket
+        // supaya caller membersihkan tab dan retry dari cold boot.
+        this.fail(error);
+        reject(error);
+      }, Math.max(1, timeoutMs));
+      this.pending.set(id, { resolvePromise, reject, timer });
+    });
+    try {
+      this.ws.send(JSON.stringify({ id, method, params }));
+    } catch (cause) {
+      const pending = this.pending.get(id);
+      this.pending.delete(id);
+      if (pending) clearTimeout(pending.timer);
+      const error = new McpToolError(
+        `CDP ${method} gagal kirim: ${cause.message ?? cause}`);
+      error.retryableCdp = true;
+      this.fail(error);
+      throw error;
+    }
+    return result;
+  }
+  async evaluate(expression, timeoutMs = this.timeoutMs) {
+    const r = await this.send('Runtime.evaluate', {
+      expression, awaitPromise: true, returnByValue: true,
+    }, timeoutMs);
+    if (r.exceptionDetails) {
+      throw new McpToolError(
+        `evaluate gagal: ${r.exceptionDetails.text ?? 'exception'}`);
+    }
+    return r.result?.value;
+  }
+  close() {
+    const error = new McpToolError('CDP websocket ditutup caller');
+    error.retryableCdp = true;
+    this.fail(error);
+  }
+}
+
+export class CapturePool {
+  constructor(options) {
+    this.options = options;
+    this.browser = null; // { child, port, version }
+    this.browserPromise = null;
+    this.pages = new Map(); // place -> { cdp, targetId, lastUsed, bundleHash }
+    // Tail lock per place HIDUP TERPISAH dari entry page: cold boot
+    // mengganti/menghapus entry page di tengah lock, dan tail yang
+    // disimpan di entry itu hilang sehingga waiter berikutnya
+    // ter-fork dan capture jalan paralel (Dot PR#50 fix loop 2).
+    this.locks = new Map(); // place -> tail Promise (tidak pernah reject)
+    this.staticServer = null;
+    this.staticBase = null;
+    this.staticPromise = null;
+    this.bundleBytes = new Map(); // place -> Buffer (disajikan internal)
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.createCdpClient = options.cdpClientFactory
+      ?? ((url) => new CdpClient(url, {
+        timeoutMs: options.cdpTimeoutMs ?? 30_000,
+      }));
+  }
+  async ensureStaticServer() {
+    if (this.staticServer) return this.staticBase;
+    if (this.staticPromise) return this.staticPromise;
+    this.staticPromise = this.startStaticServer().catch((error) => {
+      // Kegagalan startup tidak di-cache; panggilan berikut retry.
+      this.staticPromise = null;
+      this.staticServer = null;
+      this.staticBase = null;
+      throw error;
+    });
+    return this.staticPromise;
+  }
+  async startStaticServer() {
+    const staticDir = resolve(this.options.staticDir);
+    const server = createServer(async (req, res) => {
+      try {
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+        if (url.pathname === '/__roplay_mcp_bundle.json') {
+          const place = url.searchParams.get('place') ?? '';
+          const bytes = this.bundleBytes.get(place);
+          if (!bytes) { res.writeHead(404).end(); return; }
+          res.writeHead(200, {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+          });
+          res.end(bytes);
+          return;
+        }
+        let rel = decodeURIComponent(url.pathname);
+        if (rel === '/') rel = '/index.html';
+        const file = resolve(staticDir, `.${rel}`);
+        if (file !== staticDir && !file.startsWith(staticDir + sep)) {
+          res.writeHead(403).end(); return;
+        }
+        const info = await stat(file).catch(() => null);
+        if (!info?.isFile()) { res.writeHead(404).end(); return; }
+        res.writeHead(200, {
+          'content-type': MIME[extname(file).toLowerCase()]
+            ?? 'application/octet-stream',
+          'cache-control': 'no-store',
+        });
+        createReadStream(file).pipe(res);
+      } catch {
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      }
+    });
+    await new Promise((resolvePromise) => {
+      server.listen(0, '127.0.0.1', resolvePromise);
+    });
+    this.staticServer = server;
+    this.staticBase = `http://127.0.0.1:${server.address().port}`;
+    return this.staticBase;
+  }
+  async ensureBrowser() {
+    if (this.browser) return this.browser;
+    if (this.browserPromise) return this.browserPromise;
+    this.browserPromise = this.startBrowser().catch((error) => {
+      // Startup gagal tidak di-cache; panggilan berikut spawn ulang.
+      this.browserPromise = null;
+      this.browser = null;
+      throw error;
+    });
+    return this.browserPromise;
+  }
+  async startBrowser() {
+    const executable = findChromium(this.options.chromiumPath);
+    if (!executable) {
+      throw new McpToolError(
+        'Chromium headless tidak ditemukan; set ROPLAY_MCP_CHROMIUM');
+    }
+    const child = spawn(executable, [
+      '--headless=new', '--no-sandbox', '--disable-gpu-sandbox',
+      '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+      '--remote-debugging-address=127.0.0.1',
+      '--remote-debugging-port=0', '--no-first-run',
+      '--disable-dev-shm-usage', 'about:blank',
+    ], { stdio: ['ignore', 'ignore', 'pipe'] });
+    try {
+      const port = await new Promise((resolvePromise, reject) => {
+        let buf = '';
+        let settled = false;
+        const settle = (fn, value) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          fn(value);
+        };
+        const timer = setTimeout(() => settle(reject, new McpToolError(
+          'Chromium tidak membuka DevTools port dalam 30 detik')),
+        30_000);
+        child.stderr.on('data', (chunk) => {
+          buf += chunk.toString();
+          const m = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(buf);
+          if (m) settle(resolvePromise, Number(m[1]));
+        });
+        child.on('error', (e) => settle(reject, e));
+        child.on('exit', (code) => {
+          if (!settled) {
+            settle(reject, new McpToolError(
+              `Chromium exit ${code} sebelum siap`));
+          } else if (this.browser?.child === child) {
+            this.browser = null;
+            this.browserPromise = null;
+            for (const page of this.pages.values()) page.cdp?.close();
+            this.pages.clear();
+            // locks sengaja dipertahankan: waiter yang antre tetap
+            // serial dan cold boot ulang di browser berikutnya.
+          }
+        });
+      });
+      const version = await (await this.fetchImpl(
+        `http://127.0.0.1:${port}/json/version`)).json()
+        .catch(() => ({}));
+      this.browser = { child, port, version: version.Browser ?? null };
+      return this.browser;
+    } catch (error) {
+      try { child.kill('SIGTERM'); } catch { /* sudah exit */ }
+      throw error;
+    }
+  }
+  async closeTarget(port, targetId, cdp) {
+    try { cdp?.close(); } catch { /* sudah tutup */ }
+    if (!targetId) return;
+    await this.fetchImpl(
+      `http://127.0.0.1:${port}/json/close/${targetId}`)
+      .catch(() => {});
+  }
+  async invalidatePage(place, port, page) {
+    const current = this.pages.get(place);
+    if (current && current !== page && current.cdp) return;
+    await this.closeTarget(port, page?.targetId, page?.cdp);
+    // Hapus entry hanya bila masih entry yang sama (atau placeholder
+    // tanpa CDP); tail lock tidak tinggal di sini lagi.
+    const after = this.pages.get(place);
+    if (after === page || (after && !after.cdp)) {
+      this.pages.delete(place);
+    }
+  }
+  async withPlaceLock(place, fn) {
+    const previous = this.locks.get(place) ?? Promise.resolve();
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    // Tail milik job ini: selesai hanya sesudah job ini melepas
+    // gate, apa pun hasil fn (sukses/gagal). Waiter berikutnya
+    // mengantre di tail ini, bukan di entry page.
+    const tail = previous.catch(() => {}).then(() => gate);
+    this.locks.set(place, tail);
+    try {
+      await previous.catch(() => {});
+      return await fn();
+    } finally {
+      release();
+      // Ownership: hapus hanya bila tail terdaftar masih milik
+      // job ini. Bila waiter lain sudah mengantre, tail mereka
+      // yang terdaftar dan tidak boleh ikut terhapus.
+      if (this.locks.get(place) === tail) this.locks.delete(place);
+    }
+  }
+  async coldBootPage(place, bundleRecord, viewport, base, port, deadline) {
+    let created = null;
+    let cdp = null;
+    try {
+      const response = await this.fetchImpl(
+        `http://127.0.0.1:${port}/json/new?about:blank`,
+        { method: 'PUT' });
+      created = await response.json();
+      if (!created?.id || !created?.webSocketDebuggerUrl) {
+        const error = new McpToolError(
+          'Chromium tidak memberi target CDP valid');
+        error.retryableCdp = true;
+        throw error;
+      }
+      cdp = this.createCdpClient(created.webSocketDebuggerUrl);
+      await cdp.send('Page.enable');
+      await cdp.send('Runtime.enable');
+      await cdp.send('Log.enable').catch(() => {});
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: viewport.width, height: viewport.height,
+        deviceScaleFactor: 1, mobile: false,
+      });
+      const bundleUrl = `/__roplay_mcp_bundle.json?place=${
+        encodeURIComponent(place)}`;
+      const url = `${base}/?bundle=${encodeURIComponent(bundleUrl)}`
+        + '&capture=1&debug=0';
+      const started = Date.now();
+      await cdp.send('Page.navigate', { url },
+        Math.max(1, deadline - Date.now()));
+      let state = null;
+      let lastEvaluateError = null;
+      while (Date.now() < deadline) {
+        const remaining = deadline - Date.now();
+        try {
+          state = await cdp.evaluate(`(() => ({
+            ready: document.body?.dataset.ready ?? null,
+            capture: Boolean(window.__ROPLAY_CAPTURE__),
+            panel: document.querySelector('#panel')?.textContent ?? '',
+          }))()`, Math.min(5_000, Math.max(1, remaining)));
+          lastEvaluateError = null;
+        } catch (error) {
+          // Navigasi dapat menghancurkan execution context sesaat;
+          // polling handshake di-retry sampai deadline yang sama.
+          // Socket yang benar-benar mati gagal cepat di evaluate
+          // berikutnya karena CdpClient menolak pending/closed.
+          lastEvaluateError = error;
+          state = null;
+          if (cdp.closed) throw error;
+        }
+        if (state?.ready === '1' && state.capture) break;
+        if (state?.ready === 'error') {
+          throw new McpToolError(
+            `RoPlay gagal load ${place}: ${state.panel.slice(0, 300)}`);
+        }
+        await new Promise((r) => {
+          setTimeout(r, Math.min(500, Math.max(0, deadline - Date.now())));
+        });
+      }
+      if (state?.ready !== '1' || !state.capture) {
+        throw new McpToolError(
+          `capture ${place} timeout ${this.options.captureTimeoutMs}ms `
+          + 'menunggu ready+capture handshake '
+          + `(cold boot SwiftShader; panel: ${state?.panel?.slice(0, 200) ?? '-'}`
+          + `${lastEvaluateError ? `; evaluate: ${lastEvaluateError.message}` : ''})`);
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new McpToolError(
+          `capture ${place} timeout ${this.options.captureTimeoutMs}ms `
+          + 'menunggu whenReady handshake');
+      }
+      try {
+        await cdp.evaluate(
+          'window.__ROPLAY_CAPTURE__.whenReady()', remaining);
+      } catch (error) {
+        if (error.retryableCdp) throw error;
+        throw new McpToolError(
+          `capture ${place} whenReady gagal: ${error.message ?? error}`);
+      }
+      const page = {
+        cdp, targetId: created.id,
+        bundleHash: bundleRecord.hash, coldBootMs: Date.now() - started,
+        lastUsed: Date.now(),
+      };
+      // Cache HANYA sesudah ready+capture+whenReady terbukti.
+      // Mengganti entry di sini aman: tail lock hidup di this.locks.
+      this.pages.set(place, page);
+      return page;
+    } catch (error) {
+      await this.closeTarget(port, created?.id, cdp);
+      const current = this.pages.get(place);
+      if (current && !current.cdp) this.pages.delete(place);
+      throw error;
+    }
+  }
+  async warmPage(place, bundleRecord, viewport) {
+    const base = await this.ensureStaticServer();
+    const { port } = await this.ensureBrowser();
+    this.bundleBytes.set(place, bundleRecord.bytes);
+    let page = this.pages.get(place);
+    const stale = page?.cdp
+      && Date.now() - page.lastUsed > this.options.idleTtlMs;
+    if (stale || (page?.cdp && page.bundleHash !== bundleRecord.hash)) {
+      await this.invalidatePage(place, port, page);
+      page = this.pages.get(place);
+    }
+    if (page?.cdp) {
+      try {
+        await page.cdp.send('Emulation.setDeviceMetricsOverride', {
+          width: viewport.width, height: viewport.height,
+          deviceScaleFactor: 1, mobile: false,
+        });
+        page.coldBootMs = 0;
+        page.lastUsed = Date.now();
+        return page;
+      } catch (error) {
+        if (!error.retryableCdp) throw error;
+        // Warm tab mati/timeout: bersihkan, lalu cold boot retry.
+        await this.invalidatePage(place, port, page);
+        page = this.pages.get(place);
+      }
+    }
+    const deadline = Date.now() + this.options.captureTimeoutMs;
+    try {
+      return await this.coldBootPage(
+        place, bundleRecord, viewport, base, port, deadline);
+    } catch (error) {
+      if (!error.retryableCdp) {
+        if (this.bundleBytes.get(place) === bundleRecord.bytes) {
+          this.bundleBytes.delete(place);
+        }
+        throw error;
+      }
+      // Satu retry CDP dari tab bersih. Timeout/load error tidak
+      // di-retry supaya captureTimeoutMs tetap batas yang jujur.
+      if (Date.now() >= deadline) {
+        if (this.bundleBytes.get(place) === bundleRecord.bytes) {
+          this.bundleBytes.delete(place);
+        }
+        throw error;
+      }
+      try {
+        return await this.coldBootPage(
+          place, bundleRecord, viewport, base, port, deadline);
+      } catch (retryError) {
+        if (this.bundleBytes.get(place) === bundleRecord.bytes) {
+          this.bundleBytes.delete(place);
+        }
+        throw retryError;
+      }
+    }
+  }
+  async capture(place, bundleRecord, shot) {
+    return this.withPlaceLock(place, async () => {
+      const viewport = {
+        width: shot.width, height: shot.height,
+      };
+      const page = await this.warmPage(place, bundleRecord, viewport);
+      try {
+      const started = Date.now();
+      const camera = await page.cdp.evaluate(`window.__ROPLAY_CAPTURE__
+        .setCamera(${JSON.stringify({
+    position: shot.camera, lookAt: shot.lookAt, fov: shot.fov,
+    billboards: shot.billboards, shadows: shot.shadows,
+  })})`);
+      if (shot.waitMs) {
+        await new Promise((r) => { setTimeout(r, shot.waitMs); });
+      }
+      // Dua frame rAF supaya HUD projection + label layout final
+      // sebelum piksel diambil (atomik di dalam lock place).
+      await page.cdp.evaluate(
+        'new Promise(r => requestAnimationFrame('
+        + '() => requestAnimationFrame(r)))');
+      const overlap = await page.cdp.evaluate(
+        'window.__ROPLAY_CAPTURE__.getOverlapReport()');
+      const errors = await page.cdp.evaluate(
+        'window.__ROPLAY_CAPTURE__.getErrors()');
+      const shotResult = await page.cdp.send('Page.captureScreenshot', {
+        format: 'webp', quality: shot.quality,
+        captureBeyondViewport: false, fromSurface: true,
+      });
+      if (!shotResult.data) {
+        const error = new McpToolError('CDP screenshot tanpa data');
+        error.retryableCdp = true;
+        throw error;
+      }
+      const bytes = Buffer.from(shotResult.data, 'base64');
+      page.lastUsed = Date.now();
+      return {
+        bytes, camera, overlap, errors,
+        coldBootMs: page.coldBootMs ?? 0,
+        captureMs: Date.now() - started,
+      };
+      } catch (error) {
+        if (error.retryableCdp && this.browser) {
+          await this.invalidatePage(place, this.browser.port, page);
+        }
+        throw error;
+      }
+    });
+  }
+  async runtimeDiagnostics(place, bundleRecord) {
+    return this.withPlaceLock(place, async () => {
+      const page = await this.warmPage(
+        place, bundleRecord, CAPTURE_DEFAULT);
+      try {
+      const [errors, overlap, state] = await Promise.all([
+        page.cdp.evaluate('window.__ROPLAY_CAPTURE__.getErrors()'),
+        page.cdp.evaluate('window.__ROPLAY_CAPTURE__.getOverlapReport()'),
+        page.cdp.evaluate('window.__ROPLAY_CAPTURE__.getState()'),
+      ]);
+      page.lastUsed = Date.now();
+      return {
+        errors, overlap, state, coldBootMs: page.coldBootMs ?? 0,
+      };
+      } catch (error) {
+        if (error.retryableCdp && this.browser) {
+          await this.invalidatePage(place, this.browser.port, page);
+        }
+        throw error;
+      }
+    });
+  }
+  async contactSheet(images, labels) {
+    const { port } = await this.ensureBrowser();
+    const created = await (await this.fetchImpl(
+      `http://127.0.0.1:${port}/json/new?about:blank`,
+      { method: 'PUT' })).json();
+    const cdp = this.createCdpClient(created.webSocketDebuggerUrl);
+    try {
+      await cdp.send('Page.enable');
+      const dataUrls = images.map(
+        (b) => `data:image/webp;base64,${b.toString('base64')}`);
+      const result = await cdp.evaluate(`(async () => {
+        const urls = ${JSON.stringify(dataUrls)};
+        const labels = ${JSON.stringify(labels)};
+        const cols = 3, cellW = 400, cellH = 225, labelH = 22;
+        const rows = Math.ceil(urls.length / cols);
+        const canvas = document.createElement('canvas');
+        canvas.width = cols * cellW;
+        canvas.height = rows * (cellH + labelH);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#111827';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        for (let i = 0; i < urls.length; i++) {
+          const img = new Image();
+          await new Promise((res, rej) => {
+            img.onload = res; img.onerror = rej; img.src = urls[i];
+          });
+          const x = (i % cols) * cellW;
+          const y = Math.floor(i / cols) * (cellH + labelH);
+          ctx.drawImage(img, x, y, cellW, cellH);
+          ctx.fillStyle = '#f9fafb';
+          ctx.font = '14px sans-serif';
+          ctx.fillText(labels[i] ?? String(i + 1), x + 8, y + cellH + 16);
+        }
+        return canvas.toDataURL('image/webp', 0.8).split(',')[1];
+      })()`);
+      return Buffer.from(result, 'base64');
+    } finally {
+      await this.closeTarget(port, created.id, cdp);
+    }
+  }
+  warmPlaces() {
+    return [...this.pages.entries()]
+      .filter(([, p]) => p.cdp)
+      .map(([place, p]) => ({
+        place, bundleHash: p.bundleHash,
+        idleMs: Date.now() - p.lastUsed,
+      }));
+  }
+  async close() {
+    for (const page of this.pages.values()) page.cdp?.close();
+    this.pages.clear();
+    if (this.browser) {
+      this.browser.child.kill('SIGTERM');
+      this.browser = null;
+    }
+    this.browserPromise = null;
+    if (this.staticServer) {
+      await new Promise((r) => this.staticServer.close(r));
+      this.staticServer = null;
+      this.staticBase = null;
+    }
+    this.staticPromise = null;
+  }
+}
+
+// ----------------------------------------------------------------
+// Service + tool definitions
+// ----------------------------------------------------------------
+const vec3Schema = {
+  type: 'array', items: { type: 'number' },
+  minItems: 3, maxItems: 3,
+};
+const shotSchema = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    name: { type: 'string', maxLength: 80 },
+    camera: vec3Schema, lookAt: vec3Schema,
+    targetPath: { type: 'string', maxLength: 512 },
+    azimuthDeg: { type: 'number', minimum: -360, maximum: 360 },
+    elevationDeg: { type: 'number', minimum: -80, maximum: 85 },
+    margin: { type: 'number', minimum: 1, maximum: 4 },
+    fov: { type: 'number', minimum: 10, maximum: 120 },
+    billboards: { type: 'boolean' },
+    shadows: { type: 'boolean' },
+    waitMs: { type: 'integer', minimum: 0, maximum: 5000 },
+  },
+};
+export const TOOL_DEFINITIONS = [
+  {
+    name: 'health',
+    title: 'RoPlay MCP health',
+    description: 'Status server, sumber bundle, warm tab, dan batas '
+      + 'Phase 1 read-only. Tidak mengubah apa pun.',
+    inputSchema: { type: 'object', additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'ping_image',
+    title: 'Spike 0 image ping',
+    description: 'Mengembalikan gambar PNG 128x128 berisi kode acak '
+      + 'dan warna latar. Baca kode + warna dari gambar (jawaban '
+      + 'tidak ada di teks) untuk membuktikan image content MCP '
+      + 'sampai ke model.',
+    inputSchema: { type: 'object', additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'list_places',
+    title: 'List RoPlay places',
+    description: 'Place/bundle yang dikonfigurasi operator + hash, '
+      + 'jumlah instance, preset kamera/POI, status warm/cold.',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: { includePresets: { type: 'boolean' } },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'get_context',
+    title: 'Get RoPlay project context',
+    description: 'Brief proyek + ringkasan place terpilih: aturan '
+      + 'kerja, gate, batas read-only Phase 1, metadata bundle, '
+      + 'preset kamera. Panggil pertama dalam loop on-demand.',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: { place: { type: 'string', maxLength: 64 } },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'scene_tree',
+    title: 'Inspect scene tree',
+    description: 'Instance bundle terfilter path/kelas/query, '
+      + 'maks 100 baris, properti kunci + bounds opsional. '
+      + 'Source script tidak dikembalikan.',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      required: ['place'],
+      properties: {
+        place: { type: 'string', maxLength: 64 },
+        path: { type: 'string', maxLength: 512 },
+        className: { type: 'string', maxLength: 80 },
+        query: { type: 'string', maxLength: 120 },
+        depth: { type: 'integer', minimum: 0, maximum: 12 },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        offset: { type: 'integer', minimum: 0, maximum: 100000 },
+        includeBounds: { type: 'boolean' },
+        includeProperties: { type: 'boolean' },
+      },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'diagnostics',
+    title: 'RoPlay diagnostics',
+    description: 'Validasi bundle, warning exporter, aset '
+      + 'placeholder, inventaris script; runtime=true menambah '
+      + 'error Luau/console, overlap BillboardGui screen-space, '
+      + 'dan status kontrol karakter dari warm tab.',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      required: ['place'],
+      properties: {
+        place: { type: 'string', maxLength: 64 },
+        runtime: { type: 'boolean' },
+      },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'capture',
+    title: 'Capture one RoPlay screenshot',
+    description: 'Screenshot WebP q80 800x450 (hiRes=1280x720) '
+      + 'dari warm tab. Kamera eksplisit atau targetPath '
+      + 'auto-framing azimuth/elevation/margin. Metadata kamera '
+      + '+ overlap + error ikut sebagai teks terstruktur.',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      required: ['place'],
+      properties: {
+        place: { type: 'string', maxLength: 64 },
+        hiRes: { type: 'boolean' },
+        ...shotSchema.properties,
+      },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'capture_batch',
+    title: 'Capture contact sheet batch',
+    description: 'Maks 9 shot per halaman menjadi SATU contact '
+      + 'sheet WebP 3x3 + indeks JSON (tidak pernah 33 gambar). '
+      + 'page untuk halaman berikutnya dari daftar yang sama.',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      required: ['place', 'shots'],
+      properties: {
+        place: { type: 'string', maxLength: 64 },
+        shots: {
+          type: 'array', minItems: 1, maxItems: 36, items: shotSchema,
+        },
+        page: { type: 'integer', minimum: 0, maximum: 3 },
+        hiRes: { type: 'boolean' },
+      },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+];
+
+export class RoPlayMcpService {
+  constructor(options = {}) {
+    this.options = {
+      bundleDir: options.bundleDir ? resolve(options.bundleDir) : null,
+      bundleFile: options.bundleFile ? resolve(options.bundleFile) : null,
+      sourceDir: options.sourceDir ? resolve(options.sourceDir) : null,
+      serverUrl: options.serverUrl?.replace(/\/$/, '') ?? null,
+      serverToken: options.serverToken ?? null,
+      staticDir: resolve(options.staticDir ?? 'dist'),
+      outputDir: resolve(options.outputDir ?? '.roplay-mcp/captures'),
+      chromiumPath: options.chromiumPath ?? null,
+      idleTtlMs: options.idleTtlMs ?? 15 * 60_000,
+      captureTimeoutMs: options.captureTimeoutMs ?? 120_000,
+      cdpTimeoutMs: options.cdpTimeoutMs ?? 30_000,
+      fetchImpl: options.fetchImpl,
+      cdpClientFactory: options.cdpClientFactory,
+      pingCode: options.pingCode ?? null,
+      pingColorIndex: options.pingColorIndex ?? null,
+      logger: options.logger ?? (() => {}),
+    };
+    this.pool = new CapturePool(this.options);
+    this.bundleCache = new Map();
+    this.challenges = new Map();
+  }
+  log(message) {
+    this.options.logger(redactLogText(message, [
+      this.options.serverToken,
+    ]));
+  }
+  async configuredPlaces() {
+    const places = new Map();
+    if (this.options.bundleFile) {
+      const record = await this.loadBundleFile(
+        basename(this.options.bundleFile, extname(this.options.bundleFile)),
+        this.options.bundleFile);
+      places.set(record.place, { place: record.place, source: 'bundle-file' });
+    }
+    if (this.options.bundleDir && existsSync(this.options.bundleDir)) {
+      for (const name of (await readdir(this.options.bundleDir)).sort()) {
+        if (extname(name).toLowerCase() === '.json') {
+          const place = basename(name, extname(name));
+          if (PLACE_RE.test(place)) {
+            places.set(place, { place, source: 'bundle-dir' });
+          }
+        }
+      }
+    }
+    if (this.options.sourceDir && existsSync(this.options.sourceDir)) {
+      for (const name of (await readdir(this.options.sourceDir)).sort()) {
+        if (['.rbxl', '.rbxlx'].includes(extname(name).toLowerCase())) {
+          const place = basename(name, extname(name));
+          if (PLACE_RE.test(place) && !places.has(place)) {
+            places.set(place, { place, source: 'source-only' });
+          }
+        }
+      }
+    }
+    if (this.options.serverUrl) {
+      const health = await this.serverFetch('/api/health', false)
+        .then((r) => r.json()).catch(() => null);
+      for (const place of health?.places ?? []) {
+        if (PLACE_RE.test(place)) {
+          places.set(place, { place, source: 'bundle-server' });
+        }
+      }
+    }
+    return [...places.values()];
+  }
+  async serverFetch(path, auth = true) {
+    const headers = {};
+    if (auth && this.options.serverToken) {
+      headers.authorization = `Bearer ${this.options.serverToken}`;
+    }
+    const response = await fetch(`${this.options.serverUrl}${path}`, {
+      headers,
+    });
+    if (!response.ok) {
+      throw new McpToolError(
+        `bundle server ${path.split('?')[0]} -> HTTP ${response.status}`);
+    }
+    return response;
+  }
+  async loadBundleFile(place, file) {
+    const info = await stat(file);
+    if (!info.isFile() || info.size > MAX_BUNDLE_BYTES) {
+      throw new McpToolError(`bundle ${place} tidak valid/terlalu besar`);
+    }
+    const bytes = await readFile(file);
+    return this.parseBundle(place, bytes, 'bundle-file');
+  }
+  parseBundle(place, bytes, source, headers = {}) {
+    if (bytes.length > MAX_BUNDLE_BYTES) {
+      throw new McpToolError(`bundle ${place} melebihi 64MiB`);
+    }
+    let bundle;
+    try { bundle = JSON.parse(bytes.toString('utf8')); } catch {
+      throw new McpToolError(`bundle ${place} bukan JSON valid`);
+    }
+    if (bundle?.schemaVersion !== 1 || !Array.isArray(bundle.instances)) {
+      throw new McpToolError(`bundle ${place} bukan playtest-bundle v1`);
+    }
+    const hash = sha256(bytes);
+    const record = {
+      place: bundle.meta?.gameName && source === 'bundle-file'
+        ? bundle.meta.gameName : place,
+      requestedPlace: place, bundle, bytes, hash, source,
+      bundleId: headers.bundleId ?? hash,
+      sourceSha256: headers.sourceSha256 ?? null,
+    };
+    this.bundleCache.set(place, record);
+    this.bundleCache.set(record.place, record);
+    return record;
+  }
+  async loadPlace(place) {
+    if (typeof place !== 'string' || !PLACE_RE.test(place)
+      || place.includes('..')) {
+      throw new McpToolError('place tidak valid');
+    }
+    const places = await this.configuredPlaces();
+    const found = places.find((p) => p.place === place);
+    if (!found) {
+      throw new McpToolError(
+        `place '${place}' tidak dikonfigurasi; tersedia: ${
+          places.map((p) => p.place).join(', ') || '(kosong)'}`);
+    }
+    if (found.source === 'bundle-file') {
+      return this.loadBundleFile(place, this.options.bundleFile);
+    }
+    if (found.source === 'bundle-dir') {
+      const root = await realpath(this.options.bundleDir);
+      const file = await realpath(join(root, `${place}.json`));
+      if (!file.startsWith(root + sep)) {
+        throw new McpToolError('bundle keluar sandbox bundleDir');
+      }
+      return this.loadBundleFile(place, file);
+    }
+    if (found.source === 'bundle-server') {
+      const response = await this.serverFetch(
+        `/api/bundles/latest?place=${encodeURIComponent(place)}`);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      return this.parseBundle(place, bytes, found.source, {
+        bundleId: response.headers.get('x-bundle-id'),
+        sourceSha256: response.headers.get('x-source-sha256'),
+      });
+    }
+    throw new McpToolError(
+      `place '${place}' hanya source .rbxl; sediakan bundleDir `
+      + 'atau bundle server supaya MCP read-only tidak menjalankan exporter');
+  }
+  async defaultPlace(place) {
+    if (place) return place;
+    const places = await this.configuredPlaces();
+    if (places.length === 1) return places[0].place;
+    throw new McpToolError(
+      'place wajib (lebih dari satu/kosong): '
+      + (places.map((p) => p.place).join(', ') || '(kosong)'));
+  }
+  frameTarget(bundle, targetPath, shot) {
+    const byId = new Map(bundle.instances.map((i) => [i.id, i]));
+    const root = byId.get(targetPath)
+      ?? bundle.instances.find((i) => i.name === targetPath);
+    if (!root) throw new McpToolError(`targetPath tidak ada: ${targetPath}`);
+    const children = new Map();
+    for (const inst of bundle.instances) {
+      if (!children.has(inst.parentId)) children.set(inst.parentId, []);
+      children.get(inst.parentId).push(inst);
+    }
+    const stack = [root];
+    const seen = new Set();
+    let min = [Infinity, Infinity, Infinity];
+    let max = [-Infinity, -Infinity, -Infinity];
+    let count = 0;
+    while (stack.length && count < 5000) {
+      const inst = stack.pop();
+      if (!inst || seen.has(inst.id)) continue;
+      seen.add(inst.id);
+      count++;
+      const p = typedPosition(inst);
+      if (p) {
+        const extent = typedExtents(inst);
+        for (let a = 0; a < 3; a++) {
+          min[a] = Math.min(min[a], p[a] - extent[a]);
+          max[a] = Math.max(max[a], p[a] + extent[a]);
+        }
+      }
+      stack.push(...(children.get(inst.id) ?? []));
+    }
+    if (!Number.isFinite(min[0])) {
+      throw new McpToolError(`targetPath tanpa posisi: ${targetPath}`);
+    }
+    const center = min.map((v, a) => (v + max[a]) / 2);
+    const span = Math.max(
+      max[0] - min[0], max[1] - min[1], max[2] - min[2], 8);
+    const azimuth = (shot.azimuthDeg ?? 0) * Math.PI / 180;
+    const elevation = (shot.elevationDeg ?? 28) * Math.PI / 180;
+    const distance = span * (shot.margin ?? 1.7);
+    return {
+      lookAt: center,
+      camera: [
+        center[0] + Math.sin(azimuth) * Math.cos(elevation) * distance,
+        center[1] + Math.sin(elevation) * distance,
+        center[2] + Math.cos(azimuth) * Math.cos(elevation) * distance,
+      ],
+      target: {
+        id: root.id, name: root.name, className: root.className,
+        descendantCount: count, bounds: { min, max },
+      },
+    };
+  }
+  normalizeShot(bundle, raw, hiRes, index = 0) {
+    const shot = strictArgs(raw, [
+      'name', 'camera', 'lookAt', 'targetPath', 'azimuthDeg',
+      'elevationDeg', 'margin', 'fov', 'billboards', 'shadows',
+      'waitMs',
+    ]);
+    let camera = shot.camera ? vec3(shot.camera, 'camera') : null;
+    let lookAt = shot.lookAt ? vec3(shot.lookAt, 'lookAt') : null;
+    let target = null;
+    if (shot.targetPath) {
+      const framed = this.frameTarget(bundle, shot.targetPath, shot);
+      camera ??= framed.camera;
+      lookAt ??= framed.lookAt;
+      target = framed.target;
+    }
+    if (!camera || !lookAt) {
+      const preset = cameraPresets(bundle)[0];
+      if (!preset) {
+        throw new McpToolError(
+          'camera+lookAt atau targetPath wajib (tidak ada preset)');
+      }
+      camera ??= preset.camera;
+      lookAt ??= preset.lookAt;
+    }
+    if (camera.every((v, i) => v === lookAt[i])) {
+      throw new McpToolError('camera dan lookAt tidak boleh sama');
+    }
+    const fov = shot.fov ?? 70;
+    if (typeof fov !== 'number' || fov < 10 || fov > 120) {
+      throw new McpToolError('fov harus 10..120');
+    }
+    const dims = hiRes ? CAPTURE_HI_RES : CAPTURE_DEFAULT;
+    return {
+      name: slug(shot.name ?? target?.name ?? `shot-${index + 1}`),
+      camera, lookAt, fov, target,
+      billboards: shot.billboards ?? true,
+      shadows: shot.shadows ?? false,
+      waitMs: clampInt(shot.waitMs, 0, 5000, 0),
+      ...dims,
+    };
+  }
+  async saveArtifact(place, name, bytes, ext = 'webp') {
+    const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${
+      randomBytes(3).toString('hex')}`;
+    const dir = join(this.options.outputDir, slug(place), runId);
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, `${slug(name)}.${ext}`);
+    await writeFile(file, bytes);
+    return { runId, file };
+  }
+  result(structured, text, images = []) {
+    return {
+      content: [
+        { type: 'text', text: text ?? JSON.stringify(structured, null, 2) },
+        ...images.map((image) => ({
+          type: 'image', data: image.bytes.toString('base64'),
+          mimeType: image.mimeType ?? 'image/webp',
+        })),
+      ],
+      structuredContent: structured,
+      isError: false,
+    };
+  }
+  async callTool(name, rawArgs) {
+    switch (name) {
+      case 'health': {
+        strictArgs(rawArgs, []);
+        const places = await this.configuredPlaces().catch(() => []);
+        return this.result({
+          ok: true, service: 'roplay-mcp', phase: 1, readOnly: true,
+          phase2: 'HOLD — edit/export sandbox belum diekspos',
+          places: places.map((p) => p.place),
+          warm: this.pool.warmPlaces(),
+          capture: {
+            default: CAPTURE_DEFAULT, hiRes: CAPTURE_HI_RES,
+            contactSheet: '3x3 per page, max 36 shots paginated',
+            idleTtlMs: this.options.idleTtlMs,
+          },
+          staticReady: existsSync(join(this.options.staticDir, 'index.html')),
+          chromiumReady: Boolean(findChromium(this.options.chromiumPath)),
+        });
+      }
+      case 'ping_image': {
+        strictArgs(rawArgs, []);
+        const ping = makePingImage({
+          code: this.options.pingCode ?? undefined,
+          colorIndex: this.options.pingColorIndex ?? undefined,
+        });
+        const challengeId = randomBytes(8).toString('hex');
+        this.challenges.set(challengeId, {
+          code: ping.code, colorName: ping.colorName,
+          createdAt: Date.now(),
+        });
+        return this.result({
+          challengeId, width: ping.width, height: ping.height,
+          mimeType: 'image/png',
+          instruction: 'Baca kode 6 karakter dan warna latar dari gambar.',
+        }, 'Spike 0: baca kode 6 karakter dan warna latar dari gambar '
+          + 'ini, lalu sebutkan keduanya. Jawaban tidak ada di teks.',
+        [{ bytes: ping.png, mimeType: 'image/png' }]);
+      }
+      case 'list_places': {
+        const args = strictArgs(rawArgs, ['includePresets']);
+        const places = await this.configuredPlaces();
+        const warm = new Map(this.pool.warmPlaces().map((w) => [w.place, w]));
+        const out = [];
+        for (const entry of places) {
+          let summary = null;
+          let presets = [];
+          let error = null;
+          try {
+            const record = await this.loadPlace(entry.place);
+            summary = bundleSummary(record.bundle, record.hash);
+            if (args.includePresets !== false) {
+              presets = cameraPresets(record.bundle).slice(0, 12);
+            }
+          } catch (e) { error = e.message; }
+          out.push({
+            ...entry, warm: warm.has(entry.place),
+            bundleHash: summary?.bundleHash ?? null,
+            instanceCount: summary?.instanceCount ?? null,
+            scriptCount: summary?.scriptCount ?? null,
+            bounds: summary?.bounds ?? null,
+            spawn: summary?.spawn ?? null,
+            cameraPresets: presets, error,
+          });
+        }
+        return this.result({ places: out });
+      }
+      case 'get_context': {
+        const args = strictArgs(rawArgs, ['place']);
+        const place = await this.defaultPlace(args.place);
+        const record = await this.loadPlace(place);
+        return this.result({
+          place: record.place, requestedPlace: place,
+          source: record.source, bundleId: record.bundleId,
+          sourceSha256: record.sourceSha256,
+          summary: bundleSummary(record.bundle, record.hash),
+          cameraPresets: cameraPresets(record.bundle).slice(0, 16),
+          project: {
+            name: 'RoPlay',
+            purpose: 'Internal single-player web playtest: Three.js '
+              + 'proxy renderer + real Luau WASM, bundle hasil Lune '
+              + 'exporter. Bukan near-Roblox parity eksternal.',
+            rules: [
+              'Best practice, sederhana; bentuk/siluet objek tidak '
+                + 'berubah saat kualitas didegradasi.',
+              'Script game tidak punya cabang khusus web; paritas '
+                + 'Studio PC adalah gate akhir.',
+              'Phase 1 MCP read-only: diagnosa + capture saja. '
+                + 'Edit sandbox/export Phase 2 HOLD.',
+              'Tidak ada publish/deploy/merge dari MCP. Patch '
+                + 'masuk PR + CI + Dot >=90; publish hanya Rizky.',
+              'Satu run on-demand: get_context -> capture_batch -> '
+                + 'diagnosa -> (Phase 2: edit sandbox -> recapture '
+                + '-> export_place) -> lapor mailbox muse -> selesai. '
+                + 'Bukan scheduled task/cadence.',
+              'Gemini default Andromax u/1; Neon hanya review/'
+                + 'diagnosa lalu picker kembali Auto. Scheduled '
+                + 'task tidak bisa memaksa Neon dan hourly Andromax '
+                + 'pernah tidak tersedia — jangan asumsikan.',
+            ],
+            loop: [
+              'get_context', 'capture_batch', 'diagnostics',
+              'scene_tree', 'capture (verifikasi sudut sempit)',
+              'lapor mailbox recipient=muse',
+            ],
+          },
+        });
+      }
+      case 'scene_tree': {
+        const args = strictArgs(rawArgs, [
+          'place', 'path', 'className', 'query', 'depth', 'limit',
+          'offset', 'includeBounds', 'includeProperties',
+        ]);
+        const record = await this.loadPlace(args.place);
+        const limit = clampInt(args.limit, 1, 100, 80);
+        const offset = clampInt(args.offset, 0, 100000, 0);
+        const depth = clampInt(args.depth, 0, 12, 12);
+        const byId = new Map(record.bundle.instances.map((i) => [i.id, i]));
+        const depthOf = (inst) => {
+          let d = 0; let cur = inst; const seen = new Set();
+          while (cur?.parentId && byId.has(cur.parentId)
+            && !seen.has(cur.id)) {
+            seen.add(cur.id); d++; cur = byId.get(cur.parentId);
+          }
+          return d;
+        };
+        const rootDepth = args.path && byId.has(args.path)
+          ? depthOf(byId.get(args.path)) : 0;
+        const q = args.query?.toLowerCase();
+        const filtered = record.bundle.instances.filter((inst) => {
+          if (args.path && inst.id !== args.path
+            && !inst.id.startsWith(`${args.path}/`)) return false;
+          if (depthOf(inst) - rootDepth > depth) return false;
+          if (args.className && inst.className !== args.className) {
+            return false;
+          }
+          if (q && !`${inst.id} ${inst.name} ${inst.className}`
+            .toLowerCase().includes(q)) return false;
+          return true;
+        });
+        const childCounts = new Map();
+        for (const inst of record.bundle.instances) {
+          childCounts.set(
+            inst.parentId, (childCounts.get(inst.parentId) ?? 0) + 1);
+        }
+        const rows = filtered.slice(offset, offset + limit).map((inst) => {
+          const row = {
+            id: inst.id, name: inst.name, className: inst.className,
+            parentId: inst.parentId,
+            childCount: childCounts.get(inst.id) ?? 0,
+            tags: inst.tags ?? [],
+            attributes: inst.attributes ?? {},
+          };
+          if (args.includeBounds !== false) {
+            row.position = typedPosition(inst);
+            row.size = typedSize(inst);
+          }
+          if (args.includeProperties) {
+            row.properties = Object.fromEntries(
+              Object.entries(inst.properties ?? {}).slice(0, 40));
+          }
+          return row;
+        });
+        return this.result({
+          place: record.place, bundleHash: record.hash,
+          total: filtered.length, offset, limit,
+          nextOffset: offset + rows.length < filtered.length
+            ? offset + rows.length : null,
+          instances: rows,
+        });
+      }
+      case 'diagnostics': {
+        const args = strictArgs(rawArgs, ['place', 'runtime']);
+        const record = await this.loadPlace(args.place);
+        const summary = bundleSummary(record.bundle, record.hash);
+        const out = {
+          place: record.place, bundleHash: record.hash,
+          summary, semanticErrors: semanticErrors(record.bundle),
+          scripts: record.bundle.scripts.map((s) => ({
+            instanceId: s.instanceId, runContext: s.runContext,
+            sourceBytes: Buffer.byteLength(s.source ?? ''),
+          })),
+          placeholderAssets: record.bundle.assets
+            .filter((a) => a.placeholder).slice(0, 50),
+          warnings: (record.bundle.warnings ?? []).slice(0, 10),
+          runtime: null,
+        };
+        if (args.runtime) {
+          out.runtime = await this.pool.runtimeDiagnostics(
+            args.place, record);
+        }
+        return this.result(out);
+      }
+      case 'capture': {
+        const args = strictArgs(rawArgs, [
+          'place', 'hiRes', 'name', 'camera', 'lookAt', 'targetPath',
+          'azimuthDeg', 'elevationDeg', 'margin', 'fov', 'billboards',
+          'shadows', 'waitMs',
+        ]);
+        const record = await this.loadPlace(args.place);
+        const shot = this.normalizeShot(
+          record.bundle, args, args.hiRes ?? false);
+        const captured = await this.pool.capture(args.place, record, shot);
+        const artifact = await this.saveArtifact(
+          args.place, shot.name, captured.bytes);
+        const structured = {
+          place: record.place, bundleHash: record.hash,
+          shot: {
+            name: shot.name, camera: shot.camera, lookAt: shot.lookAt,
+            fov: shot.fov, width: shot.width, height: shot.height,
+            quality: shot.quality, billboards: shot.billboards,
+            shadows: shot.shadows, target: shot.target,
+          },
+          bytes: captured.bytes.length, artifact,
+          coldBootMs: captured.coldBootMs,
+          captureMs: captured.captureMs,
+          overlap: captured.overlap, errors: captured.errors,
+        };
+        return this.result(structured,
+          `Capture ${shot.name} ${shot.width}x${shot.height} WebP q${
+            shot.quality}, ${captured.bytes.length} byte, kamera ${
+            JSON.stringify(shot.camera)} -> ${JSON.stringify(shot.lookAt)}`
+          + ` fov ${shot.fov}. Overlap: ${JSON.stringify(captured.overlap)}`
+          + ` Errors: ${JSON.stringify(captured.errors)}`,
+          [{ bytes: captured.bytes }]);
+      }
+      case 'capture_batch': {
+        const args = strictArgs(rawArgs, [
+          'place', 'shots', 'page', 'hiRes',
+        ]);
+        if (!Array.isArray(args.shots) || args.shots.length < 1
+          || args.shots.length > 36) {
+          throw new McpToolError('shots harus 1..36');
+        }
+        const page = clampInt(args.page, 0, 3, 0);
+        const record = await this.loadPlace(args.place);
+        const all = args.shots.map((raw, i) => this.normalizeShot(
+          record.bundle, raw, args.hiRes ?? false, i));
+        const pageShots = all.slice(page * 9, page * 9 + 9);
+        if (!pageShots.length) {
+          throw new McpToolError(`page ${page} kosong`);
+        }
+        const captures = [];
+        for (const shot of pageShots) {
+          captures.push(await this.pool.capture(args.place, record, shot));
+        }
+        const sheet = await this.pool.contactSheet(
+          captures.map((c) => c.bytes),
+          pageShots.map((s, i) => `${page * 9 + i + 1}. ${s.name}`));
+        const artifact = await this.saveArtifact(
+          args.place, `contact-sheet-page-${page}`, sheet);
+        const index = pageShots.map((shot, i) => ({
+          index: page * 9 + i, name: shot.name,
+          camera: shot.camera, lookAt: shot.lookAt, fov: shot.fov,
+          target: shot.target, bytes: captures[i].bytes.length,
+          coldBootMs: captures[i].coldBootMs,
+          captureMs: captures[i].captureMs,
+          overlap: captures[i].overlap, errors: captures[i].errors,
+        }));
+        const structured = {
+          place: record.place, bundleHash: record.hash,
+          page, pageCount: Math.ceil(all.length / 9),
+          shotCount: all.length, contactSheetBytes: sheet.length,
+          artifact, index,
+        };
+        return this.result(structured,
+          `Contact sheet page ${page + 1}/${structured.pageCount}, `
+          + `${pageShots.length} shot WebP q80 800x450. Indeks: `
+          + JSON.stringify(index),
+          [{ bytes: sheet }]);
+      }
+      default:
+        throw new McpToolError(`tool tidak dikenal: ${name}`);
+    }
+  }
+  async handleMessage(message) {
+    if (!isRecord(message) || message.jsonrpc !== '2.0'
+      || typeof message.method !== 'string') {
+      return {
+        jsonrpc: '2.0', id: message?.id ?? null,
+        error: { code: -32600, message: 'Invalid Request' },
+      };
+    }
+    const isNotification = message.id === undefined;
+    try {
+      let result;
+      switch (message.method) {
+        case 'initialize': {
+          const requested = message.params?.protocolVersion;
+          result = {
+            protocolVersion: MCP_PROTOCOL_VERSIONS.includes(requested)
+              ? requested : MCP_PROTOCOL_VERSIONS[0],
+            capabilities: { tools: { listChanged: false } },
+            serverInfo: { name: 'roplay-mcp', version: '0.1.0' },
+            instructions: 'RoPlay Phase 1 read-only. Mulai '
+              + 'get_context, lalu capture_batch/diagnostics. '
+              + 'Edit/export sandbox Phase 2 HOLD.',
+          };
+          break;
+        }
+        case 'notifications/initialized':
+        case 'notifications/cancelled':
+          return null;
+        case 'ping':
+          result = {};
+          break;
+        case 'tools/list':
+          result = { tools: TOOL_DEFINITIONS };
+          break;
+        case 'tools/call': {
+          const name = message.params?.name;
+          if (typeof name !== 'string') {
+            throw new McpToolError('tools/call butuh name');
+          }
+          try {
+            result = await this.callTool(name, message.params.arguments);
+          } catch (error) {
+            result = {
+              content: [{
+                type: 'text',
+                text: redactLogText(error.message ?? String(error), [
+                  this.options.serverToken,
+                ]),
+              }],
+              isError: true,
+            };
+          }
+          break;
+        }
+        default:
+          if (isNotification) return null;
+          return {
+            jsonrpc: '2.0', id: message.id,
+            error: { code: -32601, message: 'Method not found' },
+          };
+      }
+      if (isNotification) return null;
+      return { jsonrpc: '2.0', id: message.id, result };
+    } catch (error) {
+      if (isNotification) return null;
+      return {
+        jsonrpc: '2.0', id: message.id,
+        error: {
+          code: -32602,
+          message: redactLogText(error.message ?? String(error), [
+            this.options.serverToken,
+          ]),
+        },
+      };
+    }
+  }
+  async close() { await this.pool.close(); }
+}
+
+export function createHttpServer(service, options = {}) {
+  const secretPath = options.secretPath
+    ? `/${String(options.secretPath).replace(/^\/+|\/+$/g, '')}` : '/mcp';
+  const maxBody = options.maxBodyBytes ?? 1024 * 1024;
+  const server = createServer(async (req, res) => {
+    const started = Date.now();
+    let status = 500;
+    try {
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      if (url.pathname !== secretPath) {
+        status = 404;
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'not-found' }));
+        return;
+      }
+      if (req.method !== 'POST') {
+        status = 405;
+        res.writeHead(status, {
+          allow: 'POST', 'content-type': 'application/json',
+        });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0', id: null,
+          error: { code: -32000, message: 'Method not allowed' },
+        }));
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > maxBody) throw new McpToolError('body terlalu besar');
+        chunks.push(chunk);
+      }
+      const message = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const response = await service.handleMessage(message);
+      if (!response) {
+        status = 202;
+        res.writeHead(status).end();
+        return;
+      }
+      status = 200;
+      res.writeHead(status, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+      });
+      res.end(JSON.stringify(response));
+    } catch (error) {
+      status = error instanceof McpToolError ? 413 : 400;
+      if (!res.headersSent) {
+        res.writeHead(status, { 'content-type': 'application/json' });
+      }
+      res.end(JSON.stringify({
+        jsonrpc: '2.0', id: null,
+        error: { code: -32700, message: 'Parse error' },
+      }));
+    } finally {
+      // Log TANPA URL/path/query/header: secret-path tidak bocor.
+      service.log(
+        `mcp http ${req.method} status=${status} ms=${Date.now() - started}`);
+    }
+  });
+  return server;
+}

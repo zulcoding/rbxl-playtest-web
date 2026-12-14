@@ -127,8 +127,25 @@ window.addEventListener('keydown', (event) => {
   }
 });
 
+export interface RoPlayCaptureApi {
+  whenReady: () => Promise<Record<string, unknown>>;
+  setCamera: (spec: {
+    position: [number, number, number];
+    lookAt: [number, number, number];
+    fov?: number; billboards?: boolean; shadows?: boolean;
+  }) => Record<string, unknown>;
+  frameNode: (instanceId: string, options?: {
+    azimuthDeg?: number; elevationDeg?: number; margin?: number;
+    fov?: number; billboards?: boolean; shadows?: boolean;
+  }) => Record<string, unknown>;
+  getOverlapReport: () => unknown;
+  getErrors: () => Record<string, unknown>;
+  getState: () => Record<string, unknown>;
+}
+
 declare global {
   interface Window {
+    __ROPLAY_CAPTURE__?: RoPlayCaptureApi;
     __playtest?: {
       state: () => PlayableState | null;
       controller: unknown;
@@ -158,9 +175,13 @@ try {
   // SSE hot-reload: source berubah -> bundle baru -> reload.
   const placeParam = params.get('place');
   const studioOn = params.get('studio') === '1';
+  const captureMode = parseCapture(params);
   // V10 capture QA: header+panel sembunyi, view penuh untuk
   // screenshot pasangan PC (Gemini ss-compare task 3).
-  if (parseCapture(params)) {
+  // MCP capture contract (ADR-0032): capture juga mematikan
+  // kontrol karakter/dispatch gameplay dan membekukan simulasi
+  // sesudah load, supaya warm tab deterministik antar-shot.
+  if (captureMode) {
     document.querySelector('header')?.remove();
     panelEl.style.display = 'none';
     document.body.dataset.capture = '1';
@@ -291,6 +312,10 @@ try {
   }
   const studioEditing = studioOn && studioMode === 'edit';
   const isSpikeGame = bundle.meta.gameName === 'SpikeGame';
+  if (captureMode) {
+    renderer.setCaptureFrozen(true);
+    renderer.setShadowsEnabled(false);
+  }
   const report = await renderer.loadBundle(bundle);
   panelEl.textContent = 'bundle siap, membuat konteks Luau…';
   let controller = renderer.enablePlayable(bundle);
@@ -303,7 +328,7 @@ try {
     document.body.dataset.freecamError = freeCam.error;
     panelEl.textContent = freeCam.error;
   }
-  if (studioEditing) renderer.setInputSuspended(true);
+  if (studioEditing || captureMode) renderer.setInputSuspended(true);
   const output: string[] = [];
   const contexts = await PlaytestContexts.create(bundle, {
     onOutput: (entry) => output.push(`[${entry.level}] ${entry.message}`),
@@ -314,7 +339,8 @@ try {
     },
   });
   const bridge = new WorldBridge(contexts, renderer, controller);
-  const dispatchAllowed = canDispatchGameplay(studioOn, studioMode);
+  const dispatchAllowed = !captureMode
+    && canDispatchGameplay(studioOn, studioMode);
   const hud = new DomHud(viewEl, {
     onButtonClick: (id) => {
       if (!dispatchAllowed) return;
@@ -1059,6 +1085,127 @@ try {
     snapshotPng: () => renderer.snapshotPng(),
   };
 
+  // MCP capture contract (ADR-0032): permukaan kecil stabil
+  // untuk warm tab headless; bukan API gameplay/script game.
+  const captureState = (): Record<string, unknown> => ({
+    ready: document.body.dataset.ready ?? null,
+    captureMode,
+    characterControl: captureMode ? 'disabled' : 'enabled',
+    simulation: captureMode ? 'frozen-after-load' : 'running',
+    gameName: bundle.meta.gameName,
+    bundleId: document.body.dataset.bundleId || parityBundleId,
+    place: document.body.dataset.place || placeParam,
+    instances: report.total,
+    rendered: report.rendered,
+    colliders: controller.colliders.length,
+    camera: renderer.freeCamSpec,
+    shadows: renderer.shadowsEnabled,
+    state: renderer.playableState(),
+  });
+  window.__ROPLAY_CAPTURE__ = {
+    whenReady: async () => {
+      // API dipasang sebelum ready=1; tunggu dua frame supaya
+      // HUD projection pertama selesai.
+      await new Promise((resolvePromise) => {
+        requestAnimationFrame(() => requestAnimationFrame(resolvePromise));
+      });
+      return captureState();
+    },
+    setCamera: (spec) => {
+      renderer.setFreeCam({
+        position: spec.position, lookAt: spec.lookAt,
+        fov: spec.fov ?? 70,
+      });
+      hud.setWorldLabelsVisible(spec.billboards ?? true);
+      renderer.setShadowsEnabled(spec.shadows ?? false);
+      document.body.dataset.freecam = JSON.stringify(renderer.freeCamSpec);
+      hud.updateProjection(renderer.activeCamera, {
+        width: viewEl.clientWidth, height: viewEl.clientHeight,
+      }, hud.screenRects(), controller.colliders);
+      renderer.renderOnce();
+      return captureState();
+    },
+    frameNode: (instanceId, options = {}) => {
+      const byId = new Map(bundle.instances.map((i) => [i.id, i]));
+      const root = byId.get(instanceId)
+        ?? bundle.instances.find((i) => i.name === instanceId);
+      if (!root) throw new Error(`frameNode tidak ada: ${instanceId}`);
+      const children = new Map<string | null, typeof bundle.instances>();
+      for (const inst of bundle.instances) {
+        const list = children.get(inst.parentId) ?? [];
+        list.push(inst);
+        children.set(inst.parentId, list);
+      }
+      const stack = [root];
+      const seen = new Set<string>();
+      const min = [Infinity, Infinity, Infinity];
+      const max = [-Infinity, -Infinity, -Infinity];
+      while (stack.length && seen.size < 5000) {
+        const inst = stack.pop()!;
+        if (seen.has(inst.id)) continue;
+        seen.add(inst.id);
+        const pos = (inst.properties?.CFrame as {
+          value?: { position?: number[] };
+        } | undefined)?.value?.position;
+        const size = (inst.properties?.Size as {
+          value?: number[];
+        } | undefined)?.value ?? [0, 0, 0];
+        const rotation = (inst.properties?.CFrame as {
+          value?: { rotation?: number[] };
+        } | undefined)?.value?.rotation
+          ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
+        if (pos) {
+          for (let a = 0; a < 3; a++) {
+            const extent = (
+              Math.abs(rotation[a * 3] ?? 0) * Math.abs(size[0] ?? 0)
+              + Math.abs(rotation[a * 3 + 1] ?? 0) * Math.abs(size[1] ?? 0)
+              + Math.abs(rotation[a * 3 + 2] ?? 0) * Math.abs(size[2] ?? 0)
+            ) / 2;
+            min[a] = Math.min(min[a]!, pos[a]! - extent);
+            max[a] = Math.max(max[a]!, pos[a]! + extent);
+          }
+        }
+        stack.push(...(children.get(inst.id) ?? []));
+      }
+      if (!Number.isFinite(min[0])) {
+        throw new Error(`frameNode tanpa posisi: ${instanceId}`);
+      }
+      const center = min.map((v, a) => (v + max[a]!) / 2) as
+        [number, number, number];
+      const span = Math.max(
+        max[0]! - min[0]!, max[1]! - min[1]!, max[2]! - min[2]!, 8);
+      const azimuth = (options.azimuthDeg ?? 0) * Math.PI / 180;
+      const elevation = (options.elevationDeg ?? 28) * Math.PI / 180;
+      const distance = span * (options.margin ?? 1.7);
+      const position: [number, number, number] = [
+        center[0] + Math.sin(azimuth) * Math.cos(elevation) * distance,
+        center[1] + Math.sin(elevation) * distance,
+        center[2] + Math.cos(azimuth) * Math.cos(elevation) * distance,
+      ];
+      return {
+        ...window.__ROPLAY_CAPTURE__!.setCamera({
+          position, lookAt: center, fov: options.fov ?? 70,
+          billboards: options.billboards ?? true,
+          shadows: options.shadows ?? false,
+        }),
+        framed: {
+          id: root.id, name: root.name, className: root.className,
+          descendantCount: seen.size, bounds: { min, max },
+        },
+      };
+    },
+    getOverlapReport: () => hud.overlapReport(),
+    getErrors: () => ({
+      scriptErrors: contexts.scriptErrors(),
+      telemetry: contexts.telemetry(),
+      output: [...output].slice(-20),
+      failedAssets: bundle.assets.filter((a) => a.placeholder).slice(0, 20),
+      warningCount: bundle.warnings?.length ?? 0,
+      warnings: (bundle.warnings ?? []).slice(0, 5),
+    }),
+    getState: captureState,
+  };
+
   let scoreLine = isSpikeGame
     ? 'T10 prompt+NPC: label = Skor: 0'
     : `T11 ${bundle.meta.gameName}: scriptErrors=${contexts.scriptErrors().length}`;
@@ -1066,8 +1213,9 @@ try {
   let accumulated = 0;
   renderer.externalFrame = (dt, input) => {
     // Studio Edit: simulasi Luau/bridge tidak maju, state edit
-    // tidak dikotori runtime.
-    if (studioEditing) return;
+    // tidak dikotori runtime. Capture MCP: non-static physics/
+    // Luau dibekukan sesudah load (kamera/label tetap update).
+    if (studioEditing || captureMode) return;
     accumulated += dt;
     if (frameInFlight) return;
     frameInFlight = true;

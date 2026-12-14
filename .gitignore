@@ -22,3 +22,4 @@ assets-local/
 !test/fixtures/assets-local/
 !test/fixtures/assets-local/star.obj
 .roplay-cache/
+.roplay-mcp/

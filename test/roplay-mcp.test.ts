@@ -1,0 +1,555 @@
+import {
+  mkdtempSync, readFileSync, rmSync, writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  CapturePool, CdpClient, createHttpServer, makePingImage,
+  redactLogText, RoPlayMcpService, TOOL_DEFINITIONS,
+} from '../tools/mcp/roplayMcp.mjs';
+
+const services: RoPlayMcpService[] = [];
+const roots: string[] = [];
+
+function bundle() {
+  return {
+    schemaVersion: 1,
+    meta: {
+      gameName: 'TMII-Test', exportedAt: '2026-12-14T00:00:00Z',
+      exporterVersion: 'test',
+    },
+    instances: [
+      {
+        id: 'game', name: 'game', className: 'DataModel',
+        parentId: null,
+      },
+      {
+        id: 'game/workspace', name: 'Workspace',
+        className: 'Workspace', parentId: 'game',
+      },
+      {
+        id: 'game/workspace/spawn', name: 'SpawnLocation',
+        className: 'SpawnLocation', parentId: 'game/workspace',
+        properties: {
+          CFrame: {
+            $type: 'CFrame',
+            value: { position: [0, 1, 100], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+          },
+          Size: { $type: 'Vector3', value: [12, 1, 12] },
+        },
+      },
+      {
+        id: 'game/workspace/bali', name: 'AnjunganBali',
+        className: 'Folder', parentId: 'game/workspace',
+      },
+      {
+        id: 'game/workspace/bali/roof', name: 'AtapBali',
+        className: 'Part', parentId: 'game/workspace/bali',
+        properties: {
+          CFrame: {
+            $type: 'CFrame',
+            value: { position: [50, 10, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+          },
+          Size: { $type: 'Vector3', value: [20, 4, 16] },
+        },
+      },
+      {
+        id: 'game/workspace/bali/pad', name: 'PadBali',
+        className: 'Part', parentId: 'game/workspace/bali',
+        properties: {
+          CFrame: {
+            $type: 'CFrame',
+            value: { position: [50, 1, 20], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+          },
+          Size: { $type: 'Vector3', value: [10, 1, 10] },
+        },
+      },
+      {
+        id: 'game/workspace/bali/pad/prompt', name: 'PromptBali',
+        className: 'ProximityPrompt',
+        parentId: 'game/workspace/bali/pad',
+        properties: { ObjectText: 'Bali', ActionText: 'Susun Bunga' },
+      },
+    ],
+    scripts: [{
+      instanceId: 'game/workspace/bali/pad/prompt',
+      runContext: 'server', source: 'print("halo")',
+    }],
+    assets: [{ assetId: 'rbxassetid://1', placeholder: true }],
+    warnings: [{ code: 'x', instanceId: null, detail: 'contoh' }],
+  };
+}
+
+function service(options: Record<string, unknown> = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'roplay-mcp-test-'));
+  roots.push(root);
+  const file = join(root, 'tmii.json');
+  writeFileSync(file, JSON.stringify(bundle()));
+  const svc = new RoPlayMcpService({
+    bundleFile: file,
+    staticDir: join(root, 'dist'),
+    outputDir: join(root, 'captures'),
+    pingCode: 'K7QX2M',
+    pingColorIndex: 1,
+    ...options,
+  });
+  services.push(svc);
+  return svc;
+}
+
+afterEach(async () => {
+  while (services.length) await services.pop()!.close();
+  while (roots.length) {
+    rmSync(roots.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('RoPlay MCP read-only MVP (ADR-0032)', () => {
+  it('tool list read-only, Phase 2 edit/export tidak diekspos', () => {
+    const names = TOOL_DEFINITIONS.map((t) => t.name);
+    expect(names).toEqual([
+      'health', 'ping_image', 'list_places', 'get_context',
+      'scene_tree', 'diagnostics', 'capture', 'capture_batch',
+    ]);
+    for (const tool of TOOL_DEFINITIONS) {
+      const annotations = tool.annotations as Record<string, unknown>;
+      expect(annotations.readOnlyHint).toBe(true);
+      expect(annotations.destructiveHint).toBe(false);
+    }
+    expect(names).not.toContain('edit_sandbox');
+    expect(names).not.toContain('export_place');
+  });
+
+  it('initialize + tools/list + ping JSON-RPC', async () => {
+    const svc = service();
+    const init = await svc.handleMessage({
+      jsonrpc: '2.0', id: 1, method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {} },
+    }) as { result: Record<string, unknown> };
+    expect(init.result.protocolVersion).toBe('2025-06-18');
+    const list = await svc.handleMessage({
+      jsonrpc: '2.0', id: 2, method: 'tools/list', params: {},
+    }) as { result: { tools: unknown[] } };
+    expect(list.result.tools).toHaveLength(8);
+    expect(await svc.handleMessage({
+      jsonrpc: '2.0', method: 'notifications/initialized',
+    })).toBeNull();
+  });
+
+  it('Spike 0 ping_image PNG 128x128 tanpa jawaban di teks', async () => {
+    const direct = makePingImage({ code: 'K7QX2M', colorIndex: 1 });
+    expect([...direct.png.subarray(0, 8)]).toEqual(
+      [137, 80, 78, 71, 13, 10, 26, 10]);
+    expect(direct.png.readUInt32BE(16)).toBe(128);
+    expect(direct.png.readUInt32BE(20)).toBe(128);
+
+    const svc = service();
+    const result = await svc.callTool('ping_image', {});
+    const image = result.content.find((c) => c.type === 'image')!;
+    expect(image.mimeType).toBe('image/png');
+    expect(atob(String(image.data)).length).toBeGreaterThan(200);
+    const visible = JSON.stringify({
+      content: result.content.filter((c) => c.type === 'text'),
+      structured: result.structuredContent,
+    });
+    expect(visible).not.toContain('K7QX2M');
+    expect(visible).not.toContain('biru');
+  });
+
+  it('get_context/list/scene/diagnostics bounded + preset POI', async () => {
+    const svc = service();
+    const places = await svc.callTool('list_places', {});
+    const listed = (places.structuredContent.places as Array<
+      Record<string, unknown>>)[0]!;
+    expect(listed.place).toBe('TMII-Test');
+    expect(listed.instanceCount).toBe(7);
+    expect(listed.bundleHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(JSON.stringify(listed.cameraPresets)).toContain('Bali');
+
+    const context = await svc.callTool('get_context', {});
+    expect(JSON.stringify(context.structuredContent))
+      .toContain('Bukan scheduled task');
+    expect(JSON.stringify(context.structuredContent))
+      .toContain('Phase 2 HOLD');
+
+    const tree = await svc.callTool('scene_tree', {
+      place: 'TMII-Test', path: 'game/workspace/bali', limit: 2,
+    });
+    expect(tree.structuredContent.total).toBe(4);
+    expect(tree.structuredContent.nextOffset).toBe(2);
+    await expect(svc.callTool('scene_tree', {
+      place: 'TMII-Test', limit: 101,
+    })).rejects.toThrow('1..100');
+    await expect(svc.callTool('scene_tree', {
+      place: '../secret',
+    })).rejects.toThrow('place tidak valid');
+
+    const diag = await svc.callTool('diagnostics', {
+      place: 'TMII-Test',
+    });
+    expect(diag.structuredContent.semanticErrors).toEqual([]);
+    expect(JSON.stringify(diag.structuredContent))
+      .not.toContain('print("halo")');
+  });
+
+  it('targetPath auto-framing deterministik', async () => {
+    const svc = service() as unknown as {
+      normalizeShot: (
+        bundle: unknown, raw: unknown, hiRes: boolean,
+      ) => Record<string, unknown>;
+    };
+    const shot = svc.normalizeShot(bundle(), {
+      targetPath: 'game/workspace/bali',
+      azimuthDeg: 0, elevationDeg: 30, margin: 2,
+    }, false);
+    expect(shot.width).toBe(800);
+    expect(shot.height).toBe(450);
+    expect(shot.quality).toBe(80);
+    expect(shot.lookAt).toEqual([50, 6.25, 8.5]);
+    expect((shot.camera as number[])[2]).toBeGreaterThan(8.5);
+  });
+
+  it('HTTP secret path + log redaction tanpa URL/token', async () => {
+    const logs: string[] = [];
+    const svc = service({ logger: (line: string) => logs.push(line) });
+    const secret = 's'.repeat(40);
+    const server = createHttpServer(svc, { secretPath: `mcp/${secret}` });
+    await new Promise<void>((resolvePromise) => {
+      server.listen(0, '127.0.0.1', resolvePromise);
+    });
+    try {
+      const address = server.address() as { port: number };
+      const ok = await fetch(
+        `http://127.0.0.1:${address.port}/mcp/${secret}?token=abc123`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            jsonrpc: '2.0', id: 1, method: 'tools/call',
+            params: { name: 'health', arguments: {} },
+          }),
+        });
+      expect(ok.status).toBe(200);
+      const denied = await fetch(
+        `http://127.0.0.1:${address.port}/mcp/wrong`,
+        { method: 'POST', body: '{}' });
+      expect(denied.status).toBe(404);
+    } finally {
+      await new Promise<void>((resolvePromise) => {
+        server.close(() => resolvePromise());
+      });
+    }
+    expect(logs.join('\n')).not.toContain(secret);
+    expect(logs.join('\n')).not.toContain('abc123');
+    expect(redactLogText(
+      `/mcp/${secret}?token=abc123 Authorization: Bearer xyz`,
+      [secret],
+    )).not.toMatch(/abc123|xyz|ssss/);
+  });
+
+  it('capture contract terpasang di player source', () => {
+    const main = new TextDecoder().decode(
+      readFileSync(join(process.cwd(), 'src/main.ts')));
+    expect(main).toContain('window.__ROPLAY_CAPTURE__');
+    expect(main).toContain('whenReady');
+    expect(main).toContain('frameNode');
+    expect(main).toContain('getOverlapReport');
+    expect(main).toContain("characterControl: captureMode ? 'disabled'");
+    expect(main).toContain("simulation: captureMode ? 'frozen-after-load'");
+  });
+});
+
+
+describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
+  function fakePool(scenarios: Array<Record<string, unknown>>) {
+    const closed: string[] = [];
+    let created = 0;
+    let activeCapture = 0;
+    let maxActiveCapture = 0;
+    const pool = new CapturePool({
+      staticDir: '/tmp', idleTtlMs: 60_000, captureTimeoutMs: 80,
+      cdpTimeoutMs: 20,
+      fetchImpl: async (url: string) => {
+        if (url.includes('/json/new')) {
+          created++;
+          return {
+            json: async () => ({
+              id: `target-${created}`,
+              webSocketDebuggerUrl: `ws://fake/${created}`,
+            }),
+          };
+        }
+        if (url.includes('/json/close/')) {
+          closed.push(url.split('/').pop()!);
+          return { json: async () => ({}) };
+        }
+        throw new Error(`fetch tak terduga ${url}`);
+      },
+      cdpClientFactory: () => {
+        const scenario = scenarios.shift() ?? {};
+        return {
+          closed: false,
+          close() { this.closed = true; },
+          async send(method: string) {
+            if (scenario.failSend === method) {
+              const error = new Error(`CDP ${method} putus`) as
+                Error & { retryableCdp?: boolean };
+              error.retryableCdp = true;
+              throw error;
+            }
+            if (method === 'Page.captureScreenshot') {
+              activeCapture--;
+              return { data: 'd2VicA==' }; // base64 "webp"
+            }
+            return {};
+          },
+          async evaluate(expression: string, timeoutMs = 20) {
+            if (expression.includes('whenReady')) {
+              if (scenario.whenReady === 'reject') {
+                throw new Error('whenReady meledak');
+              }
+              if (scenario.whenReady === 'hang') {
+                // Tiru timeout CdpClient asli pada evaluate.
+                return new Promise((_, reject) => setTimeout(() => {
+                  const error = new Error(
+                    `CDP Runtime.evaluate timeout ${timeoutMs}ms`) as
+                    Error & { retryableCdp?: boolean };
+                  error.retryableCdp = true;
+                  reject(error);
+                }, timeoutMs));
+              }
+              return true;
+            }
+            if (expression.includes('.setCamera(')) {
+              activeCapture++;
+              maxActiveCapture = Math.max(
+                maxActiveCapture, activeCapture);
+              await new Promise((r) => setTimeout(r, 10));
+              return {};
+            }
+            if (expression.includes('getOverlapReport')) return {};
+            if (expression.includes('getErrors')) return [];
+            if (expression.includes('requestAnimationFrame')) return true;
+            return scenario.state ?? {
+              ready: '1', capture: true, panel: '',
+            };
+          },
+        };
+      },
+    }) as unknown as CapturePool & {
+      ensureStaticServer: () => Promise<string>;
+      ensureBrowser: () => Promise<{ port: number }>;
+      warmPage: (
+        place: string, record: unknown, viewport: unknown,
+      ) => Promise<Record<string, unknown>>;
+      capture: (
+        place: string, record: unknown, shot: unknown,
+      ) => Promise<Record<string, unknown>>;
+      withPlaceLock: <T>(
+        place: string, fn: () => Promise<T>,
+      ) => Promise<T>;
+      pages: Map<string, Record<string, unknown>>;
+    };
+    pool.ensureStaticServer = async () => 'http://127.0.0.1:1';
+    pool.ensureBrowser = async () => ({ port: 9222 });
+    return {
+      pool, closed, created: () => created,
+      maxActiveCapture: () => maxActiveCapture,
+    };
+  }
+  const record = { hash: 'hash-1', bytes: new Uint8Array([123, 125]) };
+  const viewport = { width: 800, height: 450 };
+
+  it('ready=1 tanpa capture API timeout, tab dibersihkan, retry sukses', async () => {
+    const { pool, closed } = fakePool([
+      { state: { ready: '1', capture: false, panel: 'belum' } },
+      {},
+    ]);
+    await expect(pool.warmPage('TMII', record, viewport))
+      .rejects.toThrow('ready+capture handshake');
+    expect(closed).toEqual(['target-1']);
+    expect(pool.warmPlaces()).toEqual([]);
+    const page = await pool.warmPage('TMII', record, viewport);
+    expect(page.targetId).toBe('target-2');
+    expect(pool.warmPlaces()).toHaveLength(1);
+    await pool.close();
+  });
+
+  it('whenReady reject/hang tidak meng-cache halaman gagal', async () => {
+    const rejected = fakePool([{ whenReady: 'reject' }, {}]);
+    await expect(rejected.pool.warmPage('TMII', record, viewport))
+      .rejects.toThrow('whenReady gagal');
+    expect(rejected.closed).toEqual(['target-1']);
+    expect(rejected.pool.warmPlaces()).toEqual([]);
+    await rejected.pool.warmPage('TMII', record, viewport);
+    await rejected.pool.close();
+
+    const hanging = fakePool([{ whenReady: 'hang' }, {}]);
+    await expect(hanging.pool.warmPage('TMII', record, viewport))
+      .rejects.toThrow('Runtime.evaluate timeout');
+    expect(hanging.closed).toEqual(['target-1']);
+    expect(hanging.pool.warmPlaces()).toEqual([]);
+    await hanging.pool.warmPage('TMII', record, viewport);
+    await hanging.pool.close();
+  });
+
+  it('CDP putus saat cold boot: tab lama ditutup, satu retry bersih', async () => {
+    const { pool, closed, created } = fakePool([
+      { failSend: 'Page.enable' }, {},
+    ]);
+    const page = await pool.warmPage('TMII', record, viewport);
+    expect(created()).toBe(2);
+    expect(closed).toEqual(['target-1']);
+    expect(page.targetId).toBe('target-2');
+    await pool.close();
+  });
+
+  it('warm tab mati saat resize dibersihkan lalu cold boot ulang', async () => {
+    const { pool, closed } = fakePool([{}, {}]);
+    const first = await pool.warmPage('TMII', record, viewport);
+    const cdp = first.cdp as { send: (m: string) => Promise<unknown> };
+    cdp.send = async () => {
+      const error = new Error('socket mati') as
+        Error & { retryableCdp?: boolean };
+      error.retryableCdp = true;
+      throw error;
+    };
+    const second = await pool.warmPage('TMII', record, viewport);
+    expect(closed).toEqual(['target-1']);
+    expect(second.targetId).toBe('target-2');
+    await pool.close();
+  });
+
+  it('CdpClient send timeout menolak pending dan menutup socket', async () => {
+    const original = globalThis.WebSocket;
+    class FakeWebSocket {
+      listeners = new Map<string, Array<() => void>>();
+      sent: string[] = [];
+      closed = false;
+      constructor() {
+        queueMicrotask(() => this.emit('open'));
+      }
+      addEventListener(name: string, fn: () => void) {
+        this.listeners.set(name, [...(this.listeners.get(name) ?? []), fn]);
+      }
+      emit(name: string) {
+        for (const fn of this.listeners.get(name) ?? []) fn();
+      }
+      send(data: string) { this.sent.push(data); }
+      close() { this.closed = true; this.emit('close'); }
+    }
+    globalThis.WebSocket = FakeWebSocket as never;
+    try {
+      const client = new CdpClient('ws://fake', { timeoutMs: 20 });
+      await expect(client.send('Page.enable'))
+        .rejects.toThrow('CDP Page.enable timeout 20ms');
+      expect(client.closed).toBe(true);
+      await expect(client.send('Runtime.enable'))
+        .rejects.toThrow('tertutup');
+    } finally {
+      globalThis.WebSocket = original;
+    }
+  });
+
+  it('tail lock tidak hilang saat page entry diganti cold boot', async () => {
+    const { pool } = fakePool([{}]);
+    const events: string[] = [];
+    let active = 0;
+    let maxActive = 0;
+    const gates = new Map<string, () => void>();
+    const job = (name: string, replacePage = false) =>
+      pool.withPlaceLock('TMII', async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        events.push(`${name}:start`);
+        await new Promise<void>((resolvePromise) => {
+          gates.set(name, resolvePromise);
+        });
+        if (replacePage) {
+          // coldBootPage sukses mengganti entry placeholder queue
+          // dengan page CDP baru di tengah lock pertama.
+          pool.pages.set('TMII', {
+            cdp: { close() {} }, targetId: 'target-1',
+          });
+        }
+        events.push(`${name}:end`);
+        active--;
+      });
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    const a = job('A', true);
+    await tick();
+    const b = job('B');
+    const c = job('C');
+    gates.get('A')!();
+    await a;
+    await tick();
+    // D datang sesudah A selesai, saat B berjalan dan C antre.
+    const d = job('D');
+    await tick();
+    expect(events).toEqual(['A:start', 'A:end', 'B:start']);
+    gates.get('B')!();
+    await b;
+    await tick();
+    expect(events).toEqual(
+      ['A:start', 'A:end', 'B:start', 'B:end', 'C:start']);
+    gates.get('C')!();
+    await c;
+    await tick();
+    gates.get('D')!();
+    await d;
+    expect(events).toEqual([
+      'A:start', 'A:end', 'B:start', 'B:end',
+      'C:start', 'C:end', 'D:start', 'D:end',
+    ]);
+    expect(maxActive).toBe(1);
+    await pool.close();
+  });
+
+  it('tail lock tidak hilang saat job pertama gagal tanpa page', async () => {
+    const { pool } = fakePool([{}]);
+    const events: string[] = [];
+    let releaseB!: () => void;
+    const a = pool.withPlaceLock('TMII', async () => {
+      events.push('A:start');
+      throw new Error('cold boot gagal');
+    });
+    const b = pool.withPlaceLock('TMII', async () => {
+      events.push('B:start');
+      await new Promise<void>((resolvePromise) => {
+        releaseB = resolvePromise;
+      });
+      events.push('B:end');
+    });
+    await expect(a).rejects.toThrow('cold boot gagal');
+    await new Promise((r) => setTimeout(r, 0));
+    const c = pool.withPlaceLock('TMII', async () => {
+      events.push('C:start');
+      events.push('C:end');
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(events).toEqual(['A:start', 'B:start']);
+    releaseB();
+    await Promise.all([b, c]);
+    expect(events).toEqual(['A:start', 'B:start', 'B:end', 'C:start', 'C:end']);
+    await pool.close();
+  });
+
+  it('capture paralel satu place: satu tab, kamera+screenshot atomik', async () => {
+    const { pool, created, maxActiveCapture } = fakePool([{}]);
+    const shot = {
+      width: 800, height: 450, quality: 80, waitMs: 0,
+      camera: [0, 10, 20], lookAt: [0, 0, 0], fov: 50,
+      billboards: 'off', shadows: false,
+    };
+    const results = await Promise.all([
+      pool.capture('TMII', record, shot),
+      pool.capture('TMII', record, shot),
+      pool.capture('TMII', record, shot),
+    ]);
+    expect(results).toHaveLength(3);
+    expect(created()).toBe(1);
+    expect(maxActiveCapture()).toBe(1);
+    await pool.close();
+  });
+});

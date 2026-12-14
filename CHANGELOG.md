@@ -18,6 +18,37 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tanpa promosi; promosi hanya menyeberang transparan/opaque.
   Tes batching-v12 2 baru.
 
+### Added
+
+- RoPlay MCP Phase 1 read-only (ADR-0032): server MCP Node
+  stdlib stdio + Streamable HTTP stateless untuk custom
+  connector Gemini, tool health/ping_image (Spike 0 PNG
+  128x128)/list_places/get_context/scene_tree (maks 100)/
+  diagnostics/capture/capture_batch. Capture WebP q80
+  800x450 (hiRes 1280x720), contact sheet 3x3 terpaginasi,
+  targetPath auto-framing, warm tab per place TTL 15 menit +
+  lock atomik, shadow off default, log redaction secret-path.
+  Capture contract player: ?capture=1 mematikan kontrol
+  karakter/dispatch + membekukan simulasi/render loop,
+  window.__ROPLAY_CAPTURE__ whenReady/setCamera/frameNode/
+  getOverlapReport/getErrors/getState. Loop Gemini on-demand
+  satu run (bukan scheduled/cadence) di docs/mcp-gemini-loop.md;
+  edit sandbox/export Phase 2 HOLD. Dogfood TMII 8.507
+  instance: diagnostics runtime scriptErrors 0, contact sheet
+  spawn/overview/Bali. Tes roplay-mcp 7 baru.
+  Fix loop 1 Dot PR#50: cold boot hanya ter-cache sesudah
+  ready+capture+whenReady handshake; timeout/gagal menutup
+  tab dan tidak meng-cache halaman rusak, kegagalan CDP
+  di-retry sekali dari tab bersih dalam deadline capture
+  yang sama, warm tab mati diinvalidasi. Tes roplay-mcp
+  +5 regresi cleanup/retry/timeout.
+  Fix loop 2 Dot PR#50: tail lock per place dipindah ke
+  registry terpisah dari entry page dengan ownership check,
+  jadi cold boot/failure yang mengganti/menghapus entry
+  tidak lagi mem-fork antrean waiter; capture paralel satu
+  place tetap satu tab dan kamera+screenshot atomik.
+  Tes roplay-mcp +3 regresi tail ownership/parallel capture.
+
 ### Fixed
 
 - V11 sRGB warna (ADR-0030, issue #44, P2 ss-compare): akar
