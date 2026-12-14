@@ -5,6 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Flaky CI MCP whenReady hang (PR#51, sama di PR#53): timeout
+  CDP cold boot memakai sisa budget, tetapi timer yang settle
+  ~1ms sebelum deadline membuat retry tab bersih sukses
+  melewati budget. Error timeout kini ditandai `cdpTimeout`
+  dan tidak di-retry; tes hang settle 2ms sebelum deadline
+  membuktikan tidak ada target-2 dalam operasi yang sama.
+
 ### Changed
 
 - V12 batching draw call (ADR-0031, issue #45, P3 ss-compare):
