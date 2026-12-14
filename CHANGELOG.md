@@ -7,6 +7,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- S1 studio shell (ADR-0023, issue #21): tombol Studio /
+  `?studio=1` membuka Explorer + Properties + toolbar
+  Edit/Play/Undo/Redo. Instance.new 16 kelas, duplikat subtree
+  (Ref internal remap, script tersalin), hapus subtree+script,
+  rename, Properties typed (Vector3/Color3/CFrame/Enum/UDim2),
+  undo/redo snapshot cap 50 + shortcut. Isolasi Edit/Play:
+  Edit tidak jalan script/bridge/HUD, Play deep clone lewat
+  reload, Stop balik Edit tanpa mutasi runtime; state edit di
+  sessionStorage, scene+collider dibangun ulang tiap edit.
+  Screenshot desktop+mobile CoinPad terpilih. Tes 292/292.
+
 - T12/T13 diagnostik (ADR-0022, issue #20): konsol Luau overlay
   (F2/tombol header/?console=1) berisi Output, input Luau
   server/client (awalan c:/s:), Missing API Telemetry tergrup
