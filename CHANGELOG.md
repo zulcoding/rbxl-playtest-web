@@ -46,6 +46,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- RoPlay Pilot3 canary and Sweep33 exact-ID manifests, bundle hash pinning,
+  and a local MCP pilot runner with structured verdict and contact sheet
+  (ADR-0035).
+  Fix loop 1 Dot PR#55: strict inventory (bundle shape, dangling/cyclic
+  parents, pilot name/class/parent identity, sweep duplicate-name and
+  ID/name mismatch, label Adornee inside subtree, sweep roots need labels
+  + bounds), frozen manifest verified by rebuilding the exact inventory
+  from the hashed bundle before capture, and label proof by visible label
+  IDs belonging to the target (Aceh != SumateraUtara), plus strict image
+  camera/viewport/place/buildSha and capture-target identity checks.
+  Manifest lama harus di-regenerate (target kini mencatat
+  className/parentId).
 - Kontrak metadata gambar MCP v1 (ADR-0034, Gemini 62 Step 1–2):
   `ping_image`/`capture`/`capture_batch` menyertakan
   `structuredContent.image` (schemaVersion, mimeType, width/height,

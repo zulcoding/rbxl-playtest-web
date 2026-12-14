@@ -421,7 +421,7 @@ export function makePingImage({ code, colorIndex } = {}) {
 // Bundle access (operator-configured sources only; tool args never
 // carry arbitrary paths/URLs -> no traversal/SSRF surface).
 // ----------------------------------------------------------------
-function typedPosition(inst) {
+export function typedPosition(inst) {
   const p = inst?.properties?.CFrame?.value?.position;
   return Array.isArray(p) && p.length === 3
     && p.every((n) => Number.isFinite(n)) ? p : null;
@@ -431,7 +431,7 @@ function typedSize(inst) {
   return Array.isArray(s) && s.length === 3
     && s.every((n) => Number.isFinite(n)) ? s : null;
 }
-function typedExtents(inst) {
+export function typedExtents(inst) {
   const size = typedSize(inst) ?? [0, 0, 0];
   const r = inst?.properties?.CFrame?.value?.rotation
     ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
