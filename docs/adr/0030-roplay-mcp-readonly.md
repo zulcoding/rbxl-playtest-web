@@ -52,6 +52,15 @@ cadence/model dari scheduled task.
   TTL 15 menit, lock queue per place (set-camera+screenshot
   atomik, concurrency 1/place), deviceScaleFactor=1,
   shadow off default (`shadows=true` per shot bila perlu).
+  Fix loop 1 Dot PR#50: tab hanya masuk cache sesudah
+  handshake `ready=1` + `__ROPLAY_CAPTURE__` + `whenReady()`
+  terbukti dalam satu deadline `captureTimeoutMs`; timeout/
+  load/whenReady gagal menutup target CDP dan tidak meng-cache
+  halaman gagal. Kegagalan transport CDP (socket/command
+  timeout) membersihkan tab lalu satu retry cold boot dalam
+  deadline yang sama; warm tab mati diinvalidasi sebelum
+  cold boot ulang. Startup browser/static yang gagal juga
+  tidak di-cache.
 - Capture contract player: `?capture=1` mematikan kontrol
   karakter + dispatch gameplay, membekukan simulasi/fisika
   non-statik dan render loop sesudah load (render eksplisit

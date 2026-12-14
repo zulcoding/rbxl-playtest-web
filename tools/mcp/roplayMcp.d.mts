@@ -29,9 +29,22 @@ export interface RoPlayMcpOptions {
   chromiumPath?: string | null;
   idleTtlMs?: number;
   captureTimeoutMs?: number;
+  cdpTimeoutMs?: number;
+  fetchImpl?: (url: string, init?: unknown) => Promise<unknown>;
+  cdpClientFactory?: (url: string) => Record<string, unknown>;
   pingCode?: string | null;
   pingColorIndex?: number | null;
   logger?: (line: string) => void;
+}
+
+export class CdpClient {
+  constructor(wsUrl: string, options?: { timeoutMs?: number });
+  closed: boolean;
+  send(
+    method: string, params?: Record<string, unknown>, timeoutMs?: number,
+  ): Promise<Record<string, unknown>>;
+  evaluate(expression: string, timeoutMs?: number): Promise<unknown>;
+  close(): void;
 }
 
 export class CapturePool {

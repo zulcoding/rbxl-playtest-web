@@ -358,62 +358,152 @@ export function findChromium(explicit) {
   }
   return null;
 }
-class CdpClient {
-  constructor(wsUrl) {
+export class CdpClient {
+  constructor(wsUrl, options = {}) {
+    this.timeoutMs = options.timeoutMs ?? 30_000;
     this.ws = new WebSocket(wsUrl);
     this.nextId = 1;
     this.pending = new Map();
     this.events = [];
+    this.closed = false;
     this.ready = new Promise((resolvePromise, reject) => {
-      this.ws.addEventListener('open', resolvePromise, { once: true });
-      this.ws.addEventListener('error', reject, { once: true });
+      const timer = setTimeout(() => {
+        const error = new McpToolError(
+          `CDP websocket timeout ${this.timeoutMs}ms`);
+        error.retryableCdp = true;
+        this.fail(error);
+        reject(error);
+      }, this.timeoutMs);
+      this.ws.addEventListener('open', () => {
+        clearTimeout(timer);
+        resolvePromise();
+      }, { once: true });
+      this.ws.addEventListener('error', () => {
+        clearTimeout(timer);
+        const error = new McpToolError('CDP websocket error');
+        error.retryableCdp = true;
+        this.fail(error);
+        reject(error);
+      }, { once: true });
+    });
+    // Kegagalan ready ditangani caller send(); cegah unhandled
+    // rejection bila socket gagal sebelum send pertama.
+    this.ready.catch(() => {});
+    this.ws.addEventListener('close', () => {
+      const error = new McpToolError('CDP websocket tertutup');
+      error.retryableCdp = true;
+      this.fail(error);
     });
     this.ws.addEventListener('message', (event) => {
-      const msg = JSON.parse(String(event.data));
+      let msg;
+      try { msg = JSON.parse(String(event.data)); } catch { return; }
       if (msg.id && this.pending.has(msg.id)) {
-        const { resolvePromise, reject } = this.pending.get(msg.id);
+        const pending = this.pending.get(msg.id);
         this.pending.delete(msg.id);
-        if (msg.error) reject(new Error(msg.error.message ?? 'CDP error'));
-        else resolvePromise(msg.result ?? {});
+        clearTimeout(pending.timer);
+        if (msg.error) {
+          const error = new McpToolError(
+            msg.error.message ?? 'CDP error');
+          error.retryableCdp = true;
+          pending.reject(error);
+        } else pending.resolvePromise(msg.result ?? {});
       } else if (msg.method) {
         this.events.push(msg);
         if (this.events.length > 200) this.events.shift();
       }
     });
   }
-  async send(method, params = {}) {
+  fail(error) {
+    if (this.closed) return;
+    this.closed = true;
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
+    this.pending.clear();
+    try { this.ws.close(); } catch { /* sudah tutup */ }
+  }
+  async send(method, params = {}, timeoutMs = this.timeoutMs) {
     await this.ready;
+    if (this.closed) {
+      const error = new McpToolError('CDP websocket tertutup');
+      error.retryableCdp = true;
+      throw error;
+    }
     const id = this.nextId++;
     const result = new Promise((resolvePromise, reject) => {
-      this.pending.set(id, { resolvePromise, reject });
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        const error = new McpToolError(
+          `CDP ${method} timeout ${timeoutMs}ms`);
+        error.retryableCdp = true;
+        // State protokol sesudah timeout tidak pasti; tutup socket
+        // supaya caller membersihkan tab dan retry dari cold boot.
+        this.fail(error);
+        reject(error);
+      }, Math.max(1, timeoutMs));
+      this.pending.set(id, { resolvePromise, reject, timer });
     });
-    this.ws.send(JSON.stringify({ id, method, params }));
+    try {
+      this.ws.send(JSON.stringify({ id, method, params }));
+    } catch (cause) {
+      const pending = this.pending.get(id);
+      this.pending.delete(id);
+      if (pending) clearTimeout(pending.timer);
+      const error = new McpToolError(
+        `CDP ${method} gagal kirim: ${cause.message ?? cause}`);
+      error.retryableCdp = true;
+      this.fail(error);
+      throw error;
+    }
     return result;
   }
-  async evaluate(expression) {
+  async evaluate(expression, timeoutMs = this.timeoutMs) {
     const r = await this.send('Runtime.evaluate', {
       expression, awaitPromise: true, returnByValue: true,
-    });
+    }, timeoutMs);
     if (r.exceptionDetails) {
       throw new McpToolError(
         `evaluate gagal: ${r.exceptionDetails.text ?? 'exception'}`);
     }
     return r.result?.value;
   }
-  close() { try { this.ws.close(); } catch { /* sudah tutup */ } }
+  close() {
+    const error = new McpToolError('CDP websocket ditutup caller');
+    error.retryableCdp = true;
+    this.fail(error);
+  }
 }
 
 export class CapturePool {
   constructor(options) {
     this.options = options;
     this.browser = null; // { child, port, version }
+    this.browserPromise = null;
     this.pages = new Map(); // place -> { cdp, targetId, lastUsed, bundleHash, queue }
     this.staticServer = null;
     this.staticBase = null;
+    this.staticPromise = null;
     this.bundleBytes = new Map(); // place -> Buffer (disajikan internal)
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.createCdpClient = options.cdpClientFactory
+      ?? ((url) => new CdpClient(url, {
+        timeoutMs: options.cdpTimeoutMs ?? 30_000,
+      }));
   }
   async ensureStaticServer() {
     if (this.staticServer) return this.staticBase;
+    if (this.staticPromise) return this.staticPromise;
+    this.staticPromise = this.startStaticServer().catch((error) => {
+      // Kegagalan startup tidak di-cache; panggilan berikut retry.
+      this.staticPromise = null;
+      this.staticServer = null;
+      this.staticBase = null;
+      throw error;
+    });
+    return this.staticPromise;
+  }
+  async startStaticServer() {
     const staticDir = resolve(this.options.staticDir);
     const server = createServer(async (req, res) => {
       try {
@@ -457,6 +547,16 @@ export class CapturePool {
   }
   async ensureBrowser() {
     if (this.browser) return this.browser;
+    if (this.browserPromise) return this.browserPromise;
+    this.browserPromise = this.startBrowser().catch((error) => {
+      // Startup gagal tidak di-cache; panggilan berikut spawn ulang.
+      this.browserPromise = null;
+      this.browser = null;
+      throw error;
+    });
+    return this.browserPromise;
+  }
+  async startBrowser() {
     const executable = findChromium(this.options.chromiumPath);
     if (!executable) {
       throw new McpToolError(
@@ -469,33 +569,61 @@ export class CapturePool {
       '--remote-debugging-port=0', '--no-first-run',
       '--disable-dev-shm-usage', 'about:blank',
     ], { stdio: ['ignore', 'ignore', 'pipe'] });
-    const port = await new Promise((resolvePromise, reject) => {
-      let buf = '';
-      const timer = setTimeout(() => reject(new McpToolError(
-        'Chromium tidak membuka DevTools port dalam 30 detik')), 30_000);
-      child.stderr.on('data', (chunk) => {
-        buf += chunk.toString();
-        const m = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(buf);
-        if (m) { clearTimeout(timer); resolvePromise(Number(m[1])); }
+    try {
+      const port = await new Promise((resolvePromise, reject) => {
+        let buf = '';
+        let settled = false;
+        const settle = (fn, value) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          fn(value);
+        };
+        const timer = setTimeout(() => settle(reject, new McpToolError(
+          'Chromium tidak membuka DevTools port dalam 30 detik')),
+        30_000);
+        child.stderr.on('data', (chunk) => {
+          buf += chunk.toString();
+          const m = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(buf);
+          if (m) settle(resolvePromise, Number(m[1]));
+        });
+        child.on('error', (e) => settle(reject, e));
+        child.on('exit', (code) => {
+          if (!settled) {
+            settle(reject, new McpToolError(
+              `Chromium exit ${code} sebelum siap`));
+          } else if (this.browser?.child === child) {
+            this.browser = null;
+            this.browserPromise = null;
+            for (const page of this.pages.values()) page.cdp?.close();
+            this.pages.clear();
+          }
+        });
       });
-      child.on('error', (e) => { clearTimeout(timer); reject(e); });
-      child.on('exit', (code) => {
-        clearTimeout(timer);
-        reject(new McpToolError(`Chromium exit ${code} sebelum siap`));
-      });
-    });
-    const version = await (await fetch(
-      `http://127.0.0.1:${port}/json/version`)).json()
-      .catch(() => ({}));
-    this.browser = { child, port, version: version.Browser ?? null };
-    child.on('exit', () => {
-      if (this.browser?.child === child) {
-        this.browser = null;
-        for (const page of this.pages.values()) page.cdp.close();
-        this.pages.clear();
-      }
-    });
-    return this.browser;
+      const version = await (await this.fetchImpl(
+        `http://127.0.0.1:${port}/json/version`)).json()
+        .catch(() => ({}));
+      this.browser = { child, port, version: version.Browser ?? null };
+      return this.browser;
+    } catch (error) {
+      try { child.kill('SIGTERM'); } catch { /* sudah exit */ }
+      throw error;
+    }
+  }
+  async closeTarget(port, targetId, cdp) {
+    try { cdp?.close(); } catch { /* sudah tutup */ }
+    if (!targetId) return;
+    await this.fetchImpl(
+      `http://127.0.0.1:${port}/json/close/${targetId}`)
+      .catch(() => {});
+  }
+  async invalidatePage(place, port, page) {
+    const current = this.pages.get(place);
+    if (current && current !== page && current.cdp) return;
+    await this.closeTarget(port, page?.targetId, page?.cdp);
+    const queue = page?.queue ?? current?.queue;
+    if (queue) this.pages.set(place, { queue });
+    else this.pages.delete(place);
   }
   async withPlaceLock(place, fn) {
     const existing = this.pages.get(place);
@@ -510,26 +638,21 @@ export class CapturePool {
       if (page && !page.cdp) this.pages.delete(place);
     }
   }
-  async warmPage(place, bundleRecord, viewport) {
-    const base = await this.ensureStaticServer();
-    const { port } = await this.ensureBrowser();
-    this.bundleBytes.set(place, bundleRecord.bytes);
-    let page = this.pages.get(place);
-    const stale = page?.cdp
-      && Date.now() - page.lastUsed > this.options.idleTtlMs;
-    if (stale || (page?.cdp && page.bundleHash !== bundleRecord.hash)) {
-      await fetch(
-        `http://127.0.0.1:${port}/json/close/${page.targetId}`)
-        .catch(() => {});
-      page.cdp.close();
-      page = { queue: page.queue };
-      this.pages.set(place, page);
-    }
-    if (!page?.cdp) {
-      const created = await (await fetch(
+  async coldBootPage(place, bundleRecord, viewport, base, port, queue, deadline) {
+    let created = null;
+    let cdp = null;
+    try {
+      const response = await this.fetchImpl(
         `http://127.0.0.1:${port}/json/new?about:blank`,
-        { method: 'PUT' })).json();
-      const cdp = new CdpClient(created.webSocketDebuggerUrl);
+        { method: 'PUT' });
+      created = await response.json();
+      if (!created?.id || !created?.webSocketDebuggerUrl) {
+        const error = new McpToolError(
+          'Chromium tidak memberi target CDP valid');
+        error.retryableCdp = true;
+        throw error;
+      }
+      cdp = this.createCdpClient(created.webSocketDebuggerUrl);
       await cdp.send('Page.enable');
       await cdp.send('Runtime.enable');
       await cdp.send('Log.enable').catch(() => {});
@@ -542,44 +665,130 @@ export class CapturePool {
       const url = `${base}/?bundle=${encodeURIComponent(bundleUrl)}`
         + '&capture=1&debug=0';
       const started = Date.now();
-      await cdp.send('Page.navigate', { url });
-      const deadline = Date.now() + this.options.captureTimeoutMs;
+      await cdp.send('Page.navigate', { url },
+        Math.max(1, deadline - Date.now()));
       let state = null;
+      let lastEvaluateError = null;
       while (Date.now() < deadline) {
-        state = await cdp.evaluate(`(() => ({
-          ready: document.body?.dataset.ready ?? null,
-          capture: Boolean(window.__ROPLAY_CAPTURE__),
-          panel: document.querySelector('#panel')?.textContent ?? '',
-        }))()`).catch(() => null);
+        const remaining = deadline - Date.now();
+        try {
+          state = await cdp.evaluate(`(() => ({
+            ready: document.body?.dataset.ready ?? null,
+            capture: Boolean(window.__ROPLAY_CAPTURE__),
+            panel: document.querySelector('#panel')?.textContent ?? '',
+          }))()`, Math.min(5_000, Math.max(1, remaining)));
+          lastEvaluateError = null;
+        } catch (error) {
+          // Navigasi dapat menghancurkan execution context sesaat;
+          // polling handshake di-retry sampai deadline yang sama.
+          // Socket yang benar-benar mati gagal cepat di evaluate
+          // berikutnya karena CdpClient menolak pending/closed.
+          lastEvaluateError = error;
+          state = null;
+          if (cdp.closed) throw error;
+        }
         if (state?.ready === '1' && state.capture) break;
         if (state?.ready === 'error') {
           throw new McpToolError(
             `RoPlay gagal load ${place}: ${state.panel.slice(0, 300)}`);
         }
-        await new Promise((r) => { setTimeout(r, 500); });
+        await new Promise((r) => {
+          setTimeout(r, Math.min(500, Math.max(0, deadline - Date.now())));
+        });
       }
-      if (state?.ready !== '1') {
+      if (state?.ready !== '1' || !state.capture) {
         throw new McpToolError(
           `capture ${place} timeout ${this.options.captureTimeoutMs}ms `
-          + `(cold boot SwiftShader; panel: ${state?.panel?.slice(0, 200) ?? '-'})`);
+          + 'menunggu ready+capture handshake '
+          + `(cold boot SwiftShader; panel: ${state?.panel?.slice(0, 200) ?? '-'}`
+          + `${lastEvaluateError ? `; evaluate: ${lastEvaluateError.message}` : ''})`);
       }
-      await cdp.evaluate(
-        'window.__ROPLAY_CAPTURE__.whenReady()').catch(() => {});
-      page = {
-        ...page, cdp, targetId: created.id,
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new McpToolError(
+          `capture ${place} timeout ${this.options.captureTimeoutMs}ms `
+          + 'menunggu whenReady handshake');
+      }
+      try {
+        await cdp.evaluate(
+          'window.__ROPLAY_CAPTURE__.whenReady()', remaining);
+      } catch (error) {
+        if (error.retryableCdp) throw error;
+        throw new McpToolError(
+          `capture ${place} whenReady gagal: ${error.message ?? error}`);
+      }
+      const page = {
+        queue, cdp, targetId: created.id,
         bundleHash: bundleRecord.hash, coldBootMs: Date.now() - started,
         lastUsed: Date.now(),
       };
+      // Cache HANYA sesudah ready+capture+whenReady terbukti.
       this.pages.set(place, page);
-    } else {
-      await page.cdp.send('Emulation.setDeviceMetricsOverride', {
-        width: viewport.width, height: viewport.height,
-        deviceScaleFactor: 1, mobile: false,
-      });
-      page.coldBootMs = 0;
+      return page;
+    } catch (error) {
+      await this.closeTarget(port, created?.id, cdp);
+      if (queue) this.pages.set(place, { queue });
+      else this.pages.delete(place);
+      throw error;
     }
-    page.lastUsed = Date.now();
-    return page;
+  }
+  async warmPage(place, bundleRecord, viewport) {
+    const base = await this.ensureStaticServer();
+    const { port } = await this.ensureBrowser();
+    this.bundleBytes.set(place, bundleRecord.bytes);
+    let page = this.pages.get(place);
+    const stale = page?.cdp
+      && Date.now() - page.lastUsed > this.options.idleTtlMs;
+    if (stale || (page?.cdp && page.bundleHash !== bundleRecord.hash)) {
+      await this.invalidatePage(place, port, page);
+      page = this.pages.get(place);
+    }
+    if (page?.cdp) {
+      try {
+        await page.cdp.send('Emulation.setDeviceMetricsOverride', {
+          width: viewport.width, height: viewport.height,
+          deviceScaleFactor: 1, mobile: false,
+        });
+        page.coldBootMs = 0;
+        page.lastUsed = Date.now();
+        return page;
+      } catch (error) {
+        if (!error.retryableCdp) throw error;
+        // Warm tab mati/timeout: bersihkan, lalu cold boot retry.
+        await this.invalidatePage(place, port, page);
+        page = this.pages.get(place);
+      }
+    }
+    const queue = page?.queue;
+    const deadline = Date.now() + this.options.captureTimeoutMs;
+    try {
+      return await this.coldBootPage(
+        place, bundleRecord, viewport, base, port, queue, deadline);
+    } catch (error) {
+      if (!error.retryableCdp) {
+        if (this.bundleBytes.get(place) === bundleRecord.bytes) {
+          this.bundleBytes.delete(place);
+        }
+        throw error;
+      }
+      // Satu retry CDP dari tab bersih. Timeout/load error tidak
+      // di-retry supaya captureTimeoutMs tetap batas yang jujur.
+      if (Date.now() >= deadline) {
+        if (this.bundleBytes.get(place) === bundleRecord.bytes) {
+          this.bundleBytes.delete(place);
+        }
+        throw error;
+      }
+      try {
+        return await this.coldBootPage(
+          place, bundleRecord, viewport, base, port, queue, deadline);
+      } catch (retryError) {
+        if (this.bundleBytes.get(place) === bundleRecord.bytes) {
+          this.bundleBytes.delete(place);
+        }
+        throw retryError;
+      }
+    }
   }
   async capture(place, bundleRecord, shot) {
     return this.withPlaceLock(place, async () => {
@@ -587,6 +796,7 @@ export class CapturePool {
         width: shot.width, height: shot.height,
       };
       const page = await this.warmPage(place, bundleRecord, viewport);
+      try {
       const started = Date.now();
       const camera = await page.cdp.evaluate(`window.__ROPLAY_CAPTURE__
         .setCamera(${JSON.stringify({
@@ -609,6 +819,11 @@ export class CapturePool {
         format: 'webp', quality: shot.quality,
         captureBeyondViewport: false, fromSurface: true,
       });
+      if (!shotResult.data) {
+        const error = new McpToolError('CDP screenshot tanpa data');
+        error.retryableCdp = true;
+        throw error;
+      }
       const bytes = Buffer.from(shotResult.data, 'base64');
       page.lastUsed = Date.now();
       return {
@@ -616,12 +831,19 @@ export class CapturePool {
         coldBootMs: page.coldBootMs ?? 0,
         captureMs: Date.now() - started,
       };
+      } catch (error) {
+        if (error.retryableCdp && this.browser) {
+          await this.invalidatePage(place, this.browser.port, page);
+        }
+        throw error;
+      }
     });
   }
   async runtimeDiagnostics(place, bundleRecord) {
     return this.withPlaceLock(place, async () => {
       const page = await this.warmPage(
         place, bundleRecord, CAPTURE_DEFAULT);
+      try {
       const [errors, overlap, state] = await Promise.all([
         page.cdp.evaluate('window.__ROPLAY_CAPTURE__.getErrors()'),
         page.cdp.evaluate('window.__ROPLAY_CAPTURE__.getOverlapReport()'),
@@ -631,14 +853,20 @@ export class CapturePool {
       return {
         errors, overlap, state, coldBootMs: page.coldBootMs ?? 0,
       };
+      } catch (error) {
+        if (error.retryableCdp && this.browser) {
+          await this.invalidatePage(place, this.browser.port, page);
+        }
+        throw error;
+      }
     });
   }
   async contactSheet(images, labels) {
     const { port } = await this.ensureBrowser();
-    const created = await (await fetch(
+    const created = await (await this.fetchImpl(
       `http://127.0.0.1:${port}/json/new?about:blank`,
       { method: 'PUT' })).json();
-    const cdp = new CdpClient(created.webSocketDebuggerUrl);
+    const cdp = this.createCdpClient(created.webSocketDebuggerUrl);
     try {
       await cdp.send('Page.enable');
       const dataUrls = images.map(
@@ -670,9 +898,7 @@ export class CapturePool {
       })()`);
       return Buffer.from(result, 'base64');
     } finally {
-      cdp.close();
-      await fetch(`http://127.0.0.1:${port}/json/close/${created.id}`)
-        .catch(() => {});
+      await this.closeTarget(port, created.id, cdp);
     }
   }
   warmPlaces() {
@@ -690,10 +916,13 @@ export class CapturePool {
       this.browser.child.kill('SIGTERM');
       this.browser = null;
     }
+    this.browserPromise = null;
     if (this.staticServer) {
       await new Promise((r) => this.staticServer.close(r));
       this.staticServer = null;
+      this.staticBase = null;
     }
+    this.staticPromise = null;
   }
 }
 
@@ -854,6 +1083,9 @@ export class RoPlayMcpService {
       chromiumPath: options.chromiumPath ?? null,
       idleTtlMs: options.idleTtlMs ?? 15 * 60_000,
       captureTimeoutMs: options.captureTimeoutMs ?? 120_000,
+      cdpTimeoutMs: options.cdpTimeoutMs ?? 30_000,
+      fetchImpl: options.fetchImpl,
+      cdpClientFactory: options.cdpClientFactory,
       pingCode: options.pingCode ?? null,
       pingColorIndex: options.pingColorIndex ?? null,
       logger: options.logger ?? (() => {}),

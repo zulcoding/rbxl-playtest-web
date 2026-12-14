@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  createHttpServer, makePingImage, redactLogText,
-  RoPlayMcpService, TOOL_DEFINITIONS,
+  CapturePool, CdpClient, createHttpServer, makePingImage,
+  redactLogText, RoPlayMcpService, TOOL_DEFINITIONS,
 } from '../tools/mcp/roplayMcp.mjs';
 
 const services: RoPlayMcpService[] = [];
@@ -257,5 +257,173 @@ describe('RoPlay MCP read-only MVP (ADR-0030)', () => {
     expect(main).toContain('getOverlapReport');
     expect(main).toContain("characterControl: captureMode ? 'disabled'");
     expect(main).toContain("simulation: captureMode ? 'frozen-after-load'");
+  });
+});
+
+
+describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
+  function fakePool(scenarios: Array<Record<string, unknown>>) {
+    const closed: string[] = [];
+    let created = 0;
+    const pool = new CapturePool({
+      staticDir: '/tmp', idleTtlMs: 60_000, captureTimeoutMs: 80,
+      cdpTimeoutMs: 20,
+      fetchImpl: async (url: string) => {
+        if (url.includes('/json/new')) {
+          created++;
+          return {
+            json: async () => ({
+              id: `target-${created}`,
+              webSocketDebuggerUrl: `ws://fake/${created}`,
+            }),
+          };
+        }
+        if (url.includes('/json/close/')) {
+          closed.push(url.split('/').pop()!);
+          return { json: async () => ({}) };
+        }
+        throw new Error(`fetch tak terduga ${url}`);
+      },
+      cdpClientFactory: () => {
+        const scenario = scenarios.shift() ?? {};
+        return {
+          closed: false,
+          close() { this.closed = true; },
+          async send(method: string) {
+            if (scenario.failSend === method) {
+              const error = new Error(`CDP ${method} putus`) as
+                Error & { retryableCdp?: boolean };
+              error.retryableCdp = true;
+              throw error;
+            }
+            return {};
+          },
+          async evaluate(expression: string, timeoutMs = 20) {
+            if (expression.includes('whenReady')) {
+              if (scenario.whenReady === 'reject') {
+                throw new Error('whenReady meledak');
+              }
+              if (scenario.whenReady === 'hang') {
+                // Tiru timeout CdpClient asli pada evaluate.
+                return new Promise((_, reject) => setTimeout(() => {
+                  const error = new Error(
+                    `CDP Runtime.evaluate timeout ${timeoutMs}ms`) as
+                    Error & { retryableCdp?: boolean };
+                  error.retryableCdp = true;
+                  reject(error);
+                }, timeoutMs));
+              }
+              return true;
+            }
+            return scenario.state ?? {
+              ready: '1', capture: true, panel: '',
+            };
+          },
+        };
+      },
+    }) as unknown as CapturePool & {
+      ensureStaticServer: () => Promise<string>;
+      ensureBrowser: () => Promise<{ port: number }>;
+      warmPage: (
+        place: string, record: unknown, viewport: unknown,
+      ) => Promise<Record<string, unknown>>;
+      pages: Map<string, Record<string, unknown>>;
+    };
+    pool.ensureStaticServer = async () => 'http://127.0.0.1:1';
+    pool.ensureBrowser = async () => ({ port: 9222 });
+    return { pool, closed, created: () => created };
+  }
+  const record = { hash: 'hash-1', bytes: new Uint8Array([123, 125]) };
+  const viewport = { width: 800, height: 450 };
+
+  it('ready=1 tanpa capture API timeout, tab dibersihkan, retry sukses', async () => {
+    const { pool, closed } = fakePool([
+      { state: { ready: '1', capture: false, panel: 'belum' } },
+      {},
+    ]);
+    await expect(pool.warmPage('TMII', record, viewport))
+      .rejects.toThrow('ready+capture handshake');
+    expect(closed).toEqual(['target-1']);
+    expect(pool.warmPlaces()).toEqual([]);
+    const page = await pool.warmPage('TMII', record, viewport);
+    expect(page.targetId).toBe('target-2');
+    expect(pool.warmPlaces()).toHaveLength(1);
+    await pool.close();
+  });
+
+  it('whenReady reject/hang tidak meng-cache halaman gagal', async () => {
+    const rejected = fakePool([{ whenReady: 'reject' }, {}]);
+    await expect(rejected.pool.warmPage('TMII', record, viewport))
+      .rejects.toThrow('whenReady gagal');
+    expect(rejected.closed).toEqual(['target-1']);
+    expect(rejected.pool.warmPlaces()).toEqual([]);
+    await rejected.pool.warmPage('TMII', record, viewport);
+    await rejected.pool.close();
+
+    const hanging = fakePool([{ whenReady: 'hang' }, {}]);
+    await expect(hanging.pool.warmPage('TMII', record, viewport))
+      .rejects.toThrow('Runtime.evaluate timeout');
+    expect(hanging.closed).toEqual(['target-1']);
+    expect(hanging.pool.warmPlaces()).toEqual([]);
+    await hanging.pool.warmPage('TMII', record, viewport);
+    await hanging.pool.close();
+  });
+
+  it('CDP putus saat cold boot: tab lama ditutup, satu retry bersih', async () => {
+    const { pool, closed, created } = fakePool([
+      { failSend: 'Page.enable' }, {},
+    ]);
+    const page = await pool.warmPage('TMII', record, viewport);
+    expect(created()).toBe(2);
+    expect(closed).toEqual(['target-1']);
+    expect(page.targetId).toBe('target-2');
+    await pool.close();
+  });
+
+  it('warm tab mati saat resize dibersihkan lalu cold boot ulang', async () => {
+    const { pool, closed } = fakePool([{}, {}]);
+    const first = await pool.warmPage('TMII', record, viewport);
+    const cdp = first.cdp as { send: (m: string) => Promise<unknown> };
+    cdp.send = async () => {
+      const error = new Error('socket mati') as
+        Error & { retryableCdp?: boolean };
+      error.retryableCdp = true;
+      throw error;
+    };
+    const second = await pool.warmPage('TMII', record, viewport);
+    expect(closed).toEqual(['target-1']);
+    expect(second.targetId).toBe('target-2');
+    await pool.close();
+  });
+
+  it('CdpClient send timeout menolak pending dan menutup socket', async () => {
+    const original = globalThis.WebSocket;
+    class FakeWebSocket {
+      listeners = new Map<string, Array<() => void>>();
+      sent: string[] = [];
+      closed = false;
+      constructor() {
+        queueMicrotask(() => this.emit('open'));
+      }
+      addEventListener(name: string, fn: () => void) {
+        this.listeners.set(name, [...(this.listeners.get(name) ?? []), fn]);
+      }
+      emit(name: string) {
+        for (const fn of this.listeners.get(name) ?? []) fn();
+      }
+      send(data: string) { this.sent.push(data); }
+      close() { this.closed = true; this.emit('close'); }
+    }
+    globalThis.WebSocket = FakeWebSocket as never;
+    try {
+      const client = new CdpClient('ws://fake', { timeoutMs: 20 });
+      await expect(client.send('Page.enable'))
+        .rejects.toThrow('CDP Page.enable timeout 20ms');
+      expect(client.closed).toBe(true);
+      await expect(client.send('Runtime.enable'))
+        .rejects.toThrow('tertutup');
+    } finally {
+      globalThis.WebSocket = original;
+    }
   });
 });

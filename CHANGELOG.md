@@ -23,6 +23,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   edit sandbox/export Phase 2 HOLD. Dogfood TMII 8.507
   instance: diagnostics runtime scriptErrors 0, contact sheet
   spawn/overview/Bali. Tes roplay-mcp 7 baru.
+  Fix loop 1 Dot PR#50: cold boot hanya ter-cache sesudah
+  ready+capture+whenReady handshake; timeout/gagal menutup
+  tab dan tidak meng-cache halaman rusak, kegagalan CDP
+  di-retry sekali dari tab bersih dalam deadline capture
+  yang sama, warm tab mati diinvalidasi. Tes roplay-mcp
+  +5 regresi cleanup/retry/timeout.
 
 ### Fixed
 
