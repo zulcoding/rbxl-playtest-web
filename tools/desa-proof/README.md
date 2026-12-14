@@ -29,7 +29,7 @@ surface frame, not a stale compositor frame) with `?proofStamp=1`: a
 `G3 F<frame>` stamp rendered into the DOM every frame,
 so each PNG's pixels carry the rendered frame counter. The judge requires
 `captureFromSurface` and an exact stamp/counter match on the before/after
-samples bracketing the capture (≤5 frames apart, the loop is frozen during capture so the PNG surface frame is exactly the recorded paused stamp frame, inside the gate/after bracket); simulator counters alone
+samples bracketing the capture (≤5 frames apart; capture targets the recorded paused stamp frame while the loop is frozen, inside the gate/after bracket — the judge checks stamp/counter metadata correlation, not PNG pixels); simulator counters alone
 do not pass. The stamp is proof-only and absent without the parameter.
 Each run starts a new Chromium process with a fresh profile. `runN/evidence.json`
 contains the samples, keyboard events, recovery, gates, prompt and camera
