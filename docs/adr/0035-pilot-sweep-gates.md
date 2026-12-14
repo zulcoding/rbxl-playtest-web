@@ -35,6 +35,21 @@ fails. Keep the output directory outside the repo. Manifest creation is
 exclusive (use a new path to regenerate). A sweep count mismatch still
 writes the pilot inventory and discovery error, then exits nonzero.
 
+Fix loop 1 (Dot PR#55): inventory is strict — bundle shape, dangling or
+cyclic parents, duplicate target IDs, pilot name/class/parent identity,
+sweep duplicate names and ID/name mismatches, label Adornees outside the
+target subtree, and sweep roots without labels or bounds all fail loud.
+Before capture, the CLI rebuilds the exact pilot+sweep inventory from
+the hashed bundle and requires the frozen manifest to match it exactly
+(key-order independent), so a tampered manifest with an intact hash
+field cannot redirect targets. Regenerate older manifests: targets now
+record `className`/`parentId`. Label proof is by visible label IDs:
+every visible label must belong to the target's label roots, with no
+duplicates, `visible === labels.length`, clean-geometry empty and
+clean-labels non-empty — an Aceh shot showing a SumateraUtara label
+fails. Image proof also pins camera/lookAt/fov, viewport, place and
+buildSha shape, and the capture target's name/class/descendant count.
+
 The pilot checks exact target identity, both mode fields, label filter,
 zero script errors, image metadata with matching nonzero byte counts,
 and visible label counts. The CLI also validates the returned contact

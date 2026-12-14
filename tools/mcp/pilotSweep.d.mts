@@ -10,12 +10,17 @@ interface Target {
   key: string;
   id: string;
   name: string;
+  className: 'Folder';
+  parentId: string;
   descendantCount: number;
   labelRoots: { id: string; className: string; adorneeId: string | null }[];
   bounds: { min: number[]; max: number[] } | null;
   stationAnchor?: number[] | null;
 }
 interface Manifest { targets: Target[] }
+interface SweepManifest extends Manifest { expectedCount: number; count: number }
+type FrozenManifest = { schemaVersion: 1; bundleSha256: string; instanceCount: number; pilot: Manifest }
+  & ({ sweep: SweepManifest; sweepError?: never } | { sweep?: never; sweepError: string });
 interface Shot {
   name: string;
   targetPath: string;
@@ -35,5 +40,7 @@ export const PILOT_TARGETS: Readonly<Record<'Bali' | 'SumateraBarat' | 'KeretaGa
   | 'Aceh' | 'SumateraUtara', string>>;
 export function buildManifest(bundle: Bundle, targets: Readonly<Record<string, string>>): Manifest;
 export function pilotShots(manifest: Manifest): Shot[];
-export function sweepManifest(bundle: Bundle): Manifest & { expectedCount: number; count: number };
-export function evaluatePilot(index: readonly unknown[], manifest: Manifest): Verdict;
+export function sweepManifest(bundle: Bundle): SweepManifest;
+export function buildFrozenManifest(bundle: Bundle, bundleSha256: string): FrozenManifest;
+export function verifyFrozenManifest(manifest: unknown, bundle: Bundle, bundleSha256: string): void;
+export function evaluatePilot(index: unknown, manifest: Manifest): Verdict;
