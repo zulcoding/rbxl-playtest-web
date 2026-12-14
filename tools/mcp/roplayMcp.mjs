@@ -423,7 +423,8 @@ export class CdpClient {
     this.pending.clear();
     try { this.ws.close(); } catch { /* sudah tutup */ }
   }
-  async send(method, params = {}, timeoutMs = this.timeoutMs) {
+  async send(method, params = {}, timeoutMs = this.timeoutMs,
+    options = {}) {
     await this.ready;
     if (this.closed) {
       const error = new McpToolError('CDP websocket tertutup');
@@ -439,7 +440,12 @@ export class CdpClient {
         error.retryableCdp = true;
         // State protokol sesudah timeout tidak pasti; tutup socket
         // supaya caller membersihkan tab dan retry dari cold boot.
-        this.fail(error);
+        // Pengecualian polling handshake (fatalTimeout=false): main
+        // thread SwiftShader yang sibuk load bundle besar membuat
+        // evaluate antre >timeout polling, padahal socket sehat dan
+        // deadline capture masih panjang — membunuh socket di sini
+        // menggagalkan cold boot yang sebenarnya akan ready.
+        if (options.fatalTimeout !== false) this.fail(error);
         reject(error);
       }, Math.max(1, timeoutMs));
       this.pending.set(id, { resolvePromise, reject, timer });
@@ -458,10 +464,10 @@ export class CdpClient {
     }
     return result;
   }
-  async evaluate(expression, timeoutMs = this.timeoutMs) {
+  async evaluate(expression, timeoutMs = this.timeoutMs, options = {}) {
     const r = await this.send('Runtime.evaluate', {
       expression, awaitPromise: true, returnByValue: true,
-    }, timeoutMs);
+    }, timeoutMs, options);
     if (r.exceptionDetails) {
       throw new McpToolError(
         `evaluate gagal: ${r.exceptionDetails.text ?? 'exception'}`);
@@ -492,8 +498,8 @@ export class CapturePool {
     this.bundleBytes = new Map(); // place -> Buffer (disajikan internal)
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.createCdpClient = options.cdpClientFactory
-      ?? ((url) => new CdpClient(url, {
-        timeoutMs: options.cdpTimeoutMs ?? 30_000,
+      ?? ((url, timeoutMs) => new CdpClient(url, {
+        timeoutMs: timeoutMs ?? options.cdpTimeoutMs ?? 30_000,
       }));
   }
   async ensureStaticServer() {
@@ -669,14 +675,19 @@ export class CapturePool {
         error.retryableCdp = true;
         throw error;
       }
-      cdp = this.createCdpClient(created.webSocketDebuggerUrl);
-      await cdp.send('Page.enable');
-      await cdp.send('Runtime.enable');
-      await cdp.send('Log.enable').catch(() => {});
+      // Ready websocket + enable mengikuti deadline capture, bukan
+      // default CDP 30 detik: di host deploy SwiftShader cold boot
+      // bundle besar bisa melewati 30 detik sebelum ready.
+      const remainingMs = () => Math.max(1, deadline - Date.now());
+      cdp = this.createCdpClient(
+        created.webSocketDebuggerUrl, remainingMs());
+      await cdp.send('Page.enable', {}, remainingMs());
+      await cdp.send('Runtime.enable', {}, remainingMs());
+      await cdp.send('Log.enable', {}, remainingMs()).catch(() => {});
       await cdp.send('Emulation.setDeviceMetricsOverride', {
         width: viewport.width, height: viewport.height,
         deviceScaleFactor: 1, mobile: false,
-      });
+      }, remainingMs());
       const bundleUrl = `/__roplay_mcp_bundle.json?place=${
         encodeURIComponent(place)}`;
       const url = `${base}/?bundle=${encodeURIComponent(bundleUrl)}`
@@ -693,7 +704,8 @@ export class CapturePool {
             ready: document.body?.dataset.ready ?? null,
             capture: Boolean(window.__ROPLAY_CAPTURE__),
             panel: document.querySelector('#panel')?.textContent ?? '',
-          }))()`, Math.min(5_000, Math.max(1, remaining)));
+          }))()`, Math.min(5_000, Math.max(1, remaining)),
+          { fatalTimeout: false });
           lastEvaluateError = null;
         } catch (error) {
           // Navigasi dapat menghancurkan execution context sesaat;
@@ -815,11 +827,15 @@ export class CapturePool {
       const page = await this.warmPage(place, bundleRecord, viewport);
       try {
       const started = Date.now();
+      // Operasi capture mengikuti captureTimeoutMs, bukan default
+      // CDP 30 detik: frame pertama SwiftShader di host deploy
+      // (compile shader + render scene besar) bisa >30 detik.
+      const timeoutMs = this.options.captureTimeoutMs;
       const camera = await page.cdp.evaluate(`window.__ROPLAY_CAPTURE__
         .setCamera(${JSON.stringify({
     position: shot.camera, lookAt: shot.lookAt, fov: shot.fov,
     billboards: shot.billboards, shadows: shot.shadows,
-  })})`);
+  })})`, timeoutMs);
       if (shot.waitMs) {
         await new Promise((r) => { setTimeout(r, shot.waitMs); });
       }
@@ -827,15 +843,15 @@ export class CapturePool {
       // sebelum piksel diambil (atomik di dalam lock place).
       await page.cdp.evaluate(
         'new Promise(r => requestAnimationFrame('
-        + '() => requestAnimationFrame(r)))');
+        + '() => requestAnimationFrame(r)))', timeoutMs);
       const overlap = await page.cdp.evaluate(
-        'window.__ROPLAY_CAPTURE__.getOverlapReport()');
+        'window.__ROPLAY_CAPTURE__.getOverlapReport()', timeoutMs);
       const errors = await page.cdp.evaluate(
-        'window.__ROPLAY_CAPTURE__.getErrors()');
+        'window.__ROPLAY_CAPTURE__.getErrors()', timeoutMs);
       const shotResult = await page.cdp.send('Page.captureScreenshot', {
         format: 'webp', quality: shot.quality,
         captureBeyondViewport: false, fromSurface: true,
-      });
+      }, timeoutMs);
       if (!shotResult.data) {
         const error = new McpToolError('CDP screenshot tanpa data');
         error.retryableCdp = true;
@@ -861,10 +877,14 @@ export class CapturePool {
       const page = await this.warmPage(
         place, bundleRecord, CAPTURE_DEFAULT);
       try {
+      const timeoutMs = this.options.captureTimeoutMs;
       const [errors, overlap, state] = await Promise.all([
-        page.cdp.evaluate('window.__ROPLAY_CAPTURE__.getErrors()'),
-        page.cdp.evaluate('window.__ROPLAY_CAPTURE__.getOverlapReport()'),
-        page.cdp.evaluate('window.__ROPLAY_CAPTURE__.getState()'),
+        page.cdp.evaluate(
+          'window.__ROPLAY_CAPTURE__.getErrors()', timeoutMs),
+        page.cdp.evaluate(
+          'window.__ROPLAY_CAPTURE__.getOverlapReport()', timeoutMs),
+        page.cdp.evaluate(
+          'window.__ROPLAY_CAPTURE__.getState()', timeoutMs),
       ]);
       page.lastUsed = Date.now();
       return {
@@ -912,7 +932,7 @@ export class CapturePool {
           ctx.fillText(labels[i] ?? String(i + 1), x + 8, y + cellH + 16);
         }
         return canvas.toDataURL('image/webp', 0.8).split(',')[1];
-      })()`);
+      })()`, this.options.captureTimeoutMs);
       return Buffer.from(result, 'base64');
     } finally {
       await this.closeTarget(port, created.id, cdp);
@@ -1558,8 +1578,12 @@ export class RoPlayMcpService {
           'shadows', 'waitMs',
         ]);
         const record = await this.loadPlace(args.place);
+        // place/hiRes adalah argumen tool, bukan field shot:
+        // normalizeShot strictArgs menolaknya sebagai argumen tak
+        // dikenal, jadi capture tunggal selalu gagal sebelum fix ini.
+        const { place: _place, hiRes, ...shotArgs } = args;
         const shot = this.normalizeShot(
-          record.bundle, args, args.hiRes ?? false);
+          record.bundle, shotArgs, hiRes ?? false);
         const captured = await this.pool.capture(args.place, record, shot);
         const artifact = await this.saveArtifact(
           args.place, shot.name, captured.bytes);

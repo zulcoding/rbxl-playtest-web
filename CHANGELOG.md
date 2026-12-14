@@ -35,6 +35,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tidak lagi mem-fork antrean waiter; capture paralel satu
   place tetap satu tab dan kamera+screenshot atomik.
   Tes roplay-mcp +3 regresi tail ownership/parallel capture.
+  Fix deploy MCP: capture tunggal tidak lagi meneruskan
+  place/hiRes ke normalizeShot (strictArgs menolaknya, capture
+  selalu gagal); ready websocket/enable, polling handshake,
+  dan operasi capture/diagnostics/contact-sheet mengikuti
+  deadline captureTimeoutMs, bukan default CDP 30 detik yang
+  menggagalkan cold boot/frame pertama SwiftShader di host
+  deploy; timeout evaluate polling handshake non-fatal (main
+  thread sibuk load bundle tidak membunuh socket sehat).
+  Operator bisa menaikkan deadline via
+  ROPLAY_MCP_CAPTURE_TIMEOUT_MS/ROPLAY_MCP_CDP_TIMEOUT_MS.
+  Tes roplay-mcp +3 regresi capture/deadline/non-fatal.
 
 ### Fixed
 
