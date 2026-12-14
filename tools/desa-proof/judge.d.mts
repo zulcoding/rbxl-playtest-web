@@ -1,9 +1,13 @@
 export interface Position { x: number; y: number; z: number }
 export interface Route {
   bundle: { sha256: string };
-  spawn: { id: string; position: Position; size: number[] };
+  spawn: { id: string; position: Position; size: number[]; avatarY: number };
   objective: { position: Position; radiusXZ: number };
   walkSpeed: number;
+  gravity: number;
+  jumpHeight: number;
+  maxFallSpeed: number;
+  stepUpHeight: number;
   hz: number;
   maxTicks: number;
   corridor: { label: string; position: Pick<Position, 'x' | 'z'>; radiusXZ: number }[];

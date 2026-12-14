@@ -7,13 +7,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- Desa deterministic movement proof v1: pinned route, pure evidence judge, and
-  two real-controller replays. On the pinned export, steering through a corridor
+- Desa deterministic movement proof v1: pinned route, pure evidence judge with
+  a physics-derived per-tick vertical continuity check, and two real-controller
+  replays. On the pinned export, steering through a corridor
   waypoint and one Space pulse reach the Berry7 XZ gate from the normal spawn
   without respawn or teleport (ADR-0035).
 
 ### Fixed
 
+- Lift the avatar clear of overlapping solid boxes before spawn and reuse the
+  settled position on respawn, preventing the first-tick pop in Desa (ADR-0035).
 - Flaky CI MCP whenReady hang (PR#51, sama di PR#53): timeout
   CDP cold boot memakai sisa budget, tetapi timer yang settle
   ~1ms sebelum deadline membuat retry tab bersih sukses

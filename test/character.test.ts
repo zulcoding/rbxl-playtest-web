@@ -3,7 +3,7 @@ import type { BundleInstance, PlaytestBundle } from '../src/bundle/validateBundl
 import { collidersFromBundle, overlaps, worldAabb } from '../src/character/aabb';
 import {
   CharacterController, GRAVITY, IDLE_INPUT, JUMP_HEIGHT, JUMP_VELOCITY,
-  MAX_FRAME_DT, WALK_SPEED, type CharacterInput,
+  MAX_FRAME_DT, STEP_UP_HEIGHT, WALK_SPEED, type CharacterInput,
 } from '../src/character/controller';
 import {
   CAMERA_EPSILON, CAMERA_MAX_PITCH, CAMERA_MAX_ZOOM, CAMERA_MIN_PITCH,
@@ -118,6 +118,22 @@ describe('spawn', () => {
     for (const collider of c.colliders) {
       if (collider.canCollide) expect(overlaps(c.box, collider.box)).toBe(false);
     }
+  });
+
+  it('starts and respawns above a solid intersecting the selected spawn volume', () => {
+    const c = world([
+      { name: 'UpperSpawn', className: 'SpawnLocation', size: [4, 1, 4], pos: [0, 3.5, 12] },
+      { name: 'NonSolid', size: [4, 1, 4], pos: [0, 7, 12], props: { CanCollide: false } },
+    ]);
+    expect(c.spawn.instanceId).toBe('game/workspace/spawn');
+    const settled = { x: 0, y: 6.5, z: 12 };
+    expect(c.position).toEqual(settled);
+    expect(c.colliders.some((solid) => solid.canCollide && overlaps(c.box, solid.box))).toBe(false);
+    c.step(IDLE_INPUT);
+    expect(c.grounded).toBe(true);
+    expect(Math.abs(c.position.y - settled.y)).toBeLessThanOrEqual(STEP_UP_HEIGHT);
+    c.respawn();
+    expect(c.position).toEqual(settled);
   });
 
   it('deterministic fallback above bounds when no eligible spawn', () => {

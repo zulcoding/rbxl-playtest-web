@@ -9,6 +9,7 @@
     "id": "game/workspace/spawnlocation",
     "position": { "x": 921.285, "y": 10.565, "z": -99.396 },
     "size": [12, 1, 12],
+    "avatarY": 17.141418457031,
     "enabled": true,
     "neutral": true
   },
@@ -19,6 +20,10 @@
     "radiusXZ": 8
   },
   "walkSpeed": 16,
+  "gravity": 196.2,
+  "jumpHeight": 7.2,
+  "maxFallSpeed": 150,
+  "stepUpHeight": 1.25,
   "hz": 60,
   "maxTicks": 900,
   "corridor": [{ "label": "trail-corridor", "position": { "x": 912.506, "z": -103.136 }, "radiusXZ": 1 }],

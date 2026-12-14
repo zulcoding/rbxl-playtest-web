@@ -4,8 +4,10 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import type { PlaytestBundle } from '../src/bundle/validateBundle';
-import { collidersFromBundle } from '../src/character/aabb';
-import { CharacterController, FIXED_DT, WALK_SPEED } from '../src/character/controller';
+import { collidersFromBundle, overlaps } from '../src/character/aabb';
+import {
+  CharacterController, FIXED_DT, GRAVITY, JUMP_HEIGHT, MAX_FALL_SPEED, STEP_UP_HEIGHT, WALK_SPEED,
+} from '../src/character/controller';
 import { getBoolean, getCFrame, getVector3 } from '../src/render/typed';
 import { distanceXZ, judgeMovement, type Run } from '../tools/desa-proof/judge.mjs';
 import route from '../tools/desa-proof/route.json';
@@ -27,6 +29,10 @@ test.skipIf(bytes === undefined)('Desa movement proof: walk and jump from normal
   const bundle: PlaytestBundle = JSON.parse(new TextDecoder().decode(bytes!));
   expect(bundle.instances).toHaveLength(route.bundle.instances);
   expect(WALK_SPEED).toBe(route.walkSpeed);
+  expect(GRAVITY).toBe(route.gravity);
+  expect(JUMP_HEIGHT).toBe(route.jumpHeight);
+  expect(MAX_FALL_SPEED).toBe(route.maxFallSpeed);
+  expect(STEP_UP_HEIGHT).toBe(route.stepUpHeight);
   expect(FIXED_DT).toBe(1 / route.hz);
   const position = ({ x, y, z }: typeof route.spawn.position) => [x, y, z];
   const spawn = bundle.instances.find((i) => i.id === route.spawn.id)!;
@@ -41,8 +47,11 @@ test.skipIf(bytes === undefined)('Desa movement proof: walk and jump from normal
   }
   expect(prompt).toMatchObject({ className: 'ProximityPrompt', parentId: ball.id });
 
-  function drive(): Run {
+  function drive(legacyStart = false): Run {
     const controller = new CharacterController(bundle, collidersFromBundle(bundle).colliders);
+    expect(Math.abs(controller.spawn.position.y - route.spawn.avatarY)).toBeLessThanOrEqual(0.002);
+    expect(controller.colliders.filter((solid) => solid.canCollide && !solid.wedge &&
+      overlaps(controller.box, solid.box))).toEqual([]);
     const run: Run = { spawnId: controller.spawn.instanceId, spawnFallback: controller.spawn.fallback, ticks: [], gates: [] };
     let teleportCount = 0;
     const teleport = controller.teleport.bind(controller);
@@ -51,6 +60,9 @@ test.skipIf(bytes === undefined)('Desa movement proof: walk and jump from normal
       tick: controller.stepCount, position: { ...controller.position },
       respawnCount: controller.respawnCount, teleportCount, source, jumpPressed,
     });
+    if (legacyStart) {
+      controller.position.y = getCFrame(spawn)!.position[1]! + route.spawn.size[1]! / 2 + 2.5;
+    }
     sample('spawn');
     if (controller.spawn.instanceId === route.spawn.id && !controller.spawn.fallback) {
       run.gates.push({ label: 'spawn', tick: controller.stepCount });
@@ -75,6 +87,10 @@ test.skipIf(bytes === undefined)('Desa movement proof: walk and jump from normal
     return run;
   }
   const runs = [drive(), drive()];
+  // Recreate the old tick 0 only for comparison; it is not judged as evidence.
+  const legacy = drive(true);
+  expect(runs[0]!.ticks.slice(1)).toEqual(legacy.ticks.slice(1));
+  expect(runs[0]!.gates).toEqual(legacy.gates);
   const summaries = runs.map((run) => {
     const final = run.ticks.at(-1)!;
     const firstStuck = run.ticks.find(({ tick, position }) =>

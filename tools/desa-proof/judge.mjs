@@ -4,6 +4,15 @@ export const distanceXZ = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 /** Validate headless evidence independently of browser capture evidence. */
 export function judgeMovement(route, evidence) {
   const errors = new Set();
+  const { gravity, jumpHeight, maxFallSpeed, stepUpHeight, hz } = route;
+  let maxRise, maxDrop;
+  if ([gravity, jumpHeight, maxFallSpeed, stepUpHeight, hz].every((n) => Number.isFinite(n) && n > 0)) {
+    const gravityDisplacement = gravity / (2 * hz ** 2);
+    // Upward motion is a jump or a step, not both; downward motion can reach terminal fall speed.
+    maxRise = Math.max(Math.sqrt(2 * gravity * jumpHeight) / hz - gravityDisplacement, stepUpHeight) + 0.05;
+    maxDrop = maxFallSpeed / hz + gravityDisplacement + 0.05;
+  }
+  if (!Number.isFinite(maxRise) || !Number.isFinite(maxDrop)) errors.add('route-physics');
   if (evidence.bundleSha256 !== route.bundle.sha256) errors.add('bundle-hash');
   const runs = evidence.runs ?? [];
   if (runs.length !== 2) errors.add('repeatability');
@@ -17,7 +26,7 @@ export function judgeMovement(route, evidence) {
     if (run.spawnId !== route.spawn.id || run.spawnFallback !== false ||
       !finitePosition(ticks[0]?.position) ||
       distanceXZ(ticks[0].position, route.spawn.position) > 0.002 ||
-      Math.abs(ticks[0].position.y - (route.spawn.position.y + route.spawn.size[1] / 2 + 2.5)) > 0.002) {
+      !Number.isFinite(route.spawn.avatarY) || Math.abs(ticks[0].position.y - route.spawn.avatarY) > 0.002) {
       errors.add('spawn');
     }
     for (const { label, position, radiusXZ } of route.corridor) {
@@ -38,8 +47,10 @@ export function judgeMovement(route, evidence) {
       if (sample.teleportCount !== 0) errors.add('teleport');
       if (sample.source !== (i === 0 ? 'spawn' : 'walk-input')) errors.add('external-motion');
       const prev = ticks[i - 1]?.position;
-      if (finitePosition(prev) && distanceXZ(prev, sample.position) > route.walkSpeed / route.hz + 0.05) {
-        errors.add('walk-displacement');
+      if (finitePosition(prev)) {
+        if (distanceXZ(prev, sample.position) > route.walkSpeed / hz + 0.05) errors.add('walk-displacement');
+        const dy = sample.position.y - prev.y;
+        if (dy > maxRise || -dy > maxDrop) errors.add('vertical-displacement');
       }
       const earlier = ticks[i - 30]?.position;
       if (finitePosition(earlier) && distanceXZ(earlier, sample.position) < 0.25) errors.add('stuck');

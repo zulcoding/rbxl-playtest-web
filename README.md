@@ -46,8 +46,9 @@ only if the pinned bundle is absent.
 
 The export has two eligible SpawnLocations at the same XZ. The controller
 sorts by ID and chooses `game/workspace/spawnlocation`, not the one under
-`structures`. This headless proof ends airborne and does not verify prompt
-activation, screenshots, or Studio spawn parity. See
+`structures`. The avatar starts at Y = 17.141418, lifted clear of the upper
+SpawnLocation before tick 0. This headless proof ends airborne and does not
+verify prompt activation, screenshots, or Studio spawn parity. See
 [ADR-0035](docs/adr/0035-desa-movement-proof.md) for the route and evidence.
 
 ## Workflow
