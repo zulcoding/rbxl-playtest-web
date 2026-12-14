@@ -24,7 +24,13 @@ in-flight request with an 8 s stale return instead of flooding the main
 thread. Screenshot capture time is excluded from the journey budget and
 recorded in `budget` accounting (`captureMs`/`wallMs`/`effectiveMs`/
 `staleSamples`), which the judge validates; gate radii and the step ceiling
-are unchanged.
+are unchanged. Screenshots are captured `fromSurface=true` (the presented
+surface frame, not a stale compositor frame) with `?proofStamp=1`: a
+`G3 F<frame>` stamp rendered into the DOM every frame,
+so each PNG's pixels carry the rendered frame counter. The judge requires
+`captureFromSurface` and an exact stamp/counter match on the before/after
+samples bracketing the capture (≤5 frames apart, the loop is frozen during capture so the PNG surface frame is exactly the recorded paused stamp frame, inside the gate/after bracket); simulator counters alone
+do not pass. The stamp is proof-only and absent without the parameter.
 Each run starts a new Chromium process with a fresh profile. `runN/evidence.json`
 contains the samples, keyboard events, recovery, gates, prompt and camera
 observations, and before/after observations around each PNG capture.

@@ -100,7 +100,9 @@ async function journey(index, url) {
           const visible = Boolean(rect && rect.width > 0 && rect.height > 0 &&
             style.display !== 'none' && style.visibility !== 'hidden');
           const top = visible ? document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) : null;
+          const stamp = document.querySelector('[data-proof-stamp]');
           return { ...state, ready: document.body.dataset.ready, promptRect: el?.getBoundingClientRect().toJSON(),
+            proofStamp: stamp ? { text: stamp.textContent, frame: Number(stamp.dataset.frame) } : null,
             hudClicks: window.__playtest?.hud?.stats?.clicks ?? null,
             startMenu: { visible, rect: visible ? rect.toJSON() : null,
               instanceId: main?.dataset.instanceId ?? null,
@@ -178,30 +180,32 @@ async function journey(index, url) {
     console.error(`[run${index}] ${label} at step ${before.stepCount}`);
     if (!valid(before)) throw new Error(`Lost ${label} gate before screenshot`);
     run.gates[label] = before;
-    // fromSurface=false memakai frame terkomposit terakhir; di bawah
-    // beban SwiftShader menunggu surface baru bisa >60 dtk dan
-    // melewatkan jendela airborne untuk shot jump.
+    // fromSurface=true: PNG dari frame surface yang terpresentasi saat
+    // capture, bukan frame komposit basi (Dot PR#57 loop2). Stamp G3
+    // ter-render di PNG mengikat counter frame/step ke piksel; judge
+    // mewajibkan captureFromSurface + stamp sampel yang persis.
     let data;
-    // After-state diamati paralel selama capture berjalan, bukan
-    // sesudahnya: evaluate sesudah capture menambah satu frame penuh
-    // dan gate airborne keburu lewat di SwiftShader.
-    const afterPromise = (async () => {
-      let a = await sample();
-      while (a.stale && performance.now() < deadline) a = await sample();
-      return a;
-    })();
-    afterPromise.catch(() => {});
+    // Bekukan loop sebelum capture: frame surface di PNG persis frame
+    // stamp saat pause, dan gate airborne tidak lewat selama capture.
+    const paused = await cdp.send('Runtime.evaluate', {
+      expression: `(() => { window.__roplayProofFreeze?.(true);
+        return Number(document.querySelector('[data-proof-stamp]')?.dataset.frame); })()`,
+      returnByValue: true,
+    }, 30_000, { fatalTimeout: false });
+    const pausedStampFrame = paused.result.value;
     const captureStart = performance.now();
     let attempts = 0;
     for (let attempt = 1; ; attempt++) {
       attempts = attempt;
       try {
         ({ data } = await cdp.send('Page.captureScreenshot', {
-          format: 'png', fromSurface: false, optimizeForSpeed: true,
+          format: 'png', fromSurface: true, optimizeForSpeed: true,
           captureBeyondViewport: false,
           // Clip setengah skala: PNG 320x240 (minimum judge), encode
           // lebih cepat supaya after-state masih di gate airborne.
-          clip: { x: 0, y: 0, width: 640, height: 480, scale: 0.5 },
+          // fromSurface: surface backing 160x120 (dsf0.25), scale 2
+          // mengembalikan PNG 320x240 minimum judge.
+          clip: { x: 0, y: 0, width: 640, height: 480, scale: 2 },
         }, 30_000, { fatalTimeout: false }));
         break;
       } catch (error) {
@@ -222,12 +226,22 @@ async function journey(index, url) {
     const png = Buffer.from(data, 'base64');
     const path = join(dir, `${label}.png`);
     await writeFile(path, png);
-    const after = await afterPromise;
+    await cdp.send('Runtime.evaluate', {
+      expression: 'window.__roplayProofFreeze?.(false)', returnByValue: true,
+    }, 30_000, { fatalTimeout: false }).catch(() => {});
+    // After-state sesudah capture selesai: bracket gate..after harus
+    // memuat frame surface di PNG (stamp G3 F<n>). Sampel paralel
+    // selama capture terbukti mendahului frame PNG (F35 vs bracket
+    // 32-34), jadi tidak mengikat piksel.
+    let after = await sample();
+    while (after.stale && performance.now() < deadline) after = await sample();
     run.screenshots[label] = { path, sha256: sha(png), bytes: png.length,
       width: png.readUInt32BE(16), height: png.readUInt32BE(20), state: before, after,
-      attempts, captureMs,
+      attempts, captureMs, captureFromSurface: true,
       frameBinding: { gateStep: before.stepCount, gateFrames: before.frames,
-        afterStep: after.stepCount, afterFrames: after.frames } };
+        afterStep: after.stepCount, afterFrames: after.frames,
+        gateStampFrame: before.proofStamp?.frame, afterStampFrame: after.proofStamp?.frame,
+        pausedStampFrame } };
     if (!valid(after)) throw new Error(`Lost ${label} gate during screenshot`);
     if (performance.now() >= deadline || after.stepCount > route.maxTicks) {
       throw new Error(`Timeout/budget: ${label} screenshot`);
@@ -424,7 +438,7 @@ const evidence = { bundleSha256, runs: [] };
 try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const url = `http://127.0.0.1:${server.address().port}/?bundle=%2Fpinned.json&shadows=0&debug=0`;
+  const url = `http://127.0.0.1:${server.address().port}/?bundle=%2Fpinned.json&shadows=0&debug=0&proofStamp=1`;
   for (let i = 1; i <= runs; i++) evidence.runs.push(await journey(i, url));
   const result = await judgeBrowserProof(route, evidence);
   const summary = { ...result, bundleSha256, runs: evidence.runs.map((r) => ({

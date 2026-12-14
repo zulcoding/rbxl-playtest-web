@@ -46,7 +46,8 @@ function browserFixture() {
       prompts: { visibleIds: [], triggers: 0, dispatches: 0 }, startMenu: { visible: false, rect: null },
       spawn: { instanceId: route.spawn.id, fallback: false, position: route.spawn.position } };
     const state = (stepCount, p, grounded = true) => ({ ...structuredClone(base), grounded,
-      stepCount, ms: stepCount * 20, frames: stepCount + 4, position: { y: 17, ...p } });
+      stepCount, ms: stepCount * 20, frames: stepCount + 4, position: { y: 17, ...p },
+      proofStamp: { frame: stepCount + 4, text: `G3 F${stepCount + 4}` } });
     const trailPos = route.corridor[0].position;
     const target = route.objective.position;
     const spawn = state(5, route.spawn.position), trail = state(49, trailPos);
@@ -70,8 +71,9 @@ function browserFixture() {
       const path = `run${pid}/${label}.png`;
       artifacts.set(path, png);
       return [label, { path, state: s, after: s, bytes: png.length, width: 800, height: 560,
-        attempts: 1, captureMs: 1000,
-        frameBinding: { gateStep: s.stepCount, gateFrames: s.frames, afterStep: s.stepCount, afterFrames: s.frames },
+        attempts: 1, captureMs: 1000, captureFromSurface: true,
+        frameBinding: { gateStep: s.stepCount, gateFrames: s.frames, afterStep: s.stepCount, afterFrames: s.frames,
+          gateStampFrame: s.frames, afterStampFrame: s.frames, pausedStampFrame: s.frames },
         sha256: createHash('sha256').update(png).digest('hex') }];
     }));
     return { bundleSha256: route.bundle.sha256, source: 'CDP Input.dispatchKeyEvent',
@@ -110,6 +112,9 @@ for (const [reason, mutate] of Object.entries({
   'start-menu': (r) => { r.gates.spawn.startMenu.visible = true; },
   'budget-accounting': (r) => { r.budget.effectiveMs = 901_000; },
   'screenshot-frame-binding:trail': (r) => { r.screenshots.trail.frameBinding.afterFrames += 9; },
+  'screenshot-frame-binding:jump': (r) => { r.screenshots.jump.captureFromSurface = false; },
+  'screenshot-frame-binding:landing': (r) => { r.screenshots.landing.state.proofStamp.frame -= 1; },
+  'screenshot-frame-binding:destination': (r) => { r.screenshots.destination.frameBinding.pausedStampFrame += 9; },
   'screenshot-retries:jump': (r) => { r.screenshots.jump.attempts = 3; },
   'retries-accounting': (r) => { r.retries.jumpCaptureAttempts = 4; },
 })) test(`browser judge rejects ${reason}`, async () => {

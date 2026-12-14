@@ -17,6 +17,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- G3 screenshot frame binding (Dot PR#57 loop2): capture
+  `fromSurface=true` + stamp `G3 F<frame>`
+  ter-render tiap frame (`?proofStamp=1`) sehingga PNG memuat counter
+  frame terkomposit; judge mewajibkan keduanya persis.
 - G3 browser proof runner: pulse steering berbasis `stepCount`, satu
   `Runtime.evaluate` in-flight dengan stale return 8 dtk, ack tombol CDP
   tidak memblokir pelepasan, dan akuntansi budget capture yang divalidasi

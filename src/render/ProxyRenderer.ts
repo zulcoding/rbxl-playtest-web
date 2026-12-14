@@ -61,6 +61,7 @@ export class ProxyRenderer {
    *  pasangan PC deterministik. Null = kamera gameplay biasa. */
   private freeCam: FreeCamSpec | null = null;
   private captureFrozen = false;
+  private proofFrozen = false;
   colliderWarnings: string[] = [];
   onPlayableFrame: ((state: PlayableState) => void) | null = null;
   /** T08: bila dipasang, host bridge yang memajukan simulasi
@@ -462,6 +463,10 @@ export class ProxyRenderer {
   /** MCP capture: render hanya eksplisit setCamera/frameNode,
    *  bukan loop rAF kontinu (SwiftShader scene 8,5k instance).
    *  Pixel ratio dipaku 1 sesuai kontrak capture. */
+  /** G3 proof: bekukan loop (counter frame + simulasi + render) selama
+   *  screenshot supaya frame surface di PNG persis frame stamp. */
+  setProofFrozen(frozen: boolean): void { this.proofFrozen = frozen; }
+
   setCaptureFrozen(frozen: boolean): void {
     this.captureFrozen = frozen;
     if (frozen) {
@@ -750,6 +755,7 @@ export class ProxyRenderer {
     this.lastTime = performance.now();
     const loop = (now: number) => {
       if (this.disposed) return;
+      if (this.proofFrozen) { this.raf = requestAnimationFrame(loop); return; }
       const dt = Math.min(Math.max((now - this.lastTime) / 1000, 0), 0.5);
       this.lastTime = now;
       if (dt > 0) {

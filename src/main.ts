@@ -68,6 +68,21 @@ if (!viewEl || !panelEl) throw new Error('#view/#panel tidak ditemukan');
 
 const renderer = new ProxyRenderer(viewEl);
 
+// G3 proof stamp (?proofStamp=1, hanya runner bukti): counter frame/step
+// ter-render di DOM tiap frame sebelum renderOnce, sehingga PNG screenshot
+// memuat counter frame yang benar-benar terkomposit — bukan hanya counter
+// simulator di sampel sebelum/sesudah capture (Dot PR#57 loop2).
+const proofStampEl = new URLSearchParams(location.search).get('proofStamp') === '1'
+  ? document.createElement('div') : null;
+if (proofStampEl) {
+  proofStampEl.dataset.proofStamp = '';
+  proofStampEl.style.cssText = 'position:fixed;left:0;top:0;z-index:9999;' +
+    'background:#000;color:#fff;font:700 44px monospace;padding:2px 8px;pointer-events:none';
+  document.body.append(proofStampEl);
+  (window as unknown as { __roplayProofFreeze?: (v: boolean) => void })
+    .__roplayProofFreeze = (v) => renderer.setProofFrozen(v);
+}
+
 // V7 debug overlay toggle: default on, ?debug=0 mulai off,
 // F3/backquote/tombol header toggle. Screenshot agent bersih
 // tanpa panel, diagnosis tetap bisa menyalakan lagi.
@@ -1430,6 +1445,12 @@ try {
         readyAt = state.frames;
         document.body.dataset.playableReady = '1';
       }
+    }
+    if (proofStampEl) {
+      // Hanya counter frame: step/grounded maju async di bridge.frame
+      // sesudah callback ini, jadi stamp step akan basi satu frame.
+      proofStampEl.textContent = `G3 F${state.frames}`;
+      proofStampEl.dataset.frame = String(state.frames);
     }
     document.body.dataset.fps = state.fps.toFixed(1);
     document.body.dataset.frames = String(state.frames);

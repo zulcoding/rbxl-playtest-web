@@ -206,10 +206,19 @@ export async function judgeBrowserProof(route, evidence, loadArtifact = readFile
         [shot.state, shot.after].every(stageConditions[i]), `screenshot-state:${label}`);
       check([shot.state, shot.after].every((s) => ready(s) && cleanPanel(s)), `screenshot-loading:${label}`);
       const fb = shot.frameBinding;
-      check(fb && fb.gateStep === shot.state?.stepCount && fb.gateFrames === shot.state?.frames &&
+      // PNG harus dari surface terpresentasi dan stamp ter-render di DOM
+      // (terbaca di piksel PNG) harus persis counter sampel: counter
+      // simulator saja tidak mengikat frame yang terkomposit.
+      const stampOk = (s) => s?.proofStamp && s.proofStamp.frame === s.frames &&
+        s.proofStamp.text === `G3 F${s.frames}`;
+      check(shot.captureFromSurface === true && [shot.state, shot.after].every(stampOk) &&
+        fb && fb.gateStep === shot.state?.stepCount && fb.gateFrames === shot.state?.frames &&
         fb.afterStep === shot.after?.stepCount && fb.afterFrames === shot.after?.frames &&
-        fb.afterFrames >= fb.gateFrames && fb.afterFrames - fb.gateFrames <= 3 &&
-        fb.afterStep - fb.gateStep <= 18, `screenshot-frame-binding:${label}`);
+        fb.gateStampFrame === fb.gateFrames && fb.afterStampFrame === fb.afterFrames &&
+        Number.isInteger(fb.pausedStampFrame) && fb.pausedStampFrame >= fb.gateFrames &&
+        fb.pausedStampFrame <= fb.afterFrames &&
+        fb.afterFrames >= fb.gateFrames && fb.afterFrames - fb.gateFrames <= 5 &&
+        fb.afterStep - fb.gateStep <= 30, `screenshot-frame-binding:${label}`);
       check(Number.isInteger(shot.attempts) && shot.attempts >= 1 && shot.attempts <= 2 &&
         run.retries?.screenshotAttempts?.[label] === shot.attempts &&
         Number.isFinite(shot.captureMs) && shot.captureMs >= 0 && shot.captureMs <= 65_000,
