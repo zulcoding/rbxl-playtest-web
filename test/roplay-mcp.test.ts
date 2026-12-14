@@ -265,6 +265,8 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
   function fakePool(scenarios: Array<Record<string, unknown>>) {
     const closed: string[] = [];
     let created = 0;
+    let activeCapture = 0;
+    let maxActiveCapture = 0;
     const pool = new CapturePool({
       staticDir: '/tmp', idleTtlMs: 60_000, captureTimeoutMs: 80,
       cdpTimeoutMs: 20,
@@ -296,6 +298,10 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
               error.retryableCdp = true;
               throw error;
             }
+            if (method === 'Page.captureScreenshot') {
+              activeCapture--;
+              return { data: 'd2VicA==' }; // base64 "webp"
+            }
             return {};
           },
           async evaluate(expression: string, timeoutMs = 20) {
@@ -315,6 +321,16 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
               }
               return true;
             }
+            if (expression.includes('.setCamera(')) {
+              activeCapture++;
+              maxActiveCapture = Math.max(
+                maxActiveCapture, activeCapture);
+              await new Promise((r) => setTimeout(r, 10));
+              return {};
+            }
+            if (expression.includes('getOverlapReport')) return {};
+            if (expression.includes('getErrors')) return [];
+            if (expression.includes('requestAnimationFrame')) return true;
             return scenario.state ?? {
               ready: '1', capture: true, panel: '',
             };
@@ -327,11 +343,20 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
       warmPage: (
         place: string, record: unknown, viewport: unknown,
       ) => Promise<Record<string, unknown>>;
+      capture: (
+        place: string, record: unknown, shot: unknown,
+      ) => Promise<Record<string, unknown>>;
+      withPlaceLock: <T>(
+        place: string, fn: () => Promise<T>,
+      ) => Promise<T>;
       pages: Map<string, Record<string, unknown>>;
     };
     pool.ensureStaticServer = async () => 'http://127.0.0.1:1';
     pool.ensureBrowser = async () => ({ port: 9222 });
-    return { pool, closed, created: () => created };
+    return {
+      pool, closed, created: () => created,
+      maxActiveCapture: () => maxActiveCapture,
+    };
   }
   const record = { hash: 'hash-1', bytes: new Uint8Array([123, 125]) };
   const viewport = { width: 800, height: 450 };
@@ -425,5 +450,106 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
     } finally {
       globalThis.WebSocket = original;
     }
+  });
+
+  it('tail lock tidak hilang saat page entry diganti cold boot', async () => {
+    const { pool } = fakePool([{}]);
+    const events: string[] = [];
+    let active = 0;
+    let maxActive = 0;
+    const gates = new Map<string, () => void>();
+    const job = (name: string, replacePage = false) =>
+      pool.withPlaceLock('TMII', async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        events.push(`${name}:start`);
+        await new Promise<void>((resolvePromise) => {
+          gates.set(name, resolvePromise);
+        });
+        if (replacePage) {
+          // coldBootPage sukses mengganti entry placeholder queue
+          // dengan page CDP baru di tengah lock pertama.
+          pool.pages.set('TMII', {
+            cdp: { close() {} }, targetId: 'target-1',
+          });
+        }
+        events.push(`${name}:end`);
+        active--;
+      });
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    const a = job('A', true);
+    await tick();
+    const b = job('B');
+    const c = job('C');
+    gates.get('A')!();
+    await a;
+    await tick();
+    // D datang sesudah A selesai, saat B berjalan dan C antre.
+    const d = job('D');
+    await tick();
+    expect(events).toEqual(['A:start', 'A:end', 'B:start']);
+    gates.get('B')!();
+    await b;
+    await tick();
+    expect(events).toEqual(
+      ['A:start', 'A:end', 'B:start', 'B:end', 'C:start']);
+    gates.get('C')!();
+    await c;
+    await tick();
+    gates.get('D')!();
+    await d;
+    expect(events).toEqual([
+      'A:start', 'A:end', 'B:start', 'B:end',
+      'C:start', 'C:end', 'D:start', 'D:end',
+    ]);
+    expect(maxActive).toBe(1);
+    await pool.close();
+  });
+
+  it('tail lock tidak hilang saat job pertama gagal tanpa page', async () => {
+    const { pool } = fakePool([{}]);
+    const events: string[] = [];
+    let releaseB!: () => void;
+    const a = pool.withPlaceLock('TMII', async () => {
+      events.push('A:start');
+      throw new Error('cold boot gagal');
+    });
+    const b = pool.withPlaceLock('TMII', async () => {
+      events.push('B:start');
+      await new Promise<void>((resolvePromise) => {
+        releaseB = resolvePromise;
+      });
+      events.push('B:end');
+    });
+    await expect(a).rejects.toThrow('cold boot gagal');
+    await new Promise((r) => setTimeout(r, 0));
+    const c = pool.withPlaceLock('TMII', async () => {
+      events.push('C:start');
+      events.push('C:end');
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(events).toEqual(['A:start', 'B:start']);
+    releaseB();
+    await Promise.all([b, c]);
+    expect(events).toEqual(['A:start', 'B:start', 'B:end', 'C:start', 'C:end']);
+    await pool.close();
+  });
+
+  it('capture paralel satu place: satu tab, kamera+screenshot atomik', async () => {
+    const { pool, created, maxActiveCapture } = fakePool([{}]);
+    const shot = {
+      width: 800, height: 450, quality: 80, waitMs: 0,
+      camera: [0, 10, 20], lookAt: [0, 0, 0], fov: 50,
+      billboards: 'off', shadows: false,
+    };
+    const results = await Promise.all([
+      pool.capture('TMII', record, shot),
+      pool.capture('TMII', record, shot),
+      pool.capture('TMII', record, shot),
+    ]);
+    expect(results).toHaveLength(3);
+    expect(created()).toBe(1);
+    expect(maxActiveCapture()).toBe(1);
+    await pool.close();
   });
 });

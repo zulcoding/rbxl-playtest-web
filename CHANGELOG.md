@@ -29,6 +29,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   di-retry sekali dari tab bersih dalam deadline capture
   yang sama, warm tab mati diinvalidasi. Tes roplay-mcp
   +5 regresi cleanup/retry/timeout.
+  Fix loop 2 Dot PR#50: tail lock per place dipindah ke
+  registry terpisah dari entry page dengan ownership check,
+  jadi cold boot/failure yang mengganti/menghapus entry
+  tidak lagi mem-fork antrean waiter; capture paralel satu
+  place tetap satu tab dan kamera+screenshot atomik.
+  Tes roplay-mcp +3 regresi tail ownership/parallel capture.
 
 ### Fixed
 

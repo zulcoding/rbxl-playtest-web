@@ -480,7 +480,12 @@ export class CapturePool {
     this.options = options;
     this.browser = null; // { child, port, version }
     this.browserPromise = null;
-    this.pages = new Map(); // place -> { cdp, targetId, lastUsed, bundleHash, queue }
+    this.pages = new Map(); // place -> { cdp, targetId, lastUsed, bundleHash }
+    // Tail lock per place HIDUP TERPISAH dari entry page: cold boot
+    // mengganti/menghapus entry page di tengah lock, dan tail yang
+    // disimpan di entry itu hilang sehingga waiter berikutnya
+    // ter-fork dan capture jalan paralel (Dot PR#50 fix loop 2).
+    this.locks = new Map(); // place -> tail Promise (tidak pernah reject)
     this.staticServer = null;
     this.staticBase = null;
     this.staticPromise = null;
@@ -597,6 +602,8 @@ export class CapturePool {
             this.browserPromise = null;
             for (const page of this.pages.values()) page.cdp?.close();
             this.pages.clear();
+            // locks sengaja dipertahankan: waiter yang antre tetap
+            // serial dan cold boot ulang di browser berikutnya.
           }
         });
       });
@@ -621,24 +628,34 @@ export class CapturePool {
     const current = this.pages.get(place);
     if (current && current !== page && current.cdp) return;
     await this.closeTarget(port, page?.targetId, page?.cdp);
-    const queue = page?.queue ?? current?.queue;
-    if (queue) this.pages.set(place, { queue });
-    else this.pages.delete(place);
-  }
-  async withPlaceLock(place, fn) {
-    const existing = this.pages.get(place);
-    const queue = existing?.queue ?? Promise.resolve();
-    let release;
-    const gate = new Promise((r) => { release = r; });
-    const run = queue.then(() => fn()).finally(() => release());
-    if (existing) existing.queue = queue.then(() => gate);
-    else this.pages.set(place, { queue: queue.then(() => gate) });
-    try { return await run; } finally {
-      const page = this.pages.get(place);
-      if (page && !page.cdp) this.pages.delete(place);
+    // Hapus entry hanya bila masih entry yang sama (atau placeholder
+    // tanpa CDP); tail lock tidak tinggal di sini lagi.
+    const after = this.pages.get(place);
+    if (after === page || (after && !after.cdp)) {
+      this.pages.delete(place);
     }
   }
-  async coldBootPage(place, bundleRecord, viewport, base, port, queue, deadline) {
+  async withPlaceLock(place, fn) {
+    const previous = this.locks.get(place) ?? Promise.resolve();
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    // Tail milik job ini: selesai hanya sesudah job ini melepas
+    // gate, apa pun hasil fn (sukses/gagal). Waiter berikutnya
+    // mengantre di tail ini, bukan di entry page.
+    const tail = previous.catch(() => {}).then(() => gate);
+    this.locks.set(place, tail);
+    try {
+      await previous.catch(() => {});
+      return await fn();
+    } finally {
+      release();
+      // Ownership: hapus hanya bila tail terdaftar masih milik
+      // job ini. Bila waiter lain sudah mengantre, tail mereka
+      // yang terdaftar dan tidak boleh ikut terhapus.
+      if (this.locks.get(place) === tail) this.locks.delete(place);
+    }
+  }
+  async coldBootPage(place, bundleRecord, viewport, base, port, deadline) {
     let created = null;
     let cdp = null;
     try {
@@ -718,17 +735,18 @@ export class CapturePool {
           `capture ${place} whenReady gagal: ${error.message ?? error}`);
       }
       const page = {
-        queue, cdp, targetId: created.id,
+        cdp, targetId: created.id,
         bundleHash: bundleRecord.hash, coldBootMs: Date.now() - started,
         lastUsed: Date.now(),
       };
       // Cache HANYA sesudah ready+capture+whenReady terbukti.
+      // Mengganti entry di sini aman: tail lock hidup di this.locks.
       this.pages.set(place, page);
       return page;
     } catch (error) {
       await this.closeTarget(port, created?.id, cdp);
-      if (queue) this.pages.set(place, { queue });
-      else this.pages.delete(place);
+      const current = this.pages.get(place);
+      if (current && !current.cdp) this.pages.delete(place);
       throw error;
     }
   }
@@ -759,11 +777,10 @@ export class CapturePool {
         page = this.pages.get(place);
       }
     }
-    const queue = page?.queue;
     const deadline = Date.now() + this.options.captureTimeoutMs;
     try {
       return await this.coldBootPage(
-        place, bundleRecord, viewport, base, port, queue, deadline);
+        place, bundleRecord, viewport, base, port, deadline);
     } catch (error) {
       if (!error.retryableCdp) {
         if (this.bundleBytes.get(place) === bundleRecord.bytes) {
@@ -781,7 +798,7 @@ export class CapturePool {
       }
       try {
         return await this.coldBootPage(
-          place, bundleRecord, viewport, base, port, queue, deadline);
+          place, bundleRecord, viewport, base, port, deadline);
       } catch (retryError) {
         if (this.bundleBytes.get(place) === bundleRecord.bytes) {
           this.bundleBytes.delete(place);

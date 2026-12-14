@@ -61,6 +61,16 @@ cadence/model dari scheduled task.
   deadline yang sama; warm tab mati diinvalidasi sebelum
   cold boot ulang. Startup browser/static yang gagal juga
   tidak di-cache.
+  Fix loop 2 Dot PR#50: tail lock queue per place hidup di
+  registry terpisah (`locks`), bukan di entry page — cold
+  boot mengganti entry dan kegagalan menghapusnya di tengah
+  lock, sehingga tail di entry hilang dan waiter berikutnya
+  ter-fork (capture paralel, kamera/screenshot tidak atomik).
+  Tail hanya dihapus pemiliknya (ownership check); browser
+  exit membersihkan page tapi mempertahankan lock supaya
+  waiter tetap serial saat cold boot ulang. Startup
+  browser/static paralel berbagi satu promise; capture satu
+  place serial termasuk cold boot-nya.
 - Capture contract player: `?capture=1` mematikan kontrol
   karakter + dispatch gameplay, membekukan simulasi/fisika
   non-statik dan render loop sesudah load (render eksplisit
