@@ -237,6 +237,67 @@ describe('RoPlay MCP read-only MVP (ADR-0030)', () => {
     expect(result.structuredContent.place).toBe('TMII-Test');
   });
 
+  it('capture dan batch meneruskan preset/override dan reset default', async () => {
+    const svc = service();
+    const shots: Array<Record<string, unknown>> = [];
+    const bytes = makePingImage().png;
+    Object.assign(svc.pool, {
+      async capture(_place: string, _record: unknown, shot: Record<string, unknown>) {
+        shots.push(shot);
+        return { bytes, overlap: {}, errors: {} };
+      },
+      async contactSheet() { return bytes; },
+    });
+    const place = 'TMII-Test';
+    const targetPath = 'AnjunganBali';
+    const single = await svc.callTool('capture', {
+      place, hiRes: true, targetPath, mode: 'clean-geometry', avatar: true,
+    });
+    expect(single.structuredContent.shot).toMatchObject({
+      width: 1280, hud: false, prompts: false, avatar: true, billboards: false,
+    });
+    const batch = await svc.callTool('capture_batch', {
+      place, mode: 'clean-labels', hud: true, shots: [
+        { targetPath, billboards: 'target' },
+        { targetPath, mode: 'gameplay-hud', hud: false, billboards: 'off' },
+        { targetPath, prompts: true, billboards: false },
+      ],
+    });
+    expect(batch.structuredContent.index).toMatchObject([
+      { mode: 'clean-labels', hud: true, prompts: false, avatar: false,
+        billboards: 'target', target: { id: 'game/workspace/bali' } },
+      { mode: 'gameplay-hud', hud: false, prompts: true, avatar: true, billboards: false },
+      { mode: 'clean-labels', hud: true, prompts: true, avatar: false, billboards: false },
+    ]);
+    await svc.callTool('capture', { place, targetPath });
+    expect(shots).toHaveLength(5);
+    expect(shots[1]?.billboards).toBe('target');
+    expect(shots[4]).toMatchObject({ width: 800, hud: true, prompts: false, avatar: true, billboards: true });
+    expect(shots[4]).not.toHaveProperty('place');
+  });
+
+  it('menolak tipe/nilai salah di capture, batch dan item sebelum render', async () => {
+    const svc = service();
+    const place = 'TMII-Test';
+    Object.assign(svc.pool, { capture() { throw new Error('unexpected render'); } });
+    for (const options of [{ mode: 'bad' }, { hud: 0 }, { prompts: null },
+      { avatar: 'false' }, { billboards: 'all' }, { billboards: 1 }, { unknown: true }]) {
+      const key = Object.keys(options)[0]!;
+      await expect(svc.callTool('capture', { place, ...options })).rejects.toThrow(key);
+      await expect(svc.callTool('capture_batch', { place, ...options, shots: [{}] })).rejects.toThrow(key);
+      await expect(svc.callTool('capture_batch', { place, shots: [{}, options] })).rejects.toThrow(key);
+    }
+    for (const targetPath of [undefined, ' ', 2, 'no-such-node']) {
+      await expect(svc.callTool('capture', { place, targetPath, billboards: 'target' }))
+        .rejects.toThrow('targetPath');
+    }
+    await expect(svc.callTool('capture_batch', {
+      place, billboards: 'target', shots: [{ targetPath: 'AnjunganBali' }, {}],
+    })).rejects.toThrow('targetPath');
+    await expect(svc.callTool('capture_batch', { place, shots: [{ place }] }))
+      .rejects.toThrow('place');
+  });
+
   it('HTTP secret path + log redaction tanpa URL/token', async () => {
     const logs: string[] = [];
     const svc = service({ logger: (line: string) => logs.push(line) });
@@ -299,6 +360,7 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
     let created = 0;
     let activeCapture = 0;
     let maxActiveCapture = 0;
+    const cameraSpecs: Array<Record<string, unknown>> = [];
     const pool = new CapturePool({
       staticDir: '/tmp', idleTtlMs: 60_000, captureTimeoutMs,
       cdpTimeoutMs: 20,
@@ -369,6 +431,7 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
               return true;
             }
             if (expression.includes('.setCamera(')) {
+              cameraSpecs.push(JSON.parse(expression.split('.setCamera(')[1]!.slice(0, -1)));
               activeCapture++;
               maxActiveCapture = Math.max(
                 maxActiveCapture, activeCapture);
@@ -406,7 +469,7 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
     pool.ensureStaticServer = async () => 'http://127.0.0.1:1';
     pool.ensureBrowser = async () => ({ port: 9222 });
     return {
-      pool, closed, created: () => created,
+      pool, closed, cameraSpecs, created: () => created,
       factoryTimeouts, evaluateTimeouts, sendTimeouts,
       screenshotCalls: () => screenshotCalls,
       maxActiveCapture: () => maxActiveCapture,
@@ -586,6 +649,20 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
     releaseB();
     await Promise.all([b, c]);
     expect(events).toEqual(['A:start', 'B:start', 'B:end', 'C:start', 'C:end']);
+    await pool.close();
+  });
+
+  it('CDP setCamera menerima layer lengkap dan ID target kanonis', async () => {
+    const { pool, cameraSpecs } = fakePool([{}], 500);
+    await pool.capture('TMII', record, {
+      ...viewport, camera: [0, 10, 20], lookAt: [0, 0, 0], fov: 50,
+      mode: 'clean-labels', hud: false, prompts: false, avatar: true,
+      billboards: 'target', target: { id: 'game/bali' },
+    });
+    expect(cameraSpecs[0]).toMatchObject({
+      mode: 'clean-labels', hud: false, prompts: false, avatar: true,
+      billboards: 'target', targetPath: 'game/bali',
+    });
     await pool.close();
   });
 

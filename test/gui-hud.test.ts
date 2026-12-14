@@ -6,6 +6,7 @@ import type {
   PlaytestBundle,
 } from '../src/bundle/validateBundle';
 import { CharacterController } from '../src/character/controller';
+import { captureLayers, parseCaptureOptions } from '../src/character/captureModes';
 import type { Collider } from '../src/character/aabb';
 import { WorldBridge } from '../src/luau/WorldBridge';
 import {
@@ -331,6 +332,47 @@ describe('T09 DomHud reconcile', () => {
     expect(el(hud, 'local').dataset.placeholder).toBe('');
     expect(el(hud, 'local').style.backgroundImage).toContain('/assets/badge.png');
     expect(el(hud, 'local').style.backgroundSize).toBe('contain');
+  });
+
+  it('capture hangat: ScreenGui, label target dan overlap mengikuti mode sesudah refresh', () => {
+    const hud = makeHud(installFakeDom());
+    const view = { width: 800, height: 600 };
+    const camera = new THREE.PerspectiveCamera(60, 4 / 3, 0.1, 500);
+    camera.position.set(0, 0, 14);
+    camera.updateMatrixWorld();
+    const label = (id: string, x: number, adorneeId: string): GuiNode => ({
+      ...node(id, 'BillboardGui', id, { Size: udim2(0, 80, 0, 40) }, [
+        node(`${id}-text`, 'TextLabel', id, { Text: id, Size: udim2(1, 0, 1, 0) }),
+      ]), adorneeId, adorneePosition: [x, 0, 0],
+    });
+    const snapshot = {
+      screen: [node('hud', 'ScreenGui', 'HUD'), node('disabled', 'ScreenGui', 'Off', { Enabled: false })],
+      world: [label('runtime:client:1', -4, 'bali-pad'), label('other', 4, 'bali-pad-2')],
+    };
+    hud.update(snapshot, view);
+    const shot = (query: string) => {
+      const l = captureLayers(parseCaptureOptions(new URLSearchParams(query)), true);
+      hud.setScreenVisible(l.hud);
+      hud.setWorldLabelsVisible(l.billboards !== 'off',
+        l.billboards === 'target' ? new Set(['bali-pad']) : undefined);
+      hud.updateProjection(camera, view);
+      return hud.overlapReport().visible;
+    };
+    expect(shot('mode=clean-geometry')).toBe(0);
+    expect(el(hud, 'hud').style.display).toBe('none');
+    expect(shot('mode=clean-labels')).toBe(2);
+    expect(el(hud, 'hud').style.display).toBe('none');
+    expect(shot('mode=clean-labels&billboards=target')).toBe(1);
+    hud.update(snapshot, view);
+    hud.updateProjection(camera, view);
+    expect(el(hud, 'runtime:client:1').style.display).toBe('block');
+    expect(el(hud, 'other').style.display).toBe('none');
+    expect(el(hud, 'hud').style.display).toBe('none');
+    expect(shot('mode=gameplay-hud')).toBe(2);
+    expect(el(hud, 'hud').style.display).toBe('block');
+    expect(el(hud, 'disabled').style.display).toBe('none');
+    expect(shot('billboards=off')).toBe(0);
+    expect(el(hud, 'other').style.display).toBe('none');
   });
 
   it('Billboard/Surface: proyeksi, belakang kamera, MaxDistance, Enabled', () => {

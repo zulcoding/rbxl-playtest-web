@@ -340,7 +340,9 @@ export class DomHud {
   /** MCP capture contract: label dunia bisa dimatikan per shot
    *  tanpa mengubah snapshot/bundle; overlap report memakai
    *  rect final frame terakhir. */
+  private screenVisible = true;
   private worldLabelsVisible = true;
+  private labelSubtree: ReadonlySet<string> | undefined;
   private lastPlacedLabels: PlacedLabel[] = [];
   private lastWorldTotal = 0;
 
@@ -365,8 +367,17 @@ export class DomHud {
     return this.elements.get(instanceId)?.el;
   }
 
-  setWorldLabelsVisible(visible: boolean): void {
+  setScreenVisible(visible: boolean): void {
+    this.screenVisible = visible;
+    for (const node of this.snapshot.screen) {
+      const el = this.elements.get(node.id)?.el;
+      if (el) el.style.display = visible && bool(node.props.Enabled, true) ? 'block' : 'none';
+    }
+  }
+
+  setWorldLabelsVisible(visible: boolean, subtree?: ReadonlySet<string>): void {
     this.worldLabelsVisible = visible;
+    this.labelSubtree = subtree;
     if (!visible) {
       for (const node of this.snapshot.world) {
         const el = this.elements.get(node.id)?.el;
@@ -448,7 +459,7 @@ export class DomHud {
       this.root.appendChild(el);
       Object.assign(el.style, {
         position: 'absolute', inset: '0', pointerEvents: 'none',
-        display: bool(node.props.Enabled, true) ? 'block' : 'none',
+        display: this.screenVisible && bool(node.props.Enabled, true) ? 'block' : 'none',
         zIndex: String(1000 + num(node.props.DisplayOrder, 0) * 100 + index),
       });
       this.layoutChildren(node, el, viewport.width, viewport.height, seen);
@@ -487,6 +498,7 @@ export class DomHud {
    * Diukur dari DOM nyata; tanpa layout (tes fake DOM) = kosong.
    */
   screenRects(): Array<Omit<LabelBox, 'id'>> {
+    if (!this.screenVisible) return [];
     const rootRect = typeof this.root.getBoundingClientRect === 'function'
       ? this.root.getBoundingClientRect() : null;
     if (!rootRect || rootRect.width === 0) return [];
@@ -641,6 +653,10 @@ export class DomHud {
       const override = node.adorneeId
         ? this.worldOverrides.get(node.adorneeId) : undefined;
       if (
+        // Sebelum ranking/cap V8. Label runtime juga bisa menempel
+        // lewat Adornee pada part milik target.
+        (this.labelSubtree && !this.labelSubtree.has(node.id) &&
+          !(node.adorneeId && this.labelSubtree.has(node.adorneeId))) ||
         !bool(node.props.Enabled, true) || !node.adorneePosition ||
         override?.destroyed || override?.inWorkspace === false ||
         (!override && node.adorneeInWorkspace === false) ||

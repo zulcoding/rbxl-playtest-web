@@ -319,6 +319,23 @@ describe('T10 prompt snapshot + seleksi', () => {
 });
 
 describe('T10 prompt overlay HTML', () => {
+  it('capture: prompt off tidak menjadi obstacle/input, on pulih pada dt=0', () => {
+    const overlay = new PromptOverlay(installFakeDom() as unknown as HTMLElement,
+      { onTrigger: () => {} });
+    const project = () => overlay.update([promptEntry()], vec3(0, 1, 3),
+      cameraAt([0, 4, 14]), VIEWPORT, [], 0);
+    expect(project()).toHaveLength(1);
+    overlay.setVisible(false);
+    expect(project()).toEqual([]);
+    expect(overlay.root.style.display).toBe('none');
+    expect(overlay.elementCount).toBe(0);
+    expect(overlay.keyDown('KeyE')).toBe(false);
+    overlay.setVisible(true);
+    expect(project()).toHaveLength(1);
+    expect(overlay.root.style.display).not.toBe('none');
+    expect(overlay.elementFor('p1')?.style.display).toBe('flex');
+  });
+
   it('Object/Action/key textContent anti-XSS, belakang kamera, orphan 0', () => {
     const container = installFakeDom();
     const triggered: string[] = [];
