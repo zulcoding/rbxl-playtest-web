@@ -100,18 +100,46 @@ export function snapShadowFocus(focus: THREE.Vector3): THREE.Vector3 {
     .addScaledVector(back, w);
 }
 
+export interface BundleLightingProps {
+  /** Lighting.Ambient (linear working-space, dari getColor3). */
+  ambient?: THREE.Color | undefined;
+  /** Lighting.Brightness (default Roblox 3). */
+  brightness?: number | undefined;
+}
+
 export interface SceneLighting {
   sun: THREE.DirectionalLight;
   hemi: THREE.HemisphereLight;
+  /** AmbientLight dari Lighting.Ambient bundle (V11); null bila
+   *  bundle tidak membawa Ambient / hitam. */
+  ambient: THREE.AmbientLight | null;
   /** Move sun+target so the tight frustum centers on `focus`
    *  (texel-snapped). Cheap: two position writes, no realloc. */
   follow(focus: THREE.Vector3): void;
 }
 
-export function createLighting(center: THREE.Vector3): SceneLighting {
+export function createLighting(
+  center: THREE.Vector3,
+  bundleLighting: BundleLightingProps = {},
+): SceneLighting {
   const hemi = new THREE.HemisphereLight(
     LIGHTING.hemiSky, LIGHTING.hemiGround, LIGHTING.hemiIntensity,
   );
+  // V11 (issue #44): Lighting.Ambient bundle sebelumnya diabaikan
+  // total — interior warung + sisi bayangan atap jauh lebih gelap
+  // dari PC (Desa Ambient 0,275 abu + Brightness 2,4). Ambient
+  // Roblox adalah cahaya tambahan gamma-ish; di three warna
+  // linear-nya kecil (0,275 sRGB -> 0,06 linear), jadi intensitas
+  // diskala 4x (dibatasi Brightness/3 dalam [0,5..1,5]) supaya
+  // angkat bayangan terasa tanpa mencuci warna. Ambient hitam /
+  // tidak ada = perilaku lama persis (fixture + fog pixel test
+  // V2 tidak berubah).
+  let ambient: THREE.AmbientLight | null = null;
+  const a = bundleLighting.ambient;
+  if (a && (a.r > 0 || a.g > 0 || a.b > 0)) {
+    const scale = THREE.MathUtils.clamp((bundleLighting.brightness ?? 3) / 3, 0.5, 1.5);
+    ambient = new THREE.AmbientLight(a.clone(), 4 * scale);
+  }
   const sun = new THREE.DirectionalLight(LIGHTING.sunColor, LIGHTING.sunIntensity);
   sun.castShadow = true;
   sun.shadow.mapSize.set(LIGHTING.shadowMapSize, LIGHTING.shadowMapSize);
@@ -135,7 +163,7 @@ export function createLighting(center: THREE.Vector3): SceneLighting {
     sun.target.updateMatrixWorld();
   };
   follow(center);
-  return { sun, hemi, follow };
+  return { sun, hemi, ambient, follow };
 }
 
 /**

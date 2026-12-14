@@ -7,6 +7,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- V11 sRGB warna (ADR-0030, issue #44, P2 ss-compare): akar
+  bukan konversi (getColor3 sudah SRGBColorSpace) tapi tint
+  material dobel — Color jenuh authored kini memakai tint
+  efektif ternormalisasi luminance (atap oranye Slate tidak
+  lagi marun, rumput/sungai tidak digelapkan; putih tetap
+  tint penuh), Transparency authored tidak dikali
+  opacityFactor Glass lagi (sungai biru terbaca),
+  Lighting.Ambient/Brightness bundle jadi AmbientLight +
+  PointLight nyata cap 12 terkuat (interior warung terangkat;
+  exporter +Enabled). Tes color-v11 6 baru.
+
 - V10 kamera occlusion/zoom + free-cam QA (ADR-0029, issue
   #43, P1 ss-compare): occluder kamera = CanQuery +
   (CanCollide atau solid visual) sehingga atap solid

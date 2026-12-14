@@ -890,11 +890,50 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   // V2: tight shadow frustum that FOLLOWS the avatar (ProxyRenderer
   // calls lighting.follow each frame); initial focus = robust
   // center so orbit/debug view is lit before playable starts.
-  const lighting = createLighting(center);
+  // V11: Lighting.Ambient/Brightness dari bundle (exporter sudah
+  // mengekspornya; sebelumnya renderer mengabaikannya).
+  const lightingInst = bundle.instances.find((i) => i.className === 'Lighting');
+  const lighting = createLighting(center, {
+    ambient: lightingInst ? getColor3(lightingInst, 'Ambient') ?? undefined : undefined,
+    brightness: lightingInst ? getNumber(lightingInst, 'Brightness') ?? undefined : undefined,
+  });
   scene.add(lighting.hemi);
+  if (lighting.ambient) scene.add(lighting.ambient);
   scene.add(lighting.sun);
   scene.add(lighting.sun.target);
   scene.userData.lighting = lighting;
+
+  // V11: PointLight bundle sebagai cahaya nyata (interior warung
+  // + NPC terbaca; sebelumnya 62 PointLight Desa tidak digambar
+  // sama sekali). Cap 12 terkuat (Brightness x Range) demi
+  // performa shader; tanpa shadow. Posisi = handle parent.
+  // SpotLight/SurfaceLight belum (arah Face belum dimodelkan).
+  const pointLights = bundle.instances
+    .filter((i) => i.className === 'PointLight' && getBoolean(i, 'Enabled') !== false)
+    .map((i) => ({
+      inst: i,
+      parent: i.parentId ? objectsById.get(i.parentId) : undefined,
+      score: (getNumber(i, 'Brightness') ?? 1) * (getNumber(i, 'Range') ?? 8),
+    }))
+    .filter((e) => e.parent !== undefined && e.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 12);
+  for (const { inst, parent } of pointLights) {
+    const range = Math.max(1, getNumber(inst, 'Range') ?? 8);
+    const brightness = Math.max(0, getNumber(inst, 'Brightness') ?? 1);
+    const light = new THREE.PointLight(
+      getColor3(inst, 'Color') ?? new THREE.Color(0xffffff),
+      // three fisik: irradiance = intensity/d^2; skala supaya di
+      // setengah Range efeknya ~Brightness/2.
+      brightness * range * 1.5,
+      range,
+      1.5,
+    );
+    light.position.copy(parent!.position);
+    light.name = `__pointLight:${inst.name}`;
+    scene.add(light);
+  }
+  scene.userData.pointLightCount = pointLights.length;
 
   // --- Terrain proxy V5 (terrain.ts: vertex color material + air) --
   const terrainData = (bundle.terrainProxy ?? null) as TerrainProxyData | null;

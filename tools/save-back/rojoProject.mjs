@@ -716,12 +716,12 @@ const CLASS_DEFAULTS = {
     SoundId: '', Volume: 0.5, Looped: false, PlaybackSpeed: 1,
     Playing: false,
   },
-  PointLight: { Range: 8 },
+  PointLight: { Range: 8, Enabled: true },
   SpotLight: {
-    Range: 16, Angle: 90, Face: dEnum('NormalId', 'Front'),
+    Enabled: true, Range: 16, Angle: 90, Face: dEnum('NormalId', 'Front'),
   },
   SurfaceLight: {
-    Range: 16, Angle: 90, Face: dEnum('NormalId', 'Front'),
+    Enabled: true, Range: 16, Angle: 90, Face: dEnum('NormalId', 'Front'),
   },
   BillboardGui: {
     StudsOffset: dV3(0, 0, 0),
