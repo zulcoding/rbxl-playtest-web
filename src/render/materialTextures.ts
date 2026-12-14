@@ -259,6 +259,9 @@ function makeTexture(data: Uint8Array, repeat: number, srgb: boolean): THREE.Dat
   tex.generateMipmaps = true;
   tex.anisotropy = 4;
   if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
+  // Cache global lintas scene/reload: disposeScene tidak boleh
+  // melepas tekstur ini, pemiliknya cache modul ini.
+  tex.userData.roplaySharedTexture = true;
   tex.needsUpdate = true;
   return tex;
 }

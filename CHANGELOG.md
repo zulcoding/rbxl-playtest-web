@@ -17,6 +17,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Dirty opacity/emissive dalam kelas yang sama update slot
   tanpa promosi; promosi hanya menyeberang transparan/opaque.
   Tes batching-v12 2 baru.
+  Fix loop 1 Dot PR#51: batch transparan jangkar centroid +
+  slot diurutkan jauh->dekat dari kamera (urutan blend baseline);
+  atlas/dummy milik BatchContext per scene dilepas tepat sekali
+  saat dispose/reload, tekstur cache prosedural shared tidak
+  ikut dilepas. Tes batching-v12 +2.
 
 ### Added
 

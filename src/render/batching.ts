@@ -68,13 +68,11 @@ function buildAtlas(textures: THREE.Texture[], srgb: boolean): Atlas {
   return { texture, layerByUuid };
 }
 
-let dummyTexture: THREE.DataTexture | null = null;
-function dummy(): THREE.DataTexture {
-  if (!dummyTexture) {
-    dummyTexture = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
-    dummyTexture.needsUpdate = true;
-  }
-  return dummyTexture;
+function makeDummyTexture(): THREE.DataTexture {
+  const texture = new THREE.DataTexture(
+    new Uint8Array([255, 255, 255, 255]), 1, 1);
+  texture.needsUpdate = true;
+  return texture;
 }
 
 export interface BatchMaterialSet {
@@ -95,6 +93,10 @@ export interface BatchMaterialSet {
  */
 export interface BatchContext {
   material: (transparent: boolean, count: number) => BatchMaterialSet;
+  /** Tekstur milik konteks scene ini (atlas + dummy), untuk dispose. */
+  textures: readonly THREE.Texture[];
+  /** Lepas atlas/dummy tepat sekali; aman dipanggil ulang. */
+  dispose: () => void;
 }
 
 /** Atlas dibangun sekali per scene, dipakai semua grup batch. */
@@ -110,15 +112,25 @@ export function createBatchContext(
   }
   const colorAtlas = buildAtlas(colorTextures, true);
   const bumpAtlas = buildAtlas(bumpTextures, false);
+  const dummyTexture = makeDummyTexture();
+  const textures = [colorAtlas.texture, bumpAtlas.texture, dummyTexture];
+  let disposed = false;
   return {
     material: (transparent, count) =>
-      createBatchMaterial(colorAtlas, bumpAtlas, transparent, count),
+      createBatchMaterial(colorAtlas, bumpAtlas, dummyTexture, transparent, count),
+    textures,
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      for (const texture of textures) texture.dispose();
+    },
   };
 }
 
 function createBatchMaterial(
   colorAtlas: Atlas,
   bumpAtlas: Atlas,
+  dummyTexture: THREE.Texture,
   transparent: boolean,
   count: number,
 ): BatchMaterialSet {
@@ -130,9 +142,9 @@ function createBatchMaterial(
     transparent,
     opacity: 1,
     depthWrite: !transparent,
-    map: dummy(),
-    bumpMap: dummy(),
-    emissiveMap: dummy(),
+    map: dummyTexture,
+    bumpMap: dummyTexture,
+    emissiveMap: dummyTexture,
     emissive: 0xffffff,
     emissiveIntensity: 1,
   });

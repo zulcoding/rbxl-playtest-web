@@ -15,7 +15,7 @@ import { createFog, createLighting, skyGradient } from './lighting';
 import { cframeToMatrix4, getBoolean, getBrickColorNumber, getCFrame, getColor3, getEnumName, getNumber, getString, getVector3 } from './typed';
 import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from './terrain';
 import type { DirtyEntry } from '../luau/DataModel';
-import { createBatchContext, writeBatchSlot, type BatchEntryMaterial, type BatchMaterialSet } from './batching';
+import { createBatchContext, writeBatchSlot, type BatchContext, type BatchEntryMaterial, type BatchMaterialSet } from './batching';
 
 /**
  * Bundle -> THREE.Scene proxy (T04, instancing T11).
@@ -1021,6 +1021,10 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   const tmpScale = new THREE.Vector3();
   const batchContext = createBatchContext(
     [...groups.values()].flatMap((g) => g.entries.map((e) => e.batch)));
+  // Atlas/dummy milik scene ini; disposeScene melepasnya tepat
+  // sekali lewat konteks (shader uniform tidak terjangkau dari
+  // properti material, jadi traversal biasa akan membocorkannya).
+  scene.userData.batchContext = batchContext;
   const median = (values: number[]) => {
     const sorted = [...values].sort((a, b) => a - b);
     return sorted[Math.floor(sorted.length / 2)] ?? 0;
@@ -1052,9 +1056,22 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       mesh.frustumCulled = true;
       mesh.userData.instanceIds = entries.map(
         (entry) => entry.handle.userData.instanceId as string);
+      if (group.transparent) {
+        // Urutan transparan baseline: Three mengurutkan objek
+        // transparan dari posisi objeknya. Batch di origin membuat
+        // semua kuadran seri di (0,0,0); jangkar mesh di centroid
+        // entri + matriks slot lokal mengembalikan sorting antar-
+        // batch, slot di dalam batch diurutkan sortTransparentInstances.
+        const centroid = new THREE.Vector3();
+        for (const entry of entries) centroid.add(entry.handle.position);
+        mesh.position.copy(centroid.multiplyScalar(1 / entries.length));
+        mesh.userData.transparentBatch = true;
+      }
       entries.forEach((entry, index) => {
         tmpScale.copy(entry.shapeScale).multiply(entry.handle.scale);
-        tmpMatrix.compose(entry.handle.position, entry.handle.quaternion, tmpScale);
+        tmpMatrix.compose(
+          entry.handle.position.clone().sub(mesh.position),
+          entry.handle.quaternion, tmpScale);
         mesh.setMatrixAt(index, tmpMatrix);
         mesh.setColorAt(index, entry.color);
         writeBatchSlot(batch, index, entry.batch);
@@ -1180,22 +1197,113 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   };
 }
 
-/** Dispose geometries/materials/textures under a scene graph. */
+/**
+ * Dispose geometries/materials/textures under a scene graph.
+ * Kepemilikan: geometri/material/tekstur non-shared milik scene
+ * dilepas tepat sekali walau dipakai banyak mesh; tekstur cache
+ * prosedural (roplaySharedTexture) milik cache global dan tetap
+ * hidup lintas reload; atlas/dummy batch milik BatchContext scene
+ * (uniform shader, tidak terjangkau traversal material).
+ */
 export function disposeScene(root: THREE.Object3D): void {
+  if (root.userData.roplayDisposed) return;
+  root.userData.roplayDisposed = true;
+  const batchContext = root.userData.batchContext as BatchContext | undefined;
+  const ownedByContext = new Set(batchContext?.textures ?? []);
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
   root.traverse((obj) => {
     if (obj instanceof THREE.InstancedMesh) obj.dispose(); // instance buffers
     if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
-      obj.geometry?.dispose();
+      if (obj.geometry) geometries.add(obj.geometry);
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const m of mats) {
         if (!m) continue;
+        materials.add(m);
         for (const value of Object.values(m)) {
-          if (value instanceof THREE.Texture) value.dispose();
+          if (value instanceof THREE.Texture
+            && !value.userData.roplaySharedTexture
+            && !ownedByContext.has(value)) {
+            textures.add(value);
+          }
         }
-        m.dispose();
       }
     }
   });
+  for (const geometry of geometries) geometry.dispose();
+  for (const texture of textures) texture.dispose();
+  for (const material of materials) material.dispose();
+  // Konteks tetap tercatat: dispose ulang tetap tahu tekstur
+  // mana milik konteks (dispose-nya sendiri idempoten).
+  batchContext?.dispose();
+}
+
+/**
+ * Urutkan slot batch transparan jauh->dekat dari kamera (painter's
+ * algorithm per-instance). Tanpa ini slot digambar urutan bundle
+ * dan kaca/air bertumpuk salah blend saat kamera berpindah sisi.
+ * Hanya permutasi bila urutan berubah; instanceIds + indeks ref
+ * handle mengikuti slot baru supaya picking/dirty tetap benar.
+ * Mengembalikan jumlah mesh yang diurutkan ulang.
+ */
+export function sortTransparentInstances(
+  scene: THREE.Scene,
+  objectsById: Map<string, THREE.Object3D>,
+  cameraPosition: THREE.Vector3,
+): number {
+  let sorted = 0;
+  const meshes: THREE.InstancedMesh[] = [];
+  scene.traverse((obj) => {
+    if (obj instanceof THREE.InstancedMesh && obj.userData.transparentBatch) {
+      meshes.push(obj);
+    }
+  });
+  const matrix = new THREE.Matrix4();
+  const world = new THREE.Vector3();
+  for (const mesh of meshes) {
+    const count = mesh.count;
+    if (count < 2) continue;
+    const depths = new Float64Array(count);
+    for (let i = 0; i < count; i++) {
+      mesh.getMatrixAt(i, matrix);
+      world.setFromMatrixPosition(matrix).add(mesh.position);
+      depths[i] = world.distanceToSquared(cameraPosition);
+    }
+    const order = [...depths.keys()]
+      .sort((a, b) => depths[b]! - depths[a]!);
+    if (order.every((slot, i) => slot === i)) continue;
+    const permute = (attr: THREE.InstancedBufferAttribute | null) => {
+      if (!attr) return;
+      const itemSize = attr.itemSize;
+      const src = (attr.array as Float32Array).slice();
+      order.forEach((slot, i) => {
+        (attr.array as Float32Array).set(
+          src.subarray(slot * itemSize, (slot + 1) * itemSize),
+          i * itemSize);
+      });
+      attr.needsUpdate = true;
+    };
+    permute(mesh.instanceMatrix);
+    permute(mesh.instanceColor);
+    for (const name of ['instanceBatchParams', 'instanceBatchEmissive',
+      'instanceBatchPattern']) {
+      permute(mesh.geometry.getAttribute(name) as
+        THREE.InstancedBufferAttribute | undefined ?? null);
+    }
+    const ids = mesh.userData.instanceIds as string[] | undefined;
+    if (ids) {
+      const next = order.map((slot) => ids[slot]!);
+      mesh.userData.instanceIds = next;
+      next.forEach((id, index) => {
+        const ref = objectsById.get(id)?.userData.instancedRef as
+          InstancedRef | undefined;
+        if (ref && ref.mesh === mesh) ref.index = index;
+      });
+    }
+    sorted++;
+  }
+  return sorted;
 }
 
 /** Write a handle's transform into its instance slot. */
@@ -1207,7 +1315,10 @@ function writeInstanceMatrix(ref: InstancedRef, handle: THREE.Object3D): void {
     return;
   }
   const scale = ref.shapeScale.clone().multiply(handle.scale);
-  const matrix = new THREE.Matrix4().compose(handle.position, handle.quaternion, scale);
+  // Slot lokal terhadap jangkar mesh (centroid batch transparan;
+  // origin untuk batch opaque).
+  const localPosition = handle.position.clone().sub(ref.mesh.position);
+  const matrix = new THREE.Matrix4().compose(localPosition, handle.quaternion, scale);
   ref.mesh.setMatrixAt(ref.index, matrix);
   ref.mesh.instanceMatrix.needsUpdate = true;
   // Perluas boundingSphere chunk agar frustum culling tidak membuang
@@ -1223,7 +1334,7 @@ function writeInstanceMatrix(ref: InstancedRef, handle: THREE.Object3D): void {
     const r = base
       ? 0.5 * Math.hypot(base.x * handle.scale.x, base.y * handle.scale.y, base.z * handle.scale.z)
       : Math.max(scale.x, scale.y, scale.z);
-    const d = sphere.center.distanceTo(handle.position) + r;
+    const d = sphere.center.distanceTo(localPosition) + r;
     if (d > sphere.radius) sphere.radius = d;
   }
 }

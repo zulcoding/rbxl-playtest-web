@@ -71,3 +71,18 @@ pola utuh; bukan klaim FPS GPU).
   jadi layer putih netral (pola hilang, bentuk/warna utuh).
 - FPS GPU/laptop Rizky belum terverifikasi; SwiftShader hanya
   bukti render benar + drawCalls dataset.
+
+## Fix loop 1 Dot PR#51 (86/100)
+
+- **Urutan transparan baseline dipulihkan**: batch transparan
+  dijangkar di centroid entrinya (matriks slot lokal), jadi
+  sorting antar-batch Three membaca posisi nyata, bukan origin
+  bersama. Slot di dalam batch diurutkan jauh->dekat dari kamera
+  tiap render (`sortTransparentInstances`, permutasi hanya bila
+  urutan berubah; instanceIds + indeks ref handle mengikuti).
+- **Kepemilikan atlas/dispose reload**: atlas + dummy milik
+  BatchContext per scene dan dilepas tepat sekali oleh
+  disposeScene (uniform shader tidak terjangkau traversal
+  material, sebelumnya bocor tiap reload). Tekstur prosedural
+  cache global ditandai shared dan tidak dilepas disposeScene;
+  geometri/material/tekstur scene didedupe, dispose ulang no-op.

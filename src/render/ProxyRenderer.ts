@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import type { PlaytestBundle } from '../bundle/validateBundle';
-import { animateSceneCharacters, applyDirtyToScene, buildScene, disposeScene, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
+import { animateSceneCharacters, applyDirtyToScene, buildScene, disposeScene, sortTransparentInstances, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
 import type { DirtyEntry } from '../luau/DataModel';
 import { collidersFromBundle } from '../character/aabb';
 import { CharacterController, type CharacterInput } from '../character/controller';
@@ -709,6 +709,9 @@ export class ProxyRenderer {
       this.lastCullCameraPos.copy(this.camera.position);
       this.distanceCulled = updateDistanceCulling(this.distanceCullHandles, this.camera.position);
     }
+    // Slot transparan jauh->dekat sebelum blend (no-op bila urutan
+    // sudah benar); centroid batch memberi sorting antar-batch.
+    sortTransparentInstances(this.scene, this.objectsById, this.camera.position);
     this.renderer.render(this.scene, this.camera);
   }
 

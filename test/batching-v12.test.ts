@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { BundleInstance, PlaytestBundle } from '../src/bundle/validateBundle';
-import { applyDirtyToScene, buildScene, type InstancedRef } from '../src/render/scene';
+import { applyDirtyToScene, buildScene, disposeScene, sortTransparentInstances, type InstancedRef } from '../src/render/scene';
 
 /**
  * V12 (issue #45): batching drawCalls <=150, bentuk tetap.
@@ -101,5 +101,68 @@ describe('V12 batching drawCalls', () => {
     expect(promoted.userData.instancedRef).toBeUndefined();
     expect(((promoted as THREE.Mesh).material as THREE.MeshStandardMaterial)
       .opacity).toBeCloseTo(0.5);
+  });
+});
+
+describe('V12 fix Dot PR51', () => {
+  it('batch transparan jangkar centroid + slot jauh->dekat dua sisi kamera', () => {
+    const built = buildScene(bundle([
+      part('game/near', [0, 10, 0], { Material: mat('Glass'), Transparency: 0.3 }),
+      part('game/far', [0, 10, 40], { Material: mat('Glass'), Transparency: 0.6 }),
+    ]));
+    const nearRef = built.objectsById.get('game/near')!.userData
+      .instancedRef as InstancedRef;
+    const farRef = built.objectsById.get('game/far')!.userData
+      .instancedRef as InstancedRef;
+    expect(nearRef.mesh).toBe(farRef.mesh);
+    // Jangkar centroid, bukan origin: sorting antar-batch Three
+    // membaca posisi objek ini.
+    expect(nearRef.mesh.position.toArray()).toEqual([0, 10, 20]);
+    // Kamera di -Z: far (z40) digambar dulu, near terakhir.
+    expect(sortTransparentInstances(
+      built.scene, built.objectsById, new THREE.Vector3(0, 10, -50))).toBe(1);
+    expect(nearRef.mesh.userData.instanceIds).toEqual(['game/far', 'game/near']);
+    expect(farRef.index).toBe(0);
+    expect(nearRef.index).toBe(1);
+    // Atribut opacity mengikuti slotnya (far 0.4, near 0.7).
+    expect(nearRef.batch!.attributes.params.getZ(0)).toBeCloseTo(0.4);
+    expect(nearRef.batch!.attributes.params.getZ(1)).toBeCloseTo(0.7);
+    // Kamera pindah sisi +Z: urutan berbalik, ref ikut.
+    expect(sortTransparentInstances(
+      built.scene, built.objectsById, new THREE.Vector3(0, 10, 90))).toBe(1);
+    expect(nearRef.mesh.userData.instanceIds).toEqual(['game/near', 'game/far']);
+    expect(nearRef.index).toBe(0);
+    expect(farRef.index).toBe(1);
+    // Urutan sudah benar: no-op.
+    expect(sortTransparentInstances(
+      built.scene, built.objectsById, new THREE.Vector3(0, 10, 90))).toBe(0);
+  });
+
+  it('disposeScene melepas atlas konteks sekali, tekstur cache bersama hidup', () => {
+    const built = buildScene(bundle([
+      part('game/wood', [0, 10, 0], { Material: mat('Wood') }),
+      part('game/glass', [8, 10, 0], { Material: mat('Glass'), Transparency: 0.3 }),
+    ]));
+    const context = built.scene.userData.batchContext as {
+      textures: readonly THREE.Texture[];
+    };
+    expect(context.textures).toHaveLength(3);
+    const atlasSpies = context.textures.map((t) => vi.spyOn(t, 'dispose'));
+    const handleMat = (built.objectsById.get('game/wood') as THREE.Mesh)
+      .material as THREE.MeshStandardMaterial;
+    const sharedSpy = vi.spyOn(handleMat.map!, 'dispose');
+    disposeScene(built.scene);
+    disposeScene(built.scene); // reload/dispose ulang aman
+    for (const spy of atlasSpies) expect(spy).toHaveBeenCalledTimes(1);
+    expect(sharedSpy).not.toHaveBeenCalled();
+    // Scene baru sesudah reload dapat atlas segar sendiri.
+    const rebuilt = buildScene(bundle([
+      part('game/wood2', [0, 10, 0], { Material: mat('Wood') }),
+    ]));
+    const rebuiltContext = rebuilt.scene.userData.batchContext as {
+      textures: readonly THREE.Texture[];
+    };
+    expect(rebuiltContext.textures[0]).not.toBe(context.textures[0]);
+    disposeScene(rebuilt.scene);
   });
 });
