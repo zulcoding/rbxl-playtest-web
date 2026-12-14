@@ -60,6 +60,7 @@ export class ProxyRenderer {
    *  mengalahkan third-person + pullback supaya screenshot
    *  pasangan PC deterministik. Null = kamera gameplay biasa. */
   private freeCam: FreeCamSpec | null = null;
+  private captureFrozen = false;
   colliderWarnings: string[] = [];
   onPlayableFrame: ((state: PlayableState) => void) | null = null;
   /** T08: bila dipasang, host bridge yang memajukan simulasi
@@ -427,6 +428,36 @@ export class ProxyRenderer {
     return this.freeCam;
   }
 
+  /** MCP capture: shadow off default untuk kecepatan SwiftShader;
+   *  bentuk/siluet tidak berubah. Material ditandai update karena
+   *  shadowMap.enabled mengubah program shader Three. */
+  setShadowsEnabled(enabled: boolean): void {
+    if (this.renderer.shadowMap.enabled === enabled) return;
+    this.renderer.shadowMap.enabled = enabled;
+    this.scene?.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      const mats = Array.isArray(mesh.material)
+        ? mesh.material : mesh.material ? [mesh.material] : [];
+      for (const mat of mats) mat.needsUpdate = true;
+    });
+    this.renderOnce();
+  }
+
+  get shadowsEnabled(): boolean {
+    return this.renderer.shadowMap.enabled;
+  }
+
+  /** MCP capture: render hanya eksplisit setCamera/frameNode,
+   *  bukan loop rAF kontinu (SwiftShader scene 8,5k instance).
+   *  Pixel ratio dipaku 1 sesuai kontrak capture. */
+  setCaptureFrozen(frozen: boolean): void {
+    this.captureFrozen = frozen;
+    if (frozen) {
+      this.renderer.setPixelRatio(1);
+      this.resize();
+    }
+  }
+
   /**
    * Switch to playable mode on the loaded bundle: spawn the avatar,
    * build static AABB colliders, take over input + camera. Call
@@ -702,6 +733,10 @@ export class ProxyRenderer {
         // Time-constant EMA (~0.5s) so low-FPS frames weigh correctly.
         const k = 1 - Math.exp(-dt / 0.5);
         this.fpsEma = this.fpsEma === 0 ? instant : this.fpsEma * (1 - k) + instant * k;
+      }
+      if (this.captureFrozen) {
+        this.raf = requestAnimationFrame(loop);
+        return;
       }
       if (this.controller && this.thirdPerson) {
         if (this.externalFrame) this.externalFrame(dt, this.currentInput());
