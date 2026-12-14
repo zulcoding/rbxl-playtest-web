@@ -373,6 +373,14 @@ describe('T09 DomHud reconcile', () => {
     expect(el(hud, 'disabled').style.display).toBe('none');
     expect(shot('billboards=off')).toBe(0);
     expect(el(hud, 'other').style.display).toBe('none');
+    // Target TextLabel di dalam BillboardGui: root GUI ancestor tampil.
+    hud.setWorldLabelsVisible(
+      true, new Set(['runtime:client:1-text']),
+      new Set(['runtime:client:1']));
+    hud.updateProjection(camera, view);
+    expect(hud.overlapReport().visible).toBe(1);
+    expect(el(hud, 'runtime:client:1').style.display).toBe('block');
+    expect(el(hud, 'other').style.display).toBe('none');
   });
 
   it('Billboard/Surface: proyeksi, belakang kamera, MaxDistance, Enabled', () => {

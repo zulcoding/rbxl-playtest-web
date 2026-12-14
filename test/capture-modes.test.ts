@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  captureLayers, captureSubtree, parseCaptureOptions,
+  captureLayers, captureSubtree, mergeCaptureOptions, parseCaptureOptions,
+  resolveCaptureTarget,
 } from '../src/character/captureModes';
 import { parseCapture, parseFreeCam } from '../src/character/freecam';
 
@@ -9,7 +10,7 @@ function layers(query: string) {
   return captureLayers(parseCaptureOptions(params), parseCapture(params));
 }
 
-describe('Capture layers (ADR-0031)', () => {
+describe('Capture layers (ADR-0033)', () => {
   it('tanpa mode: tidak mengubah gameplay atau kontrak frozen lama', () => {
     expect(layers('')).toEqual({ mode: null, hud: true, prompts: true, avatar: true, billboards: 'on' });
     expect(layers('capture=1')).toEqual({ mode: null, hud: true, prompts: false, avatar: true, billboards: 'on' });
@@ -51,5 +52,36 @@ describe('Capture layers (ADR-0031)', () => {
     expect(captureSubtree(instances, 'Bali').ids).toEqual(new Set(['bali', 'part', 'bb']));
     expect(() => captureSubtree(instances)).toThrow(/targetPath/);
     expect(() => captureSubtree(instances, 'missing')).toThrow(/targetPath/);
+  });
+
+  it('identity: ID persis menang atas nama, nama duplikat ambigu', () => {
+    const instances = [
+      { id: 'Bali', name: 'Exact', className: 'Folder', parentId: null },
+      { id: 'other', name: 'Bali', className: 'Folder', parentId: null },
+      { id: 'dup-1', name: 'Dup', className: 'Folder', parentId: null },
+      { id: 'dup-2', name: 'Dup', className: 'Folder', parentId: null },
+    ];
+    expect(resolveCaptureTarget(instances, 'Bali').id).toBe('Bali');
+    expect(() => resolveCaptureTarget(instances, 'Dup')).toThrow(/ambigu.*dup-1.*dup-2/);
+  });
+
+  it('target di dalam BillboardGui membawa root GUI ancestor', () => {
+    const instances = [
+      { id: 'part', name: 'Pad', className: 'Part', parentId: null },
+      { id: 'bb', name: 'BB', className: 'BillboardGui', parentId: 'part' },
+      { id: 'txt', name: 'Txt', className: 'TextLabel', parentId: 'bb' },
+    ];
+    const target = captureSubtree(instances, 'txt');
+    expect(target.ids).toEqual(new Set(['txt']));
+    expect(target.guiAncestorIds).toEqual(new Set(['bb']));
+  });
+
+  it('merge shot undefined tidak menghapus opsi URL', () => {
+    expect(mergeCaptureOptions(
+      { mode: 'clean-labels', billboards: 'target', targetPath: 'bali' },
+      { billboards: undefined, targetPath: undefined, hud: true },
+    )).toEqual({
+      mode: 'clean-labels', billboards: 'target', targetPath: 'bali', hud: true,
+    });
   });
 });

@@ -54,4 +54,4 @@ kontrak auth (OAuth2.1+PKCE/API key terotasi), container
 terisolasi tanpa kredensial GitHub, `sandbox_id` eksplisit,
 allowlist + exact-match edit, rebuild/diff/revert/submit patch
 ke relay/Dot, dan optimistic concurrency hash terkunci.
-Lihat ADR-0030.
+Lihat ADR-0032.

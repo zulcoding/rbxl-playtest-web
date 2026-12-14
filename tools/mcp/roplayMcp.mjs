@@ -1,4 +1,4 @@
-// roplayMcp.mjs — RoPlay MCP read-only MVP (ADR-0030).
+// roplayMcp.mjs — RoPlay MCP read-only MVP (ADR-0032).
 //
 // Transport: stdio (lokal) + Streamable HTTP stateless (POST JSON,
 // untuk custom connector Gemini di belakang HTTPS reverse proxy).
@@ -371,6 +371,7 @@ export class CdpClient {
         const error = new McpToolError(
           `CDP websocket timeout ${this.timeoutMs}ms`);
         error.retryableCdp = true;
+        error.cdpTimeout = true;
         this.fail(error);
         reject(error);
       }, this.timeoutMs);
@@ -438,6 +439,7 @@ export class CdpClient {
         const error = new McpToolError(
           `CDP ${method} timeout ${timeoutMs}ms`);
         error.retryableCdp = true;
+        error.cdpTimeout = true;
         // State protokol sesudah timeout tidak pasti; tutup socket
         // supaya caller membersihkan tab dan retry dari cold boot.
         // Pengecualian polling handshake (fatalTimeout=false): main
@@ -896,7 +898,13 @@ export class CapturePool {
       }
       // Satu retry CDP dari tab bersih. Timeout/load error tidak
       // di-retry supaya captureTimeoutMs tetap batas yang jujur.
-      if (Date.now() >= deadline) {
+      // Timeout CDP cold boot memakai sisa budget sebagai
+      // timeout-nya, jadi timeout itu sendiri berarti budget
+      // habis — jangan bergantung pada Date.now() >= deadline:
+      // timer bisa settle ~1ms sebelum deadline (granularitas
+      // clock) dan retry tab bersih lalu sukses melewati budget
+      // (flaky CI whenReady hang -> target-2).
+      if (error.cdpTimeout || Date.now() >= deadline) {
         if (this.bundleBytes.get(place) === bundleRecord.bytes) {
           this.bundleBytes.delete(place);
         }
@@ -1397,38 +1405,76 @@ export class RoPlayMcpService {
       'place wajib (lebih dari satu/kosong): '
       + (places.map((p) => p.place).join(', ') || '(kosong)'));
   }
-  frameTarget(bundle, targetPath, shot) {
+  resolveTarget(bundle, targetPath) {
     const byId = new Map(bundle.instances.map((i) => [i.id, i]));
-    const root = byId.get(targetPath)
-      ?? bundle.instances.find((i) => i.name === targetPath);
-    if (!root) throw new McpToolError(`targetPath tidak ada: ${targetPath}`);
+    const exact = byId.get(targetPath);
+    if (exact) return { root: exact, byId };
+    const byName = bundle.instances.filter((i) => i.name === targetPath);
+    if (byName.length > 1) {
+      throw new McpToolError(
+        `targetPath ambigu: ${targetPath} (${byName.map((i) => i.id).join(', ')})`);
+    }
+    if (!byName[0]) {
+      throw new McpToolError(`targetPath tidak ada: ${targetPath}`);
+    }
+    return { root: byName[0], byId };
+  }
+  frameTarget(bundle, targetPath, shot, requireBounds = true) {
+    const { root, byId } = this.resolveTarget(bundle, targetPath);
     const children = new Map();
     for (const inst of bundle.instances) {
       if (!children.has(inst.parentId)) children.set(inst.parentId, []);
       children.get(inst.parentId).push(inst);
     }
-    const stack = [root];
-    const seen = new Set();
-    let min = [Infinity, Infinity, Infinity];
-    let max = [-Infinity, -Infinity, -Infinity];
-    let count = 0;
-    while (stack.length && count < 5000) {
-      const inst = stack.pop();
-      if (!inst || seen.has(inst.id)) continue;
-      seen.add(inst.id);
-      count++;
-      const p = typedPosition(inst);
-      if (p) {
-        const extent = typedExtents(inst);
-        for (let a = 0; a < 3; a++) {
-          min[a] = Math.min(min[a], p[a] - extent[a]);
-          max[a] = Math.max(max[a], p[a] + extent[a]);
+    const collect = (roots) => {
+      const stack = [...roots];
+      const seen = new Set();
+      const min = [Infinity, Infinity, Infinity];
+      const max = [-Infinity, -Infinity, -Infinity];
+      while (stack.length && seen.size < 5000) {
+        const inst = stack.pop();
+        if (!inst || seen.has(inst.id)) continue;
+        seen.add(inst.id);
+        const pos = typedPosition(inst);
+        if (pos) {
+          const extent = typedExtents(inst);
+          for (let a = 0; a < 3; a++) {
+            min[a] = Math.min(min[a], pos[a] - extent[a]);
+            max[a] = Math.max(max[a], pos[a] + extent[a]);
+          }
         }
+        stack.push(...(children.get(inst.id) ?? []));
       }
-      stack.push(...(children.get(inst.id) ?? []));
-    }
+      return { seen, min, max };
+    };
+    let { seen, min, max } = collect([root]);
+    const descendantCount = seen.size;
     if (!Number.isFinite(min[0])) {
-      throw new McpToolError(`targetPath tanpa posisi: ${targetPath}`);
+      // GUI tanpa CFrame: Adornee Ref subtree, lalu ancestor
+      // berposisi terdekat. ScreenGui tetap tanpa bounds dunia.
+      const extra = [];
+      for (const id of seen) {
+        const ref = byId.get(id)?.properties?.Adornee?.value;
+        const adornee = typeof ref === 'string' ? byId.get(ref) : undefined;
+        if (adornee) extra.push(adornee);
+      }
+      let cursor = root.parentId ? byId.get(root.parentId) : undefined;
+      while (cursor && !extra.length) {
+        if (typedPosition(cursor)) extra.push(cursor);
+        cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+      }
+      ({ min, max } = collect(extra));
+    }
+    const target = {
+      id: root.id, name: root.name, className: root.className,
+      descendantCount,
+      bounds: Number.isFinite(min[0]) ? { min, max } : null,
+    };
+    if (!target.bounds) {
+      if (requireBounds) {
+        throw new McpToolError(`targetPath tanpa posisi: ${targetPath}`);
+      }
+      return { camera: null, lookAt: null, target };
     }
     const center = min.map((v, a) => (v + max[a]) / 2);
     const span = Math.max(
@@ -1443,10 +1489,7 @@ export class RoPlayMcpService {
         center[1] + Math.sin(elevation) * distance,
         center[2] + Math.cos(azimuth) * Math.cos(elevation) * distance,
       ],
-      target: {
-        id: root.id, name: root.name, className: root.className,
-        descendantCount: count, bounds: { min, max },
-      },
+      target,
     };
   }
   normalizeShot(bundle, raw, hiRes, index = 0, defaults = {}) {
@@ -1463,7 +1506,11 @@ export class RoPlayMcpService {
     let lookAt = shot.lookAt ? vec3(shot.lookAt, 'lookAt') : null;
     let target = null;
     if (shot.targetPath) {
-      const framed = this.frameTarget(bundle, shot.targetPath, shot);
+      // Kamera+lookAt eksplisit: targetPath hanya identity/filter
+      // billboards, bounds GUI tidak wajib ada. Satu sisi kosong:
+      // bounds mengisi sisi itu saja.
+      const framed = this.frameTarget(
+        bundle, shot.targetPath, shot, !(camera && lookAt));
       camera ??= framed.camera;
       lookAt ??= framed.lookAt;
       target = framed.target;

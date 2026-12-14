@@ -1,7 +1,7 @@
-# ADR-0031: Layer capture per shot untuk player dan MCP
+# ADR-0033: Layer capture per shot untuk player dan MCP
 
 Status: implementasi lokal, pilot tiga sudut TMII; batch 33 HOLD.
-Kedua ADR-0030 (V11 warna dan MCP read-only) tetap pada nomor lama.
+Nomor sesudah merge main: V11 ADR-0030, V12 ADR-0031, MCP ADR-0032, capture ADR-0033.
 
 ## Konteks
 
@@ -35,6 +35,12 @@ setelah layout menyisakan obstacle dan kuota label dari tetangga.
   tidak mewarisi shot sebelumnya. Envelope `place`/`hiRes` dipisahkan
   sebelum validasi shot. Boolean billboard lama tetap berlaku. Indeks
   batch dan state player menyertakan layer efektif. Tidak ada tool baru.
+- Fix loop 1 Dot PR #53: identity target ID persis menang atas nama,
+  nama duplikat ambigu ditolak (player, frameNode, MCP). Target di
+  dalam Billboard/SurfaceGui membawa root GUI ancestor. Kamera+lookAt
+  eksplisit tidak menuntut bounds (target ScreenGui sah, bounds null);
+  satu sisi kosong diisi bounds subtree, Adornee Ref, atau ancestor
+  berposisi terdekat. Opsi shot undefined tidak menghapus opsi URL.
 - Pertahankan deadline dan poll non-fatal PR #52. Pada base sebelum
   perbaikan tersebut, satu poll 5 detik yang lambat saat SwiftShader
   sibuk menutup socket meskipun deadline cold boot belum habis.

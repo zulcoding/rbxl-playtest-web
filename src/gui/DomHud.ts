@@ -343,6 +343,7 @@ export class DomHud {
   private screenVisible = true;
   private worldLabelsVisible = true;
   private labelSubtree: ReadonlySet<string> | undefined;
+  private labelGuiAncestors: ReadonlySet<string> | undefined;
   private lastPlacedLabels: PlacedLabel[] = [];
   private lastWorldTotal = 0;
 
@@ -375,9 +376,13 @@ export class DomHud {
     }
   }
 
-  setWorldLabelsVisible(visible: boolean, subtree?: ReadonlySet<string>): void {
+  setWorldLabelsVisible(
+    visible: boolean, subtree?: ReadonlySet<string>,
+    guiAncestors?: ReadonlySet<string>,
+  ): void {
     this.worldLabelsVisible = visible;
     this.labelSubtree = subtree;
+    this.labelGuiAncestors = guiAncestors;
     if (!visible) {
       for (const node of this.snapshot.world) {
         const el = this.elements.get(node.id)?.el;
@@ -656,6 +661,7 @@ export class DomHud {
         // Sebelum ranking/cap V8. Label runtime juga bisa menempel
         // lewat Adornee pada part milik target.
         (this.labelSubtree && !this.labelSubtree.has(node.id) &&
+          !this.labelGuiAncestors?.has(node.id) &&
           !(node.adorneeId && this.labelSubtree.has(node.adorneeId))) ||
         !bool(node.props.Enabled, true) || !node.adorneePosition ||
         override?.destroyed || override?.inWorkspace === false ||

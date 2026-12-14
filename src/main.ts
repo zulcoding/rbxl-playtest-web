@@ -43,7 +43,8 @@ import { studioTransitionBlock } from './studio/scriptEditor';
 import { readPartTransform, type GizmoMode } from './studio/gizmo';
 import { parseCapture, parseFreeCam } from './character/freecam';
 import {
-  captureLayers, captureSubtree, parseCaptureOptions, type CaptureOptions,
+  captureLayers, captureSubtree, mergeCaptureOptions, parseCaptureOptions,
+  resolveCaptureTarget, type CaptureOptions,
 } from './character/captureModes';
 import {
   requestSaveBack, type SaveBackFormat, type SaveBackMode,
@@ -181,7 +182,7 @@ try {
   const captureMode = parseCapture(params);
   // V10 capture QA: header+panel sembunyi, view penuh untuk
   // screenshot pasangan PC (Gemini ss-compare task 3).
-  // MCP capture contract (ADR-0030): capture juga mematikan
+  // MCP capture contract (ADR-0032): capture juga mematikan
   // kontrol karakter/dispatch gameplay dan membekukan simulasi
   // sesudah load, supaya warm tab deterministik antar-shot.
   if (captureMode) {
@@ -526,7 +527,8 @@ try {
   const applyLayers = ({ layers, target }: ReturnType<typeof resolveLayers>) => {
     renderer.setAvatarVisible(layers.avatar);
     hud.setScreenVisible(layers.hud);
-    hud.setWorldLabelsVisible(layers.billboards !== 'off', target?.ids);
+    hud.setWorldLabelsVisible(
+      layers.billboards !== 'off', target?.ids, target?.guiAncestorIds);
     promptOverlay.setVisible(layers.prompts);
   };
   applyLayers(visibility);
@@ -1125,7 +1127,7 @@ try {
     snapshotPng: () => renderer.snapshotPng(),
   };
 
-  // MCP capture contract (ADR-0030): permukaan kecil stabil
+  // MCP capture contract (ADR-0032): permukaan kecil stabil
   // untuk warm tab headless; bukan API gameplay/script game.
   const captureState = (): Record<string, unknown> => ({
     ready: document.body.dataset.ready ?? null,
@@ -1155,7 +1157,7 @@ try {
       return captureState();
     },
     setCamera: (spec) => {
-      visibility = resolveLayers({ ...urlOptions, ...spec });
+      visibility = resolveLayers(mergeCaptureOptions(urlOptions, spec));
       applyLayers(visibility);
       renderer.setFreeCam({
         position: spec.position, lookAt: spec.lookAt,
@@ -1168,9 +1170,7 @@ try {
     },
     frameNode: (instanceId, options = {}) => {
       const byId = new Map(bundle.instances.map((i) => [i.id, i]));
-      const root = byId.get(instanceId)
-        ?? bundle.instances.find((i) => i.name === instanceId);
-      if (!root) throw new Error(`frameNode tidak ada: ${instanceId}`);
+      const root = resolveCaptureTarget(bundle.instances, instanceId);
       const children = new Map<string | null, typeof bundle.instances>();
       for (const inst of bundle.instances) {
         const list = children.get(inst.parentId) ?? [];
@@ -1207,6 +1207,55 @@ try {
           }
         }
         stack.push(...(children.get(inst.id) ?? []));
+      }
+      if (!Number.isFinite(min[0])) {
+        // GUI tanpa CFrame: bounds dari Adornee Ref subtree, lalu
+        // ancestor berposisi terdekat (Billboard di bawah Part).
+        const extra: typeof bundle.instances = [];
+        for (const id of seen) {
+          const ref = (byId.get(id)?.properties?.Adornee as {
+            value?: string | null;
+          } | undefined)?.value;
+          const adornee = ref ? byId.get(ref) : undefined;
+          if (adornee) extra.push(adornee);
+        }
+        let cursor = root.parentId ? byId.get(root.parentId) : undefined;
+        while (cursor && !extra.length) {
+          const pos = (cursor.properties?.CFrame as {
+            value?: { position?: number[] };
+          } | undefined)?.value?.position;
+          if (pos) extra.push(cursor);
+          cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+        }
+        const extraStack = [...extra];
+        const extraSeen = new Set<string>();
+        while (extraStack.length && extraSeen.size < 5000) {
+          const inst = extraStack.pop()!;
+          if (extraSeen.has(inst.id)) continue;
+          extraSeen.add(inst.id);
+          const pos = (inst.properties?.CFrame as {
+            value?: { position?: number[] };
+          } | undefined)?.value?.position;
+          const size = (inst.properties?.Size as {
+            value?: number[];
+          } | undefined)?.value ?? [0, 0, 0];
+          const rotation = (inst.properties?.CFrame as {
+            value?: { rotation?: number[] };
+          } | undefined)?.value?.rotation
+            ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
+          if (pos) {
+            for (let a = 0; a < 3; a++) {
+              const extent = (
+                Math.abs(rotation[a * 3] ?? 0) * Math.abs(size[0] ?? 0)
+                + Math.abs(rotation[a * 3 + 1] ?? 0) * Math.abs(size[1] ?? 0)
+                + Math.abs(rotation[a * 3 + 2] ?? 0) * Math.abs(size[2] ?? 0)
+              ) / 2;
+              min[a] = Math.min(min[a]!, pos[a]! - extent);
+              max[a] = Math.max(max[a]!, pos[a]! + extent);
+            }
+          }
+          extraStack.push(...(children.get(inst.id) ?? []));
+        }
       }
       if (!Number.isFinite(min[0])) {
         throw new Error(`frameNode tanpa posisi: ${instanceId}`);

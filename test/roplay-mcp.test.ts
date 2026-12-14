@@ -105,7 +105,7 @@ afterEach(async () => {
   }
 });
 
-describe('RoPlay MCP read-only MVP (ADR-0030)', () => {
+describe('RoPlay MCP read-only MVP (ADR-0032)', () => {
   it('tool list read-only, Phase 2 edit/export tidak diekspos', () => {
     const names = TOOL_DEFINITIONS.map((t) => t.name);
     expect(names).toEqual([
@@ -208,6 +208,70 @@ describe('RoPlay MCP read-only MVP (ADR-0030)', () => {
     expect(shot.quality).toBe(80);
     expect(shot.lookAt).toEqual([50, 6.25, 8.5]);
     expect((shot.camera as number[])[2]).toBeGreaterThan(8.5);
+  });
+
+  it('GUI target: kamera eksplisit tanpa bounds, satu sisi dari Adornee, nama ambigu', () => {
+    const svc = service() as unknown as {
+      normalizeShot: (
+        bundle: unknown, raw: unknown, hiRes: boolean,
+      ) => Record<string, unknown>;
+    };
+    const b = bundle() as { instances: Array<Record<string, unknown>> };
+    b.instances.push(
+      {
+        id: 'game/workspace/bali/sign', name: 'SignGui',
+        className: 'BillboardGui', parentId: 'game/workspace/bali',
+        properties: {
+          Adornee: { $type: 'Ref', value: 'game/workspace/bali/roof' },
+        },
+      },
+      {
+        id: 'game/startergui', name: 'StarterGui',
+        className: 'StarterGui', parentId: 'game',
+      },
+      {
+        id: 'game/startergui/hud', name: 'HudGui',
+        className: 'ScreenGui', parentId: 'game/startergui',
+      },
+      {
+        id: 'game/workspace/dup1', name: 'Dup',
+        className: 'Folder', parentId: 'game/workspace',
+      },
+      {
+        id: 'game/workspace/dup2', name: 'Dup',
+        className: 'Folder', parentId: 'game/workspace',
+      },
+    );
+    // ScreenGui + camera+lookAt eksplisit + billboards target:
+    // identity saja, bounds null, kamera tidak digeser framing.
+    const explicit = svc.normalizeShot(b, {
+      camera: [1, 2, 30], lookAt: [1, 2, 0],
+      targetPath: 'HudGui', billboards: 'target',
+    }, false);
+    expect(explicit.camera).toEqual([1, 2, 30]);
+    expect(explicit.lookAt).toEqual([1, 2, 0]);
+    expect(explicit.target).toMatchObject({
+      id: 'game/startergui/hud', bounds: null,
+    });
+    // Camera saja: lookAt = pusat bounds Adornee (roof 50,10,0).
+    const camOnly = svc.normalizeShot(b, {
+      camera: [50, 20, 60], targetPath: 'SignGui', billboards: 'target',
+    }, false);
+    expect(camOnly.camera).toEqual([50, 20, 60]);
+    expect(camOnly.lookAt).toEqual([50, 10, 0]);
+    // lookAt saja: camera dibingkai dari bounds Adornee.
+    const lookOnly = svc.normalizeShot(b, {
+      lookAt: [50, 10, 0], targetPath: 'SignGui', billboards: 'target',
+    }, false);
+    expect(lookOnly.lookAt).toEqual([50, 10, 0]);
+    expect((lookOnly.camera as number[])[2]).toBeGreaterThan(0);
+    // Nama duplikat ambigu; ID persis tetap bisa.
+    expect(() => svc.normalizeShot(b, { targetPath: 'Dup' }, false))
+      .toThrow(/ambigu/);
+    expect(svc.normalizeShot(b, {
+      camera: [0, 5, 30], lookAt: [0, 5, 0],
+      targetPath: 'game/workspace/dup2', billboards: 'target',
+    }, false).target).toMatchObject({ id: 'game/workspace/dup2' });
   });
 
   it('capture tunggal: place/hiRes bukan field shot normalizeShot', async () => {
@@ -419,14 +483,20 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
                 throw new Error('whenReady meledak');
               }
               if (scenario.whenReady === 'hang') {
-                // Tiru timeout CdpClient asli pada evaluate.
+                // Tiru timeout CdpClient asli pada evaluate, settle
+                // 2ms SEBELUM deadline: granularitas clock CI bisa
+                // begitu, dan retry tidak boleh sukses target-2
+                // melewati budget (flaky PR#51).
                 return new Promise((_, reject) => setTimeout(() => {
                   const error = new Error(
                     `CDP Runtime.evaluate timeout ${timeoutMs}ms`) as
-                    Error & { retryableCdp?: boolean };
+                    Error & {
+                      retryableCdp?: boolean; cdpTimeout?: boolean;
+                    };
                   error.retryableCdp = true;
+                  error.cdpTimeout = true;
                   reject(error);
-                }, timeoutMs));
+                }, Math.max(1, timeoutMs - 2)));
               }
               return true;
             }
@@ -506,8 +576,12 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
     await expect(hanging.pool.warmPage('TMII', record, viewport))
       .rejects.toThrow('Runtime.evaluate timeout');
     expect(hanging.closed).toEqual(['target-1']);
+    // Timeout whenReady = budget habis: tidak ada retry target-2
+    // dalam operasi yang sama, walau timer settle sebelum deadline.
+    expect(hanging.created()).toBe(1);
     expect(hanging.pool.warmPlaces()).toEqual([]);
-    await hanging.pool.warmPage('TMII', record, viewport);
+    const page = await hanging.pool.warmPage('TMII', record, viewport);
+    expect(page.targetId).toBe('target-2');
     await hanging.pool.close();
   });
 

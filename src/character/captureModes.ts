@@ -54,10 +54,39 @@ export function captureLayers(options: CaptureOptions, frozen: boolean) {
   };
 }
 
+/** Identity target: ID persis selalu menang; nama hanya bila unik.
+ *  Nama duplikat tidak boleh diam-diam memilih instance pertama. */
+export function resolveCaptureTarget(
+  instances: readonly BundleInstance[], path?: string,
+) {
+  const byId = instances.find((i) => i.id === path);
+  if (byId) return byId;
+  const byName = instances.filter((i) => i.name === path);
+  if (byName.length > 1) {
+    throw new Error(
+      `capture: targetPath ambigu (${byName.map((i) => i.id).join(', ')})`);
+  }
+  if (!byName[0]) {
+    throw new Error('capture: billboards=target perlu targetPath yang valid');
+  }
+  return byName[0];
+}
+
+/** Override shot: undefined berarti tidak mengubah opsi URL. */
+export function mergeCaptureOptions(
+  base: CaptureOptions,
+  override: { [K in keyof CaptureOptions]?: CaptureOptions[K] | undefined },
+): CaptureOptions {
+  return {
+    ...base,
+    ...Object.fromEntries(
+      Object.entries(override).filter(([, v]) => v !== undefined)),
+  };
+}
+
 /** Ikuti parentId, bukan awalan string ID (Bali bukan Bali-2). */
 export function captureSubtree(instances: readonly BundleInstance[], path?: string) {
-  const root = instances.find((i) => i.id === path) ?? instances.find((i) => i.name === path);
-  if (!root) throw new Error('capture: billboards=target perlu targetPath yang valid');
+  const root = resolveCaptureTarget(instances, path);
   const children = new Map<string, string[]>();
   for (const inst of instances) {
     if (inst.parentId === null) continue;
@@ -69,5 +98,15 @@ export function captureSubtree(instances: readonly BundleInstance[], path?: stri
   for (const id of ids) {
     for (const child of children.get(id) ?? []) ids.add(child);
   }
-  return { id: root.id, ids };
+  // Target bisa TextLabel di dalam Billboard/SurfaceGui: root GUI
+  // adalah ancestor, bukan descendant, jadi identitasnya ikut.
+  const byId = new Map(instances.map((i) => [i.id, i]));
+  const guiAncestorIds = new Set<string>();
+  let cursor = root.parentId ? byId.get(root.parentId) : undefined;
+  while (cursor) {
+    if (cursor.className === 'BillboardGui'
+      || cursor.className === 'SurfaceGui') guiAncestorIds.add(cursor.id);
+    cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+  }
+  return { id: root.id, ids, guiAncestorIds };
 }

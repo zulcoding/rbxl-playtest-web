@@ -2,7 +2,7 @@
 
 MCP server supaya Gemini/agent bisa `get_context`,
 `capture_batch`, dan diagnosa RoPlay sendiri dalam satu run
-on-demand. Desain + batas: `docs/adr/0030-roplay-mcp-readonly.md`,
+on-demand. Desain + batas: `docs/adr/0032-roplay-mcp-readonly.md`,
 template loop: `docs/mcp-gemini-loop.md`.
 **Phase 2 edit/export sandbox HOLD** — tidak ada tool write.
 
@@ -41,7 +41,7 @@ Warm tab per place (TTL 15 menit), lock per place,
 deviceScaleFactor=1, shadow off default. Chromium dicari dari
 `ROPLAY_MCP_CHROMIUM`/`CHROME_BIN`/PATH/cache Playwright.
 
-## Layer capture (ADR-0031)
+## Layer capture (ADR-0033)
 
 `capture=1` tetap membekukan gameplay dan menyembunyikan header/panel;
 bukan alias mode bersih. Tanpa mode, hasil lama dipertahankan: HUD,
@@ -57,7 +57,7 @@ simulasi, geometri atau bundle.
 
 - URL: `?capture=1&freecam=1&cam=28,43,137&look=58,14,229&fov=52&mode=clean-labels&billboards=target&targetPath=AnjunganBali` (tambahkan sumber bundle). `hud`, `prompts`, `avatar` menerima `0`/`1`; `billboards` menerima `on`/`off`/`target`. Nilai salah atau ganda: cek `document.body.dataset.captureError` sebelum mengambil gambar.
 - MCP `capture` dan `capture_batch`: `hud`, `prompts`, `avatar` boolean JSON; `billboards` juga menerima boolean lama (`true` = `on`). Opsi di tingkat batch adalah default; tiap shot menimpa field yang sama. Sakelar eksplisit menang atas preset. Tiap shot dimulai ulang dari default, bukan shot sebelumnya.
-- `target` menyaring BillboardGui **dan** SurfaceGui berdasarkan subtree instance atau Adornee. Gunakan `targetPath` ID bundle (atau nama persis pertama) per shot, juga bila kamera manual; `frameNode(id, options)` memakai ID yang dibingkai. URL `targetPath` memilih filter saja, bukan menggerakkan kamera. Aturan jarak, occlusion, arah muka, `Enabled` dan batas label V8 tetap berlaku.
+- `target` menyaring BillboardGui **dan** SurfaceGui berdasarkan subtree instance atau Adornee. Gunakan `targetPath` ID bundle persis (menang atas nama) atau nama unik per shot — nama duplikat ditolak ambigu — juga bila kamera manual. `camera`+`lookAt` eksplisit tidak digeser framing dan target GUI tanpa bounds dunia (mis. ScreenGui) tetap sah sebagai filter; satu sisi kamera kosong diisi dari bounds subtree/Adornee/ancestor berposisi. `frameNode(id, options)` memakai ID yang dibingkai. URL `targetPath` memilih filter saja, bukan menggerakkan kamera. Aturan jarak, occlusion, arah muka, `Enabled` dan batas label V8 tetap berlaku.
 - `window.__ROPLAY_CAPTURE__.getState()` melaporkan `mode` (null bila tanpa preset), `hud`, `prompts`, `avatar`, `billboards`, `targetPath` filter aktif dan `captureError`. `gameplay-hud` hanya mengaktifkan layer: prompt tetap harus dalam jangkauan avatar dan tidak memicu gameplay saat frozen.
 
 Contoh `capture_batch` untuk membandingkan dua shot:

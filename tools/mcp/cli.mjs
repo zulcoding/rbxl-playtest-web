@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// cli.mjs — RoPlay MCP read-only (ADR-0030).
+// cli.mjs — RoPlay MCP read-only (ADR-0032).
 //
 // Stdio lokal (default):
 //   npm run build
