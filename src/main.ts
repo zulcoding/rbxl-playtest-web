@@ -68,6 +68,21 @@ if (!viewEl || !panelEl) throw new Error('#view/#panel tidak ditemukan');
 
 const renderer = new ProxyRenderer(viewEl);
 
+// G3 proof stamp (?proofStamp=1, hanya runner bukti): counter frame/step
+// ter-render di DOM tiap frame sebelum renderOnce, sehingga PNG screenshot
+// memuat counter frame yang benar-benar terkomposit — bukan hanya counter
+// simulator di sampel sebelum/sesudah capture (Dot PR#57 loop2).
+const proofStampEl = new URLSearchParams(location.search).get('proofStamp') === '1'
+  ? document.createElement('div') : null;
+if (proofStampEl) {
+  proofStampEl.dataset.proofStamp = '';
+  proofStampEl.style.cssText = 'position:fixed;left:0;top:0;z-index:9999;' +
+    'background:#000;color:#fff;font:700 44px monospace;padding:2px 8px;pointer-events:none';
+  document.body.append(proofStampEl);
+  (window as unknown as { __roplayProofFreeze?: (v: boolean) => void })
+    .__roplayProofFreeze = (v) => renderer.setProofFrozen(v);
+}
+
 // V7 debug overlay toggle: default on, ?debug=0 mulai off,
 // F3/backquote/tombol header toggle. Screenshot agent bersih
 // tanpa panel, diagnosis tetap bisa menyalakan lagi.
@@ -150,6 +165,7 @@ export interface RoPlayCaptureApi {
 declare global {
   interface Window {
     __ROPLAY_CAPTURE__?: RoPlayCaptureApi;
+    __ROPLAY_GAMEPLAY__?: { getState(): object };
     __playtest?: {
       state: () => PlayableState | null;
       controller: unknown;
@@ -336,6 +352,8 @@ try {
     visibility = resolveLayers({ billboards: 'off' });
   }
   renderer.setAvatarVisible(visibility.layers.avatar);
+  // Pilihan kualitas grafis untuk browser software; tidak mengubah simulasi.
+  if (params.get('shadows') === '0') renderer.setShadowsEnabled(false);
   const report = await renderer.loadBundle(bundle);
   panelEl.textContent = 'bundle siap, membuat konteks Luau…';
   let controller = renderer.enablePlayable(bundle);
@@ -367,12 +385,21 @@ try {
       void contexts.client.fireGuiClick(id);
     },
   });
+  let lastTriggeredPromptId: string | null = null;
+  let lastDispatchedPromptId: string | null = null;
+  let promptDispatches = 0;
   const promptOverlay = new PromptOverlay(viewEl, {
     onTrigger: (id) => {
       if (!dispatchAllowed) return;
       // Bundle: server revalidasi dulu, client hanya bila lolos.
       // Runtime: hanya konteks pemilik (Dot PR#10 B1+B2).
-      void dispatchPromptTrigger(contexts, id);
+      lastTriggeredPromptId = id;
+      void dispatchPromptTrigger(contexts, id).then((ok) => {
+        if (ok) {
+          lastDispatchedPromptId = id;
+          promptDispatches++;
+        }
+      });
     },
     onHoldPhase: (id, phase) => {
       if (!dispatchAllowed) return;
@@ -547,6 +574,7 @@ try {
   };
   let hudRefreshQueued: Promise<void> | null = null;
   let hudRefreshAgain = false;
+  let hudSnapshotComplete = false;
   let lastHudRefresh = 0;
   let hudRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   const refreshHudNow = () => {
@@ -575,6 +603,7 @@ try {
           promptEntries = mergePromptEntries(serverPrompts, clientPrompts);
           projectOverlays(0);
         } while (hudRefreshAgain);
+        hudSnapshotComplete = true;
       } finally {
         hudRefreshQueued = null;
       }
@@ -627,7 +656,8 @@ try {
   panelEl.textContent = studioEditing
     ? 'studio Edit: script tidak dijalankan'
     : 'menjalankan script bundle…';
-  if (!studioEditing) await contexts.runBundleScripts();
+  const scriptsRun = !studioEditing;
+  if (scriptsRun) await contexts.runBundleScripts();
   if (isSpikeGame && !studioEditing) {
   // Demo world mutation dari server Luau: prompt -> tween pad.
   await contexts.server.run(
@@ -1348,6 +1378,53 @@ try {
     `spawn: ${controller.spawn.instanceId ?? 'fallback'} @ (${controller.spawn.position.x.toFixed(1)}, ${controller.spawn.position.y.toFixed(1)}, ${controller.spawn.position.z.toFixed(1)}) · colliders ${controller.colliders.length}`,
     'WASD jalan · Space lompat · E prompt · drag orbit · scroll zoom · klik tombol HUD/prompt',
   ];
+  let groundedFrames = 0;
+  let lastObservedFrame = 0;
+  let readyAt = 0;
+  const cameraState = () => {
+    const { yaw, pitch, distance, currentDistance } = renderer.thirdPerson!;
+    const target = renderer.thirdPerson!.targetFor(controller.position);
+    const camera = renderer.activeCamera;
+    // matrixWorldInverse hanya diperbarui saat render; tanpa ini NDC
+    // basi satu frame dan salah besar saat avatar lompat.
+    camera.updateMatrixWorld();
+    // Proyeksi pusat avatar; pullback dicatat terpisah dari visibilitas frustum.
+    const point = camera.position.clone().set(controller.position.x,
+      controller.position.y, controller.position.z);
+    const behind = point.clone().applyMatrix4(camera.matrixWorldInverse).z >= 0;
+    const ndc = point.project(camera).toArray();
+    return {
+      yaw, pitch, distance, currentDistance, position: camera.position.toArray(),
+      target: { ...target },
+      avatar: { ndc, behind, visible: !behind && currentDistance > 1.025
+        && ndc.every((v) => Math.abs(v) <= 1) },
+    };
+  };
+  const playableCriteria = (camera: ReturnType<typeof cameraState>) => ({
+    scriptsRun, dispatchAllowed, hudSnapshotComplete,
+    framesAdvancing: lastObservedFrame >= 4,
+    groundedFrames: groundedFrames >= 4 || readyAt > 0,
+    finiteCamera: [camera.yaw, camera.pitch, camera.distance, camera.currentDistance,
+      ...camera.position, ...Object.values(camera.target), ...camera.avatar.ndc]
+      .every(Number.isFinite),
+  });
+  window.__ROPLAY_GAMEPLAY__ = {
+    getState: () => {
+      const camera = cameraState();
+      const criteria = playableCriteria(camera);
+      return {
+        ...renderer.playableState(), stepCount: controller.stepCount,
+        velocity: { ...controller.velocity }, spawn: { ...controller.spawn,
+          position: { ...controller.spawn.position } },
+        camera, prompts: { ...promptOverlay.stats, visibleIds: [...promptOverlay.visibleIds],
+          elementCount: promptOverlay.elementCount, lastTriggeredPromptId,
+          lastDispatchedPromptId, dispatches: promptDispatches },
+        scriptErrors: contexts.scriptErrors().length, bundleId: parityBundleId,
+        playableReady: readyAt > 0 && Object.values(criteria).every(Boolean),
+        readyAt, criteria, panel: panelEl.textContent,
+      };
+    },
+  };
   let lastPanel = 0;
   let lastPromptUpdate = performance.now();
   renderer.onPlayableFrame = (state) => {
@@ -1361,6 +1438,20 @@ try {
     }
     projectOverlays(Math.min((nowMs - lastPromptUpdate) / 1000, 0.1));
     lastPromptUpdate = nowMs;
+    if (!readyAt && dispatchAllowed && state.frames > lastObservedFrame) {
+      lastObservedFrame = state.frames;
+      groundedFrames = state.grounded && controller.stepCount > 0 ? groundedFrames + 1 : 0;
+      if (groundedFrames >= 4 && Object.values(playableCriteria(cameraState())).every(Boolean)) {
+        readyAt = state.frames;
+        document.body.dataset.playableReady = '1';
+      }
+    }
+    if (proofStampEl) {
+      // Hanya counter frame: step/grounded maju async di bridge.frame
+      // sesudah callback ini, jadi stamp step akan basi satu frame.
+      proofStampEl.textContent = `G3 F${state.frames}`;
+      proofStampEl.dataset.frame = String(state.frames);
+    }
     document.body.dataset.fps = state.fps.toFixed(1);
     document.body.dataset.frames = String(state.frames);
     document.body.dataset.drawCalls = String(state.drawCalls);

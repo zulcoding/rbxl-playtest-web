@@ -7,6 +7,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Desa browser gameplay proof runner and artifact judge for fresh Chromium
+  sessions, plus a read-only playable readiness and gameplay snapshot signal.
 - Desa deterministic movement proof v1: pinned route, pure evidence judge with
   a physics-derived per-tick vertical continuity check, and two real-controller
   replays. On the pinned export, steering through a corridor
@@ -14,6 +16,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   without respawn or teleport (ADR-0035).
 
 ### Fixed
+
+- G3 screenshot dilabeli bukti pendukung, gate-nya telemetry
+  (Dot PR#57 loop3): judge tidak OCR piksel stamp, mismatch visual
+  PNG tidak diklaim terverifikasi mesin.
+- G3 screenshot frame binding (Dot PR#57 loop2): capture
+  `fromSurface=true` + stamp `G3 F<frame>`
+  ter-render tiap frame (`?proofStamp=1`) sehingga PNG memuat counter
+  frame terkomposit; judge mewajibkan keduanya persis.
+- G3 browser proof runner: pulse steering berbasis `stepCount`, satu
+  `Runtime.evaluate` in-flight dengan stale return 8 dtk, ack tombol CDP
+  tidak memblokir pelepasan, dan akuntansi budget capture yang divalidasi
+  judge (radius gate dan ceiling step tidak berubah).
 
 - Lift the avatar clear of overlapping solid boxes before spawn and reuse the
   settled position on respawn, preventing the first-tick pop in Desa (ADR-0035).
