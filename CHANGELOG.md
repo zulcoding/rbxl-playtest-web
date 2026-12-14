@@ -7,6 +7,32 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- V9 paritas HUD ScreenGui (ADR-0028, issue #42, P1
+  ss-compare): viewport GUI host sebenarnya untuk
+  AbsoluteSize/Camera.ViewportSize (MAIN Desa tidak lagi
+  keluar layar; resize mem-fire sinyal AbsoluteSize),
+  replikasi server->client subset Roblox (RemoteEvent/Folder/
+  part/GUI PlayerGui runtime server terlihat client —
+  HUD Kebun + kartu Pesanan hidup; ServerStorage tetap
+  privat, destroy menghapus salinan), border mengikuti
+  BackgroundTransparency (kotak stray Mancing hilang),
+  UIStroke Enabled/ApplyStrokeMode, bobot font display +
+  outline teks asli + TextScaled mengisi kotak, RichText
+  subset aman, AutomaticSize/constraint/Wraps/StartCorner/
+  ScrollingFrame CanvasSize, default Roblox (TextSize 8,
+  ZIndexBehavior Global, SortOrder Name, LightInfluence 0),
+  exporter allowlist GUI lengkap + encoder
+  ColorSequence/NumberSequence. Tes hud-parity 7 baru.
+  Fix loop 1 Dot PR#47: replikasi delta per-field (snapshot
+  hanya create; state lokal client utuh), registry bundle awal
+  (destroy sebelum update pertama tetap remove), apply berfase
+  alokasi/property/reparent/Ref-sinyal/remove, AbsoluteSize/
+  Position Luau sinkron layout DomHud (padding/list/grid/
+  AutomaticSize/constraint/ScrollingFrame). Tes +4, suite 358.
+  Fix loop 2 Dot PR#47: alokasi replica hanya entry create
+  (delta replica yang di-destroy lokal diabaikan), pending Ref
+  lintas batch (target belum tereplikasi = nil, resolve+sinyal
+  saat tiba, gugur saat reassign/remove). Tes +3, suite 361.
 - V8 paritas BillboardGui/SurfaceGui (ADR-0027, issue #41,
   P0 ss-compare): skala perspektif sejati (Size scale=stud,
   offset penuh <=25 stud lalu atenuasi), fade MaxDistance +

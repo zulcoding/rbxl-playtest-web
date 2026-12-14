@@ -26,6 +26,16 @@
 
 local CONTEXT_NAME = "__RBXL_CONTEXT_NAME__"
 local BUNDLE = __RBXL_BUNDLE_LITERAL__
+-- V9: ukuran viewport GUI host sebenarnya (px CSS view player),
+-- disematkan TS saat bootstrap dan diperbarui dispatch
+-- setGuiViewport saat resize. AbsoluteSize/AbsolutePosition dan
+-- Camera.ViewportSize membaca nilai ini — bukan asumsi 1280x720
+-- lama yang membuat layout offset-pixel Desa (MAIN) keluar layar
+-- pada view 960x526.
+local GUI_VIEWPORT = {
+	x = __RBXL_GUI_VIEWPORT_W__,
+	y = __RBXL_GUI_VIEWPORT_H__,
+}
 
 local SignalClass = Signal
 local SchedulerLib = Scheduler
@@ -184,7 +194,8 @@ for _, name in {
 	"ScreenGui", "BillboardGui", "SurfaceGui", "Frame", "TextLabel",
 	"TextButton", "TextBox", "ImageLabel", "ImageButton",
 	"ScrollingFrame", "ViewportFrame", "UICorner", "UIStroke",
-	"UIPadding", "UIListLayout", "UIGridLayout", "Sound", "PointLight",
+	"UIPadding", "UIListLayout", "UIGridLayout", "UIAspectRatioConstraint",
+	"UISizeConstraint", "UITextSizeConstraint", "Sound", "PointLight",
 	"SpotLight", "SurfaceLight", "WeldConstraint", "Weld", "Motor6D",
 	"Team",
 } do
@@ -276,6 +287,11 @@ local ENUM_SUBSET = {
 	SortOrder = { Name = 0, Custom = 1, LayoutOrder = 2 },
 	ZIndexBehavior = { Sibling = 0, Global = 1 },
 	ApplyStrokeMode = { Contextual = 0, Border = 1 },
+	AspectType = { FitWithinMaxSize = 0, ScaleWithParentSize = 1 },
+	DominantAxis = { Width = 0, Height = 1 },
+	SizeConstraint = { RelativeXY = 0, RelativeXX = 1, RelativeYY = 2 },
+	FrameStyle = { Custom = 0, ChatBlue = 1, RobloxSquare = 2,
+		RobloxRound = 3, ChatGreen = 4, ChatRed = 5, DropShadow = 6 },
 	StartCorner = { TopLeft = 0, TopRight = 1, BottomLeft = 2, BottomRight = 3 },
 	ProximityPromptExclusivity = { OnePerButton = 0, OneGlobally = 1, AlwaysShow = 2 },
 	ProximityPromptStyle = { Default = 0, Custom = 1 },
@@ -1046,10 +1062,13 @@ local PROPERTY_SCHEMA = {
 	Frame = {
 		Style = P("Enum", TV("Enum", { enum = "FrameStyle", name = "Custom" })),
 	},
+	GuiButton = {
+		Active = P("boolean", true),
+	},
 	TextLabel = {
 		Text = P("string", "Label"),
 		TextColor3 = P("Color3", TV("Color3", { 0, 0, 0 })),
-		TextSize = P("number", 14),
+		TextSize = P("number", 8),
 		Font = P("Enum", TV("Enum", { enum = "Font", name = "Legacy" })),
 		TextScaled = P("boolean", false),
 		TextWrapped = P("boolean", false),
@@ -1064,7 +1083,7 @@ local PROPERTY_SCHEMA = {
 	TextButton = {
 		Text = P("string", "Button"),
 		TextColor3 = P("Color3", TV("Color3", { 0, 0, 0 })),
-		TextSize = P("number", 14),
+		TextSize = P("number", 8),
 		Font = P("Enum", TV("Enum", { enum = "Font", name = "Legacy" })),
 		TextScaled = P("boolean", false),
 		TextWrapped = P("boolean", false),
@@ -1081,9 +1100,21 @@ local PROPERTY_SCHEMA = {
 	TextBox = {
 		Text = P("string", ""),
 		PlaceholderText = P("string", ""),
+		PlaceholderColor3 = P("Color3",
+			TV("Color3", { 0.639216, 0.635294, 0.647059 })),
 		TextColor3 = P("Color3", TV("Color3", { 0, 0, 0 })),
-		TextSize = P("number", 14),
+		TextSize = P("number", 8),
 		Font = P("Enum", TV("Enum", { enum = "Font", name = "Legacy" })),
+		TextScaled = P("boolean", false),
+		TextWrapped = P("boolean", false),
+		TextXAlignment = P("Enum", TV("Enum", { enum = "TextXAlignment", name = "Center" })),
+		TextYAlignment = P("Enum", TV("Enum", { enum = "TextYAlignment", name = "Center" })),
+		RichText = P("boolean", false),
+		LineHeight = P("number", 1),
+		TextTransparency = P("number", 0),
+		TextStrokeTransparency = P("number", 1),
+		TextStrokeColor3 = P("Color3", TV("Color3", { 0, 0, 0 })),
+		Active = P("boolean", true),
 		ClearTextOnFocus = P("boolean", true),
 		MultiLine = P("boolean", false),
 		TextEditable = P("boolean", true),
@@ -1093,19 +1124,26 @@ local PROPERTY_SCHEMA = {
 		ImageColor3 = P("Color3", TV("Color3", { 1, 1, 1 })),
 		ImageTransparency = P("number", 0),
 		ScaleType = P("Enum", TV("Enum", { enum = "ScaleType", name = "Stretch" })),
+		SliceScale = P("number", 1),
+		TileSize = P("UDim2", TV("UDim2", { 1, 0, 1, 0 })),
 	},
 	ImageButton = {
 		Image = P("string", ""),
 		ImageColor3 = P("Color3", TV("Color3", { 1, 1, 1 })),
 		ImageTransparency = P("number", 0),
+		ScaleType = P("Enum", TV("Enum", { enum = "ScaleType", name = "Stretch" })),
+		SliceScale = P("number", 1),
+		TileSize = P("UDim2", TV("UDim2", { 1, 0, 1, 0 })),
 		AutoButtonColor = P("boolean", true),
+	},
+	LayerCollector = {
+		ZIndexBehavior = P("Enum", TV("Enum", { enum = "ZIndexBehavior", name = "Global" })),
 	},
 	ScreenGui = {
 		Enabled = P("boolean", true),
 		ResetOnSpawn = P("boolean", true),
 		DisplayOrder = P("number", 0),
 		IgnoreGuiInset = P("boolean", false),
-		ZIndexBehavior = P("Enum", TV("Enum", { enum = "ZIndexBehavior", name = "Sibling" })),
 	},
 	BillboardGui = {
 		Enabled = P("boolean", true),
@@ -1115,7 +1153,7 @@ local PROPERTY_SCHEMA = {
 		StudsOffset = P("Vector3", TV("Vector3", { 0, 0, 0 })),
 		MaxDistance = P("number", 0),
 		Adornee = P("Ref", nil),
-		LightInfluence = P("number", 1),
+		LightInfluence = P("number", 0),
 	},
 	SurfaceGui = {
 		Enabled = P("boolean", true),
@@ -1126,13 +1164,14 @@ local PROPERTY_SCHEMA = {
 		CanvasSize = P("Vector2", TV("Vector2", { 0, 0 })),
 		PixelsPerStud = P("number", 50),
 		Adornee = P("Ref", nil),
-		LightInfluence = P("number", 1),
+		LightInfluence = P("number", 0),
 		MaxDistance = P("number", 0),
 	},
 	UICorner = {
 		CornerRadius = P("UDim", TV("UDim", { 0, 8 })),
 	},
 	UIStroke = {
+		Enabled = P("boolean", true),
 		Color = P("Color3", TV("Color3", { 0, 0, 0 })),
 		Thickness = P("number", 1),
 		Transparency = P("number", 0),
@@ -1146,17 +1185,18 @@ local PROPERTY_SCHEMA = {
 	},
 	UIListLayout = {
 		FillDirection = P("Enum", TV("Enum", { enum = "FillDirection", name = "Vertical" })),
-		HorizontalAlignment = P("Enum", TV("Enum", { enum = "HorizontalAlignment", name = "Center" })),
+		HorizontalAlignment = P("Enum", TV("Enum", { enum = "HorizontalAlignment", name = "Left" })),
 		VerticalAlignment = P("Enum", TV("Enum", { enum = "VerticalAlignment", name = "Top" })),
+		Wraps = P("boolean", false),
 		Padding = P("UDim", TV("UDim", { 0, 0 })),
-		SortOrder = P("Enum", TV("Enum", { enum = "SortOrder", name = "LayoutOrder" })),
+		SortOrder = P("Enum", TV("Enum", { enum = "SortOrder", name = "Name" })),
 	},
 	UIGridLayout = {
 		CellSize = P("UDim2", TV("UDim2", { 0, 100, 0, 100 })),
 		CellPadding = P("UDim2", TV("UDim2", { 0, 5, 0, 5 })),
 		FillDirectionMaxCells = P("number", 0),
 		FillDirection = P("Enum", TV("Enum", { enum = "FillDirection", name = "Horizontal" })),
-		SortOrder = P("Enum", TV("Enum", { enum = "SortOrder", name = "LayoutOrder" })),
+		SortOrder = P("Enum", TV("Enum", { enum = "SortOrder", name = "Name" })),
 		StartCorner = P("Enum", TV("Enum", { enum = "StartCorner", name = "TopLeft" })),
 		HorizontalAlignment = P("Enum", TV("Enum", { enum = "HorizontalAlignment", name = "Left" })),
 		VerticalAlignment = P("Enum", TV("Enum", { enum = "VerticalAlignment", name = "Top" })),
@@ -1319,11 +1359,30 @@ local PROPERTY_SCHEMA = {
 		Scale = P("number", 1),
 	},
 	CanvasGroup = {
+		ClipsDescendants = P("boolean", true),
 		GroupTransparency = P("number", 0),
 		GroupColor3 = P("Color3", TV("Color3", { 1, 1, 1 })),
 	},
+	UIAspectRatioConstraint = {
+		AspectRatio = P("number", 1),
+		AspectType = P("Enum",
+			TV("Enum", { enum = "AspectType", name = "FitWithinMaxSize" })),
+		DominantAxis = P("Enum",
+			TV("Enum", { enum = "DominantAxis", name = "Width" })),
+	},
+	UISizeConstraint = {
+		-- MaxSize default Roblox = (inf, inf); JSON snapshot/DomHud
+		-- memperlakukan nilai sangat besar sebagai tak terbatas.
+		MaxSize = P("Vector2", TV("Vector2", { 1e9, 1e9 })),
+		MinSize = P("Vector2", TV("Vector2", { 0, 0 })),
+	},
+	UITextSizeConstraint = {
+		MaxTextSize = P("number", 100),
+		MinTextSize = P("number", 1),
+	},
 	ScrollingFrame = {
-		CanvasSize = P("UDim2", TV("UDim2", { 0, 0, 0, 0 })),
+		ClipsDescendants = P("boolean", true),
+		CanvasSize = P("UDim2", TV("UDim2", { 0, 0, 2, 0 })),
 		CanvasPosition = P("Vector2", TV("Vector2", { 0, 0 })),
 		ScrollBarThickness = P("number", 12),
 		ScrollingEnabled = P("boolean", true),
@@ -1404,6 +1463,48 @@ local function registerLiveRecord(record)
 	end
 end
 local proxyToRecord = {}
+-- V9 replikasi server->client: record yang berubah sejak drain
+-- terakhir (property/parent/name/atribut/tag/destroy). Drain di
+-- konteks server menyaring ancestry yang tereplikasi Roblox
+-- (Workspace/ReplicatedStorage/ReplicatedFirst/Lighting/PlayerGui)
+-- dan host menerapkannya ke konteks client sebelum client step.
+-- Tanpa ini RemoteEvent/Folder yang dibuat server runtime
+-- (KebunAction/KebunState) tidak pernah terlihat client dan
+-- LocalScript macet di WaitForChild — HUD Kebun hilang total.
+-- Satu tabel state (bukan banyak local): chunk bootstrap dekat
+-- limit 200 local register Luau.
+-- Delta per-field (fix loop1 Dot PR#47 P1): mark mencatat field
+-- yang benar-benar berubah server (prop/atribut/tag/name/parent/
+-- ancestry/destroy); drain mengirim snapshot penuh hanya saat
+-- instance pertama kali tereplikasi (create), sesudahnya delta
+-- saja — state lokal client (Visible disembunyikan LocalScript,
+-- atribut/tag lokal) tidak ditimpa update server yang tak terkait.
+local replicationState = {
+	set = {}, order = {}, ids = {}, deltas = {},
+	-- Ref belum ter-resolve lintas batch (fix loop2 Dot PR#47
+	-- P2): kunci recordId+kind+field -> {record,key,id,kind}.
+	pendingRefs = {},
+}
+function replicationState.mark(record, kind, key)
+	if CONTEXT_NAME ~= "server" then return end
+	local delta = replicationState.deltas[record]
+	if delta == nil then
+		delta = { props = {}, attrs = {}, tags = {} }
+		replicationState.deltas[record] = delta
+	end
+	if kind == "prop" then
+		delta.props[key] = true
+	elseif kind == "attr" then
+		delta.attrs[key] = true
+	elseif kind == "tag" then
+		delta.tags[key] = true
+	elseif kind ~= nil then
+		delta[kind] = true
+	end
+	if replicationState.set[record] then return end
+	replicationState.set[record] = true
+	table.insert(replicationState.order, record)
+end
 local liveCount = 0
 local runtimeCounter = 0
 -- Id runtime ter-namespace per konteks (Dot PR#10 B2):
@@ -1597,6 +1698,8 @@ local GUI_CLASSES = {
 	CanvasGroup = true, UICorner = true, UIStroke = true,
 	UIPadding = true, UIListLayout = true, UIGridLayout = true,
 	UIGradient = true, UIScale = true,
+	UIAspectRatioConstraint = true, UISizeConstraint = true,
+	UITextSizeConstraint = true, ViewportFrame = true,
 }
 local function isGuiClass(className)
 	return GUI_CLASSES[className] == true
@@ -1742,12 +1845,15 @@ local function setPropertyValue(record, key, value)
 		record.properties.CFrame = cf
 		record.properties.Position = typedField(typedData[cf], "Position")
 		markDirty(record, key)
+		replicationState.mark(record, "prop", "CFrame")
+		replicationState.mark(record, "prop", "Position")
 		firePropertyChanged(record, "CFrame", cf)
 		firePropertyChanged(record, "Position", record.properties.Position)
 		return
 	end
 	record.properties[key] = value
 	markDirty(record, key)
+	replicationState.mark(record, "prop", key)
 	firePropertyChanged(record, key, value)
 	if (key == "Size" or key == "Position" or key == "AnchorPoint")
 		and isGuiClass(record.className) then
@@ -1857,8 +1963,12 @@ setParent = function(record, newParent)
 	-- menambah/mencabut collider saat ancestor pindah masuk/keluar
 	-- Workspace (Dot PR#8 B2), bukan hanya record yang di-reparent.
 	markDirty(record, "Parent")
+	replicationState.mark(record, "parent")
 	for _, descendant in descendantsOf(record) do
 		markDirty(descendant, "Parent")
+		-- Ancestry saja: drain snapshot bila baru masuk root
+		-- tereplikasi, remove bila keluar, diam bila tetap di dalam.
+		replicationState.mark(descendant, "ancestry")
 	end
 end
 
@@ -1881,6 +1991,7 @@ local function addTag(record, tag)
 	record.tags[tag] = true
 	table.insert(record.tagsList, tag)
 	registerTag(record, tag)
+	replicationState.mark(record, "tag", tag)
 	local signal = tagAddedSignals[tag]
 	if signal ~= nil then
 		signal:Fire(record.proxy)
@@ -1902,6 +2013,7 @@ local function removeTag(record, tag)
 	if set ~= nil then
 		set[record] = nil
 	end
+	replicationState.mark(record, "tag", tag)
 	local signal = tagRemovedSignals[tag]
 	if signal ~= nil then
 		signal:Fire(record.proxy)
@@ -1938,6 +2050,7 @@ destroyRecord = function(record)
 	for valueRecord in objectValues do
 		if valueRecord ~= record and valueRecord.properties.Value == record.proxy then
 			valueRecord.properties.Value = nil
+			replicationState.mark(valueRecord, "prop", "Value")
 			firePropertyChanged(valueRecord, "Value", nil)
 		end
 	end
@@ -1960,6 +2073,7 @@ destroyRecord = function(record)
 		end
 	end
 	record.destroyed = true
+	replicationState.mark(record, "destroy")
 	promptRecords[record] = nil
 	worldGuiRecords[record] = nil
 	record.parentLocked = true
@@ -2593,49 +2707,467 @@ local function raycastWorkspace(record, origin, direction, params)
 	}
 end
 
--- AbsoluteSize/AbsolutePosition terhitung (T11): UDim2 terhadap
--- parent GUI, akar ScreenGui = viewport asumsi 1280x720 (ukuran
--- canvas host tidak diketahui shim; layout script Desa memakai
--- AbsoluteSize hanya untuk skala proporsional).
-local GUI_VIEWPORT = { x = 1280, y = 720 }
+-- AbsoluteSize/AbsolutePosition terhitung (T11, V9 viewport host
+-- sebenarnya): UDim2 terhadap parent GUI, akar ScreenGui =
+-- GUI_VIEWPORT (ukuran view player px CSS, diperbarui host saat
+-- resize). Layout offset-pixel script (Desa MAIN di
+-- UDim2.new(0, W/2, 0, rowY) dari AbsoluteSize) hanya benar bila
+-- viewport ini sama dengan view yang dirender DomHud.
 local function isGuiContainer(record)
 	return record ~= nil and (isAClass(record.className, "GuiObject")
 		or record.className == "ScreenGui"
 		or record.className == "BillboardGui"
 		or record.className == "SurfaceGui")
 end
+-- Layout Luau = cermin DomHud.layoutChildren/contentSize/
+-- applySizeModifiers (fix loop1 Dot PR#47 P2): AbsoluteSize/
+-- AbsolutePosition yang dibaca script responsif sama dengan kotak
+-- yang dirender DOM — UIPadding, UIListLayout (SortOrder/Wraps/
+-- alignment), UIGridLayout (sel/StartCorner/alignment),
+-- AutomaticSize extent konten/teks, UISizeConstraint,
+-- UIAspectRatioConstraint, ScrollingFrame CanvasSize/
+-- AutomaticCanvasSize. Satu tabel helper (limit local chunk).
 local absoluteSizeOf
+local absolutePositionOf
+do
+local guiLayout = {}
+guiLayout.modifiers = {
+	UICorner = true, UIStroke = true, UIPadding = true,
+	UIListLayout = true, UIGridLayout = true, UIGradient = true,
+	UIScale = true, UIAspectRatioConstraint = true,
+	UISizeConstraint = true, UITextSizeConstraint = true,
+}
+function guiLayout.enum(record, key, fallback)
+	local value = getPropertyValue(record, key)
+	local data = type(value) == "table" and typedData[value] or nil
+	return data ~= nil and data.name or fallback
+end
+function guiLayout.num(record, key, fallback)
+	local value = getPropertyValue(record, key)
+	return type(value) == "number" and value or fallback
+end
+function guiLayout.udim2(record, key, xs, xo, ys, yo)
+	local value = getPropertyValue(record, key)
+	local data = type(value) == "table" and typedData[value] or nil
+	if data == nil then return xs, xo, ys, yo end
+	return data.xs, data.xo, data.ys, data.yo
+end
+function guiLayout.udimPx(record, key, parent)
+	local value = getPropertyValue(record, key)
+	local data = type(value) == "table" and typedData[value] or nil
+	if data == nil then return 0 end
+	return data.scale * parent + data.offset
+end
+function guiLayout.vec2(record, key)
+	local value = getPropertyValue(record, key)
+	local data = type(value) == "table" and typedData[value] or nil
+	if data == nil then return 0, 0 end
+	return data.x, data.y
+end
+function guiLayout.childOfClass(record, className)
+	for _, child in record.children do
+		if child.className == className then return child end
+	end
+	return nil
+end
+function guiLayout.objects(record)
+	local objects = {}
+	for _, child in record.children do
+		if not guiLayout.modifiers[child.className] then
+			table.insert(objects, child)
+		end
+	end
+	return objects
+end
+-- Cermin DomHud.contentSize.
+function guiLayout.contentSize(record, parentW, parentH)
+	local objects = guiLayout.objects(record)
+	if #objects == 0 then
+		if record.className == "TextLabel"
+			or record.className == "TextButton"
+			or record.className == "TextBox" then
+			local text = getPropertyValue(record, "Text") or ""
+			local fontSize = guiLayout.num(record, "TextSize", 8)
+			local lines, longest = 1, 0
+			for line in string.gmatch(text .. "\n", "(.-)\n") do
+				longest = math.max(longest, #line)
+				lines += 1
+			end
+			lines -= 1
+			return math.ceil(longest * fontSize * 0.58),
+				math.ceil(lines * fontSize
+					* guiLayout.num(record, "LineHeight", 1) * 1.2)
+		end
+		return 0, 0
+	end
+	local list = guiLayout.childOfClass(record, "UIListLayout")
+	local grid = guiLayout.childOfClass(record, "UIGridLayout")
+	local sizes = {}
+	for _, child in objects do
+		local xs, xo, ys, yo =
+			guiLayout.udim2(child, "Size", 0, 100, 0, 100)
+		local w = math.max(0, xs * parentW + xo)
+		local h = math.max(0, ys * parentH + yo)
+		local auto = guiLayout.enum(child, "AutomaticSize", "None")
+		if auto ~= "None" then
+			local cw, ch =
+				guiLayout.contentSize(child, parentW, parentH)
+			if auto == "X" or auto == "XY" then w = cw end
+			if auto == "Y" or auto == "XY" then h = ch end
+		end
+		local pxs, pxo, pys, pyo =
+			guiLayout.udim2(child, "Position", 0, 0, 0, 0)
+		table.insert(sizes, {
+			w = w, h = h,
+			left = pxs * parentW + pxo, top = pys * parentH + pyo,
+		})
+	end
+	if list ~= nil then
+		local horizontal =
+			guiLayout.enum(list, "FillDirection", "Vertical")
+				== "Horizontal"
+		local gap = guiLayout.udimPx(list, "Padding",
+			horizontal and parentW or parentH)
+		local main, cross = 0, 0
+		for _, item in sizes do
+			main += horizontal and item.w or item.h
+			cross = math.max(cross, horizontal and item.h or item.w)
+		end
+		main += gap * math.max(0, #sizes - 1)
+		if horizontal then return main, cross end
+		return cross, main
+	end
+	if grid ~= nil then
+		local cxs, cxo, cys, cyo =
+			guiLayout.udim2(grid, "CellSize", 0, 100, 0, 100)
+		local pxs, pxo, pys, pyo =
+			guiLayout.udim2(grid, "CellPadding", 0, 5, 0, 5)
+		local cellW = math.max(1, cxs * parentW + cxo)
+		local cellH = math.max(1, cys * parentH + cyo)
+		local gapX = pxs * parentW + pxo
+		local gapY = pys * parentH + pyo
+		local horizontal =
+			guiLayout.enum(grid, "FillDirection", "Horizontal")
+				~= "Vertical"
+		local maxCells =
+			guiLayout.num(grid, "FillDirectionMaxCells", 0)
+		local perLine = maxCells > 0 and maxCells
+			or math.max(1, #objects)
+		local lines = math.ceil(#objects / perLine)
+		local cols = horizontal and math.min(perLine, #objects)
+			or lines
+		local rows = horizontal and lines
+			or math.min(perLine, #objects)
+		return cols * cellW + math.max(0, cols - 1) * gapX,
+			rows * cellH + math.max(0, rows - 1) * gapY
+	end
+	local w, h = 0, 0
+	for _, item in sizes do
+		w = math.max(w, item.left + item.w)
+		h = math.max(h, item.top + item.h)
+	end
+	return w, h
+end
+-- Cermin DomHud.applySizeModifiers (ukuran saja).
+function guiLayout.applyModifiers(record, width, height, parentW, parentH)
+	local auto = guiLayout.enum(record, "AutomaticSize", "None")
+	if auto ~= "None" then
+		local cw, ch = guiLayout.contentSize(record, parentW, parentH)
+		if auto == "X" or auto == "XY" then width = cw end
+		if auto == "Y" or auto == "XY" then height = ch end
+	end
+	local sizeConstraint =
+		guiLayout.childOfClass(record, "UISizeConstraint")
+	if sizeConstraint ~= nil then
+		local maxX, maxY = guiLayout.vec2(sizeConstraint, "MaxSize")
+		local minX, minY = guiLayout.vec2(sizeConstraint, "MinSize")
+		if maxX > 0 then width = math.min(width, maxX) end
+		if maxY > 0 then height = math.min(height, maxY) end
+		width = math.max(width, minX)
+		height = math.max(height, minY)
+	end
+	local aspect =
+		guiLayout.childOfClass(record, "UIAspectRatioConstraint")
+	if aspect ~= nil then
+		local ratio = guiLayout.num(aspect, "AspectRatio", 1)
+		if ratio > 0 and width > 0 and height > 0 then
+			if guiLayout.enum(aspect, "DominantAxis", "Width")
+				== "Height" then
+				width = math.min(width, height * ratio)
+				height = width / ratio
+			else
+				height = math.min(height, width / ratio)
+				width = height * ratio
+			end
+		end
+	end
+	return width, height
+end
+-- Ukuran konten parent (padding + kanvas ScrollingFrame) +
+-- padding, cermin awal DomHud.layoutChildren.
+function guiLayout.parentContent(parent)
+	local parentW, parentH = absoluteSizeOf(parent)
+	local padding = guiLayout.childOfClass(parent, "UIPadding")
+	local pad = { top = 0, bottom = 0, left = 0, right = 0 }
+	if padding ~= nil then
+		pad.top = guiLayout.udimPx(padding, "PaddingTop", parentH)
+		pad.bottom =
+			guiLayout.udimPx(padding, "PaddingBottom", parentH)
+		pad.left = guiLayout.udimPx(padding, "PaddingLeft", parentW)
+		pad.right =
+			guiLayout.udimPx(padding, "PaddingRight", parentW)
+	end
+	local canvasW, canvasH = parentW, parentH
+	if parent.className == "ScrollingFrame" then
+		local xs, xo, ys, yo =
+			guiLayout.udim2(parent, "CanvasSize", 0, 0, 2, 0)
+		canvasW = math.max(parentW, xs * parentW + xo)
+		canvasH = math.max(parentH, ys * parentH + yo)
+		local autoCanvas =
+			guiLayout.enum(parent, "AutomaticCanvasSize", "None")
+		if autoCanvas ~= "None" then
+			local cw, ch =
+				guiLayout.contentSize(parent, parentW, parentH)
+			if autoCanvas == "X" or autoCanvas == "XY" then
+				canvasW = math.max(parentW, cw)
+			end
+			if autoCanvas == "Y" or autoCanvas == "XY" then
+				canvasH = math.max(parentH, ch)
+			end
+		end
+	end
+	return math.max(0, canvasW - pad.left - pad.right),
+		math.max(0, canvasH - pad.top - pad.bottom), pad
+end
+function guiLayout.sortedObjects(parent, flow)
+	local objects = guiLayout.objects(parent)
+	if flow == nil then return objects end
+	local byName =
+		guiLayout.enum(flow, "SortOrder", "Name") == "Name"
+	table.sort(objects, function(a, b)
+		if byName then return a.name < b.name end
+		return guiLayout.num(a, "LayoutOrder", 0)
+			< guiLayout.num(b, "LayoutOrder", 0)
+	end)
+	return objects
+end
+-- Kotak record relatif origin parent, cermin DomHud.layoutChildren.
+function guiLayout.box(record)
+	local parent = record.parent
+	if not isGuiContainer(parent) then
+		local xs, xo, ys, yo =
+			guiLayout.udim2(record, "Size", 0, 100, 0, 100)
+		local pxs, pxo, pys, pyo =
+			guiLayout.udim2(record, "Position", 0, 0, 0, 0)
+		local ax, ay = guiLayout.vec2(record, "AnchorPoint")
+		local w = math.max(0, xs * GUI_VIEWPORT.x + xo)
+		local h = math.max(0, ys * GUI_VIEWPORT.y + yo)
+		return pxs * GUI_VIEWPORT.x + pxo - ax * w,
+			pys * GUI_VIEWPORT.y + pyo - ay * h, w, h
+	end
+	local contentW, contentH, pad = guiLayout.parentContent(parent)
+	local list = guiLayout.childOfClass(parent, "UIListLayout")
+	local grid = guiLayout.childOfClass(parent, "UIGridLayout")
+	local flow = list or grid
+	local sorted = guiLayout.sortedObjects(parent, flow)
+	local inFlow = false
+	for _, child in sorted do
+		if child == record then inFlow = true end
+	end
+	if list ~= nil and inFlow then
+		local horizontal =
+			guiLayout.enum(list, "FillDirection", "Vertical")
+				== "Horizontal"
+		local wraps = getPropertyValue(list, "Wraps") == true
+		local gap = guiLayout.udimPx(list, "Padding",
+			horizontal and contentW or contentH)
+		local sizes = {}
+		for _, child in sorted do
+			local xs, xo, ys, yo =
+				guiLayout.udim2(child, "Size", 0, 100, 0, 100)
+			local w, h = guiLayout.applyModifiers(child,
+				math.max(0, xs * contentW + xo),
+				math.max(0, ys * contentH + yo), contentW, contentH)
+			table.insert(sizes, { w = w, h = h })
+		end
+		local total = gap * math.max(0, #sizes - 1)
+		for _, item in sizes do
+			total += horizontal and item.w or item.h
+		end
+		local cursorX, cursorY = pad.left, pad.top
+		if not wraps then
+			if horizontal then
+				local align = guiLayout.enum(
+					list, "HorizontalAlignment", "Left")
+				if align == "Center" then
+					cursorX += math.max(0, (contentW - total) / 2)
+				elseif align == "Right" then
+					cursorX += math.max(0, contentW - total)
+				end
+			else
+				local align = guiLayout.enum(
+					list, "VerticalAlignment", "Top")
+				if align == "Center" then
+					cursorY += math.max(0, (contentH - total) / 2)
+				elseif align == "Bottom" then
+					cursorY += math.max(0, contentH - total)
+				end
+			end
+		end
+		local lineCross = 0
+		for i, child in sorted do
+			local w, h = sizes[i].w, sizes[i].h
+			if wraps and horizontal and cursorX > pad.left
+				and cursorX + w > pad.left + contentW then
+				cursorX = pad.left
+				cursorY += lineCross + gap
+				lineCross = 0
+			end
+			if wraps and not horizontal and cursorY > pad.top
+				and cursorY + h > pad.top + contentH then
+				cursorY = pad.top
+				cursorX += lineCross + gap
+				lineCross = 0
+			end
+			local left, top = cursorX, cursorY
+			if horizontal then
+				if not wraps then
+					local align = guiLayout.enum(
+						list, "VerticalAlignment", "Top")
+					if align == "Center" then
+						top += (contentH - h) / 2
+					elseif align == "Bottom" then
+						top += contentH - h
+					end
+				end
+				cursorX += w + gap
+				lineCross = math.max(lineCross, h)
+			else
+				if not wraps then
+					local align = guiLayout.enum(
+						list, "HorizontalAlignment", "Left")
+					if align == "Center" then
+						left += (contentW - w) / 2
+					elseif align == "Right" then
+						left += contentW - w
+					end
+				end
+				cursorY += h + gap
+				lineCross = math.max(lineCross, w)
+			end
+			if child == record then return left, top, w, h end
+		end
+	elseif grid ~= nil and inFlow then
+		local cxs, cxo, cys, cyo =
+			guiLayout.udim2(grid, "CellSize", 0, 100, 0, 100)
+		local pxs, pxo, pys, pyo =
+			guiLayout.udim2(grid, "CellPadding", 0, 5, 0, 5)
+		local cellW = math.max(1, cxs * contentW + cxo)
+		local cellH = math.max(1, cys * contentH + cyo)
+		local gapX = pxs * contentW + pxo
+		local gapY = pys * contentH + pyo
+		local horizontal =
+			guiLayout.enum(grid, "FillDirection", "Horizontal")
+				~= "Vertical"
+		local maxCells =
+			guiLayout.num(grid, "FillDirectionMaxCells", 0)
+		local fit = horizontal
+			and math.max(1,
+				math.floor((contentW + gapX) / (cellW + gapX)))
+			or math.max(1,
+				math.floor((contentH + gapY) / (cellH + gapY)))
+		local perLine = maxCells > 0 and math.min(maxCells, fit)
+			or fit
+		local lines = math.max(1, math.ceil(#sorted / perLine))
+		local cols = horizontal and math.min(perLine, #sorted)
+			or lines
+		local rows = horizontal and lines
+			or math.min(perLine, #sorted)
+		local gridW = cols > 0 and cols * cellW + (cols - 1) * gapX
+			or 0
+		local gridH = rows > 0 and rows * cellH + (rows - 1) * gapY
+			or 0
+		local hAlign =
+			guiLayout.enum(grid, "HorizontalAlignment", "Left")
+		local vAlign =
+			guiLayout.enum(grid, "VerticalAlignment", "Top")
+		local originX = pad.left + (hAlign == "Center"
+			and math.max(0, (contentW - gridW) / 2)
+			or hAlign == "Right"
+				and math.max(0, contentW - gridW) or 0)
+		local originY = pad.top + (vAlign == "Center"
+			and math.max(0, (contentH - gridH) / 2)
+			or vAlign == "Bottom"
+				and math.max(0, contentH - gridH) or 0)
+		local startCorner =
+			guiLayout.enum(grid, "StartCorner", "TopLeft")
+		for i, child in sorted do
+			local line = math.floor((i - 1) / perLine)
+			local index = (i - 1) % perLine
+			local col = horizontal and index or line
+			local row = horizontal and line or index
+			if startCorner == "TopRight"
+				or startCorner == "BottomRight" then
+				col = math.max(0, cols - 1 - col)
+			end
+			if startCorner == "BottomLeft"
+				or startCorner == "BottomRight" then
+				row = math.max(0, rows - 1 - row)
+			end
+			if child == record then
+				return originX + col * (cellW + gapX),
+					originY + row * (cellH + gapY), cellW, cellH
+			end
+		end
+	end
+	local xs, xo, ys, yo =
+		guiLayout.udim2(record, "Size", 0, 100, 0, 100)
+	local pxs, pxo, pys, pyo =
+		guiLayout.udim2(record, "Position", 0, 0, 0, 0)
+	local ax, ay = guiLayout.vec2(record, "AnchorPoint")
+	local rawW = math.max(0, xs * contentW + xo)
+	local rawH = math.max(0, ys * contentH + yo)
+	local w, h = guiLayout.applyModifiers(
+		record, rawW, rawH, contentW, contentH)
+	return pad.left + pxs * contentW + pxo - ax * w,
+		pad.top + pys * contentH + pyo - ay * h, w, h
+end
 absoluteSizeOf = function(record)
-	local size = getPropertyValue(record, "Size")
-	local sd = size ~= nil and typedData[size] or nil
-	if sd == nil then
+	if record.className == "ScreenGui" then
 		return GUI_VIEWPORT.x, GUI_VIEWPORT.y
 	end
-	local parentW, parentH = GUI_VIEWPORT.x, GUI_VIEWPORT.y
-	if isGuiContainer(record.parent) then
-		parentW, parentH = absoluteSizeOf(record.parent)
+	if not isAClass(record.className, "GuiObject") then
+		-- Billboard/SurfaceGui: Size UDim2 terhadap viewport
+		-- (layout dunia DomHud terpisah, V8).
+		local size = getPropertyValue(record, "Size")
+		local sd = size ~= nil and typedData[size] or nil
+		if sd == nil then
+			return GUI_VIEWPORT.x, GUI_VIEWPORT.y
+		end
+		return math.max(0, sd.xs * GUI_VIEWPORT.x + sd.xo),
+			math.max(0, sd.ys * GUI_VIEWPORT.y + sd.yo)
 	end
-	return math.max(0, sd.xs * parentW + sd.xo),
-		math.max(0, sd.ys * parentH + sd.yo)
+	local _, _, w, h = guiLayout.box(record)
+	return w, h
 end
-local absolutePositionOf
 absolutePositionOf = function(record)
-	local w, h = absoluteSizeOf(record)
-	local px, py = 0, 0
-	local parentW, parentH = GUI_VIEWPORT.x, GUI_VIEWPORT.y
-	if isGuiContainer(record.parent) then
-		px, py = absolutePositionOf(record.parent)
-		parentW, parentH = absoluteSizeOf(record.parent)
+	if record.className == "ScreenGui" then
+		return 0, 0
 	end
-	local pos = getPropertyValue(record, "Position")
-	local pd = pos ~= nil and typedData[pos] or nil
-	local anchor = getPropertyValue(record, "AnchorPoint")
-	local ad = anchor ~= nil and typedData[anchor] or nil
-	return px + (pd and pd.xs * parentW + pd.xo or 0)
-			- (ad and ad.x * w or 0),
-		py + (pd and pd.ys * parentH + pd.yo or 0)
-			- (ad and ad.y * h or 0)
+	local left, top = guiLayout.box(record)
+	local parent = record.parent
+	if not isGuiContainer(parent) then
+		return left, top
+	end
+	local px, py = absolutePositionOf(parent)
+	-- ScrollingFrame: DOM scroll CanvasPosition menggeser visual.
+	if parent.className == "ScrollingFrame" then
+		local cx, cy = guiLayout.vec2(parent, "CanvasPosition")
+		return px + left - cx, py + top - cy
+	end
+	return px + left, py + top
 end
+end -- do guiLayout
 
 local function attachmentWorldCFrame(record)
 	local localCf = getPropertyValue(record, "CFrame")
@@ -3525,6 +4057,7 @@ function METHODS.SetAttribute(self, name, value)
 		return
 	end
 	record.attributes[name] = value
+	replicationState.mark(record, "attr", name)
 	fireSignal(record, "AttributeChanged", name)
 	local signal = record.attrSignals[name]
 	if signal ~= nil then
@@ -3903,12 +4436,18 @@ makeProxy = function(record)
 				local cf = typedData[attachmentWorldCFrame(record)]
 				return makeTyped("Vector3",
 					{ x = cf.x, y = cf.y, z = cf.z })
+			elseif key == "ViewportSize"
+				and record.className == "Camera" then
+				return makeTyped("Vector2",
+					{ x = GUI_VIEWPORT.x, y = GUI_VIEWPORT.y })
 			elseif key == "AbsoluteSize"
-				and isAClass(record.className, "GuiObject") then
+				and (isAClass(record.className, "GuiObject")
+					or isAClass(record.className, "LayerCollector")) then
 				local w, h = absoluteSizeOf(record)
 				return makeTyped("Vector2", { x = w, y = h })
 			elseif key == "AbsolutePosition"
-				and isAClass(record.className, "GuiObject") then
+				and (isAClass(record.className, "GuiObject")
+					or isAClass(record.className, "LayerCollector")) then
 				local x, y = absolutePositionOf(record)
 				return makeTyped("Vector2", { x = x, y = y })
 			end
@@ -3957,6 +4496,7 @@ makeProxy = function(record)
 				end
 				record.name = value
 				markDirty(record, "Name")
+				replicationState.mark(record, "name")
 				firePropertyChanged(record, "Name", value)
 				if record.parent ~= nil then
 					SchedulerLib._resolveChildWaiters(
@@ -4202,6 +4742,17 @@ end
 -- ScreenGui ResetOnSpawn=true di-clone ulang tiap respawn dan
 -- LocalScript-nya jalan lagi; ResetOnSpawn=false bertahan.
 -- Konteks server punya PlayerGui kosong (tidak dirender host).
+-- V9: CurrentCamera selalu ada (Roblox); ViewportSize-nya =
+-- viewport GUI host. Kamera render Three tetap milik host —
+-- record ini hanya permukaan API Luau (FieldOfView dsb tersimpan,
+-- tidak menggerakkan renderer; dicatat ADR-0028).
+do
+	local cameraRecord = newRecord("camera:local", "Camera", "Camera")
+	cameraRecord.parent = serviceRecords.Workspace
+	table.insert(serviceRecords.Workspace.children, cameraRecord)
+	serviceRecords.Workspace.properties.CurrentCamera = cameraRecord.proxy
+end
+
 local playerGuiRecord = newRecord("player:local/playergui", "PlayerGui", "PlayerGui")
 playerGuiRecord.parent = playerRecord
 table.insert(playerRecord.children, playerGuiRecord)
@@ -4321,26 +4872,36 @@ end
 -- snapshot Desa 1,46MB -> jauh lebih kecil; props lain tetap
 -- hidup di Luau, hanya tidak dikirim ke host DOM).
 local GUI_SNAPSHOT_PROPS = {
-	Active = true, AlwaysOnTop = true, AnchorPoint = true, CanvasSize = true,
+	Active = true, AlwaysOnTop = true, AnchorPoint = true,
+	ApplyStrokeMode = true, AspectRatio = true, AspectType = true,
+	AutomaticCanvasSize = true, AutomaticSize = true,
 	BackgroundColor3 = true, BackgroundTransparency = true,
 	BorderColor3 = true, BorderSizePixel = true,
+	CanvasPosition = true, CanvasSize = true,
 	CellPadding = true, CellSize = true, ClipsDescendants = true,
 	Color = true, CornerRadius = true, DisplayOrder = true,
-	Enabled = true, Face = true, FillDirection = true,
-	FillDirectionMaxCells = true, Font = true,
-	GroupTransparency = true, HorizontalAlignment = true,
+	DominantAxis = true, Enabled = true, Face = true,
+	FillDirection = true, FillDirectionMaxCells = true, Font = true,
+	GroupColor3 = true, GroupTransparency = true,
+	HorizontalAlignment = true, IgnoreGuiInset = true,
 	Image = true, ImageColor3 = true, ImageTransparency = true,
 	LayoutOrder = true, LineHeight = true, MaxDistance = true,
+	MaxSize = true, MaxTextSize = true, MinSize = true,
+	MinTextSize = true, Offset = true,
 	Padding = true, PaddingBottom = true, PaddingLeft = true, PixelsPerStud = true,
-	PaddingRight = true, PaddingTop = true, Position = true,
-	Rotation = true, Scale = true, ScaleType = true, Size = true,
-	SortOrder = true, StudsOffset = true, Text = true,
-	TextColor3 = true, TextScaled = true, TextSize = true,
+	PaddingRight = true, PaddingTop = true, PlaceholderColor3 = true,
+	PlaceholderText = true, Position = true, RichText = true,
+	Rotation = true, Scale = true, ScaleType = true,
+	ScrollBarThickness = true, ScrollingEnabled = true,
+	Size = true, SizeConstraint = true, SliceScale = true,
+	SortOrder = true, StartCorner = true, StudsOffset = true,
+	Text = true, TextColor3 = true, TextScaled = true, TextSize = true,
 	TextStrokeColor3 = true, TextStrokeTransparency = true,
 	TextTransparency = true, TextWrapped = true,
 	TextXAlignment = true, TextYAlignment = true,
-	Thickness = true, Transparency = true,
-	VerticalAlignment = true, Visible = true, ZIndex = true,
+	Thickness = true, TileSize = true, Transparency = true,
+	VerticalAlignment = true, Visible = true, Wraps = true,
+	ZIndex = true, ZIndexBehavior = true,
 }
 
 local function guiNode(record)
@@ -4438,6 +4999,500 @@ local function guiSnapshotJson()
 		screen = jsonArray(screen), world = jsonArray(world),
 	})
 end
+
+-- Replikasi server->client (V9) -----------------------------------
+-- Semantik Roblox subset single-player: instance di bawah
+-- Workspace/ReplicatedStorage/ReplicatedFirst/Lighting/PlayerGui
+-- milik server terlihat client; ServerStorage/ServerScriptService/
+-- StarterGui/StarterPlayer tidak. Character/player/camera punya
+-- id sama di kedua konteks dan disinkronkan host terpisah, jadi
+-- subtree-nya dikecualikan (kecuali isi PlayerGui).
+do
+local REPLICABLE_ROOTS = {
+	Workspace = true, ReplicatedStorage = true,
+	ReplicatedFirst = true, Lighting = true,
+}
+local function isReplicable(record)
+	if record.destroyed or record == gameRecord
+		or record == playerRecord or record == playerGuiRecord
+		or record.id == "camera:local" then
+		return false
+	end
+	local cursor = record.parent
+	while cursor ~= nil do
+		if cursor == characterRecord then
+			return false
+		end
+		if cursor == playerGuiRecord then
+			return true
+		end
+		if REPLICABLE_ROOTS[cursor.className]
+			and cursor.parent == gameRecord then
+			return true
+		end
+		cursor = cursor.parent
+	end
+	return false
+end
+
+-- Registry awal (fix loop1 Dot PR#47 P2): instance bundle yang
+-- sudah tereplikasi sejak hidrasi (id sama di client) tercatat,
+-- jadi destroy/pindah keluar root sebelum update pertama tetap
+-- mengirim remove — bukan tertinggal hidup di client.
+if CONTEXT_NAME == "server" then
+	for _, record in recordsById do
+		if isReplicable(record) then
+			replicationState.ids[record.id] = true
+		end
+	end
+end
+
+-- Encode nilai property/atribut ke format typed bundle supaya
+-- decodeTyped di konteks penerima bisa merekonstruksinya persis.
+local function encodeTypedValue(value)
+	if value == nil then
+		return { __nil = true }
+	end
+	local t = type(value)
+	if t == "boolean" or t == "number" or t == "string" then
+		return value
+	end
+	if t ~= "table" then
+		return nil
+	end
+	local target = proxyToRecord[value]
+	if target ~= nil then
+		return { ["$type"] = "Ref", value = target.id }
+	end
+	local data = typedData[value]
+	if data == nil then
+		return nil
+	end
+	local kind = data.kind
+	if kind == "Vector3" then
+		return { ["$type"] = kind,
+			value = jsonArray({ data.x, data.y, data.z }) }
+	elseif kind == "Vector2" then
+		return { ["$type"] = kind, value = jsonArray({ data.x, data.y }) }
+	elseif kind == "Color3" then
+		return { ["$type"] = kind,
+			value = jsonArray({ data.r, data.g, data.b }) }
+	elseif kind == "UDim" then
+		return { ["$type"] = kind,
+			value = jsonArray({ data.scale, data.offset }) }
+	elseif kind == "UDim2" then
+		return { ["$type"] = kind,
+			value = jsonArray({ data.xs, data.xo, data.ys, data.yo }) }
+	elseif kind == "CFrame" then
+		return { ["$type"] = kind, value = {
+			position = jsonArray({ data.x, data.y, data.z }),
+			rotation = jsonArray(table.clone(data.r)) } }
+	elseif kind == "EnumItem" then
+		return { ["$type"] = "Enum",
+			value = { enum = data.enumName, name = data.name } }
+	elseif kind == "BrickColor" then
+		return { ["$type"] = kind, value = data.number }
+	elseif kind == "NumberRange" then
+		return { ["$type"] = kind, value = { min = data.min, max = data.max } }
+	elseif kind == "Rect" then
+		return { ["$type"] = kind, value = {
+			min = jsonArray({ data.minx, data.miny }),
+			max = jsonArray({ data.maxx, data.maxy }) } }
+	elseif kind == "ColorSequence" then
+		local keypoints = {}
+		for _, keypoint in data.keypoints do
+			local kp = typedData[keypoint]
+			local color = typedData[kp.value]
+			table.insert(keypoints, jsonArray({
+				kp.time, jsonArray({ color.r, color.g, color.b }) }))
+		end
+		return { ["$type"] = kind, value = jsonArray(keypoints) }
+	elseif kind == "NumberSequence" then
+		local keypoints = {}
+		for _, keypoint in data.keypoints do
+			local kp = typedData[keypoint]
+			table.insert(keypoints, jsonArray({
+				kp.time, kp.value, kp.envelope or 0 }))
+		end
+		return { ["$type"] = kind, value = jsonArray(keypoints) }
+	end
+	return nil
+end
+
+local function replicationDepth(record)
+	local depth = 0
+	local cursor = record.parent
+	while cursor ~= nil do
+		depth += 1
+		cursor = cursor.parent
+	end
+	return depth
+end
+
+-- Drain perubahan server -> JSON entry create/delta/remove.
+-- Create (instance pertama kali tereplikasi: runtime baru atau
+-- pindah masuk root) membawa snapshot penuh property berskema
+-- (nilai efektif termasuk default) + atribut + tag + parent.
+-- Sesudahnya hanya delta field yang berubah (fix loop1 Dot
+-- PR#47 P1) supaya state lokal client tidak ditimpa. Remove
+-- untuk instance yang pernah tereplikasi (termasuk bundle sejak
+-- hidrasi) lalu destroy / keluar root tereplikasi. Ancestry
+-- descendant yang tetap di dalam root tidak menghasilkan entry.
+function replicationState.drain()
+	if CONTEXT_NAME ~= "server" then
+		return "[]"
+	end
+	local records = replicationState.order
+	local deltas = replicationState.deltas
+	replicationState.set, replicationState.order = {}, {}
+	replicationState.deltas = {}
+	table.sort(records, function(a, b)
+		return replicationDepth(a) < replicationDepth(b)
+	end)
+	local entries = {}
+	for _, record in records do
+		local delta = deltas[record]
+			or { props = {}, attrs = {}, tags = {} }
+		if isReplicable(record) then
+			if not replicationState.ids[record.id] then
+				local props = {}
+				for key in schemaFor(record.className) do
+					local encoded = encodeTypedValue(
+						getPropertyValue(record, key))
+					if encoded ~= nil then
+						props[key] = encoded
+					end
+				end
+				-- Property bundle di luar skema ikut menyeberang.
+				for key, value in record.properties do
+					if props[key] == nil then
+						local encoded = encodeTypedValue(value)
+						if encoded ~= nil then
+							props[key] = encoded
+						end
+					end
+				end
+				local attributes = {}
+				for key, value in record.attributes do
+					local encoded = encodeTypedValue(value)
+					if encoded ~= nil then
+						attributes[key] = encoded
+					end
+				end
+				replicationState.ids[record.id] = true
+				table.insert(entries, {
+					id = record.id, create = true,
+					className = record.className,
+					name = record.name,
+					parentChanged = true,
+					parentId = record.parent and record.parent.id or nil,
+					props = props, attributes = attributes,
+					tags = jsonArray(table.clone(record.tagsList)),
+				})
+			else
+				local entry = { id = record.id }
+				local hasDelta = false
+				if delta.name then
+					entry.name = record.name
+					hasDelta = true
+				end
+				if delta.parent then
+					entry.parentChanged = true
+					entry.parentId = record.parent
+						and record.parent.id or nil
+					hasDelta = true
+				end
+				local props = {}
+				for key in delta.props do
+					local encoded = encodeTypedValue(
+						getPropertyValue(record, key))
+					if encoded ~= nil then
+						props[key] = encoded
+						hasDelta = true
+					end
+				end
+				if next(props) ~= nil then entry.props = props end
+				local attributes = {}
+				for key in delta.attrs do
+					-- Nilai akhir (nil = hapus, ter-encode __nil).
+					attributes[key] =
+						encodeTypedValue(record.attributes[key])
+					hasDelta = true
+				end
+				if next(attributes) ~= nil then
+					entry.attributes = attributes
+				end
+				local tagsAdd, tagsRemove = {}, {}
+				for tag in delta.tags do
+					-- Keadaan akhir menentukan add/remove (add+remove
+					-- dalam satu batch netral ke keadaan akhir).
+					if record.tags[tag] then
+						table.insert(tagsAdd, tag)
+					else
+						table.insert(tagsRemove, tag)
+					end
+					hasDelta = true
+				end
+				if #tagsAdd > 0 then
+					entry.tagsAdd = jsonArray(tagsAdd)
+				end
+				if #tagsRemove > 0 then
+					entry.tagsRemove = jsonArray(tagsRemove)
+				end
+				if hasDelta then
+					table.insert(entries, entry)
+				end
+			end
+		elseif replicationState.ids[record.id] then
+			replicationState.ids[record.id] = nil
+			table.insert(entries, { id = record.id, remove = true })
+		end
+	end
+	return jsonEncodePlain(jsonArray(entries))
+end
+
+-- Terapkan entry replikasi di client berfase (fix loop1 Dot
+-- PR#47 P2): (1) alokasi record baru, (2) name/property/atribut/
+-- tag delta dengan sinyal seperti mutasi lokal, (3) reparent
+-- urut kedalaman akhir — descendant yang pindah keluar parent
+-- yang akan di-remove selamat, (4) resolve Ref tertunda dengan
+-- sinyal property, (5) remove/destroy terakhir.
+-- Fix loop2 Dot PR#47 P2: alokasi HANYA entry.create — delta
+-- untuk replica yang hilang di client (di-destroy LocalScript)
+-- diabaikan, bukan dialokasi jadi orphan tanpa class/parent;
+-- destroy lokal tetap berlaku sampai server remove+create id
+-- baru. Ref yang targetnya belum tereplikasi disimpan di
+-- replicationState.pendingRefs lintas batch (nilai field jadi
+-- nil, bukan target lama basi), gugur saat field di-reassign
+-- atau record/target di-remove, resolve saat target tiba.
+function replicationState.apply(json)
+	local entries = stripJsonMarkers(jsonDecode(json))
+	local applied = 0
+	local function pendingKey(record, kind, key)
+		return record.id .. "\0" .. kind .. "\0" .. key
+	end
+	local function decodeValue(encoded)
+		if type(encoded) == "table" and encoded.__nil then
+			return nil, true
+		end
+		local value = decodeTyped(encoded)
+		if type(value) == "table" and rawget(value, "__refId") ~= nil then
+			local target = recordsById[rawget(value, "__refId")]
+			return target and target.proxy or nil, target == nil
+		end
+		return value, false
+	end
+	local function writeProperty(record, key, value, isNew)
+		if isNew then
+			record.properties[key] = value
+			return
+		end
+		local old = getPropertyValue(record, key)
+		local same = old == value
+			or (type(old) == "table" and type(value) == "table"
+				and typedKind[old] ~= nil
+				and typedEquals(old, value))
+		if same then return end
+		-- Property di luar skema: tulis langsung + sinyal,
+		-- setPropertyValue akan Tier3.
+		if schemaFor(record.className)[key] ~= nil then
+			setPropertyValue(record, key, value)
+		else
+			record.properties[key] = value
+			markDirty(record, key)
+			firePropertyChanged(record, key, value)
+		end
+	end
+	-- Fase 1: alokasi hanya untuk create (delta replica hilang
+	-- diabaikan di semua fase: record nil).
+	local allocated = {}
+	for _, entry in entries do
+		if entry.create and entry.className ~= nil
+			and recordsById[entry.id] == nil then
+			allocated[entry.id] = newRecord(
+				entry.id, entry.className, entry.name or entry.id)
+		end
+	end
+	-- Fase 2: name/property/atribut/tag.
+	for _, entry in entries do
+		if not entry.remove then
+			local record = recordsById[entry.id]
+			local isNew = allocated[entry.id] ~= nil
+			if record ~= nil and not record.destroyed then
+				if entry.name ~= nil and record.name ~= entry.name then
+					record.name = entry.name
+					if not isNew then
+						markDirty(record, "Name")
+						firePropertyChanged(record, "Name", entry.name)
+					end
+				end
+				for key, encoded in entry.props or {} do
+					local value, unresolved = decodeValue(encoded)
+					local pKey = pendingKey(record, "prop", key)
+					if unresolved and type(encoded) == "table"
+						and encoded["$type"] == "Ref"
+						and encoded.value ~= nil then
+						replicationState.pendingRefs[pKey] = {
+							record = record, key = key,
+							id = encoded.value, kind = "prop",
+						}
+						-- Target belum tiba: nil, bukan target
+						-- lama basi (sinyal bila berubah).
+						writeProperty(record, key, nil, isNew)
+					else
+						-- Reassign (termasuk Ref nil/resolved)
+						-- menggugurkan pending lama field ini.
+						replicationState.pendingRefs[pKey] = nil
+						writeProperty(record, key, value, isNew)
+					end
+				end
+				for key, encoded in entry.attributes or {} do
+					local value, unresolved = decodeValue(encoded)
+					local pKey = pendingKey(record, "attr", key)
+					if unresolved and type(encoded) == "table"
+						and encoded["$type"] == "Ref"
+						and encoded.value ~= nil then
+						replicationState.pendingRefs[pKey] = {
+							record = record, key = key,
+							id = encoded.value, kind = "attr",
+						}
+						value = nil
+					else
+						replicationState.pendingRefs[pKey] = nil
+					end
+					if record.attributes[key] ~= value then
+						record.attributes[key] = value
+						if not isNew then
+							fireSignal(record, "AttributeChanged", key)
+							local signal = record.attrSignals[key]
+							if signal ~= nil then
+								signal:Fire(value)
+							end
+						end
+					end
+				end
+				if entry.tags ~= nil then
+					-- Snapshot create: tag persis daftar server.
+					local wantTags = {}
+					for _, tag in entry.tags do
+						wantTags[tag] = true
+						if not record.tags[tag] then
+							addTag(record, tag)
+						end
+					end
+					for _, tag in table.clone(record.tagsList) do
+						if not wantTags[tag] then
+							removeTag(record, tag)
+						end
+					end
+				else
+					-- Delta tag: tag lokal client lain utuh.
+					for _, tag in entry.tagsAdd or {} do
+						if not record.tags[tag] then
+							addTag(record, tag)
+						end
+					end
+					for _, tag in entry.tagsRemove or {} do
+						if record.tags[tag] then
+							removeTag(record, tag)
+						end
+					end
+				end
+			end
+		end
+	end
+	-- Fase 3: reparent (kedalaman akhir menaik; parent final
+	-- terpasang sebelum anaknya).
+	local reparents = {}
+	for _, entry in entries do
+		if not entry.remove and entry.parentChanged then
+			table.insert(reparents, entry)
+		end
+	end
+	local function finalDepth(entry, seen)
+		if entry.parentId == nil or seen[entry.id] then return 0 end
+		seen[entry.id] = true
+		for _, other in entries do
+			if other.id == entry.parentId and not other.remove then
+				return 1 + finalDepth(other, seen)
+			end
+		end
+		local parent = recordsById[entry.parentId]
+		local depth = 1
+		local cursor = parent and parent.parent or nil
+		while cursor ~= nil do
+			depth += 1
+			cursor = cursor.parent
+		end
+		return depth
+	end
+	table.sort(reparents, function(a, b)
+		return finalDepth(a, {}) < finalDepth(b, {})
+	end)
+	for _, entry in reparents do
+		local record = recordsById[entry.id]
+		if record ~= nil and not record.destroyed then
+			local parent = entry.parentId ~= nil
+				and recordsById[entry.parentId] or nil
+			if parent ~= nil and record.parent ~= parent then
+				setParent(record, parent)
+			elseif allocated[entry.id] ~= nil and parent == nil then
+				-- Parent belum tereplikasi (seharusnya tidak terjadi
+				-- karena drain urut kedalaman): jangan bocorkan
+				-- record yatim ke tree client.
+				destroyRecord(record)
+			elseif parent == nil and record.parent ~= nil then
+				setParent(record, nil)
+			end
+		end
+	end
+	-- Fase 4: Ref tertunda (batch ini + sisa batch sebelumnya)
+	-- dengan sinyal; yang targetnya belum tiba tetap pending.
+	for pKey, pending in replicationState.pendingRefs do
+		local target = recordsById[pending.id]
+		if pending.record.destroyed then
+			replicationState.pendingRefs[pKey] = nil
+		elseif target ~= nil and not target.destroyed then
+			replicationState.pendingRefs[pKey] = nil
+			if pending.kind == "attr" then
+				if pending.record.attributes[pending.key]
+					~= target.proxy then
+					pending.record.attributes[pending.key] =
+						target.proxy
+					fireSignal(pending.record,
+						"AttributeChanged", pending.key)
+					local signal =
+						pending.record.attrSignals[pending.key]
+					if signal ~= nil then
+						signal:Fire(target.proxy)
+					end
+				end
+			else
+				writeProperty(pending.record, pending.key,
+					target.proxy, false)
+			end
+		end
+	end
+	-- Fase 5: remove terakhir; pending milik record yang
+	-- di-remove atau menarget id yang di-remove ikut gugur.
+	for _, entry in entries do
+		if entry.remove then
+			for pKey, pending in replicationState.pendingRefs do
+				if pending.record.id == entry.id
+					or pending.id == entry.id then
+					replicationState.pendingRefs[pKey] = nil
+				end
+			end
+			local record = recordsById[entry.id]
+			if record ~= nil and not record.destroyed then
+				destroyRecord(record)
+			end
+		end
+		applied += 1
+	end
+	return applied
+end
+end -- do replikasi
 
 -- Drain dirty queue -> JSON untuk host bridge (sekali per frame).
 local function isCharacterPart(record)
@@ -5359,6 +6414,39 @@ return function(action, ...)
 			tagged, table.concat(serviceNames, ",")
 	elseif action == "drainDirty" then
 		return drainDirtyJson()
+	elseif action == "setGuiViewport" then
+		-- V9: host resize -> AbsoluteSize/Position + ViewportSize
+		-- sinyal fire supaya layout responsif script jalan lagi.
+		local w, h = ...
+		if type(w) ~= "number" or type(h) ~= "number"
+			or w ~= w or h ~= h or w <= 0 or h <= 0
+			or w == math.huge or h == math.huge then
+			return false
+		end
+		if GUI_VIEWPORT.x == w and GUI_VIEWPORT.y == h then
+			return false
+		end
+		GUI_VIEWPORT.x, GUI_VIEWPORT.y = w, h
+		for _, record in recordsById do
+			if isAClass(record.className, "GuiObject")
+				or isAClass(record.className, "LayerCollector") then
+				local sizeSignal = record.propSignals.AbsoluteSize
+				if sizeSignal ~= nil then sizeSignal:Fire() end
+				local posSignal = record.propSignals.AbsolutePosition
+				if posSignal ~= nil then posSignal:Fire() end
+			end
+		end
+		local camera = recordsById["camera:local"]
+		if camera ~= nil then
+			local signal = camera.propSignals.ViewportSize
+			if signal ~= nil then signal:Fire() end
+		end
+		return true
+	elseif action == "drainReplication" then
+		return replicationState.drain()
+	elseif action == "applyReplication" then
+		local json = ...
+		return replicationState.apply(json)
 	elseif action == "remoteDeliver" then
 		-- Event dari konteks lain (host bridge). Server menerima
 		-- argumen player pertama; client hanya payload.

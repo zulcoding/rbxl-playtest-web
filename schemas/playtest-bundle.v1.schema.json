@@ -103,6 +103,24 @@
             "minItems": 3,
             "type": "array"
         },
+        "colorSequence": {
+            "description": "[[time,[r,g,b]],...] keypoints",
+            "items": {
+                "items": false,
+                "prefixItems": [
+                    {
+                        "type": "number"
+                    },
+                    {
+                        "$ref": "#/$defs/color3"
+                    }
+                ],
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+            },
+            "type": "array"
+        },
         "enumValue": {
             "additionalProperties": false,
             "properties": {
@@ -185,6 +203,18 @@
                 "max"
             ],
             "type": "object"
+        },
+        "numberSequence": {
+            "description": "[[time,value,envelope],...] keypoints",
+            "items": {
+                "items": {
+                    "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+            },
+            "type": "array"
         },
         "rect": {
             "additionalProperties": false,
@@ -409,6 +439,38 @@
                         },
                         "value": {
                             "$ref": "#/$defs/rect"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "ColorSequence"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/colorSequence"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "NumberSequence"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/numberSequence"
                         }
                     },
                     "required": [

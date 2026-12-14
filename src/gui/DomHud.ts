@@ -52,6 +52,8 @@ const MODIFIERS = new Set([
   'UICorner', 'UIStroke', 'UIPadding', 'UIListLayout', 'UIGridLayout',
   // T11: modifier visual, bukan kotak layout sendiri.
   'UIGradient', 'UIScale',
+  // V9: constraint layout/teks.
+  'UIAspectRatioConstraint', 'UISizeConstraint', 'UITextSizeConstraint',
 ]);
 const BUTTONS = new Set(['TextButton', 'ImageButton']);
 const TEXT_CLASSES = new Set(['TextLabel', 'TextButton', 'TextBox']);
@@ -181,6 +183,20 @@ export function fontFamilyCss(font: string): string {
   return 'system-ui, sans-serif';
 }
 
+/** Bobot font Roblox -> CSS (V9): FredokaOne/GothamBold dsb adalah
+ *  font display tebal; tanpa mapping ini judul Desa tampil tipis
+ *  karena stack lokal jatuh ke system-ui reguler. */
+export function fontWeightCss(font: string): string {
+  if (font === 'FredokaOne' || font === 'LuckiestGuy' ||
+      font === 'Bangers' || font === 'Creepster') return '700';
+  if (font.includes('Black')) return '900';
+  if (font.includes('Bold')) return '700';
+  if (font.includes('SemiBold') || font.includes('Semibold')) return '600';
+  if (font.includes('Medium')) return '500';
+  if (font.includes('Light')) return '300';
+  return '400';
+}
+
 /** Kotak piksel GuiObject: UDim2 scale+offset terhadap parent,
  *  dikurangi AnchorPoint * ukuran sendiri (semantik Roblox). */
 export function resolveGuiBox(
@@ -234,6 +250,69 @@ export function projectWorldPoint(
     distance,
     behind: behind || ndc.z > 1 || ndc.z < -1,
   };
+}
+
+export interface RichTextSpan {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  color?: string;
+  size?: number;
+}
+
+/**
+ * Parser RichText Roblox subset aman (V9): <b> <i> <u> <s>
+ * <font color="#rrggbb" size="n"> <br/>. Tag lain dibuang,
+ * teks selalu masuk DOM lewat textContent span — tidak pernah
+ * innerHTML, jadi markup script game tidak bisa menyuntik HTML.
+ */
+export function parseRichText(input: string): RichTextSpan[] {
+  const spans: RichTextSpan[] = [];
+  const stack: Array<Omit<RichTextSpan, 'text'>> = [{}];
+  const token = /<(\/?)(b|i|u|s|font|br)\b([^>]*)>|([^<]+)|</gi;
+  let match: RegExpExecArray | null;
+  const decode = (text: string): string => text
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+  while ((match = token.exec(input)) !== null) {
+    const [, closing, tagRaw, attrs, text] = match;
+    if (text !== undefined) {
+      const decoded = decode(text);
+      if (decoded) {
+        spans.push({ ...stack[stack.length - 1], text: decoded });
+      }
+      continue;
+    }
+    if (!tagRaw) {
+      spans.push({ ...stack[stack.length - 1], text: '<' });
+      continue;
+    }
+    const tag = tagRaw.toLowerCase();
+    if (tag === 'br') {
+      spans.push({ ...stack[stack.length - 1], text: '\n' });
+      continue;
+    }
+    if (closing) {
+      if (stack.length > 1) stack.pop();
+      continue;
+    }
+    const next = { ...stack[stack.length - 1] };
+    if (tag === 'b') next.bold = true;
+    if (tag === 'i') next.italic = true;
+    if (tag === 'u') next.underline = true;
+    if (tag === 's') next.strike = true;
+    if (tag === 'font') {
+      const color = /color\s*=\s*"?(#[0-9a-fA-F]{3,8})/.exec(attrs ?? '');
+      if (color?.[1]) next.color = color[1];
+      const size = /size\s*=\s*"?(\d+(?:\.\d+)?)/.exec(attrs ?? '');
+      if (size) next.size = Number(size[1]);
+    }
+    stack.push(next);
+  }
+  return spans;
 }
 
 interface ElementRecord {
@@ -680,6 +759,140 @@ export class DomHud {
     return record.el;
   }
 
+
+  /** Ukuran konten anak untuk AutomaticSize (V9): extent anak
+   *  GuiObject (list/grid/posisi absolut) atau estimasi teks. */
+  private contentSize(
+    node: GuiNode,
+    parentWidth: number,
+    parentHeight: number,
+  ): { width: number; height: number } {
+    const objects = node.children.filter((c) => !MODIFIERS.has(c.className));
+    if (objects.length === 0) {
+      if (TEXT_CLASSES.has(node.className)) {
+        const text = str(node.props.Text);
+        const fontSize = num(node.props.TextSize, 8);
+        const lines = text.split('\n');
+        const longest = Math.max(0, ...lines.map((l) => l.length));
+        return {
+          width: Math.ceil(longest * fontSize * 0.58),
+          height: Math.ceil(lines.length * fontSize *
+            num(node.props.LineHeight, 1) * 1.2),
+        };
+      }
+      return { width: 0, height: 0 };
+    }
+    const list = node.children.find((c) => c.className === 'UIListLayout');
+    const grid = node.children.find((c) => c.className === 'UIGridLayout');
+    const sizes = objects.map((child) => {
+      const size = udim2(child.props.Size, [0, 100, 0, 100]);
+      let w = Math.max(0, size[0] * parentWidth + size[1]);
+      let h = Math.max(0, size[2] * parentHeight + size[3]);
+      const auto = enumName(child.props.AutomaticSize, 'None');
+      if (auto !== 'None') {
+        const content = this.contentSize(child, parentWidth, parentHeight);
+        if (auto === 'X' || auto === 'XY') w = content.width;
+        if (auto === 'Y' || auto === 'XY') h = content.height;
+      }
+      const pos = udim2(child.props.Position, [0, 0, 0, 0]);
+      return {
+        w, h,
+        left: pos[0] * parentWidth + pos[1],
+        top: pos[2] * parentHeight + pos[3],
+      };
+    });
+    if (list) {
+      const horizontal =
+        enumName(list.props.FillDirection, 'Vertical') === 'Horizontal';
+      const gap = this.udimPx(
+        list.props.Padding, horizontal ? parentWidth : parentHeight,
+      );
+      const main = sizes.reduce(
+        (sum, item) => sum + (horizontal ? item.w : item.h), 0,
+      ) + gap * Math.max(0, sizes.length - 1);
+      const cross = Math.max(
+        0, ...sizes.map((item) => horizontal ? item.h : item.w),
+      );
+      return horizontal
+        ? { width: main, height: cross }
+        : { width: cross, height: main };
+    }
+    if (grid) {
+      const cell = udim2(grid.props.CellSize, [0, 100, 0, 100]);
+      const cellPad = udim2(grid.props.CellPadding, [0, 5, 0, 5]);
+      const cellW = Math.max(1, cell[0] * parentWidth + cell[1]);
+      const cellH = Math.max(1, cell[2] * parentHeight + cell[3]);
+      const gapX = cellPad[0] * parentWidth + cellPad[1];
+      const gapY = cellPad[2] * parentHeight + cellPad[3];
+      const horizontal =
+        enumName(grid.props.FillDirection, 'Horizontal') !== 'Vertical';
+      const maxCells = num(grid.props.FillDirectionMaxCells, 0);
+      const perLine = maxCells > 0 ? maxCells : Math.max(1, objects.length);
+      const lines = Math.ceil(objects.length / perLine);
+      const cols = horizontal ? Math.min(perLine, objects.length) : lines;
+      const rows = horizontal ? lines : Math.min(perLine, objects.length);
+      return {
+        width: cols * cellW + Math.max(0, cols - 1) * gapX,
+        height: rows * cellH + Math.max(0, rows - 1) * gapY,
+      };
+    }
+    return {
+      width: Math.max(0, ...sizes.map((item) => item.left + item.w)),
+      height: Math.max(0, ...sizes.map((item) => item.top + item.h)),
+    };
+  }
+
+  /** Terapkan AutomaticSize + UISizeConstraint +
+   *  UIAspectRatioConstraint ke kotak ter-resolve (V9). */
+  private applySizeModifiers(
+    node: GuiNode,
+    box: { left: number; top: number; width: number; height: number },
+    parentWidth: number,
+    parentHeight: number,
+  ): { left: number; top: number; width: number; height: number } {
+    let { width, height } = box;
+    const auto = enumName(node.props.AutomaticSize, 'None');
+    if (auto !== 'None') {
+      const content = this.contentSize(node, parentWidth, parentHeight);
+      if (auto === 'X' || auto === 'XY') width = content.width;
+      if (auto === 'Y' || auto === 'XY') height = content.height;
+    }
+    const sizeConstraint = node.children.find(
+      (c) => c.className === 'UISizeConstraint',
+    );
+    if (sizeConstraint) {
+      const max = vec2(sizeConstraint.props.MaxSize);
+      const min = vec2(sizeConstraint.props.MinSize);
+      if (max[0] > 0) width = Math.min(width, max[0]);
+      if (max[1] > 0) height = Math.min(height, max[1]);
+      width = Math.max(width, min[0]);
+      height = Math.max(height, min[1]);
+    }
+    const aspect = node.children.find(
+      (c) => c.className === 'UIAspectRatioConstraint',
+    );
+    if (aspect) {
+      const ratio = num(aspect.props.AspectRatio, 1);
+      if (ratio > 0 && width > 0 && height > 0) {
+        const dominant = enumName(aspect.props.DominantAxis, 'Width');
+        if (dominant === 'Height') {
+          width = Math.min(width, height * ratio);
+          height = width / ratio;
+        } else {
+          height = Math.min(height, width / ratio);
+          width = height * ratio;
+        }
+      }
+    }
+    const anchor = vec2(node.props.AnchorPoint);
+    return {
+      left: box.left + anchor[0] * (box.width - width),
+      top: box.top + anchor[1] * (box.height - height),
+      width,
+      height,
+    };
+  }
+
   private layoutChildren(
     parent: GuiNode,
     parentEl: HTMLElement,
@@ -698,15 +911,36 @@ export class DomHud {
           right: this.udimPx(padding.props.PaddingRight, parentWidth),
         }
       : { top: 0, bottom: 0, left: 0, right: 0 };
-    const contentW = Math.max(0, parentWidth - pad.left - pad.right);
-    const contentH = Math.max(0, parentHeight - pad.top - pad.bottom);
+    // ScrollingFrame (V9): anak di-layout terhadap CanvasSize
+    // (scale terhadap frame + offset), bukan ukuran frame.
+    // AutomaticCanvasSize: kanvas mengikuti extent konten.
+    let canvasW = parentWidth;
+    let canvasH = parentHeight;
+    if (parent.className === 'ScrollingFrame') {
+      const canvas = udim2(parent.props.CanvasSize, [0, 0, 2, 0]);
+      canvasW = Math.max(parentWidth, canvas[0] * parentWidth + canvas[1]);
+      canvasH = Math.max(parentHeight, canvas[2] * parentHeight + canvas[3]);
+      const autoCanvas = enumName(parent.props.AutomaticCanvasSize, 'None');
+      if (autoCanvas !== 'None') {
+        const content = this.contentSize(parent, parentWidth, parentHeight);
+        if (autoCanvas === 'X' || autoCanvas === 'XY') {
+          canvasW = Math.max(parentWidth, content.width);
+        }
+        if (autoCanvas === 'Y' || autoCanvas === 'XY') {
+          canvasH = Math.max(parentHeight, content.height);
+        }
+      }
+    }
+    const contentW = Math.max(0, canvasW - pad.left - pad.right);
+    const contentH = Math.max(0, canvasH - pad.top - pad.bottom);
     const objects = parent.children.filter((c) => !MODIFIERS.has(c.className));
     const list = modifiers.find((c) => c.className === 'UIListLayout');
     const grid = modifiers.find((c) => c.className === 'UIGridLayout');
     const flow = list ?? grid;
+    // Default Roblox SortOrder=Name (V9).
     const sorted = flow
       ? [...objects].sort((a, b) => {
-          const byName = enumName(flow.props.SortOrder, 'LayoutOrder') === 'Name';
+          const byName = enumName(flow.props.SortOrder, 'Name') === 'Name';
           return byName
             ? a.name.localeCompare(b.name)
             : num(a.props.LayoutOrder, 0) - num(b.props.LayoutOrder, 0);
@@ -715,44 +949,67 @@ export class DomHud {
 
     let cursorX = pad.left;
     let cursorY = pad.top;
-    let rowHeight = 0;
     const boxes = new Map<string, ReturnType<typeof resolveGuiBox>>();
     if (list) {
       const horizontal = enumName(list.props.FillDirection, 'Vertical') === 'Horizontal';
+      const wraps = bool(list.props.Wraps, false);
       const gap = this.udimPx(list.props.Padding, horizontal ? contentW : contentH);
       const sizes = sorted.map((child) => {
         const size = udim2(child.props.Size, [0, 100, 0, 100]);
-        return {
-          w: Math.max(0, size[0] * contentW + size[1]),
-          h: Math.max(0, size[2] * contentH + size[3]),
-        };
+        const box = this.applySizeModifiers(child, {
+          left: 0, top: 0,
+          width: Math.max(0, size[0] * contentW + size[1]),
+          height: Math.max(0, size[2] * contentH + size[3]),
+        }, contentW, contentH);
+        return { w: box.width, h: box.height };
       });
       const total = sizes.reduce(
-        (sum, s) => sum + (horizontal ? s.w : s.h), 0,
+        (sum, item) => sum + (horizontal ? item.w : item.h), 0,
       ) + gap * Math.max(0, sizes.length - 1);
-      if (horizontal) {
-        const align = enumName(list.props.HorizontalAlignment, 'Center');
-        if (align === 'Center') cursorX += Math.max(0, (contentW - total) / 2);
-        if (align === 'Right') cursorX += Math.max(0, contentW - total);
-      } else {
-        const align = enumName(list.props.VerticalAlignment, 'Top');
-        if (align === 'Center') cursorY += Math.max(0, (contentH - total) / 2);
-        if (align === 'Bottom') cursorY += Math.max(0, contentH - total);
+      if (!wraps) {
+        if (horizontal) {
+          const align = enumName(list.props.HorizontalAlignment, 'Left');
+          if (align === 'Center') cursorX += Math.max(0, (contentW - total) / 2);
+          if (align === 'Right') cursorX += Math.max(0, contentW - total);
+        } else {
+          const align = enumName(list.props.VerticalAlignment, 'Top');
+          if (align === 'Center') cursorY += Math.max(0, (contentH - total) / 2);
+          if (align === 'Bottom') cursorY += Math.max(0, contentH - total);
+        }
       }
+      let lineCross = 0;
       sorted.forEach((child, i) => {
         const { w, h } = sizes[i] ?? { w: 0, h: 0 };
+        if (wraps && horizontal && cursorX > pad.left &&
+            cursorX + w > pad.left + contentW) {
+          cursorX = pad.left;
+          cursorY += lineCross + gap;
+          lineCross = 0;
+        }
+        if (wraps && !horizontal && cursorY > pad.top &&
+            cursorY + h > pad.top + contentH) {
+          cursorY = pad.top;
+          cursorX += lineCross + gap;
+          lineCross = 0;
+        }
         let left = cursorX;
         let top = cursorY;
         if (horizontal) {
-          const align = enumName(list.props.VerticalAlignment, 'Top');
-          if (align === 'Center') top += (contentH - h) / 2;
-          if (align === 'Bottom') top += contentH - h;
+          if (!wraps) {
+            const align = enumName(list.props.VerticalAlignment, 'Top');
+            if (align === 'Center') top += (contentH - h) / 2;
+            if (align === 'Bottom') top += contentH - h;
+          }
           cursorX += w + gap;
+          lineCross = Math.max(lineCross, h);
         } else {
-          const align = enumName(list.props.HorizontalAlignment, 'Center');
-          if (align === 'Center') left += (contentW - w) / 2;
-          if (align === 'Right') left += contentW - w;
+          if (!wraps) {
+            const align = enumName(list.props.HorizontalAlignment, 'Left');
+            if (align === 'Center') left += (contentW - w) / 2;
+            if (align === 'Right') left += contentW - w;
+          }
           cursorY += h + gap;
+          lineCross = Math.max(lineCross, w);
         }
         boxes.set(child.id, { left, top, width: w, height: h });
       });
@@ -769,20 +1026,47 @@ export class DomHud {
         ? Math.max(1, Math.floor((contentW + gapX) / (cellW + gapX)))
         : Math.max(1, Math.floor((contentH + gapY) / (cellH + gapY)));
       const perLine = maxCells > 0 ? Math.min(maxCells, fit) : fit;
+      const lines = Math.max(1, Math.ceil(sorted.length / perLine));
+      const cols = horizontal ? Math.min(perLine, sorted.length) : lines;
+      const rows = horizontal ? lines : Math.min(perLine, sorted.length);
+      const gridW = cols > 0 ? cols * cellW + (cols - 1) * gapX : 0;
+      const gridH = rows > 0 ? rows * cellH + (rows - 1) * gapY : 0;
+      const hAlign = enumName(grid.props.HorizontalAlignment, 'Left');
+      const vAlign = enumName(grid.props.VerticalAlignment, 'Top');
+      const originX = pad.left + (hAlign === 'Center'
+        ? Math.max(0, (contentW - gridW) / 2)
+        : hAlign === 'Right' ? Math.max(0, contentW - gridW) : 0);
+      const originY = pad.top + (vAlign === 'Center'
+        ? Math.max(0, (contentH - gridH) / 2)
+        : vAlign === 'Bottom' ? Math.max(0, contentH - gridH) : 0);
+      const startCorner = enumName(grid.props.StartCorner, 'TopLeft');
       sorted.forEach((child, i) => {
         const line = Math.floor(i / perLine);
         const index = i % perLine;
-        const left = pad.left + (horizontal ? index : line) * (cellW + gapX);
-        const top = pad.top + (horizontal ? line : index) * (cellH + gapY);
-        boxes.set(child.id, { left, top, width: cellW, height: cellH });
-        rowHeight = Math.max(rowHeight, top + cellH);
+        let col = horizontal ? index : line;
+        let row = horizontal ? line : index;
+        if (startCorner === 'TopRight' || startCorner === 'BottomRight') {
+          col = Math.max(0, cols - 1 - col);
+        }
+        if (startCorner === 'BottomLeft' || startCorner === 'BottomRight') {
+          row = Math.max(0, rows - 1 - row);
+        }
+        boxes.set(child.id, {
+          left: originX + col * (cellW + gapX),
+          top: originY + row * (cellH + gapY),
+          width: cellW, height: cellH,
+        });
       });
     }
 
-    for (const child of sorted) {
+    // Urutan DOM mengikuti ZIndex (paint order stacking sama).
+    const paintOrder = [...sorted].sort(
+      (a, b) => num(a.props.ZIndex, 1) - num(b.props.ZIndex, 1),
+    );
+    for (const child of paintOrder) {
       const el = this.ensure(child, seen);
       parentEl.appendChild(el);
-      const box = boxes.get(child.id) ?? (() => {
+      const rawBox = boxes.get(child.id) ?? (() => {
         const resolved = resolveGuiBox(
           udim2(child.props.Position, [0, 0, 0, 0]),
           udim2(child.props.Size, [0, 100, 0, 100]),
@@ -796,8 +1080,17 @@ export class DomHud {
           top: resolved.top + pad.top,
         };
       })();
+      const box = boxes.has(child.id)
+        ? rawBox
+        : this.applySizeModifiers(child, rawBox, contentW, contentH);
       this.styleObject(child, el, box);
       this.layoutChildren(child, el, box.width, box.height, seen);
+    }
+    if (parent.className === 'ScrollingFrame') {
+      const pos = vec2(parent.props.CanvasPosition);
+      if (typeof parentEl.scrollTo === 'function') {
+        parentEl.scrollTo(pos[0], pos[1]);
+      }
     }
   }
 
@@ -823,12 +1116,26 @@ export class DomHud {
           corner.props.CornerRadius, Math.min(box.width, box.height),
         ))
       : 0;
-    const borderSize = stroke
+    // UIStroke Enabled=false tidak digambar (V9: kartu benih
+    // Kebun). ApplyStrokeMode Contextual pada teks = stroke
+    // huruf, bukan kotak; Border = selalu kotak. Snapshot lama
+    // tanpa ApplyStrokeMode diperlakukan Border (perilaku lama).
+    const strokeEnabled = stroke !== undefined &&
+      bool(stroke.props.Enabled, true);
+    const strokeMode = stroke
+      ? enumName(stroke.props.ApplyStrokeMode, 'Border') : 'Border';
+    const strokeOnText = strokeEnabled && strokeMode === 'Contextual' &&
+      TEXT_CLASSES.has(node.className);
+    const borderSize = strokeEnabled && !strokeOnText
       ? num(stroke.props.Thickness, 1)
       : num(props.BorderSizePixel, 1);
-    const borderColor = stroke
+    // BorderSizePixel mengikuti BackgroundTransparency (V9):
+    // label transparan tidak punya kotak border gelap — ini
+    // kotak-kotak stray di screenshot Mancing/Desa. UIStroke
+    // punya Transparency sendiri dan tidak ikut bg.
+    const borderColor = strokeEnabled && !strokeOnText
       ? colorCss(stroke.props.Color, 1 - num(stroke.props.Transparency, 0))
-      : colorCss(props.BorderColor3);
+      : colorCss(props.BorderColor3, bgAlpha);
     const interactive = BUTTONS.has(node.className) || bool(props.Active, false);
     const gradient = node.children.find((c) => c.className === 'UIGradient');
     const gradientImage = gradient ? gradientCss(gradient) : null;
@@ -851,13 +1158,26 @@ export class DomHud {
       borderRadius: `${radius}px`,
       zIndex: String(num(props.ZIndex, 1)),
       pointerEvents: interactive ? 'auto' : 'none',
-      overflow: bool(props.ClipsDescendants, false) ||
-        node.className === 'ScrollingFrame' ? 'hidden' : 'visible',
+      overflow: node.className === 'ScrollingFrame'
+        ? (bool(props.ScrollingEnabled, true) ? 'auto' : 'hidden')
+        : bool(props.ClipsDescendants,
+            node.className === 'CanvasGroup') ? 'hidden' : 'visible',
       transform: transforms.join(' '),
       transformOrigin: scale !== 1 ? 'center' : '',
       // UIGradient menimpa BackgroundColor3; tanpa gradient,
-      // backgroundImage dikosongkan supaya tidak basi.
+      // backgroundImage dikosongkan supaya tidak basi. Offset
+      // gradient menggeser posisi latar (aproksimasi CSS).
       backgroundImage: gradientImage ?? '',
+      backgroundSize: gradientImage && gradient &&
+        (vec2(gradient.props.Offset)[0] !== 0 ||
+          vec2(gradient.props.Offset)[1] !== 0)
+        ? '200% 200%' : '',
+      backgroundPosition: gradientImage && gradient &&
+        (vec2(gradient.props.Offset)[0] !== 0 ||
+          vec2(gradient.props.Offset)[1] !== 0)
+        ? `${50 + (vec2(gradient.props.Offset)[0] ?? 0) * 100}% ` +
+          `${50 + (vec2(gradient.props.Offset)[1] ?? 0) * 100}%`
+        : '',
       // CanvasGroup: GroupTransparency = opacity grup (anak ikut).
       // GroupColor3 tint tidak dimodelkan (butuh filter per anak).
       opacity: node.className === 'CanvasGroup'
@@ -870,42 +1190,114 @@ export class DomHud {
 
     if (TEXT_CLASSES.has(node.className)) {
       const text = str(props.Text);
-      // XSS: hanya textContent, markup Luau tidak pernah diparse.
-      if (el.textContent !== text) el.textContent = text;
+      const richText = bool(props.RichText, false);
+      // XSS: hanya textContent (span RichText pun textContent),
+      // markup Luau tidak pernah jadi HTML.
+      if (richText) {
+        const spans = parseRichText(text);
+        if (el.dataset.richText !== text) {
+          el.dataset.richText = text;
+          el.textContent = '';
+          for (const span of spans) {
+            const spanEl = document.createElement('span');
+            spanEl.textContent = span.text;
+            Object.assign(spanEl.style, {
+              fontWeight: span.bold ? '700' : '',
+              fontStyle: span.italic ? 'italic' : '',
+              textDecoration: [
+                span.underline ? 'underline' : '',
+                span.strike ? 'line-through' : '',
+              ].filter(Boolean).join(' '),
+              color: span.color ?? '',
+              fontSize: span.size ? `${span.size}px` : '',
+              whiteSpace: 'pre-wrap',
+            });
+            el.appendChild(spanEl);
+          }
+        }
+        el.dataset.plainText = spans.map((span) => span.text).join('');
+      } else {
+        if (el.dataset.richText !== undefined) delete el.dataset.richText;
+        if (el.textContent !== text) el.textContent = text;
+      }
       const textAlpha = 1 - THREE.MathUtils.clamp(
         num(props.TextTransparency, 0), 0, 1,
       );
-      let fontSize = num(props.TextSize, 14);
+      const plainText = richText
+        ? (el.dataset.plainText ?? '')
+        : text;
+      let fontSize = num(props.TextSize, 8);
       if (bool(props.TextScaled, false)) {
-        const byHeight = box.height * 0.62;
-        const byWidth = text.length > 0
-          ? (box.width * 0.92) / (text.length * 0.58) : byHeight;
-        fontSize = Math.max(8, Math.min(byHeight, byWidth));
+        // TextScaled mengisi kotak (V9): tinggi per baris +
+        // lebar baris terpanjang, bukan faktor 0.62 lama yang
+        // membuat judul Desa kecil.
+        const measure = plainText || str(props.PlaceholderText);
+        const lines = measure.split('\n');
+        const longest = Math.max(1, ...lines.map((l) => l.length));
+        const byHeight = (box.height * 0.92) /
+          (lines.length * num(props.LineHeight, 1));
+        const byWidth = (box.width * 0.96) / (longest * 0.56);
+        fontSize = Math.max(1, Math.min(byHeight, byWidth));
+      }
+      const textConstraint = node.children.find(
+        (c) => c.className === 'UITextSizeConstraint',
+      );
+      if (textConstraint) {
+        fontSize = THREE.MathUtils.clamp(
+          fontSize,
+          num(textConstraint.props.MinTextSize, 1),
+          num(textConstraint.props.MaxTextSize, 100),
+        );
       }
       const xAlign = enumName(props.TextXAlignment, 'Center');
       const yAlign = enumName(props.TextYAlignment, 'Center');
-      const strokeAlpha = 1 - THREE.MathUtils.clamp(
+      // Outline teks asli (V9): TextStrokeTransparency/Color3
+      // atau UIStroke Contextual; -webkit-text-stroke + shadow.
+      let strokeAlpha = 1 - THREE.MathUtils.clamp(
         num(props.TextStrokeTransparency, 1), 0, 1,
       );
+      let strokeColor = props.TextStrokeColor3;
+      // -webkit-text-stroke digambar di tengah tepi glyph:
+      // terlalu tebal memakan isi huruf (judul Desa abu-abu).
+      let strokeWidth = THREE.MathUtils.clamp(fontSize / 24, 1, 2.5);
+      if (strokeOnText && stroke) {
+        strokeAlpha = 1 - THREE.MathUtils.clamp(
+          num(stroke.props.Transparency, 0), 0, 1,
+        );
+        strokeColor = stroke.props.Color;
+        strokeWidth = num(stroke.props.Thickness, 1);
+      }
+      const font = enumName(props.Font, 'Legacy');
       Object.assign(el.style, {
         color: colorCss(props.TextColor3, textAlpha),
-        fontFamily: fontFamilyCss(enumName(props.Font, 'Legacy')),
+        fontFamily: fontFamilyCss(font),
         // V7 kontras: tanpa TextStroke pun teks HUD tetap terbaca
         // di atas langit/terrain terang (bayangan halus default).
         textShadow: strokeAlpha > 0
-          ? `0 1px 2px ${colorCss(props.TextStrokeColor3, strokeAlpha)}`
+          ? `0 1px 2px ${colorCss(strokeColor, strokeAlpha)}`
           : '0 1px 2px rgba(0,0,0,0.55)',
+        webkitTextStroke: strokeAlpha > 0
+          ? `${strokeWidth}px ${colorCss(strokeColor, strokeAlpha)}`
+          : '',
         fontSize: `${fontSize}px`,
-        fontWeight: enumName(props.Font, 'Legacy').includes('Bold') ? '700' : '400',
+        fontWeight: fontWeightCss(font),
         justifyContent: xAlign === 'Left' ? 'flex-start'
           : xAlign === 'Right' ? 'flex-end' : 'center',
         alignItems: yAlign === 'Top' ? 'flex-start'
           : yAlign === 'Bottom' ? 'flex-end' : 'center',
         textAlign: xAlign.toLowerCase(),
-        whiteSpace: bool(props.TextWrapped, false) ? 'normal' : 'nowrap',
+        whiteSpace: bool(props.TextWrapped, false) || richText
+          ? 'pre-wrap' : 'pre',
         overflowWrap: bool(props.TextWrapped, false) ? 'anywhere' : 'normal',
         lineHeight: String(num(props.LineHeight, 1)),
       });
+      if (node.className === 'TextBox' && !plainText) {
+        const placeholder = str(props.PlaceholderText);
+        if (placeholder && el.textContent !== placeholder) {
+          el.textContent = placeholder;
+          el.style.color = colorCss(props.PlaceholderColor3, 0.7);
+        }
+      }
     }
 
     if (IMAGE_CLASSES.has(node.className)) {

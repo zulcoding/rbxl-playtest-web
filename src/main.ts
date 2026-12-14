@@ -290,6 +290,11 @@ try {
   const output: string[] = [];
   const contexts = await PlaytestContexts.create(bundle, {
     onOutput: (entry) => output.push(`[${entry.level}] ${entry.message}`),
+    // V9: AbsoluteSize Luau = ukuran view sebenarnya sejak
+    // script pertama jalan (layout offset-pixel Desa).
+    guiViewport: {
+      width: viewEl.clientWidth, height: viewEl.clientHeight,
+    },
   });
   const bridge = new WorldBridge(contexts, renderer, controller);
   const dispatchAllowed = canDispatchGameplay(studioOn, studioMode);
@@ -512,7 +517,29 @@ try {
     }
   };
   bridge.onGuiDirty = refreshHud;
-  window.addEventListener('resize', () => refreshHud());
+  // V9: resize view (jendela/panel) -> viewport Luau diperbarui
+  // (sinyal AbsoluteSize fire, layout responsif jalan lagi)
+  // lalu HUD di-refresh dengan ukuran yang sama.
+  let lastGuiViewport = {
+    width: viewEl.clientWidth, height: viewEl.clientHeight,
+  };
+  const syncGuiViewport = () => {
+    const width = viewEl.clientWidth;
+    const height = viewEl.clientHeight;
+    if (width > 0 && height > 0 &&
+        (width !== lastGuiViewport.width ||
+          height !== lastGuiViewport.height)) {
+      lastGuiViewport = { width, height };
+      void contexts.setGuiViewport(width, height)
+        .then(() => refreshHud());
+    } else {
+      refreshHud();
+    }
+  };
+  window.addEventListener('resize', syncGuiViewport);
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(syncGuiViewport).observe(viewEl);
+  }
   panelEl.textContent = 'konteks siap, sinkron avatar…';
   await bridge.syncInitial();
   panelEl.textContent = studioEditing
