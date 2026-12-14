@@ -5,6 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Desa deterministic movement proof v1: pinned route, pure evidence judge, and
+  two real-controller replays. On the pinned export, steering through a corridor
+  waypoint and one Space pulse reach the Berry7 XZ gate from the normal spawn
+  without respawn or teleport (ADR-0035).
+
 ### Fixed
 
 - Flaky CI MCP whenReady hang (PR#51, sama di PR#53): timeout

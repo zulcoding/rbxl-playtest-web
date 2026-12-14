@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "bundle": {
+    "pathFromHome": "workspace/roblox/.t11-desa-bundle.json",
+    "sha256": "39d88dd860730ac4c1796ef2494faf61f865c246bdd2dae45fa249be6b65ab30",
+    "instances": 9630
+  },
+  "spawn": {
+    "id": "game/workspace/spawnlocation",
+    "position": { "x": 921.285, "y": 10.565, "z": -99.396 },
+    "size": [12, 1, 12],
+    "enabled": true,
+    "neutral": true
+  },
+  "objective": {
+    "ballId": "game/workspace/berrygame/berries/berry7/ball",
+    "promptId": "game/workspace/berrygame/berries/berry7/ball/ambilberryprompt",
+    "position": { "x": 899.536, "y": 15.054, "z": -113.716 },
+    "radiusXZ": 8
+  },
+  "walkSpeed": 16,
+  "hz": 60,
+  "maxTicks": 900,
+  "corridor": [{ "label": "trail-corridor", "position": { "x": 912.506, "z": -103.136 }, "radiusXZ": 1 }],
+  "gates": ["spawn", "trail-corridor", "berry7-range"],
+  "captureLabels": ["spawn", "berry7-range"]
+}
