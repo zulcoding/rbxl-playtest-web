@@ -29,7 +29,9 @@ function part(
   } as BundleInstance;
 }
 
-function bundle(instances: BundleInstance[]): PlaytestBundle {
+function bundle(
+  instances: BundleInstance[], extra: Record<string, unknown> = {},
+): PlaytestBundle {
   return {
     schemaVersion: 1,
     meta: {
@@ -37,6 +39,7 @@ function bundle(instances: BundleInstance[]): PlaytestBundle {
       sourceRbxl: 'test',
     },
     instances, scripts: [], assets: [],
+    ...extra,
   } as unknown as PlaytestBundle;
 }
 
@@ -245,6 +248,117 @@ describe('V12 fix Dot PR51', () => {
       xs.add(position.getX(entry.vertexStart + i));
     }
     expect(xs.size).toBe(1);
+  });
+
+  it('bucket tergabung menyisip terhadap promosi/air/MeshPart (dua part beda kedalaman)', async () => {
+    const glassPair = () => [
+      part('game/glass-near', [0, 10, 0],
+        { Material: mat('Glass'), Transparency: 0.3 }),
+      part('game/glass-far', [0, 10, 40],
+        { Material: mat('Glass'), Transparency: 0.3 }),
+    ];
+    const cam = new THREE.Vector3(0, 10, -50);
+    const fwd = new THREE.Vector3(0, 0, 1);
+    // Urutan gambar dari renderOrder: bucket far, objek tengah,
+    // bucket near — bukan seluruh tergabung di satu sisi.
+    const expectInterleaved = (
+      state: { buckets: THREE.Mesh[] }, middle: THREE.Object3D,
+    ) => {
+      const visible = state.buckets.filter((b) => b.visible);
+      expect(visible).toHaveLength(2);
+      const byOrder = [...visible].sort(
+        (a, b) => a.renderOrder - b.renderOrder);
+      expect(byOrder[0]!.userData.transparentFaceIds[0]).toBe('game/glass-far');
+      expect(byOrder[1]!.userData.transparentFaceIds[0]).toBe('game/glass-near');
+      expect(byOrder[0]!.renderOrder).toBeLessThan(middle.renderOrder);
+      expect(middle.renderOrder).toBeLessThan(byOrder[1]!.renderOrder);
+      return byOrder;
+    };
+
+    // 1) Promosi runtime: part solid tengah jadi transparan.
+    const promoted = buildScene(bundle([
+      ...glassPair(),
+      part('game/mid', [0, 10, 20], { Material: mat('Wood') }),
+    ]));
+    applyDirtyToScene(promoted.scene, promoted.objectsById, [{
+      id: 'game/mid', className: 'Part', name: 'mid', parentId: null,
+      destroyed: false, characterPart: false, inWorkspace: true,
+      positionChanged: false, changed: ['Transparency'], gui: false,
+      props: { Transparency: 0.5 },
+    }] as never);
+    const midMesh = promoted.objectsById.get('game/mid')!;
+    expect(midMesh.parent).toBe(promoted.scene);
+    const promotedState = (promoted.objectsById.get('game/glass-near')!
+      .userData.instancedRef as InstancedRef).merged!.state;
+    expect(sortTransparentInstances(
+      promoted.scene, promoted.objectsById, cam, fwd)).toBe(1);
+    expectInterleaved(promotedState, midMesh);
+    // Kamera sisi berlawanan: urutan berbalik penuh.
+    expect(sortTransparentInstances(
+      promoted.scene, promoted.objectsById,
+      new THREE.Vector3(0, 10, 90), new THREE.Vector3(0, 0, -1))).toBe(1);
+    const reversed = promotedState.buckets.filter((b) => b.visible)
+      .sort((a, b) => a.renderOrder - b.renderOrder);
+    expect(reversed[0]!.userData.transparentFaceIds[0]).toBe('game/glass-near');
+    expect(reversed[0]!.renderOrder).toBeLessThan(midMesh.renderOrder);
+    expect(midMesh.renderOrder).toBeLessThan(reversed[1]!.renderOrder);
+    expect(reversed[1]!.userData.transparentFaceIds[0]).toBe('game/glass-far');
+    // Partisi sama: no-op.
+    expect(sortTransparentInstances(
+      promoted.scene, promoted.objectsById,
+      new THREE.Vector3(0, 10, 90), new THREE.Vector3(0, 0, -1))).toBe(0);
+
+    // 2) Air terrain di antara dua glass (pusat bbox air z~20,
+    //    bukan origin mesh air).
+    const waterBuilt = buildScene(bundle(glassPair(), {
+      terrainProxy: {
+        cellSize: 8,
+        bounds: { min: [-16, 0, 4], max: [16, 3, 36] },
+        heights: [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0],
+          [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]],
+        materials: [['Grass', 'Grass', 'Grass', 'Grass', 'Grass'],
+          ['Grass', 'Water', 'Water', 'Water', 'Grass'],
+          ['Grass', 'Water', 'Water', 'Water', 'Grass'],
+          ['Grass', 'Water', 'Water', 'Water', 'Grass'],
+          ['Grass', 'Grass', 'Grass', 'Grass', 'Grass']],
+      },
+    }));
+    const water = waterBuilt.scene.getObjectByName('__terrainWater')!;
+    const waterState = (waterBuilt.objectsById.get('game/glass-near')!
+      .userData.instancedRef as InstancedRef).merged!.state;
+    sortTransparentInstances(waterBuilt.scene, waterBuilt.objectsById, cam, fwd);
+    expectInterleaved(waterState, water);
+
+    // 3) MeshPart lokal transparan di antara dua glass.
+    const meshBuilt = buildScene(bundle([
+      ...glassPair(),
+      part('game/mesh-mid', [0, 10, 20], {
+        Material: mat('Glass'), Transparency: 0.4,
+        MeshId: 'rbxassetid://123',
+      }, 'MeshPart'),
+    ], {
+      assets: [{
+        assetId: 'rbxassetid://123', kind: 'mesh',
+        localPath: 'mesh.obj', placeholder: false,
+      }],
+    }), {
+      loadMeshObject: async () => new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial({ color: 0xffffff })),
+    });
+    await meshBuilt.ready;
+    const holder = meshBuilt.objectsById.get('game/mesh-mid')!;
+    let meshChild: THREE.Mesh | undefined;
+    holder.traverse((o) => {
+      if (o instanceof THREE.Mesh) meshChild = o;
+    });
+    expect(meshChild).toBeDefined();
+    expect((meshChild!.material as THREE.MeshStandardMaterial)
+      .transparent).toBe(true);
+    const meshState = (meshBuilt.objectsById.get('game/glass-near')!
+      .userData.instancedRef as InstancedRef).merged!.state;
+    sortTransparentInstances(meshBuilt.scene, meshBuilt.objectsById, cam, fwd);
+    expectInterleaved(meshState, meshChild!);
   });
 
   it('disposeScene melepas atlas konteks sekali, tekstur cache bersama hidup', () => {

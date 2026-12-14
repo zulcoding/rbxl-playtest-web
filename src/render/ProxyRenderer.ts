@@ -402,11 +402,14 @@ export class ProxyRenderer {
         continue;
       }
       // Mesh transparan tergabung: segitiga -> instanceId lewat
-      // faceIds yang mengikuti urutan gambar global.
+      // faceIds bucket ini (partisi interval kedalaman, fix
+      // loop 3 Dot PR#51), bukan urutan global seluruh entri.
       const merged = obj.userData.transparentMerged as
         { faceIds: string[] } | undefined;
       if (merged && hit.faceIndex !== undefined && hit.faceIndex !== null) {
-        const id = merged.faceIds[hit.faceIndex];
+        const bucketFaceIds = obj.userData.transparentFaceIds as
+          string[] | undefined;
+        const id = (bucketFaceIds ?? merged.faceIds)[hit.faceIndex];
         if (id) return id;
         continue;
       }

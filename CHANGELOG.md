@@ -28,6 +28,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sorting transparan, kamera miring benar); dirty/destroy/
   picking entri tergabung ter-cover tes. Mesh tergabung tanpa
   castShadow (degradasi bayangan kaca saja).
+  Fix loop 3 Dot PR#51: entri tergabung dipartisi bucket per
+  interval kedalaman terhadap objek transparan individu (air
+  terrain/MeshPart lokal/promosi runtime) dan disisipkan via
+  renderOrder jauh->dekat — paritas urutan blend per-objek,
+  bucket terlihat <= objek individu + 1. Tes batching-v12 +1
+  (dua glass menyisip promosi/air/MeshPart, kamera berbalik).
 
 ### Added
 

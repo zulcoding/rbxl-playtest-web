@@ -108,12 +108,43 @@ pola utuh; bukan klaim FPS GPU).
 - **Batas jujur**: mesh tergabung `castShadow=false` (bayangan
   kaca hilang, degradasi kualitas; bentuk/warna/urutan utuh,
   nilai per-entri disimpan untuk promosi); frustum culling satu
-  bounding sphere untuk semua transparan; urutan terhadap objek
-  transparan individu (air terrain, part promosi, MeshPart)
-  tetap sorting objek Three dari centroid, bukan sisip global.
+  bounding sphere untuk semua transparan. Urutan terhadap objek
+  transparan individu diselesaikan fix loop 3 di bawah.
 - Bukti: tes batching-v12 kamera miring empat kind/castShadow
   berbeda + kasus ruang-pandang vs Euclidean + dirty/destroy
   entri tergabung; screenshot
   `~/workspace/roblox/v12-batching/transparent-global-angled-v12-fix2.webp`
   (Block merah dekat, Wedge kuning, Cylinder hijau, Ball biru
   jauh bertumpuk di kamera miring, blend berlapis terbaca).
+
+## Fix loop 3 Dot PR#51 (89/100)
+
+- **Sisip global terhadap objek transparan individu**: mesh
+  tergabung utuh tidak bisa menyisip di antara far-glass / air
+  terrain (renderOrder tetap 2) / near-glass, dan hal yang sama
+  berlaku MeshPart lokal + part promosi runtime. Sekarang
+  `sortTransparentInstances` mempartisi entri tergabung jadi
+  bucket per interval kedalaman ruang pandang terhadap objek
+  transparan individu di scene (air, MeshPart, promosi,
+  rig/avatar tembus; overlay gizmo Studio dikecualikan), lalu
+  seluruh urutan bucket + objek diberi renderOrder berurutan
+  jauh->dekat — paritas sorting per-objek baseline pada
+  granularitas pusat objek. Kedalaman objek individu dari pusat
+  bounding box dunia (geometri air berkoordinat dunia di mesh
+  origin, jadi posisi objek bukan pusat air). Bucket berbagi
+  atribut vertex mesh utama (dirty cukup menulis sekali), hanya
+  indeks/faceIds per bucket yang ditulis ulang saat partisi
+  berubah; pool bucket dipakai ulang, bucket kosong
+  disembunyikan. Bucket terlihat <= objek individu + 1, jadi
+  tanpa objek individu tetap 1 draw call transparan dan
+  benchmark draw call bundle nyata tidak berubah.
+- **Batas jujur**: objek individu besar (bidang air) tetap satu
+  kedalaman pusat bbox — sama seperti sorting per-objek
+  baseline/Roblox, bukan per-fragmen; entri tergabung yang
+  menembus bidang air tidak dipecah per segitiga.
+- Bukti: tes batching-v12 dua glass beda kedalaman menyisip
+  terhadap promosi runtime (termasuk kamera sisi berlawanan +
+  no-op), air terrain, dan MeshPart lokal; screenshot
+  `~/workspace/roblox/v12-batching/transparent-interleave-v12-fix3.png`
+  (glass biru jauh, MeshPart hijau tengah, glass merah dekat
+  bertumpuk, blend berlapis terbaca; SwiftShader).

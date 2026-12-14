@@ -119,12 +119,27 @@ export interface MergedTransparentEntry {
 }
 
 export interface MergedTransparent {
+  /** Mesh bucket pertama; geometrinya pemilik atribut bersama. */
   mesh: THREE.Mesh;
+  /**
+   * Pool mesh bucket (fix loop 3 Dot PR#51): entri tergabung
+   * dipartisi per interval kedalaman terhadap objek transparan
+   * individu (air terrain, MeshPart lokal, part promosi runtime,
+   * rig/avatar tembus) dan disisipkan lewat renderOrder, jadi
+   * urutan blend global setara sorting per-objek baseline —
+   * satu mesh tergabung utuh tidak bisa menyisip di antara
+   * far-glass / air / near-glass. Bucket berbagi atribut vertex
+   * mesh utama, hanya indeksnya beda; bucket kosong disembunyikan.
+   * Jumlah bucket terlihat <= objek transparan lain + 1.
+   */
+  buckets: THREE.Mesh[];
   entries: MergedTransparentEntry[];
   /** Indeks entri dalam urutan gambar saat ini (jauh->dekat). */
   order: number[];
-  /** instanceId per segitiga dalam urutan gambar (picking). */
+  /** instanceId per segitiga dalam urutan gambar global. */
   faceIds: string[];
+  /** Tanda tangan partisi terakhir (no-op bila tidak berubah). */
+  signature?: string;
 }
 
 /** Where an instanced part lives: slot `index` of `mesh`. */
@@ -1251,7 +1266,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     mesh.receiveShadow = true;
     mesh.frustumCulled = true;
     const state: MergedTransparent = {
-      mesh, entries: [], order: [], faceIds: [],
+      mesh, buckets: [mesh], entries: [], order: [], faceIds: [],
     };
     let vertexStart = 0;
     transparentEntries.forEach(({ group, entry }, entryIndex) => {
@@ -1291,6 +1306,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     state.faceIds = state.entries.flatMap(
       (e) => Array.from({ length: e.vertexCount / 3 }, () => e.id));
     mesh.userData.transparentMerged = state;
+    mesh.userData.transparentFaceIds = state.faceIds;
     mesh.userData.instanceIds = state.entries.map((e) => e.id);
     geometry.computeBoundingSphere();
     for (const mergedEntry of state.entries) {
@@ -1461,9 +1477,21 @@ export function disposeScene(root: THREE.Object3D): void {
  * paritas sorting transparan Three/Roblox), bukan jarak Euclidean
  * dan bukan per batch: di kamera miring urutan Euclidean beda dari
  * urutan pandang, dan batch per kind/kuadran tidak bisa menyisip
- * antar-grup. Segmen indeks mesh tergabung ditulis ulang hanya
- * bila urutan berubah; faceIds picking mengikuti.
- * Mengembalikan 1 bila mesh diurutkan ulang, 0 bila sudah benar.
+ * antar-grup.
+ *
+ * Fix loop 3 Dot PR#51: mesh tergabung utuh juga tidak bisa
+ * menyisip terhadap objek transparan INDIVIDU (air terrain
+ * renderOrder tetap, MeshPart lokal, part promosi runtime) —
+ * far-glass/air/near-glass selalu salah satu sisi. Sekarang entri
+ * dipartisi jadi bucket per interval kedalaman terhadap objek
+ * individu itu dan seluruh urutan (bucket + objek) diberi
+ * renderOrder berurutan jauh->dekat, jadi blend global setara
+ * sorting per-objek baseline. Kedalaman objek individu dari
+ * pusat bounding box dunia (air: geometri koordinat dunia di
+ * mesh origin, posisi objeknya bukan pusat air). Bucket berbagi
+ * atribut vertex mesh utama; hanya indeks + faceIds picking per
+ * bucket yang ditulis ulang, dan hanya bila partisi berubah.
+ * Mengembalikan 1 bila partisi/urutan berubah, 0 bila sudah benar.
  */
 export function sortTransparentInstances(
   scene: THREE.Scene,
@@ -1477,34 +1505,142 @@ export function sortTransparentInstances(
       state = obj.userData.transparentMerged as MergedTransparent;
     }
   });
-  if (!state || state.entries.length < 2) return 0;
+  if (!state || state.entries.length === 0) return 0;
   const forward = cameraForward && cameraForward.lengthSq() > 0
     ? cameraForward.clone().normalize() : null;
-  const depths = state.entries.map((entry) => {
-    const rel = entry.handle.position.clone().sub(cameraPosition);
+  const depthOf = (worldPos: THREE.Vector3): number => {
+    const rel = worldPos.clone().sub(cameraPosition);
     // Tanpa arah pandang (pemanggil lama/tes): jarak Euclidean
-    // sebagai fallback terdokumentasi.
+    // kuadrat sebagai fallback terdokumentasi.
     return forward ? rel.dot(forward) : rel.lengthSq();
-  });
+  };
+  const depths = state.entries.map((entry) => depthOf(entry.handle.position));
   const order = state.entries.map((_, i) => i)
     .sort((a, b) => (depths[b]! - depths[a]!) || (a - b));
-  if (order.every((entryIndex, i) => entryIndex === state!.order[i])) {
-    return 0;
-  }
-  const indexAttr = state.mesh.geometry.getIndex()!;
-  const index = indexAttr.array as Uint32Array;
-  let at = 0;
-  const faceIds: string[] = [];
-  for (const entryIndex of order) {
-    const entry = state.entries[entryIndex]!;
-    for (let i = 0; i < entry.vertexCount; i++) {
-      index[at++] = entry.vertexStart + i;
+
+  // Objek transparan individu di scene: air, MeshPart lokal,
+  // promosi runtime, rig/avatar tembus. Bucket tergabung, gizmo
+  // Studio (highlight depthTest mati renderOrder 999 tetap di
+  // atas), dan material tak terlihat (opacity ~0) dikecualikan.
+  interface Other { obj: THREE.Mesh; depth: number; seq: number }
+  const others: Other[] = [];
+  let seq = 0;
+  scene.traverse((obj) => {
+    seq++;
+    if (!(obj instanceof THREE.Mesh) || obj instanceof THREE.InstancedMesh) return;
+    if (obj.userData.transparentMerged) return;
+    if (obj.name.startsWith('__studio_')) return;
+    // Overlay editor (gizmo renderOrder Infinity, highlight 999)
+    // selalu di atas, bukan peserta urutan blend dunia.
+    if (obj.renderOrder >= 999) return;
+    for (let p: THREE.Object3D | null = obj; p; p = p.parent) {
+      if (!p.visible) return;
     }
-    for (let f = 0; f < entry.vertexCount / 3; f++) faceIds.push(entry.id);
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    const seeThrough = mats.some((m) => m && m.transparent
+      && m.depthTest !== false
+      && typeof m.opacity === 'number' && m.opacity > 0.001);
+    if (!seeThrough) return;
+    if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+    const center = obj.geometry.boundingBox!.getCenter(new THREE.Vector3());
+    obj.localToWorld(center);
+    others.push({ obj, depth: depthOf(center), seq });
+  });
+  others.sort((a, b) => (b.depth - a.depth) || (a.seq - b.seq));
+
+  // Urutan gambar global: bucket entri lebih jauh dari objek
+  // berikutnya, lalu objek itu, dan seterusnya jauh->dekat.
+  // Kedalaman sama: objek individu dulu, entri sesudahnya.
+  type Item = { bucket: number[] } | { other: THREE.Mesh };
+  const items: Item[] = [];
+  let at = 0;
+  for (const other of others) {
+    const bucket: number[] = [];
+    while (at < order.length && depths[order[at]!]! > other.depth) {
+      bucket.push(order[at++]!);
+    }
+    if (bucket.length > 0) items.push({ bucket });
+    items.push({ other: other.obj });
   }
-  indexAttr.needsUpdate = true;
+  if (at < order.length) items.push({ bucket: order.slice(at) });
+
+  const signature = items.map((item) => 'bucket' in item
+    ? `b:${item.bucket.join(',')}` : `o:${item.other.uuid}`).join('|');
+  if (signature === state.signature) return 0;
+  state.signature = signature;
   state.order = order;
-  state.faceIds = faceIds;
+  state.faceIds = order.flatMap((entryIndex) => {
+    const entry = state!.entries[entryIndex]!;
+    return Array.from({ length: entry.vertexCount / 3 }, () => entry.id);
+  });
+
+  // Pool bucket: buat seperlunya, sembunyikan sisa. Bucket baru
+  // berbagi atribut + boundingSphere mesh utama (dirty vertex
+  // cukup menulis atribut bersama sekali).
+  const bucketCount = items.filter((i) => 'bucket' in i).length;
+  const parent = state.mesh.parent ?? scene;
+  while (state.buckets.length < bucketCount) {
+    const geometry = new THREE.BufferGeometry();
+    for (const name of ['position', 'normal', 'uv', 'color',
+      'instanceBatchParams', 'instanceBatchEmissive',
+      'instanceBatchPattern']) {
+      geometry.setAttribute(name,
+        state.mesh.geometry.getAttribute(name));
+    }
+    geometry.boundingSphere = state.mesh.geometry.boundingSphere;
+    const bucket = new THREE.Mesh(geometry, state.mesh.material);
+    bucket.name = '__transparent_merged';
+    bucket.position.copy(state.mesh.position);
+    bucket.castShadow = false;
+    bucket.receiveShadow = true;
+    bucket.frustumCulled = true;
+    bucket.userData.transparentMerged = state;
+    bucket.userData.instanceIds = state.mesh.userData.instanceIds;
+    parent.add(bucket);
+    state.buckets.push(bucket);
+  }
+
+  let bucketIndex = 0;
+  items.forEach((item, itemIndex) => {
+    // Basis 10: di atas air lama (2)/promosi (0), di bawah
+    // highlight gizmo Studio (999).
+    const renderOrder = 10 + itemIndex;
+    if ('other' in item) {
+      item.other.renderOrder = renderOrder;
+      return;
+    }
+    const bucket = state!.buckets[bucketIndex++]!;
+    bucket.visible = true;
+    bucket.renderOrder = renderOrder;
+    const index: number[] = [];
+    const faceIds: string[] = [];
+    for (const entryIndex of item.bucket) {
+      const entry = state!.entries[entryIndex]!;
+      for (let i = 0; i < entry.vertexCount; i++) {
+        index.push(entry.vertexStart + i);
+      }
+      for (let f = 0; f < entry.vertexCount / 3; f++) faceIds.push(entry.id);
+    }
+    // Pakai ulang buffer indeks bucket bila kapasitas cukup:
+    // partisi berubah saat kamera bergerak, alokasi per frame
+    // tidak perlu. drawRange membatasi segmen aktif.
+    const existing = bucket.geometry.getIndex();
+    if (existing && existing.array.length >= index.length) {
+      (existing.array as Uint32Array).set(index);
+      existing.needsUpdate = true;
+      bucket.geometry.setDrawRange(0, index.length);
+    } else {
+      bucket.geometry.setIndex(index);
+      bucket.geometry.setDrawRange(0, index.length);
+    }
+    bucket.userData.transparentFaceIds = faceIds;
+  });
+  for (; bucketIndex < state.buckets.length; bucketIndex++) {
+    const bucket = state.buckets[bucketIndex]!;
+    bucket.visible = false;
+    bucket.geometry.setDrawRange(0, 0);
+    bucket.userData.transparentFaceIds = [];
+  }
   return 1;
 }
 
