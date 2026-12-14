@@ -130,3 +130,24 @@ Roblox (diverifikasi `Instance.new` via Lune).
   destroy, batch reparent+Ref sinyal, AbsoluteSize layout);
   suite 358/358. Screenshot
   `~/workspace/roblox/v9-hud/v9-fix1-spike.png` diinspeksi.
+
+## Fix loop 2 (Dot PR#47 88/100)
+
+- **Alokasi hanya create (P2)**: delta untuk replica yang
+  hilang di client (di-destroy LocalScript) diabaikan di semua
+  fase, tidak dialokasi jadi orphan tanpa class/parent.
+  Semantik dipilih: destroy lokal tetap berlaku (tanpa resync
+  diam-diam) sampai server remove + create id baru; entry lain
+  dalam batch yang sama tetap diterapkan.
+- **Pending Ref lintas batch (P2)**:
+  `replicationState.pendingRefs` per record+kind+field
+  (property + atribut). Target belum tereplikasi -> field nil
+  (bukan target lama basi); resolve + sinyal saat target tiba
+  di batch mana pun. Gugur saat field di-reassign (termasuk
+  Ref nil/resolved) atau record/target di-remove. Batas:
+  target yang dibuat+di-assign+di-destroy sebelum pernah
+  tereplikasi tidak mengirim remove, pending-nya tinggal
+  sampai reassign (id tidak pernah dipakai ulang).
+- Tes hud-parity +3 (delta replica hilang, pending lintas
+  batch nil->resolve+sinyal, pending gugur reassign);
+  suite 361/361.

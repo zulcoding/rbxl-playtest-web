@@ -727,3 +727,132 @@ describe('V9 fix loop1 Dot PR47', () => {
     expect(records).toContainEqual(['scroll', 100, 50]);
   });
 });
+
+describe('V9 fix loop2 Dot PR47', () => {
+  it('delta replica yang di-destroy lokal diabaikan, tidak dialokasi ulang', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.server.run(`
+      local label = Instance.new("TextLabel")
+      label.Name = "LocalGone"
+      label.Text = "A"
+      label.Parent = game:GetService("Players"):GetPlayers()[1].PlayerGui
+    `, 'v9-missing-create');
+    await ctx.step(1 / 60);
+    await ctx.client.run(`
+      game:GetService("Players").LocalPlayer.PlayerGui.LocalGone:Destroy()
+    `, 'v9-missing-destroy-local');
+    await ctx.step(1 / 60);
+    // Delta Text tanpa metadata create: replica hilang di client.
+    await ctx.server.run(`
+      local gui = game:GetService("Players"):GetPlayers()[1].PlayerGui
+      gui.LocalGone.Text = "B"
+      local other = Instance.new("TextLabel")
+      other.Name = "OtherLabel"
+      other.Parent = gui
+    `, 'v9-missing-delta');
+    await ctx.step(1 / 60);
+    // Reparent sesudahnya juga tidak boleh menghidupkan orphan.
+    await ctx.server.run(`
+      game:GetService("Players"):GetPlayers()[1].PlayerGui
+        .LocalGone.Parent = workspace
+    `, 'v9-missing-reparent');
+    await ctx.step(1 / 60);
+    await ctx.client.run(`
+      record("missing-replica",
+        game:GetService("Players").LocalPlayer.PlayerGui
+          :FindFirstChild("LocalGone") == nil,
+        workspace:FindFirstChild("LocalGone") == nil,
+        game:GetService("Players").LocalPlayer.PlayerGui
+          :FindFirstChild("OtherLabel") ~= nil)
+    `, 'v9-missing-check');
+    await ctx.step(1 / 60);
+    expect(records).toContainEqual(['missing-replica', true, true, true]);
+  });
+
+  it('pending Ref lintas batch: target belum tereplikasi -> nil, lalu resolve + sinyal', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.server.run(`
+      local holder = Instance.new("ObjectValue")
+      holder.Name = "RefHolder"
+      holder.Parent = workspace
+      local a = Instance.new("Part")
+      a.Name = "TargetA"
+      a.Parent = workspace
+      holder.Value = a
+    `, 'v9-pending-create');
+    await ctx.step(1 / 60);
+    await ctx.client.run(`
+      local holder = workspace.RefHolder
+      holder:GetPropertyChangedSignal("Value"):Connect(function()
+        record("pending-signal", holder.Value and holder.Value.Name)
+      end)
+      record("pending-init", holder.Value and holder.Value.Name)
+    `, 'v9-pending-connect');
+    await ctx.step(1 / 60);
+    // B ada di ServerStorage (belum tereplikasi): Value tidak
+    // boleh tetap menunjuk A basi.
+    await ctx.server.run(`
+      local b = Instance.new("Part")
+      b.Name = "TargetB"
+      b.Parent = game:GetService("ServerStorage")
+      workspace.RefHolder.Value = b
+    `, 'v9-pending-assign');
+    await ctx.step(1 / 60);
+    await ctx.client.run(`
+      record("pending-wait",
+        workspace.RefHolder.Value and workspace.RefHolder.Value.Name)
+    `, 'v9-pending-wait');
+    await ctx.step(1 / 60);
+    // Batch berikutnya B tereplikasi: pending lama resolve.
+    await ctx.server.run(`
+      game:GetService("ServerStorage").TargetB.Parent = workspace
+    `, 'v9-pending-replicate');
+    await ctx.step(1 / 60);
+    await ctx.client.run(`
+      record("pending-done",
+        workspace.RefHolder.Value and workspace.RefHolder.Value.Name)
+    `, 'v9-pending-check');
+    await ctx.step(1 / 60);
+    expect(records).toContainEqual(['pending-init', 'TargetA']);
+    expect(records).toContainEqual(['pending-wait', null]);
+    expect(records).toContainEqual(['pending-done', 'TargetB']);
+    expect(records).toContainEqual(['pending-signal', 'TargetB']);
+  });
+
+  it('pending Ref gugur saat reassign: target lama tereplikasi belakangan tidak menimpa', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.server.run(`
+      local holder = Instance.new("ObjectValue")
+      holder.Name = "RefHolder2"
+      holder.Parent = workspace
+      local a = Instance.new("Part")
+      a.Name = "KeepA"
+      a.Parent = workspace
+      holder.Value = a
+      local c = Instance.new("Part")
+      c.Name = "LateC"
+      c.Parent = game:GetService("ServerStorage")
+      holder.Value = c
+    `, 'v9-pending2-assign');
+    await ctx.step(1 / 60);
+    // Reassign ke A sebelum C tereplikasi: pending C gugur.
+    await ctx.server.run(`
+      workspace.RefHolder2.Value = workspace.KeepA
+    `, 'v9-pending2-reassign');
+    await ctx.step(1 / 60);
+    await ctx.server.run(`
+      game:GetService("ServerStorage").LateC.Parent = workspace
+    `, 'v9-pending2-replicate');
+    await ctx.step(1 / 60);
+    await ctx.client.run(`
+      record("pending-reassign",
+        workspace.RefHolder2.Value and workspace.RefHolder2.Value.Name,
+        workspace:FindFirstChild("LateC") ~= nil)
+    `, 'v9-pending2-check');
+    await ctx.step(1 / 60);
+    expect(records).toContainEqual(['pending-reassign', 'KeepA', true]);
+  });
+});

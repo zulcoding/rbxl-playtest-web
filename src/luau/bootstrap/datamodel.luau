@@ -1479,7 +1479,12 @@ local proxyToRecord = {}
 -- instance pertama kali tereplikasi (create), sesudahnya delta
 -- saja — state lokal client (Visible disembunyikan LocalScript,
 -- atribut/tag lokal) tidak ditimpa update server yang tak terkait.
-local replicationState = { set = {}, order = {}, ids = {}, deltas = {} }
+local replicationState = {
+	set = {}, order = {}, ids = {}, deltas = {},
+	-- Ref belum ter-resolve lintas batch (fix loop2 Dot PR#47
+	-- P2): kunci recordId+kind+field -> {record,key,id,kind}.
+	pendingRefs = {},
+}
 function replicationState.mark(record, kind, key)
 	if CONTEXT_NAME ~= "server" then return end
 	local delta = replicationState.deltas[record]
@@ -5248,15 +5253,24 @@ end
 
 -- Terapkan entry replikasi di client berfase (fix loop1 Dot
 -- PR#47 P2): (1) alokasi record baru, (2) name/property/atribut/
--- tag delta dengan sinyal seperti mutasi lokal (Ref belum
--- ter-resolve ditunda, tidak ditulis nil dulu), (3) reparent
+-- tag delta dengan sinyal seperti mutasi lokal, (3) reparent
 -- urut kedalaman akhir — descendant yang pindah keluar parent
 -- yang akan di-remove selamat, (4) resolve Ref tertunda dengan
 -- sinyal property, (5) remove/destroy terakhir.
+-- Fix loop2 Dot PR#47 P2: alokasi HANYA entry.create — delta
+-- untuk replica yang hilang di client (di-destroy LocalScript)
+-- diabaikan, bukan dialokasi jadi orphan tanpa class/parent;
+-- destroy lokal tetap berlaku sampai server remove+create id
+-- baru. Ref yang targetnya belum tereplikasi disimpan di
+-- replicationState.pendingRefs lintas batch (nilai field jadi
+-- nil, bukan target lama basi), gugur saat field di-reassign
+-- atau record/target di-remove, resolve saat target tiba.
 function replicationState.apply(json)
 	local entries = stripJsonMarkers(jsonDecode(json))
 	local applied = 0
-	local pendingRefs = {}
+	local function pendingKey(record, kind, key)
+		return record.id .. "\0" .. kind .. "\0" .. key
+	end
 	local function decodeValue(encoded)
 		if type(encoded) == "table" and encoded.__nil then
 			return nil, true
@@ -5289,10 +5303,12 @@ function replicationState.apply(json)
 			firePropertyChanged(record, key, value)
 		end
 	end
-	-- Fase 1: alokasi.
+	-- Fase 1: alokasi hanya untuk create (delta replica hilang
+	-- diabaikan di semua fase: record nil).
 	local allocated = {}
 	for _, entry in entries do
-		if not entry.remove and recordsById[entry.id] == nil then
+		if entry.create and entry.className ~= nil
+			and recordsById[entry.id] == nil then
 			allocated[entry.id] = newRecord(
 				entry.id, entry.className, entry.name or entry.id)
 		end
@@ -5312,19 +5328,38 @@ function replicationState.apply(json)
 				end
 				for key, encoded in entry.props or {} do
 					local value, unresolved = decodeValue(encoded)
+					local pKey = pendingKey(record, "prop", key)
 					if unresolved and type(encoded) == "table"
 						and encoded["$type"] == "Ref"
 						and encoded.value ~= nil then
-						table.insert(pendingRefs, {
+						replicationState.pendingRefs[pKey] = {
 							record = record, key = key,
-							id = encoded.value, isNew = isNew,
-						})
+							id = encoded.value, kind = "prop",
+						}
+						-- Target belum tiba: nil, bukan target
+						-- lama basi (sinyal bila berubah).
+						writeProperty(record, key, nil, isNew)
 					else
+						-- Reassign (termasuk Ref nil/resolved)
+						-- menggugurkan pending lama field ini.
+						replicationState.pendingRefs[pKey] = nil
 						writeProperty(record, key, value, isNew)
 					end
 				end
 				for key, encoded in entry.attributes or {} do
-					local value = decodeValue(encoded)
+					local value, unresolved = decodeValue(encoded)
+					local pKey = pendingKey(record, "attr", key)
+					if unresolved and type(encoded) == "table"
+						and encoded["$type"] == "Ref"
+						and encoded.value ~= nil then
+						replicationState.pendingRefs[pKey] = {
+							record = record, key = key,
+							id = encoded.value, kind = "attr",
+						}
+						value = nil
+					else
+						replicationState.pendingRefs[pKey] = nil
+					end
 					if record.attributes[key] ~= value then
 						record.attributes[key] = value
 						if not isNew then
@@ -5411,17 +5446,43 @@ function replicationState.apply(json)
 			end
 		end
 	end
-	-- Fase 4: Ref tertunda dengan sinyal (bukan tulis langsung).
-	for _, pending in pendingRefs do
+	-- Fase 4: Ref tertunda (batch ini + sisa batch sebelumnya)
+	-- dengan sinyal; yang targetnya belum tiba tetap pending.
+	for pKey, pending in replicationState.pendingRefs do
 		local target = recordsById[pending.id]
-		if target ~= nil and not pending.record.destroyed then
-			writeProperty(pending.record, pending.key,
-				target.proxy, pending.isNew)
+		if pending.record.destroyed then
+			replicationState.pendingRefs[pKey] = nil
+		elseif target ~= nil and not target.destroyed then
+			replicationState.pendingRefs[pKey] = nil
+			if pending.kind == "attr" then
+				if pending.record.attributes[pending.key]
+					~= target.proxy then
+					pending.record.attributes[pending.key] =
+						target.proxy
+					fireSignal(pending.record,
+						"AttributeChanged", pending.key)
+					local signal =
+						pending.record.attrSignals[pending.key]
+					if signal ~= nil then
+						signal:Fire(target.proxy)
+					end
+				end
+			else
+				writeProperty(pending.record, pending.key,
+					target.proxy, false)
+			end
 		end
 	end
-	-- Fase 5: remove terakhir.
+	-- Fase 5: remove terakhir; pending milik record yang
+	-- di-remove atau menarget id yang di-remove ikut gugur.
 	for _, entry in entries do
 		if entry.remove then
+			for pKey, pending in replicationState.pendingRefs do
+				if pending.record.id == entry.id
+					or pending.id == entry.id then
+					replicationState.pendingRefs[pKey] = nil
+				end
+			end
 			local record = recordsById[entry.id]
 			if record ~= nil and not record.destroyed then
 				destroyRecord(record)

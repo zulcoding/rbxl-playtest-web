@@ -29,6 +29,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   alokasi/property/reparent/Ref-sinyal/remove, AbsoluteSize/
   Position Luau sinkron layout DomHud (padding/list/grid/
   AutomaticSize/constraint/ScrollingFrame). Tes +4, suite 358.
+  Fix loop 2 Dot PR#47: alokasi replica hanya entry create
+  (delta replica yang di-destroy lokal diabaikan), pending Ref
+  lintas batch (target belum tereplikasi = nil, resolve+sinyal
+  saat tiba, gugur saat reassign/remove). Tes +3, suite 361.
 - V8 paritas BillboardGui/SurfaceGui (ADR-0027, issue #41,
   P0 ss-compare): skala perspektif sejati (Size scale=stud,
   offset penuh <=25 stud lalu atenuasi), fade MaxDistance +
