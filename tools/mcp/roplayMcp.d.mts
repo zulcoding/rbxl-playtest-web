@@ -4,6 +4,8 @@ export const MCP_PROTOCOL_VERSIONS: string[];
 export const CAPTURE_DEFAULT: { width: number; height: number; quality: number };
 export const CAPTURE_HI_RES: { width: number; height: number; quality: number };
 export const IMAGE_CONTRACT_VERSION: number;
+export function typedPosition(inst: unknown): number[] | null;
+export function typedExtents(inst: unknown): number[];
 export interface ImageMetadata {
   schemaVersion: number; mimeType: string; width: number; height: number;
   byteSize: number; sha256: string; place: string | null;

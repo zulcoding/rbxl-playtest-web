@@ -46,6 +46,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- RoPlay Pilot3 canary and Sweep33 exact-ID manifests, bundle hash pinning,
+  and a local MCP pilot runner with structured verdict and contact sheet
+  (ADR-0035).
 - Kontrak metadata gambar MCP v1 (ADR-0034, Gemini 62 Step 1–2):
   `ping_image`/`capture`/`capture_batch` menyertakan
   `structuredContent.image` (schemaVersion, mimeType, width/height,
