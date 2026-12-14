@@ -20,6 +20,10 @@ import {
 } from './roplayMcp.mjs';
 
 const args = process.argv.slice(2);
+const envMs = (name) => {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? value : undefined;
+};
 const opts = {
   http: false, host: '127.0.0.1', port: 8790,
   bundleDir: process.env.ROPLAY_MCP_BUNDLE_DIR ?? null,
@@ -30,6 +34,10 @@ const opts = {
   staticDir: process.env.ROPLAY_MCP_STATIC_DIR ?? 'dist',
   outputDir: process.env.ROPLAY_MCP_OUTPUT_DIR ?? '.roplay-mcp/captures',
   chromiumPath: process.env.ROPLAY_MCP_CHROMIUM ?? null,
+  // Host deploy SwiftShader lambat: capture deadline bisa dinaikkan
+  // operator tanpa ubah kode (default service 120 detik).
+  captureTimeoutMs: envMs('ROPLAY_MCP_CAPTURE_TIMEOUT_MS'),
+  cdpTimeoutMs: envMs('ROPLAY_MCP_CDP_TIMEOUT_MS'),
 };
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];

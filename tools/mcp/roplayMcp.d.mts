@@ -42,8 +42,12 @@ export class CdpClient {
   closed: boolean;
   send(
     method: string, params?: Record<string, unknown>, timeoutMs?: number,
+    options?: { fatalTimeout?: boolean },
   ): Promise<Record<string, unknown>>;
-  evaluate(expression: string, timeoutMs?: number): Promise<unknown>;
+  evaluate(
+    expression: string, timeoutMs?: number,
+    options?: { fatalTimeout?: boolean },
+  ): Promise<unknown>;
   close(): void;
 }
 
