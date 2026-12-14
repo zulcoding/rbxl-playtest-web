@@ -325,7 +325,7 @@ describe('material proxy', () => {
       new THREE.Color(MATERIAL_PROXIES.Brick!.tint), [0.5, 0.25, 0.125]);
     const expected = rawLin.clone().multiply(tintLin).multiplyScalar(1 / meanLin);
     const slot = new THREE.Color();
-    ref.mesh.getColorAt(ref.index, slot);
+    (ref.mesh as THREE.InstancedMesh).getColorAt(ref.index, slot);
     expect(slot.r).toBeCloseTo(expected.r, 6);
     expect(slot.g).toBeCloseTo(expected.g, 6);
     expect(slot.b).toBeCloseTo(expected.b, 6);
@@ -594,6 +594,11 @@ describe('T11 instancing + offset-bundle centering', () => {
     let slots = 0;
     built.scene.traverse((o) => {
       if (o instanceof THREE.InstancedMesh) { instancedMeshes++; slots += o.count; }
+      // Part transparan: satu mesh tergabung (urutan global),
+      // dihitung sebagai satu grup + entri-entrinya.
+      const merged = o.userData.transparentMerged as
+        { entries: unknown[] } | undefined;
+      if (merged) { instancedMeshes++; slots += merged.entries.length; }
     });
     expect(instancedMeshes).toBe(r.instancedGroups);
     expect(slots).toBe(600);
@@ -621,16 +626,16 @@ describe('T11 instancing + offset-bundle centering', () => {
     expect(applied).toBe(1);
     expect(handle.position.toArray()).toEqual([950, 30, -60]);
     const m = new THREE.Matrix4();
-    ref.mesh.getMatrixAt(ref.index, m);
+    (ref.mesh as THREE.InstancedMesh).getMatrixAt(ref.index, m);
     expect(new THREE.Vector3().setFromMatrixPosition(m).toArray()).toEqual([950, 30, -60]);
     const c = new THREE.Color();
-    ref.mesh.getColorAt(ref.index, c);
+    (ref.mesh as THREE.InstancedMesh).getColorAt(ref.index, c);
     expect(c.g).toBeGreaterThan(c.r);
     expect(c.g).toBeGreaterThan(c.b);
     // Sibling slot untouched.
     const other = built.objectsById.get('game/b')!.userData.instancedRef as InstancedRef;
     const m2 = new THREE.Matrix4();
-    other.mesh.getMatrixAt(other.index, m2);
+    (other.mesh as THREE.InstancedMesh).getMatrixAt(other.index, m2);
     expect(new THREE.Vector3().setFromMatrixPosition(m2).x).toBe(904);
 
     const appliedDestroy = applyDirtyToScene(built.scene, built.objectsById, [
@@ -638,7 +643,7 @@ describe('T11 instancing + offset-bundle centering', () => {
     ]);
     expect(appliedDestroy).toBe(1);
     expect(built.objectsById.has('game/a')).toBe(false);
-    ref.mesh.getMatrixAt(ref.index, m);
+    (ref.mesh as THREE.InstancedMesh).getMatrixAt(ref.index, m);
     expect(new THREE.Vector3().setFromMatrixScale(m).length()).toBe(0); // hidden slot
     expect(ref.mesh.parent).toBe(built.scene); // group survives for siblings
   });
@@ -666,7 +671,7 @@ describe('T11 instancing + offset-bundle centering', () => {
     expect(material.opacity).toBeCloseTo(0.75);
     expect(material.transparent).toBe(true);
     const m = new THREE.Matrix4();
-    ref.mesh.getMatrixAt(ref.index, m);
+    (ref.mesh as THREE.InstancedMesh).getMatrixAt(ref.index, m);
     expect(new THREE.Vector3().setFromMatrixScale(m).length()).toBe(0); // slot hidden
   });
 
@@ -1182,17 +1187,17 @@ describe('T11 instancing + offset-bundle centering', () => {
     const refB = built.objectsById.get('game/b')!.userData.instancedRef as InstancedRef;
     expect(refA.mesh).not.toBe(refB.mesh);
     expect(refA.mesh.frustumCulled).toBe(true);
-    expect(refA.mesh.boundingSphere).not.toBeNull();
+    expect((refA.mesh as THREE.InstancedMesh).boundingSphere).not.toBeNull();
   });
 
   it('V1: dirty move jauh memperluas boundingSphere chunk', () => {
     const built = buildScene(mkBundle([part('game/a', 'A', [0, 10, 0])]));
     const ref = built.objectsById.get('game/a')!.userData.instancedRef as InstancedRef;
-    const before = ref.mesh.boundingSphere!.radius;
+    const before = (ref.mesh as THREE.InstancedMesh).boundingSphere!.radius;
     applyDirtyToScene(built.scene, built.objectsById, [
       dirty('game/a', { CFrame: { position: [800, 10, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } }, ['CFrame']),
     ]);
-    expect(ref.mesh.boundingSphere!.radius).toBeGreaterThan(before + 700);
+    expect((ref.mesh as THREE.InstancedMesh).boundingSphere!.radius).toBeGreaterThan(before + 700);
   });
 
   it('V1: distance culling part kecil >150, histeresis, bentuk utuh saat kembali', () => {
@@ -1207,12 +1212,12 @@ describe('T11 instancing + offset-bundle centering', () => {
     const handle = built.objectsById.get('game/small')!;
     const ref = handle.userData.instancedRef as InstancedRef;
     const m = new THREE.Matrix4();
-    ref.mesh.getMatrixAt(ref.index, m);
+    (ref.mesh as THREE.InstancedMesh).getMatrixAt(ref.index, m);
     expect(new THREE.Vector3().setFromMatrixScale(m).length()).toBe(0);
     // Histeresis: 145 stud masih culled, 100 tampil lagi skala utuh.
     expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(55, 10, 0))).toBe(1);
     expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(100, 10, 0))).toBe(0);
-    ref.mesh.getMatrixAt(ref.index, m);
+    (ref.mesh as THREE.InstancedMesh).getMatrixAt(ref.index, m);
     expect(new THREE.Vector3().setFromMatrixScale(m).toArray()).toEqual([1, 1, 1]);
     // Part besar tidak pernah jadi kandidat.
     expect(built.objectsById.get('game/big')!.userData.distanceCullCandidate).toBeUndefined();
@@ -1228,10 +1233,10 @@ describe('T11 instancing + offset-bundle centering', () => {
     const handle = built.objectsById.get('game/s')!;
     const ref = handle.userData.instancedRef as InstancedRef;
     const m = new THREE.Matrix4();
-    ref.mesh.getMatrixAt(ref.index, m);
+    (ref.mesh as THREE.InstancedMesh).getMatrixAt(ref.index, m);
     expect(new THREE.Vector3().setFromMatrixScale(m).length()).toBe(0);
     expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(200, 10, 0))).toBe(0);
-    ref.mesh.getMatrixAt(ref.index, m);
+    (ref.mesh as THREE.InstancedMesh).getMatrixAt(ref.index, m);
     expect(new THREE.Vector3().setFromMatrixPosition(m).toArray()).toEqual([210, 12, 5]);
   });
 
@@ -1249,7 +1254,7 @@ describe('T11 instancing + offset-bundle centering', () => {
     // Kamera mendekat ke posisi lama: slot tidak boleh hidup lagi.
     expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(200, 10, 0))).toBe(0);
     const m = new THREE.Matrix4();
-    ref.mesh.getMatrixAt(ref.index, m);
+    (ref.mesh as THREE.InstancedMesh).getMatrixAt(ref.index, m);
     expect(new THREE.Vector3().setFromMatrixScale(m).length()).toBe(0);
   });
 
@@ -1269,7 +1274,7 @@ describe('T11 instancing + offset-bundle centering', () => {
     expect(handle.userData.instancedRef).toBeUndefined();
     expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(200, 10, 0))).toBe(0);
     const m = new THREE.Matrix4();
-    ref.mesh.getMatrixAt(ref.index, m);
+    (ref.mesh as THREE.InstancedMesh).getMatrixAt(ref.index, m);
     expect(new THREE.Vector3().setFromMatrixScale(m).length()).toBe(0);
   });
 
@@ -1286,7 +1291,7 @@ describe('T11 instancing + offset-bundle centering', () => {
     expect(handle.userData.distanceCulled).toBe(false);
     const ref = handle.userData.instancedRef as InstancedRef;
     const m = new THREE.Matrix4();
-    ref.mesh.getMatrixAt(ref.index, m);
+    (ref.mesh as THREE.InstancedMesh).getMatrixAt(ref.index, m);
     expect(new THREE.Vector3().setFromMatrixPosition(m).toArray()).toEqual([10, 10, 0]);
     expect(new THREE.Vector3().setFromMatrixScale(m).toArray()).toEqual([1, 1, 1]);
   });
@@ -1303,11 +1308,11 @@ describe('T11 instancing + offset-bundle centering', () => {
     expect(handle.userData.distanceCulled).toBe(false);
     const ref = handle.userData.instancedRef as InstancedRef;
     const m = new THREE.Matrix4();
-    ref.mesh.getMatrixAt(ref.index, m);
+    (ref.mesh as THREE.InstancedMesh).getMatrixAt(ref.index, m);
     expect(new THREE.Vector3().setFromMatrixScale(m).toArray()).toEqual([4, 4, 4]);
     // Kamera jauh pun tidak men-cull lagi: bukan part kecil.
     expect(updateDistanceCulling(built.distanceCullHandles, new THREE.Vector3(0, 10, 0))).toBe(0);
-    ref.mesh.getMatrixAt(ref.index, m);
+    (ref.mesh as THREE.InstancedMesh).getMatrixAt(ref.index, m);
     expect(new THREE.Vector3().setFromMatrixScale(m).toArray()).toEqual([4, 4, 4]);
   });
 
@@ -1317,7 +1322,7 @@ describe('T11 instancing + offset-bundle centering', () => {
       part('game/w', 'W', [0, 10, 0], big, 'WedgePart'),
     ]));
     const ref = built.objectsById.get('game/w')!.userData.instancedRef as InstancedRef;
-    const sphere = ref.mesh.boundingSphere!;
+    const sphere = (ref.mesh as THREE.InstancedMesh).boundingSphere!;
     // Sphere awal dari geometri exact-Size menampung sudut wedge.
     expect(sphere.center.distanceTo(new THREE.Vector3(50, 20, 50)))
       .toBeLessThanOrEqual(sphere.radius + 1e-3);

@@ -92,7 +92,7 @@ export interface BatchMaterialSet {
  * Three; sampling aslinya diganti shader atlas per-instance.
  */
 export interface BatchContext {
-  material: (transparent: boolean, count: number) => BatchMaterialSet;
+  material: (transparent: boolean, count: number, vertexColors?: boolean) => BatchMaterialSet;
   /** Tekstur milik konteks scene ini (atlas + dummy), untuk dispose. */
   textures: readonly THREE.Texture[];
   /** Lepas atlas/dummy tepat sekali; aman dipanggil ulang. */
@@ -116,8 +116,8 @@ export function createBatchContext(
   const textures = [colorAtlas.texture, bumpAtlas.texture, dummyTexture];
   let disposed = false;
   return {
-    material: (transparent, count) =>
-      createBatchMaterial(colorAtlas, bumpAtlas, dummyTexture, transparent, count),
+    material: (transparent, count, vertexColors = false) =>
+      createBatchMaterial(colorAtlas, bumpAtlas, dummyTexture, transparent, count, vertexColors),
     textures,
     dispose: () => {
       if (disposed) return;
@@ -133,6 +133,7 @@ function createBatchMaterial(
   dummyTexture: THREE.Texture,
   transparent: boolean,
   count: number,
+  vertexColors = false,
 ): BatchMaterialSet {
 
   const material = new THREE.MeshStandardMaterial({
@@ -147,6 +148,9 @@ function createBatchMaterial(
     emissiveMap: dummyTexture,
     emissive: 0xffffff,
     emissiveIntensity: 1,
+    // Mesh transparan tergabung (fix loop 2): warna per-vertex,
+    // bukan instanceColor; atribut batch tetap per-vertex.
+    vertexColors,
   });
   material.onBeforeCompile = (shader) => {
     shader.uniforms.batchColorAtlas = { value: colorAtlas.texture };
@@ -198,7 +202,8 @@ function createBatchMaterial(
               vBatchEmissive.a)).rgb;
         }`);
   };
-  material.customProgramCacheKey = () => 'roplay-batch-v12';
+  material.customProgramCacheKey = () =>
+    vertexColors ? 'roplay-batch-v12-merged' : 'roplay-batch-v12';
 
   return {
     material,

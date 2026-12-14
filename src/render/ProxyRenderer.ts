@@ -401,6 +401,15 @@ export class ProxyRenderer {
         if (id) return id;
         continue;
       }
+      // Mesh transparan tergabung: segitiga -> instanceId lewat
+      // faceIds yang mengikuti urutan gambar global.
+      const merged = obj.userData.transparentMerged as
+        { faceIds: string[] } | undefined;
+      if (merged && hit.faceIndex !== undefined && hit.faceIndex !== null) {
+        const id = merged.faceIds[hit.faceIndex];
+        if (id) return id;
+        continue;
+      }
       while (obj) {
         const id = obj.userData.instanceId as string | undefined;
         if (id) return id;
@@ -709,9 +718,11 @@ export class ProxyRenderer {
       this.lastCullCameraPos.copy(this.camera.position);
       this.distanceCulled = updateDistanceCulling(this.distanceCullHandles, this.camera.position);
     }
-    // Slot transparan jauh->dekat sebelum blend (no-op bila urutan
-    // sudah benar); centroid batch memberi sorting antar-batch.
-    sortTransparentInstances(this.scene, this.objectsById, this.camera.position);
+    // Entri transparan global jauh->dekat ruang pandang sebelum
+    // blend (no-op bila urutan sudah benar).
+    sortTransparentInstances(
+      this.scene, this.objectsById, this.camera.position,
+      this.camera.getWorldDirection(new THREE.Vector3()));
     this.renderer.render(this.scene, this.camera);
   }
 

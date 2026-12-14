@@ -67,9 +67,17 @@ describe('V12 batching drawCalls', () => {
     const ref = built.objectsById.get('game/p0')!.userData
       .instancedRef as InstancedRef;
     expect(ref.shapeScale.toArray()).toEqual([2, 1, 3]);
-    const m = new THREE.Matrix4();
-    ref.mesh.getMatrixAt(ref.index, m);
-    expect(new THREE.Vector3().setFromMatrixScale(m).toArray())
+    // p0 transparan: masuk mesh tergabung, extents vertex = Size.
+    const entry = ref.merged!.entry;
+    const pos = ref.merged!.state.mesh.geometry
+      .getAttribute('position') as THREE.BufferAttribute;
+    const box = new THREE.Box3();
+    const v = new THREE.Vector3();
+    for (let i = 0; i < entry.vertexCount; i++) {
+      v.fromBufferAttribute(pos, entry.vertexStart + i);
+      box.expandByPoint(v);
+    }
+    expect(box.getSize(new THREE.Vector3()).toArray())
       .toEqual([2, 1, 3]);
   });
 
@@ -105,7 +113,7 @@ describe('V12 batching drawCalls', () => {
 });
 
 describe('V12 fix Dot PR51', () => {
-  it('batch transparan jangkar centroid + slot jauh->dekat dua sisi kamera', () => {
+  it('mesh transparan tergabung: urutan global dua sisi kamera', () => {
     const built = buildScene(bundle([
       part('game/near', [0, 10, 0], { Material: mat('Glass'), Transparency: 0.3 }),
       part('game/far', [0, 10, 40], { Material: mat('Glass'), Transparency: 0.6 }),
@@ -115,27 +123,128 @@ describe('V12 fix Dot PR51', () => {
     const farRef = built.objectsById.get('game/far')!.userData
       .instancedRef as InstancedRef;
     expect(nearRef.mesh).toBe(farRef.mesh);
-    // Jangkar centroid, bukan origin: sorting antar-batch Three
-    // membaca posisi objek ini.
+    expect(nearRef.mesh).not.toBeInstanceOf(THREE.InstancedMesh);
+    // Jangkar centroid, bukan origin: sorting Three terhadap objek
+    // transparan individu membaca posisi objek ini.
     expect(nearRef.mesh.position.toArray()).toEqual([0, 10, 20]);
-    // Kamera di -Z: far (z40) digambar dulu, near terakhir.
+    const state = nearRef.merged!.state;
+    const drawIds = () => state.order.map((i) => state.entries[i]!.id);
+    // Kamera di -Z memandang +Z: far digambar dulu, near terakhir.
     expect(sortTransparentInstances(
-      built.scene, built.objectsById, new THREE.Vector3(0, 10, -50))).toBe(1);
-    expect(nearRef.mesh.userData.instanceIds).toEqual(['game/far', 'game/near']);
-    expect(farRef.index).toBe(0);
-    expect(nearRef.index).toBe(1);
-    // Atribut opacity mengikuti slotnya (far 0.4, near 0.7).
-    expect(nearRef.batch!.attributes.params.getZ(0)).toBeCloseTo(0.4);
-    expect(nearRef.batch!.attributes.params.getZ(1)).toBeCloseTo(0.7);
-    // Kamera pindah sisi +Z: urutan berbalik, ref ikut.
-    expect(sortTransparentInstances(
-      built.scene, built.objectsById, new THREE.Vector3(0, 10, 90))).toBe(1);
-    expect(nearRef.mesh.userData.instanceIds).toEqual(['game/near', 'game/far']);
+      built.scene, built.objectsById, new THREE.Vector3(0, 10, -50),
+      new THREE.Vector3(0, 0, 1))).toBe(1);
+    expect(drawIds()).toEqual(['game/far', 'game/near']);
+    expect(state.faceIds[0]).toBe('game/far');
+    expect(state.faceIds[state.faceIds.length - 1]).toBe('game/near');
+    // Indeks entri stabil (dirty/picking tidak ikut permutasi);
+    // opacity per-vertex mengikuti entrinya (far 0.4, near 0.7).
     expect(nearRef.index).toBe(0);
     expect(farRef.index).toBe(1);
+    const params = state.mesh.geometry
+      .getAttribute('instanceBatchParams') as THREE.BufferAttribute;
+    expect(params.getZ(farRef.merged!.entry.vertexStart)).toBeCloseTo(0.4);
+    expect(params.getZ(nearRef.merged!.entry.vertexStart)).toBeCloseTo(0.7);
+    // Kamera pindah sisi +Z memandang -Z: urutan berbalik.
+    expect(sortTransparentInstances(
+      built.scene, built.objectsById, new THREE.Vector3(0, 10, 90),
+      new THREE.Vector3(0, 0, -1))).toBe(1);
+    expect(drawIds()).toEqual(['game/near', 'game/far']);
     // Urutan sudah benar: no-op.
     expect(sortTransparentInstances(
-      built.scene, built.objectsById, new THREE.Vector3(0, 10, 90))).toBe(0);
+      built.scene, built.objectsById, new THREE.Vector3(0, 10, 90),
+      new THREE.Vector3(0, 0, -1))).toBe(0);
+  });
+
+  it('urutan transparan global antar-grup di kamera miring + ruang pandang', () => {
+    // Empat kind/castShadow berbeda sepanjang sinar kamera miring:
+    // batch per grup lama tidak bisa menyisip urutan ini.
+    const shape = (name: string) => ({
+      Shape: { $type: 'Enum', value: { enum: 'PartType', name } },
+    });
+    const built = buildScene(bundle([
+      part('game/block-near', [21, 10, -29],
+        { Material: mat('Glass'), Transparency: 0.3, CastShadow: true }),
+      part('game/ball-far', [64, 10, 14],
+        { Material: mat('Glass'), Transparency: 0.3, ...shape('Ball') }),
+      part('game/cyl-mid', [42, 10, -8],
+        { Material: mat('Glass'), Transparency: 0.3, CastShadow: false, ...shape('Cylinder') }),
+      part('game/wedge-mid', [32, 10, -18],
+        { Material: mat('Glass'), Transparency: 0.3 }, 'WedgePart'),
+    ]));
+    const ref = built.objectsById.get('game/block-near')!.userData
+      .instancedRef as InstancedRef;
+    const state = ref.merged!.state;
+    expect(state.entries).toHaveLength(4);
+    // Satu mesh transparan untuk semua grup.
+    let mergedMeshes = 0;
+    built.scene.traverse((o) => {
+      if (o.userData.transparentMerged) mergedMeshes++;
+    });
+    expect(mergedMeshes).toBe(1);
+    sortTransparentInstances(
+      built.scene, built.objectsById, new THREE.Vector3(0, 10, -50),
+      new THREE.Vector3(1, 0, 1));
+    expect(state.order.map((i) => state.entries[i]!.id)).toEqual([
+      'game/ball-far', 'game/cyl-mid', 'game/wedge-mid', 'game/block-near',
+    ]);
+
+    // Ruang pandang, bukan Euclidean: A jauh menyamping (Euclidean
+    // 100, kedalaman pandang 0) digambar SESUDAH B di depan kamera
+    // (Euclidean 30, kedalaman 30).
+    const view = buildScene(bundle([
+      part('game/side', [100, 10, 0], { Material: mat('Glass'), Transparency: 0.3 }),
+      part('game/front', [0, 10, 30], { Material: mat('Glass'), Transparency: 0.3 }),
+    ]));
+    const viewRef = view.objectsById.get('game/side')!.userData
+      .instancedRef as InstancedRef;
+    sortTransparentInstances(
+      view.scene, view.objectsById, new THREE.Vector3(0, 10, 0),
+      new THREE.Vector3(0, 0, 1));
+    expect(viewRef.merged!.state.order
+      .map((i) => viewRef.merged!.state.entries[i]!.id))
+      .toEqual(['game/front', 'game/side']);
+  });
+
+  it('dirty move/color/opacity + destroy entri tergabung', () => {
+    const built = buildScene(bundle([
+      part('game/glass', [0, 10, 0],
+        { Material: mat('Glass'), Transparency: 0.3, Color: col(1, 0, 0) }),
+      part('game/glass2', [8, 10, 0],
+        { Material: mat('Glass'), Transparency: 0.3 }),
+    ]));
+    const ref = built.objectsById.get('game/glass')!.userData
+      .instancedRef as InstancedRef;
+    const entry = ref.merged!.entry;
+    const dirty = (props: Record<string, unknown>, changed: string[]) => ({
+      id: 'game/glass', className: 'Part', name: 'glass', parentId: null,
+      destroyed: false, characterPart: false, inWorkspace: true,
+      positionChanged: false, changed, gui: false, props,
+    });
+    applyDirtyToScene(built.scene, built.objectsById, [dirty({
+      CFrame: { position: [50, 20, 60], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+      Color: [0, 1, 0], Transparency: 0.6,
+    }, ['CFrame', 'Color', 'Transparency'])] as never);
+    const position = ref.merged!.state.mesh.geometry
+      .getAttribute('position') as THREE.BufferAttribute;
+    // Vertex pertama ikut pindah (lokal terhadap centroid [4,10,0]).
+    expect(position.getX(entry.vertexStart)).toBeGreaterThan(40);
+    const color = ref.merged!.state.mesh.geometry
+      .getAttribute('color') as THREE.BufferAttribute;
+    expect(color.getY(entry.vertexStart))
+      .toBeGreaterThan(color.getX(entry.vertexStart));
+    const params = ref.merged!.state.mesh.geometry
+      .getAttribute('instanceBatchParams') as THREE.BufferAttribute;
+    expect(params.getZ(entry.vertexStart)).toBeCloseTo(0.4);
+    // Destroy: vertex runtuh ke satu titik, entri lain utuh.
+    applyDirtyToScene(built.scene, built.objectsById, [{
+      ...dirty({}, ['Destroyed']), destroyed: true,
+    }] as never);
+    expect(entry.hidden).toBe(true);
+    const xs = new Set<number>();
+    for (let i = 0; i < entry.vertexCount; i++) {
+      xs.add(position.getX(entry.vertexStart + i));
+    }
+    expect(xs.size).toBe(1);
   });
 
   it('disposeScene melepas atlas konteks sekali, tekstur cache bersama hidup', () => {

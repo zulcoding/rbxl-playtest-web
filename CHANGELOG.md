@@ -22,6 +22,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   atlas/dummy milik BatchContext per scene dilepas tepat sekali
   saat dispose/reload, tekstur cache prosedural shared tidak
   ikut dilepas. Tes batching-v12 +2.
+  Fix loop 2 Dot PR#51: part transparan tidak lagi dibatch per
+  grup — satu mesh tergabung semua kind, segmen indeks diurutkan
+  global jauh->dekat ruang pandang kamera tiap render (paritas
+  sorting transparan, kamera miring benar); dirty/destroy/
+  picking entri tergabung ter-cover tes. Mesh tergabung tanpa
+  castShadow (degradasi bayangan kaca saja).
 
 ### Added
 

@@ -86,3 +86,34 @@ pola utuh; bukan klaim FPS GPU).
   material, sebelumnya bocor tiap reload). Tekstur prosedural
   cache global ditandai shared dan tidak dilepas disposeScene;
   geometri/material/tekstur scene didedupe, dispose ulang no-op.
+
+## Fix loop 2 Dot PR#51 (89/100)
+
+- **Urutan transparan global ruang pandang**: fix loop 1 hanya
+  mengurutkan slot di dalam batch + centroid antar-batch; entri
+  jauh di batch bercentroid dekat tetap digambar sesudah entri
+  dekat di batch kind/kuadran lain, dan jarak Euclidean beda dari
+  kedalaman pandang di kamera miring. Sekarang semua part
+  transparan (semua kind/castShadow/kuadran) masuk **satu mesh
+  tergabung**: geometri template non-indexed per entri dibakar ke
+  atribut per-vertex (posisi/normal/uv/warna + atribut batch yang
+  sama), segmen indeks per entri diurutkan ulang global
+  jauh->dekat menurut `dot(posisi-kamera, arah pandang)` sebelum
+  render (`sortTransparentInstances` menerima arah pandang dari
+  ProxyRenderer; fallback Euclidean hanya untuk pemanggil lama).
+  Indeks entri stabil: dirty move/color/opacity menulis ulang
+  vertex/atribut entrinya, destroy/distance-cull meruntuhkan
+  vertex, picking Studio memetakan segitiga -> instanceId lewat
+  `faceIds` yang mengikuti urutan gambar.
+- **Batas jujur**: mesh tergabung `castShadow=false` (bayangan
+  kaca hilang, degradasi kualitas; bentuk/warna/urutan utuh,
+  nilai per-entri disimpan untuk promosi); frustum culling satu
+  bounding sphere untuk semua transparan; urutan terhadap objek
+  transparan individu (air terrain, part promosi, MeshPart)
+  tetap sorting objek Three dari centroid, bukan sisip global.
+- Bukti: tes batching-v12 kamera miring empat kind/castShadow
+  berbeda + kasus ruang-pandang vs Euclidean + dirty/destroy
+  entri tergabung; screenshot
+  `~/workspace/roblox/v12-batching/transparent-global-angled-v12-fix2.webp`
+  (Block merah dekat, Wedge kuning, Cylinder hijau, Ball biru
+  jauh bertumpuk di kamera miring, blend berlapis terbaca).
