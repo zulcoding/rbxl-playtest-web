@@ -23,6 +23,9 @@ export function imageMetadata(input: {
 export function validateImageMetadata(
   meta: unknown, bytes: Buffer,
 ): ImageMetadata;
+export function parseImageHeader(bytes: Uint8Array): {
+  mimeType: string; width: number; height: number;
+};
 export function scriptErrorCount(errors: unknown): number | null;
 export const TOOL_DEFINITIONS: Array<Record<string, unknown>>;
 export class McpToolError extends Error {}

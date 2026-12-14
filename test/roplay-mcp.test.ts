@@ -14,9 +14,31 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   CapturePool, CdpClient, createHttpServer, imageMetadata,
-  IMAGE_CONTRACT_VERSION, makePingImage, redactLogText,
+  IMAGE_CONTRACT_VERSION, makePingImage, parseImageHeader,
+  redactLogText,
   RoPlayMcpService, TOOL_DEFINITIONS, validateImageMetadata,
 } from '../tools/mcp/roplayMcp.mjs';
+
+// WebP lossless asli (solid color) dimensi persis capture/sheet:
+// stub capture tidak boleh lagi mengembalikan PNG berlabel WebP.
+const WEBP_800x450 = NodeBuffer.from(
+  'UklGRjIAAABXRUJQVlA4TCUAAAAvH0NwAAdQrXoUtP8BAEX6/58i+p/63//+97///e9///vf/9ADAA==',
+  'base64');
+const WEBP_1280x720 = NodeBuffer.from(
+  'UklGRk4AAABXRUJQVlA4TEEAAAAv/8SzAAdQrXoUtP8BBW3bMOUPvzuO6H+G//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP/+rAQA=',
+  'base64');
+const WEBP_1200x247 = NodeBuffer.from(
+  'UklGRjAAAABXRUJQVlA4TCQAAAAvr4Q9AAdQrXoUtP8BIUHi//NGIvqf8Z///Oc///nPf/7z/wA=',
+  'base64');
+const WEBP_VP8_64x32 = NodeBuffer.from(
+  'UklGRk4AAABXRUJQVlA4IEIAAADQAwCdASpAACAAPm02l0ikIyIhJAgAgA2JZwDRroB+AAAyZQomWAAA+47//NgVzXPv9//00jxpHjSPlVFy4aQoAAA=',
+  'base64');
+const WEBP_VP8X_64x32 = NodeBuffer.from(
+  'UklGRm4AAABXRUJQVlA4WAoAAAAQAAAAPwAAHwAAQUxQSAoAAAABB1DAiAhERP8DVlA4ID4AAAAQAwCdASpAACAAPm02l0ikIyIhJAgAgA2JZwAAH2BD/9AA/vRRH//7B3//oO//9B3+1X/1VT1+CfX8PAAAAA==',
+  'base64');
+const JPEG_64x32 = NodeBuffer.from(
+  '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABsSFBcUERsXFhceHBsgKEIrKCUlKFE6PTBCYFVlZF9VXVtqeJmBanGQc1tdhbWGkJ6jq62rZ4C8ybqmx5moq6T/2wBDARweHigjKE4rK06kbl1upKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKT/wAARCAAgAEADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAT/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAQF/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AjATtcAAAAAAAAAAAAAB//9k=',
+  'base64');
 
 const services: RoPlayMcpService[] = [];
 const roots: string[] = [];
@@ -194,14 +216,15 @@ describe('RoPlay MCP read-only MVP (ADR-0032)', () => {
     expect(() => validateImageMetadata(
       { ...meta, mimeType: 'image/gif' }, bytes)).toThrow('mimeType');
     expect(() => validateImageMetadata(
-      { ...meta, width: 0 }, bytes)).toThrow('width');
+      { ...meta, width: 0 }, bytes)).toThrow('dimensi tidak cocok');
     expect(() => validateImageMetadata(
       { ...meta, schemaVersion: 99 }, bytes)).toThrow('schemaVersion');
     expect(() => imageMetadata({
       bytes: NodeBuffer.alloc(0), width: 1, height: 1,
     })).toThrow('bytes');
     expect(() => imageMetadata({
-      bytes, width: 1, height: 1, buildSha: 'bad sha!',
+      bytes, mimeType: 'image/png', width: 128, height: 128,
+      buildSha: 'bad sha!',
     })).toThrow('buildSha');
     const health = await svc.callTool('health', {});
     expect(health.structuredContent.imageContract).toMatchObject({
@@ -210,9 +233,68 @@ describe('RoPlay MCP read-only MVP (ADR-0032)', () => {
     expect(health.structuredContent.buildSha).toBe('47cbc85');
   });
 
+  it('image header aktual: PNG/WebP/JPEG mismatch fail loud', () => {
+    const png = makePingImage().png;
+    expect(parseImageHeader(png)).toEqual(
+      { mimeType: 'image/png', width: 128, height: 128 });
+    expect(parseImageHeader(WEBP_800x450)).toEqual(
+      { mimeType: 'image/webp', width: 800, height: 450 });
+    expect(parseImageHeader(WEBP_VP8_64x32)).toEqual(
+      { mimeType: 'image/webp', width: 64, height: 32 });
+    expect(parseImageHeader(WEBP_VP8X_64x32)).toEqual(
+      { mimeType: 'image/webp', width: 64, height: 32 });
+    expect(parseImageHeader(JPEG_64x32)).toEqual(
+      { mimeType: 'image/jpeg', width: 64, height: 32 });
+    // Mime deklarasi != format aktual (dua arah + jpeg).
+    expect(() => imageMetadata({
+      bytes: png, mimeType: 'image/webp', width: 128, height: 128,
+    })).toThrow('mimeType tidak cocok');
+    expect(() => imageMetadata({
+      bytes: WEBP_800x450, mimeType: 'image/png',
+      width: 800, height: 450,
+    })).toThrow('mimeType tidak cocok');
+    expect(() => imageMetadata({
+      bytes: JPEG_64x32, mimeType: 'image/webp', width: 64, height: 32,
+    })).toThrow('mimeType tidak cocok');
+    // Dimensi deklarasi != header aktual.
+    expect(() => imageMetadata({
+      bytes: WEBP_800x450, width: 801, height: 450,
+    })).toThrow('dimensi tidak cocok');
+    expect(() => imageMetadata({
+      bytes: png, mimeType: 'image/png', width: 128, height: 64,
+    })).toThrow('dimensi tidak cocok');
+    const meta = imageMetadata({
+      bytes: WEBP_800x450, width: 800, height: 450,
+    });
+    expect(() => validateImageMetadata(
+      { ...meta, width: 1024 }, WEBP_800x450))
+      .toThrow('dimensi tidak cocok');
+    expect(() => validateImageMetadata(
+      { ...meta, mimeType: 'image/png' }, WEBP_800x450))
+      .toThrow('mimeType tidak cocok');
+    // Header rusak/terpotong/format asing.
+    const badCrc = new Uint8Array(png);
+    badCrc[20] = (badCrc[20] ?? 0) ^ 0xff;
+    expect(() => parseImageHeader(badCrc)).toThrow('CRC IHDR');
+    expect(() => parseImageHeader(png.subarray(0, 20)))
+      .toThrow('terpotong');
+    const badVp8 = new Uint8Array(WEBP_VP8_64x32);
+    badVp8[23] = 0;
+    expect(() => parseImageHeader(badVp8)).toThrow('key frame VP8');
+    const badRiff = new Uint8Array(WEBP_800x450);
+    badRiff[4] = 0xff;
+    badRiff[5] = 0xff;
+    expect(() => parseImageHeader(badRiff)).toThrow('ukuran RIFF');
+    expect(() => parseImageHeader(JPEG_64x32.subarray(0, 10)))
+      .toThrow('JPEG');
+    expect(() => parseImageHeader(
+      new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0])))
+      .toThrow('tidak dikenali');
+  });
+
   it('capture/batch image metadata provenance + isolasi mode deterministik', async () => {
     const svc = service({ buildSha: '47cbc85' });
-    const bytes = makePingImage().png;
+    const bytes = WEBP_800x450;
     Object.assign(svc.pool, {
       async capture() {
         return {
@@ -220,7 +302,7 @@ describe('RoPlay MCP read-only MVP (ADR-0032)', () => {
           errors: { scriptErrors: [{ instanceId: 'x' }] },
         };
       },
-      async contactSheet() { return bytes; },
+      async contactSheet() { return WEBP_1200x247; },
     });
     const place = 'TMII-Test';
     const targetPath = 'AnjunganBali';
@@ -402,7 +484,7 @@ describe('RoPlay MCP read-only MVP (ADR-0032)', () => {
       ) => {
         seen.push({ place, ...shot });
         return {
-          bytes: new Uint8Array([119, 101, 98, 112]),
+          bytes: WEBP_1280x720,
           coldBootMs: 1, captureMs: 2,
           overlap: {}, errors: [],
         };
@@ -422,13 +504,15 @@ describe('RoPlay MCP read-only MVP (ADR-0032)', () => {
   it('capture dan batch meneruskan preset/override dan reset default', async () => {
     const svc = service();
     const shots: Array<Record<string, unknown>> = [];
-    const bytes = makePingImage().png;
     Object.assign(svc.pool, {
       async capture(_place: string, _record: unknown, shot: Record<string, unknown>) {
         shots.push(shot);
-        return { bytes, overlap: {}, errors: {} };
+        return {
+          bytes: shot.width === 1280 ? WEBP_1280x720 : WEBP_800x450,
+          overlap: {}, errors: {},
+        };
       },
-      async contactSheet() { return bytes; },
+      async contactSheet() { return WEBP_1200x247; },
     });
     const place = 'TMII-Test';
     const targetPath = 'AnjunganBali';

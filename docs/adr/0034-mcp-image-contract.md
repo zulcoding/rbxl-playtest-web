@@ -26,6 +26,13 @@ cukup untuk client membuktikan mime/dimensi/integritas/provenance.
   valid, renderMs negatif, buildSha tidak valid.
   `validateImageMetadata(meta, bytes)` untuk client: schema/mime/
   dimensi salah, byteSize/sha256 tidak cocok = fail loud.
+- Fix loop 1 Dot PR#54: mime/dimensi deklarasi dicocokkan ke
+  header aktual bytes via `parseImageHeader` — PNG signature +
+  IHDR 13 + CRC IHDR, WebP RIFF/WEBP + chunk VP8X/VP8/VP8L +
+  ukuran RIFF/chunk tidak melewati bytes, JPEG segmen sampai SOF.
+  PNG berlabel WebP (atau sebaliknya), dimensi deklarasi beda
+  dari header, header terpotong/rusak, format asing = ditolak.
+  Metadata yang keluar memakai mime/dimensi aktual.
 - `buildSha` dari opsi service / env `ROPLAY_BUILD_SHA` operator;
   tidak dikarang dari bundle.
 - `health` melaporkan `imageContract` + `buildSha`.

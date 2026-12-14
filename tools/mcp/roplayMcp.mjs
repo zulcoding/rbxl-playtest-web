@@ -77,6 +77,133 @@ export function scriptErrorCount(errors) {
   return Array.isArray(errors?.scriptErrors)
     ? errors.scriptErrors.length : null;
 }
+// Header aktual dari bytes (Dot PR54): mime/dimensi deklarasi caller
+// tidak dipercaya — PNG IHDR+CRC, WebP VP8X/VP8/VP8L, JPEG SOF
+// diparse dan dicocokkan di imageMetadata. Format lain/terpotong
+// fail loud, bukan metadata karangan yang lolos.
+function checkedImageHeader(mimeType, width, height) {
+  if (width < 1 || height < 1) {
+    throw new McpToolError(
+      `dimensi image tidak valid dari bytes: ${width}x${height}`);
+  }
+  return { mimeType, width, height };
+}
+const PNG_SIGNATURE = Buffer.from(
+  [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+function parsePngHeader(bytes) {
+  if (bytes.length < 33) {
+    throw new McpToolError('header PNG terpotong');
+  }
+  if (bytes.readUInt32BE(8) !== 13
+    || bytes.toString('latin1', 12, 16) !== 'IHDR') {
+    throw new McpToolError(
+      'chunk pertama PNG harus IHDR dengan panjang 13 byte');
+  }
+  if (crc32(bytes.subarray(12, 29)) !== bytes.readUInt32BE(29)) {
+    throw new McpToolError('CRC IHDR PNG tidak cocok dengan bytes');
+  }
+  return checkedImageHeader(
+    'image/png', bytes.readUInt32BE(16), bytes.readUInt32BE(20));
+}
+function parseWebPHeader(bytes) {
+  if (bytes.length < 20
+    || bytes.toString('latin1', 8, 12) !== 'WEBP') {
+    throw new McpToolError('header RIFF/WEBP tidak valid atau terpotong');
+  }
+  const riffEnd = 8 + bytes.readUInt32LE(4);
+  if (riffEnd < 20 || riffEnd > bytes.length) {
+    throw new McpToolError('ukuran RIFF WebP tidak cocok dengan bytes');
+  }
+  const chunkType = bytes.toString('latin1', 12, 16);
+  const chunkSize = bytes.readUInt32LE(16);
+  // Padding chunk ganjil ada di dalam ukuran RIFF; bytes sesudah
+  // riffEnd tidak boleh menambal chunk yang terpotong.
+  if (20 + chunkSize + (chunkSize & 1) > riffEnd) {
+    throw new McpToolError('chunk pertama WebP terpotong');
+  }
+  let width;
+  let height;
+  if (chunkType === 'VP8X') {
+    if (chunkSize < 10) throw new McpToolError('header VP8X terpotong');
+    width = bytes.readUIntLE(24, 3) + 1;
+    height = bytes.readUIntLE(27, 3) + 1;
+  } else if (chunkType === 'VP8 ') {
+    if (chunkSize < 10) throw new McpToolError('header VP8 terpotong');
+    if ((bytes.readUIntLE(20, 3) & 1) !== 0
+      || bytes[23] !== 0x9d || bytes[24] !== 0x01
+      || bytes[25] !== 0x2a) {
+      throw new McpToolError('header key frame VP8 tidak valid');
+    }
+    width = bytes.readUInt16LE(26) & 0x3fff;
+    height = bytes.readUInt16LE(28) & 0x3fff;
+  } else if (chunkType === 'VP8L') {
+    if (chunkSize < 5) throw new McpToolError('header VP8L terpotong');
+    if (bytes[20] !== 0x2f) {
+      throw new McpToolError('signature VP8L tidak valid');
+    }
+    const packed = bytes.readUInt32LE(21);
+    width = (packed & 0x3fff) + 1;
+    height = ((packed >>> 14) & 0x3fff) + 1;
+  } else {
+    throw new McpToolError(
+      'chunk pertama WebP harus VP8X, VP8, atau VP8L');
+  }
+  return checkedImageHeader('image/webp', width, height);
+}
+function parseJpegHeader(bytes) {
+  let offset = 2;
+  while (offset + 1 < bytes.length) {
+    if (bytes[offset] !== 0xff) {
+      throw new McpToolError('segmen JPEG tidak valid dari bytes');
+    }
+    let marker = bytes[offset + 1];
+    while (marker === 0xff && offset + 2 < bytes.length) {
+      offset += 1;
+      marker = bytes[offset + 1];
+    }
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      offset += 2;
+      continue;
+    }
+    if (offset + 3 >= bytes.length) {
+      throw new McpToolError('header JPEG terpotong');
+    }
+    const segmentSize = bytes.readUInt16BE(offset + 2);
+    if (segmentSize < 2 || offset + 2 + segmentSize > bytes.length) {
+      throw new McpToolError('segmen JPEG terpotong');
+    }
+    const isSof = marker >= 0xc0 && marker <= 0xcf
+      && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+    if (isSof) {
+      if (segmentSize < 7) {
+        throw new McpToolError('header SOF JPEG terpotong');
+      }
+      return checkedImageHeader(
+        'image/jpeg',
+        bytes.readUInt16BE(offset + 7),
+        bytes.readUInt16BE(offset + 5));
+    }
+    offset += 2 + segmentSize;
+  }
+  throw new McpToolError('header SOF JPEG tidak ditemukan di bytes');
+}
+export function parseImageHeader(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+    throw new McpToolError('image bytes harus Uint8Array tidak kosong');
+  }
+  const buf = Buffer.from(bytes);
+  if (buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    return parsePngHeader(buf);
+  }
+  if (buf.toString('latin1', 0, 4) === 'RIFF') {
+    return parseWebPHeader(buf);
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    return parseJpegHeader(buf);
+  }
+  throw new McpToolError('format image tidak dikenali dari bytes');
+}
 // Metadata provenance satu image content. bytes wajib Buffer asli
 // supaya sha256/byteSize tidak bisa dikarang caller; field yang
 // tidak diketahui eksplisit null, bukan hilang (schema stabil).
@@ -92,6 +219,20 @@ export function imageMetadata({
   if (!IMAGE_MIME_TYPES.includes(mimeType)) {
     throw new McpToolError(`image mimeType tidak didukung: ${mimeType}`);
   }
+  const actual = parseImageHeader(bytes);
+  if (actual.mimeType !== mimeType) {
+    throw new McpToolError(
+      'image mimeType tidak cocok dengan bytes: '
+      + `aktual ${actual.mimeType}, deklarasi ${mimeType}`);
+  }
+  if (actual.width !== width || actual.height !== height) {
+    throw new McpToolError(
+      'image dimensi tidak cocok dengan bytes: '
+      + `aktual ${actual.width}x${actual.height}, `
+      + `deklarasi ${String(width)}x${String(height)}`);
+  }
+  imageDim(actual.width, 'width');
+  imageDim(actual.height, 'height');
   renderMs ??= null;
   if (renderMs !== null && (!Number.isFinite(renderMs) || renderMs < 0)) {
     throw new McpToolError('image renderMs harus angka >=0 atau null');
@@ -102,9 +243,9 @@ export function imageMetadata({
   }
   return {
     schemaVersion: IMAGE_CONTRACT_VERSION,
-    mimeType,
-    width: imageDim(width, 'width'),
-    height: imageDim(height, 'height'),
+    mimeType: actual.mimeType,
+    width: actual.width,
+    height: actual.height,
     byteSize: bytes.length,
     sha256: sha256(bytes),
     place: place ?? null,
