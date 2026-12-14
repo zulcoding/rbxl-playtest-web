@@ -3,7 +3,7 @@ import type {
   GuiNode, GuiSnapshot, GuiValue, GuiWorldOverride,
 } from '../luau/DataModel';
 import {
-  resolveLabelLayout, type LabelBox, type PlacedLabel,
+  rectsOverlap, resolveLabelLayout, type LabelBox, type PlacedLabel,
 } from './layoutLabels';
 import {
   OcclusionGridCache, billboardMetrics, distanceFade,
@@ -337,6 +337,12 @@ export class DomHud {
   private readonly occlusionCache = new OcclusionGridCache();
   /** Statistik reconcile untuk panel/tes. */
   readonly stats = { updates: 0, created: 0, removed: 0, clicks: 0 };
+  /** MCP capture contract: label dunia bisa dimatikan per shot
+   *  tanpa mengubah snapshot/bundle; overlap report memakai
+   *  rect final frame terakhir. */
+  private worldLabelsVisible = true;
+  private lastPlacedLabels: PlacedLabel[] = [];
+  private lastWorldTotal = 0;
 
   constructor(
     container: HTMLElement,
@@ -357,6 +363,43 @@ export class DomHud {
 
   elementFor(instanceId: string): HTMLElement | undefined {
     return this.elements.get(instanceId)?.el;
+  }
+
+  setWorldLabelsVisible(visible: boolean): void {
+    this.worldLabelsVisible = visible;
+    if (!visible) {
+      for (const node of this.snapshot.world) {
+        const el = this.elements.get(node.id)?.el;
+        if (el) el.style.display = 'none';
+      }
+      this.lastPlacedLabels = [];
+      this.root.dataset.worldLabelsVisible = '0';
+    }
+  }
+
+  /** Overlap screen-space label dunia final (diagnostik MCP):
+   *  pasangan rect yang masih bertabrakan sesudah anti-overlap
+   *  V7/V8, bukan tebakan dari posisi dunia. */
+  overlapReport(): {
+    visible: number; total: number; moved: number;
+    overlaps: Array<{ a: string; b: string }>;
+    labels: PlacedLabel[];
+  } {
+    const overlaps: Array<{ a: string; b: string }> = [];
+    for (let i = 0; i < this.lastPlacedLabels.length; i++) {
+      for (let j = i + 1; j < this.lastPlacedLabels.length; j++) {
+        const a = this.lastPlacedLabels[i]!;
+        const b = this.lastPlacedLabels[j]!;
+        if (rectsOverlap(a, b)) overlaps.push({ a: a.id, b: b.id });
+      }
+    }
+    return {
+      visible: this.lastPlacedLabels.length,
+      total: this.lastWorldTotal,
+      moved: this.lastPlacedLabels.filter((l) => l.moved).length,
+      overlaps,
+      labels: this.lastPlacedLabels.map((l) => ({ ...l })),
+    };
   }
 
   /**
@@ -553,6 +596,17 @@ export class DomHud {
     colliders: readonly Collider[] = [],
   ): PlacedLabel[] {
     this.viewport = viewport;
+    this.lastWorldTotal = this.snapshot.world.length;
+    if (!this.worldLabelsVisible) {
+      for (const node of this.snapshot.world) {
+        const el = this.elements.get(node.id)?.el;
+        if (el) el.style.display = 'none';
+      }
+      this.lastPlacedLabels = [];
+      this.root.dataset.worldLabelsVisible = '0';
+      this.root.dataset.worldLabelsTotal = String(this.lastWorldTotal);
+      return [];
+    }
     const cameraPos: [number, number, number] = [
       camera.position.x, camera.position.y, camera.position.z,
     ];
@@ -693,6 +747,7 @@ export class DomHud {
     this.root.dataset.worldLabelsVisible = String(selected.length);
     this.root.dataset.worldLabelsTotal = String(this.snapshot.world.length);
     const placed = resolveLabelLayout(wanted, viewport, obstacles);
+    this.lastPlacedLabels = placed;
     for (const box of placed) {
       const el = this.elements.get(box.id)?.el;
       if (!el) continue;

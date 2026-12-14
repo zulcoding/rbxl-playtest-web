@@ -5,6 +5,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- RoPlay MCP Phase 1 read-only (ADR-0030): server MCP Node
+  stdlib stdio + Streamable HTTP stateless untuk custom
+  connector Gemini, tool health/ping_image (Spike 0 PNG
+  128x128)/list_places/get_context/scene_tree (maks 100)/
+  diagnostics/capture/capture_batch. Capture WebP q80
+  800x450 (hiRes 1280x720), contact sheet 3x3 terpaginasi,
+  targetPath auto-framing, warm tab per place TTL 15 menit +
+  lock atomik, shadow off default, log redaction secret-path.
+  Capture contract player: ?capture=1 mematikan kontrol
+  karakter/dispatch + membekukan simulasi/render loop,
+  window.__ROPLAY_CAPTURE__ whenReady/setCamera/frameNode/
+  getOverlapReport/getErrors/getState. Loop Gemini on-demand
+  satu run (bukan scheduled/cadence) di docs/mcp-gemini-loop.md;
+  edit sandbox/export Phase 2 HOLD. Dogfood TMII 8.507
+  instance: diagnostics runtime scriptErrors 0, contact sheet
+  spawn/overview/Bali. Tes roplay-mcp 7 baru.
+
 ### Fixed
 
 - V10 kamera occlusion/zoom + free-cam QA (ADR-0029, issue
