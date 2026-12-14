@@ -70,13 +70,16 @@ function browserFixture() {
       const path = `run${pid}/${label}.png`;
       artifacts.set(path, png);
       return [label, { path, state: s, after: s, bytes: png.length, width: 800, height: 560,
+        attempts: 1, captureMs: 1000,
+        frameBinding: { gateStep: s.stepCount, gateFrames: s.frames, afterStep: s.stepCount, afterFrames: s.frames },
         sha256: createHash('sha256').update(png).digest('hex') }];
     }));
     return { bundleSha256: route.bundle.sha256, source: 'CDP Input.dispatchKeyEvent',
-      budget: { journeySeconds: 900, captureMs: 60_000, wallMs: 120_000,
+      budget: { journeySeconds: 900, captureMs: 60_000, captureBudgetMs: 300_000, wallMs: 120_000,
         effectiveMs: 60_000, staleSamples: 3, evaluateTimeoutMs: 8_000 },
       cold: { freshProfile: true, browser: 'test', pid, profile: `temp${pid}` },
       samples, keys, gates, jumpBaseline: trail, beforeE, afterE, screenshots,
+      retries: { screenshotAttempts: { spawn: 1, trail: 1, jump: 1, landing: 1, destination: 1 }, jumpCaptureAttempts: 1, startMenuAttempts: 1 },
       startMenuClicked: true, mouse: ['mousePressed', 'mouseReleased'].map((type) => (
         { type, purpose: 'start-menu', acknowledged: true, ms: 1, stepCount: 4 })) };
   });
@@ -106,6 +109,9 @@ for (const [reason, mutate] of Object.entries({
   'cold-start': (r) => { r.cold.freshProfile = false; },
   'start-menu': (r) => { r.gates.spawn.startMenu.visible = true; },
   'budget-accounting': (r) => { r.budget.effectiveMs = 901_000; },
+  'screenshot-frame-binding:trail': (r) => { r.screenshots.trail.frameBinding.afterFrames += 9; },
+  'screenshot-retries:jump': (r) => { r.screenshots.jump.attempts = 3; },
+  'retries-accounting': (r) => { r.retries.jumpCaptureAttempts = 4; },
 })) test(`browser judge rejects ${reason}`, async () => {
   const { evidence, load } = browserFixture();
   mutate(evidence.runs[0]);

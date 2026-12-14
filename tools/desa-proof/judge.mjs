@@ -117,6 +117,8 @@ export async function judgeBrowserProof(route, evidence, loadArtifact = readFile
       [budget.captureMs, budget.wallMs, budget.effectiveMs].every((n) => Number.isFinite(n) && n >= 0) &&
       Math.abs(budget.wallMs - budget.captureMs - budget.effectiveMs) <= 2 &&
       budget.effectiveMs <= budget.journeySeconds * 1000 + 10_000 &&
+      budget.captureBudgetMs === 300_000 && budget.captureMs <= budget.captureBudgetMs &&
+      budget.wallMs <= budget.journeySeconds * 1000 + budget.captureBudgetMs + 10_000 &&
       Number.isSafeInteger(budget.staleSamples) && budget.staleSamples >= 0, 'budget-accounting');
     check(run.bundleSha256 === route.bundle.sha256, 'bundle-hash');
     const cold = run.cold;
@@ -184,6 +186,12 @@ export async function judgeBrowserProof(route, evidence, loadArtifact = readFile
         s.position.y - p.position.y <= ticks * rise + 0.2 &&
         p.position.y - s.position.y <= route.maxFallSpeed * dt + 0.2, 'discontinuity');
     }
+    check(run.retries && Number.isInteger(run.retries.jumpCaptureAttempts) &&
+      run.retries.jumpCaptureAttempts >= 1 && run.retries.jumpCaptureAttempts <= 3 &&
+      Number.isInteger(run.retries.startMenuAttempts) &&
+      run.retries.startMenuAttempts >= 1 && run.retries.startMenuAttempts <= 3 &&
+      browserLabels.reduce((n, l) => n + (run.screenshots?.[l]?.captureMs ?? 0), 0) <=
+        (run.budget?.captureMs ?? -1) + 2, 'retries-accounting');
     const hashes = new Set();
     const stageConditions = [
       (s) => s?.grounded && near(s.position, route.spawn.position, 1), atTrail, rising,
@@ -197,6 +205,15 @@ export async function judgeBrowserProof(route, evidence, loadArtifact = readFile
         (!gates[i + 1] || shot.after?.stepCount < gates[i + 1].stepCount) &&
         [shot.state, shot.after].every(stageConditions[i]), `screenshot-state:${label}`);
       check([shot.state, shot.after].every((s) => ready(s) && cleanPanel(s)), `screenshot-loading:${label}`);
+      const fb = shot.frameBinding;
+      check(fb && fb.gateStep === shot.state?.stepCount && fb.gateFrames === shot.state?.frames &&
+        fb.afterStep === shot.after?.stepCount && fb.afterFrames === shot.after?.frames &&
+        fb.afterFrames >= fb.gateFrames && fb.afterFrames - fb.gateFrames <= 3 &&
+        fb.afterStep - fb.gateStep <= 18, `screenshot-frame-binding:${label}`);
+      check(Number.isInteger(shot.attempts) && shot.attempts >= 1 && shot.attempts <= 2 &&
+        run.retries?.screenshotAttempts?.[label] === shot.attempts &&
+        Number.isFinite(shot.captureMs) && shot.captureMs >= 0 && shot.captureMs <= 65_000,
+        `screenshot-retries:${label}`);
       check([shot.state, shot.after].every((s) => saneCamera(s?.camera)), `camera:${label}`);
       try {
         const png = await loadArtifact(shot.path);

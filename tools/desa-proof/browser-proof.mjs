@@ -61,7 +61,8 @@ async function journey(index, url) {
     // Akuntansi budget terlihat judge: waktu capture screenshot
     // dikeluarkan dari journey wall-clock (avatar tetap disimulasikan,
     // stepCount ceiling tidak berubah), sisanya harus muat budget.
-    budget: { journeySeconds, captureMs: 0, staleSamples: 0, evaluateTimeoutMs: 8_000 } };
+    budget: { journeySeconds, captureMs: 0, captureBudgetMs: 300_000, staleSamples: 0, evaluateTimeoutMs: 8_000 },
+    retries: { screenshotAttempts: {}, jumpCaptureAttempts: 0, startMenuAttempts: 0 } };
   const child = spawn(executable, ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox',
     '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage',
     '--no-first-run', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
@@ -191,7 +192,9 @@ async function journey(index, url) {
     })();
     afterPromise.catch(() => {});
     const captureStart = performance.now();
+    let attempts = 0;
     for (let attempt = 1; ; attempt++) {
+      attempts = attempt;
       try {
         ({ data } = await cdp.send('Page.captureScreenshot', {
           format: 'png', fromSurface: false, optimizeForSpeed: true,
@@ -199,7 +202,7 @@ async function journey(index, url) {
           // Clip setengah skala: PNG 320x240 (minimum judge), encode
           // lebih cepat supaya after-state masih di gate airborne.
           clip: { x: 0, y: 0, width: 640, height: 480, scale: 0.5 },
-        }, 120_000, { fatalTimeout: false }));
+        }, 30_000, { fatalTimeout: false }));
         break;
       } catch (error) {
         if (!error.cdpTimeout || attempt >= 2) throw error;
@@ -209,6 +212,11 @@ async function journey(index, url) {
     // Waktu capture dikeluarkan dari journey budget dan deadline
     // digeser sebesar itu; akuntansi dicatat untuk judge.
     const captureMs = Math.round(performance.now() - captureStart);
+    run.retries.screenshotAttempts[label] = attempts;
+    // Hard wall: capture exclusion capped; beyond budget fails, not extends.
+    if (run.budget.captureMs + captureMs > run.budget.captureBudgetMs) {
+      throw new Error(`Capture budget hard wall: ${label}`);
+    }
     run.budget.captureMs += captureMs;
     deadline += captureMs;
     const png = Buffer.from(data, 'base64');
@@ -216,7 +224,10 @@ async function journey(index, url) {
     await writeFile(path, png);
     const after = await afterPromise;
     run.screenshots[label] = { path, sha256: sha(png), bytes: png.length,
-      width: png.readUInt32BE(16), height: png.readUInt32BE(20), state: before, after };
+      width: png.readUInt32BE(16), height: png.readUInt32BE(20), state: before, after,
+      attempts, captureMs,
+      frameBinding: { gateStep: before.stepCount, gateFrames: before.frames,
+        afterStep: after.stepCount, afterFrames: after.frames } };
     if (!valid(after)) throw new Error(`Lost ${label} gate during screenshot`);
     if (performance.now() >= deadline || after.stepCount > route.maxTicks) {
       throw new Error(`Timeout/budget: ${label} screenshot`);
@@ -315,6 +326,7 @@ async function journey(index, url) {
     deadline = performance.now() + journeySeconds * 1000;
     run.budget.journeyStartMs = time();
     for (let attempt = 1; attempt <= 3 && state.startMenu?.visible; attempt++) {
+      run.retries.startMenuAttempts = attempt;
       const { x, y, width, height } = state.startMenu.rect;
       const cx = x + width / 2, cy = y + height / 2;
       console.error(`[run${index}] start-menu click ${attempt} at ${cx},${cy} top=${JSON.stringify(state.startMenu.top)} hudClicks=${state.hudClicks}`);
@@ -347,6 +359,7 @@ async function journey(index, url) {
     // Capture di bawah beban bisa melampaui sisa airtime; lompat
     // ulang maks 3x, gate judge dari attempt yang berhasil.
     for (let attempt = 1; ; attempt++) {
+      run.retries.jumpCaptureAttempts = attempt;
       const baselineY = state.position.y;
       run.jumpBaseline = state;
       await key('Space', true);
