@@ -489,6 +489,25 @@ export class DataModelContext {
     return started as number;
   }
 
+  /**
+   * S3 editor: cek sintaks source script TANPA menjalankannya
+   * (compile chunk yang sama seperti runner, fungsi hasil
+   * compile dibuang, tidak terdaftar). Null = sintaks valid;
+   * selain itu pesan error compiler Luau apa adanya. Error
+   * runtime (mis. error("x")) bukan urusan cek ini.
+   */
+  async checkScriptSyntax(
+    source: string, instanceId: string,
+  ): Promise<string | null> {
+    try {
+      await this.scheduler.engine.compileFunction(
+        scriptChunk(source), instanceId);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }
+
   /** Jalankan satu Script/LocalScript bundle berdasarkan id. */
   async runScript(instanceId: string): Promise<boolean> {
     const [started] = await this.#dispatch('runScript', instanceId);

@@ -37,6 +37,8 @@ import {
 } from './studio/refreshQueue';
 import { StudioShell } from './studio/StudioShell';
 import { StudioGuiEditor } from './studio/StudioGuiEditor';
+import { StudioScriptEditor } from './studio/StudioScriptEditor';
+import { studioTransitionBlock } from './studio/scriptEditor';
 import { readPartTransform, type GizmoMode } from './studio/gizmo';
 
 /**
@@ -609,12 +611,37 @@ try {
           + ' — edit berikutnya mencoba lagi.');
       },
     );
+    let scriptEditor: StudioScriptEditor | null = null;
     const reloadIfPersisted = (mode: 'edit' | 'play') => {
+      // Guard batas bersama SEMUA jalur Play/Stop/Restart
+      // (toolbar shell, tombol/Ctrl+Enter editor; Dot PR#39
+      // loop1): transaksi drag aktif atau draft script
+      // rejected = navigasi ditahan, persist tidak jalan,
+      // draft/transaksi tidak dibuang diam-diam.
+      const dragBlock = studioTransitionBlock(
+        studioModel!.inTransaction);
+      if (dragBlock) {
+        shell.setError(dragBlock);
+        return;
+      }
+      // S3: draft script ter-commit dulu sebelum Play/Restart,
+      // jadi yang dieksekusi WASM persis teks di editor.
+      if (mode === 'play' && scriptEditor) {
+        const draftBlock = studioTransitionBlock(
+          false, scriptEditor.flush());
+        if (draftBlock) {
+          shell.setError(draftBlock);
+          return;
+        }
+      }
+      const previousMode = studioMode;
       studioMode = mode;
       const result = persistStudio();
       if (!result.ok) {
         // Persist gagal: JANGAN reload, edit akan hilang.
-        studioMode = mode === 'play' ? 'edit' : 'play';
+        // Mode kembali ke mode SEBELUMNYA (Restart dari Play
+        // tetap Play, bukan jatuh ke Edit).
+        studioMode = previousMode;
         shell.setError(result.error);
         return;
       }
@@ -653,6 +680,8 @@ try {
       guiEditor?.setSnapPixels(
         shell.snap.enabled ? shell.snap.guiPixels : 0);
       if (studioEditing) guiEditor?.render();
+      // S3: script terpilih membuka editor, seleksi lain tutup.
+      if (studioEditing) scriptEditor?.syncWithSelection();
     };
     shell = new StudioShell(viewEl, studioModel, studioMode, {
       onEdit: () => {
@@ -661,9 +690,13 @@ try {
         void enqueueRefresh(structuredClone(studioModel!.bundle))
           .then(() => syncStudioSelection());
         if (studioEditing) guiEditor?.render();
+        // Undo/redo/hapus dari luar editor: source dimuat ulang
+        // atau editor tutup bila script-nya hilang.
+        scriptEditor?.reloadFromModel();
       },
       onPlay: () => reloadIfPersisted('play'),
       onStop: () => reloadIfPersisted('edit'),
+      onRestart: () => reloadIfPersisted('play'),
       onSelectionChange: () => syncStudioSelection(),
       onGizmoChange: () => syncStudioSelection(),
     });
@@ -757,9 +790,45 @@ try {
           finishDragUi();
         }
       };
+      // S3 script editor: commit = persist saja (source tidak
+      // mengubah scene/collider), Play flush+reload clone,
+      // cek sintaks compile-only di engine WASM (tidak jalan),
+      // undo/redo model kanonis.
+      scriptEditor = new StudioScriptEditor(viewEl, studioModel, {
+        onCommit: () => {
+          const result = persistStudio();
+          shell.setError(result.ok ? null : result.error);
+          shell.render();
+        },
+        onPlay: () => reloadIfPersisted('play'),
+        onCheckSyntax: (id, source) =>
+          contexts.server.checkScriptSyntax(source, id),
+        onUndo: () => {
+          if (!studioModel!.undo()) return false;
+          shell.notifyEdit();
+          return true;
+        },
+        onRedo: () => {
+          if (!studioModel!.redo()) return false;
+          shell.notifyEdit();
+          return true;
+        },
+      });
       syncStudioSelection();
     }
     studioShell = shell;
+    // S3 gate: error compile script saat Play tampil jelas di
+    // toolbar shell (nama + pesan), shell/player tidak mati —
+    // script lain tetap jalan (isolasi per-script T11), detail
+    // lengkap di konsol diagnostik F2.
+    if (studioMode === 'play') {
+      const errors = contexts.scriptErrors();
+      document.body.dataset.studioScriptErrors = String(errors.length);
+      if (errors.length) {
+        shell.setError('Script error: ' + errors.map((e) =>
+          `${e.instanceId.split('/').pop()}: ${e.message}`).join(' · '));
+      }
+    }
     if (pendingStudioBundleNotice) {
       shell.setNotice(pendingStudioBundleNotice);
     }

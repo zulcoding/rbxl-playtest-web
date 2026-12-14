@@ -7,6 +7,9 @@ import {
   type GizmoMode, type PartTransform, type SnapConfig,
   type UDim2Tuple,
 } from './gizmo';
+import {
+  isScriptClass, runContextFor, type ScriptSourceCommit,
+} from './scriptEditor';
 
 /**
  * S1 studio edit model (issue #21): logika murni di atas clone
@@ -380,6 +383,43 @@ export class StudioEditModel {
     this.checkpoint();
     target.properties = { ...(target.properties ?? {}), [key]: clone(value) };
     return true;
+  }
+
+  /** Source script dari bundle edit; null bila bukan script. */
+  scriptSource(id: string): string | null {
+    const target = this.byId(id);
+    if (!target || !isScriptClass(target.className)) return null;
+    return this.bundle.scripts
+      .find((s) => s.instanceId === id)?.source ?? '';
+  }
+
+  /**
+   * S3: tulis source Script/LocalScript/ModuleScript sebagai
+   * satu langkah undo. Source sama = no-op (tidak mengotori
+   * undo/redo). Entri scripts[] yang hilang dibuat ulang dengan
+   * runContext kelasnya. Play membaca dari playBundle() clone,
+   * jadi edit ini yang dieksekusi WASM sesudah Play/Restart.
+   */
+  setScriptSource(id: string, source: string): ScriptSourceCommit {
+    const target = this.byId(id);
+    if (!target || !isScriptClass(target.className)) return 'rejected';
+    const entry = this.bundle.scripts
+      .find((s) => s.instanceId === id);
+    if (entry && entry.source === source) return 'unchanged';
+    // Draft beda selama drag: rejected, BUKAN unchanged —
+    // pemanggil (Play) wajib menahan navigasi (Dot PR#39).
+    if (this.blockedByDrag) return 'rejected';
+    this.checkpoint();
+    if (entry) {
+      entry.source = source;
+    } else {
+      this.bundle.scripts.push({
+        instanceId: id,
+        runContext: runContextFor(target.className)!,
+        source,
+      });
+    }
+    return 'committed';
   }
 
   /**
