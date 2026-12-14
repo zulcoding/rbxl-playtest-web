@@ -3,6 +3,27 @@ import type { Server } from 'node:http';
 export const MCP_PROTOCOL_VERSIONS: string[];
 export const CAPTURE_DEFAULT: { width: number; height: number; quality: number };
 export const CAPTURE_HI_RES: { width: number; height: number; quality: number };
+export const IMAGE_CONTRACT_VERSION: number;
+export interface ImageMetadata {
+  schemaVersion: number; mimeType: string; width: number; height: number;
+  byteSize: number; sha256: string; place: string | null;
+  mode: string | null;
+  camera: { position: number[]; lookAt: number[]; fov: number | null } | null;
+  viewport: { width: number; height: number } | null;
+  renderMs: number | null; scriptErrorCount: number | null;
+  buildSha: string | null;
+}
+export function imageMetadata(input: {
+  bytes: Buffer; mimeType?: string; width: number; height: number;
+  place?: string | null; mode?: string | null;
+  camera?: ImageMetadata['camera']; viewport?: ImageMetadata['viewport'];
+  renderMs?: number | null; scriptErrors?: number | null;
+  buildSha?: string | null;
+}): ImageMetadata;
+export function validateImageMetadata(
+  meta: unknown, bytes: Buffer,
+): ImageMetadata;
+export function scriptErrorCount(errors: unknown): number | null;
 export const TOOL_DEFINITIONS: Array<Record<string, unknown>>;
 export class McpToolError extends Error {}
 export function redactLogText(text: string, secrets?: Array<string | null>): string;
@@ -32,6 +53,7 @@ export interface RoPlayMcpOptions {
   cdpTimeoutMs?: number;
   fetchImpl?: (url: string, init?: unknown) => Promise<unknown>;
   cdpClientFactory?: (url: string) => Record<string, unknown>;
+  buildSha?: string | null;
   pingCode?: string | null;
   pingColorIndex?: number | null;
   logger?: (line: string) => void;

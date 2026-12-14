@@ -1,3 +1,11 @@
+const NodeBuffer = (globalThis as unknown as {
+  Buffer: {
+    from(data: string, encoding: string): Uint8Array & {
+      readUInt32BE(offset: number): number; subarray(a: number, b?: number): Uint8Array;
+    };
+    alloc(size: number): Uint8Array;
+  };
+}).Buffer;
 import {
   mkdtempSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
@@ -5,8 +13,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  CapturePool, CdpClient, createHttpServer, makePingImage,
-  redactLogText, RoPlayMcpService, TOOL_DEFINITIONS,
+  CapturePool, CdpClient, createHttpServer, imageMetadata,
+  IMAGE_CONTRACT_VERSION, makePingImage, redactLogText,
+  RoPlayMcpService, TOOL_DEFINITIONS, validateImageMetadata,
 } from '../tools/mcp/roplayMcp.mjs';
 
 const services: RoPlayMcpService[] = [];
@@ -155,6 +164,115 @@ describe('RoPlay MCP read-only MVP (ADR-0032)', () => {
     });
     expect(visible).not.toContain('K7QX2M');
     expect(visible).not.toContain('biru');
+  });
+
+  it('image contract v1: ping live-client sha/dimensi cocok, tamper ditolak', async () => {
+    const svc = service({ buildSha: '47cbc85' });
+    const reply = await svc.handleMessage({
+      jsonrpc: '2.0', id: 9, method: 'tools/call',
+      params: { name: 'ping_image', arguments: {} },
+    }) as { result: {
+      content: Array<Record<string, unknown>>;
+      structuredContent: { image: Record<string, unknown> };
+    } };
+    const image = reply.result.content.find((c) => c.type === 'image')!;
+    const bytes = NodeBuffer.from(String(image.data), 'base64');
+    const meta = reply.result.structuredContent.image;
+    expect(meta).toMatchObject({
+      schemaVersion: IMAGE_CONTRACT_VERSION, mimeType: 'image/png',
+      width: 128, height: 128, byteSize: bytes.length,
+      place: null, mode: 'ping', camera: null, viewport: null,
+      renderMs: null, scriptErrorCount: null, buildSha: '47cbc85',
+    });
+    expect(bytes.readUInt32BE(16)).toBe(meta.width);
+    expect(validateImageMetadata(meta, bytes).sha256).toBe(meta.sha256);
+    // Negative: truncate, sha karangan, mime/dimensi/schema salah.
+    expect(() => validateImageMetadata(meta, bytes.subarray(0, -1)))
+      .toThrow('byteSize');
+    expect(() => validateImageMetadata(
+      { ...meta, sha256: '0'.repeat(64) }, bytes)).toThrow('sha256');
+    expect(() => validateImageMetadata(
+      { ...meta, mimeType: 'image/gif' }, bytes)).toThrow('mimeType');
+    expect(() => validateImageMetadata(
+      { ...meta, width: 0 }, bytes)).toThrow('width');
+    expect(() => validateImageMetadata(
+      { ...meta, schemaVersion: 99 }, bytes)).toThrow('schemaVersion');
+    expect(() => imageMetadata({
+      bytes: NodeBuffer.alloc(0), width: 1, height: 1,
+    })).toThrow('bytes');
+    expect(() => imageMetadata({
+      bytes, width: 1, height: 1, buildSha: 'bad sha!',
+    })).toThrow('buildSha');
+    const health = await svc.callTool('health', {});
+    expect(health.structuredContent.imageContract).toMatchObject({
+      schemaVersion: 1,
+    });
+    expect(health.structuredContent.buildSha).toBe('47cbc85');
+  });
+
+  it('capture/batch image metadata provenance + isolasi mode deterministik', async () => {
+    const svc = service({ buildSha: '47cbc85' });
+    const bytes = makePingImage().png;
+    Object.assign(svc.pool, {
+      async capture() {
+        return {
+          bytes, coldBootMs: 3, captureMs: 7, overlap: {},
+          errors: { scriptErrors: [{ instanceId: 'x' }] },
+        };
+      },
+      async contactSheet() { return bytes; },
+    });
+    const place = 'TMII-Test';
+    const targetPath = 'AnjunganBali';
+    const shots = [
+      { targetPath, mode: 'clean-geometry' },
+      { targetPath, mode: 'clean-labels', billboards: 'target' },
+      { targetPath, mode: 'gameplay-hud' },
+    ];
+    const forward = await svc.callTool('capture_batch', { place, shots });
+    const reversed = await svc.callTool('capture_batch', {
+      place, shots: [...shots].reverse(),
+    });
+    const strip = (rows: Array<Record<string, unknown>>) => rows.map((r) => {
+      const image = r.image as Record<string, unknown>;
+      return {
+        mode: r.mode, hud: r.hud, prompts: r.prompts,
+        avatar: r.avatar, billboards: r.billboards,
+        imageMode: image.mode, sha256: image.sha256,
+        scriptErrorCount: image.scriptErrorCount,
+        camera: image.camera, viewport: image.viewport,
+      };
+    });
+    // Urutan shot dibalik: hasil per-mode identik (tidak ada leak
+    // state antar-mode/shot), index mengikuti urutan input.
+    expect(strip(reversed.structuredContent.index as never).reverse())
+      .toEqual(strip(forward.structuredContent.index as never));
+    expect(forward.structuredContent.image).toMatchObject({
+      schemaVersion: 1, mimeType: 'image/webp', width: 1200,
+      height: 247, mode: 'contact-sheet', place,
+      scriptErrorCount: 3, buildSha: '47cbc85',
+    });
+    const single = await svc.callTool('capture', {
+      place, targetPath, mode: 'clean-labels', billboards: 'target',
+    });
+    expect(single.structuredContent.image).toMatchObject({
+      width: 800, height: 450, mode: 'clean-labels', place,
+      viewport: { width: 800, height: 450 }, renderMs: 7,
+      scriptErrorCount: 1,
+    });
+    const content = single.content.find((c) => c.type === 'image')!;
+    expect(validateImageMetadata(
+      single.structuredContent.image,
+      NodeBuffer.from(String(content.data), 'base64'),
+    ).byteSize).toBe(bytes.length);
+    // Default sesudah mode bersih kembali gameplay (no leak).
+    const after = await svc.callTool('capture', { place, targetPath });
+    expect(after.structuredContent.shot).toMatchObject({
+      hud: true, avatar: true, billboards: true,
+    });
+    expect(after.structuredContent.image).toMatchObject({
+      mode: 'gameplay-hud',
+    });
   });
 
   it('get_context/list/scene/diagnostics bounded + preset POI', async () => {
