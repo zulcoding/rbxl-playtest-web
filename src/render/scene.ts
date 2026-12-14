@@ -850,6 +850,10 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     // writeInstanceMatrix, jadi part yang pindah tidak pernah
     // hilang karena sphere basi.
     mesh.frustumCulled = true;
+    // S2 picking: raycast InstancedMesh memberi index slot;
+    // peta balik slot -> instanceId bundle untuk seleksi gizmo.
+    mesh.userData.instanceIds = group.entries.map(
+      (entry) => entry.handle.userData.instanceId as string);
     group.entries.forEach((entry, index) => {
       tmpScale.copy(entry.shapeScale).multiply(entry.handle.scale);
       tmpMatrix.compose(entry.handle.position, entry.handle.quaternion, tmpScale);

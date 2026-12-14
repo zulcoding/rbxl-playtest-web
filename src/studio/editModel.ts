@@ -2,6 +2,11 @@ import type {
   BundleInstance,
   PlaytestBundle,
 } from '../bundle/validateBundle';
+import {
+  readPartTransform, snapTransform,
+  type GizmoMode, type PartTransform, type SnapConfig,
+  type UDim2Tuple,
+} from './gizmo';
 
 /**
  * S1 studio edit model (issue #21): logika murni di atas clone
@@ -72,6 +77,21 @@ export class StudioEditModel {
   selectedId: string | null = null;
   private undoStack: PlaytestBundle[] = [];
   private redoStack: PlaytestBundle[] = [];
+  /**
+   * Transaksi drag BERPEMILIK (fix Dot PR#38 loop1): hanya owner
+   * yang membuka yang bisa commit/cancel; operasi editor lain
+   * (undo/redo/hapus/seleksi/property/mode) ditolak selama drag.
+   * Snapshot sebelum drag disimpan di sini; checkpoint undo baru
+   * ditulis saat commit DAN drag benar-benar mengubah bundle —
+   * drag tanpa perubahan tidak mengotori undo/redo, cancel
+   * mengembalikan bundle+seleksi persis sebelum drag.
+   */
+  private transaction: {
+    owner: string;
+    before: PlaytestBundle;
+    selectedId: string | null;
+    mutated: boolean;
+  } | null = null;
 
   constructor(bundle: PlaytestBundle) {
     this.bundle = clone(bundle);
@@ -109,8 +129,11 @@ export class StudioEditModel {
     return this.selectedId ? this.byId(this.selectedId) ?? null : null;
   }
 
-  select(id: string | null): void {
+  /** Seleksi ditolak selama drag (target drag tidak berpindah). */
+  select(id: string | null): boolean {
+    if (this.transaction && id !== this.selectedId) return false;
     this.selectedId = id !== null && this.byId(id) ? id : null;
+    return true;
   }
 
   /** Deep clone untuk Play; mutasi runtime tidak menyentuh Edit. */
@@ -118,13 +141,28 @@ export class StudioEditModel {
     return clone(this.bundle);
   }
 
+  /**
+   * Checkpoint undo. Di dalam transaksi drag hanya apply drag
+   * (internal) yang boleh menandai mutasi; checkpoint ditulis
+   * saat commit. Operasi lain selama drag ditolak pemanggilnya
+   * lewat guard `blockedByDrag`.
+   */
   private checkpoint(): void {
+    if (this.transaction) {
+      this.transaction.mutated = true;
+      return;
+    }
     this.undoStack.push(clone(this.bundle));
     if (this.undoStack.length > STUDIO_UNDO_CAP) this.undoStack.shift();
     this.redoStack = [];
   }
 
+  private get blockedByDrag(): boolean {
+    return this.transaction !== null;
+  }
+
   undo(): boolean {
+    if (this.blockedByDrag) return false;
     const prev = this.undoStack.pop();
     if (!prev) return false;
     this.redoStack.push(clone(this.bundle));
@@ -136,6 +174,7 @@ export class StudioEditModel {
   }
 
   redo(): boolean {
+    if (this.blockedByDrag) return false;
     const next = this.redoStack.pop();
     if (!next) return false;
     this.undoStack.push(clone(this.bundle));
@@ -156,6 +195,9 @@ export class StudioEditModel {
 
   /** Instance.new: buat di bawah parent (default Workspace/root). */
   createInstance(className: string, parentId?: string | null): string {
+    if (this.blockedByDrag) {
+      throw new Error('drag sedang berjalan: buat instance ditolak');
+    }
     if (!(CREATABLE_CLASSES as readonly string[]).includes(className)) {
       throw new Error(`kelas tidak bisa dibuat di S1: ${className}`);
     }
@@ -191,6 +233,7 @@ export class StudioEditModel {
 
   /** Hapus subtree + script-nya. Root DataModel tidak bisa dihapus. */
   deleteInstance(id: string): boolean {
+    if (this.blockedByDrag) return false;
     const target = this.byId(id);
     if (!target || target.parentId === null) return false;
     this.checkpoint();
@@ -248,6 +291,7 @@ export class StudioEditModel {
    * script ikut tersalin.
    */
   duplicateInstance(id: string): string | null {
+    if (this.blockedByDrag) return null;
     const target = this.byId(id);
     if (!target || target.parentId === null) return null;
     this.checkpoint();
@@ -320,6 +364,7 @@ export class StudioEditModel {
   }
 
   rename(id: string, name: string): boolean {
+    if (this.blockedByDrag) return false;
     const target = this.byId(id);
     const trimmed = name.trim();
     if (!target || !trimmed || trimmed === target.name) return false;
@@ -329,11 +374,136 @@ export class StudioEditModel {
   }
 
   setProperty(id: string, key: string, value: unknown): boolean {
+    if (this.blockedByDrag) return false;
     const target = this.byId(id);
     if (!target) return false;
     this.checkpoint();
     target.properties = { ...(target.properties ?? {}), [key]: clone(value) };
     return true;
+  }
+
+  /**
+   * Buka transaksi drag untuk `owner` (mis. `gizmo:<id>` /
+   * `gui:<id>`). False bila drag lain sedang berjalan — pemanggil
+   * WAJIB membatalkan drag-nya, bukan ikut menulis model.
+   */
+  beginTransaction(owner: string): boolean {
+    if (this.transaction) return false;
+    this.transaction = {
+      owner,
+      before: clone(this.bundle),
+      selectedId: this.selectedId,
+      mutated: false,
+    };
+    return true;
+  }
+
+  /**
+   * Commit drag owner: satu checkpoint undo (snapshot sebelum
+   * drag) hanya bila bundle benar-benar berubah; drag tanpa
+   * perubahan tidak menambah undo dan tidak menghapus redo.
+   * False bila bukan owner / tidak ada transaksi.
+   */
+  endTransaction(owner: string): boolean {
+    const tx = this.transaction;
+    if (!tx || tx.owner !== owner) return false;
+    this.transaction = null;
+    if (tx.mutated) {
+      this.undoStack.push(tx.before);
+      if (this.undoStack.length > STUDIO_UNDO_CAP) {
+        this.undoStack.shift();
+      }
+      this.redoStack = [];
+    }
+    return true;
+  }
+
+  /**
+   * Cancel drag owner (pointercancel/lostpointercapture/Escape):
+   * bundle + seleksi kembali persis sebelum drag, undo/redo
+   * tidak disentuh. False bila bukan owner.
+   */
+  cancelTransaction(owner: string): boolean {
+    const tx = this.transaction;
+    if (!tx || tx.owner !== owner) return false;
+    this.transaction = null;
+    this.bundle = tx.before;
+    this.selectedId = tx.selectedId;
+    return true;
+  }
+
+  get inTransaction(): boolean { return this.transaction !== null; }
+  get transactionOwner(): string | null {
+    return this.transaction?.owner ?? null;
+  }
+
+  /** Beberapa property sekaligus = satu langkah undo. */
+  setProperties(id: string, values: Record<string, unknown>): boolean {
+    if (this.blockedByDrag) return false;
+    const target = this.byId(id);
+    if (!target) return false;
+    this.checkpoint();
+    target.properties = {
+      ...(target.properties ?? {}), ...clone(values),
+    };
+    return true;
+  }
+
+  /** Tulis property dari apply drag (satu-satunya jalur sah
+   *  menulis model selama transaksi drag berjalan). */
+  private setDragProperties(
+    id: string, values: Record<string, unknown>,
+  ): boolean {
+    const target = this.byId(id);
+    if (!target) return false;
+    this.checkpoint();
+    target.properties = {
+      ...(target.properties ?? {}), ...clone(values),
+    };
+    return true;
+  }
+
+  /**
+   * Terapkan transform gizmo MODE-AWARE (fix Dot PR#38 loop1):
+   * translate menulis CFrame saja (Size authored tidak disentuh
+   * sama sekali), rotate menulis CFrame dengan posisi persis
+   * sebelum drag, scale menulis Size saja (CFrame tidak
+   * disentuh). Snap di model supaya scene/collider/bundle
+   * tidak pernah beda nilai. Base = transform part saat ini —
+   * selama drag properti tak tersentuh selalu nilai authored
+   * karena frame pertama mempertahankannya persis.
+   */
+  applyTransform(
+    id: string, transform: PartTransform, snap: SnapConfig,
+    mode: GizmoMode,
+  ): PartTransform | null {
+    const target = this.byId(id);
+    const base = target ? readPartTransform(target) : null;
+    if (!target || !base) return null;
+    const next = snapTransform(transform, snap, mode, base);
+    if (mode === 'scale') {
+      this.setDragProperties(id, {
+        Size: { $type: 'Vector3', value: next.size },
+      });
+    } else {
+      this.setDragProperties(id, {
+        CFrame: {
+          $type: 'CFrame',
+          value: { position: next.position, rotation: next.rotation },
+        },
+      });
+    }
+    return next;
+  }
+
+  /** Terapkan Position+Size UDim2 hasil drag UI (satu undo). */
+  applyGuiLayout(
+    id: string, position: UDim2Tuple, size: UDim2Tuple,
+  ): boolean {
+    return this.setDragProperties(id, {
+      Position: { $type: 'UDim2', value: [...position] },
+      Size: { $type: 'UDim2', value: [...size] },
+    });
   }
 }
 

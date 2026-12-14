@@ -36,6 +36,8 @@ import {
   STUDIO_EDIT_DISPATCH_ERROR,
 } from './studio/refreshQueue';
 import { StudioShell } from './studio/StudioShell';
+import { StudioGuiEditor } from './studio/StudioGuiEditor';
+import { readPartTransform, type GizmoMode } from './studio/gizmo';
 
 /**
  * T11: player generik. Default bundle SpikeGame (demo T08–T10:
@@ -628,15 +630,135 @@ try {
         location.reload();
       }
     };
+    // S2: gizmo 3D + editor layout UI. Seleksi (Explorer/klik
+    // scene/klik kotak UI) selalu sinkron ke gizmo+highlight;
+    // drag gizmo menulis model (snap di model) lalu scene+
+    // collider disinkron live tanpa rebuild — nilai yang sama
+    // di bundle/scene/collider, bentuk tidak drift.
+    let guiEditor: StudioGuiEditor | null = null;
+    const syncStudioSelection = () => {
+      const selected = studioModel!.selected;
+      const transform = studioEditing
+        ? readPartTransform(selected) : null;
+      renderer.setStudioGizmo(
+        studioEditing,
+        transform && selected
+          ? { id: selected.id, transform } : null,
+        shell.gizmoMode, shell.snap,
+      );
+      document.body.dataset.studioGizmoMode = shell.gizmoMode;
+      document.body.dataset.studioSnap = shell.snap.enabled ? '1' : '0';
+      document.body.dataset.studioSelectedTransform = transform
+        ? JSON.stringify(transform) : '';
+      guiEditor?.setSnapPixels(
+        shell.snap.enabled ? shell.snap.guiPixels : 0);
+      if (studioEditing) guiEditor?.render();
+    };
     shell = new StudioShell(viewEl, studioModel, studioMode, {
       onEdit: () => {
         const result = persistStudio();
         shell.setError(result.ok ? null : result.error);
-        void enqueueRefresh(structuredClone(studioModel!.bundle));
+        void enqueueRefresh(structuredClone(studioModel!.bundle))
+          .then(() => syncStudioSelection());
+        if (studioEditing) guiEditor?.render();
       },
       onPlay: () => reloadIfPersisted('play'),
       onStop: () => reloadIfPersisted('edit'),
+      onSelectionChange: () => syncStudioSelection(),
+      onGizmoChange: () => syncStudioSelection(),
     });
+    const gizmoParam = params.get('gizmo');
+    if (gizmoParam === 'rotate' || gizmoParam === 'scale'
+      || gizmoParam === 'translate') {
+      shell.gizmoMode = gizmoParam as GizmoMode;
+    }
+    if (params.get('snap') === '0') {
+      shell.snap = { ...shell.snap, enabled: false };
+    }
+    if (studioEditing) {
+      // Drag berpemilik (fix Dot PR#38 loop1): owner gizmo/gui
+      // yang membuka transaksi yang commit/cancel; drag kedua
+      // ditolak, operasi editor lain diblokir model+shell.
+      let guiDragOwner: string | null = null;
+      let gizmoDragOwner: string | null = null;
+      const finishDragUi = () => {
+        const result = persistStudio();
+        shell.setError(result.ok ? null : result.error);
+        shell.render();
+        syncStudioSelection();
+      };
+      guiEditor = new StudioGuiEditor(viewEl, studioModel, {
+        onSelect: (id) => {
+          if (!studioModel!.select(id)) return;
+          shell.render();
+          syncStudioSelection();
+        },
+        onDragStart: (id) => {
+          const owner = `gui:${id}`;
+          if (!studioModel!.beginTransaction(owner)) return false;
+          guiDragOwner = owner;
+          shell.render();
+          return true;
+        },
+        onDragChange: (id, position, size) => {
+          if (!guiDragOwner) return;
+          studioModel!.applyGuiLayout(id, position, size);
+          document.body.dataset.studioGuiLayout = JSON.stringify(
+            { id, position, size });
+        },
+        onDragEnd: (cancelled) => {
+          if (!guiDragOwner) return;
+          if (cancelled) {
+            studioModel!.cancelTransaction(guiDragOwner);
+          } else {
+            studioModel!.endTransaction(guiDragOwner);
+          }
+          guiDragOwner = null;
+          finishDragUi();
+        },
+      });
+      renderer.onStudioPick = (id) => {
+        if (!studioModel!.select(id)) return;
+        shell.render();
+        syncStudioSelection();
+      };
+      renderer.onStudioTransform = (id, transform, phase, mode) => {
+        if (phase === 'start') {
+          const owner = `gizmo:${id}`;
+          gizmoDragOwner = studioModel!.beginTransaction(owner)
+            ? owner : null;
+          if (gizmoDragOwner) shell.render();
+          return;
+        }
+        if (!gizmoDragOwner) return;
+        if (phase === 'cancel') {
+          // Model kembali ke sebelum drag; scene+collider
+          // dibangun ulang dari bundle hasil restore.
+          studioModel!.cancelTransaction(gizmoDragOwner);
+          gizmoDragOwner = null;
+          void enqueueRefresh(structuredClone(studioModel!.bundle))
+            .then(() => syncStudioSelection());
+          finishDragUi();
+          return;
+        }
+        const applied = studioModel!.applyTransform(
+          id, transform, shell.snap, mode);
+        if (applied) {
+          renderer.syncStudioTransform(
+            studioModel!.bundle, id, applied);
+          document.body.dataset.studioSelectedTransform =
+            JSON.stringify(applied);
+          document.body.dataset.studioColliders =
+            String(controller.colliders.length);
+        }
+        if (phase === 'end') {
+          studioModel!.endTransaction(gizmoDragOwner);
+          gizmoDragOwner = null;
+          finishDragUi();
+        }
+      };
+      syncStudioSelection();
+    }
     studioShell = shell;
     if (pendingStudioBundleNotice) {
       shell.setNotice(pendingStudioBundleNotice);
@@ -648,6 +770,12 @@ try {
     if (studioEditing) {
       window.addEventListener('keydown', (event) => {
         if (isFormTarget(event.target)) return;
+        // Selama drag: shortcut editor diblokir; Escape
+        // membatalkan drag gizmo (cancel owner, bukan commit).
+        if (studioModel!.inTransaction) {
+          if (event.code === 'Escape') renderer.cancelStudioDrag();
+          return;
+        }
         const mod = event.ctrlKey || event.metaKey;
         if (mod && event.code === 'KeyZ' && !event.shiftKey) {
           event.preventDefault();
@@ -656,6 +784,19 @@ try {
           || (mod && event.shiftKey && event.code === 'KeyZ')) {
           event.preventDefault();
           if (studioModel!.redo()) shell.notifyEdit();
+        } else if (event.code === 'Digit1') {
+          shell.gizmoMode = 'translate'; shell.render();
+          syncStudioSelection();
+        } else if (event.code === 'Digit2') {
+          shell.gizmoMode = 'rotate'; shell.render();
+          syncStudioSelection();
+        } else if (event.code === 'Digit3') {
+          shell.gizmoMode = 'scale'; shell.render();
+          syncStudioSelection();
+        } else if (event.code === 'KeyG') {
+          shell.snap = { ...shell.snap, enabled: !shell.snap.enabled };
+          shell.render();
+          syncStudioSelection();
         } else if (event.code === 'Delete' && studioModel!.selectedId) {
           if (studioModel!.deleteInstance(studioModel!.selectedId)) {
             shell.notifyEdit();
