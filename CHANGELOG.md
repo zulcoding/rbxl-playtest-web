@@ -21,7 +21,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   build aktif ditandai per place, build susulan ekspor versi
   baru (latest/SSE) tanpa edit ketiga; hello SSE dibandingkan
   bundleId ter-fetch (beda reload, sama/null diam, tanpa
-  berulang). Tes 273/273.
+  berulang). Fix loop 2 Dot PR#35: meta latest menyimpan
+  fingerprint source, latest divalidasi (cache basi sesudah
+  restart/bundle hilang -> rebuild); rename cache gagal hanya
+  dedupe bila isi dest terbukti sama, selain itu error dan
+  latest lama utuh; expose-headers etag/x-bundle-id untuk
+  client beda origin. Tes 275/275.
 
 - V7 HUD polish (ADR-0020, issue #19): label dunia + prompt
   anti-overlap dan edge-clamp viewport (layoutLabels murni

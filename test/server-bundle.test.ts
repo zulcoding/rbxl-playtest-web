@@ -1,4 +1,7 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -18,9 +21,12 @@ import {
 
 interface Harness {
   base: string;
+  root: string;
   sourceDir: string;
   cacheDir: string;
   builds: () => number;
+  /** Matikan server saja, cache/source tetap (simulasi restart). */
+  stop: () => Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -42,12 +48,17 @@ async function start(options: {
   maxBundleBytes?: number;
   exporter?: (input: string, out: string) => Promise<void>;
   watch?: boolean;
+  /** Root lama untuk simulasi restart dengan cache yang sama. */
+  root?: string;
 } = {}): Promise<Harness> {
-  const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+  const root = options.root
+    ?? mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
   const sourceDir = join(root, 'games');
   const cacheDir = join(root, 'cache');
   mkdirSync(sourceDir, { recursive: true });
-  writeFileSync(join(sourceDir, 'Desa.rbxl'), 'v1');
+  if (!existsSync(join(sourceDir, 'Desa.rbxl'))) {
+    writeFileSync(join(sourceDir, 'Desa.rbxl'), 'v1');
+  }
   let buildCount = 0;
   const exporter = options.exporter ?? (async (input: string, out: string) => {
     buildCount += 1;
@@ -71,9 +82,11 @@ async function start(options: {
   });
   const harness: Harness = {
     base: `http://127.0.0.1:${address.port}`,
+    root,
     sourceDir,
     cacheDir,
     builds: () => buildCount,
+    stop: () => app.close(),
     close: async () => {
       await app.close();
       rmSync(root, { recursive: true, force: true });
@@ -99,6 +112,10 @@ describe('bundle server (issue #25)', () => {
     const etag = first.headers.get('etag');
     const bundleId = first.headers.get('x-bundle-id');
     expect(etag).toBe(`"${bundleId}"`);
+    // Client beda origin harus bisa MEMBACA kedua header ini.
+    const expose = first.headers.get('access-control-expose-headers') ?? '';
+    expect(expose).toContain('x-bundle-id');
+    expect(expose).toContain('etag');
     expect((await first.json()).meta.gameName).toBe('Desa-v1');
     expect(h.builds()).toBe(1);
 
@@ -107,7 +124,19 @@ describe('bundle server (issue #25)', () => {
       headers: { 'if-none-match': etag! },
     });
     expect(second.status).toBe(304);
+    expect(second.headers.get('x-bundle-id')).toBe(bundleId);
+    expect(
+      second.headers.get('access-control-expose-headers') ?? '',
+    ).toContain('x-bundle-id');
     expect(h.builds()).toBe(1);
+
+    const preflight = await fetch(`${h.base}/api/bundles/latest?place=Desa`, {
+      method: 'OPTIONS',
+    });
+    expect(preflight.status).toBe(204);
+    expect(
+      preflight.headers.get('access-control-expose-headers') ?? '',
+    ).toContain('etag');
 
     const byId = await fetch(
       `${h.base}/api/bundles/${bundleId}?place=Desa`,
@@ -304,6 +333,87 @@ describe('bundle server (issue #25)', () => {
     expect(sseBuffer).toContain(latest.bundleId!);
     controller.abort();
     await reading;
+  });
+
+  it('restart: source berubah saat server mati -> rebuild; bundle hilang -> rebuild', async () => {
+    const first = await start();
+    const v1 = await fetchLatestBundle(first.base, 'Desa');
+    expect(v1.bundle.meta.gameName).toBe('Desa-v1');
+    await first.stop();
+
+    // Source berubah selagi server mati: watcher tidak melihat,
+    // cache lama tidak boleh dilayani sebagai latest.
+    writeFileSync(join(first.sourceDir, 'Desa.rbxl'), 'v2');
+    const second = await start({ root: first.root });
+    const v2 = await fetchLatestBundle(second.base, 'Desa');
+    expect(v2.bundle.meta.gameName).toBe('Desa-v2');
+    expect(v2.bundleId).not.toBe(v1.bundleId);
+    expect(second.builds()).toBe(1);
+    await second.stop();
+
+    // Restart tanpa perubahan: cache sah, exporter tidak jalan.
+    const third = await start({ root: first.root });
+    const cached = await fetchLatestBundle(third.base, 'Desa');
+    expect(cached.bundleId).toBe(v2.bundleId);
+    expect(third.builds()).toBe(0);
+    await third.stop();
+
+    // File bundle hilang tapi latest.json tertinggal: rebuild,
+    // bukan 404.
+    rmSync(join(first.cacheDir, 'Desa', `${v2.bundleId}.json`), {
+      recursive: true, force: true,
+    });
+    const fourth = await start({ root: first.root });
+    const rebuilt = await fetchLatestBundle(fourth.base, 'Desa');
+    expect(rebuilt.bundle.meta.gameName).toBe('Desa-v2');
+    expect(rebuilt.bundleId).toBe(v2.bundleId);
+    expect(fourth.builds()).toBe(1);
+  });
+
+  it('rename ke cache gagal: error, latest lama utuh; identik tetap dedupe', async () => {
+    const h = await start();
+    const v1 = await fetchLatestBundle(h.base, 'Desa');
+    // Dest bundle v2 ditempati direktori: rename file ke sana
+    // gagal dan isinya bukan bundle yang sesuai.
+    const v2Id = createHash('sha256')
+      .update(new TextEncoder().encode(bundleJson('Desa-v2')))
+      .digest('hex');
+    mkdirSync(join(h.cacheDir, 'Desa', `${v2Id}.json`), { recursive: true });
+    writeFileSync(join(h.sourceDir, 'Desa.rbxl'), 'v2');
+    const trigger = await fetch(`${h.base}/api/build/trigger`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ place: 'Desa' }),
+    });
+    expect(trigger.status).toBe(502);
+    expect((await trigger.json()).error).toBe('bundle-store-failed');
+    // Pointer latest tidak bergerak ke bundle yang gagal disimpan.
+    const meta = JSON.parse(new TextDecoder().decode(readFileSync(
+      join(h.cacheDir, 'Desa', 'latest.json'),
+    )));
+    expect(meta.bundleId).toBe(v1.bundleId);
+    const still = await fetchLatestBundle(h.base, 'Desa');
+    expect(still.bundleId).toBe(v1.bundleId);
+
+    // Penghalang dibuang: build v2 lolos, build identik berikutnya
+    // tetap sukses dengan ID sama (dedupe/overwrite hash sama).
+    rmSync(join(h.cacheDir, 'Desa', `${v2Id}.json`), {
+      recursive: true, force: true,
+    });
+    const retry = await fetch(`${h.base}/api/build/trigger`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ place: 'Desa' }),
+    });
+    expect(retry.status).toBe(200);
+    expect((await retry.json()).bundleId).toBe(v2Id);
+    const again = await fetch(`${h.base}/api/build/trigger`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ place: 'Desa' }),
+    });
+    expect(again.status).toBe(200);
+    expect((await again.json()).bundleId).toBe(v2Id);
   });
 
   it('subscribeBundleEvents meneruskan event bundle', async () => {

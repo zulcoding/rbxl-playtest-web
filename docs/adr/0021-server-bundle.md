@@ -35,6 +35,16 @@ bila tes benar-benar butuh — bukan sekarang, bukan multiplayer.
   aktif ditandai per place dan build susulan jalan begitu yang
   aktif selesai (fix loop 1 Dot PR#35) — perubahan tidak hilang
   tertelan single-flight; trigger/latest biasa tetap coalesce.
+- Meta latest menyimpan fingerprint hash isi source (diambil
+  sebelum exporter jalan). Latest divalidasi terhadap fingerprint
+  source sekarang + keberadaan/ukuran file bundle: cache basi
+  sesudah restart (source berubah selagi server mati) atau bundle
+  hilang -> rebuild, bukan melayani versi lama/404. Rename bundle
+  ke cache yang gagal hanya dianggap dedupe bila dest terbukti
+  berisi hash yang sama; selain itu error `bundle-store-failed`
+  dan pointer latest lama utuh. Respons API membawa
+  `Access-Control-Expose-Headers: etag, x-bundle-id` supaya client
+  beda origin bisa membaca kedua header (fix loop 2 Dot PR#35).
 - Keamanan internal: bind `127.0.0.1` default, token opsional dari
   env `ROPLAY_TOKEN` (Bearer/`x-roplay-token`; query hanya karena
   EventSource tidak bisa header — internal saja), sandbox realpath
@@ -54,14 +64,17 @@ bila tes benar-benar butuh — bukan sekarang, bukan multiplayer.
 
 ## Bukti
 
-- Tes `test/server-bundle.test.ts` 11 kasus: health, latest
-  pra-run + ETag 304 + by-id immutable, client fetch, auth 401/
-  Bearer, trigger single-flight (3 bersamaan = 1 exporter),
-  traversal ditolak, build gagal latest lama utuh, oversize 413,
-  watcher -> rebuild -> SSE, subscribe client, source berubah
-  saat build aktif -> build susulan latest/SSE versi baru tanpa
-  edit ketiga, hello beda ID reload + sama/null diam + tanpa
-  berulang. Suite 273/273.
+- Tes `test/server-bundle.test.ts` 13 kasus: health, latest
+  pra-run + ETag 304 + by-id immutable + expose-headers CORS
+  (200/304/preflight), client fetch, auth 401/Bearer, trigger
+  single-flight (3 bersamaan = 1 exporter), traversal ditolak,
+  build gagal latest lama utuh, oversize 413, watcher -> rebuild
+  -> SSE, subscribe client, source berubah saat build aktif ->
+  build susulan latest/SSE versi baru tanpa edit ketiga, hello
+  beda ID reload + sama/null diam + tanpa berulang, restart
+  source berubah -> rebuild + restart bersih tanpa exporter +
+  bundle hilang -> rebuild, rename cache gagal -> 502 latest
+  lama utuh + build identik dedupe. Suite 275/275.
 - E2E Lune asli: `Mancing.rbxlx` di source dir, server token on,
   latest 401 tanpa token, build 704 instance/8 script
   1.169.346 byte hash `88d3a1cb…`, player `?place=Mancing`

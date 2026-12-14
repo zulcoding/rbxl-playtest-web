@@ -31,6 +31,10 @@ const DEFAULT_MAX_BUNDLE_BYTES = 64 * 1024 * 1024;
 const DEFAULT_BUILD_TIMEOUT_MS = 120_000;
 const MAX_BODY_BYTES = 16 * 1024;
 const STDERR_CAP = 8 * 1024;
+// Client beda origin (?server=) membaca x-bundle-id/etag dari
+// respons fetch: tanpa expose-headers browser menyembunyikannya
+// walau allow-origin ada (fix loop 2 Dot PR#35).
+const CORS_EXPOSE_HEADERS = 'etag, x-bundle-id';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -203,8 +207,44 @@ export function createBundleServer(options) {
 
   async function atomicWrite(path, bytes) {
     const tmp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
-    await writeFile(tmp, bytes);
-    await rename(tmp, path);
+    try {
+      await writeFile(tmp, bytes);
+      await rename(tmp, path);
+    } catch (error) {
+      await rm(tmp, { force: true }).catch(() => {});
+      throw error;
+    }
+  }
+
+  /** Fingerprint isi source saat ini (hash, bukan mtime). */
+  async function sourceFingerprint(place) {
+    const { sourcePath } = await resolvePlace(place);
+    return sha256Hex(await readFile(sourcePath));
+  }
+
+  async function bundleFilePresent(place, meta) {
+    if (!meta || !BUNDLE_ID_RE.test(meta.bundleId ?? '')) return false;
+    const info = await stat(
+      join(placeCacheDir(place), `${meta.bundleId}.json`),
+    ).catch(() => null);
+    return Boolean(info?.isFile()
+      && (typeof meta.bytes !== 'number' || info.size === meta.bytes));
+  }
+
+  /**
+   * Latest yang masih sah untuk source SEKARANG. Cache di disk
+   * bisa basi sesudah restart: source berubah selagi server mati
+   * (watcher tidak melihatnya) atau file bundle terhapus manual
+   * sementara latest.json tertinggal. Meta tanpa fingerprint
+   * (cache format lama) juga dianggap basi -> rebuild sekali.
+   */
+  async function validatedLatest(place) {
+    const meta = await readLatestMeta(place);
+    if (!meta || typeof meta.sourceFingerprint !== 'string') return null;
+    if (meta.sourceFingerprint !== await sourceFingerprint(place)) {
+      return null;
+    }
+    return await bundleFilePresent(place, meta) ? meta : null;
   }
 
   function broadcast(place, event, data) {
@@ -220,6 +260,10 @@ export function createBundleServer(options) {
     await mkdir(dir, { recursive: true });
     const tmpOut = join(dir, `.build-${process.pid}-${Date.now()}.json`);
     try {
+      // Fingerprint SEBELUM exporter: source berubah di tengah
+      // build membuat meta tercatat basi, jadi latest berikutnya
+      // rebuild — bukan mengklaim bundle lama sebagai versi baru.
+      const fingerprint = sha256Hex(await readFile(sourcePath));
       await runExporter(sourcePath, tmpOut);
       const info = await stat(tmpOut).catch(() => null);
       if (!info) {
@@ -252,15 +296,27 @@ export function createBundleServer(options) {
       }
       const bundleId = sha256Hex(bytes);
       const finalPath = join(dir, `${bundleId}.json`);
-      // Atomic rename: pembaca hanya melihat bundle utuh.
-      await rename(tmpOut, finalPath).catch(async () => {
-        // Hash sama sudah ada (build identik): buang tmp.
+      // Atomic rename: pembaca hanya melihat bundle utuh. Rename
+      // gagal hanya boleh dianggap dedupe bila dest terbukti ada
+      // dengan isi persis hash ini; selain itu error dan latest
+      // lama tidak disentuh (fix loop 2 Dot PR#35).
+      try {
+        await rename(tmpOut, finalPath);
+      } catch (renameError) {
+        const existing = await readFile(finalPath).catch(() => null);
+        if (!existing || sha256Hex(existing) !== bundleId) {
+          throw new BundleServerError(
+            502, 'bundle-store-failed',
+            `gagal menyimpan bundle ke cache: ${renameError.message}`,
+          );
+        }
         await rm(tmpOut, { force: true });
-      });
+      }
       const meta = {
         place,
         bundleId,
         etag: `"${bundleId}"`,
+        sourceFingerprint: fingerprint,
         bytes: bytes.length,
         gameName: bundle.meta.gameName,
         instances: bundle.instances.length,
@@ -322,9 +378,24 @@ export function createBundleServer(options) {
   }
 
   async function ensureLatest(place) {
-    const meta = await readLatestMeta(place);
-    if (meta) return meta;
-    return build(place);
+    let previous = await readLatestMeta(place);
+    // Validasi fingerprint + keberadaan bundle tiap latest:
+    // cache basi sesudah restart / bundle hilang -> rebuild.
+    // Loop terbatas menutup source yang berubah di tengah build
+    // yang ter-coalesce. Build gagal tetap melayani latest lama
+    // bila file-nya masih ada (prinsip issue #25); tanpa bundle
+    // lama yang bisa dilayani, error diteruskan apa adanya.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const valid = await validatedLatest(place);
+      if (valid) return valid;
+      try {
+        previous = await build(place);
+      } catch (error) {
+        if (await bundleFilePresent(place, previous)) return previous;
+        throw error;
+      }
+    }
+    return previous;
   }
 
   function authorized(req, url) {
@@ -344,6 +415,7 @@ export function createBundleServer(options) {
       'content-type': 'application/json; charset=utf-8',
       'content-length': bytes.length,
       'access-control-allow-origin': '*',
+      'access-control-expose-headers': CORS_EXPOSE_HEADERS,
       ...headers,
     });
     res.end(bytes);
@@ -356,7 +428,9 @@ export function createBundleServer(options) {
     if (req.headers['if-none-match'] === meta.etag) {
       res.writeHead(304, {
         etag: meta.etag,
+        'x-bundle-id': meta.bundleId,
         'access-control-allow-origin': '*',
+        'access-control-expose-headers': CORS_EXPOSE_HEADERS,
       });
       res.end();
       return;
@@ -376,6 +450,7 @@ export function createBundleServer(options) {
         ? 'public, max-age=31536000, immutable'
         : 'no-cache',
       'access-control-allow-origin': '*',
+      'access-control-expose-headers': CORS_EXPOSE_HEADERS,
     });
     res.end(bytes);
   }
@@ -441,6 +516,7 @@ export function createBundleServer(options) {
           'access-control-allow-origin': '*',
           'access-control-allow-methods': 'GET, POST, OPTIONS',
           'access-control-allow-headers': 'authorization, content-type, x-roplay-token, if-none-match',
+          'access-control-expose-headers': CORS_EXPOSE_HEADERS,
         });
         res.end();
         return;
@@ -494,8 +570,16 @@ export function createBundleServer(options) {
           // sela baca meta tidak boleh terlewat broadcast-nya.
           if (!sseClients.has(place)) sseClients.set(place, new Set());
           sseClients.get(place).add(res);
-          const meta = await readLatestMeta(place);
+          // Hello hanya ID yang sah untuk source sekarang; cache
+          // basi (restart) tidak diklaim sebagai versi terbaru —
+          // build jalan dan event bundle menyusul ke client ini.
+          const meta = await validatedLatest(place).catch(() => null);
           res.write(`event: hello\ndata: ${JSON.stringify({ place, bundleId: meta?.bundleId ?? null })}\n\n`);
+          if (!meta) {
+            build(place).catch((error) => {
+              logger(`build hello ${place} gagal: ${error.message}`);
+            });
+          }
           req.on('close', () => sseClients.get(place)?.delete(res));
           return;
         }
