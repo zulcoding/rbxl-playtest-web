@@ -15,6 +15,7 @@ import { createFog, createLighting, skyGradient } from './lighting';
 import { cframeToMatrix4, getBoolean, getBrickColorNumber, getCFrame, getColor3, getEnumName, getNumber, getString, getVector3 } from './typed';
 import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from './terrain';
 import type { DirtyEntry } from '../luau/DataModel';
+import { createBatchContext, writeBatchSlot, type BatchEntryMaterial, type BatchMaterialSet } from './batching';
 
 /**
  * Bundle -> THREE.Scene proxy (T04, instancing T11).
@@ -103,6 +104,9 @@ export interface InstancedRef {
   shapeName: string;
   /** Instance scale at handle scale 1 (unit-geometry extents). */
   shapeScale: THREE.Vector3;
+  /** V12 batch slot attributes + material class of the group. */
+  batch?: BatchMaterialSet;
+  transparent?: boolean;
 }
 
 export interface BuiltScene {
@@ -502,22 +506,15 @@ interface InstanceEntry {
   color: THREE.Color;
   shapeScale: THREE.Vector3;
   shapeName: string;
+  batch: BatchEntryMaterial;
 }
 
 interface InstanceGroup {
   kind: ShapeKind;
-  wedgeSize: THREE.Vector3 | null;
+  /** Truss saja: geometri lattice exact-Size (siluet utuh). */
+  trussSize: THREE.Vector3 | null;
   castShadow: boolean;
-  roughness: number;
-  metalness: number;
-  emissive: THREE.Color;
-  emissiveIntensity: number;
-  opacity: number;
-  /** V4: tekstur prosedural ter-cache (referensi bersama, bukan salinan). */
-  map: THREE.Texture | null;
-  bumpMap: THREE.Texture | null;
-  bumpScale: number;
-  emissiveMap: THREE.Texture | null;
+  transparent: boolean;
   entries: InstanceEntry[];
 }
 
@@ -770,38 +767,27 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       }
       case 'Wedge':
       case 'CornerWedge':
+        // V12 unit wedge diskala Size: siluet sama, normal
+        // instancing r187 inverse-transpose-equivalent.
+        shapeScale = safe.clone(); shapeName = kind; break;
       case 'Truss':
         shapeScale = new THREE.Vector3(1, 1, 1); shapeName = kind; break;
       default:
         shapeScale = safe.clone(); shapeName = 'Block'; break;
     }
     const r3 = (n: number) => Math.round(n * 1000) / 1000;
-    const emissiveKey = emissiveActive(material) ? material.emissive.getHexString() : '-';
-    const wedgeKey = (kind === 'Wedge' || kind === 'CornerWedge' || kind === 'Truss') ? `${r3(safe.x)},${r3(safe.y)},${r3(safe.z)}` : '-';
-    // V1 spatial chunking: grup dipecah per sel XZ 384 stud supaya
-    // frustum culling Three bisa membuang chunk di luar kamera.
-    // Bentuk part tidak berubah; hanya pengelompokan draw call.
-    const cfPos = getCFrame(inst)?.position ?? [0, 0, 0];
-    const cellKey = `${Math.floor(cfPos[0] / 384)},${Math.floor(cfPos[2] / 384)}`;
-    const key = [
-      kind, wedgeKey, cellKey, castShadow ? 'cast' : 'nocast',
-      r3(material.roughness), r3(material.metalness),
-      emissiveActive(material) ? r3(material.emissiveIntensity) : 0, emissiveKey, r3(material.opacity),
-      // V4: pola prosedural bagian dari identitas grup — part Wood
-      // dan Brick dengan roughness sama tidak boleh berbagi tekstur.
-      material.map?.uuid ?? '-', material.emissiveMap?.uuid ?? '-',
-    ].join('|');
+    // V12: kunci grup hanya kind + castShadow + kelas transparan
+    // (+ ukuran Truss persis). Parameter material lain per-instance.
+    const transparent = material.opacity < 1;
+    const trussKey = kind === 'Truss'
+      ? `${r3(safe.x)},${r3(safe.y)},${r3(safe.z)}` : '-';
+    const key = [kind, trussKey, castShadow ? 'cast' : 'nocast',
+      transparent ? 'transparent' : 'opaque'].join('|');
     let group = groups.get(key);
     if (!group) {
       group = {
-        kind, wedgeSize: (kind === 'Wedge' || kind === 'CornerWedge' || kind === 'Truss') ? safe.clone() : null, castShadow,
-        roughness: material.roughness, metalness: material.metalness,
-        emissive: material.emissive.clone(),
-        emissiveIntensity: emissiveActive(material) ? material.emissiveIntensity : 0,
-        opacity: material.opacity,
-        map: material.map, bumpMap: material.bumpMap,
-        bumpScale: material.bumpScale, emissiveMap: material.emissiveMap,
-        entries: [],
+        kind, trussSize: kind === 'Truss' ? safe.clone() : null,
+        castShadow, transparent, entries: [],
       };
       groups.set(key, group);
     }
@@ -809,7 +795,17 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     handle.castShadow = castShadow;
     handle.receiveShadow = true;
     placeObject(inst, handle, size);
-    group.entries.push({ handle, color: material.color.clone(), shapeScale, shapeName });
+    group.entries.push({
+      handle, color: material.color.clone(), shapeScale, shapeName,
+      batch: {
+        roughness: material.roughness, metalness: material.metalness,
+        opacity: material.opacity, emissive: material.emissive.clone(),
+        emissiveIntensity: emissiveActive(material)
+          ? material.emissiveIntensity : 0,
+        map: material.map, bumpMap: material.bumpMap,
+        bumpScale: material.bumpScale, emissiveMap: material.emissiveMap,
+      },
+    });
     report.instancedParts++;
     // Kandidat distance culling: part kecil (dimensi maks < 2 stud).
     if (Math.max(safe.x, safe.y, safe.z) < 2) {
@@ -1000,8 +996,8 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   // distance. Wedges keep exact-Size geometry (see header).
   const unitGeometries = new Map<string, THREE.BufferGeometry>();
   const geometryForGroup = (group: InstanceGroup): THREE.BufferGeometry => {
-    const key = group.wedgeSize
-      ? `${group.kind}:${group.wedgeSize.x},${group.wedgeSize.y},${group.wedgeSize.z}`
+    const key = group.trussSize
+      ? `${group.kind}:${group.trussSize.x},${group.trussSize.y},${group.trussSize.z}`
       : group.kind;
     let geo = unitGeometries.get(key);
     if (geo) return geo;
@@ -1012,9 +1008,9 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         geo.rotateZ(-Math.PI / 2); // Three Y axis -> Roblox X axis
         break;
       }
-      case 'Wedge': geo = wedgeGeometry(group.wedgeSize!); break;
-      case 'CornerWedge': geo = cornerWedgeGeometry(group.wedgeSize!); break;
-      case 'Truss': geo = trussGeometry(group.wedgeSize!); break;
+      case 'Wedge': geo = wedgeGeometry(new THREE.Vector3(1, 1, 1)); break;
+      case 'CornerWedge': geo = cornerWedgeGeometry(new THREE.Vector3(1, 1, 1)); break;
+      case 'Truss': geo = trussGeometry(group.trussSize!); break;
       default: geo = new THREE.BoxGeometry(1, 1, 1); break;
     }
     unitGeometries.set(key, geo);
@@ -1023,56 +1019,57 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
 
   const tmpMatrix = new THREE.Matrix4();
   const tmpScale = new THREE.Vector3();
+  const batchContext = createBatchContext(
+    [...groups.values()].flatMap((g) => g.entries.map((e) => e.batch)));
+  const median = (values: number[]) => {
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)] ?? 0;
+  };
   for (const group of groups.values()) {
-    const material = new THREE.MeshStandardMaterial({
-      color: 0xffffff, // instanceColor carries the resolved tint
-      roughness: group.roughness,
-      metalness: group.metalness,
-      transparent: group.opacity < 1,
-      opacity: group.opacity,
-      // Transparent instances must not occlude as invisible depth
-      // (Transparency=1 parts especially); opaque keeps depth write.
-      depthWrite: group.opacity >= 1,
-    });
-    if (group.emissiveIntensity > 0) {
-      material.emissive = group.emissive.clone();
-      material.emissiveIntensity = group.emissiveIntensity;
+    // V12 frustum culling tanpa ledakan grup: split kuadran median
+    // XZ maks 4 submesh per grup dasar (dulu sel 384 stud).
+    const midX = median(group.entries.map((e) => e.handle.position.x));
+    const midZ = median(group.entries.map((e) => e.handle.position.z));
+    const quadrants = new Map<string, InstanceEntry[]>();
+    for (const entry of group.entries) {
+      const q = group.entries.length > 64
+        ? `${entry.handle.position.x < midX ? 0 : 1},${entry.handle.position.z < midZ ? 0 : 1}`
+        : '0,0';
+      const list = quadrants.get(q) ?? [];
+      list.push(entry);
+      quadrants.set(q, list);
     }
-    // V4: tekstur prosedural yang sama dengan handle part (cache
-    // bersama); instanceColor tetap membawa tint per part di atasnya.
-    if (group.map) material.map = group.map;
-    if (group.bumpMap) {
-      material.bumpMap = group.bumpMap;
-      material.bumpScale = group.bumpScale;
+    for (const entries of quadrants.values()) {
+      const batch = batchContext.material(group.transparent, entries.length);
+      const geometry = geometryForGroup(group).clone();
+      geometry.setAttribute('instanceBatchParams', batch.attributes.params);
+      geometry.setAttribute('instanceBatchEmissive', batch.attributes.emissive);
+      geometry.setAttribute('instanceBatchPattern', batch.attributes.pattern);
+      const mesh = new THREE.InstancedMesh(geometry, batch.material, entries.length);
+      mesh.name = `__instanced:${group.kind}`;
+      mesh.castShadow = group.castShadow;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = true;
+      mesh.userData.instanceIds = entries.map(
+        (entry) => entry.handle.userData.instanceId as string);
+      entries.forEach((entry, index) => {
+        tmpScale.copy(entry.shapeScale).multiply(entry.handle.scale);
+        tmpMatrix.compose(entry.handle.position, entry.handle.quaternion, tmpScale);
+        mesh.setMatrixAt(index, tmpMatrix);
+        mesh.setColorAt(index, entry.color);
+        writeBatchSlot(batch, index, entry.batch);
+        entry.handle.userData.instancedRef = {
+          mesh, index, shapeName: entry.shapeName,
+          shapeScale: entry.shapeScale, batch,
+          transparent: group.transparent,
+        } satisfies InstancedRef;
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      scene.add(mesh);
+      report.instancedGroups++;
     }
-    if (group.emissiveMap) material.emissiveMap = group.emissiveMap;
-    const mesh = new THREE.InstancedMesh(geometryForGroup(group), material, group.entries.length);
-    mesh.name = `__instanced:${group.kind}`;
-    mesh.castShadow = group.castShadow;
-    mesh.receiveShadow = true;
-    // V1: chunk sel XZ + frustumCulled=true. Dirty move memperluas
-    // boundingSphere (monoton, tidak pernah menyusut) di
-    // writeInstanceMatrix, jadi part yang pindah tidak pernah
-    // hilang karena sphere basi.
-    mesh.frustumCulled = true;
-    // S2 picking: raycast InstancedMesh memberi index slot;
-    // peta balik slot -> instanceId bundle untuk seleksi gizmo.
-    mesh.userData.instanceIds = group.entries.map(
-      (entry) => entry.handle.userData.instanceId as string);
-    group.entries.forEach((entry, index) => {
-      tmpScale.copy(entry.shapeScale).multiply(entry.handle.scale);
-      tmpMatrix.compose(entry.handle.position, entry.handle.quaternion, tmpScale);
-      mesh.setMatrixAt(index, tmpMatrix);
-      mesh.setColorAt(index, entry.color);
-      entry.handle.userData.instancedRef = {
-        mesh, index, shapeName: entry.shapeName, shapeScale: entry.shapeScale,
-      } satisfies InstancedRef;
-    });
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    scene.add(mesh);
-    report.instancedGroups++;
   }
 
   if (bounds.isEmpty()) bounds.set(new THREE.Vector3(-10, 0, -10), new THREE.Vector3(10, 10, 10));
@@ -1565,24 +1562,17 @@ export function applyDirtyToScene(
           LocalTransparencyModifier ??
           0,
       );
-      // Promosi instanced -> Mesh individu bila perubahan tidak bisa
-      // diekspresikan per-instance: opacity slot tidak ada, dan
-      // instanceColor tidak mengubah emissive grup.
+      // V12: opacity + emissive per-instance, jadi promosi hanya
+      // bila menyeberang kelas transparan/opaque grup (material
+      // opaque tidak blending; grup transparan depthWrite mati).
       const instancedRef = obj.userData.instancedRef as InstancedRef | undefined;
-      if (instancedRef && obj instanceof THREE.Mesh) {
-        const handleMat = obj.material as THREE.MeshStandardMaterial;
-        const transparencyDiverges = opacityChanged
-          && Math.abs(effectiveOpacity - handleMat.opacity) > 1e-3;
-        // Kebijakan emissive, bukan emissiveActive saat ini: Neon
-        // hitam emissive-nya hitam (tidak "aktif") tapi Color putih
-        // harus menyalakan glow per-part — instanceColor tidak bisa,
-        // jadi tetap promosi (Dot PR#31 P2). CrackedLava 'fixed'
-        // juga promosi supaya oranye+emissiveMap-nya per-part.
-        const emissiveMode = materialColorPolicy(handleMat)?.emissiveMode;
-        const emissiveColorDiverges = Color !== undefined && applies('Color')
-          && (emissiveActive(handleMat)
-            || (emissiveMode !== undefined && emissiveMode !== 'none'));
-        if (transparencyDiverges || emissiveColorDiverges) {
+      if (instancedRef && obj instanceof THREE.Mesh && opacityChanged) {
+        const crossesClass = (effectiveOpacity < 1) !== !!instancedRef.transparent;
+        if (crossesClass) {
+          const handleMat = obj.material as THREE.MeshStandardMaterial;
+          handleMat.opacity = effectiveOpacity;
+          handleMat.transparent = effectiveOpacity < 1;
+          handleMat.depthWrite = effectiveOpacity >= 1;
           obj = promoteInstanced(scene, objectsById, entry.id, obj);
         }
       }
@@ -1638,14 +1628,38 @@ export function applyDirtyToScene(
         (Color !== undefined && applies('Color')) ||
         opacityChanged
       ) {
-        if (ref && Color && applies('Color')) {
+        if (ref && obj instanceof THREE.Mesh) {
           // Warna per-instance terkompensasi mean linear map +
-          // tint (Dot PR#31 P2); material handle ikut disinkronkan
-          // agar promosi berikutnya membawa warna terakhir.
-          const handleMat = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
-          const color = applyRuntimeColor(handleMat, Color);
-          ref.mesh.setColorAt(ref.index, color);
-          if (ref.mesh.instanceColor) ref.mesh.instanceColor.needsUpdate = true;
+          // tint (Dot PR#31 P2); emissive + opacity slot batch
+          // ikut diperbarui (V12, tanpa promosi).
+          const handleMat = obj.material as THREE.MeshStandardMaterial;
+          if (Color && applies('Color')) {
+            const color = applyRuntimeColor(handleMat, Color);
+            ref.mesh.setColorAt(ref.index, color);
+            if (ref.mesh.instanceColor) ref.mesh.instanceColor.needsUpdate = true;
+          }
+          if (opacityChanged) {
+            handleMat.opacity = effectiveOpacity;
+            handleMat.transparent = effectiveOpacity < 1;
+            handleMat.depthWrite = effectiveOpacity >= 1;
+          }
+          if (ref.batch) {
+            const mode = materialColorPolicy(handleMat)?.emissiveMode;
+            writeBatchSlot(ref.batch, ref.index, {
+              roughness: handleMat.roughness,
+              metalness: handleMat.metalness,
+              opacity: effectiveOpacity,
+              emissive: handleMat.emissive.clone(),
+              emissiveIntensity: mode === 'follow-color' || mode === 'fixed'
+                ? handleMat.emissiveIntensity : 0,
+              map: handleMat.map, bumpMap: handleMat.bumpMap,
+              bumpScale: handleMat.bumpScale,
+              emissiveMap: handleMat.emissiveMap,
+            });
+            ref.batch.attributes.params.needsUpdate = true;
+            ref.batch.attributes.emissive.needsUpdate = true;
+            ref.batch.attributes.pattern.needsUpdate = true;
+          }
         } else if (obj.userData.rigLimbMesh) {
           // Anggota rig non-Torso: visual ke mesh anggota itu saja;
           // transformasi dummy tidak menggerakkan rig.

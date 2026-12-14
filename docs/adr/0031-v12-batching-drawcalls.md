@@ -1,0 +1,73 @@
+# ADR-0031: V12 batching draw call <=150, bentuk tetap
+
+Status: diterima (issue #45, task 5 dari 5 prioritas Gemini Neon
+ss-compare PC vs player 2026-12-14).
+
+## Konteks
+
+Draw call scene-graph (`drawCallsApprox`, InstancedMesh = 1)
+sebelum V12: Desa gate26 508, TMII 311, Mancing 54, Kebun 37.
+Grup instancing dipecah per sel XZ 384 stud, ukuran wedge persis
+(248 ukuran wedge berbeda di Desa), roughness/metalness, opacity
+persis (41 nilai Transparency di Desa), warna emissive Neon, dan
+tekstur pola. Target Gemini: <=150 tanpa mengubah bentuk/siluet
+(aturan performa Rizky: kualitas boleh turun, bentuk tetap).
+
+## Keputusan
+
+- **Kunci grup minimal** (`src/render/batching.ts` + scene.ts):
+  hanya kind geometri, castShadow, kelas transparan/opaque, dan
+  ukuran Truss persis (lattice exact-Size). Split frustum culling
+  = kuadran median XZ maks 4 submesh per grup dasar (grup >64
+  entri), menggantikan sel 384 stud.
+- **Parameter material per-instance**: atribut
+  `instanceBatchParams` (roughness, metalness, opacity,
+  emissiveIntensity), `instanceBatchEmissive` (rgb + layer
+  emissiveMap), `instanceBatchPattern` (layer map, layer bump,
+  repeat, bumpScale). Shader MeshStandardMaterial di-inject via
+  onBeforeCompile; dummy map/bumpMap/emissiveMap hanya memicu
+  define/uv varying, sampling asli dari atlas.
+- **Atlas pola**: semua tekstur prosedural V4 (128x128) masuk
+  dua DataArrayTexture (warna sRGB untuk map+emissiveMap, linear
+  untuk bump), dibangun sekali per scene. Pola Wood/Brick/Grass
+  tetap beda per part tanpa grup beda.
+- **Wedge/CornerWedge unit** diskala Size (dulu geometri
+  exact-Size per ukuran): siluet sama; normal instancing Three
+  r187 membagi komponen skala kuadrat sebelum rotasi, setara
+  inverse-transpose untuk rotasi+skala, jadi normal lereng tetap
+  benar. Wedge/CornerWedge dapat UV planar XZ untuk pola atlas.
+- **Dirty tanpa promosi** untuk opacity/emissive dalam kelas
+  yang sama: slot batch diperbarui. Promosi Mesh individu hanya
+  bila menyeberang kelas transparan/opaque (material opaque
+  tidak blending; grup transparan depthWrite mati).
+
+## Hasil benchmark (bundle nyata, drawCallsApprox)
+
+| Game | Instance | Part instanced | Sebelum | Sesudah |
+|---|---|---|---|---|
+| Desa gate26 | 9.630 | 8.870 | 508 | 41 |
+| TMII | 8.511 | 7.947 | 311 | 19 |
+| Mancing | 704 | 634 | 54 | 15 |
+| Kebun | 458 | 395 | 37 | 12 |
+
+Draw call nyata renderer (`renderer.info`, termasuk shadow
+pass) di browser headless SwiftShader 960x600: Desa 82,
+Mancing 49, Kebun 59, TMII 39 — semua <=150. Screenshot di
+`~/workspace/roblox/v12-batching/` diinspeksi (bentuk/warna/
+pola utuh; bukan klaim FPS GPU).
+
+## Batas jujur
+
+- Kuadran median lebih kasar dari sel 384: frustum culling
+  membuang lebih sedikit segitiga per frame; draw call turun
+  jauh, vertex submission bisa naik di kamera sempit. Distance
+  culling part kecil V1 tetap jalan.
+- Truss exact-Size: place dengan >~100 ukuran Truss berbeda
+  bisa melewati 150 (game kita: 0 Truss). Unit truss ditolak
+  karena ketebalan lattice ikut skala = bentuk internal berubah.
+- Bump atlas memakai derivatif height per-instance; skala bump
+  sama, tapi UV wedge planar XZ (dulu tanpa UV/pola).
+- Atlas mengasumsikan tekstur prosedural 128x128; tekstur lain
+  jadi layer putih netral (pola hilang, bentuk/warna utuh).
+- FPS GPU/laptop Rizky belum terverifikasi; SwiftShader hanya
+  bukti render benar + drawCalls dataset.

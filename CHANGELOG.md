@@ -5,6 +5,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- V12 batching draw call (ADR-0031, issue #45, P3 ss-compare):
+  grup InstancedMesh hanya per kind/castShadow/kelas transparan
+  (+ ukuran Truss persis), split kuadran median maks 4;
+  roughness/metalness/opacity/emissive/pola tekstur jadi atribut
+  per-instance + atlas DataArrayTexture, wedge unit diskala Size
+  (siluet tetap). Benchmark bundle nyata drawCallsApprox: Desa
+  508 -> 41, TMII 311 -> 19, Mancing 54 -> 15, Kebun 37 -> 12.
+  Dirty opacity/emissive dalam kelas yang sama update slot
+  tanpa promosi; promosi hanya menyeberang transparan/opaque.
+  Tes batching-v12 2 baru.
+
 ### Fixed
 
 - V11 sRGB warna (ADR-0030, issue #44, P2 ss-compare): akar

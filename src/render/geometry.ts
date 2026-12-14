@@ -67,6 +67,12 @@ export function wedgeGeometry(size: THREE.Vector3): THREE.BufferGeometry {
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  // UV planar XZ 0..1 (V12 atlas pola per-instance).
+  const uvs: number[] = [];
+  for (let i = 0; i < positions.length; i += 3) {
+    uvs.push(positions[i]! / s.x + 0.5, positions[i + 2]! / s.z + 0.5);
+  }
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.computeVertexNormals(); // non-indexed => flat face normals
   return geo;
 }
@@ -77,6 +83,17 @@ function trisGeometry(v: Record<string, number[]>, tris: string[][]): THREE.Buff
   for (const tri of tris) for (const k of tri) positions.push(...v[k]!);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  const xs = positions.filter((_, i) => i % 3 === 0);
+  const zs = positions.filter((_, i) => i % 3 === 2);
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const minZ = Math.min(...zs), maxZ = Math.max(...zs);
+  const uvs: number[] = [];
+  for (let i = 0; i < positions.length; i += 3) {
+    uvs.push(
+      (positions[i]! - minX) / Math.max(maxX - minX, EPS),
+      (positions[i + 2]! - minZ) / Math.max(maxZ - minZ, EPS));
+  }
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.computeVertexNormals();
   return geo;
 }
