@@ -21,6 +21,8 @@ export interface StudioShellCallbacks {
   onEdit: () => void;
   onPlay: () => void;
   onStop: () => void;
+  /** S3: Restart playtest dari bundle edit yang sama. */
+  onRestart?: () => void;
   /** Seleksi Explorer berubah: sinkron gizmo + editor UI. */
   onSelectionChange?: () => void;
   /** Mode gizmo / snap berubah dari toolbar. */
@@ -190,8 +192,12 @@ export class StudioShell {
         }, dragging || !this.model.canRedo),
       );
     } else {
-      this.barEl.appendChild(
-        this.button('■ Stop', () => this.callbacks.onStop()));
+      this.barEl.append(
+        this.button('↻ Restart', () => {
+          this.callbacks.onRestart?.();
+        }),
+        this.button('■ Stop', () => this.callbacks.onStop()),
+      );
     }
     if (this.noticeMessage) {
       const notice = document.createElement('span');

@@ -7,6 +7,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- S3 script editor + playtest loop (ADR-0025, issue #23):
+  Script/LocalScript/ModuleScript terpilih membuka panel
+  editor bawah (highlight tokenizer Luau murni tanpa
+  dependensi, nomor baris, Tab, textContent anti-XSS);
+  draft commit satu undo step per jeda ketik/blur/Ctrl+S/
+  Play, Ctrl+Z/Y undo/redo model, Ctrl+Enter Play flush
+  draft. Toolbar Play dapat Restart. Cek sintaks
+  compile-only WASM (tidak menjalankan script) otomatis +
+  tombol; error compile saat Play jadi banner toolbar
+  shell (nama+pesan+baris), script lain tetap jalan.
+  E2E CDP: edit SpikeServer -> Play tereksekusi WASM,
+  Stop source utuh, sintaks rusak banner + shell hidup.
+  Screenshot s3-editor + s3-play-error. Tes 314/314.
+
 - S2 gizmo + editor UI (ADR-0024, issue #22): toolbar Edit
   Move/Rotate/Scale (1/2/3) + Snap 1 stud/15°/0,5 (G,
   ?gizmo=/?snap=0) memakai TransformControls three@0.187.0
