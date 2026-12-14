@@ -289,15 +289,18 @@ describe('RoPlay MCP read-only MVP (ADR-0030)', () => {
 
 
 describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
-  function fakePool(scenarios: Array<Record<string, unknown>>) {
+  function fakePool(scenarios: Array<Record<string, unknown>>,
+    captureTimeoutMs = 80) {
     const closed: string[] = [];
     const factoryTimeouts: Array<number | undefined> = [];
     const evaluateTimeouts: number[] = [];
+    const sendTimeouts: Array<[string, number | undefined]> = [];
+    let screenshotCalls = 0;
     let created = 0;
     let activeCapture = 0;
     let maxActiveCapture = 0;
     const pool = new CapturePool({
-      staticDir: '/tmp', idleTtlMs: 60_000, captureTimeoutMs: 80,
+      staticDir: '/tmp', idleTtlMs: 60_000, captureTimeoutMs,
       cdpTimeoutMs: 20,
       fetchImpl: async (url: string) => {
         if (url.includes('/json/new')) {
@@ -321,7 +324,9 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
         return {
           closed: false,
           close() { this.closed = true; },
-          async send(method: string) {
+          async send(method: string, _params?: unknown,
+            timeoutMs?: number) {
+            sendTimeouts.push([method, timeoutMs]);
             if (scenario.failSend === method) {
               const error = new Error(`CDP ${method} putus`) as
                 Error & { retryableCdp?: boolean };
@@ -329,6 +334,7 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
               throw error;
             }
             if (method === 'Page.captureScreenshot') {
+              screenshotCalls++;
               activeCapture--;
               return { data: 'd2VicA==' }; // base64 "webp"
             }
@@ -356,12 +362,17 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
               activeCapture++;
               maxActiveCapture = Math.max(
                 maxActiveCapture, activeCapture);
-              await new Promise((r) => setTimeout(r, 10));
+              await new Promise((r) => setTimeout(
+                r, Number(scenario.setCameraDelay ?? 10)));
               return {};
             }
             if (expression.includes('getOverlapReport')) return {};
             if (expression.includes('getErrors')) return [];
             if (expression.includes('requestAnimationFrame')) return true;
+            if (scenario.stateDelay) {
+              await new Promise((r) => setTimeout(
+                r, Number(scenario.stateDelay)));
+            }
             return scenario.state ?? {
               ready: '1', capture: true, panel: '',
             };
@@ -378,7 +389,7 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
         place: string, record: unknown, shot: unknown,
       ) => Promise<Record<string, unknown>>;
       withPlaceLock: <T>(
-        place: string, fn: () => Promise<T>,
+        place: string, fn: () => Promise<T>, deadline?: number,
       ) => Promise<T>;
       pages: Map<string, Record<string, unknown>>;
     };
@@ -386,7 +397,8 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
     pool.ensureBrowser = async () => ({ port: 9222 });
     return {
       pool, closed, created: () => created,
-      factoryTimeouts, evaluateTimeouts,
+      factoryTimeouts, evaluateTimeouts, sendTimeouts,
+      screenshotCalls: () => screenshotCalls,
       maxActiveCapture: () => maxActiveCapture,
     };
   }
@@ -568,7 +580,8 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
   });
 
   it('capture paralel satu place: satu tab, kamera+screenshot atomik', async () => {
-    const { pool, created, maxActiveCapture } = fakePool([{}]);
+    // Budget longgar: antre 3 capture memang memakan budget.
+    const { pool, created, maxActiveCapture } = fakePool([{}], 500);
     const shot = {
       width: 800, height: 450, quality: 80, waitMs: 0,
       camera: [0, 10, 20], lookAt: [0, 0, 0], fov: 50,
@@ -597,8 +610,70 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
     // harus menerima sisa deadline capture (~80), bukan default CDP.
     expect(factoryTimeouts[0]).toBeGreaterThan(20);
     expect(factoryTimeouts[0]).toBeLessThanOrEqual(80);
-    // setCamera/rAF/overlap/errors evaluate memakai 80 persis.
-    expect(evaluateTimeouts).toContain(80);
+    // Langkah capture menerima sisa budget (<=80), bukan reset 80.
+    expect(Math.max(...evaluateTimeouts)).toBeLessThanOrEqual(80);
+    await pool.close();
+  });
+
+  it('budget: antre lock memakan deadline, fn tidak jalan saat habis', async () => {
+    const { pool, created } = fakePool([{}]);
+    let release!: () => void;
+    const holder = pool.withPlaceLock('TMII', async () => {
+      await new Promise<void>((r) => { release = r; });
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    const shot = {
+      width: 800, height: 450, quality: 80, waitMs: 0,
+      camera: [0, 10, 20], lookAt: [0, 0, 0], fov: 50,
+      billboards: 'off', shadows: false,
+    };
+    // captureTimeoutMs fake 80; holder tidak dilepas -> budget
+    // habis saat antre, cold boot tidak pernah dimulai.
+    await expect(pool.capture('TMII', record, shot))
+      .rejects.toThrow('budget habis saat antre lock');
+    expect(created()).toBe(0);
+    release();
+    await holder;
+    // Tail tidak teracuni job yang abandon: capture berikut jalan.
+    const result = await pool.capture('TMII', record, shot);
+    expect(result.bytes).toBeDefined();
+    expect(created()).toBe(1);
+    await pool.close();
+  });
+
+  it('budget: cold boot memakan deadline langkah capture', async () => {
+    const { pool, evaluateTimeouts, sendTimeouts } = fakePool([
+      { stateDelay: 120 },
+    ], 200);
+    const shot = {
+      width: 800, height: 450, quality: 80, waitMs: 0,
+      camera: [0, 10, 20], lookAt: [0, 0, 0], fov: 50,
+      billboards: 'off', shadows: false,
+    };
+    await pool.capture('TMII', record, shot);
+    // Cold boot ~120ms dari budget 200: timeout langkah terakhir
+    // dan screenshot harus sisa ~<=85, bukan reset 200.
+    const screenshot = sendTimeouts.find(
+      ([m]) => m === 'Page.captureScreenshot');
+    expect(screenshot?.[1]).toBeLessThanOrEqual(85);
+    expect(evaluateTimeouts.at(-1)).toBeLessThanOrEqual(85);
+    await pool.close();
+  });
+
+  it('budget: langkah capture berbagi deadline, waitMs bisa menghabiskan', async () => {
+    const { pool, screenshotCalls } = fakePool([
+      { setCameraDelay: 120 },
+    ], 200);
+    const shot = {
+      width: 800, height: 450, quality: 80, waitMs: 100,
+      camera: [0, 10, 20], lookAt: [0, 0, 0], fov: 50,
+      billboards: 'off', shadows: false,
+    };
+    // setCamera 120 + waitMs 100 > budget 200: gagal sebelum screenshot,
+    // bukan lanjut dengan timeout penuh per langkah.
+    await expect(pool.capture('TMII', record, shot))
+      .rejects.toThrow('budget habis saat waitMs');
+    expect(screenshotCalls()).toBe(0);
     await pool.close();
   });
 

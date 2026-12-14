@@ -46,6 +46,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Operator bisa menaikkan deadline via
   ROPLAY_MCP_CAPTURE_TIMEOUT_MS/ROPLAY_MCP_CDP_TIMEOUT_MS.
   Tes roplay-mcp +3 regresi capture/deadline/non-fatal.
+  Fix loop 1 Dot PR#52: satu budget deadline per operasi —
+  antre lock, startup, cold boot, dan semua langkah capture
+  (setCamera/waitMs/rAF/overlap/errors/screenshot) berbagi
+  captureTimeoutMs yang sama, bukan timeout penuh per langkah;
+  diagnostics/contact-sheet sama. Budget habis saat antre =
+  fn tidak jalan dan tail lock tidak teracuni. Tes roplay-mcp
+  +3 regresi budget antre/cold boot/langkah terpisah.
 
 ### Fixed
 

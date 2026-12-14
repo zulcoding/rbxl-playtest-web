@@ -623,12 +623,45 @@ export class CapturePool {
       throw error;
     }
   }
+  // Satu budget deadline per operasi capture/diagnostics: antre
+  // lock, startup, cold boot, dan semua langkah CDP berbagi
+  // captureTimeoutMs yang sama — bukan timeout penuh per langkah.
+  budgetError(place, label) {
+    return new McpToolError(
+      `capture ${place} timeout ${this.options.captureTimeoutMs}ms `
+      + `budget habis saat ${label}`);
+  }
+  remainingMs(deadline, place, label) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw this.budgetError(place, label);
+    return remaining;
+  }
+  async withDeadline(promise, deadline, place, label) {
+    const remaining = this.remainingMs(deadline, place, label);
+    let timer;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(this.budgetError(place, label)), remaining);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   async closeTarget(port, targetId, cdp) {
     try { cdp?.close(); } catch { /* sudah tutup */ }
     if (!targetId) return;
-    await this.fetchImpl(
-      `http://127.0.0.1:${port}/json/close/${targetId}`)
-      .catch(() => {});
+    // Cleanup best-effort dengan grace terbatas supaya fetch close
+    // yang menggantung tidak membuat operasi tanpa batas.
+    await Promise.race([
+      this.fetchImpl(
+        `http://127.0.0.1:${port}/json/close/${targetId}`)
+        .catch(() => {}),
+      new Promise((r) => { setTimeout(r, 5_000); }),
+    ]);
   }
   async invalidatePage(place, port, page) {
     const current = this.pages.get(place);
@@ -641,7 +674,7 @@ export class CapturePool {
       this.pages.delete(place);
     }
   }
-  async withPlaceLock(place, fn) {
+  async withPlaceLock(place, fn, deadline = null) {
     const previous = this.locks.get(place) ?? Promise.resolve();
     let release;
     const gate = new Promise((r) => { release = r; });
@@ -651,7 +684,15 @@ export class CapturePool {
     const tail = previous.catch(() => {}).then(() => gate);
     this.locks.set(place, tail);
     try {
-      await previous.catch(() => {});
+      // Waktu antre memakan budget yang sama. Bila budget habis
+      // saat antre, fn tidak jalan; finally melepas gate supaya
+      // waiter berikutnya tetap serial sesudah job sebelumnya.
+      if (deadline) {
+        await this.withDeadline(
+          previous.catch(() => {}), deadline, place, 'antre lock');
+      } else {
+        await previous.catch(() => {});
+      }
       return await fn();
     } finally {
       release();
@@ -665,10 +706,11 @@ export class CapturePool {
     let created = null;
     let cdp = null;
     try {
-      const response = await this.fetchImpl(
+      const response = await this.withDeadline(this.fetchImpl(
         `http://127.0.0.1:${port}/json/new?about:blank`,
-        { method: 'PUT' });
-      created = await response.json();
+        { method: 'PUT' }), deadline, place, 'cold boot buat tab');
+      created = await this.withDeadline(
+        response.json(), deadline, place, 'cold boot buat tab');
       if (!created?.id || !created?.webSocketDebuggerUrl) {
         const error = new McpToolError(
           'Chromium tidak memberi target CDP valid');
@@ -762,15 +804,21 @@ export class CapturePool {
       throw error;
     }
   }
-  async warmPage(place, bundleRecord, viewport) {
-    const base = await this.ensureStaticServer();
-    const { port } = await this.ensureBrowser();
+  async warmPage(place, bundleRecord, viewport, deadline = null) {
+    // Deadline dibuat pemanggil (capture/diagnostics) sebelum antre
+    // lock; panggilan langsung warmPage membuat budgetnya sendiri.
+    deadline ??= Date.now() + this.options.captureTimeoutMs;
+    const base = await this.withDeadline(
+      this.ensureStaticServer(), deadline, place, 'startup static');
+    const { port } = await this.withDeadline(
+      this.ensureBrowser(), deadline, place, 'startup browser');
     this.bundleBytes.set(place, bundleRecord.bytes);
     let page = this.pages.get(place);
     const stale = page?.cdp
       && Date.now() - page.lastUsed > this.options.idleTtlMs;
     if (stale || (page?.cdp && page.bundleHash !== bundleRecord.hash)) {
-      await this.invalidatePage(place, port, page);
+      await this.withDeadline(this.invalidatePage(place, port, page),
+        deadline, place, 'invalidasi tab basi');
       page = this.pages.get(place);
     }
     if (page?.cdp) {
@@ -778,18 +826,19 @@ export class CapturePool {
         await page.cdp.send('Emulation.setDeviceMetricsOverride', {
           width: viewport.width, height: viewport.height,
           deviceScaleFactor: 1, mobile: false,
-        });
+        }, this.remainingMs(deadline, place, 'resize tab warm'));
         page.coldBootMs = 0;
         page.lastUsed = Date.now();
         return page;
       } catch (error) {
         if (!error.retryableCdp) throw error;
-        // Warm tab mati/timeout: bersihkan, lalu cold boot retry.
-        await this.invalidatePage(place, port, page);
+        // Warm tab mati/timeout: bersihkan, lalu cold boot retry
+        // dalam sisa budget yang sama.
+        await this.withDeadline(this.invalidatePage(place, port, page),
+          deadline, place, 'invalidasi tab warm mati');
         page = this.pages.get(place);
       }
     }
-    const deadline = Date.now() + this.options.captureTimeoutMs;
     try {
       return await this.coldBootPage(
         place, bundleRecord, viewport, base, port, deadline);
@@ -820,38 +869,44 @@ export class CapturePool {
     }
   }
   async capture(place, bundleRecord, shot) {
+    // Budget dimulai sebelum antre lock: antre + cold boot +
+    // setCamera/wait/rAF/overlap/errors/screenshot berbagi satu
+    // deadline captureTimeoutMs, bukan timeout penuh per langkah.
+    const deadline = Date.now() + this.options.captureTimeoutMs;
     return this.withPlaceLock(place, async () => {
       const viewport = {
         width: shot.width, height: shot.height,
       };
-      const page = await this.warmPage(place, bundleRecord, viewport);
+      const page = await this.warmPage(
+        place, bundleRecord, viewport, deadline);
       try {
       const started = Date.now();
-      // Operasi capture mengikuti captureTimeoutMs, bukan default
-      // CDP 30 detik: frame pertama SwiftShader di host deploy
-      // (compile shader + render scene besar) bisa >30 detik.
-      const timeoutMs = this.options.captureTimeoutMs;
       const camera = await page.cdp.evaluate(`window.__ROPLAY_CAPTURE__
         .setCamera(${JSON.stringify({
     position: shot.camera, lookAt: shot.lookAt, fov: shot.fov,
     billboards: shot.billboards, shadows: shot.shadows,
-  })})`, timeoutMs);
+  })})`, this.remainingMs(deadline, place, 'setCamera'));
       if (shot.waitMs) {
-        await new Promise((r) => { setTimeout(r, shot.waitMs); });
+        await this.withDeadline(
+          new Promise((r) => { setTimeout(r, shot.waitMs); }),
+          deadline, place, 'waitMs');
       }
       // Dua frame rAF supaya HUD projection + label layout final
       // sebelum piksel diambil (atomik di dalam lock place).
       await page.cdp.evaluate(
         'new Promise(r => requestAnimationFrame('
-        + '() => requestAnimationFrame(r)))', timeoutMs);
+        + '() => requestAnimationFrame(r)))',
+        this.remainingMs(deadline, place, 'rAF'));
       const overlap = await page.cdp.evaluate(
-        'window.__ROPLAY_CAPTURE__.getOverlapReport()', timeoutMs);
+        'window.__ROPLAY_CAPTURE__.getOverlapReport()',
+        this.remainingMs(deadline, place, 'getOverlapReport'));
       const errors = await page.cdp.evaluate(
-        'window.__ROPLAY_CAPTURE__.getErrors()', timeoutMs);
+        'window.__ROPLAY_CAPTURE__.getErrors()',
+        this.remainingMs(deadline, place, 'getErrors'));
       const shotResult = await page.cdp.send('Page.captureScreenshot', {
         format: 'webp', quality: shot.quality,
         captureBeyondViewport: false, fromSurface: true,
-      }, timeoutMs);
+      }, this.remainingMs(deadline, place, 'screenshot'));
       if (!shotResult.data) {
         const error = new McpToolError('CDP screenshot tanpa data');
         error.retryableCdp = true;
@@ -870,14 +925,16 @@ export class CapturePool {
         }
         throw error;
       }
-    });
+    }, deadline);
   }
   async runtimeDiagnostics(place, bundleRecord) {
+    const deadline = Date.now() + this.options.captureTimeoutMs;
     return this.withPlaceLock(place, async () => {
       const page = await this.warmPage(
-        place, bundleRecord, CAPTURE_DEFAULT);
+        place, bundleRecord, CAPTURE_DEFAULT, deadline);
       try {
-      const timeoutMs = this.options.captureTimeoutMs;
+      // Tiga evaluate paralel berbagi sisa budget yang sama.
+      const timeoutMs = this.remainingMs(deadline, place, 'diagnostics');
       const [errors, overlap, state] = await Promise.all([
         page.cdp.evaluate(
           'window.__ROPLAY_CAPTURE__.getErrors()', timeoutMs),
@@ -896,16 +953,23 @@ export class CapturePool {
         }
         throw error;
       }
-    });
+    }, deadline);
   }
   async contactSheet(images, labels) {
-    const { port } = await this.ensureBrowser();
-    const created = await (await this.fetchImpl(
+    const deadline = Date.now() + this.options.captureTimeoutMs;
+    const { port } = await this.withDeadline(
+      this.ensureBrowser(), deadline, 'contact-sheet', 'startup browser');
+    const response = await this.withDeadline(this.fetchImpl(
       `http://127.0.0.1:${port}/json/new?about:blank`,
-      { method: 'PUT' })).json();
-    const cdp = this.createCdpClient(created.webSocketDebuggerUrl);
+      { method: 'PUT' }), deadline, 'contact-sheet', 'buat tab');
+    const created = await this.withDeadline(
+      response.json(), deadline, 'contact-sheet', 'buat tab');
+    const cdp = this.createCdpClient(
+      created.webSocketDebuggerUrl,
+      this.remainingMs(deadline, 'contact-sheet', 'websocket'));
     try {
-      await cdp.send('Page.enable');
+      await cdp.send('Page.enable', {},
+        this.remainingMs(deadline, 'contact-sheet', 'Page.enable'));
       const dataUrls = images.map(
         (b) => `data:image/webp;base64,${b.toString('base64')}`);
       const result = await cdp.evaluate(`(async () => {
@@ -932,7 +996,7 @@ export class CapturePool {
           ctx.fillText(labels[i] ?? String(i + 1), x + 8, y + cellH + 16);
         }
         return canvas.toDataURL('image/webp', 0.8).split(',')[1];
-      })()`, this.options.captureTimeoutMs);
+      })()`, this.remainingMs(deadline, 'contact-sheet', 'render'));
       return Buffer.from(result, 'base64');
     } finally {
       await this.closeTarget(port, created.id, cdp);
