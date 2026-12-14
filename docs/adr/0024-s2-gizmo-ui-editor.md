@@ -66,3 +66,29 @@ editor tetap S3, save-back S4.
   ScoreLabel terpilih outline+handle sesudah drag CDP asli
   +40/+24px (Position 16,16 -> 56,40 persis, snap 4px).
   Tes 307/307. FPS GPU laptop ≥60 masih belum terverifikasi.
+
+## Fix loop 1 (Dot PR#38, 82/100)
+
+- Snap mode-aware: translate hanya posisi, rotate hanya
+  rotasi, scale hanya ukuran; properti lain disalin persis
+  dari transform sebelum drag dan tidak ditulis ulang
+  (translate/rotate menulis CFrame saja, scale Size saja).
+  Memindah part berukuran authored 4,2x0,3x2,7 tidak lagi
+  mengubah dimensinya jadi kelipatan snap.
+- Transaksi drag berpemilik (`begin/end/cancelTransaction
+  (owner)`): drag kedua ditolak, hanya owner yang bisa
+  commit/cancel; undo/redo/hapus/duplikat/rename/property/
+  seleksi/buat instance ditolak selama drag (model + tombol
+  shell nonaktif + shortcut keyboard diblokir, Escape =
+  cancel gizmo). Checkpoint undo ditulis saat commit hanya
+  bila bundle berubah — drag tanpa perubahan tidak menambah
+  undo / menghapus redo. Cancel (pointercancel/
+  lostpointercapture, yang tidak ditangani TransformControls
+  three@0.187) mengembalikan bundle+seleksi persis sebelum
+  drag; id+mode gizmo dipaku saat drag mulai, render editor
+  UI ditunda selama drag supaya elemen tidak diganti DOM.
+- Proxy gizmo + highlight disinkron ke transform
+  ternormalisasi model di setiap `syncStudioTransform`:
+  skala drag melewati nol tidak lagi meninggalkan proxy
+  negatif/mirror yang beda dari part+collider selama drag.
+  Tes 308/308.

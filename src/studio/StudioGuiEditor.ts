@@ -17,12 +17,15 @@ import type { StudioEditModel } from './editModel';
 
 export interface StudioGuiEditorCallbacks {
   onSelect: (instanceId: string) => void;
-  onDragStart: () => void;
+  /** False = drag lain berjalan: drag UI ini dibatalkan. */
+  onDragStart: (instanceId: string) => boolean;
   /** Nilai baru selama drag (model sudah diperbarui pemanggil). */
   onDragChange: (
     instanceId: string, position: UDim2Tuple, size: UDim2Tuple,
   ) => void;
-  onDragEnd: () => void;
+  /** cancelled=true: pointercancel/lostpointercapture — model
+   *  di-cancel owner, kotak kembali ke layout sebelum drag. */
+  onDragEnd: (cancelled: boolean) => void;
 }
 
 const CSS = `
@@ -58,6 +61,10 @@ function numProp(inst: BundleInstance, key: string): number | null {
 export class StudioGuiEditor {
   private root: HTMLDivElement;
   private snapPixels = 4;
+  /** Drag aktif: render() ditunda supaya elemen drag tidak
+   *  diganti DOM di tengah pointer (transaksi yatim). */
+  private dragging = false;
+  private renderPending = false;
 
   constructor(
     container: HTMLElement,
@@ -79,6 +86,10 @@ export class StudioGuiEditor {
 
   /** Render ulang semua ScreenGui bundle edit. */
   render(): void {
+    if (this.dragging) {
+      this.renderPending = true;
+      return;
+    }
     this.root.replaceChildren();
     const screens = this.model.bundle.instances
       .filter((i) => i.className === 'ScreenGui');
@@ -170,8 +181,9 @@ export class StudioGuiEditor {
       const anchor = readAnchor(inst);
       const startX = event.clientX;
       const startY = event.clientY;
+      if (!this.callbacks.onDragStart(inst.id)) return;
+      this.dragging = true;
       el.setPointerCapture(event.pointerId);
-      this.callbacks.onDragStart();
       const onMove = (move: PointerEvent) => {
         const next = applyGuiDrag(
           startPosition, startSize, anchor,
@@ -188,15 +200,38 @@ export class StudioGuiEditor {
         el.style.width = `${box.width}px`;
         el.style.height = `${box.height}px`;
       };
-      const onUp = () => {
+      let finished = false;
+      const finish = (cancelled: boolean) => {
+        if (finished) return;
+        finished = true;
         el.removeEventListener('pointermove', onMove);
         el.removeEventListener('pointerup', onUp);
-        el.removeEventListener('pointercancel', onUp);
-        this.callbacks.onDragEnd();
+        el.removeEventListener('pointercancel', onCancel);
+        el.removeEventListener('lostpointercapture', onCancel);
+        this.dragging = false;
+        if (cancelled) {
+          // Kotak kembali ke layout sebelum drag; model
+          // di-restore cancelTransaction di pemanggil.
+          const box = resolveGuiBox(
+            startPosition, startSize, anchor,
+            parentWidth, parentHeight);
+          el.style.left = `${box.left}px`;
+          el.style.top = `${box.top}px`;
+          el.style.width = `${box.width}px`;
+          el.style.height = `${box.height}px`;
+        }
+        this.callbacks.onDragEnd(cancelled);
+        if (this.renderPending) {
+          this.renderPending = false;
+          this.render();
+        }
       };
+      const onUp = () => finish(false);
+      const onCancel = () => finish(true);
       el.addEventListener('pointermove', onMove);
       el.addEventListener('pointerup', onUp);
-      el.addEventListener('pointercancel', onUp);
+      el.addEventListener('pointercancel', onCancel);
+      el.addEventListener('lostpointercapture', onCancel);
     });
   }
 }

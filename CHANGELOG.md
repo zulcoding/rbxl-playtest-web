@@ -18,7 +18,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   handle, snap 4px, Position/Size UDim2 scale dipertahankan,
   AnchorPoint dikompensasi. Screenshot CoinPad gizmo
   Move/Rotate + ScoreLabel sesudah drag CDP +40/+24 persis.
-  Tes 307/307.
+  Tes 307/307. Fix loop 1 Dot PR#38 (82): snap mode-aware
+  (Move tidak mengubah Size authored, Rotate/Scale tidak
+  menggeser posisi), transaksi drag berpemilik commit/cancel
+  (operasi konflik ditolak selama drag, pointercancel/
+  lostpointercapture/Escape = cancel pulih persis, drag
+  tanpa perubahan tidak mengotori undo/redo), proxy+highlight
+  sinkron transform ternormalisasi selama drag (skala negatif
+  tidak mirror). Tes 308/308.
 
 - S1 studio shell (ADR-0023, issue #21): tombol Studio /
   `?studio=1` membuka Explorer + Properties + toolbar

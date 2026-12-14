@@ -79,8 +79,13 @@ export class ProxyRenderer {
   onStudioPick: ((instanceId: string | null) => void) | null = null;
   onStudioTransform: ((
     instanceId: string, transform: PartTransform,
-    phase: 'start' | 'change' | 'end',
+    phase: 'start' | 'change' | 'end' | 'cancel',
+    mode: GizmoMode,
   ) => void) | null = null;
+  /** Drag gizmo aktif: id+mode DIPAKU saat drag mulai — seleksi/
+   *  mode yang berubah di tengah drag tidak mengalihkan target. */
+  private gizmoDrag: { id: string; mode: GizmoMode } | null = null;
+  private gizmoCancelling = false;
   private lastTime = 0;
   private lastAnimElapsed = 0;
   private frames = 0;
@@ -198,16 +203,43 @@ export class ProxyRenderer {
     gizmo.addEventListener('dragging-changed', (event) => {
       const dragging = Boolean(
         (event as { value?: unknown }).value);
-      if (!this.studioSelectedId) return;
+      if (dragging) {
+        if (!this.studioSelectedId) return;
+        this.gizmoDrag = {
+          id: this.studioSelectedId,
+          mode: gizmo.mode as GizmoMode,
+        };
+        this.onStudioTransform?.(
+          this.gizmoDrag.id, this.readGizmoTransform(),
+          'start', this.gizmoDrag.mode);
+        return;
+      }
+      const drag = this.gizmoDrag;
+      this.gizmoDrag = null;
+      if (!drag) return;
+      const phase = this.gizmoCancelling ? 'cancel' : 'end';
+      this.gizmoCancelling = false;
       this.onStudioTransform?.(
-        this.studioSelectedId, this.readGizmoTransform(),
-        dragging ? 'start' : 'end');
+        drag.id, this.readGizmoTransform(), phase, drag.mode);
     });
     gizmo.addEventListener('objectChange', () => {
-      if (!gizmo.dragging || !this.studioSelectedId) return;
+      // Selama cancel, reset() memancarkan objectChange dengan
+      // transform awal — jangan tulis model, cancel yang berlaku.
+      if (!gizmo.dragging || !this.gizmoDrag
+        || this.gizmoCancelling) return;
       this.onStudioTransform?.(
-        this.studioSelectedId, this.readGizmoTransform(), 'change');
+        this.gizmoDrag.id, this.readGizmoTransform(),
+        'change', this.gizmoDrag.mode);
     });
+    // TransformControls three@0.187 hanya dengar pointerup:
+    // pointercancel / kehilangan capture di tengah drag akan
+    // meninggalkan dragging=true selamanya. Tangkap sendiri dan
+    // batalkan drag (proxy reset ke awal, model di-cancel owner).
+    const onCancel = () => this.cancelStudioDrag();
+    this.renderer.domElement.addEventListener(
+      'pointercancel', onCancel);
+    this.renderer.domElement.addEventListener(
+      'lostpointercapture', onCancel);
     this.gizmo = gizmo;
   }
 
@@ -232,6 +264,9 @@ export class ProxyRenderer {
     mode: GizmoMode,
     snap: SnapConfig,
   ): void {
+    // Di tengah drag gizmo: seleksi/mode/snap tidak boleh
+    // berpindah (proxy tidak diposisikan ulang, tidak detach).
+    if (this.gizmo?.dragging) return;
     this.studioEditing = editing;
     this.studioSelectedId = editing ? selected?.id ?? null : null;
     if (!editing || !selected) {
@@ -306,7 +341,36 @@ export class ProxyRenderer {
       else if (fresh) colliders.push(fresh);
       else if (at >= 0) colliders.splice(at, 1);
     }
+    // Proxy + highlight ikut transform ternormalisasi model
+    // (fix Dot PR#38 loop1): skala drag melewati nol membuat
+    // proxy negatif/mirror sementara model menyimpan ukuran
+    // positif minimum — samakan proxy sekarang, bukan sesudah
+    // drag selesai, supaya highlight tidak beda dari part.
+    if (this.gizmoProxy && this.studioSelectedId === instanceId) {
+      const proxy = this.gizmoProxy;
+      proxy.position.set(
+        transform.position[0], transform.position[1],
+        transform.position[2]);
+      const [qx, qy, qz, qw] = matrixToQuaternion(transform.rotation);
+      proxy.quaternion.set(qx, qy, qz, qw);
+      proxy.scale.set(
+        transform.size[0], transform.size[1], transform.size[2]);
+    }
     this.renderOnce();
+  }
+
+  /**
+   * Batalkan drag gizmo aktif (pointercancel/lostpointercapture/
+   * Escape): proxy kembali ke transform awal drag, lalu
+   * dragging-changed memancarkan phase 'cancel' ke owner model.
+   * No-op bila tidak sedang drag (mis. lostpointercapture sesudah
+   * pointerup normal).
+   */
+  cancelStudioDrag(): void {
+    if (!this.gizmo?.dragging || !this.gizmoDrag) return;
+    this.gizmoCancelling = true;
+    this.gizmo.reset();
+    this.gizmo.pointerUp(null);
   }
 
   /** Raycast klik Edit -> instanceId bundle (instanced via slot). */
@@ -616,6 +680,15 @@ export class ProxyRenderer {
     this.gizmo?.detach();
     this.gizmo?.dispose();
     this.detachStudioObjects();
+    if (this.gizmoProxy) {
+      this.gizmoProxy.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        mesh.geometry?.dispose();
+        const mat = mesh.material as THREE.Material | undefined;
+        mat?.dispose();
+      });
+      this.gizmoProxy = null;
+    }
     this.controls.dispose();
     if (this.scene) disposeScene(this.scene);
     this.scene = null;

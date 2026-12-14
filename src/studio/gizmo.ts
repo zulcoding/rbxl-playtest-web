@@ -83,29 +83,53 @@ export function snapValue(value: number, step: number): number {
 }
 
 /**
- * Snap posisi + ukuran; rotasi tidak disentuh di sini (snap sudut
- * dikerjakan TransformControls.rotationSnap saat drag, hasilnya
- * quaternion ternormalisasi -> matriks ortonormal, tanpa drift
- * bentuk). Ukuran minimum 0.05 stud: skala gizmo tidak bisa
- * membalik/menolkan part (bentuk tetap sama, hanya ukurannya).
+ * Snap MODE-AWARE (fix Dot PR#38 loop1): hanya properti mode
+ * aktif yang berubah — translate hanya posisi, rotate hanya
+ * rotasi (snap sudut dikerjakan TransformControls.rotationSnap,
+ * quaternion ternormalisasi -> matriks ortonormal), scale hanya
+ * ukuran. Properti lain disalin PERSIS dari `base` (transform
+ * part sebelum drag): memindah part tidak mengubah dimensinya,
+ * memutar/menskala tidak menggeser posisinya, walau nilai
+ * authored tidak kelipatan snap. Ukuran minimum 0.05 stud dan
+ * selalu positif: skala gizmo melewati nol tidak membalik part
+ * (bentuk tetap sama, hanya ukurannya).
  */
 export function snapTransform(
   transform: PartTransform, snap: SnapConfig,
+  mode: GizmoMode, base: PartTransform = transform,
 ): PartTransform {
   const all = [...transform.position, ...transform.rotation,
-    ...transform.size];
+    ...transform.size, ...base.position, ...base.rotation,
+    ...base.size];
   if (!all.every((n) => Number.isFinite(n))) {
     throw new Error('transform gizmo mengandung angka tidak valid');
   }
-  const pos = snap.enabled
-    ? transform.position.map((n) => snapValue(n, snap.move)) as Vec3Tuple
-    : [...transform.position] as Vec3Tuple;
-  const size = transform.size.map((n) => {
-    const v = snap.enabled ? snapValue(Math.abs(n), snap.scale)
-      : Math.abs(n);
-    return Math.max(0.05, Math.round(v * 1e6) / 1e6);
-  }) as Vec3Tuple;
-  return { position: pos, rotation: [...transform.rotation], size };
+  if (mode === 'translate') {
+    return {
+      position: snap.enabled
+        ? transform.position.map(
+          (n) => snapValue(n, snap.move)) as Vec3Tuple
+        : [...transform.position] as Vec3Tuple,
+      rotation: [...base.rotation],
+      size: [...base.size] as Vec3Tuple,
+    };
+  }
+  if (mode === 'rotate') {
+    return {
+      position: [...base.position] as Vec3Tuple,
+      rotation: [...transform.rotation],
+      size: [...base.size] as Vec3Tuple,
+    };
+  }
+  return {
+    position: [...base.position] as Vec3Tuple,
+    rotation: [...base.rotation],
+    size: transform.size.map((n) => {
+      const v = snap.enabled ? snapValue(Math.abs(n), snap.scale)
+        : Math.abs(n);
+      return Math.max(0.05, Math.round(v * 1e6) / 1e6);
+    }) as Vec3Tuple,
+  };
 }
 
 /** Matriks rotasi row-major -> quaternion [x,y,z,w] ternormalisasi. */

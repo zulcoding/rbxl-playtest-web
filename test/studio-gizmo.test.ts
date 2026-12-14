@@ -42,42 +42,71 @@ describe('S2 gizmo math (issue #22)', () => {
     expect(snapValue(2.4, 1)).toBe(2);
     expect(snapValue(2.6, 1)).toBe(3);
     expect(snapValue(-0.1, 1)).toBe(0);
-    const snapped = snapTransform({
-      position: [2.6, 0.4, -3.5],
+    const base = {
+      position: [1.3, 2.4, 3.7] as [number, number, number],
       rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+      size: [4.2, 0.3, 2.7] as [number, number, number],
+    };
+    // Contoh Dot PR#38: Move tidak boleh mengubah Size authored
+    // yang bukan kelipatan snap (4.2/0.3/2.7 tetap persis).
+    const moved = snapTransform({
+      position: [2.6, 0.4, -3.5],
+      rotation: [0, 0, 1, 0, 1, 0, -1, 0, 0],
+      size: [9, 9, 9],
+    }, DEFAULT_SNAP, 'translate', base);
+    expect(moved.position).toEqual([3, 0, -3]);
+    expect(moved.size).toEqual([4.2, 0.3, 2.7]);
+    expect(moved.rotation).toEqual(base.rotation);
+    // Rotate hanya rotasi: posisi+ukuran persis base.
+    const rotated = snapTransform({
+      position: [9, 9, 9],
+      rotation: [0, 0, 1, 0, 1, 0, -1, 0, 0],
+      size: [9, 9, 9],
+    }, DEFAULT_SNAP, 'rotate', base);
+    expect(rotated.position).toEqual([1.3, 2.4, 3.7]);
+    expect(rotated.size).toEqual([4.2, 0.3, 2.7]);
+    expect(rotated.rotation).toEqual([0, 0, 1, 0, 1, 0, -1, 0, 0]);
+    // Scale hanya ukuran (negatif -> positif minimum), posisi+
+    // rotasi persis base.
+    const scaled = snapTransform({
+      position: [9, 9, 9], rotation: rotated.rotation,
       size: [4.24, 0.01, -2.26],
-    }, DEFAULT_SNAP);
-    expect(snapped.position).toEqual([3, 0, -3]);
-    expect(snapped.size).toEqual([4, 0.05, 2.5]);
-    const free = snapTransform(snapped, { ...DEFAULT_SNAP, enabled: false });
+    }, DEFAULT_SNAP, 'scale', base);
+    expect(scaled.position).toEqual([1.3, 2.4, 3.7]);
+    expect(scaled.rotation).toEqual(base.rotation);
+    expect(scaled.size).toEqual([4, 0.05, 2.5]);
+    const free = snapTransform(moved,
+      { ...DEFAULT_SNAP, enabled: false }, 'translate', base);
     expect(free.position).toEqual([3, 0, -3]);
+    expect(free.size).toEqual([4.2, 0.3, 2.7]);
     expect(() => snapTransform({
-      position: [Number.NaN, 0, 0], rotation: snapped.rotation,
+      position: [Number.NaN, 0, 0], rotation: base.rotation,
       size: [1, 1, 1],
-    }, DEFAULT_SNAP)).toThrow();
+    }, DEFAULT_SNAP, 'translate', base)).toThrow();
   });
 
   it('drag gizmo = satu undo; collider ikut transform baru', () => {
     const model = new StudioEditModel(bundle());
     const before = readPartTransform(model.byId(COIN))!;
     expect(before.size).toEqual([4, 0.5, 4]);
-    model.beginTransaction();
+    model.beginTransaction('gizmo:test');
     // Beberapa frame drag dalam satu transaksi.
     for (const x of [1.2, 2.7, 4.4]) {
       model.applyTransform(COIN, {
         position: [x, 2.4, -1.6], rotation: before.rotation,
         size: [6.24, 1, 4],
-      }, DEFAULT_SNAP);
+      }, DEFAULT_SNAP, 'translate');
     }
-    model.endTransaction();
+    model.endTransaction('gizmo:test');
     const after = readPartTransform(model.byId(COIN))!;
     expect(after.position).toEqual([4, 2, -2]);
-    expect(after.size).toEqual([6, 1, 4]);
-    // Collider dari bundle edit = AABB posisi/ukuran baru persis.
+    // Translate mode-aware: Size authored tidak disentuh.
+    expect(after.size).toEqual([4, 0.5, 4]);
+    // Collider dari bundle edit = AABB posisi baru persis.
     const collider = collidersFromBundle(model.bundle).colliders
       .find((c) => c.instanceId === COIN)!;
-    expect(collider.box.min).toEqual({ x: 1, y: 1.5, z: -4 });
-    expect(collider.box.max).toEqual({ x: 7, y: 2.5, z: 0 });
+    expect(collider.box.min).toEqual({ x: 2, y: 1.75, z: -4 });
+    expect(collider.box.max).toEqual({ x: 6, y: 2.25, z: 0 });
     expect(validateBundleSemantics(model.bundle)).toEqual([]);
     // Satu undo mengembalikan sebelum drag, bukan per-frame.
     expect(model.undo()).toBe(true);
@@ -88,17 +117,29 @@ describe('S2 gizmo math (issue #22)', () => {
     expect(readPartTransform(model.byId(COIN))!.position)
       .toEqual([4, 2, -2]);
     // Rotasi 90° Y: AABB collider bertukar sumbu X/Z.
+    // Scale terpisah: ukuran berubah, posisi persis.
+    model.applyTransform(COIN, {
+      position: [9, 9, 9], rotation: after.rotation,
+      size: [6.24, 1, 4],
+    }, DEFAULT_SNAP, 'scale');
+    expect(readPartTransform(model.byId(COIN))!.position)
+      .toEqual([4, 2, -2]);
+    expect(readPartTransform(model.byId(COIN))!.size)
+      .toEqual([6, 1, 4]);
     model.applyTransform(COIN, {
       position: [0, 2, 0],
       rotation: quaternionToMatrix([0, Math.SQRT1_2, 0, Math.SQRT1_2]),
       size: [6, 1, 4],
-    }, { ...DEFAULT_SNAP, enabled: false });
+    }, { ...DEFAULT_SNAP, enabled: false }, 'rotate');
     const rotated = collidersFromBundle(model.bundle).colliders
       .find((c) => c.instanceId === COIN)!;
     expect(rotated.box.max.x - rotated.box.min.x).toBeCloseTo(4, 6);
     expect(rotated.box.max.z - rotated.box.min.z).toBeCloseTo(6, 6);
     // Instance non-part tidak bisa digizmo.
-    expect(model.applyTransform(LABEL, after, DEFAULT_SNAP)).toBeNull();
+    expect(readPartTransform(model.byId(COIN))!.position)
+      .toEqual([4, 2, -2]);
+    expect(model.applyTransform(LABEL, after, DEFAULT_SNAP,
+      'translate')).toBeNull();
     expect(readPartTransform(model.byId(LABEL))).toBeNull();
   });
 
@@ -112,6 +153,61 @@ describe('S2 gizmo math (issue #22)', () => {
     expect(found).toContain(COIN);
     expect(found).toContain('game/workspace/baseplate');
     expect(new Set(found).size).toBe(found.length);
+  });
+
+  it('transaksi drag berpemilik: konflik ditolak, cancel pulih', () => {
+    const model = new StudioEditModel(bundle());
+    model.select(COIN);
+    const before = readPartTransform(model.byId(COIN))!;
+    // Siapkan redo: edit lalu undo.
+    model.rename(COIN, 'CoinPad2');
+    expect(model.undo()).toBe(true);
+    expect(model.canRedo).toBe(true);
+    // Drag tanpa perubahan: undo/redo tidak disentuh.
+    expect(model.beginTransaction('gizmo:a')).toBe(true);
+    expect(model.endTransaction('gizmo:a')).toBe(true);
+    expect(model.canUndo).toBe(false);
+    expect(model.canRedo).toBe(true);
+    // Owner kedua tidak bisa membuka/menutup transaksi orang.
+    expect(model.beginTransaction('gizmo:a')).toBe(true);
+    expect(model.beginTransaction('gui:b')).toBe(false);
+    expect(model.endTransaction('gui:b')).toBe(false);
+    expect(model.cancelTransaction('gui:b')).toBe(false);
+    expect(model.inTransaction).toBe(true);
+    expect(model.transactionOwner).toBe('gizmo:a');
+    // Operasi konflik selama drag ditolak semua.
+    expect(model.undo()).toBe(false);
+    expect(model.redo()).toBe(false);
+    expect(model.deleteInstance(COIN)).toBe(false);
+    expect(model.duplicateInstance(COIN)).toBeNull();
+    expect(model.rename(COIN, 'X')).toBe(false);
+    expect(model.setProperty(COIN, 'Anchored', false)).toBe(false);
+    expect(model.setProperties(COIN, { Anchored: false })).toBe(false);
+    expect(model.select(LABEL)).toBe(false);
+    expect(model.selectedId).toBe(COIN);
+    expect(() => model.createInstance('Part')).toThrow();
+    // Apply drag owner tetap jalan, lalu cancel memulihkan
+    // bundle+seleksi persis dan redo tetap hidup.
+    model.applyTransform(COIN, {
+      position: [8, 8, 8], rotation: before.rotation,
+      size: before.size,
+    }, DEFAULT_SNAP, 'translate');
+    expect(readPartTransform(model.byId(COIN))!.position)
+      .toEqual([8, 8, 8]);
+    expect(model.cancelTransaction('gizmo:a')).toBe(true);
+    expect(readPartTransform(model.byId(COIN))!.position)
+      .toEqual(before.position);
+    expect(model.selectedId).toBe(COIN);
+    expect(model.canUndo).toBe(false);
+    expect(model.redo()).toBe(true);
+    expect(model.byId(COIN)?.name).toBe('CoinPad2');
+    // Commit drag berubah = tepat satu undo.
+    expect(model.beginTransaction('gui:b')).toBe(true);
+    model.applyGuiLayout(LABEL, [0, 40, 0, 40], [0, 220, 0, 48]);
+    expect(model.endTransaction('gui:b')).toBe(true);
+    expect(model.undo()).toBe(true);
+    expect(model.byId(LABEL)?.properties?.Position)
+      .toEqual({ $type: 'UDim2', value: [0, 16, 0, 16] });
   });
 });
 
@@ -154,10 +250,10 @@ describe('S2 editor layout UI (issue #22)', () => {
     const model = new StudioEditModel(bundle());
     expect(isGuiLayoutTarget(model.bundle.instances, LABEL)).toBe(true);
     expect(isGuiLayoutTarget(model.bundle.instances, COIN)).toBe(false);
-    model.beginTransaction();
+    model.beginTransaction('gui:test');
     model.applyGuiLayout(LABEL, [0, 28, 0, 24], [0, 260, 0, 56]);
     model.applyGuiLayout(LABEL, [0, 32, 0, 28], [0, 264, 0, 60]);
-    model.endTransaction();
+    model.endTransaction('gui:test');
     expect(model.byId(LABEL)?.properties?.Position)
       .toEqual({ $type: 'UDim2', value: [0, 32, 0, 28] });
     expect(model.byId(LABEL)?.properties?.Size)

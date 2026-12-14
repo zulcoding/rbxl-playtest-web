@@ -157,12 +157,14 @@ export class StudioShell {
     label.textContent = this.mode === 'edit' ? '✎ Edit' : '▶ Play';
     this.barEl.appendChild(label);
     if (this.mode === 'edit') {
+      const dragging = this.model.inTransaction;
       const gizmoBtn = (label: string, mode: GizmoMode) =>
         this.button(label, () => {
+          if (this.model.inTransaction) return;
           this.gizmoMode = mode;
           this.renderBar();
           this.callbacks.onGizmoChange?.();
-        }, false, this.gizmoMode === mode);
+        }, dragging, this.gizmoMode === mode);
       this.barEl.append(
         gizmoBtn('✥ Move (1)', 'translate'),
         gizmoBtn('⟳ Rotate (2)', 'rotate'),
@@ -172,17 +174,20 @@ export class StudioShell {
             ? `Snap ${this.snap.move}/${this.snap.rotateDegrees}° (G)`
             : 'Snap off (G)',
           () => {
+            if (this.model.inTransaction) return;
             this.snap = { ...this.snap, enabled: !this.snap.enabled };
             this.renderBar();
             this.callbacks.onGizmoChange?.();
-          }, false, this.snap.enabled),
-        this.button('▶ Play', () => this.callbacks.onPlay()),
+          }, dragging, this.snap.enabled),
+        this.button('▶ Play', () => {
+          if (!this.model.inTransaction) this.callbacks.onPlay();
+        }, dragging),
         this.button('↩ Undo', () => {
           if (this.model.undo()) this.notifyEdit();
-        }, !this.model.canUndo),
+        }, dragging || !this.model.canUndo),
         this.button('↪ Redo', () => {
           if (this.model.redo()) this.notifyEdit();
-        }, !this.model.canRedo),
+        }, dragging || !this.model.canRedo),
       );
     } else {
       this.barEl.appendChild(
@@ -222,20 +227,23 @@ export class StudioShell {
     actions.append(
       select,
       this.button('+ Buat', () => {
+        if (this.model.inTransaction) return;
         this.model.createInstance(
           select.value, this.model.selectedId ?? undefined);
         this.notifyEdit();
-      }),
+      }, this.model.inTransaction),
       this.button('Duplikat', () => {
         if (selected && this.model.duplicateInstance(selected.id)) {
           this.notifyEdit();
         }
-      }, !selected || selected.parentId === null),
+      }, this.model.inTransaction
+        || !selected || selected.parentId === null),
       this.button('Hapus', () => {
         if (selected && this.model.deleteInstance(selected.id)) {
           this.notifyEdit();
         }
-      }, !selected || selected.parentId === null),
+      }, this.model.inTransaction
+        || !selected || selected.parentId === null),
     );
     this.explorerEl.append(title, actions, this.tree(null, true));
   }
@@ -250,6 +258,8 @@ export class StudioShell {
       btn.className = 'studio-node'
         + (inst.id === this.model.selectedId ? ' selected' : '');
       btn.dataset.instanceId = inst.id;
+      btn.disabled = this.model.inTransaction
+        && inst.id !== this.model.selectedId;
       const name = document.createElement('span');
       name.textContent = inst.name;
       const cls = document.createElement('span');
@@ -289,7 +299,7 @@ export class StudioShell {
       lab.textContent = label;
       const input = document.createElement('input');
       input.value = value;
-      input.disabled = !onCommit;
+      input.disabled = !onCommit || this.model.inTransaction;
       input.setAttribute('aria-label', label);
       if (onCommit) {
         input.addEventListener('change', () => {
