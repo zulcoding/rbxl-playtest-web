@@ -9,7 +9,7 @@ import {
   OcclusionGridCache, billboardMetrics, distanceFade,
   faceNormalWorld, hasWorldContent, isBackface,
   selectWorldLabels, surfaceMetrics, worldVisualIdentity,
-  type LabelMetrics,
+  type LabelMetrics, type OcclusionGrid,
 } from './worldLabels';
 import type { Collider } from '../character/aabb';
 
@@ -460,10 +460,6 @@ export class DomHud {
     return { width, height };
   }
 
-  private occlusionGrid(colliders: readonly Collider[]) {
-    return this.occlusionCache.get(colliders);
-  }
-
   /** Posisikan Billboard/Surface dari kamera (V8 paritas):
    *  skala perspektif + atenuasi offset, fade MaxDistance,
    *  occlusion AABB untuk non-AlwaysOnTop, backface SurfaceGui,
@@ -494,6 +490,16 @@ export class DomHud {
       metrics: LabelMetrics & { width: number; height: number };
     }
     const candidates: Candidate[] = [];
+    // Grid occlusion di-resolve LAZY + SEKALI per projection
+    // (Dot PR#46 loop2 P2-01): cache.get() memindai semua
+    // collider untuk revisi geometri, jadi memanggilnya di
+    // dalam loop kandidat = 8.870 collider x 160 label
+    // pemindaian per frame. Kandidat pertama yang benar-benar
+    // butuh occlusion membayar pemindaian itu; frame tanpa
+    // kandidat non-AlwaysOnTop tidak membayar sama sekali.
+    let occlusion: OcclusionGrid | null = null;
+    const occlusionGrid = (): OcclusionGrid =>
+      occlusion ??= this.occlusionCache.get(colliders);
     for (const node of this.snapshot.world) {
       const record = this.elements.get(node.id);
       if (!record) continue;
@@ -532,7 +538,7 @@ export class DomHud {
       }
       if (
         !alwaysOnTop && colliders.length > 0 &&
-        this.occlusionGrid(colliders).isOccluded(
+        occlusionGrid().isOccluded(
           cameraPos, point, node.adorneeId,
         )
       ) {
@@ -552,10 +558,14 @@ export class DomHud {
         id: node.id,
         distance: projected.distance,
         alwaysOnTop,
-        // Identitas visual penuh + jangkar persis (tanpa
-        // pembulatan): label berdekatan/beda gambar tidak
-        // bertabrakan (Dot PR#46 P2-04).
-        dedupeKey: `${worldVisualIdentity(node)}|${point.join(',')}`,
+        // Identitas visual penuh (root kelas+props + subtree)
+        // + jangkar persis (tanpa pembulatan) + dimensi
+        // tampil/layout efektif: label anak-identik tapi
+        // Size/CanvasSize/muka adornee beda tidak bertabrakan
+        // (Dot PR#46 P2-04 + loop2 P2-02).
+        dedupeKey: `${worldVisualIdentity(node)}|${point.join(',')}` +
+          `|${metrics.displayWidth}x${metrics.displayHeight}` +
+          `|${metrics.layoutWidth}x${metrics.layoutHeight}`,
         node, el, x: projected.x, y: projected.y, fade, metrics,
       });
     }

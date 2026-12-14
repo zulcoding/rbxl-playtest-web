@@ -21,7 +21,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   mengubah ukuran tampil), occlusion grid revisi geometri
   inkremental (collider bergerak tidak basi), traversal
   voxel DDA eksak diagonal/sudut, dedupe identitas visual
-  penuh + prioritas sebelum dedupe. Tes 13.
+  penuh + prioritas sebelum dedupe. Tes 13. Fix loop 2 Dot
+  PR#46: grid occlusion lazy + sekali per projection (bukan
+  per kandidat) + banding geometri tanpa alokasi, dedupe
+  memasukkan kelas/props root + dimensi display/layout
+  efektif. Tes world-labels 14, gui-hud +1.
 
 ### Added
 

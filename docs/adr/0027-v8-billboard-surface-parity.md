@@ -104,3 +104,26 @@ Modul murni `src/gui/worldLabels.ts`, DomHud mengintegrasikan:
 - Tes world-labels 9 -> 13 (aspek campuran/canvas, DDA
   diagonal+sudut+sisi, revisi pintu geser/CanCollide/hilang,
   identitas gambar + AlwaysOnTop menang dedupe).
+
+## Fix loop 2 (Dot PR#46, 87/100)
+
+- **P2-01 grid sekali per projection, lazy**: `updateProjection`
+  me-resolve `OcclusionGridCache.get()` paling banyak sekali
+  (kandidat non-AlwaysOnTop pertama), bukan per kandidat —
+  pemindaian revisi 8.870 collider tidak lagi dikali jumlah
+  label per frame; frame AlwaysOnTop-saja tidak membayar
+  pemindaian sama sekali. Cache juga membandingkan geometri
+  in-place tanpa alokasi signature untuk collider tak
+  berubah, dan scan penghapusan hanya saat keanggotaan
+  berubah.
+- **P2-02 dedupe root + dimensi efektif**:
+  `worldVisualIdentity` kini memasukkan kelas + semua props
+  root (Size Billboard, CanvasSize/PixelsPerStud/Face
+  Surface, StudsOffset, MaxDistance, AlwaysOnTop), dan
+  kunci dedupe DomHud menambah dimensi display + layout
+  efektif (turunan muka adornee). Label anak-identik tapi
+  root/muka beda tidak lagi hilang; prioritas AlwaysOnTop
+  sebelum dedupe tetap.
+- Tes: world-labels 13 -> 14 (root Size/CanvasSize/kelas),
+  gui-hud +1 (counting-getter: 0 baca box saat semua
+  AlwaysOnTop, tepat 1x per collider per projection).

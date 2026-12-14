@@ -265,4 +265,37 @@ describe('V8 world labels', () => {
     ]);
     expect(selected.map((c) => c.id)).toEqual(['quest']);
   });
+
+  it('dedupe root: Size/CanvasSize/kelas root beda tidak bertabrakan (Dot loop2 P2-02)', () => {
+    const child = {
+      className: 'TextLabel',
+      props: { Text: 'Warung', Visible: true }, children: [],
+    };
+    const billboard = (size: unknown) => ({
+      className: 'BillboardGui',
+      props: { Enabled: true, Size: size },
+      children: [child],
+    });
+    // Anak + jangkar identik, Size root beda = label beda.
+    expect(worldVisualIdentity(billboard({ __t: 'UDim2', v: [0, 200, 0, 50] })))
+      .not.toBe(worldVisualIdentity(
+        billboard({ __t: 'UDim2', v: [0, 400, 0, 50] })));
+    expect(worldVisualIdentity(billboard({ __t: 'UDim2', v: [0, 200, 0, 50] })))
+      .toBe(worldVisualIdentity(
+        billboard({ __t: 'UDim2', v: [0, 200, 0, 50] })));
+    const surface = (canvas: unknown) => ({
+      className: 'SurfaceGui',
+      props: { Enabled: true, CanvasSize: canvas, Face: 'Back' },
+      children: [child],
+    });
+    expect(worldVisualIdentity(surface({ __t: 'Vector2', v: [400, 200] })))
+      .not.toBe(worldVisualIdentity(
+        surface({ __t: 'Vector2', v: [800, 200] })));
+    // Kelas root beda walau props+anak sama persis.
+    expect(worldVisualIdentity({
+      className: 'BillboardGui', props: {}, children: [child],
+    })).not.toBe(worldVisualIdentity({
+      className: 'SurfaceGui', props: {}, children: [child],
+    }));
+  });
 });

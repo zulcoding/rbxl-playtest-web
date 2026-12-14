@@ -227,11 +227,17 @@ function stableValue(value: unknown): string {
 
 /**
  * Identitas visual konservatif untuk duplikat persis (Dot
- * PR#46 P2-04): seluruh subtree terlihat (kelas + semua props
- * + anak), bukan teks saja — label gambar-saja yang beda,
- * warna/font/ukuran beda, tidak pernah bertabrakan. Props
- * tak relevan yang beda hanya membuat duplikat tidak
+ * PR#46 P2-04 + loop2 P2-02): root ikut — kelas + semua
+ * props root (Size Billboard, CanvasSize/PixelsPerStud/Face
+ * Surface, StudsOffset, MaxDistance, AlwaysOnTop) — plus
+ * seluruh subtree terlihat, bukan teks/anak saja. Label
+ * anak-identik tapi ukuran root beda tidak pernah
+ * bertabrakan; label gambar-saja yang beda juga tidak.
+ * Props tak relevan yang beda hanya membuat duplikat tidak
  * digabung (aman), tidak pernah menghilangkan label beda.
+ * Dimensi tampil efektif (display/layout, turunan muka
+ * adornee yang tidak ada di props) ditambahkan pemanggil
+ * ke kunci dedupe.
  */
 export function worldVisualIdentity(node: WorldContentNode): string {
   const walk = (n: WorldContentNode): string => {
@@ -241,10 +247,7 @@ export function worldVisualIdentity(node: WorldContentNode): string {
       .join(',');
     return `${n.className}(${stableValue(n.props)})[${children}]`;
   };
-  return node.children
-    .filter((c) => c.props.Visible !== false)
-    .map(walk)
-    .join(',');
+  return walk(node);
 }
 
 export interface LabelCandidate {
@@ -458,26 +461,45 @@ export class OcclusionGridCache {
       ]));
       return this.grid;
     }
-    const seen = new Set<string>();
+    // Bandingkan in-place tanpa alokasi signature per
+    // collider (Dot PR#46 loop2 P2-01: get() dipanggil
+    // sekali per projection, tapi 8.870 array signature per
+    // frame tetap tekanan GC yang tidak perlu). Signature
+    // baru hanya dialokasi untuk collider baru/berubah.
+    let membershipChanged = colliders.length !== this.snapshot.size;
     for (const collider of colliders) {
-      seen.add(collider.instanceId);
-      const sig = OcclusionGridCache.signature(collider);
       const prev = this.snapshot.get(collider.instanceId);
-      if (
-        !prev || prev.length !== sig.length ||
-        prev.some((v, i) => v !== sig[i])
-      ) {
-        this.grid.upsert(collider);
-        this.snapshot.set(collider.instanceId, sig);
+      if (!prev) membershipChanged = true;
+      if (prev && OcclusionGridCache.matches(prev, collider)) {
+        continue;
       }
+      this.grid.upsert(collider);
+      this.snapshot.set(
+        collider.instanceId,
+        OcclusionGridCache.signature(collider),
+      );
     }
-    for (const id of [...this.snapshot.keys()]) {
-      if (!seen.has(id)) {
-        this.grid.remove(id);
-        this.snapshot.delete(id);
+    if (membershipChanged) {
+      const seen = new Set(colliders.map((c) => c.instanceId));
+      for (const id of [...this.snapshot.keys()]) {
+        if (!seen.has(id)) {
+          this.grid.remove(id);
+          this.snapshot.delete(id);
+        }
       }
     }
     return this.grid;
+  }
+
+  private static matches(
+    prev: readonly number[],
+    c: Collider,
+  ): boolean {
+    const { min, max } = c.box;
+    return prev.length === 7 &&
+      prev[0] === min.x && prev[1] === min.y && prev[2] === min.z &&
+      prev[3] === max.x && prev[4] === max.y && prev[5] === max.z &&
+      prev[6] === (c.canCollide ? 1 : 0);
   }
 
   private static signature(c: Collider): readonly number[] {
