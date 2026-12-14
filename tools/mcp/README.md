@@ -2,7 +2,7 @@
 
 MCP server supaya Gemini/agent bisa `get_context`,
 `capture_batch`, dan diagnosa RoPlay sendiri dalam satu run
-on-demand. Desain + batas: `docs/adr/0030-roplay-mcp-readonly.md`,
+on-demand. Desain + batas: `docs/adr/0032-roplay-mcp-readonly.md`,
 template loop: `docs/mcp-gemini-loop.md`.
 **Phase 2 edit/export sandbox HOLD** — tidak ada tool write.
 

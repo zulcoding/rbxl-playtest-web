@@ -105,7 +105,7 @@ afterEach(async () => {
   }
 });
 
-describe('RoPlay MCP read-only MVP (ADR-0030)', () => {
+describe('RoPlay MCP read-only MVP (ADR-0032)', () => {
   it('tool list read-only, Phase 2 edit/export tidak diekspos', () => {
     const names = TOOL_DEFINITIONS.map((t) => t.name);
     expect(names).toEqual([
@@ -357,14 +357,20 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
                 throw new Error('whenReady meledak');
               }
               if (scenario.whenReady === 'hang') {
-                // Tiru timeout CdpClient asli pada evaluate.
+                // Tiru timeout CdpClient asli pada evaluate, settle
+                // 2ms SEBELUM deadline: granularitas clock CI bisa
+                // begitu, dan retry tidak boleh sukses target-2
+                // melewati budget (flaky PR#51).
                 return new Promise((_, reject) => setTimeout(() => {
                   const error = new Error(
                     `CDP Runtime.evaluate timeout ${timeoutMs}ms`) as
-                    Error & { retryableCdp?: boolean };
+                    Error & {
+                      retryableCdp?: boolean; cdpTimeout?: boolean;
+                    };
                   error.retryableCdp = true;
+                  error.cdpTimeout = true;
                   reject(error);
-                }, timeoutMs));
+                }, Math.max(1, timeoutMs - 2)));
               }
               return true;
             }
@@ -443,8 +449,12 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
     await expect(hanging.pool.warmPage('TMII', record, viewport))
       .rejects.toThrow('Runtime.evaluate timeout');
     expect(hanging.closed).toEqual(['target-1']);
+    // Timeout whenReady = budget habis: tidak ada retry target-2
+    // dalam operasi yang sama, walau timer settle sebelum deadline.
+    expect(hanging.created()).toBe(1);
     expect(hanging.pool.warmPlaces()).toEqual([]);
-    await hanging.pool.warmPage('TMII', record, viewport);
+    const page = await hanging.pool.warmPage('TMII', record, viewport);
+    expect(page.targetId).toBe('target-2');
     await hanging.pool.close();
   });
 

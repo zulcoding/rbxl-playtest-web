@@ -1,4 +1,4 @@
-// roplayMcp.mjs — RoPlay MCP read-only MVP (ADR-0030).
+// roplayMcp.mjs — RoPlay MCP read-only MVP (ADR-0032).
 //
 // Transport: stdio (lokal) + Streamable HTTP stateless (POST JSON,
 // untuk custom connector Gemini di belakang HTTPS reverse proxy).
@@ -371,6 +371,7 @@ export class CdpClient {
         const error = new McpToolError(
           `CDP websocket timeout ${this.timeoutMs}ms`);
         error.retryableCdp = true;
+        error.cdpTimeout = true;
         this.fail(error);
         reject(error);
       }, this.timeoutMs);
@@ -438,6 +439,7 @@ export class CdpClient {
         const error = new McpToolError(
           `CDP ${method} timeout ${timeoutMs}ms`);
         error.retryableCdp = true;
+        error.cdpTimeout = true;
         // State protokol sesudah timeout tidak pasti; tutup socket
         // supaya caller membersihkan tab dan retry dari cold boot.
         // Pengecualian polling handshake (fatalTimeout=false): main
@@ -896,7 +898,13 @@ export class CapturePool {
       }
       // Satu retry CDP dari tab bersih. Timeout/load error tidak
       // di-retry supaya captureTimeoutMs tetap batas yang jujur.
-      if (Date.now() >= deadline) {
+      // Timeout CDP cold boot memakai sisa budget sebagai
+      // timeout-nya, jadi timeout itu sendiri berarti budget
+      // habis — jangan bergantung pada Date.now() >= deadline:
+      // timer bisa settle ~1ms sebelum deadline (granularitas
+      // clock) dan retry tab bersih lalu sukses melewati budget
+      // (flaky CI whenReady hang -> target-2).
+      if (error.cdpTimeout || Date.now() >= deadline) {
         if (this.bundleBytes.get(place) === bundleRecord.bytes) {
           this.bundleBytes.delete(place);
         }

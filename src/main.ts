@@ -178,7 +178,7 @@ try {
   const captureMode = parseCapture(params);
   // V10 capture QA: header+panel sembunyi, view penuh untuk
   // screenshot pasangan PC (Gemini ss-compare task 3).
-  // MCP capture contract (ADR-0030): capture juga mematikan
+  // MCP capture contract (ADR-0032): capture juga mematikan
   // kontrol karakter/dispatch gameplay dan membekukan simulasi
   // sesudah load, supaya warm tab deterministik antar-shot.
   if (captureMode) {
@@ -1085,7 +1085,7 @@ try {
     snapshotPng: () => renderer.snapshotPng(),
   };
 
-  // MCP capture contract (ADR-0030): permukaan kecil stabil
+  // MCP capture contract (ADR-0032): permukaan kecil stabil
   // untuk warm tab headless; bukan API gameplay/script game.
   const captureState = (): Record<string, unknown> => ({
     ready: document.body.dataset.ready ?? null,

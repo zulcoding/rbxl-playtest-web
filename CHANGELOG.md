@@ -5,9 +5,48 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Flaky CI MCP whenReady hang (PR#51, sama di PR#53): timeout
+  CDP cold boot memakai sisa budget, tetapi timer yang settle
+  ~1ms sebelum deadline membuat retry tab bersih sukses
+  melewati budget. Error timeout kini ditandai `cdpTimeout`
+  dan tidak di-retry; tes hang settle 2ms sebelum deadline
+  membuktikan tidak ada target-2 dalam operasi yang sama.
+
+### Changed
+
+- V12 batching draw call (ADR-0031, issue #45, P3 ss-compare):
+  grup InstancedMesh hanya per kind/castShadow/kelas transparan
+  (+ ukuran Truss persis), split kuadran median maks 4;
+  roughness/metalness/opacity/emissive/pola tekstur jadi atribut
+  per-instance + atlas DataArrayTexture, wedge unit diskala Size
+  (siluet tetap). Benchmark bundle nyata drawCallsApprox: Desa
+  508 -> 41, TMII 311 -> 19, Mancing 54 -> 15, Kebun 37 -> 12.
+  Dirty opacity/emissive dalam kelas yang sama update slot
+  tanpa promosi; promosi hanya menyeberang transparan/opaque.
+  Tes batching-v12 2 baru.
+  Fix loop 1 Dot PR#51: batch transparan jangkar centroid +
+  slot diurutkan jauh->dekat dari kamera (urutan blend baseline);
+  atlas/dummy milik BatchContext per scene dilepas tepat sekali
+  saat dispose/reload, tekstur cache prosedural shared tidak
+  ikut dilepas. Tes batching-v12 +2.
+  Fix loop 2 Dot PR#51: part transparan tidak lagi dibatch per
+  grup — satu mesh tergabung semua kind, segmen indeks diurutkan
+  global jauh->dekat ruang pandang kamera tiap render (paritas
+  sorting transparan, kamera miring benar); dirty/destroy/
+  picking entri tergabung ter-cover tes. Mesh tergabung tanpa
+  castShadow (degradasi bayangan kaca saja).
+  Fix loop 3 Dot PR#51: entri tergabung dipartisi bucket per
+  interval kedalaman terhadap objek transparan individu (air
+  terrain/MeshPart lokal/promosi runtime) dan disisipkan via
+  renderOrder jauh->dekat — paritas urutan blend per-objek,
+  bucket terlihat <= objek individu + 1. Tes batching-v12 +1
+  (dua glass menyisip promosi/air/MeshPart, kamera berbalik).
+
 ### Added
 
-- RoPlay MCP Phase 1 read-only (ADR-0030): server MCP Node
+- RoPlay MCP Phase 1 read-only (ADR-0032): server MCP Node
   stdlib stdio + Streamable HTTP stateless untuk custom
   connector Gemini, tool health/ping_image (Spike 0 PNG
   128x128)/list_places/get_context/scene_tree (maks 100)/

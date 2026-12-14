@@ -15,6 +15,7 @@ import { createFog, createLighting, skyGradient } from './lighting';
 import { cframeToMatrix4, getBoolean, getBrickColorNumber, getCFrame, getColor3, getEnumName, getNumber, getString, getVector3 } from './typed';
 import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from './terrain';
 import type { DirtyEntry } from '../luau/DataModel';
+import { createBatchContext, writeBatchSlot, type BatchContext, type BatchEntryMaterial, type BatchMaterialSet } from './batching';
 
 /**
  * Bundle -> THREE.Scene proxy (T04, instancing T11).
@@ -95,14 +96,150 @@ export interface BuildOptions {
   maxTextureSize?: number;
 }
 
+/**
+ * Satu entri mesh transparan tergabung (fix loop 2 Dot PR#51):
+ * semua part transparan dari semua grup kind/castShadow/kuadran
+ * masuk SATU Mesh, segmen indeks per entri diurutkan global
+ * jauh->dekat dalam ruang pandang kamera tiap render. Batch
+ * InstancedMesh per grup tidak bisa mengurutkan global: entri
+ * jauh di batch bercentroid dekat selalu digambar sesudah entri
+ * dekat di batch lain, blend salah di kamera miring.
+ */
+export interface MergedTransparentEntry {
+  id: string;
+  handle: THREE.Object3D;
+  vertexStart: number;
+  vertexCount: number;
+  /** Posisi/normal template unit (non-indexed) untuk dirty move. */
+  templatePositions: Float32Array;
+  templateNormals: Float32Array;
+  shapeScale: THREE.Vector3;
+  castShadow: boolean;
+  hidden: boolean;
+}
+
+export interface MergedTransparent {
+  /** Mesh bucket pertama; geometrinya pemilik atribut bersama. */
+  mesh: THREE.Mesh;
+  /**
+   * Pool mesh bucket (fix loop 3 Dot PR#51): entri tergabung
+   * dipartisi per interval kedalaman terhadap objek transparan
+   * individu (air terrain, MeshPart lokal, part promosi runtime,
+   * rig/avatar tembus) dan disisipkan lewat renderOrder, jadi
+   * urutan blend global setara sorting per-objek baseline —
+   * satu mesh tergabung utuh tidak bisa menyisip di antara
+   * far-glass / air / near-glass. Bucket berbagi atribut vertex
+   * mesh utama, hanya indeksnya beda; bucket kosong disembunyikan.
+   * Jumlah bucket terlihat <= objek transparan lain + 1.
+   */
+  buckets: THREE.Mesh[];
+  entries: MergedTransparentEntry[];
+  /** Indeks entri dalam urutan gambar saat ini (jauh->dekat). */
+  order: number[];
+  /** instanceId per segitiga dalam urutan gambar global. */
+  faceIds: string[];
+  /** Tanda tangan partisi terakhir (no-op bila tidak berubah). */
+  signature?: string;
+}
+
 /** Where an instanced part lives: slot `index` of `mesh`. */
 export interface InstancedRef {
-  mesh: THREE.InstancedMesh;
+  mesh: THREE.InstancedMesh | THREE.Mesh;
   index: number;
+  /** Terisi hanya untuk part transparan di mesh tergabung. */
+  merged?: { state: MergedTransparent; entry: MergedTransparentEntry };
   /** Shape name for rebuilding exact geometry on promotion. */
   shapeName: string;
   /** Instance scale at handle scale 1 (unit-geometry extents). */
   shapeScale: THREE.Vector3;
+  /** V12 batch slot attributes + material class of the group. */
+  batch?: BatchMaterialSet;
+  transparent?: boolean;
+}
+
+/** Tulis ulang vertex satu entri tergabung dari transform handle. */
+function writeMergedEntryVertices(
+  state: MergedTransparent,
+  entry: MergedTransparentEntry,
+): void {
+  const geometry = state.mesh.geometry;
+  const position = geometry.getAttribute('position') as THREE.BufferAttribute;
+  const normal = geometry.getAttribute('normal') as THREE.BufferAttribute;
+  const local = entry.handle.position.clone().sub(state.mesh.position);
+  if (entry.hidden) {
+    for (let i = 0; i < entry.vertexCount; i++) {
+      position.setXYZ(entry.vertexStart + i, local.x, local.y, local.z);
+      normal.setXYZ(entry.vertexStart + i, 0, 1, 0);
+    }
+  } else {
+    const scale = entry.shapeScale.clone().multiply(entry.handle.scale);
+    const matrix = new THREE.Matrix4().compose(
+      local, entry.handle.quaternion, scale);
+    const normalMatrix = new THREE.Matrix3().getNormalMatrix(matrix);
+    const v = new THREE.Vector3();
+    const n = new THREE.Vector3();
+    for (let i = 0; i < entry.vertexCount; i++) {
+      v.fromArray(entry.templatePositions, i * 3).applyMatrix4(matrix);
+      position.setXYZ(entry.vertexStart + i, v.x, v.y, v.z);
+      n.fromArray(entry.templateNormals, i * 3)
+        .applyMatrix3(normalMatrix).normalize();
+      normal.setXYZ(entry.vertexStart + i, n.x, n.y, n.z);
+    }
+    // Bounding sphere ikut meluas saat dirty move keluar wilayah
+    // awal, sama seperti slot instanced (Dot PR#27 P2).
+    const sphere = geometry.boundingSphere;
+    if (sphere) {
+      const base = entry.handle.userData.baseSize as THREE.Vector3 | undefined;
+      const r = base
+        ? 0.5 * Math.hypot(
+          base.x * entry.handle.scale.x,
+          base.y * entry.handle.scale.y,
+          base.z * entry.handle.scale.z)
+        : 0.5 * scale.length();
+      const d = sphere.center.distanceTo(local) + r;
+      if (d > sphere.radius) sphere.radius = d;
+    }
+  }
+  position.needsUpdate = true;
+  normal.needsUpdate = true;
+}
+
+/** Isi atribut warna + batch per-vertex satu entri tergabung. */
+function fillMergedEntryAttributes(
+  state: MergedTransparent,
+  entry: MergedTransparentEntry,
+  batch: BatchMaterialSet,
+  batchIndex: number,
+  color: THREE.Color,
+): void {
+  const geometry = state.mesh.geometry;
+  const colorAttr = geometry.getAttribute('color') as THREE.BufferAttribute;
+  const params = geometry.getAttribute('instanceBatchParams') as THREE.BufferAttribute;
+  const emissive = geometry.getAttribute('instanceBatchEmissive') as THREE.BufferAttribute;
+  const pattern = geometry.getAttribute('instanceBatchPattern') as THREE.BufferAttribute;
+  for (let i = 0; i < entry.vertexCount; i++) {
+    const at = entry.vertexStart + i;
+    colorAttr.setXYZ(at, color.r, color.g, color.b);
+    params.setXYZW(at,
+      batch.attributes.params.getX(batchIndex),
+      batch.attributes.params.getY(batchIndex),
+      batch.attributes.params.getZ(batchIndex),
+      batch.attributes.params.getW(batchIndex));
+    emissive.setXYZW(at,
+      batch.attributes.emissive.getX(batchIndex),
+      batch.attributes.emissive.getY(batchIndex),
+      batch.attributes.emissive.getZ(batchIndex),
+      batch.attributes.emissive.getW(batchIndex));
+    pattern.setXYZW(at,
+      batch.attributes.pattern.getX(batchIndex),
+      batch.attributes.pattern.getY(batchIndex),
+      batch.attributes.pattern.getZ(batchIndex),
+      batch.attributes.pattern.getW(batchIndex));
+  }
+  colorAttr.needsUpdate = true;
+  params.needsUpdate = true;
+  emissive.needsUpdate = true;
+  pattern.needsUpdate = true;
 }
 
 export interface BuiltScene {
@@ -502,22 +639,15 @@ interface InstanceEntry {
   color: THREE.Color;
   shapeScale: THREE.Vector3;
   shapeName: string;
+  batch: BatchEntryMaterial;
 }
 
 interface InstanceGroup {
   kind: ShapeKind;
-  wedgeSize: THREE.Vector3 | null;
+  /** Truss saja: geometri lattice exact-Size (siluet utuh). */
+  trussSize: THREE.Vector3 | null;
   castShadow: boolean;
-  roughness: number;
-  metalness: number;
-  emissive: THREE.Color;
-  emissiveIntensity: number;
-  opacity: number;
-  /** V4: tekstur prosedural ter-cache (referensi bersama, bukan salinan). */
-  map: THREE.Texture | null;
-  bumpMap: THREE.Texture | null;
-  bumpScale: number;
-  emissiveMap: THREE.Texture | null;
+  transparent: boolean;
   entries: InstanceEntry[];
 }
 
@@ -770,38 +900,27 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       }
       case 'Wedge':
       case 'CornerWedge':
+        // V12 unit wedge diskala Size: siluet sama, normal
+        // instancing r187 inverse-transpose-equivalent.
+        shapeScale = safe.clone(); shapeName = kind; break;
       case 'Truss':
         shapeScale = new THREE.Vector3(1, 1, 1); shapeName = kind; break;
       default:
         shapeScale = safe.clone(); shapeName = 'Block'; break;
     }
     const r3 = (n: number) => Math.round(n * 1000) / 1000;
-    const emissiveKey = emissiveActive(material) ? material.emissive.getHexString() : '-';
-    const wedgeKey = (kind === 'Wedge' || kind === 'CornerWedge' || kind === 'Truss') ? `${r3(safe.x)},${r3(safe.y)},${r3(safe.z)}` : '-';
-    // V1 spatial chunking: grup dipecah per sel XZ 384 stud supaya
-    // frustum culling Three bisa membuang chunk di luar kamera.
-    // Bentuk part tidak berubah; hanya pengelompokan draw call.
-    const cfPos = getCFrame(inst)?.position ?? [0, 0, 0];
-    const cellKey = `${Math.floor(cfPos[0] / 384)},${Math.floor(cfPos[2] / 384)}`;
-    const key = [
-      kind, wedgeKey, cellKey, castShadow ? 'cast' : 'nocast',
-      r3(material.roughness), r3(material.metalness),
-      emissiveActive(material) ? r3(material.emissiveIntensity) : 0, emissiveKey, r3(material.opacity),
-      // V4: pola prosedural bagian dari identitas grup — part Wood
-      // dan Brick dengan roughness sama tidak boleh berbagi tekstur.
-      material.map?.uuid ?? '-', material.emissiveMap?.uuid ?? '-',
-    ].join('|');
+    // V12: kunci grup hanya kind + castShadow + kelas transparan
+    // (+ ukuran Truss persis). Parameter material lain per-instance.
+    const transparent = material.opacity < 1;
+    const trussKey = kind === 'Truss'
+      ? `${r3(safe.x)},${r3(safe.y)},${r3(safe.z)}` : '-';
+    const key = [kind, trussKey, castShadow ? 'cast' : 'nocast',
+      transparent ? 'transparent' : 'opaque'].join('|');
     let group = groups.get(key);
     if (!group) {
       group = {
-        kind, wedgeSize: (kind === 'Wedge' || kind === 'CornerWedge' || kind === 'Truss') ? safe.clone() : null, castShadow,
-        roughness: material.roughness, metalness: material.metalness,
-        emissive: material.emissive.clone(),
-        emissiveIntensity: emissiveActive(material) ? material.emissiveIntensity : 0,
-        opacity: material.opacity,
-        map: material.map, bumpMap: material.bumpMap,
-        bumpScale: material.bumpScale, emissiveMap: material.emissiveMap,
-        entries: [],
+        kind, trussSize: kind === 'Truss' ? safe.clone() : null,
+        castShadow, transparent, entries: [],
       };
       groups.set(key, group);
     }
@@ -809,7 +928,17 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     handle.castShadow = castShadow;
     handle.receiveShadow = true;
     placeObject(inst, handle, size);
-    group.entries.push({ handle, color: material.color.clone(), shapeScale, shapeName });
+    group.entries.push({
+      handle, color: material.color.clone(), shapeScale, shapeName,
+      batch: {
+        roughness: material.roughness, metalness: material.metalness,
+        opacity: material.opacity, emissive: material.emissive.clone(),
+        emissiveIntensity: emissiveActive(material)
+          ? material.emissiveIntensity : 0,
+        map: material.map, bumpMap: material.bumpMap,
+        bumpScale: material.bumpScale, emissiveMap: material.emissiveMap,
+      },
+    });
     report.instancedParts++;
     // Kandidat distance culling: part kecil (dimensi maks < 2 stud).
     if (Math.max(safe.x, safe.y, safe.z) < 2) {
@@ -1000,8 +1129,8 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   // distance. Wedges keep exact-Size geometry (see header).
   const unitGeometries = new Map<string, THREE.BufferGeometry>();
   const geometryForGroup = (group: InstanceGroup): THREE.BufferGeometry => {
-    const key = group.wedgeSize
-      ? `${group.kind}:${group.wedgeSize.x},${group.wedgeSize.y},${group.wedgeSize.z}`
+    const key = group.trussSize
+      ? `${group.kind}:${group.trussSize.x},${group.trussSize.y},${group.trussSize.z}`
       : group.kind;
     let geo = unitGeometries.get(key);
     if (geo) return geo;
@@ -1012,9 +1141,9 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         geo.rotateZ(-Math.PI / 2); // Three Y axis -> Roblox X axis
         break;
       }
-      case 'Wedge': geo = wedgeGeometry(group.wedgeSize!); break;
-      case 'CornerWedge': geo = cornerWedgeGeometry(group.wedgeSize!); break;
-      case 'Truss': geo = trussGeometry(group.wedgeSize!); break;
+      case 'Wedge': geo = wedgeGeometry(new THREE.Vector3(1, 1, 1)); break;
+      case 'CornerWedge': geo = cornerWedgeGeometry(new THREE.Vector3(1, 1, 1)); break;
+      case 'Truss': geo = trussGeometry(group.trussSize!); break;
       default: geo = new THREE.BoxGeometry(1, 1, 1); break;
     }
     unitGeometries.set(key, geo);
@@ -1023,54 +1152,171 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
 
   const tmpMatrix = new THREE.Matrix4();
   const tmpScale = new THREE.Vector3();
+  const batchContext = createBatchContext(
+    [...groups.values()].flatMap((g) => g.entries.map((e) => e.batch)));
+  // Atlas/dummy milik scene ini; disposeScene melepasnya tepat
+  // sekali lewat konteks (shader uniform tidak terjangkau dari
+  // properti material, jadi traversal biasa akan membocorkannya).
+  scene.userData.batchContext = batchContext;
+  const median = (values: number[]) => {
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)] ?? 0;
+  };
+  // Part transparan TIDAK dibatch per grup (fix loop 2 Dot
+  // PR#51): urutan blend global antar-grup tidak bisa dinyatakan
+  // InstancedMesh per kind/kuadran. Semua entri transparan masuk
+  // satu mesh tergabung di bawah; grup opaque tetap instanced.
+  const transparentEntries: { group: InstanceGroup; entry: InstanceEntry }[] = [];
   for (const group of groups.values()) {
-    const material = new THREE.MeshStandardMaterial({
-      color: 0xffffff, // instanceColor carries the resolved tint
-      roughness: group.roughness,
-      metalness: group.metalness,
-      transparent: group.opacity < 1,
-      opacity: group.opacity,
-      // Transparent instances must not occlude as invisible depth
-      // (Transparency=1 parts especially); opaque keeps depth write.
-      depthWrite: group.opacity >= 1,
+    if (group.transparent) {
+      for (const entry of group.entries) transparentEntries.push({ group, entry });
+      continue;
+    }
+    // V12 frustum culling tanpa ledakan grup: split kuadran median
+    // XZ maks 4 submesh per grup dasar (dulu sel 384 stud).
+    const midX = median(group.entries.map((e) => e.handle.position.x));
+    const midZ = median(group.entries.map((e) => e.handle.position.z));
+    const quadrants = new Map<string, InstanceEntry[]>();
+    for (const entry of group.entries) {
+      const q = group.entries.length > 64
+        ? `${entry.handle.position.x < midX ? 0 : 1},${entry.handle.position.z < midZ ? 0 : 1}`
+        : '0,0';
+      const list = quadrants.get(q) ?? [];
+      list.push(entry);
+      quadrants.set(q, list);
+    }
+    for (const entries of quadrants.values()) {
+      const batch = batchContext.material(false, entries.length);
+      const geometry = geometryForGroup(group).clone();
+      geometry.setAttribute('instanceBatchParams', batch.attributes.params);
+      geometry.setAttribute('instanceBatchEmissive', batch.attributes.emissive);
+      geometry.setAttribute('instanceBatchPattern', batch.attributes.pattern);
+      const mesh = new THREE.InstancedMesh(geometry, batch.material, entries.length);
+      mesh.name = `__instanced:${group.kind}`;
+      mesh.castShadow = group.castShadow;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = true;
+      mesh.userData.instanceIds = entries.map(
+        (entry) => entry.handle.userData.instanceId as string);
+      entries.forEach((entry, index) => {
+        tmpScale.copy(entry.shapeScale).multiply(entry.handle.scale);
+        tmpMatrix.compose(
+          entry.handle.position, entry.handle.quaternion, tmpScale);
+        mesh.setMatrixAt(index, tmpMatrix);
+        mesh.setColorAt(index, entry.color);
+        writeBatchSlot(batch, index, entry.batch);
+        entry.handle.userData.instancedRef = {
+          mesh, index, shapeName: entry.shapeName,
+          shapeScale: entry.shapeScale, batch,
+          transparent: false,
+        } satisfies InstancedRef;
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      scene.add(mesh);
+      report.instancedGroups++;
+    }
+  }
+
+  if (transparentEntries.length > 0) {
+    // Satu mesh tergabung untuk SEMUA part transparan: segmen
+    // indeks per entri diurutkan global jauh->dekat ruang pandang
+    // oleh sortTransparentInstances sebelum render, jadi blend
+    // benar walau kind/kuadran/castShadow berbeda dan kamera
+    // miring. Jangkar centroid: sorting Three terhadap objek
+    // transparan individu (air/promosi) membaca posisi nyata.
+    // castShadow mati untuk mesh tergabung (degradasi kualitas
+    // bayangan kaca; bentuk/warna/urutan utuh) — nilai per-entri
+    // disimpan untuk promosi.
+    const centroid = new THREE.Vector3();
+    for (const { entry } of transparentEntries) {
+      centroid.add(entry.handle.position);
+    }
+    centroid.multiplyScalar(1 / transparentEntries.length);
+    const templates = transparentEntries.map(({ group }) => {
+      const base = geometryForGroup(group);
+      const geo = base.index ? base.toNonIndexed() : base.clone();
+      return geo;
     });
-    if (group.emissiveIntensity > 0) {
-      material.emissive = group.emissive.clone();
-      material.emissiveIntensity = group.emissiveIntensity;
+    const totalVertices = templates.reduce(
+      (n, geo) => n + geo.getAttribute('position').count, 0);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position',
+      new THREE.BufferAttribute(new Float32Array(totalVertices * 3), 3));
+    geometry.setAttribute('normal',
+      new THREE.BufferAttribute(new Float32Array(totalVertices * 3), 3));
+    geometry.setAttribute('uv',
+      new THREE.BufferAttribute(new Float32Array(totalVertices * 2), 2));
+    geometry.setAttribute('color',
+      new THREE.BufferAttribute(new Float32Array(totalVertices * 3), 3));
+    for (const name of ['instanceBatchParams', 'instanceBatchEmissive',
+      'instanceBatchPattern']) {
+      geometry.setAttribute(name,
+        new THREE.BufferAttribute(new Float32Array(totalVertices * 4), 4));
     }
-    // V4: tekstur prosedural yang sama dengan handle part (cache
-    // bersama); instanceColor tetap membawa tint per part di atasnya.
-    if (group.map) material.map = group.map;
-    if (group.bumpMap) {
-      material.bumpMap = group.bumpMap;
-      material.bumpScale = group.bumpScale;
-    }
-    if (group.emissiveMap) material.emissiveMap = group.emissiveMap;
-    const mesh = new THREE.InstancedMesh(geometryForGroup(group), material, group.entries.length);
-    mesh.name = `__instanced:${group.kind}`;
-    mesh.castShadow = group.castShadow;
+    const index = new Uint32Array(totalVertices);
+    for (let i = 0; i < totalVertices; i++) index[i] = i;
+    geometry.setIndex(new THREE.BufferAttribute(index, 1));
+    const batch = batchContext.material(true, transparentEntries.length, true);
+    const mesh = new THREE.Mesh(geometry, batch.material);
+    mesh.name = '__transparent_merged';
+    mesh.position.copy(centroid);
+    mesh.castShadow = false;
     mesh.receiveShadow = true;
-    // V1: chunk sel XZ + frustumCulled=true. Dirty move memperluas
-    // boundingSphere (monoton, tidak pernah menyusut) di
-    // writeInstanceMatrix, jadi part yang pindah tidak pernah
-    // hilang karena sphere basi.
     mesh.frustumCulled = true;
-    // S2 picking: raycast InstancedMesh memberi index slot;
-    // peta balik slot -> instanceId bundle untuk seleksi gizmo.
-    mesh.userData.instanceIds = group.entries.map(
-      (entry) => entry.handle.userData.instanceId as string);
-    group.entries.forEach((entry, index) => {
-      tmpScale.copy(entry.shapeScale).multiply(entry.handle.scale);
-      tmpMatrix.compose(entry.handle.position, entry.handle.quaternion, tmpScale);
-      mesh.setMatrixAt(index, tmpMatrix);
-      mesh.setColorAt(index, entry.color);
+    const state: MergedTransparent = {
+      mesh, buckets: [mesh], entries: [], order: [], faceIds: [],
+    };
+    let vertexStart = 0;
+    transparentEntries.forEach(({ group, entry }, entryIndex) => {
+      const template = templates[entryIndex]!;
+      const vertexCount = template.getAttribute('position').count;
+      const uv = geometry.getAttribute('uv') as THREE.BufferAttribute;
+      const templateUv = template.getAttribute('uv');
+      for (let i = 0; i < vertexCount; i++) {
+        uv.setXY(vertexStart + i,
+          templateUv ? templateUv.getX(i) : 0,
+          templateUv ? templateUv.getY(i) : 0);
+      }
+      const mergedEntry: MergedTransparentEntry = {
+        id: entry.handle.userData.instanceId as string,
+        handle: entry.handle,
+        vertexStart, vertexCount,
+        templatePositions: Float32Array.from(
+          template.getAttribute('position').array as Float32Array),
+        templateNormals: Float32Array.from(
+          template.getAttribute('normal').array as Float32Array),
+        shapeScale: entry.shapeScale,
+        castShadow: group.castShadow,
+        hidden: false,
+      };
+      state.entries.push(mergedEntry);
+      writeBatchSlot(batch, entryIndex, entry.batch);
       entry.handle.userData.instancedRef = {
-        mesh, index, shapeName: entry.shapeName, shapeScale: entry.shapeScale,
+        mesh, index: entryIndex, shapeName: entry.shapeName,
+        shapeScale: entry.shapeScale, batch,
+        transparent: true,
+        merged: { state, entry: mergedEntry },
       } satisfies InstancedRef;
+      vertexStart += vertexCount;
+      template.dispose();
     });
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
+    state.order = state.entries.map((_, i) => i);
+    state.faceIds = state.entries.flatMap(
+      (e) => Array.from({ length: e.vertexCount / 3 }, () => e.id));
+    mesh.userData.transparentMerged = state;
+    mesh.userData.transparentFaceIds = state.faceIds;
+    mesh.userData.instanceIds = state.entries.map((e) => e.id);
+    geometry.computeBoundingSphere();
+    for (const mergedEntry of state.entries) {
+      writeMergedEntryVertices(state, mergedEntry);
+    }
+    // Atribut per-vertex sesudah vertex: fill membaca slot batch.
+    transparentEntries.forEach(({ entry }, entryIndex) => {
+      fillMergedEntryAttributes(
+        state, state.entries[entryIndex]!, batch, entryIndex, entry.color);
+    });
     scene.add(mesh);
     report.instancedGroups++;
   }
@@ -1183,25 +1429,222 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   };
 }
 
-/** Dispose geometries/materials/textures under a scene graph. */
+/**
+ * Dispose geometries/materials/textures under a scene graph.
+ * Kepemilikan: geometri/material/tekstur non-shared milik scene
+ * dilepas tepat sekali walau dipakai banyak mesh; tekstur cache
+ * prosedural (roplaySharedTexture) milik cache global dan tetap
+ * hidup lintas reload; atlas/dummy batch milik BatchContext scene
+ * (uniform shader, tidak terjangkau traversal material).
+ */
 export function disposeScene(root: THREE.Object3D): void {
+  if (root.userData.roplayDisposed) return;
+  root.userData.roplayDisposed = true;
+  const batchContext = root.userData.batchContext as BatchContext | undefined;
+  const ownedByContext = new Set(batchContext?.textures ?? []);
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
   root.traverse((obj) => {
     if (obj instanceof THREE.InstancedMesh) obj.dispose(); // instance buffers
     if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
-      obj.geometry?.dispose();
+      if (obj.geometry) geometries.add(obj.geometry);
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const m of mats) {
         if (!m) continue;
+        materials.add(m);
         for (const value of Object.values(m)) {
-          if (value instanceof THREE.Texture) value.dispose();
+          if (value instanceof THREE.Texture
+            && !value.userData.roplaySharedTexture
+            && !ownedByContext.has(value)) {
+            textures.add(value);
+          }
         }
-        m.dispose();
       }
     }
   });
+  for (const geometry of geometries) geometry.dispose();
+  for (const texture of textures) texture.dispose();
+  for (const material of materials) material.dispose();
+  // Konteks tetap tercatat: dispose ulang tetap tahu tekstur
+  // mana milik konteks (dispose-nya sendiri idempoten).
+  batchContext?.dispose();
 }
 
-/** Write a handle's transform into its instance slot. */
+/**
+ * Urutkan SEMUA entri transparan global jauh->dekat dalam RUANG
+ * PANDANG kamera (kedalaman = dot(posisi-kamera, arah pandang),
+ * paritas sorting transparan Three/Roblox), bukan jarak Euclidean
+ * dan bukan per batch: di kamera miring urutan Euclidean beda dari
+ * urutan pandang, dan batch per kind/kuadran tidak bisa menyisip
+ * antar-grup.
+ *
+ * Fix loop 3 Dot PR#51: mesh tergabung utuh juga tidak bisa
+ * menyisip terhadap objek transparan INDIVIDU (air terrain
+ * renderOrder tetap, MeshPart lokal, part promosi runtime) —
+ * far-glass/air/near-glass selalu salah satu sisi. Sekarang entri
+ * dipartisi jadi bucket per interval kedalaman terhadap objek
+ * individu itu dan seluruh urutan (bucket + objek) diberi
+ * renderOrder berurutan jauh->dekat, jadi blend global setara
+ * sorting per-objek baseline. Kedalaman objek individu dari
+ * pusat bounding box dunia (air: geometri koordinat dunia di
+ * mesh origin, posisi objeknya bukan pusat air). Bucket berbagi
+ * atribut vertex mesh utama; hanya indeks + faceIds picking per
+ * bucket yang ditulis ulang, dan hanya bila partisi berubah.
+ * Mengembalikan 1 bila partisi/urutan berubah, 0 bila sudah benar.
+ */
+export function sortTransparentInstances(
+  scene: THREE.Scene,
+  _objectsById: Map<string, THREE.Object3D>,
+  cameraPosition: THREE.Vector3,
+  cameraForward?: THREE.Vector3,
+): number {
+  let state: MergedTransparent | undefined;
+  scene.traverse((obj) => {
+    if (!state && obj.userData.transparentMerged) {
+      state = obj.userData.transparentMerged as MergedTransparent;
+    }
+  });
+  if (!state || state.entries.length === 0) return 0;
+  const forward = cameraForward && cameraForward.lengthSq() > 0
+    ? cameraForward.clone().normalize() : null;
+  const depthOf = (worldPos: THREE.Vector3): number => {
+    const rel = worldPos.clone().sub(cameraPosition);
+    // Tanpa arah pandang (pemanggil lama/tes): jarak Euclidean
+    // kuadrat sebagai fallback terdokumentasi.
+    return forward ? rel.dot(forward) : rel.lengthSq();
+  };
+  const depths = state.entries.map((entry) => depthOf(entry.handle.position));
+  const order = state.entries.map((_, i) => i)
+    .sort((a, b) => (depths[b]! - depths[a]!) || (a - b));
+
+  // Objek transparan individu di scene: air, MeshPart lokal,
+  // promosi runtime, rig/avatar tembus. Bucket tergabung, gizmo
+  // Studio (highlight depthTest mati renderOrder 999 tetap di
+  // atas), dan material tak terlihat (opacity ~0) dikecualikan.
+  interface Other { obj: THREE.Mesh; depth: number; seq: number }
+  const others: Other[] = [];
+  let seq = 0;
+  scene.traverse((obj) => {
+    seq++;
+    if (!(obj instanceof THREE.Mesh) || obj instanceof THREE.InstancedMesh) return;
+    if (obj.userData.transparentMerged) return;
+    if (obj.name.startsWith('__studio_')) return;
+    // Overlay editor (gizmo renderOrder Infinity, highlight 999)
+    // selalu di atas, bukan peserta urutan blend dunia.
+    if (obj.renderOrder >= 999) return;
+    for (let p: THREE.Object3D | null = obj; p; p = p.parent) {
+      if (!p.visible) return;
+    }
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    const seeThrough = mats.some((m) => m && m.transparent
+      && m.depthTest !== false
+      && typeof m.opacity === 'number' && m.opacity > 0.001);
+    if (!seeThrough) return;
+    if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+    const center = obj.geometry.boundingBox!.getCenter(new THREE.Vector3());
+    obj.localToWorld(center);
+    others.push({ obj, depth: depthOf(center), seq });
+  });
+  others.sort((a, b) => (b.depth - a.depth) || (a.seq - b.seq));
+
+  // Urutan gambar global: bucket entri lebih jauh dari objek
+  // berikutnya, lalu objek itu, dan seterusnya jauh->dekat.
+  // Kedalaman sama: objek individu dulu, entri sesudahnya.
+  type Item = { bucket: number[] } | { other: THREE.Mesh };
+  const items: Item[] = [];
+  let at = 0;
+  for (const other of others) {
+    const bucket: number[] = [];
+    while (at < order.length && depths[order[at]!]! > other.depth) {
+      bucket.push(order[at++]!);
+    }
+    if (bucket.length > 0) items.push({ bucket });
+    items.push({ other: other.obj });
+  }
+  if (at < order.length) items.push({ bucket: order.slice(at) });
+
+  const signature = items.map((item) => 'bucket' in item
+    ? `b:${item.bucket.join(',')}` : `o:${item.other.uuid}`).join('|');
+  if (signature === state.signature) return 0;
+  state.signature = signature;
+  state.order = order;
+  state.faceIds = order.flatMap((entryIndex) => {
+    const entry = state!.entries[entryIndex]!;
+    return Array.from({ length: entry.vertexCount / 3 }, () => entry.id);
+  });
+
+  // Pool bucket: buat seperlunya, sembunyikan sisa. Bucket baru
+  // berbagi atribut + boundingSphere mesh utama (dirty vertex
+  // cukup menulis atribut bersama sekali).
+  const bucketCount = items.filter((i) => 'bucket' in i).length;
+  const parent = state.mesh.parent ?? scene;
+  while (state.buckets.length < bucketCount) {
+    const geometry = new THREE.BufferGeometry();
+    for (const name of ['position', 'normal', 'uv', 'color',
+      'instanceBatchParams', 'instanceBatchEmissive',
+      'instanceBatchPattern']) {
+      geometry.setAttribute(name,
+        state.mesh.geometry.getAttribute(name));
+    }
+    geometry.boundingSphere = state.mesh.geometry.boundingSphere;
+    const bucket = new THREE.Mesh(geometry, state.mesh.material);
+    bucket.name = '__transparent_merged';
+    bucket.position.copy(state.mesh.position);
+    bucket.castShadow = false;
+    bucket.receiveShadow = true;
+    bucket.frustumCulled = true;
+    bucket.userData.transparentMerged = state;
+    bucket.userData.instanceIds = state.mesh.userData.instanceIds;
+    parent.add(bucket);
+    state.buckets.push(bucket);
+  }
+
+  let bucketIndex = 0;
+  items.forEach((item, itemIndex) => {
+    // Basis 10: di atas air lama (2)/promosi (0), di bawah
+    // highlight gizmo Studio (999).
+    const renderOrder = 10 + itemIndex;
+    if ('other' in item) {
+      item.other.renderOrder = renderOrder;
+      return;
+    }
+    const bucket = state!.buckets[bucketIndex++]!;
+    bucket.visible = true;
+    bucket.renderOrder = renderOrder;
+    const index: number[] = [];
+    const faceIds: string[] = [];
+    for (const entryIndex of item.bucket) {
+      const entry = state!.entries[entryIndex]!;
+      for (let i = 0; i < entry.vertexCount; i++) {
+        index.push(entry.vertexStart + i);
+      }
+      for (let f = 0; f < entry.vertexCount / 3; f++) faceIds.push(entry.id);
+    }
+    // Pakai ulang buffer indeks bucket bila kapasitas cukup:
+    // partisi berubah saat kamera bergerak, alokasi per frame
+    // tidak perlu. drawRange membatasi segmen aktif.
+    const existing = bucket.geometry.getIndex();
+    if (existing && existing.array.length >= index.length) {
+      (existing.array as Uint32Array).set(index);
+      existing.needsUpdate = true;
+      bucket.geometry.setDrawRange(0, index.length);
+    } else {
+      bucket.geometry.setIndex(index);
+      bucket.geometry.setDrawRange(0, index.length);
+    }
+    bucket.userData.transparentFaceIds = faceIds;
+  });
+  for (; bucketIndex < state.buckets.length; bucketIndex++) {
+    const bucket = state.buckets[bucketIndex]!;
+    bucket.visible = false;
+    bucket.geometry.setDrawRange(0, 0);
+    bucket.userData.transparentFaceIds = [];
+  }
+  return 1;
+}
+
+/** Write a handle's transform into its instance slot / merged entry. */
 function writeInstanceMatrix(ref: InstancedRef, handle: THREE.Object3D): void {
   if (handle.userData.distanceCulled) {
     // Tetap tersembunyi sampai updateDistanceCulling menampilkannya
@@ -1209,10 +1652,17 @@ function writeInstanceMatrix(ref: InstancedRef, handle: THREE.Object3D): void {
     hideInstance(ref);
     return;
   }
+  if (ref.merged) {
+    ref.merged.entry.hidden = false;
+    writeMergedEntryVertices(ref.merged.state, ref.merged.entry);
+    return;
+  }
+  const mesh = ref.mesh as THREE.InstancedMesh;
   const scale = ref.shapeScale.clone().multiply(handle.scale);
-  const matrix = new THREE.Matrix4().compose(handle.position, handle.quaternion, scale);
-  ref.mesh.setMatrixAt(ref.index, matrix);
-  ref.mesh.instanceMatrix.needsUpdate = true;
+  const matrix = new THREE.Matrix4().compose(
+    handle.position, handle.quaternion, scale);
+  mesh.setMatrixAt(ref.index, matrix);
+  mesh.instanceMatrix.needsUpdate = true;
   // Perluas boundingSphere chunk agar frustum culling tidak membuang
   // part yang dirty-move keluar sel asalnya (V1). Radius dari
   // setengah diagonal ukuran efektif part, BUKAN shapeScale: wedge
@@ -1220,7 +1670,7 @@ function writeInstanceMatrix(ref: InstancedRef, handle: THREE.Object3D): void {
   // wedge besar dulu hanya memperluas sphere +1 stud dan chunk-nya
   // bisa ter-cull padahal badan wedge masih di tepi frustum
   // (Dot PR#27 P2).
-  const sphere = ref.mesh.boundingSphere;
+  const sphere = mesh.boundingSphere;
   if (sphere) {
     const base = handle.userData.baseSize as THREE.Vector3 | undefined;
     const r = base
@@ -1270,10 +1720,16 @@ export function updateDistanceCulling(
   return culled;
 }
 
-/** Hide an instance slot (destroy / promotion). */
+/** Hide an instance slot / merged entry (destroy / promotion). */
 function hideInstance(ref: InstancedRef): void {
-  ref.mesh.setMatrixAt(ref.index, new THREE.Matrix4().makeScale(0, 0, 0));
-  ref.mesh.instanceMatrix.needsUpdate = true;
+  if (ref.merged) {
+    ref.merged.entry.hidden = true;
+    writeMergedEntryVertices(ref.merged.state, ref.merged.entry);
+    return;
+  }
+  const mesh = ref.mesh as THREE.InstancedMesh;
+  mesh.setMatrixAt(ref.index, new THREE.Matrix4().makeScale(0, 0, 0));
+  mesh.instanceMatrix.needsUpdate = true;
 }
 
 /**
@@ -1312,7 +1768,7 @@ function promoteInstanced(
   mesh.position.copy(handle.position);
   mesh.quaternion.copy(handle.quaternion);
   mesh.scale.copy(handle.scale);
-  mesh.castShadow = ref.mesh.castShadow;
+  mesh.castShadow = ref.merged?.entry.castShadow ?? ref.mesh.castShadow;
   mesh.receiveShadow = true;
   mesh.name = handle.name;
   mesh.userData.instanceId = id;
@@ -1565,24 +2021,17 @@ export function applyDirtyToScene(
           LocalTransparencyModifier ??
           0,
       );
-      // Promosi instanced -> Mesh individu bila perubahan tidak bisa
-      // diekspresikan per-instance: opacity slot tidak ada, dan
-      // instanceColor tidak mengubah emissive grup.
+      // V12: opacity + emissive per-instance, jadi promosi hanya
+      // bila menyeberang kelas transparan/opaque grup (material
+      // opaque tidak blending; grup transparan depthWrite mati).
       const instancedRef = obj.userData.instancedRef as InstancedRef | undefined;
-      if (instancedRef && obj instanceof THREE.Mesh) {
-        const handleMat = obj.material as THREE.MeshStandardMaterial;
-        const transparencyDiverges = opacityChanged
-          && Math.abs(effectiveOpacity - handleMat.opacity) > 1e-3;
-        // Kebijakan emissive, bukan emissiveActive saat ini: Neon
-        // hitam emissive-nya hitam (tidak "aktif") tapi Color putih
-        // harus menyalakan glow per-part — instanceColor tidak bisa,
-        // jadi tetap promosi (Dot PR#31 P2). CrackedLava 'fixed'
-        // juga promosi supaya oranye+emissiveMap-nya per-part.
-        const emissiveMode = materialColorPolicy(handleMat)?.emissiveMode;
-        const emissiveColorDiverges = Color !== undefined && applies('Color')
-          && (emissiveActive(handleMat)
-            || (emissiveMode !== undefined && emissiveMode !== 'none'));
-        if (transparencyDiverges || emissiveColorDiverges) {
+      if (instancedRef && obj instanceof THREE.Mesh && opacityChanged) {
+        const crossesClass = (effectiveOpacity < 1) !== !!instancedRef.transparent;
+        if (crossesClass) {
+          const handleMat = obj.material as THREE.MeshStandardMaterial;
+          handleMat.opacity = effectiveOpacity;
+          handleMat.transparent = effectiveOpacity < 1;
+          handleMat.depthWrite = effectiveOpacity >= 1;
           obj = promoteInstanced(scene, objectsById, entry.id, obj);
         }
       }
@@ -1638,14 +2087,58 @@ export function applyDirtyToScene(
         (Color !== undefined && applies('Color')) ||
         opacityChanged
       ) {
-        if (ref && Color && applies('Color')) {
+        if (ref && obj instanceof THREE.Mesh) {
           // Warna per-instance terkompensasi mean linear map +
-          // tint (Dot PR#31 P2); material handle ikut disinkronkan
-          // agar promosi berikutnya membawa warna terakhir.
-          const handleMat = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
-          const color = applyRuntimeColor(handleMat, Color);
-          ref.mesh.setColorAt(ref.index, color);
-          if (ref.mesh.instanceColor) ref.mesh.instanceColor.needsUpdate = true;
+          // tint (Dot PR#31 P2); emissive + opacity slot batch
+          // ikut diperbarui (V12, tanpa promosi).
+          const handleMat = obj.material as THREE.MeshStandardMaterial;
+          let slotColor: THREE.Color | null = null;
+          if (Color && applies('Color')) {
+            slotColor = applyRuntimeColor(handleMat, Color);
+            if (!ref.merged) {
+              const mesh = ref.mesh as THREE.InstancedMesh;
+              mesh.setColorAt(ref.index, slotColor);
+              if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+            }
+          }
+          if (opacityChanged) {
+            handleMat.opacity = effectiveOpacity;
+            handleMat.transparent = effectiveOpacity < 1;
+            handleMat.depthWrite = effectiveOpacity >= 1;
+          }
+          if (ref.batch) {
+            const mode = materialColorPolicy(handleMat)?.emissiveMode;
+            writeBatchSlot(ref.batch, ref.index, {
+              roughness: handleMat.roughness,
+              metalness: handleMat.metalness,
+              opacity: effectiveOpacity,
+              emissive: handleMat.emissive.clone(),
+              emissiveIntensity: mode === 'follow-color' || mode === 'fixed'
+                ? handleMat.emissiveIntensity : 0,
+              map: handleMat.map, bumpMap: handleMat.bumpMap,
+              bumpScale: handleMat.bumpScale,
+              emissiveMap: handleMat.emissiveMap,
+            });
+            ref.batch.attributes.params.needsUpdate = true;
+            ref.batch.attributes.emissive.needsUpdate = true;
+            ref.batch.attributes.pattern.needsUpdate = true;
+            if (ref.merged) {
+              // Warna slot: warna baru bila Color berubah, selain
+              // itu warna vertex yang sudah ada dibaca ulang.
+              const colorAttr = ref.merged.state.mesh.geometry
+                .getAttribute('color') as THREE.BufferAttribute;
+              const at = ref.merged.entry.vertexStart;
+              const color = slotColor ?? new THREE.Color(
+                colorAttr.getX(at), colorAttr.getY(at), colorAttr.getZ(at));
+              fillMergedEntryAttributes(
+                ref.merged.state, ref.merged.entry, ref.batch,
+                ref.index, color);
+            }
+          } else if (ref.merged && slotColor) {
+            fillMergedEntryAttributes(
+              ref.merged.state, ref.merged.entry,
+              ref.batch!, ref.index, slotColor);
+          }
         } else if (obj.userData.rigLimbMesh) {
           // Anggota rig non-Torso: visual ke mesh anggota itu saja;
           // transformasi dummy tidak menggerakkan rig.

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import type { PlaytestBundle } from '../bundle/validateBundle';
-import { animateSceneCharacters, applyDirtyToScene, buildScene, disposeScene, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
+import { animateSceneCharacters, applyDirtyToScene, buildScene, disposeScene, sortTransparentInstances, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
 import type { DirtyEntry } from '../luau/DataModel';
 import { collidersFromBundle } from '../character/aabb';
 import { CharacterController, type CharacterInput } from '../character/controller';
@@ -401,6 +401,18 @@ export class ProxyRenderer {
         if (id) return id;
         continue;
       }
+      // Mesh transparan tergabung: segitiga -> instanceId lewat
+      // faceIds bucket ini (partisi interval kedalaman, fix
+      // loop 3 Dot PR#51), bukan urutan global seluruh entri.
+      const merged = obj.userData.transparentMerged as
+        { faceIds: string[] } | undefined;
+      if (merged && hit.faceIndex !== undefined && hit.faceIndex !== null) {
+        const bucketFaceIds = obj.userData.transparentFaceIds as
+          string[] | undefined;
+        const id = (bucketFaceIds ?? merged.faceIds)[hit.faceIndex];
+        if (id) return id;
+        continue;
+      }
       while (obj) {
         const id = obj.userData.instanceId as string | undefined;
         if (id) return id;
@@ -709,6 +721,11 @@ export class ProxyRenderer {
       this.lastCullCameraPos.copy(this.camera.position);
       this.distanceCulled = updateDistanceCulling(this.distanceCullHandles, this.camera.position);
     }
+    // Entri transparan global jauh->dekat ruang pandang sebelum
+    // blend (no-op bila urutan sudah benar).
+    sortTransparentInstances(
+      this.scene, this.objectsById, this.camera.position,
+      this.camera.getWorldDirection(new THREE.Vector3()));
     this.renderer.render(this.scene, this.camera);
   }
 

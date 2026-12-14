@@ -1,4 +1,4 @@
-# ADR-0030: RoPlay MCP Phase 1 read-only + capture contract
+# ADR-0032: RoPlay MCP Phase 1 read-only + capture contract
 
 Status: diterima untuk MVP; Phase 2 edit/export sandbox HOLD.
 Dasar: desain Rizky 2026-12-14 + Gemini Neon High verdict
