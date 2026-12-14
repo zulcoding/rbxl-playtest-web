@@ -9,13 +9,22 @@ Requires Node with global `WebSocket` and Chromium discoverable by the MCP
 helper (or set `ROPLAY_MCP_CHROMIUM`). The local bundle path and SHA-256 are
 pinned in `route.json`; the tool serves verified bytes on loopback only. Do
 not add the bundle or evidence to Git. The browser uses SwiftShader, an
-640×480 CSS viewport at half device scale (320×240 PNGs), and `shadows=0` for software rendering; gameplay and
+640×480 CSS viewport at quarter device scale, and `shadows=0` for software rendering; gameplay and
 camera parameters are unchanged. No capture mode is used.
 
 `--runs N` defaults to two and requires at least two. `--out DIR` defaults to
 `/tmp/roplay-g3-evidence`; use a new directory to retain earlier attempts.
 `--journey-seconds N` sets the per-run gameplay wall-clock budget (default 900);
-boot and the fixed-step ceiling have separate limits.
+boot and the fixed-step ceiling have separate limits. Steering is pulse-based
+on `stepCount` (aim from a fresh stationary sample, hold keys only until the
+simulation advances, release, confirm the gate stationary) because sample and
+key-release latency under SwiftShader otherwise moves the avatar out of the
+1-stud trail radius before confirmation. `Runtime.evaluate` uses one
+in-flight request with an 8 s stale return instead of flooding the main
+thread. Screenshot capture time is excluded from the journey budget and
+recorded in `budget` accounting (`captureMs`/`wallMs`/`effectiveMs`/
+`staleSamples`), which the judge validates; gate radii and the step ceiling
+are unchanged.
 Each run starts a new Chromium process with a fresh profile. `runN/evidence.json`
 contains the samples, keyboard events, recovery, gates, prompt and camera
 observations, and before/after observations around each PNG capture.

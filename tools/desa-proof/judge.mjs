@@ -108,6 +108,16 @@ export async function judgeBrowserProof(route, evidence, loadArtifact = readFile
   check(route.objective.radiusXZ === 8 && route.corridor[0]?.radiusXZ === 1, 'route-radius');
   for (const run of runs) {
     check(!run.error, `journey:${run.error}`);
+    // Akuntansi budget: hanya waktu capture yang boleh dikeluarkan
+    // dari journey wall-clock; efektif harus muat budget dan
+    // stepCount ceiling (maxTicks) tetap berlaku di gate lain.
+    const budget = run.budget;
+    check(budget && Number.isSafeInteger(budget.journeySeconds) &&
+      budget.journeySeconds >= 1 && budget.journeySeconds <= 900 &&
+      [budget.captureMs, budget.wallMs, budget.effectiveMs].every((n) => Number.isFinite(n) && n >= 0) &&
+      Math.abs(budget.wallMs - budget.captureMs - budget.effectiveMs) <= 2 &&
+      budget.effectiveMs <= budget.journeySeconds * 1000 + 10_000 &&
+      Number.isSafeInteger(budget.staleSamples) && budget.staleSamples >= 0, 'budget-accounting');
     check(run.bundleSha256 === route.bundle.sha256, 'bundle-hash');
     const cold = run.cold;
     check(cold?.freshProfile === true && cold.profile && cold.browser && Number.isInteger(cold.pid) &&

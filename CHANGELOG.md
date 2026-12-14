@@ -17,6 +17,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- G3 browser proof runner: pulse steering berbasis `stepCount`, satu
+  `Runtime.evaluate` in-flight dengan stale return 8 dtk, ack tombol CDP
+  tidak memblokir pelepasan, dan akuntansi budget capture yang divalidasi
+  judge (radius gate dan ceiling step tidak berubah).
+
 - Lift the avatar clear of overlapping solid boxes before spawn and reuse the
   settled position on respawn, preventing the first-tick pop in Desa (ADR-0035).
 - Flaky CI MCP whenReady hang (PR#51, sama di PR#53): timeout

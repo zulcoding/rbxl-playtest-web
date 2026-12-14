@@ -57,7 +57,11 @@ async function journey(index, url) {
   await Promise.all(['spawn', 'trail', 'jump', 'landing', 'destination', 'failure']
     .map((label) => rm(join(dir, `${label}.png`), { force: true })));
   const run = { bundleSha256, cold: { freshProfile: true, profile }, source: 'CDP Input.dispatchKeyEvent',
-    keys: [], mouse: [], samples: [], gates: {}, screenshots: {}, recovery: [] };
+    keys: [], mouse: [], samples: [], gates: {}, screenshots: {}, recovery: [],
+    // Akuntansi budget terlihat judge: waktu capture screenshot
+    // dikeluarkan dari journey wall-clock (avatar tetap disimulasikan,
+    // stepCount ceiling tidak berubah), sisanya harus muat budget.
+    budget: { journeySeconds, captureMs: 0, staleSamples: 0, evaluateTimeoutMs: 8_000 } };
   const child = spawn(executable, ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox',
     '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage',
     '--no-first-run', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
@@ -68,75 +72,108 @@ async function journey(index, url) {
   const held = new Set();
   const start = performance.now();
   const time = () => Math.round(performance.now() - start);
+  // Satu evaluate in-flight saja: timeout pendek mengembalikan
+  // observasi basi (stale) tanpa membanjiri main thread dengan
+  // evaluate antri; panggilan berikutnya menunggu evaluate yang sama
+  // sampai segar. Keputusan steering hanya dari sampel segar.
+  let evaluateInFlight = null;
   const sample = async () => {
-    const { result, exceptionDetails } = await cdp.send('Runtime.evaluate', {
-      expression: `(() => {
-        const state = window.__ROPLAY_GAMEPLAY__?.getState();
-        if (!state) return { ready: document.body?.dataset.ready, panel: document.body?.innerText.slice(0, 500) };
-        const el = document.querySelector('[data-rbxl-prompts] [data-instance-id="${route.objective.promptId}"]');
-        // Menu awal Desa (tombol MAIN) menutupi gameplay; readiness
-        // genuine harus melewatinya seperti pemain, bukan screenshot menu.
-        const main = [...document.querySelectorAll('[data-rbxl-hud] [data-class-name="TextButton"]')]
-          .find((b) => b.textContent.trim() === 'MAIN' && b.getClientRects().length &&
-            getComputedStyle(b).display !== 'none' && getComputedStyle(b).visibility !== 'hidden');
-        const rect = main?.getBoundingClientRect();
-        const top = rect ? document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) : null;
-        return { ...state, ready: document.body.dataset.ready, promptRect: el?.getBoundingClientRect().toJSON(),
-          hudClicks: window.__playtest?.hud?.stats?.clicks ?? null,
-          startMenu: { visible: Boolean(main && rect.width > 0 && rect.height > 0),
-            rect: rect?.toJSON() ?? null, instanceId: main?.dataset.instanceId ?? null,
-            top: top ? { instanceId: top.dataset?.instanceId ?? null,
-              className: top.dataset?.className ?? null, name: top.dataset?.name ?? null,
-              text: top.textContent?.trim().slice(0, 40) ?? null } : null } };
-      })()`, returnByValue: true,
-    }, state?.playableReady ? 120_000 : 30_000, { fatalTimeout: false }).catch((error) => {
-      // Frame software-render di bawah beban bisa >timeout evaluate;
-      // observasi basi lebih jujur daripada menggagalkan journey.
-      if (error.cdpTimeout && performance.now() < deadline) {
-        return { result: { value: state ?? { ready: undefined, panel: undefined } }, stale: true };
-      }
-      throw error;
-    });
+    if (!evaluateInFlight) {
+      evaluateInFlight = cdp.send('Runtime.evaluate', {
+        expression: `(() => {
+          const state = window.__ROPLAY_GAMEPLAY__?.getState();
+          if (!state) return { ready: document.body?.dataset.ready, panel: document.body?.innerText.slice(0, 500) };
+          const el = document.querySelector('[data-rbxl-prompts] [data-instance-id="${route.objective.promptId}"]');
+          // Menu awal Desa (tombol MAIN) menutupi gameplay; readiness
+          // genuine harus melewatinya seperti pemain, bukan screenshot menu.
+          // Elemen di-cache sesudah pencarian penuh pertama supaya sampel
+          // berikutnya tidak memindai seluruh HUD + layout tiap frame.
+          let main = window.__g3MainButton;
+          if (!main || !main.isConnected) {
+            main = [...document.querySelectorAll('[data-rbxl-hud] [data-class-name="TextButton"]')]
+              .find((b) => b.textContent.trim() === 'MAIN');
+            window.__g3MainButton = main ?? null;
+          }
+          const rect = main?.getClientRects().length ? main.getBoundingClientRect() : null;
+          const style = rect ? getComputedStyle(main) : null;
+          const visible = Boolean(rect && rect.width > 0 && rect.height > 0 &&
+            style.display !== 'none' && style.visibility !== 'hidden');
+          const top = visible ? document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) : null;
+          return { ...state, ready: document.body.dataset.ready, promptRect: el?.getBoundingClientRect().toJSON(),
+            hudClicks: window.__playtest?.hud?.stats?.clicks ?? null,
+            startMenu: { visible, rect: visible ? rect.toJSON() : null,
+              instanceId: main?.dataset.instanceId ?? null,
+              top: top ? { instanceId: top.dataset?.instanceId ?? null,
+                className: top.dataset?.className ?? null, name: top.dataset?.name ?? null,
+                text: top.textContent?.trim().slice(0, 40) ?? null } : null } };
+        })()`, returnByValue: true,
+      }, 120_000, { fatalTimeout: false });
+      evaluateInFlight.catch(() => {});
+    }
+    const timeoutMs = state?.playableReady ? run.budget.evaluateTimeoutMs : 30_000;
+    const outcome = await Promise.race([
+      evaluateInFlight.then((value) => ({ value }), (error) => ({ error })),
+      sleep(timeoutMs).then(() => ({ stale: true })),
+    ]);
+    if (outcome.stale) {
+      // Observasi basi ditandai eksplisit; ms/stepCount tidak
+      // diperbarui supaya tidak terlihat segar.
+      run.budget.staleSamples++;
+      return { ...state, stale: true };
+    }
+    evaluateInFlight = null;
+    if (outcome.error) throw outcome.error;
+    const { result, exceptionDetails } = outcome.value;
     if (exceptionDetails) throw new Error(exceptionDetails.text);
-    state = { ...result.value, ms: time() };
+    state = { ...result.value, ms: time(), stale: false };
     if (result.value?.position && run.samples.at(-1)?.stepCount !== state.stepCount) run.samples.push(state);
     if (state.ready === 'error') throw new Error(state.panel);
     return state;
   };
+  // Ack CDP tidak ditunggu per tombol: menunggu ack di belakang frame
+  // SwiftShader membuat pelepasan tombol terlambat belasan tick dan
+  // avatar keluar radius gate sebelum konfirmasi. Urutan dispatch di
+  // websocket tetap terjaga; semua ack ditunggu sebelum evidence
+  // ditulis (flushKeys) dan judge tetap mewajibkan acknowledged.
+  const keyAcks = [];
   const key = async (code, down) => {
     const [key, windowsVirtualKeyCode] = codes[code];
     const type = down ? 'keyDown' : 'keyUp';
     const event = { type, code, key, windowsVirtualKeyCode };
     const ms = time();
     const stepCount = state?.stepCount;
-    // Catat kemungkinan tombol sudah ditekan jika respons CDP terputus.
-    if (down) held.add(code);
+    if (down) held.add(code); else held.delete(code);
     const entry = { ...event, ms, stepCount };
     run.keys.push(entry);
-    await cdp.send('Input.dispatchKeyEvent', event);
-    entry.acknowledged = true;
-    if (!down) held.delete(code);
+    keyAcks.push(cdp.send('Input.dispatchKeyEvent', event)
+      .then(() => { entry.acknowledged = true; }));
+  };
+  const flushKeys = async () => {
+    const results = await Promise.allSettled(keyAcks.splice(0));
+    const failed = results.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
   };
   const setKeys = async (wanted) => {
     const changes = [...[...held].filter((code) => !wanted.includes(code)).map((code) => [code, false]),
       ...wanted.filter((code) => !held.has(code)).map((code) => [code, true])];
-    // Kirim seluruh perubahan dalam giliran yang sama; jangan membiarkan
-    // satu tombol dari kombinasi diagonal tertahan sepanjang satu frame.
-    const results = await Promise.allSettled(changes.map(([code, down]) => key(code, down)));
-    const failed = results.find((r) => r.status === 'rejected');
-    if (failed) throw failed.reason;
+    for (const [code, down] of changes) await key(code, down);
   };
   const wait = async (label, predicate) => {
+    // Berbasis stepCount/sampel segar, bukan pacing wall-clock:
+    // sampel basi tidak boleh memenuhi predicate.
     do {
-      await sample();
-      if (state.stepCount > route.maxTicks || performance.now() >= deadline) break;
-      if (predicate(state)) return state;
-      await sleep(250);
+      const s = await sample();
+      if (s.stepCount > route.maxTicks || performance.now() >= deadline) break;
+      if (!s.stale && predicate(s)) return s;
     } while (performance.now() < deadline && !(state.stepCount > route.maxTicks));
     throw new Error(`Timeout/budget: ${label}`);
   };
-  const shot = async (label, valid) => {
-    const before = await sample();
+  const shot = async (label, valid, prevalidated) => {
+    // Gate airborne: sampel ulang sebelum capture membuang satu frame
+    // airtime; state segar yang baru memenuhi predicate dipakai langsung.
+    const before = prevalidated && valid(prevalidated)
+      ? prevalidated
+      : await wait(`${label} gate`, valid).catch(() => state);
     console.error(`[run${index}] ${label} at step ${before.stepCount}`);
     if (!valid(before)) throw new Error(`Lost ${label} gate before screenshot`);
     run.gates[label] = before;
@@ -144,11 +181,24 @@ async function journey(index, url) {
     // beban SwiftShader menunggu surface baru bisa >60 dtk dan
     // melewatkan jendela airborne untuk shot jump.
     let data;
+    // After-state diamati paralel selama capture berjalan, bukan
+    // sesudahnya: evaluate sesudah capture menambah satu frame penuh
+    // dan gate airborne keburu lewat di SwiftShader.
+    const afterPromise = (async () => {
+      let a = await sample();
+      while (a.stale && performance.now() < deadline) a = await sample();
+      return a;
+    })();
+    afterPromise.catch(() => {});
+    const captureStart = performance.now();
     for (let attempt = 1; ; attempt++) {
       try {
         ({ data } = await cdp.send('Page.captureScreenshot', {
           format: 'png', fromSurface: false, optimizeForSpeed: true,
           captureBeyondViewport: false,
+          // Clip setengah skala: PNG 320x240 (minimum judge), encode
+          // lebih cepat supaya after-state masih di gate airborne.
+          clip: { x: 0, y: 0, width: 640, height: 480, scale: 0.5 },
         }, 120_000, { fatalTimeout: false }));
         break;
       } catch (error) {
@@ -156,10 +206,15 @@ async function journey(index, url) {
         console.error(`[run${index}] ${label} screenshot retry after timeout`);
       }
     }
+    // Waktu capture dikeluarkan dari journey budget dan deadline
+    // digeser sebesar itu; akuntansi dicatat untuk judge.
+    const captureMs = Math.round(performance.now() - captureStart);
+    run.budget.captureMs += captureMs;
+    deadline += captureMs;
     const png = Buffer.from(data, 'base64');
     const path = join(dir, `${label}.png`);
     await writeFile(path, png);
-    const after = await sample();
+    const after = await afterPromise;
     run.screenshots[label] = { path, sha256: sha(png), bytes: png.length,
       width: png.readUInt32BE(16), height: png.readUInt32BE(20), state: before, after };
     if (!valid(after)) throw new Error(`Lost ${label} gate during screenshot`);
@@ -168,45 +223,65 @@ async function journey(index, url) {
     }
   };
   const steer = async (label, target, goal, recover = false) => {
-    let previous, best = Infinity, improved = state.stepCount;
-    let jumpUntil;
-    const releaseAtGate = async () => { await setKeys([]); return goal(await sample()); };
+    // Pulse steering berbasis stepCount: arah dipilih dari sampel
+    // segar saat avatar diam, tombol ditahan hanya sampai stepCount
+    // maju, lalu dilepas segera dan gate dikonfirmasi dari sampel
+    // segar berikutnya saat diam. Menahan tombol selama latensi
+    // sample+release (12-24 tick di SwiftShader) membuat avatar
+    // keluar radius gate 1 stud sebelum konfirmasi dan berosilasi.
+    let best = Infinity, improved = state.stepCount, recoveryUsed = false, detour = false;
+    let pulseTicks = 6; // 1 frame maks 0,1 dtk = 6 tick; adaptif dari pulse nyata
     while (performance.now() < deadline && state.stepCount <= route.maxTicks) {
-      const s = await sample();
+      let s = await sample();
+      while (s.stale && performance.now() < deadline) s = await sample();
       if (s.stepCount > route.maxTicks || performance.now() >= deadline) break;
-      if (goal(s)) {
-        if (await releaseAtGate()) return;
-        continue;
-      }
+      if (goal(s)) { await setKeys([]); return; }
       const d = xz(s.position, target);
       if (d < best - 0.2) { best = d; improved = s.stepCount; }
-      if (held.size && s.stepCount - improved > route.hz * 0.65 &&
-        s.grounded && recover && run.recovery.length === 0) {
+      // Recovery sekali per steer (bukan per run): avatar bisa
+      // tersangkut dinding di trail dan lagi di destination.
+      let jump = false;
+      if (s.stepCount - improved > route.hz * 0.65 && s.grounded && recover && !recoveryUsed) {
         run.recovery.push({ ms: s.ms, stepCount: s.stepCount, label });
-        jumpUntil = s.stepCount + 3;
+        jump = true;
+        recoveryUsed = true;
+        improved = s.stepCount;
+      } else if (s.stepCount - improved > route.hz * 1.3 && s.grounded && recover) {
+        // Masih tersangkut sesudah jump: detour tegak lurus satu pulse.
+        detour = true;
+        improved = s.stepCount;
       }
       const dx = target.x - s.position.x, dz = target.z - s.position.z;
       const sin = Math.sin(s.camera.yaw), cos = Math.cos(s.camera.yaw);
       const wish = ([f, r]) => { const len = Math.hypot(f, r);
         return [(-sin * f + cos * r) / len, (-cos * f - sin * r) / len]; };
-      const score = (dir) => { const [wx, wz] = wish(dir);
-        return (wx * dx + wz * dz) / (d || 1); };
-      // Frame software-render bisa >0,1 dtk: satu frame = maks 6 tick
-      // = 1,6 stud. Dekat target, pilih arah yang posisi prediksi
-      // frame berikutnya paling dekat target, bukan sekadar sejajar,
-      // supaya tidak melompati gate radius kecil.
-      const stepStuds = route.walkSpeed * 0.1;
+      // Prediksi posisi akhir pulse (pulseTicks tick), pilih arah
+      // yang mendarat paling dekat target supaya tidak melompati
+      // gate radius kecil.
+      const stepStuds = route.walkSpeed * pulseTicks / route.hz;
       const predicted = (dir) => { const [wx, wz] = wish(dir);
         return Math.hypot(dx - wx * stepStuds, dz - wz * stepStuds); };
-      const bestDir = d <= stepStuds * 2
-        ? directions.reduce((a, b) => predicted(a) < predicted(b) ? a : b)
-        : directions.reduce((a, b) => score(a) > score(b) ? a : b);
-      if (!previous || d <= stepStuds * 2 || score(bestDir) > score(previous) + 0.045) previous = bestDir;
-      const [f, r] = previous;
+      let [f, r] = directions.reduce((a, b) => predicted(a) < predicted(b) ? a : b);
+      if (detour) { [f, r] = [r, -f]; detour = false; }
+      const startStep = s.stepCount;
       await setKeys([f > 0 ? 'KeyW' : f < 0 ? 'KeyS' : null,
         r > 0 ? 'KeyD' : r < 0 ? 'KeyA' : null,
-        s.stepCount < jumpUntil ? 'Space' : null].filter(Boolean));
-      await sleep(250);
+        jump ? 'Space' : null].filter(Boolean));
+      // Jauh dari target: tahan terus dan bidik ulang tiap sampel
+      // segar (pulse penuh membuang tick/wall). Dekat target: pulse,
+      // tahan hanya sampai simulasi maju lalu lepas untuk konfirmasi
+      // gate saat diam.
+      const near = d <= stepStuds + 2;
+      let moved = await sample();
+      while ((moved.stale || moved.stepCount <= startStep) &&
+        performance.now() < deadline && moved.stepCount <= route.maxTicks) {
+        moved = await sample();
+      }
+      if (near) await setKeys([]);
+      if (moved.stepCount > startStep) {
+        // +6 tick latensi pelepasan sesudah sampel moved.
+        pulseTicks = Math.min(30, Math.max(6, moved.stepCount - startStep + 6));
+      }
     }
     await setKeys([]);
     throw new Error(`Timeout/budget: ${label}; distanceXZ=${xz(state.position, target).toFixed(3)}`);
@@ -228,14 +303,17 @@ async function journey(index, url) {
     cdp = new CdpClient(pages.find((p) => p.type === 'page').webSocketDebuggerUrl, { timeoutMs: 120_000 });
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
+    // 640x480 CSS (layout HUD utuh) @dsf0.25: backing render kecil
+    // supaya frame+capture tidak melampaui airtime jump.
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 640, height: 480,
-      deviceScaleFactor: 0.5, mobile: false });
+      deviceScaleFactor: 0.25, mobile: false });
     await cdp.send('Page.navigate', { url });
     deadline = performance.now() + 600_000;
     const ready = await wait('playable readiness', (s) => s.playableReady && s.grounded);
     run.readyObservation = ready;
     await wait('advancing playable frames', (s) => s.playableReady && s.grounded && s.frames > ready.frames);
     deadline = performance.now() + journeySeconds * 1000;
+    run.budget.journeyStartMs = time();
     for (let attempt = 1; attempt <= 3 && state.startMenu?.visible; attempt++) {
       const { x, y, width, height } = state.startMenu.rect;
       const cx = x + width / 2, cy = y + height / 2;
@@ -266,13 +344,25 @@ async function journey(index, url) {
     const atTrail = (s) => xz(s.position, trail.position) <= trail.radiusXZ && s.grounded;
     await steer('trail', trail.position, atTrail, true);
     await shot('trail', atTrail);
-    const baselineY = state.position.y;
-    run.jumpBaseline = state;
-    await key('Space', true);
-    const rising = (s) => !s.grounded && s.position.y > baselineY + 0.15;
-    await wait('jump rise', rising);
-    await key('Space', false);
-    await shot('jump', rising);
+    // Capture di bawah beban bisa melampaui sisa airtime; lompat
+    // ulang maks 3x, gate judge dari attempt yang berhasil.
+    for (let attempt = 1; ; attempt++) {
+      const baselineY = state.position.y;
+      run.jumpBaseline = state;
+      await key('Space', true);
+      const rising = (s) => !s.grounded && s.position.y > baselineY + 0.15 &&
+        s.camera.avatar.visible === true;
+      const risingState = await wait('jump rise', rising);
+      await key('Space', false);
+      try {
+        await shot('jump', rising, risingState);
+        break;
+      } catch (error) {
+        if (attempt >= 3 || !/Lost jump gate during screenshot/.test(error.message)) throw error;
+        console.error(`[run${index}] jump capture attempt ${attempt} lost airborne gate; retrying`);
+        await wait('landing before jump retry', (s) => s.grounded);
+      }
+    }
     await wait('landing', (s) => s.grounded);
     await shot('landing', (s) => s.grounded);
     const target = route.objective.position;
@@ -300,7 +390,15 @@ async function journey(index, url) {
       if (failure) await writeFile(join(dir, 'failure.png'), Buffer.from(failure.data, 'base64'));
     }
   } finally {
-    if (cdp && !cdp.closed) { await setKeys([]).catch(() => {}); cdp.ws.close(); }
+    if (cdp && !cdp.closed) {
+      await setKeys([]).catch(() => {});
+      await flushKeys().catch((error) => { run.error ??= error.message; });
+      cdp.ws.close();
+    }
+    if (run.budget.journeyStartMs !== undefined) {
+      run.budget.wallMs = time() - run.budget.journeyStartMs;
+      run.budget.effectiveMs = run.budget.wallMs - run.budget.captureMs;
+    }
     child.kill('SIGKILL');
     await childDone;
     await rm(profile, { recursive: true, force: true, maxRetries: 5 });

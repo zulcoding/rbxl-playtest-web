@@ -1370,6 +1370,9 @@ try {
     const { yaw, pitch, distance, currentDistance } = renderer.thirdPerson!;
     const target = renderer.thirdPerson!.targetFor(controller.position);
     const camera = renderer.activeCamera;
+    // matrixWorldInverse hanya diperbarui saat render; tanpa ini NDC
+    // basi satu frame dan salah besar saat avatar lompat.
+    camera.updateMatrixWorld();
     // Proyeksi pusat avatar; pullback dicatat terpisah dari visibilitas frustum.
     const point = camera.position.clone().set(controller.position.x,
       controller.position.y, controller.position.z);

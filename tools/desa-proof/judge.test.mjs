@@ -73,6 +73,8 @@ function browserFixture() {
         sha256: createHash('sha256').update(png).digest('hex') }];
     }));
     return { bundleSha256: route.bundle.sha256, source: 'CDP Input.dispatchKeyEvent',
+      budget: { journeySeconds: 900, captureMs: 60_000, wallMs: 120_000,
+        effectiveMs: 60_000, staleSamples: 3, evaluateTimeoutMs: 8_000 },
       cold: { freshProfile: true, browser: 'test', pid, profile: `temp${pid}` },
       samples, keys, gates, jumpBaseline: trail, beforeE, afterE, screenshots,
       startMenuClicked: true, mouse: ['mousePressed', 'mouseReleased'].map((type) => (
@@ -103,6 +105,7 @@ for (const [reason, mutate] of Object.entries({
   'respawn/external-motion': (r) => { r.samples[0].respawnCount = 1; },
   'cold-start': (r) => { r.cold.freshProfile = false; },
   'start-menu': (r) => { r.gates.spawn.startMenu.visible = true; },
+  'budget-accounting': (r) => { r.budget.effectiveMs = 901_000; },
 })) test(`browser judge rejects ${reason}`, async () => {
   const { evidence, load } = browserFixture();
   mutate(evidence.runs[0]);
