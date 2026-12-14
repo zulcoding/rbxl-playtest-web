@@ -7,6 +7,7 @@ import type { DirtyEntry } from '../luau/DataModel';
 import { collidersFromBundle } from '../character/aabb';
 import { CharacterController, type CharacterInput } from '../character/controller';
 import { ThirdPersonCamera } from '../character/camera';
+import type { FreeCamSpec } from '../character/freecam';
 import { animateCharacter, buildAvatar } from '../character/avatar';
 import { LIGHTING, type SceneLighting } from './lighting';
 import { isFormTarget } from '../gui/keyboardRouting';
@@ -55,6 +56,10 @@ export class ProxyRenderer {
   // Playable (T05+T06)
   controller: CharacterController | null = null;
   thirdPerson: ThirdPersonCamera | null = null;
+  /** V10 free-cam QA: kamera dipaku pos/lookAt/FOV dari URL,
+   *  mengalahkan third-person + pullback supaya screenshot
+   *  pasangan PC deterministik. Null = kamera gameplay biasa. */
+  private freeCam: FreeCamSpec | null = null;
   colliderWarnings: string[] = [];
   onPlayableFrame: ((state: PlayableState) => void) | null = null;
   /** T08: bila dipasang, host bridge yang memajukan simulasi
@@ -404,6 +409,24 @@ export class ProxyRenderer {
     return null;
   }
 
+  /** Pasang/cabut free-cam QA (V10). FOV gameplay 50 dipulihkan
+   *  saat dicabut; far plane diperlebar untuk overview. */
+  setFreeCam(spec: FreeCamSpec | null): void {
+    this.freeCam = spec;
+    this.camera.fov = spec ? spec.fov : 50;
+    if (spec) {
+      const skyRadius = (this.scene?.userData.skyRadius as number | undefined) ?? 0;
+      this.camera.far = Math.max(2000, skyRadius * 1.3);
+    }
+    this.camera.updateProjectionMatrix();
+    this.syncPlayable(0);
+    this.renderOnce();
+  }
+
+  get freeCamSpec(): FreeCamSpec | null {
+    return this.freeCam;
+  }
+
   /**
    * Switch to playable mode on the loaded bundle: spawn the avatar,
    * build static AABB colliders, take over input + camera. Call
@@ -506,6 +529,7 @@ export class ProxyRenderer {
     this.renderer.domElement.setPointerCapture(e.pointerId);
   };
   private onPointerMove = (e: PointerEvent): void => {
+    if (this.freeCam) return; // deterministik: drag tidak menggeser
     if (!this.dragging || e.pointerId !== this.dragging.id || !this.thirdPerson) return;
     const dx = e.clientX - this.dragging.x;
     const dy = e.clientY - this.dragging.y;
@@ -529,7 +553,7 @@ export class ProxyRenderer {
   };
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault();
-    this.thirdPerson?.zoom(e.deltaY);
+    if (!this.freeCam) this.thirdPerson?.zoom(e.deltaY);
   };
 
   private currentInput(): CharacterInput {
@@ -554,10 +578,42 @@ export class ProxyRenderer {
       grounded: this.controller.grounded,
       verticalSpeed: v.y,
     });
+    if (this.freeCam) {
+      const f = this.freeCam;
+      this.camera.position.set(...f.position);
+      this.camera.lookAt(...f.lookAt);
+      this.thirdPerson.currentDistance = Math.hypot(
+        f.position[0] - pos.x, f.position[1] - pos.y,
+        f.position[2] - pos.z);
+      this.setAvatarOpacity(1);
+      return;
+    }
     const camPos = this.thirdPerson.update(pos, this.controller.colliders, dt);
     this.camera.position.set(camPos.x, camPos.y, camPos.z);
     const target = this.thirdPerson.targetFor(pos);
     this.camera.lookAt(target.x, target.y, target.z);
+    // V10: pullback sangat dekat (dinding di belakang avatar)
+    // memudarkan avatar seperti LocalTransparencyModifier
+    // Roblox, bukan layar penuh kepala blok.
+    const d = this.thirdPerson.currentDistance;
+    this.setAvatarOpacity(Math.max(0, Math.min(1, (d - 1) / 2.5)));
+  }
+
+  private avatarOpacity = -1;
+  private setAvatarOpacity(opacity: number): void {
+    if (!this.avatar || Math.abs(opacity - this.avatarOpacity) < 0.01) return;
+    this.avatarOpacity = opacity;
+    this.avatar.visible = opacity > 0.01;
+    this.avatar.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      const mats = Array.isArray(mesh.material)
+        ? mesh.material : mesh.material ? [mesh.material] : [];
+      for (const mat of mats) {
+        mat.transparent = opacity < 1;
+        mat.opacity = opacity;
+        mat.depthWrite = opacity >= 1;
+      }
+    });
   }
 
   playableState(): PlayableState | null {

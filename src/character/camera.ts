@@ -1,21 +1,55 @@
-import { raycastAabb, vec3, type Collider, type Vec3 } from './aabb';
+import { expand, raycastAabb, vec3, type Collider, type Vec3 } from './aabb';
 
 /**
- * Third-person orbit camera (T05): drag orbit with pitch clamp,
- * scroll zoom, and collision pullback against CanCollide AABBs.
+ * Third-person orbit camera (T05, V10 ADR-0029): drag orbit
+ * with pitch clamp, scroll zoom to 128 (Roblox default), and
+ * occlusion pullback against camera occluders (CanQuery +
+ * CanCollide/solid-visual AABBs, expanded by camera radius).
  * Pure math (no THREE) so pullback is unit-testable deterministically.
  *
  * Pullback: raycast target -> desired camera position; allowed
- * distance = hit - epsilon, floored at minDistance unless the wall
- * is closer than that (no-penetration wins over minDistance).
- * Distance shrinks instantly (never penetrates) and releases
+ * distance = hit - epsilon with an anti-collapse floor that
+ * never penetrates the occluder face; occluders containing the
+ * target are ignored. Distance shrinks instantly and releases
  * smoothly (no flicker when sliding along a wall edge).
  */
 
 export const CAMERA_MIN_DISTANCE = 1.0;
 export const CAMERA_EPSILON = 0.25;
 export const CAMERA_MIN_ZOOM = 4;
-export const CAMERA_MAX_ZOOM = 30;
+/** V10: default Roblox CameraMaxZoomDistance (128 stud) — zoom
+ *  maks lama 30 membuat overview/aerial TMII & Desa tidak
+ *  setara PC (ss-compare P1). */
+export const CAMERA_MAX_ZOOM = 128;
+/** Radius kamera untuk occlusion: AABB occluder diperluas
+ *  sebesar ini supaya near-plane/sudut frustum tidak mengiris
+ *  tepi atap walau sinar tengah lolos. */
+export const CAMERA_RADIUS = 0.35;
+
+/**
+ * Part yang menghalangi kamera (V10): CanQuery=false tidak
+ * pernah (paritas raycast Roblox). Sisanya menghalangi bila
+ * CanCollide ATAU solid visual (Transparency < 0.9) — atap
+ * warung Mancing CanCollide=false tapi solid, dulu kamera
+ * masuk atap karena hanya CanCollide yang dicek. Dekorasi
+ * transparan CanCollide=false tidak menarik kamera.
+ */
+export function isCameraOccluder(collider: Collider): boolean {
+  if (collider.canQuery === false) return false;
+  if (collider.canCollide) return true;
+  if ((collider.transparency ?? 0) >= 0.9) return false;
+  // Dekorasi tipis non-CanCollide (umbul-umbul 0.16 stud di
+  // warung Mancing) tidak menarik kamera ke <1 stud; atap
+  // 1.2 stud tetap menghalangi. Dinding tipis CanCollide
+  // tetap occluder (di atas).
+  const { min, max } = collider.box;
+  const dx = max.x - min.x, dy = max.y - min.y, dz = max.z - min.z;
+  if (Math.min(dx, dy, dz) < 0.25) return false;
+  // Ornamen kecil non-CanCollide (tudung lampu 1.8 stud di
+  // spawn Desa) tidak menarik kamera overview 128 -> 4 stud.
+  return Math.hypot(dx, dy, dz) >= 4;
+}
+
 export const CAMERA_MIN_PITCH = -0.35;
 export const CAMERA_MAX_PITCH = 1.35;
 
@@ -59,15 +93,33 @@ export class ThirdPersonCamera {
     const dir = this.backDirection();
     let nearest: number | null = null;
     for (const collider of colliders) {
-      if (!collider.canCollide) continue;
-      const hit = raycastAabb(target, dir, collider.box, this.distance);
+      if (!isCameraOccluder(collider)) continue;
+      const { box } = collider;
+      // Target di dalam AABB (arch/sign over-bounded di atas
+      // kepala, plaza Desa): hit=0 dulu meruntuhkan distance
+      // ke 0.05. Kamera sudah di dalam volume itu; menarik ke
+      // nol tidak menolong — abaikan occluder ini, occluder
+      // berikutnya yang menentukan.
+      if (target.x > box.min.x && target.x < box.max.x
+        && target.y > box.min.y && target.y < box.max.y
+        && target.z > box.min.z && target.z < box.max.z) continue;
+      const hit = raycastAabb(
+        target, dir, expand(box, CAMERA_RADIUS), this.distance);
       if (hit !== null && (nearest === null || hit < nearest)) nearest = hit;
     }
     if (nearest === null) return this.distance;
     const pulled = nearest - CAMERA_EPSILON;
-    // minDistance floor, but never penetrate: if the wall itself is
-    // closer than minDistance + epsilon, epsilon wins.
-    return Math.max(0.05, Math.min(CAMERA_MIN_DISTANCE, pulled), Math.min(pulled, this.distance));
+    // Floor anti-runtuh (ss-compare: jangan <1 kecuali
+    // benar-benar terjepit): floor 1 stud, tapi tidak pernah
+    // menembus muka occluder — dinding 1 stud di belakang
+    // target memberi floor ~0.55 (avatar fade jarak dekat),
+    // bukan 0.05 di dalam kepala dan bukan penetrasi.
+    const floor = Math.min(
+      CAMERA_MIN_DISTANCE, Math.max(0.35, nearest - 0.1));
+    return Math.max(
+      Math.min(floor, this.distance),
+      Math.min(pulled, this.distance),
+    );
   }
 
   /**

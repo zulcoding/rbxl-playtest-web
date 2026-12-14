@@ -7,6 +7,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- V10 kamera occlusion/zoom + free-cam QA (ADR-0029, issue
+  #43, P1 ss-compare): occluder kamera = CanQuery +
+  (CanCollide atau solid visual) sehingga atap solid
+  CanCollide=false tidak lagi tembus (Mancing warung), radius
+  kamera 0.35 anti-iris tepi atap, target di dalam AABB
+  diabaikan + floor anti-runtuh tanpa penetrasi (plaza Desa
+  tidak lagi cameraDistance 0.05), avatar fade jarak dekat,
+  zoom maks 30 -> 128 (default Roblox CameraMaxZoomDistance)
+  untuk overview, free-cam deterministik
+  `?freecam=1&cam=x,y,z&look=x,y,z&fov=70` fail-loud +
+  `?capture=1` sembunyikan header/panel untuk screenshot
+  pasangan PC. Tes camera-v10 11 baru.
+
 - V9 paritas HUD ScreenGui (ADR-0028, issue #42, P1
   ss-compare): viewport GUI host sebenarnya untuk
   AbsoluteSize/Camera.ViewportSize (MAIN Desa tidak lagi

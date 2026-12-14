@@ -41,6 +41,7 @@ import { StudioGuiEditor } from './studio/StudioGuiEditor';
 import { StudioScriptEditor } from './studio/StudioScriptEditor';
 import { studioTransitionBlock } from './studio/scriptEditor';
 import { readPartTransform, type GizmoMode } from './studio/gizmo';
+import { parseCapture, parseFreeCam } from './character/freecam';
 import {
   requestSaveBack, type SaveBackFormat, type SaveBackMode,
 } from './studio/saveBack';
@@ -157,6 +158,13 @@ try {
   // SSE hot-reload: source berubah -> bundle baru -> reload.
   const placeParam = params.get('place');
   const studioOn = params.get('studio') === '1';
+  // V10 capture QA: header+panel sembunyi, view penuh untuk
+  // screenshot pasangan PC (Gemini ss-compare task 3).
+  if (parseCapture(params)) {
+    document.querySelector('header')?.remove();
+    panelEl.style.display = 'none';
+    document.body.dataset.capture = '1';
+  }
   // Notifikasi bundle baru yang tertahan selama Studio aktif;
   // shell dibuat sesudah bundle siap, jadi antre dulu di sini.
   let studioShell: StudioShell | null = null;
@@ -286,6 +294,15 @@ try {
   const report = await renderer.loadBundle(bundle);
   panelEl.textContent = 'bundle siap, membuat konteks Luau…';
   let controller = renderer.enablePlayable(bundle);
+  // V10 free-cam deterministik ?freecam=1&cam=x,y,z&look=x,y,z&fov=70
+  const freeCam = parseFreeCam(params);
+  if (freeCam.spec) {
+    renderer.setFreeCam(freeCam.spec);
+    document.body.dataset.freecam = JSON.stringify(freeCam.spec);
+  } else if (freeCam.error) {
+    document.body.dataset.freecamError = freeCam.error;
+    panelEl.textContent = freeCam.error;
+  }
   if (studioEditing) renderer.setInputSuspended(true);
   const output: string[] = [];
   const contexts = await PlaytestContexts.create(bundle, {

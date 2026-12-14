@@ -1,5 +1,5 @@
 import type { PlaytestBundle } from '../bundle/validateBundle';
-import { getBoolean, getCFrame, getEnumName, getVector3 } from '../render/typed';
+import { getBoolean, getCFrame, getEnumName, getNumber, getVector3 } from '../render/typed';
 
 /**
  * Static world AABBs from bundle parts (T06).
@@ -34,6 +34,14 @@ export interface Collider {
   canCollide: boolean;
   /** CanTouch (default true); false excludes Touched/TouchEnded. */
   canTouch: boolean;
+  /** CanQuery (default true); false = raycast/kamera occlusion
+   *  mengabaikan part ini (paritas Roblox, V10). Absen di
+   *  konstruksi tes lama = true. */
+  canQuery?: boolean;
+  /** Transparency 0..1 (default 0). Kamera occlusion memakai ini
+   *  untuk membedakan atap solid CanCollide=false (menghalangi)
+   *  dari dekorasi transparan (tidak). */
+  transparency?: number;
   /** True when the CFrame rotation is not axis-aligned (over-bounded). */
   rotated: boolean;
   /** P1: WedgePart / Part Shape=Wedge slope surface (yaw-only
@@ -157,6 +165,8 @@ export function collidersFromBundle(bundle: PlaytestBundle): ColliderBuild {
       box,
       canCollide: getBoolean(inst, 'CanCollide') ?? true,
       canTouch: getBoolean(inst, 'CanTouch') ?? true,
+      canQuery: getBoolean(inst, 'CanQuery') ?? true,
+      transparency: getNumber(inst, 'Transparency') ?? 0,
       rotated,
       ...(isWedge ? { wedge: { center: position, size, rotation } } : {}),
     });
