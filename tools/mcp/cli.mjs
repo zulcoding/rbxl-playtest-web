@@ -36,6 +36,7 @@ const opts = {
   chromiumPath: process.env.ROPLAY_MCP_CHROMIUM ?? null,
   // Host deploy SwiftShader lambat: capture deadline bisa dinaikkan
   // operator tanpa ubah kode (default service 120 detik).
+  buildSha: process.env.ROPLAY_BUILD_SHA ?? null,
   captureTimeoutMs: envMs('ROPLAY_MCP_CAPTURE_TIMEOUT_MS'),
   cdpTimeoutMs: envMs('ROPLAY_MCP_CDP_TIMEOUT_MS'),
 };

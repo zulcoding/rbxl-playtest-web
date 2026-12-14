@@ -31,6 +31,11 @@ export const MCP_PROTOCOL_VERSIONS = [
 ];
 export const CAPTURE_DEFAULT = { width: 800, height: 450, quality: 80 };
 export const CAPTURE_HI_RES = { width: 1280, height: 720, quality: 85 };
+// Kontrak metadata gambar MCP v1 (Gemini 62 Step 1): setiap image
+// content disertai structuredContent.image yang bisa diverifikasi
+// client tanpa menebak mime/dimensi/integritas dari base64 saja.
+export const IMAGE_CONTRACT_VERSION = 1;
+const IMAGE_MIME_TYPES = ['image/png', 'image/webp', 'image/jpeg'];
 const PLACE_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$/;
 const MAX_BUNDLE_BYTES = 64 * 1024 * 1024;
 const MIME = {
@@ -54,6 +59,233 @@ function isRecord(v) {
 }
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
+}
+function imageDim(v, name) {
+  if (!Number.isInteger(v) || v < 1 || v > 16384) {
+    throw new McpToolError(`image ${name} harus integer 1..16384`);
+  }
+  return v;
+}
+function nullableCount(v, name) {
+  if (v === null || v === undefined) return null;
+  if (!Number.isInteger(v) || v < 0) {
+    throw new McpToolError(`image ${name} harus integer >=0 atau null`);
+  }
+  return v;
+}
+export function scriptErrorCount(errors) {
+  return Array.isArray(errors?.scriptErrors)
+    ? errors.scriptErrors.length : null;
+}
+// Header aktual dari bytes (Dot PR54): mime/dimensi deklarasi caller
+// tidak dipercaya — PNG IHDR+CRC, WebP VP8X/VP8/VP8L, JPEG SOF
+// diparse dan dicocokkan di imageMetadata. Format lain/terpotong
+// fail loud, bukan metadata karangan yang lolos.
+function checkedImageHeader(mimeType, width, height) {
+  if (width < 1 || height < 1) {
+    throw new McpToolError(
+      `dimensi image tidak valid dari bytes: ${width}x${height}`);
+  }
+  return { mimeType, width, height };
+}
+const PNG_SIGNATURE = Buffer.from(
+  [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+function parsePngHeader(bytes) {
+  if (bytes.length < 33) {
+    throw new McpToolError('header PNG terpotong');
+  }
+  if (bytes.readUInt32BE(8) !== 13
+    || bytes.toString('latin1', 12, 16) !== 'IHDR') {
+    throw new McpToolError(
+      'chunk pertama PNG harus IHDR dengan panjang 13 byte');
+  }
+  if (crc32(bytes.subarray(12, 29)) !== bytes.readUInt32BE(29)) {
+    throw new McpToolError('CRC IHDR PNG tidak cocok dengan bytes');
+  }
+  return checkedImageHeader(
+    'image/png', bytes.readUInt32BE(16), bytes.readUInt32BE(20));
+}
+function parseWebPHeader(bytes) {
+  if (bytes.length < 20
+    || bytes.toString('latin1', 8, 12) !== 'WEBP') {
+    throw new McpToolError('header RIFF/WEBP tidak valid atau terpotong');
+  }
+  const riffEnd = 8 + bytes.readUInt32LE(4);
+  if (riffEnd < 20 || riffEnd > bytes.length) {
+    throw new McpToolError('ukuran RIFF WebP tidak cocok dengan bytes');
+  }
+  const chunkType = bytes.toString('latin1', 12, 16);
+  const chunkSize = bytes.readUInt32LE(16);
+  // Padding chunk ganjil ada di dalam ukuran RIFF; bytes sesudah
+  // riffEnd tidak boleh menambal chunk yang terpotong.
+  if (20 + chunkSize + (chunkSize & 1) > riffEnd) {
+    throw new McpToolError('chunk pertama WebP terpotong');
+  }
+  let width;
+  let height;
+  if (chunkType === 'VP8X') {
+    if (chunkSize < 10) throw new McpToolError('header VP8X terpotong');
+    width = bytes.readUIntLE(24, 3) + 1;
+    height = bytes.readUIntLE(27, 3) + 1;
+  } else if (chunkType === 'VP8 ') {
+    if (chunkSize < 10) throw new McpToolError('header VP8 terpotong');
+    if ((bytes.readUIntLE(20, 3) & 1) !== 0
+      || bytes[23] !== 0x9d || bytes[24] !== 0x01
+      || bytes[25] !== 0x2a) {
+      throw new McpToolError('header key frame VP8 tidak valid');
+    }
+    width = bytes.readUInt16LE(26) & 0x3fff;
+    height = bytes.readUInt16LE(28) & 0x3fff;
+  } else if (chunkType === 'VP8L') {
+    if (chunkSize < 5) throw new McpToolError('header VP8L terpotong');
+    if (bytes[20] !== 0x2f) {
+      throw new McpToolError('signature VP8L tidak valid');
+    }
+    const packed = bytes.readUInt32LE(21);
+    width = (packed & 0x3fff) + 1;
+    height = ((packed >>> 14) & 0x3fff) + 1;
+  } else {
+    throw new McpToolError(
+      'chunk pertama WebP harus VP8X, VP8, atau VP8L');
+  }
+  return checkedImageHeader('image/webp', width, height);
+}
+function parseJpegHeader(bytes) {
+  let offset = 2;
+  while (offset + 1 < bytes.length) {
+    if (bytes[offset] !== 0xff) {
+      throw new McpToolError('segmen JPEG tidak valid dari bytes');
+    }
+    let marker = bytes[offset + 1];
+    while (marker === 0xff && offset + 2 < bytes.length) {
+      offset += 1;
+      marker = bytes[offset + 1];
+    }
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      offset += 2;
+      continue;
+    }
+    if (offset + 3 >= bytes.length) {
+      throw new McpToolError('header JPEG terpotong');
+    }
+    const segmentSize = bytes.readUInt16BE(offset + 2);
+    if (segmentSize < 2 || offset + 2 + segmentSize > bytes.length) {
+      throw new McpToolError('segmen JPEG terpotong');
+    }
+    const isSof = marker >= 0xc0 && marker <= 0xcf
+      && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+    if (isSof) {
+      if (segmentSize < 7) {
+        throw new McpToolError('header SOF JPEG terpotong');
+      }
+      return checkedImageHeader(
+        'image/jpeg',
+        bytes.readUInt16BE(offset + 7),
+        bytes.readUInt16BE(offset + 5));
+    }
+    offset += 2 + segmentSize;
+  }
+  throw new McpToolError('header SOF JPEG tidak ditemukan di bytes');
+}
+export function parseImageHeader(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+    throw new McpToolError('image bytes harus Uint8Array tidak kosong');
+  }
+  const buf = Buffer.from(bytes);
+  if (buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    return parsePngHeader(buf);
+  }
+  if (buf.toString('latin1', 0, 4) === 'RIFF') {
+    return parseWebPHeader(buf);
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    return parseJpegHeader(buf);
+  }
+  throw new McpToolError('format image tidak dikenali dari bytes');
+}
+// Metadata provenance satu image content. bytes wajib Buffer asli
+// supaya sha256/byteSize tidak bisa dikarang caller; field yang
+// tidak diketahui eksplisit null, bukan hilang (schema stabil).
+export function imageMetadata({
+  bytes, mimeType = 'image/webp', width, height,
+  place = null, mode = null, camera = null, viewport = null,
+  renderMs = null, scriptErrors = null, buildSha = null,
+} = {}) {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+    throw new McpToolError('image bytes harus Uint8Array tidak kosong');
+  }
+  bytes = Buffer.from(bytes);
+  if (!IMAGE_MIME_TYPES.includes(mimeType)) {
+    throw new McpToolError(`image mimeType tidak didukung: ${mimeType}`);
+  }
+  const actual = parseImageHeader(bytes);
+  if (actual.mimeType !== mimeType) {
+    throw new McpToolError(
+      'image mimeType tidak cocok dengan bytes: '
+      + `aktual ${actual.mimeType}, deklarasi ${mimeType}`);
+  }
+  if (actual.width !== width || actual.height !== height) {
+    throw new McpToolError(
+      'image dimensi tidak cocok dengan bytes: '
+      + `aktual ${actual.width}x${actual.height}, `
+      + `deklarasi ${String(width)}x${String(height)}`);
+  }
+  imageDim(actual.width, 'width');
+  imageDim(actual.height, 'height');
+  renderMs ??= null;
+  if (renderMs !== null && (!Number.isFinite(renderMs) || renderMs < 0)) {
+    throw new McpToolError('image renderMs harus angka >=0 atau null');
+  }
+  if (buildSha !== null && (typeof buildSha !== 'string'
+    || !/^[A-Za-z0-9._-]{1,64}$/.test(buildSha))) {
+    throw new McpToolError('image buildSha tidak valid');
+  }
+  return {
+    schemaVersion: IMAGE_CONTRACT_VERSION,
+    mimeType: actual.mimeType,
+    width: actual.width,
+    height: actual.height,
+    byteSize: bytes.length,
+    sha256: sha256(bytes),
+    place: place ?? null,
+    mode: mode ?? null,
+    camera: camera ? {
+      position: vec3(camera.position, 'camera.position'),
+      lookAt: vec3(camera.lookAt, 'camera.lookAt'),
+      fov: camera.fov ?? null,
+    } : null,
+    viewport: viewport ? {
+      width: imageDim(viewport.width, 'viewport.width'),
+      height: imageDim(viewport.height, 'viewport.height'),
+    } : null,
+    renderMs: renderMs === null ? null : Math.round(renderMs),
+    scriptErrorCount: nullableCount(scriptErrors, 'scriptErrorCount'),
+    buildSha: buildSha ?? null,
+  };
+}
+// Verifikasi sisi client: metadata harus cocok dengan bytes yang
+// benar-benar diterima (tamper/truncate/mime salah = fail loud).
+export function validateImageMetadata(meta, bytes) {
+  if (!isRecord(meta)) throw new McpToolError('image metadata harus object');
+  if (meta.schemaVersion !== IMAGE_CONTRACT_VERSION) {
+    throw new McpToolError(
+      `image schemaVersion tidak didukung: ${meta.schemaVersion}`);
+  }
+  const rebuilt = imageMetadata({
+    bytes, mimeType: meta.mimeType, width: meta.width,
+    height: meta.height, place: meta.place, mode: meta.mode,
+    camera: meta.camera, viewport: meta.viewport,
+    renderMs: meta.renderMs, scriptErrors: meta.scriptErrorCount,
+    buildSha: meta.buildSha,
+  });
+  if (rebuilt.byteSize !== meta.byteSize) {
+    throw new McpToolError('image byteSize tidak cocok dengan bytes');
+  }
+  if (rebuilt.sha256 !== meta.sha256) {
+    throw new McpToolError('image sha256 tidak cocok dengan bytes');
+  }
+  return rebuilt;
 }
 function clampInt(v, min, max, fallback) {
   if (v === undefined) return fallback;
@@ -1264,6 +1496,7 @@ export class RoPlayMcpService {
       cdpTimeoutMs: options.cdpTimeoutMs ?? 30_000,
       fetchImpl: options.fetchImpl,
       cdpClientFactory: options.cdpClientFactory,
+      buildSha: options.buildSha ?? null,
       pingCode: options.pingCode ?? null,
       pingColorIndex: options.pingColorIndex ?? null,
       logger: options.logger ?? (() => {}),
@@ -1577,6 +1810,16 @@ export class RoPlayMcpService {
           phase2: 'HOLD — edit/export sandbox belum diekspos',
           places: places.map((p) => p.place),
           warm: this.pool.warmPlaces(),
+          buildSha: this.options.buildSha,
+          imageContract: {
+            schemaVersion: IMAGE_CONTRACT_VERSION,
+            mimeTypes: IMAGE_MIME_TYPES,
+            fields: [
+              'schemaVersion', 'mimeType', 'width', 'height',
+              'byteSize', 'sha256', 'place', 'mode', 'camera',
+              'viewport', 'renderMs', 'scriptErrorCount', 'buildSha',
+            ],
+          },
           capture: {
             default: CAPTURE_DEFAULT, hiRes: CAPTURE_HI_RES,
             contactSheet: '3x3 per page, max 36 shots paginated',
@@ -1600,6 +1843,11 @@ export class RoPlayMcpService {
         return this.result({
           challengeId, width: ping.width, height: ping.height,
           mimeType: 'image/png',
+          image: imageMetadata({
+            bytes: ping.png, mimeType: 'image/png',
+            width: ping.width, height: ping.height,
+            mode: 'ping', buildSha: this.options.buildSha,
+          }),
           instruction: 'Baca kode 6 karakter dan warna latar dari gambar.',
         }, 'Spike 0: baca kode 6 karakter dan warna latar dari gambar '
           + 'ini, lalu sebutkan keduanya. Jawaban tidak ada di teks.',
@@ -1776,6 +2024,18 @@ export class RoPlayMcpService {
             shadows: shot.shadows, target: shot.target,
           },
           bytes: captured.bytes.length, artifact,
+          image: imageMetadata({
+            bytes: captured.bytes, mimeType: 'image/webp',
+            width: shot.width, height: shot.height,
+            place: record.place, mode: shot.mode ?? 'gameplay-hud',
+            camera: {
+              position: shot.camera, lookAt: shot.lookAt, fov: shot.fov,
+            },
+            viewport: { width: shot.width, height: shot.height },
+            renderMs: captured.captureMs,
+            scriptErrors: scriptErrorCount(captured.errors),
+            buildSha: this.options.buildSha,
+          }),
           coldBootMs: captured.coldBootMs,
           captureMs: captured.captureMs,
           overlap: captured.overlap, errors: captured.errors,
@@ -1819,14 +2079,39 @@ export class RoPlayMcpService {
           index: page * 9 + i, name: shot.name,
           camera: shot.camera, lookAt: shot.lookAt, fov: shot.fov,
           ...shotLayers(shot), target: shot.target, bytes: captures[i].bytes.length,
+          image: imageMetadata({
+            bytes: captures[i].bytes, mimeType: 'image/webp',
+            width: shot.width, height: shot.height,
+            place: record.place, mode: shot.mode ?? 'gameplay-hud',
+            camera: {
+              position: shot.camera, lookAt: shot.lookAt, fov: shot.fov,
+            },
+            viewport: { width: shot.width, height: shot.height },
+            renderMs: captures[i].captureMs,
+            scriptErrors: scriptErrorCount(captures[i].errors),
+            buildSha: this.options.buildSha,
+          }),
           coldBootMs: captures[i].coldBootMs,
           captureMs: captures[i].captureMs,
           overlap: captures[i].overlap, errors: captures[i].errors,
         }));
+        const sheetRows = Math.ceil(pageShots.length / 3);
+        const counts = captures.map((c) => scriptErrorCount(c.errors));
         const structured = {
           place: record.place, bundleHash: record.hash,
           page, pageCount: Math.ceil(all.length / 9),
           shotCount: all.length, contactSheetBytes: sheet.length,
+          image: imageMetadata({
+            bytes: sheet, mimeType: 'image/webp',
+            width: 3 * 400, height: sheetRows * (225 + 22),
+            place: record.place, mode: 'contact-sheet',
+            viewport: { width: 3 * 400, height: sheetRows * (225 + 22) },
+            renderMs: captures.every((c) => Number.isFinite(c.captureMs))
+              ? captures.reduce((s, c) => s + c.captureMs, 0) : null,
+            scriptErrors: counts.every((n) => n !== null)
+              ? counts.reduce((s, n) => s + n, 0) : null,
+            buildSha: this.options.buildSha,
+          }),
           artifact, index,
         };
         return this.result(structured,

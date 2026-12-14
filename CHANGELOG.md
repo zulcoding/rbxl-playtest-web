@@ -46,6 +46,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Kontrak metadata gambar MCP v1 (ADR-0034, Gemini 62 Step 1–2):
+  `ping_image`/`capture`/`capture_batch` menyertakan
+  `structuredContent.image` (schemaVersion, mimeType, width/height,
+  byteSize, sha256, place, mode, camera, viewport, renderMs,
+  scriptErrorCount, buildSha via env `ROPLAY_BUILD_SHA`), per-shot
+  `index[].image`, `health.imageContract`, dan
+  `validateImageMetadata` fail-loud untuk tamper/truncate/mime/
+  dimensi/schema salah. Tes isolasi mode urutan dibalik identik +
+  pilot 3 TMII scriptErrorCount 0.
+  Fix loop 1 Dot PR#54: mime/dimensi tidak lagi dipercaya dari
+  caller — `parseImageHeader` membaca header aktual bytes
+  (PNG IHDR+CRC, WebP VP8X/VP8/VP8L + ukuran RIFF, JPEG SOF)
+  dan mismatch format/dimensi/terpotong ditolak; stub tes
+  capture kini WebP asli 800x450/1200x247, bukan PNG berlabel
+  WebP. Implementasi parser GPT-6.2 Sol High, diverifikasi tes.
 - Mode capture player + MCP (ADR-0033): `clean-geometry`,
   `clean-labels`, `gameplay-hud` serta override `hud`, `prompts`,
   `avatar`, `billboards` (termasuk `target` untuk subtree GUI/Adornee).

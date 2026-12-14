@@ -1,3 +1,11 @@
+const NodeBuffer = (globalThis as unknown as {
+  Buffer: {
+    from(data: string, encoding: string): Uint8Array & {
+      readUInt32BE(offset: number): number; subarray(a: number, b?: number): Uint8Array;
+    };
+    alloc(size: number): Uint8Array;
+  };
+}).Buffer;
 import {
   mkdtempSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
@@ -5,9 +13,32 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  CapturePool, CdpClient, createHttpServer, makePingImage,
-  redactLogText, RoPlayMcpService, TOOL_DEFINITIONS,
+  CapturePool, CdpClient, createHttpServer, imageMetadata,
+  IMAGE_CONTRACT_VERSION, makePingImage, parseImageHeader,
+  redactLogText,
+  RoPlayMcpService, TOOL_DEFINITIONS, validateImageMetadata,
 } from '../tools/mcp/roplayMcp.mjs';
+
+// WebP lossless asli (solid color) dimensi persis capture/sheet:
+// stub capture tidak boleh lagi mengembalikan PNG berlabel WebP.
+const WEBP_800x450 = NodeBuffer.from(
+  'UklGRjIAAABXRUJQVlA4TCUAAAAvH0NwAAdQrXoUtP8BAEX6/58i+p/63//+97///e9///vf/9ADAA==',
+  'base64');
+const WEBP_1280x720 = NodeBuffer.from(
+  'UklGRk4AAABXRUJQVlA4TEEAAAAv/8SzAAdQrXoUtP8BBW3bMOUPvzuO6H+G//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP/+rAQA=',
+  'base64');
+const WEBP_1200x247 = NodeBuffer.from(
+  'UklGRjAAAABXRUJQVlA4TCQAAAAvr4Q9AAdQrXoUtP8BIUHi//NGIvqf8Z///Oc///nPf/7z/wA=',
+  'base64');
+const WEBP_VP8_64x32 = NodeBuffer.from(
+  'UklGRk4AAABXRUJQVlA4IEIAAADQAwCdASpAACAAPm02l0ikIyIhJAgAgA2JZwDRroB+AAAyZQomWAAA+47//NgVzXPv9//00jxpHjSPlVFy4aQoAAA=',
+  'base64');
+const WEBP_VP8X_64x32 = NodeBuffer.from(
+  'UklGRm4AAABXRUJQVlA4WAoAAAAQAAAAPwAAHwAAQUxQSAoAAAABB1DAiAhERP8DVlA4ID4AAAAQAwCdASpAACAAPm02l0ikIyIhJAgAgA2JZwAAH2BD/9AA/vRRH//7B3//oO//9B3+1X/1VT1+CfX8PAAAAA==',
+  'base64');
+const JPEG_64x32 = NodeBuffer.from(
+  '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABsSFBcUERsXFhceHBsgKEIrKCUlKFE6PTBCYFVlZF9VXVtqeJmBanGQc1tdhbWGkJ6jq62rZ4C8ybqmx5moq6T/2wBDARweHigjKE4rK06kbl1upKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKT/wAARCAAgAEADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAT/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAQF/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AjATtcAAAAAAAAAAAAAB//9k=',
+  'base64');
 
 const services: RoPlayMcpService[] = [];
 const roots: string[] = [];
@@ -157,6 +188,175 @@ describe('RoPlay MCP read-only MVP (ADR-0032)', () => {
     expect(visible).not.toContain('biru');
   });
 
+  it('image contract v1: ping live-client sha/dimensi cocok, tamper ditolak', async () => {
+    const svc = service({ buildSha: '47cbc85' });
+    const reply = await svc.handleMessage({
+      jsonrpc: '2.0', id: 9, method: 'tools/call',
+      params: { name: 'ping_image', arguments: {} },
+    }) as { result: {
+      content: Array<Record<string, unknown>>;
+      structuredContent: { image: Record<string, unknown> };
+    } };
+    const image = reply.result.content.find((c) => c.type === 'image')!;
+    const bytes = NodeBuffer.from(String(image.data), 'base64');
+    const meta = reply.result.structuredContent.image;
+    expect(meta).toMatchObject({
+      schemaVersion: IMAGE_CONTRACT_VERSION, mimeType: 'image/png',
+      width: 128, height: 128, byteSize: bytes.length,
+      place: null, mode: 'ping', camera: null, viewport: null,
+      renderMs: null, scriptErrorCount: null, buildSha: '47cbc85',
+    });
+    expect(bytes.readUInt32BE(16)).toBe(meta.width);
+    expect(validateImageMetadata(meta, bytes).sha256).toBe(meta.sha256);
+    // Negative: truncate, sha karangan, mime/dimensi/schema salah.
+    expect(() => validateImageMetadata(meta, bytes.subarray(0, -1)))
+      .toThrow('byteSize');
+    expect(() => validateImageMetadata(
+      { ...meta, sha256: '0'.repeat(64) }, bytes)).toThrow('sha256');
+    expect(() => validateImageMetadata(
+      { ...meta, mimeType: 'image/gif' }, bytes)).toThrow('mimeType');
+    expect(() => validateImageMetadata(
+      { ...meta, width: 0 }, bytes)).toThrow('dimensi tidak cocok');
+    expect(() => validateImageMetadata(
+      { ...meta, schemaVersion: 99 }, bytes)).toThrow('schemaVersion');
+    expect(() => imageMetadata({
+      bytes: NodeBuffer.alloc(0), width: 1, height: 1,
+    })).toThrow('bytes');
+    expect(() => imageMetadata({
+      bytes, mimeType: 'image/png', width: 128, height: 128,
+      buildSha: 'bad sha!',
+    })).toThrow('buildSha');
+    const health = await svc.callTool('health', {});
+    expect(health.structuredContent.imageContract).toMatchObject({
+      schemaVersion: 1,
+    });
+    expect(health.structuredContent.buildSha).toBe('47cbc85');
+  });
+
+  it('image header aktual: PNG/WebP/JPEG mismatch fail loud', () => {
+    const png = makePingImage().png;
+    expect(parseImageHeader(png)).toEqual(
+      { mimeType: 'image/png', width: 128, height: 128 });
+    expect(parseImageHeader(WEBP_800x450)).toEqual(
+      { mimeType: 'image/webp', width: 800, height: 450 });
+    expect(parseImageHeader(WEBP_VP8_64x32)).toEqual(
+      { mimeType: 'image/webp', width: 64, height: 32 });
+    expect(parseImageHeader(WEBP_VP8X_64x32)).toEqual(
+      { mimeType: 'image/webp', width: 64, height: 32 });
+    expect(parseImageHeader(JPEG_64x32)).toEqual(
+      { mimeType: 'image/jpeg', width: 64, height: 32 });
+    // Mime deklarasi != format aktual (dua arah + jpeg).
+    expect(() => imageMetadata({
+      bytes: png, mimeType: 'image/webp', width: 128, height: 128,
+    })).toThrow('mimeType tidak cocok');
+    expect(() => imageMetadata({
+      bytes: WEBP_800x450, mimeType: 'image/png',
+      width: 800, height: 450,
+    })).toThrow('mimeType tidak cocok');
+    expect(() => imageMetadata({
+      bytes: JPEG_64x32, mimeType: 'image/webp', width: 64, height: 32,
+    })).toThrow('mimeType tidak cocok');
+    // Dimensi deklarasi != header aktual.
+    expect(() => imageMetadata({
+      bytes: WEBP_800x450, width: 801, height: 450,
+    })).toThrow('dimensi tidak cocok');
+    expect(() => imageMetadata({
+      bytes: png, mimeType: 'image/png', width: 128, height: 64,
+    })).toThrow('dimensi tidak cocok');
+    const meta = imageMetadata({
+      bytes: WEBP_800x450, width: 800, height: 450,
+    });
+    expect(() => validateImageMetadata(
+      { ...meta, width: 1024 }, WEBP_800x450))
+      .toThrow('dimensi tidak cocok');
+    expect(() => validateImageMetadata(
+      { ...meta, mimeType: 'image/png' }, WEBP_800x450))
+      .toThrow('mimeType tidak cocok');
+    // Header rusak/terpotong/format asing.
+    const badCrc = new Uint8Array(png);
+    badCrc[20] = (badCrc[20] ?? 0) ^ 0xff;
+    expect(() => parseImageHeader(badCrc)).toThrow('CRC IHDR');
+    expect(() => parseImageHeader(png.subarray(0, 20)))
+      .toThrow('terpotong');
+    const badVp8 = new Uint8Array(WEBP_VP8_64x32);
+    badVp8[23] = 0;
+    expect(() => parseImageHeader(badVp8)).toThrow('key frame VP8');
+    const badRiff = new Uint8Array(WEBP_800x450);
+    badRiff[4] = 0xff;
+    badRiff[5] = 0xff;
+    expect(() => parseImageHeader(badRiff)).toThrow('ukuran RIFF');
+    expect(() => parseImageHeader(JPEG_64x32.subarray(0, 10)))
+      .toThrow('JPEG');
+    expect(() => parseImageHeader(
+      new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0])))
+      .toThrow('tidak dikenali');
+  });
+
+  it('capture/batch image metadata provenance + isolasi mode deterministik', async () => {
+    const svc = service({ buildSha: '47cbc85' });
+    const bytes = WEBP_800x450;
+    Object.assign(svc.pool, {
+      async capture() {
+        return {
+          bytes, coldBootMs: 3, captureMs: 7, overlap: {},
+          errors: { scriptErrors: [{ instanceId: 'x' }] },
+        };
+      },
+      async contactSheet() { return WEBP_1200x247; },
+    });
+    const place = 'TMII-Test';
+    const targetPath = 'AnjunganBali';
+    const shots = [
+      { targetPath, mode: 'clean-geometry' },
+      { targetPath, mode: 'clean-labels', billboards: 'target' },
+      { targetPath, mode: 'gameplay-hud' },
+    ];
+    const forward = await svc.callTool('capture_batch', { place, shots });
+    const reversed = await svc.callTool('capture_batch', {
+      place, shots: [...shots].reverse(),
+    });
+    const strip = (rows: Array<Record<string, unknown>>) => rows.map((r) => {
+      const image = r.image as Record<string, unknown>;
+      return {
+        mode: r.mode, hud: r.hud, prompts: r.prompts,
+        avatar: r.avatar, billboards: r.billboards,
+        imageMode: image.mode, sha256: image.sha256,
+        scriptErrorCount: image.scriptErrorCount,
+        camera: image.camera, viewport: image.viewport,
+      };
+    });
+    // Urutan shot dibalik: hasil per-mode identik (tidak ada leak
+    // state antar-mode/shot), index mengikuti urutan input.
+    expect(strip(reversed.structuredContent.index as never).reverse())
+      .toEqual(strip(forward.structuredContent.index as never));
+    expect(forward.structuredContent.image).toMatchObject({
+      schemaVersion: 1, mimeType: 'image/webp', width: 1200,
+      height: 247, mode: 'contact-sheet', place,
+      scriptErrorCount: 3, buildSha: '47cbc85',
+    });
+    const single = await svc.callTool('capture', {
+      place, targetPath, mode: 'clean-labels', billboards: 'target',
+    });
+    expect(single.structuredContent.image).toMatchObject({
+      width: 800, height: 450, mode: 'clean-labels', place,
+      viewport: { width: 800, height: 450 }, renderMs: 7,
+      scriptErrorCount: 1,
+    });
+    const content = single.content.find((c) => c.type === 'image')!;
+    expect(validateImageMetadata(
+      single.structuredContent.image,
+      NodeBuffer.from(String(content.data), 'base64'),
+    ).byteSize).toBe(bytes.length);
+    // Default sesudah mode bersih kembali gameplay (no leak).
+    const after = await svc.callTool('capture', { place, targetPath });
+    expect(after.structuredContent.shot).toMatchObject({
+      hud: true, avatar: true, billboards: true,
+    });
+    expect(after.structuredContent.image).toMatchObject({
+      mode: 'gameplay-hud',
+    });
+  });
+
   it('get_context/list/scene/diagnostics bounded + preset POI', async () => {
     const svc = service();
     const places = await svc.callTool('list_places', {});
@@ -284,7 +484,7 @@ describe('RoPlay MCP read-only MVP (ADR-0032)', () => {
       ) => {
         seen.push({ place, ...shot });
         return {
-          bytes: new Uint8Array([119, 101, 98, 112]),
+          bytes: WEBP_1280x720,
           coldBootMs: 1, captureMs: 2,
           overlap: {}, errors: [],
         };
@@ -304,13 +504,15 @@ describe('RoPlay MCP read-only MVP (ADR-0032)', () => {
   it('capture dan batch meneruskan preset/override dan reset default', async () => {
     const svc = service();
     const shots: Array<Record<string, unknown>> = [];
-    const bytes = makePingImage().png;
     Object.assign(svc.pool, {
       async capture(_place: string, _record: unknown, shot: Record<string, unknown>) {
         shots.push(shot);
-        return { bytes, overlap: {}, errors: {} };
+        return {
+          bytes: shot.width === 1280 ? WEBP_1280x720 : WEBP_800x450,
+          overlap: {}, errors: {},
+        };
       },
-      async contactSheet() { return bytes; },
+      async contactSheet() { return WEBP_1200x247; },
     });
     const place = 'TMII-Test';
     const targetPath = 'AnjunganBali';

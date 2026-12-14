@@ -37,6 +37,12 @@ node tools/mcp/cli.mjs --http --host 127.0.0.1 --port 8790 \
 `capture` (WebP q80 800x450, `hiRes` 1280x720, `targetPath`
 auto-framing), `capture_batch` (contact sheet 3x3 terpaginasi).
 
+Tool bergambar menyertakan `structuredContent.image` kontrak v1
+(ADR-0034): mimeType, width/height, byteSize, sha256, place, mode,
+camera, viewport, renderMs, scriptErrorCount, buildSha (env
+`ROPLAY_BUILD_SHA`). Client wajib verifikasi sha256/byteSize
+terhadap bytes image content yang diterima.
+
 Warm tab per place (TTL 15 menit), lock per place,
 deviceScaleFactor=1, shadow off default. Chromium dicari dari
 `ROPLAY_MCP_CHROMIUM`/`CHROME_BIN`/PATH/cache Playwright.
