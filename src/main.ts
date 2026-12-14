@@ -23,9 +23,12 @@ import {
 import spikegameBundle from '../test/fixtures/spikegame-bundle.json';
 import { StudioEditModel } from './studio/editModel';
 import {
-  loadStudioState, saveStudioState, studioStorageKey,
-  STUDIO_STORAGE_PREFIX, type StudioPersistResult,
+  discardStudioProject, loadStudioState, saveStudioState,
+  studioStorageKey, type StudioPersistResult,
 } from './studio/persist';
+import {
+  studioBundleAction, studioBundleNotice,
+} from './studio/hotReload';
 import {
   canDispatchGameplay, createSerialRefresh,
   STUDIO_EDIT_DISPATCH_ERROR,
@@ -64,12 +67,22 @@ applyDebug();
 document.querySelector('#studioToggle')?.addEventListener('click', () => {
   const url = new URL(location.href);
   if (url.searchParams.get('studio') === '1') {
-    url.searchParams.delete('studio');
-    for (const key of Object.keys(sessionStorage)) {
-      if (key.startsWith(STUDIO_STORAGE_PREFIX)) {
-        sessionStorage.removeItem(key);
-      }
+    // Keluar Studio = discard eksplisit state project INI saja;
+    // state project lain utuh (fix Dot PR#37 loop2). Project
+    // aktif dicatat dataset saat studio init; fallback parameter
+    // URL / bundle default sebelum init selesai.
+    const project = document.body.dataset.studioProject
+      || url.searchParams.get('place')
+      || url.searchParams.get('bundle')
+      || 'SpikeGame';
+    if (!window.confirm(
+      `Keluar Studio dan buang state edit project "${project}"? `
+      + 'State project lain tidak disentuh.')) {
+      return;
     }
+    url.searchParams.delete('studio');
+    discardStudioProject(
+      sessionStorage, Object.keys(sessionStorage), project);
   } else {
     url.searchParams.set('studio', '1');
   }
@@ -118,6 +131,11 @@ try {
   // ?server=<base> bila server beda origin, default origin ini.
   // SSE hot-reload: source berubah -> bundle baru -> reload.
   const placeParam = params.get('place');
+  const studioOn = params.get('studio') === '1';
+  // Notifikasi bundle baru yang tertahan selama Studio aktif;
+  // shell dibuat sesudah bundle siap, jadi antre dulu di sini.
+  let studioShell: StudioShell | null = null;
+  let pendingStudioBundleNotice: string | null = null;
   let bundle: PlaytestBundle;
   if (bundleParam) {
     bundle = (await (await fetch(bundleParam)).json()) as PlaytestBundle;
@@ -129,13 +147,21 @@ try {
     document.body.dataset.bundleId = latest.bundleId ?? '';
     document.body.dataset.place = placeParam;
     subscribeBundleEvents(serverBase, placeParam, token, (event) => {
-      if (event.bundleId && event.bundleId !== latest.bundleId) {
+      const action = studioBundleAction(
+        studioOn, latest.bundleId, event.bundleId);
+      if (action === 'notify') {
+        // Studio aktif: JANGAN reload (edit hilang diam);
+        // beri tahu bundle baru tersedia di toolbar + dataset.
+        pendingStudioBundleNotice = studioBundleNotice(event.bundleId!);
+        document.body.dataset.studioBundleUpdate = event.bundleId!;
+        studioShell?.setNotice(pendingStudioBundleNotice);
+      } else if (action === 'reload') {
         // T13: ukur edit->player-siap dari source-change di
         // server (debounce + exporter ikut terukur), bukan dari
         // SSE tiba. Record diikat place+bundleId tujuan.
         const record: HotReloadRecord = {
           place: placeParam,
-          bundleId: event.bundleId,
+          bundleId: event.bundleId!,
           sourceChangedAt: event.sourceChangedAt ?? null,
           serverNow: event.serverNow ?? null,
           receivedAt: Date.now(),
@@ -154,7 +180,6 @@ try {
   // Bundle edit + undo/redo disimpan sessionStorage; Play jalan
   // di deep clone lewat reload, Stop reload balik ke Edit —
   // mutasi runtime tidak pernah ditulis ke state Edit.
-  const studioOn = params.get('studio') === '1';
   let studioMode: 'edit' | 'play' = 'edit';
   let studioModel: StudioEditModel | null = null;
   // Namespace persist per project + fingerprint bundle sumber:
@@ -574,6 +599,10 @@ try {
       onPlay: () => reloadIfPersisted('play'),
       onStop: () => reloadIfPersisted('edit'),
     });
+    studioShell = shell;
+    if (pendingStudioBundleNotice) {
+      shell.setNotice(pendingStudioBundleNotice);
+    }
     document.body.dataset.studioInstances =
       String(studioModel.bundle.instances.length);
     document.body.dataset.studioColliders =

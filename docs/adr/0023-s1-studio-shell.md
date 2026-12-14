@@ -62,3 +62,20 @@ Rizky); save-back tetap S4, belum ada di S1.
   (`createSerialRefresh`): gagal dilaporkan di toolbar, edit
   berikutnya tetap refresh.
 - Tes 296/296; screenshot Edit CoinPad terpilih sesudah fix.
+
+## Fix loop 2 (Dot PR#37, 87)
+
+- Hot-reload SSE ditahan selama Studio aktif (Edit maupun
+  Play): bundle baru dari server tidak me-reload halaman
+  (reload memuat fingerprint baru, state edit tidak
+  ter-restore, edit hilang diam). Sebagai gantinya toolbar
+  Studio menampilkan notifikasi bundle baru tersedia +
+  `dataset.studioBundleUpdate`; memuatnya keputusan eksplisit
+  lewat keluar Studio. Player biasa tetap hot-reload
+  (`src/studio/hotReload.ts`, notifikasi terpisah dari error
+  toolbar supaya edit berikutnya tidak menghapusnya).
+- Keluar Studio = discard eksplisit (konfirmasi menyebut nama
+  project) yang menghapus HANYA state project ini (semua
+  fingerprint-nya); state project lain utuh
+  (`discardStudioProject`).
+- Tes 298/298.

@@ -32,8 +32,34 @@ export const STUDIO_STORAGE_PREFIX = 'roplay:studio:';
 export function studioStorageKey(
   project: string, fingerprint: string,
 ): string {
-  return `${STUDIO_STORAGE_PREFIX}${encodeURIComponent(project)}`
-    + `:${fingerprint}`;
+  return `${studioProjectPrefix(project)}${fingerprint}`;
+}
+
+/** Awalan kunci semua fingerprint satu project (project ter-encode). */
+export function studioProjectPrefix(project: string): string {
+  return `${STUDIO_STORAGE_PREFIX}${encodeURIComponent(project)}:`;
+}
+
+/**
+ * Discard eksplisit saat keluar Studio (fix Dot PR#37 loop2):
+ * hapus HANYA state project ini (semua fingerprint-nya); state
+ * project lain dan kunci non-studio utuh. Mengembalikan kunci
+ * yang terhapus.
+ */
+export function discardStudioProject(
+  storage: StudioStorage,
+  keys: Iterable<string>,
+  project: string,
+): string[] {
+  const prefix = studioProjectPrefix(project);
+  const removed: string[] = [];
+  for (const key of keys) {
+    if (key.startsWith(prefix)) {
+      storage.removeItem(key);
+      removed.push(key);
+    }
+  }
+  return removed;
 }
 
 export function saveStudioState(

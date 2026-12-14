@@ -22,7 +22,8 @@ export interface StudioShellCallbacks {
 
 const CSS = `
 .studio-bar{position:absolute;top:8px;left:50%;transform:translateX(-50%);
- display:flex;gap:6px;align-items:center;background:rgba(13,22,34,.92);
+ display:flex;flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 16px);
+ gap:6px;align-items:center;background:rgba(13,22,34,.92);
  border:1px solid #47617c;border-radius:10px;padding:6px 10px;z-index:30;
  font:12px ui-monospace,monospace;color:#eee}
 .studio-bar button,.studio-panel button{font:inherit;color:#eee;
@@ -52,6 +53,7 @@ const CSS = `
 .studio-prop input{font:inherit;background:#0e1620;color:#eee;
  border:1px solid #33475c;border-radius:4px;padding:3px 5px;min-width:0}
 .studio-error{color:#fca5a5;min-height:1em}
+.studio-notice{color:#fcd34d}
 @media (max-width:760px){.studio-panel{width:170px}.studio-props{display:none}}
 `;
 
@@ -61,11 +63,23 @@ export class StudioShell {
   private propsEl: HTMLDivElement;
   private barEl: HTMLDivElement;
   private errorMessage: string | null = null;
+  private noticeMessage: string | null = null;
 
   /** Error jelas di toolbar (mis. persist gagal, reload batal). */
   setError(message: string | null): void {
     this.errorMessage = message;
     document.body.dataset.studioError = message ?? '';
+    this.renderBar();
+  }
+
+  /**
+   * Notifikasi non-error di toolbar (mis. bundle baru tertahan
+   * hot-reload). Terpisah dari error: edit berikutnya yang
+   * membersihkan error tidak ikut menghapus notifikasi ini.
+   */
+  setNotice(message: string | null): void {
+    this.noticeMessage = message;
+    document.body.dataset.studioNotice = message ?? '';
     this.renderBar();
   }
 
@@ -140,6 +154,13 @@ export class StudioShell {
     } else {
       this.barEl.appendChild(
         this.button('■ Stop', () => this.callbacks.onStop()));
+    }
+    if (this.noticeMessage) {
+      const notice = document.createElement('span');
+      notice.className = 'studio-notice';
+      notice.setAttribute('role', 'status');
+      notice.textContent = this.noticeMessage;
+      this.barEl.appendChild(notice);
     }
     if (this.errorMessage) {
       const err = document.createElement('span');

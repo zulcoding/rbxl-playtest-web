@@ -21,7 +21,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   gagal simpan batalkan reload Play/Stop + error jelas; hapus
   bersihkan Ref dangling jadi null (undo kembalikan); Edit
   tutup konsol Luau + dispatch gameplay; refresh scene pulih
-  dari reject. Tes 296/296.
+  dari reject. Tes 296/296. Fix loop 2 Dot PR#37: hot-reload
+  SSE ditahan selama Studio aktif, bundle baru dinotifikasi di
+  toolbar (bukan reload yang membuang edit); keluar Studio =
+  discard eksplisit terkonfirmasi hanya state project ini,
+  project lain utuh. Tes 298/298.
 
 - T12/T13 diagnostik (ADR-0022, issue #20): konsol Luau overlay
   (F2/tombol header/?console=1) berisi Output, input Luau

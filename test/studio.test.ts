@@ -6,8 +6,12 @@ import {
 } from '../src/studio/editModel';
 import { validateBundleSemantics } from '../src/bundle/validateBundle';
 import {
-  loadStudioState, saveStudioState, studioStorageKey,
+  discardStudioProject, loadStudioState, saveStudioState,
+  studioStorageKey,
 } from '../src/studio/persist';
+import {
+  studioBundleAction, studioBundleNotice,
+} from '../src/studio/hotReload';
 import {
   canDispatchGameplay, createSerialRefresh,
 } from '../src/studio/refreshQueue';
@@ -201,6 +205,53 @@ describe('S1 studio edit model (issue #21)', () => {
       expect(failed.error).toContain('dibatalkan');
       expect(failed.error).toContain('QuotaExceededError');
     }
+  });
+
+  it('SSE bundle baru: Studio aktif notify tanpa reload, player reload', () => {
+    // Studio aktif (Edit/Play): reload ditahan, cukup notifikasi.
+    expect(studioBundleAction(true, 'aaa', 'bbb')).toBe('notify');
+    expect(studioBundleAction(true, null, 'bbb')).toBe('notify');
+    // Player biasa: hot-reload seperti sebelumnya.
+    expect(studioBundleAction(false, 'aaa', 'bbb')).toBe('reload');
+    // ID sama/kosong tidak pernah memicu apa pun.
+    expect(studioBundleAction(true, 'aaa', 'aaa')).toBe('ignore');
+    expect(studioBundleAction(false, 'aaa', 'aaa')).toBe('ignore');
+    expect(studioBundleAction(true, 'aaa', null)).toBe('ignore');
+    expect(studioBundleAction(false, null, null)).toBe('ignore');
+    const notice = studioBundleNotice('bbb123456789');
+    expect(notice).toContain('bbb12345');
+    expect(notice).toContain('ditahan selama Studio aktif');
+    expect(notice).toContain('Keluar Studio');
+  });
+
+  it('exit Studio discard hanya project ini, project lain utuh', () => {
+    const store = new Map<string, string>([
+      [studioStorageKey('Desa', 'fp-a'), 'desa-a'],
+      [studioStorageKey('Desa', 'fp-b'), 'desa-b'],
+      [studioStorageKey('Desa2', 'fp-a'), 'desa2'],
+      [studioStorageKey('Mancing', 'fp-a'), 'mancing'],
+      [studioStorageKey('A:B/C', 'fp-a'), 'aneh'],
+      ['roplay:reloadStart', 'tetap'],
+    ]);
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    };
+    const removed = discardStudioProject(
+      storage, [...store.keys()], 'Desa');
+    expect(removed.sort()).toEqual([
+      studioStorageKey('Desa', 'fp-a'),
+      studioStorageKey('Desa', 'fp-b'),
+    ].sort());
+    expect(store.get(studioStorageKey('Desa2', 'fp-a'))).toBe('desa2');
+    expect(store.get(studioStorageKey('Mancing', 'fp-a'))).toBe('mancing');
+    expect(store.get('roplay:reloadStart')).toBe('tetap');
+    // Nama project berkarakter khusus ter-encode, tidak bocor
+    // ke project lain saat di-discard.
+    expect(discardStudioProject(storage, [...store.keys()], 'A:B/C'))
+      .toEqual([studioStorageKey('A:B/C', 'fp-a')]);
+    expect(store.size).toBe(3);
   });
 
   it('Edit: dispatch gameplay/konsol ditutup, Play/player terbuka', () => {
