@@ -7,6 +7,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Server bundle (ADR-0021, issue #25): file source game di server,
+  exporter Lune pra-run sebelum player main, bundle cache per
+  content hash SHA-256/ETag (latest 304, by-id immutable), atomic
+  rename, build single-flight, watcher + SSE hot-reload, health/
+  trigger API, auth token internal (env ROPLAY_TOKEN), sandbox
+  path traversal, timeout exporter, batas bundle 64MiB. Client
+  `?place=<Nama>` fetch latest + reload saat bundle baru; static
+  dist disajikan server yang sama. Node stdlib, tanpa dependency
+  baru; script server game tetap browser WASM (bukan multiplayer).
+  E2E Lune asli Mancing 704 instance, screenshot title HUD
+  scriptErrors=0. Fix loop 1 Dot PR#35: source berubah saat
+  build aktif ditandai per place, build susulan ekspor versi
+  baru (latest/SSE) tanpa edit ketiga; hello SSE dibandingkan
+  bundleId ter-fetch (beda reload, sama/null diam, tanpa
+  berulang). Fix loop 2 Dot PR#35: meta latest menyimpan
+  fingerprint source, latest divalidasi (cache basi sesudah
+  restart/bundle hilang -> rebuild); rename cache gagal hanya
+  dedupe bila isi dest terbukti sama, selain itu error dan
+  latest lama utuh; expose-headers etag/x-bundle-id untuk
+  client beda origin. Tes 275/275.
+
 - V7 HUD polish (ADR-0020, issue #19): label dunia + prompt
   anti-overlap dan edge-clamp viewport (layoutLabels murni
   deterministik, prompt quest menang atas billboard, HUD layar

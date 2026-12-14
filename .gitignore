@@ -21,3 +21,4 @@ assets-local/
 # T04 fixture mesh is source, not exporter output
 !test/fixtures/assets-local/
 !test/fixtures/assets-local/star.obj
+.roplay-cache/

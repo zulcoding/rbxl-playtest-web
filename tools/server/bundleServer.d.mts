@@ -1,0 +1,45 @@
+/** Tipe publik bundleServer.mjs (tanpa @types/node, pola ADR-0011). */
+export interface BundleMeta {
+  place: string;
+  bundleId: string;
+  etag: string;
+  bytes: number;
+  gameName: string;
+  instances: number;
+  scripts: number;
+  builtAt: string;
+}
+
+export interface BundleServerOptions {
+  sourceDir: string;
+  cacheDir: string;
+  staticDir?: string | null;
+  token?: string | null;
+  maxBundleBytes?: number;
+  buildTimeoutMs?: number;
+  watchDebounceMs?: number;
+  exporter?: ((inputPath: string, tmpOutPath: string) => Promise<void>) | null;
+  lunePath?: string;
+  exporterPath?: string;
+  logger?: (line: string) => void;
+}
+
+export interface BundleServer {
+  build(place: string): Promise<BundleMeta>;
+  listPlaces(): Promise<string[]>;
+  readLatestMeta(place: string): Promise<BundleMeta | null>;
+  listen(
+    port?: number,
+    host?: string,
+    options?: { watchSource?: boolean },
+  ): Promise<{ port: number }>;
+  close(): Promise<void>;
+}
+
+export class BundleServerError extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message: string);
+}
+
+export function createBundleServer(options: BundleServerOptions): BundleServer;
