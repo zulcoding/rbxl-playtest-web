@@ -53,6 +53,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   diagnostics/contact-sheet sama. Budget habis saat antre =
   fn tidak jalan dan tail lock tidak teracuni. Tes roplay-mcp
   +3 regresi budget antre/cold boot/langkah terpisah.
+  Fix loop 2 Dot PR#52: waiter yang timeout saat antre tidak
+  lagi menghapus tail lock-nya sendiri — job baru yang datang
+  sesudahnya tetap mengantre di belakang holder aktif, bukan
+  menyalip paralel; tail settle membersihkan dirinya hanya
+  bila masih pemilik terdaftar. Target CDP yang tercipta
+  telat sesudah deadline (cold boot/contact-sheet) ditutup
+  begitu promise-nya settle, tidak yatim; grace cleanup
+  closeTarget berhenti di deadline operasi (cleanup tetap
+  dimulai di background), bukan menambah 5 detik di atas
+  budget. Tes roplay-mcp +3 regresi waiter/late-target/grace.
 
 ### Fixed
 

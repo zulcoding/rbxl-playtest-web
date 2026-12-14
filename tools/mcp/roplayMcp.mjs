@@ -651,22 +651,58 @@ export class CapturePool {
       clearTimeout(timer);
     }
   }
-  async closeTarget(port, targetId, cdp) {
+  async closeTarget(port, targetId, cdp, deadline = null) {
     try { cdp?.close(); } catch { /* sudah tutup */ }
     if (!targetId) return;
-    // Cleanup best-effort dengan grace terbatas supaya fetch close
-    // yang menggantung tidak membuat operasi tanpa batas.
+    // Cleanup selalu dimulai, tetapi grace menunggu tidak boleh
+    // melewati deadline operasi: sesudah deadline grace = 0 dan
+    // fetch close lanjut di background (best-effort), bukan
+    // menambah sampai 5 detik di atas budget capture.
+    const graceMs = deadline
+      ? Math.min(5_000, Math.max(0, deadline - Date.now()))
+      : 5_000;
+    let closing;
+    try {
+      closing = Promise.resolve(this.fetchImpl(
+        `http://127.0.0.1:${port}/json/close/${targetId}`))
+        .catch(() => {});
+    } catch {
+      closing = Promise.resolve();
+    }
+    if (graceMs <= 0) return;
     await Promise.race([
-      this.fetchImpl(
-        `http://127.0.0.1:${port}/json/close/${targetId}`)
-        .catch(() => {}),
-      new Promise((r) => { setTimeout(r, 5_000); }),
+      closing,
+      new Promise((r) => { setTimeout(r, graceMs); }),
     ]);
   }
-  async invalidatePage(place, port, page) {
+  // Buat target CDP dalam deadline. Bila deadline menang race
+  // tetapi Chromium tetap membuat tab sesudahnya, target telat
+  // itu ditutup begitu promise-nya settle — tidak yatim.
+  async createTarget(port, deadline, place, label) {
+    this.remainingMs(deadline, place, label);
+    let abandoned = false;
+    const creating = (async () => {
+      const response = await this.fetchImpl(
+        `http://127.0.0.1:${port}/json/new?about:blank`,
+        { method: 'PUT' });
+      return response.json();
+    })();
+    creating.then((late) => {
+      if (abandoned && late?.id) {
+        void this.closeTarget(port, late.id, null);
+      }
+    }, () => { /* kegagalan telat tidak ada target untuk ditutup */ });
+    try {
+      return await this.withDeadline(creating, deadline, place, label);
+    } catch (error) {
+      abandoned = true;
+      throw error;
+    }
+  }
+  async invalidatePage(place, port, page, deadline = null) {
     const current = this.pages.get(place);
     if (current && current !== page && current.cdp) return;
-    await this.closeTarget(port, page?.targetId, page?.cdp);
+    await this.closeTarget(port, page?.targetId, page?.cdp, deadline);
     // Hapus entry hanya bila masih entry yang sama (atau placeholder
     // tanpa CDP); tail lock tidak tinggal di sini lagi.
     const after = this.pages.get(place);
@@ -683,6 +719,12 @@ export class CapturePool {
     // mengantre di tail ini, bukan di entry page.
     const tail = previous.catch(() => {}).then(() => gate);
     this.locks.set(place, tail);
+    // Tail yang settle membersihkan dirinya hanya bila masih
+    // terdaftar atas namanya sendiri (ownership).
+    tail.then(() => {
+      if (this.locks.get(place) === tail) this.locks.delete(place);
+    });
+    let acquired = false;
     try {
       // Waktu antre memakan budget yang sama. Bila budget habis
       // saat antre, fn tidak jalan; finally melepas gate supaya
@@ -693,24 +735,29 @@ export class CapturePool {
       } else {
         await previous.catch(() => {});
       }
+      acquired = true;
       return await fn();
     } finally {
       release();
-      // Ownership: hapus hanya bila tail terdaftar masih milik
-      // job ini. Bila waiter lain sudah mengantre, tail mereka
-      // yang terdaftar dan tidak boleh ikut terhapus.
-      if (this.locks.get(place) === tail) this.locks.delete(place);
+      // Ownership: hapus hanya bila job ini benar-benar memegang
+      // lock dan tail terdaftar masih miliknya. Waiter yang
+      // timeout saat antre TIDAK boleh menghapus tail-nya:
+      // previous masih berjalan, dan job baru yang datang
+      // sesudahnya harus tetap mengantre di tail ini, bukan
+      // menyalip holder yang masih aktif. Tail waiter timeout
+      // settle sesudah previous selesai lalu membersihkan
+      // dirinya lewat handler di atas.
+      if (acquired && this.locks.get(place) === tail) {
+        this.locks.delete(place);
+      }
     }
   }
   async coldBootPage(place, bundleRecord, viewport, base, port, deadline) {
     let created = null;
     let cdp = null;
     try {
-      const response = await this.withDeadline(this.fetchImpl(
-        `http://127.0.0.1:${port}/json/new?about:blank`,
-        { method: 'PUT' }), deadline, place, 'cold boot buat tab');
-      created = await this.withDeadline(
-        response.json(), deadline, place, 'cold boot buat tab');
+      created = await this.createTarget(
+        port, deadline, place, 'cold boot buat tab');
       if (!created?.id || !created?.webSocketDebuggerUrl) {
         const error = new McpToolError(
           'Chromium tidak memberi target CDP valid');
@@ -798,7 +845,7 @@ export class CapturePool {
       this.pages.set(place, page);
       return page;
     } catch (error) {
-      await this.closeTarget(port, created?.id, cdp);
+      await this.closeTarget(port, created?.id, cdp, deadline);
       const current = this.pages.get(place);
       if (current && !current.cdp) this.pages.delete(place);
       throw error;
@@ -817,8 +864,7 @@ export class CapturePool {
     const stale = page?.cdp
       && Date.now() - page.lastUsed > this.options.idleTtlMs;
     if (stale || (page?.cdp && page.bundleHash !== bundleRecord.hash)) {
-      await this.withDeadline(this.invalidatePage(place, port, page),
-        deadline, place, 'invalidasi tab basi');
+      await this.invalidatePage(place, port, page, deadline);
       page = this.pages.get(place);
     }
     if (page?.cdp) {
@@ -834,8 +880,7 @@ export class CapturePool {
         if (!error.retryableCdp) throw error;
         // Warm tab mati/timeout: bersihkan, lalu cold boot retry
         // dalam sisa budget yang sama.
-        await this.withDeadline(this.invalidatePage(place, port, page),
-          deadline, place, 'invalidasi tab warm mati');
+        await this.invalidatePage(place, port, page, deadline);
         page = this.pages.get(place);
       }
     }
@@ -921,7 +966,7 @@ export class CapturePool {
       };
       } catch (error) {
         if (error.retryableCdp && this.browser) {
-          await this.invalidatePage(place, this.browser.port, page);
+          await this.invalidatePage(place, this.browser.port, page, deadline);
         }
         throw error;
       }
@@ -949,7 +994,7 @@ export class CapturePool {
       };
       } catch (error) {
         if (error.retryableCdp && this.browser) {
-          await this.invalidatePage(place, this.browser.port, page);
+          await this.invalidatePage(place, this.browser.port, page, deadline);
         }
         throw error;
       }
@@ -959,11 +1004,8 @@ export class CapturePool {
     const deadline = Date.now() + this.options.captureTimeoutMs;
     const { port } = await this.withDeadline(
       this.ensureBrowser(), deadline, 'contact-sheet', 'startup browser');
-    const response = await this.withDeadline(this.fetchImpl(
-      `http://127.0.0.1:${port}/json/new?about:blank`,
-      { method: 'PUT' }), deadline, 'contact-sheet', 'buat tab');
-    const created = await this.withDeadline(
-      response.json(), deadline, 'contact-sheet', 'buat tab');
+    const created = await this.createTarget(
+      port, deadline, 'contact-sheet', 'buat tab');
     const cdp = this.createCdpClient(
       created.webSocketDebuggerUrl,
       this.remainingMs(deadline, 'contact-sheet', 'websocket'));
@@ -999,7 +1041,7 @@ export class CapturePool {
       })()`, this.remainingMs(deadline, 'contact-sheet', 'render'));
       return Buffer.from(result, 'base64');
     } finally {
-      await this.closeTarget(port, created.id, cdp);
+      await this.closeTarget(port, created.id, cdp, deadline);
     }
   }
   warmPlaces() {
