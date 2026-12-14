@@ -4,6 +4,9 @@ import {
   parsePropertyInput,
   type StudioEditModel,
 } from './editModel';
+import {
+  DEFAULT_SNAP, type GizmoMode, type SnapConfig,
+} from './gizmo';
 
 /**
  * S1 studio shell (issue #21): Explorer kiri, Properties kanan,
@@ -18,19 +21,24 @@ export interface StudioShellCallbacks {
   onEdit: () => void;
   onPlay: () => void;
   onStop: () => void;
+  /** Seleksi Explorer berubah: sinkron gizmo + editor UI. */
+  onSelectionChange?: () => void;
+  /** Mode gizmo / snap berubah dari toolbar. */
+  onGizmoChange?: () => void;
 }
 
 const CSS = `
 .studio-bar{position:absolute;top:8px;left:50%;transform:translateX(-50%);
  display:flex;flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 16px);
  gap:6px;align-items:center;background:rgba(13,22,34,.92);
- border:1px solid #47617c;border-radius:10px;padding:6px 10px;z-index:30;
+ border:1px solid #47617c;border-radius:10px;padding:6px 10px;z-index:40;
  font:12px ui-monospace,monospace;color:#eee}
 .studio-bar button,.studio-panel button{font:inherit;color:#eee;
  background:#1d2f42;border:1px solid #47617c;border-radius:6px;
  padding:3px 8px;cursor:pointer}
 .studio-bar button:disabled,.studio-panel button:disabled{opacity:.4;cursor:default}
 .studio-bar .mode{font-weight:700;color:#7dd3fc}
+.studio-bar button.active{background:#2563eb;border-color:#7dd3fc}
 .studio-panel{position:absolute;top:52px;bottom:8px;width:230px;overflow:auto;
  background:rgba(13,22,34,.92);border:1px solid #33475c;border-radius:10px;
  padding:8px;z-index:30;font:12px ui-monospace,monospace;color:#dbe7f3}
@@ -63,6 +71,9 @@ export class StudioShell {
   private propsEl: HTMLDivElement;
   private barEl: HTMLDivElement;
   private errorMessage: string | null = null;
+  /** S2: mode gizmo + snap toolbar (1/2/3, G di main). */
+  gizmoMode: GizmoMode = 'translate';
+  snap: SnapConfig = { ...DEFAULT_SNAP };
   private noticeMessage: string | null = null;
 
   /** Error jelas di toolbar (mis. persist gagal, reload batal). */
@@ -107,11 +118,13 @@ export class StudioShell {
 
   private button(
     label: string, onClick: () => void, disabled = false,
+    active = false,
   ): HTMLButtonElement {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = label;
     btn.disabled = disabled;
+    if (active) btn.className = 'active';
     btn.addEventListener('click', onClick);
     return btn;
   }
@@ -125,6 +138,8 @@ export class StudioShell {
   render(): void {
     document.body.dataset.studioMode = this.mode;
     document.body.dataset.studioSelected = this.model.selectedId ?? '';
+    document.body.dataset.studioGizmoMode = this.gizmoMode;
+    document.body.dataset.studioSnap = this.snap.enabled ? '1' : '0';
     this.renderBar();
     const editing = this.mode === 'edit';
     this.explorerEl.style.display = editing ? '' : 'none';
@@ -142,7 +157,25 @@ export class StudioShell {
     label.textContent = this.mode === 'edit' ? '✎ Edit' : '▶ Play';
     this.barEl.appendChild(label);
     if (this.mode === 'edit') {
+      const gizmoBtn = (label: string, mode: GizmoMode) =>
+        this.button(label, () => {
+          this.gizmoMode = mode;
+          this.renderBar();
+          this.callbacks.onGizmoChange?.();
+        }, false, this.gizmoMode === mode);
       this.barEl.append(
+        gizmoBtn('✥ Move (1)', 'translate'),
+        gizmoBtn('⟳ Rotate (2)', 'rotate'),
+        gizmoBtn('⤢ Scale (3)', 'scale'),
+        this.button(
+          this.snap.enabled
+            ? `Snap ${this.snap.move}/${this.snap.rotateDegrees}° (G)`
+            : 'Snap off (G)',
+          () => {
+            this.snap = { ...this.snap, enabled: !this.snap.enabled };
+            this.renderBar();
+            this.callbacks.onGizmoChange?.();
+          }, false, this.snap.enabled),
         this.button('▶ Play', () => this.callbacks.onPlay()),
         this.button('↩ Undo', () => {
           if (this.model.undo()) this.notifyEdit();
@@ -226,6 +259,7 @@ export class StudioShell {
       btn.addEventListener('click', () => {
         this.model.select(inst.id);
         this.render();
+        this.callbacks.onSelectionChange?.();
       });
       li.append(btn, this.tree(inst.id));
       ul.appendChild(li);

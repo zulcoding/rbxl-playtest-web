@@ -7,6 +7,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- S2 gizmo + editor UI (ADR-0024, issue #22): toolbar Edit
+  Move/Rotate/Scale (1/2/3) + Snap 1 stud/15°/0,5 (G,
+  ?gizmo=/?snap=0) memakai TransformControls three@0.187.0
+  pada proxy seleksi + highlight edges; klik part di scene
+  memilih (raycast InstancedMesh slot->instanceId), drag
+  gizmo satu transaksi undo, snap di model, scene+collider
+  sinkron live tanpa rebuild (bentuk tidak drift). Editor
+  layout ScreenGui DOM di atas canvas: drag move/resize
+  handle, snap 4px, Position/Size UDim2 scale dipertahankan,
+  AnchorPoint dikompensasi. Screenshot CoinPad gizmo
+  Move/Rotate + ScoreLabel sesudah drag CDP +40/+24 persis.
+  Tes 307/307.
+
 - S1 studio shell (ADR-0023, issue #21): tombol Studio /
   `?studio=1` membuka Explorer + Properties + toolbar
   Edit/Play/Undo/Redo. Instance.new 16 kelas, duplikat subtree

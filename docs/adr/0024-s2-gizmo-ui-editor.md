@@ -1,0 +1,68 @@
+# ADR-0024 — S2 gizmo transform + editor layout UI
+
+Status: diterima (issue #22). Lanjutan S1 (ADR-0023); script
+editor tetap S3, save-back S4.
+
+## Keputusan
+
+- Gizmo memakai `TransformControls` resmi three@0.187.0
+  (pin repo, llms.txt dirujuk sebelum menulis kode Three).
+  Toolbar Edit: Move/Rotate/Scale (shortcut 1/2/3), Snap
+  toggle (G) default translasi 1 stud, rotasi 15°, skala
+  0,5 stud; `?gizmo=rotate|scale` + `?snap=0` untuk
+  agent/screenshot deterministik.
+- TransformControls menempel ke proxy Object3D di scene graph
+  (handle part instanced tidak ada di scene), proxy scale =
+  Size part sehingga mode scale membaca ukuran baru langsung.
+  Highlight seleksi = edges box cyan mengikuti proxy.
+  Translate di ruang world, rotate/scale ruang local.
+- Klik part di scene memilihnya (raycast; InstancedMesh
+  dipetakan balik slot -> instanceId lewat
+  `userData.instanceIds`), klik kosong membatalkan seleksi,
+  drag orbit kamera tetap jalan, drag gizmo tidak mengorbit.
+- Math murni `src/studio/gizmo.ts`: CFrame row-major <->
+  quaternion ternormalisasi (matriks ortonormal, tanpa drift
+  bentuk), snap posisi/ukuran deterministik, ukuran minimum
+  0,05 stud (skala tidak bisa membalik/menolkan part).
+  Snap diterapkan di model (`applyTransform`), jadi bundle,
+  scene, dan collider selalu memegang nilai yang sama.
+- Drag = satu transaksi undo (`beginTransaction`/
+  `endTransaction` di edit model): checkpoint sekali di awal
+  drag gizmo/UI, satu Ctrl+Z kembali ke sebelum drag.
+- Selama drag gizmo scene + collider disinkron live tanpa
+  rebuild (`syncStudioTransform`: dirty entry yang sama
+  seperti bridge Luau — slot instanced ditulis — dan collider
+  part itu diganti dari bundle edit terkini). Collider tidak
+  basi, bentuk/siluet part tidak berubah, hanya
+  posisi/rotasi/ukuran yang memang diedit.
+- Editor layout UI (`src/studio/StudioGuiEditor.ts`): kotak
+  ScreenGui dari bundle Edit dirender DOM di atas canvas
+  (DomHud Luau tidak tampil di Edit karena script tidak
+  jalan). Drag kotak = move, handle kanan-bawah = resize,
+  snap 4px (ikut toggle Snap), teks selalu textContent,
+  GuiObject Visible=false tampil pudar bergaris putus.
+  Drag menulis Position/Size UDim2 lewat model: komponen
+  scale tidak pernah berubah, offset saja; resize
+  mengompensasi AnchorPoint supaya tepi kiri-atas tidak
+  meloncat; ukuran minimum 8px bila scale 0. Kotak UI di
+  atas panel Explorer/Properties (posisi authored memang di
+  tepi layar), toolbar Studio tetap paling atas.
+
+## Konsekuensi / batas jujur
+
+- Gizmo hanya untuk part ber-CFrame+Size (Part/Wedge/Truss/
+  MeshPart/Spawn/dll); Model/Folder/GUI tidak digizmo —
+  pindah Model lewat Properties anaknya (multi-seleksi
+  menyusul bila dibutuhkan).
+- Editor UI tidak menerapkan UIListLayout/UIGridLayout/
+  UIScale/UICorner persis runtime; kotak mengikuti
+  Position/Size/AnchorPoint authored. Layout modifier
+  tetap terlihat di Explorer/Properties.
+- Klik pertama kotak UI yang belum terpilih memilihnya;
+  drag berikutnya menggeser (render ulang seleksi mengganti
+  elemen di tengah pointer).
+- Screenshot gate SpikeGame 1280x720: CoinPad terpilih
+  dengan gizmo Move + highlight, mode Rotate via keyboard,
+  ScoreLabel terpilih outline+handle sesudah drag CDP asli
+  +40/+24px (Position 16,16 -> 56,40 persis, snap 4px).
+  Tes 307/307. FPS GPU laptop ≥60 masih belum terverifikasi.

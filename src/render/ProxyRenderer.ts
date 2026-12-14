@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import type { PlaytestBundle } from '../bundle/validateBundle';
 import { animateSceneCharacters, applyDirtyToScene, buildScene, disposeScene, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
 import type { DirtyEntry } from '../luau/DataModel';
@@ -9,6 +10,10 @@ import { ThirdPersonCamera } from '../character/camera';
 import { animateCharacter, buildAvatar } from '../character/avatar';
 import { LIGHTING, type SceneLighting } from './lighting';
 import { isFormTarget } from '../gui/keyboardRouting';
+import {
+  matrixToQuaternion, quaternionToMatrix,
+  type GizmoMode, type PartTransform, type SnapConfig,
+} from '../studio/gizmo';
 
 /**
  * WebGLRenderer host for the proxy scene (T04) + playable character
@@ -62,6 +67,20 @@ export class ProxyRenderer {
   private inputSuspended = false;
   private playableListeners = false;
   private dragging: { id: number; x: number; y: number } | null = null;
+  // S2 studio gizmo: proxy Object3D di scene graph (handle
+  // instanced tidak di scene, TransformControls butuh scene graph).
+  // Proxy scale = Size part, jadi mode scale langsung membaca
+  // ukuran baru; highlight = edges unit box sebagai anak proxy.
+  private gizmo: TransformControls | null = null;
+  private gizmoProxy: THREE.Mesh | null = null;
+  private studioEditing = false;
+  private studioSelectedId: string | null = null;
+  private pickDown: { id: number; x: number; y: number } | null = null;
+  onStudioPick: ((instanceId: string | null) => void) | null = null;
+  onStudioTransform: ((
+    instanceId: string, transform: PartTransform,
+    phase: 'start' | 'change' | 'end',
+  ) => void) | null = null;
   private lastTime = 0;
   private lastAnimElapsed = 0;
   private frames = 0;
@@ -104,6 +123,9 @@ export class ProxyRenderer {
 
   /** Validate + build + frame the bundle. Awaits local mesh loads. */
   async loadBundle(bundle: PlaytestBundle, options: BuildOptions = {}): Promise<RenderReport> {
+    // Objek gizmo bukan milik scene bundle: lepas sebelum dispose
+    // supaya geometry/material helper tidak ikut terbuang.
+    this.detachStudioObjects();
     if (this.scene) disposeScene(this.scene);
     const built = buildScene(bundle, {
       ...options,
@@ -128,8 +150,194 @@ export class ProxyRenderer {
     this.camera.far = Math.max(radius * 30, 600, skyRadius * 1.3);
     this.camera.updateProjectionMatrix();
     this.controls.update();
+    this.attachStudioObjects();
     this.renderOnce();
     return built.report;
+  }
+
+  private detachStudioObjects(): void {
+    this.gizmo?.getHelper().removeFromParent();
+    this.gizmoProxy?.removeFromParent();
+  }
+
+  private attachStudioObjects(): void {
+    if (!this.scene || !this.studioEditing) return;
+    this.ensureGizmo();
+    if (this.gizmoProxy && !this.gizmoProxy.parent) {
+      this.scene.add(this.gizmoProxy);
+    }
+    const helper = this.gizmo!.getHelper();
+    if (!helper.parent) this.scene.add(helper);
+  }
+
+  private ensureGizmo(): void {
+    if (this.gizmo) return;
+    const proxy = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial({
+        transparent: true, opacity: 0, depthWrite: false,
+        colorWrite: false,
+      }),
+    );
+    proxy.name = '__studio_gizmo_proxy';
+    proxy.renderOrder = -1;
+    const highlight = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(1.02, 1.02, 1.02)),
+      new THREE.LineBasicMaterial({
+        color: 0x22d3ee, depthTest: false, transparent: true,
+        opacity: 0.95,
+      }),
+    );
+    highlight.name = '__studio_highlight';
+    highlight.renderOrder = 999;
+    proxy.add(highlight);
+    this.gizmoProxy = proxy;
+    const gizmo = new TransformControls(
+      this.camera, this.renderer.domElement);
+    gizmo.size = 1.35;
+    gizmo.addEventListener('dragging-changed', (event) => {
+      const dragging = Boolean(
+        (event as { value?: unknown }).value);
+      if (!this.studioSelectedId) return;
+      this.onStudioTransform?.(
+        this.studioSelectedId, this.readGizmoTransform(),
+        dragging ? 'start' : 'end');
+    });
+    gizmo.addEventListener('objectChange', () => {
+      if (!gizmo.dragging || !this.studioSelectedId) return;
+      this.onStudioTransform?.(
+        this.studioSelectedId, this.readGizmoTransform(), 'change');
+    });
+    this.gizmo = gizmo;
+  }
+
+  private readGizmoTransform(): PartTransform {
+    const proxy = this.gizmoProxy!;
+    const q = proxy.quaternion;
+    return {
+      position: [proxy.position.x, proxy.position.y, proxy.position.z],
+      rotation: quaternionToMatrix([q.x, q.y, q.z, q.w]),
+      size: [proxy.scale.x, proxy.scale.y, proxy.scale.z],
+    };
+  }
+
+  /**
+   * S2: aktifkan gizmo Edit untuk seleksi part (null = tidak ada
+   * part terpilih: gizmo+highlight sembunyi). Mode/snap dari
+   * toolbar Studio; snap rotasi radian, translasi/skala stud.
+   */
+  setStudioGizmo(
+    editing: boolean,
+    selected: { id: string; transform: PartTransform } | null,
+    mode: GizmoMode,
+    snap: SnapConfig,
+  ): void {
+    this.studioEditing = editing;
+    this.studioSelectedId = editing ? selected?.id ?? null : null;
+    if (!editing || !selected) {
+      this.gizmo?.detach();
+      this.detachStudioObjects();
+      this.renderOnce();
+      return;
+    }
+    this.ensureGizmo();
+    this.attachStudioObjects();
+    const proxy = this.gizmoProxy!;
+    const t = selected.transform;
+    proxy.position.set(t.position[0], t.position[1], t.position[2]);
+    const [qx, qy, qz, qw] = matrixToQuaternion(t.rotation);
+    proxy.quaternion.set(qx, qy, qz, qw);
+    proxy.scale.set(t.size[0], t.size[1], t.size[2]);
+    const gizmo = this.gizmo!;
+    gizmo.setMode(mode);
+    gizmo.setSpace(mode === 'translate' ? 'world' : 'local');
+    gizmo.translationSnap = snap.enabled ? snap.move : null;
+    gizmo.rotationSnap = snap.enabled
+      ? snap.rotateDegrees * Math.PI / 180 : null;
+    gizmo.scaleSnap = snap.enabled ? snap.scale : null;
+    if (gizmo.object !== proxy) gizmo.attach(proxy);
+    this.renderOnce();
+  }
+
+  get studioGizmoState(): {
+    editing: boolean; selectedId: string | null;
+    mode: string | null; dragging: boolean;
+  } {
+    return {
+      editing: this.studioEditing,
+      selectedId: this.studioSelectedId,
+      mode: this.gizmo?.mode ?? null,
+      dragging: this.gizmo?.dragging ?? false,
+    };
+  }
+
+  /**
+   * Sinkron scene + collider sesudah gizmo mengubah part, TANPA
+   * rebuild scene: dirty entry yang sama seperti bridge Luau
+   * (instanced slot ditulis), collider part itu diganti dari
+   * bundle edit terkini. Bentuk/siluet tidak berubah.
+   */
+  syncStudioTransform(
+    bundle: PlaytestBundle, instanceId: string,
+    transform: PartTransform,
+  ): void {
+    const inst = bundle.instances.find((i) => i.id === instanceId);
+    if (inst) {
+      this.applyWorldDirty([{
+        id: instanceId, className: inst.className, name: inst.name,
+        parentId: inst.parentId, destroyed: false,
+        characterPart: false, inWorkspace: true,
+        positionChanged: true, changed: ['CFrame', 'Size'],
+        gui: false,
+        props: {
+          CFrame: {
+            position: transform.position, rotation: transform.rotation,
+          },
+          Size: transform.size,
+        },
+      }]);
+    }
+    if (this.controller) {
+      const fresh = collidersFromBundle(bundle).colliders
+        .find((c) => c.instanceId === instanceId);
+      const colliders = this.controller.colliders;
+      const at = colliders.findIndex((c) => c.instanceId === instanceId);
+      if (fresh && at >= 0) colliders[at] = fresh;
+      else if (fresh) colliders.push(fresh);
+      else if (at >= 0) colliders.splice(at, 1);
+    }
+    this.renderOnce();
+  }
+
+  /** Raycast klik Edit -> instanceId bundle (instanced via slot). */
+  private pickStudioInstance(event: PointerEvent): string | null {
+    if (!this.scene) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((event.clientX - rect.left) / rect.width) * 2 - 1,
+      -((event.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, this.camera);
+    const hits = raycaster.intersectObjects(this.scene.children, true);
+    for (const hit of hits) {
+      let obj: THREE.Object3D | null = hit.object;
+      if (obj === this.gizmoProxy
+        || obj.name.startsWith('__studio_')) continue;
+      if (obj instanceof THREE.InstancedMesh
+        && hit.instanceId !== undefined) {
+        const ids = obj.userData.instanceIds as string[] | undefined;
+        const id = ids?.[hit.instanceId];
+        if (id) return id;
+        continue;
+      }
+      while (obj) {
+        const id = obj.userData.instanceId as string | undefined;
+        if (id) return id;
+        obj = obj.parent;
+      }
+    }
+    return null;
   }
 
   /**
@@ -225,6 +433,11 @@ export class ProxyRenderer {
     if (suspended) this.keys.clear();
   }
   private onPointerDown = (e: PointerEvent): void => {
+    if (this.studioEditing) {
+      this.pickDown = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      // Gizmo sedang di-hover/drag: kamera tidak ikut orbit.
+      if (this.gizmo?.axis || this.gizmo?.dragging) return;
+    }
     this.dragging = { id: e.pointerId, x: e.clientX, y: e.clientY };
     this.renderer.domElement.setPointerCapture(e.pointerId);
   };
@@ -240,6 +453,15 @@ export class ProxyRenderer {
   };
   private onPointerUp = (e: PointerEvent): void => {
     if (this.dragging?.id === e.pointerId) this.dragging = null;
+    if (this.studioEditing && this.pickDown?.id === e.pointerId) {
+      const moved = Math.hypot(
+        e.clientX - this.pickDown.x, e.clientY - this.pickDown.y);
+      this.pickDown = null;
+      // Klik (bukan drag orbit/gizmo) memilih part di scene.
+      if (moved < 5 && !this.gizmo?.dragging && !this.gizmo?.axis) {
+        this.onStudioPick?.(this.pickStudioInstance(e));
+      }
+    }
   };
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault();
@@ -391,6 +613,9 @@ export class ProxyRenderer {
     canvas.removeEventListener('pointerup', this.onPointerUp);
     canvas.removeEventListener('pointercancel', this.onPointerUp);
     canvas.removeEventListener('wheel', this.onWheel);
+    this.gizmo?.detach();
+    this.gizmo?.dispose();
+    this.detachStudioObjects();
     this.controls.dispose();
     if (this.scene) disposeScene(this.scene);
     this.scene = null;

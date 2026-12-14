@@ -2,6 +2,10 @@ import type {
   BundleInstance,
   PlaytestBundle,
 } from '../bundle/validateBundle';
+import {
+  readPartTransform, snapTransform,
+  type PartTransform, type SnapConfig, type UDim2Tuple,
+} from './gizmo';
 
 /**
  * S1 studio edit model (issue #21): logika murni di atas clone
@@ -72,6 +76,8 @@ export class StudioEditModel {
   selectedId: string | null = null;
   private undoStack: PlaytestBundle[] = [];
   private redoStack: PlaytestBundle[] = [];
+  /** Drag gizmo/UI: satu checkpoint untuk seluruh drag. */
+  private transactionOpen = false;
 
   constructor(bundle: PlaytestBundle) {
     this.bundle = clone(bundle);
@@ -119,6 +125,7 @@ export class StudioEditModel {
   }
 
   private checkpoint(): void {
+    if (this.transactionOpen) return;
     this.undoStack.push(clone(this.bundle));
     if (this.undoStack.length > STUDIO_UNDO_CAP) this.undoStack.shift();
     this.redoStack = [];
@@ -334,6 +341,65 @@ export class StudioEditModel {
     this.checkpoint();
     target.properties = { ...(target.properties ?? {}), [key]: clone(value) };
     return true;
+  }
+
+  /**
+   * Transaksi drag (S2): checkpoint sekali di awal drag, semua
+   * apply selama drag tanpa checkpoint — satu Ctrl+Z mengembalikan
+   * posisi sebelum drag, bukan langkah per-frame.
+   */
+  beginTransaction(): void {
+    if (this.transactionOpen) return;
+    this.checkpoint();
+    this.transactionOpen = true;
+  }
+
+  endTransaction(): void {
+    this.transactionOpen = false;
+  }
+
+  get inTransaction(): boolean { return this.transactionOpen; }
+
+  /** Beberapa property sekaligus = satu langkah undo. */
+  setProperties(id: string, values: Record<string, unknown>): boolean {
+    const target = this.byId(id);
+    if (!target) return false;
+    this.checkpoint();
+    target.properties = {
+      ...(target.properties ?? {}), ...clone(values),
+    };
+    return true;
+  }
+
+  /**
+   * Terapkan transform gizmo ke part terpilih: CFrame + Size
+   * ditulis atomik (satu undo di luar transaksi), snap diterapkan
+   * di sini supaya scene/collider/bundle tidak pernah beda nilai.
+   */
+  applyTransform(
+    id: string, transform: PartTransform, snap: SnapConfig,
+  ): PartTransform | null {
+    const target = this.byId(id);
+    if (!target || !readPartTransform(target)) return null;
+    const next = snapTransform(transform, snap);
+    this.setProperties(id, {
+      CFrame: {
+        $type: 'CFrame',
+        value: { position: next.position, rotation: next.rotation },
+      },
+      Size: { $type: 'Vector3', value: next.size },
+    });
+    return next;
+  }
+
+  /** Terapkan Position+Size UDim2 hasil drag UI (satu undo). */
+  applyGuiLayout(
+    id: string, position: UDim2Tuple, size: UDim2Tuple,
+  ): boolean {
+    return this.setProperties(id, {
+      Position: { $type: 'UDim2', value: [...position] },
+      Size: { $type: 'UDim2', value: [...size] },
+    });
   }
 }
 

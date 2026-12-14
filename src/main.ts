@@ -36,6 +36,8 @@ import {
   STUDIO_EDIT_DISPATCH_ERROR,
 } from './studio/refreshQueue';
 import { StudioShell } from './studio/StudioShell';
+import { StudioGuiEditor } from './studio/StudioGuiEditor';
+import { readPartTransform, type GizmoMode } from './studio/gizmo';
 
 /**
  * T11: player generik. Default bundle SpikeGame (demo T08–T10:
@@ -628,15 +630,102 @@ try {
         location.reload();
       }
     };
+    // S2: gizmo 3D + editor layout UI. Seleksi (Explorer/klik
+    // scene/klik kotak UI) selalu sinkron ke gizmo+highlight;
+    // drag gizmo menulis model (snap di model) lalu scene+
+    // collider disinkron live tanpa rebuild — nilai yang sama
+    // di bundle/scene/collider, bentuk tidak drift.
+    let guiEditor: StudioGuiEditor | null = null;
+    const syncStudioSelection = () => {
+      const selected = studioModel!.selected;
+      const transform = studioEditing
+        ? readPartTransform(selected) : null;
+      renderer.setStudioGizmo(
+        studioEditing,
+        transform && selected
+          ? { id: selected.id, transform } : null,
+        shell.gizmoMode, shell.snap,
+      );
+      document.body.dataset.studioGizmoMode = shell.gizmoMode;
+      document.body.dataset.studioSnap = shell.snap.enabled ? '1' : '0';
+      document.body.dataset.studioSelectedTransform = transform
+        ? JSON.stringify(transform) : '';
+      guiEditor?.setSnapPixels(
+        shell.snap.enabled ? shell.snap.guiPixels : 0);
+      if (studioEditing) guiEditor?.render();
+    };
     shell = new StudioShell(viewEl, studioModel, studioMode, {
       onEdit: () => {
         const result = persistStudio();
         shell.setError(result.ok ? null : result.error);
-        void enqueueRefresh(structuredClone(studioModel!.bundle));
+        void enqueueRefresh(structuredClone(studioModel!.bundle))
+          .then(() => syncStudioSelection());
+        if (studioEditing) guiEditor?.render();
       },
       onPlay: () => reloadIfPersisted('play'),
       onStop: () => reloadIfPersisted('edit'),
+      onSelectionChange: () => syncStudioSelection(),
+      onGizmoChange: () => syncStudioSelection(),
     });
+    const gizmoParam = params.get('gizmo');
+    if (gizmoParam === 'rotate' || gizmoParam === 'scale'
+      || gizmoParam === 'translate') {
+      shell.gizmoMode = gizmoParam as GizmoMode;
+    }
+    if (params.get('snap') === '0') {
+      shell.snap = { ...shell.snap, enabled: false };
+    }
+    if (studioEditing) {
+      guiEditor = new StudioGuiEditor(viewEl, studioModel, {
+        onSelect: (id) => {
+          studioModel!.select(id);
+          shell.render();
+          syncStudioSelection();
+        },
+        onDragStart: () => studioModel!.beginTransaction(),
+        onDragChange: (id, position, size) => {
+          studioModel!.applyGuiLayout(id, position, size);
+          document.body.dataset.studioGuiLayout = JSON.stringify(
+            { id, position, size });
+        },
+        onDragEnd: () => {
+          studioModel!.endTransaction();
+          const result = persistStudio();
+          shell.setError(result.ok ? null : result.error);
+          shell.render();
+          syncStudioSelection();
+        },
+      });
+      renderer.onStudioPick = (id) => {
+        studioModel!.select(id);
+        shell.render();
+        syncStudioSelection();
+      };
+      renderer.onStudioTransform = (id, transform, phase) => {
+        if (phase === 'start') {
+          studioModel!.beginTransaction();
+          return;
+        }
+        const applied = studioModel!.applyTransform(
+          id, transform, shell.snap);
+        if (applied) {
+          renderer.syncStudioTransform(
+            studioModel!.bundle, id, applied);
+          document.body.dataset.studioSelectedTransform =
+            JSON.stringify(applied);
+          document.body.dataset.studioColliders =
+            String(controller.colliders.length);
+        }
+        if (phase === 'end') {
+          studioModel!.endTransaction();
+          const result = persistStudio();
+          shell.setError(result.ok ? null : result.error);
+          shell.render();
+          syncStudioSelection();
+        }
+      };
+      syncStudioSelection();
+    }
     studioShell = shell;
     if (pendingStudioBundleNotice) {
       shell.setNotice(pendingStudioBundleNotice);
@@ -656,6 +745,19 @@ try {
           || (mod && event.shiftKey && event.code === 'KeyZ')) {
           event.preventDefault();
           if (studioModel!.redo()) shell.notifyEdit();
+        } else if (event.code === 'Digit1') {
+          shell.gizmoMode = 'translate'; shell.render();
+          syncStudioSelection();
+        } else if (event.code === 'Digit2') {
+          shell.gizmoMode = 'rotate'; shell.render();
+          syncStudioSelection();
+        } else if (event.code === 'Digit3') {
+          shell.gizmoMode = 'scale'; shell.render();
+          syncStudioSelection();
+        } else if (event.code === 'KeyG') {
+          shell.snap = { ...shell.snap, enabled: !shell.snap.enabled };
+          shell.render();
+          syncStudioSelection();
         } else if (event.code === 'Delete' && studioModel!.selectedId) {
           if (studioModel!.deleteInstance(studioModel!.selectedId)) {
             shell.notifyEdit();

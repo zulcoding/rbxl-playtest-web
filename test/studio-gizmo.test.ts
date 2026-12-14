@@ -1,0 +1,171 @@
+import { describe, expect, it } from 'vitest';
+import {
+  applyGuiDrag, DEFAULT_SNAP, isGuiLayoutTarget,
+  matrixToQuaternion, quaternionToMatrix, readPartTransform,
+  snapTransform, snapValue,
+} from '../src/studio/gizmo';
+import { StudioEditModel } from '../src/studio/editModel';
+import { collidersFromBundle } from '../src/character/aabb';
+import { buildScene } from '../src/render/scene';
+import { validateBundleSemantics } from '../src/bundle/validateBundle';
+import type { PlaytestBundle } from '../src/bundle/validateBundle';
+import spikegame from './fixtures/spikegame-bundle.json';
+
+const bundle = () =>
+  structuredClone(spikegame) as unknown as PlaytestBundle;
+const COIN = 'game/workspace/coinpad';
+const LABEL = 'game/startergui/spikehud/scorelabel';
+
+describe('S2 gizmo math (issue #22)', () => {
+  it('quaternion <-> matriks CFrame roundtrip tanpa drift', () => {
+    // Rotasi 45° sumbu Y + 30° sumbu X (komposisi ortonormal).
+    const cy = Math.cos(Math.PI / 4); const sy = Math.sin(Math.PI / 4);
+    const cx = Math.cos(Math.PI / 6); const sx = Math.sin(Math.PI / 6);
+    const ry = [cy, 0, sy, 0, 1, 0, -sy, 0, cy];
+    const rx = [1, 0, 0, 0, cx, -sx, 0, sx, cx];
+    const mul = (a: number[], b: number[]) => a.map((_, i) => {
+      const r = Math.floor(i / 3); const c = i % 3;
+      return a[r * 3]! * b[c]! + a[r * 3 + 1]! * b[3 + c]!
+        + a[r * 3 + 2]! * b[6 + c]!;
+    });
+    const original = mul(ry, rx);
+    const roundtrip = quaternionToMatrix(matrixToQuaternion(original));
+    roundtrip.forEach((n, i) => expect(n).toBeCloseTo(original[i]!, 8));
+    // Quaternion tidak ternormalisasi tetap ortonormal.
+    const scaled = quaternionToMatrix([0, 2, 0, 2]);
+    expect(scaled[0]).toBeCloseTo(0, 8);
+    expect(scaled[4]).toBeCloseTo(1, 8);
+    expect(() => quaternionToMatrix([0, 0, 0, 0])).toThrow();
+  });
+
+  it('snap posisi/ukuran deterministik, ukuran tidak nol/negatif', () => {
+    expect(snapValue(2.4, 1)).toBe(2);
+    expect(snapValue(2.6, 1)).toBe(3);
+    expect(snapValue(-0.1, 1)).toBe(0);
+    const snapped = snapTransform({
+      position: [2.6, 0.4, -3.5],
+      rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+      size: [4.24, 0.01, -2.26],
+    }, DEFAULT_SNAP);
+    expect(snapped.position).toEqual([3, 0, -3]);
+    expect(snapped.size).toEqual([4, 0.05, 2.5]);
+    const free = snapTransform(snapped, { ...DEFAULT_SNAP, enabled: false });
+    expect(free.position).toEqual([3, 0, -3]);
+    expect(() => snapTransform({
+      position: [Number.NaN, 0, 0], rotation: snapped.rotation,
+      size: [1, 1, 1],
+    }, DEFAULT_SNAP)).toThrow();
+  });
+
+  it('drag gizmo = satu undo; collider ikut transform baru', () => {
+    const model = new StudioEditModel(bundle());
+    const before = readPartTransform(model.byId(COIN))!;
+    expect(before.size).toEqual([4, 0.5, 4]);
+    model.beginTransaction();
+    // Beberapa frame drag dalam satu transaksi.
+    for (const x of [1.2, 2.7, 4.4]) {
+      model.applyTransform(COIN, {
+        position: [x, 2.4, -1.6], rotation: before.rotation,
+        size: [6.24, 1, 4],
+      }, DEFAULT_SNAP);
+    }
+    model.endTransaction();
+    const after = readPartTransform(model.byId(COIN))!;
+    expect(after.position).toEqual([4, 2, -2]);
+    expect(after.size).toEqual([6, 1, 4]);
+    // Collider dari bundle edit = AABB posisi/ukuran baru persis.
+    const collider = collidersFromBundle(model.bundle).colliders
+      .find((c) => c.instanceId === COIN)!;
+    expect(collider.box.min).toEqual({ x: 1, y: 1.5, z: -4 });
+    expect(collider.box.max).toEqual({ x: 7, y: 2.5, z: 0 });
+    expect(validateBundleSemantics(model.bundle)).toEqual([]);
+    // Satu undo mengembalikan sebelum drag, bukan per-frame.
+    expect(model.undo()).toBe(true);
+    expect(readPartTransform(model.byId(COIN))!.position)
+      .toEqual(before.position);
+    expect(model.canUndo).toBe(false);
+    expect(model.redo()).toBe(true);
+    expect(readPartTransform(model.byId(COIN))!.position)
+      .toEqual([4, 2, -2]);
+    // Rotasi 90° Y: AABB collider bertukar sumbu X/Z.
+    model.applyTransform(COIN, {
+      position: [0, 2, 0],
+      rotation: quaternionToMatrix([0, Math.SQRT1_2, 0, Math.SQRT1_2]),
+      size: [6, 1, 4],
+    }, { ...DEFAULT_SNAP, enabled: false });
+    const rotated = collidersFromBundle(model.bundle).colliders
+      .find((c) => c.instanceId === COIN)!;
+    expect(rotated.box.max.x - rotated.box.min.x).toBeCloseTo(4, 6);
+    expect(rotated.box.max.z - rotated.box.min.z).toBeCloseTo(6, 6);
+    // Instance non-part tidak bisa digizmo.
+    expect(model.applyTransform(LABEL, after, DEFAULT_SNAP)).toBeNull();
+    expect(readPartTransform(model.byId(LABEL))).toBeNull();
+  });
+
+  it('picking: slot InstancedMesh memetakan balik ke instanceId', () => {
+    const built = buildScene(bundle());
+    let found: string[] = [];
+    built.scene.traverse((obj) => {
+      const ids = obj.userData.instanceIds as string[] | undefined;
+      if (ids) found = [...found, ...ids];
+    });
+    expect(found).toContain(COIN);
+    expect(found).toContain('game/workspace/baseplate');
+    expect(new Set(found).size).toBe(found.length);
+  });
+});
+
+describe('S2 editor layout UI (issue #22)', () => {
+  it('move mempertahankan scale, snap delta piksel', () => {
+    const moved = applyGuiDrag(
+      [0.5, 10, 0, 16], [0, 220, 0, 48], [0.5, 0],
+      13, -7, 'move', 4,
+    );
+    expect(moved.position).toEqual([0.5, 22, 0, 8]);
+    expect(moved.size).toEqual([0, 220, 0, 48]);
+    const free = applyGuiDrag(
+      [0, 16, 0, 16], [0, 220, 0, 48], [0, 0], 3, 3, 'move', 0);
+    expect(free.position).toEqual([0, 19, 0, 19]);
+  });
+
+  it('resize kompensasi AnchorPoint, tepi kiri-atas tidak meloncat', () => {
+    // Anchor tengah: lebar +40 -> offset posisi +20 menjaga
+    // tepi kiri tetap (left = pos - anchor*width tidak berubah).
+    const resized = applyGuiDrag(
+      [0, 100, 0, 50], [0, 200, 0, 40], [0.5, 1],
+      40, 20, 'resize', 4,
+    );
+    expect(resized.size).toEqual([0, 240, 0, 60]);
+    expect(resized.position).toEqual([0, 120, 0, 70]);
+    const leftBefore = 100 - 0.5 * 200;
+    const leftAfter = resized.position[1] - 0.5 * resized.size[1];
+    expect(leftAfter).toBe(leftBefore);
+    // Scale > 0: offset negatif tetap boleh (authored Roblox).
+    const scaled = applyGuiDrag(
+      [0, 0, 0, 0], [0.5, 0, 0, 40], [0, 0], -60, 0, 'resize', 4);
+    expect(scaled.size).toEqual([0.5, -60, 0, 40]);
+    // Scale 0: ukuran minimum 8px, kotak tidak hilang.
+    const tiny = applyGuiDrag(
+      [0, 0, 0, 0], [0, 20, 0, 20], [0, 0], -100, -100, 'resize', 4);
+    expect(tiny.size).toEqual([0, 8, 0, 8]);
+  });
+
+  it('layout drag di model = satu undo, target GUI terdeteksi', () => {
+    const model = new StudioEditModel(bundle());
+    expect(isGuiLayoutTarget(model.bundle.instances, LABEL)).toBe(true);
+    expect(isGuiLayoutTarget(model.bundle.instances, COIN)).toBe(false);
+    model.beginTransaction();
+    model.applyGuiLayout(LABEL, [0, 28, 0, 24], [0, 260, 0, 56]);
+    model.applyGuiLayout(LABEL, [0, 32, 0, 28], [0, 264, 0, 60]);
+    model.endTransaction();
+    expect(model.byId(LABEL)?.properties?.Position)
+      .toEqual({ $type: 'UDim2', value: [0, 32, 0, 28] });
+    expect(model.byId(LABEL)?.properties?.Size)
+      .toEqual({ $type: 'UDim2', value: [0, 264, 0, 60] });
+    expect(validateBundleSemantics(model.bundle)).toEqual([]);
+    expect(model.undo()).toBe(true);
+    expect(model.byId(LABEL)?.properties?.Position)
+      .toEqual({ $type: 'UDim2', value: [0, 16, 0, 16] });
+    expect(model.canUndo).toBe(false);
+  });
+});
