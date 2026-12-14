@@ -7,6 +7,39 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- V11 sRGB warna (ADR-0030, issue #44, P2 ss-compare): akar
+  bukan konversi (getColor3 sudah SRGBColorSpace) tapi tint
+  material dobel — Color jenuh authored kini memakai tint
+  efektif ternormalisasi luminance (atap oranye Slate tidak
+  lagi marun, rumput/sungai tidak digelapkan; putih tetap
+  tint penuh), Transparency authored tidak dikali
+  opacityFactor Glass lagi (sungai biru terbaca),
+  Lighting.Ambient/Brightness bundle jadi AmbientLight +
+  PointLight nyata cap 12 terkuat (interior warung terangkat;
+  exporter +Enabled). Tes color-v11 6 baru.
+  Fix loop 1 Dot PR#49: PointLight di bawah Attachment kini
+  berposisi dunia (CFrame part x offset Attachment; exporter
+  +Attachment CFrame/Position/Visible), registry lampu dinamis
+  mengikuti dirty move/reparent/update/destroy parent,
+  Attachment, dan lampu runtime Luau; opacity Glass satu
+  formula bundle+dirty (Transparency=0 tetap opacityFactor
+  saat LTM berubah, tidak melonjak opaque). Tes color-v11
+  +4 (posisi dunia/move/destroy, runtime create/update,
+  dirty Luau, opacity konsisten).
+  Fix loop 2 Dot PR#49: merge registry Attachment/PointLight
+  per-`changed` sungguhan ("baru" = belum ada state registry,
+  bukan belum ada mesh) — snapshot basi Enabled/Color/Parent/
+  CFrame/Name tidak lagi menimpa registry; ancestry semua
+  kelas masuk dirty Luau (Folder/Model pindah keluar
+  Workspace mematikan lampu subtree-nya) + Model.PrimaryPart
+  runtime sebagai jangkar lampu. Tes color-v11 +4 (snapshot
+  basi, seed registry baru, ancestry ancestor, dirty Luau
+  Folder/PrimaryPart).
+  Fix loop 3 Dot PR#49: Parent + PrimaryPart nil Model satu
+  batch menghapus jangkar lampu lama (delete registry tidak
+  lagi ter-short-circuit ancestryChanged; lampu tidak menyala
+  lagi saat Model kembali ke Workspace). Tes color-v11 +1.
+
 - V10 kamera occlusion/zoom + free-cam QA (ADR-0029, issue
   #43, P1 ss-compare): occluder kamera = CanQuery +
   (CanCollide atau solid visual) sehingga atap solid

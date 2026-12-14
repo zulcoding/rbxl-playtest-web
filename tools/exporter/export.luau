@@ -347,9 +347,12 @@ local ALLOWLIST: { [string]: { string } } = {
 	Script = { "Disabled", "RunContext" },
 	LocalScript = { "Disabled" },
 	Sound = { "SoundId", "Volume", "Looped", "PlaybackSpeed", "Playing" },
-	PointLight = { "Brightness", "Range", "Color", "Shadows" },
-	SpotLight = { "Brightness", "Range", "Color", "Shadows", "Angle", "Face" },
-	SurfaceLight = { "Brightness", "Range", "Color", "Shadows", "Angle", "Face" },
+	-- Attachment CFrame lokal wajib ikut: PointLight/prompt di
+	-- bawahnya berposisi dunia part x offset ini (Dot PR49).
+	Attachment = { "CFrame", "Position", "Visible" },
+	PointLight = { "Brightness", "Range", "Color", "Shadows", "Enabled" },
+	SpotLight = { "Brightness", "Range", "Color", "Shadows", "Angle", "Face", "Enabled" },
+	SurfaceLight = { "Brightness", "Range", "Color", "Shadows", "Angle", "Face", "Enabled" },
 	BillboardGui = { "Size", "StudsOffset", "MaxDistance", "AlwaysOnTop", "Enabled", "LightInfluence", "ZIndexBehavior", "Active", "Adornee" },
 	SurfaceGui = { "Face", "CanvasSize", "AlwaysOnTop", "Enabled", "LightInfluence", "PixelsPerStud", "MaxDistance", "ZIndexBehavior", "Active", "Adornee" },
 	WeldConstraint = { "Part0", "Part1" },

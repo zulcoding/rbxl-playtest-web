@@ -145,10 +145,63 @@ export interface ResolvedMaterial {
  *   lagi); 'none': tidak emissive.
  */
 export interface MaterialColorPolicy {
+  /** Tint preset penuh (linear) — identitas material. */
   tint: THREE.Color;
   mapMeanLinear: number;
+  /** Transparansi bawaan Glass/Ice/ForceField saat Transparency=0. */
+  opacityFactor: number;
   emissiveMode: 'none' | 'follow-color' | 'fixed';
   fixedEmissive: THREE.Color | null;
+}
+
+/**
+ * Satu formula opacity untuk bundle + dirty runtime (Dot PR49):
+ * Transparency authored >0 adalah keputusan final; Glass/Ice/
+ * ForceField dengan Transparency=0 memakai opacityFactor material.
+ * LocalTransparencyModifier selalu mengalikan hasil akhirnya.
+ */
+export function materialOpacity(
+  transparency: number,
+  opacityFactor: number,
+  localTransparencyModifier = 0,
+): number {
+  const base = transparency > 0 ? 1 - transparency : opacityFactor;
+  return THREE.MathUtils.clamp(
+    base * (1 - localTransparencyModifier), 0, 1);
+}
+
+/**
+ * V11 (issue #44, P2 ss-compare): tint efektif untuk part yang
+ * PUNYA Color3/BrickColor. Di Roblox Color adalah diffuse final
+ * dan tekstur material kebanyakan luminance; mengalikan Color
+ * jenuh dengan tint preset penuh menggelapkan + menggeser hue
+ * dua kali (atap oranye Slate Desa -> marun, rumput hijau Grass
+ * -> hijau jenuh gelap, sungai biru Glass -> hijau gelap).
+ * Model: warna putih/abu (saturasi ~0, default part) tetap
+ * menampilkan tint material penuh (kayu putih = cokelat);
+ * makin jenuh Color authored, makin tint dinormalisasi ke
+ * luminance 1 + didesaturasi ke putih (sisa 35% hue material),
+ * sehingga luminance hasil ≈ luminance Color authored.
+ * Tanpa Color sama sekali tint penuh dipakai apa adanya
+ * (materialForInstance), bukan fungsi ini.
+ */
+export function effectiveTint(tint: THREE.Color, srgb: readonly [number, number, number]): THREE.Color {
+  const max = Math.max(srgb[0], srgb[1], srgb[2]);
+  const min = Math.min(srgb[0], srgb[1], srgb[2]);
+  const saturation = max > 0 ? (max - min) / max : 0;
+  const blend = Math.min(1, saturation * 1.6);
+  if (blend <= 0) return tint.clone();
+  const lum = 0.2126 * tint.r + 0.7152 * tint.g + 0.0722 * tint.b;
+  const mild = new THREE.Color(1, 1, 1);
+  if (lum > 0) {
+    const cap = (v: number) => Math.min(1.6, v / lum);
+    mild.setRGB(
+      1 + (cap(tint.r) - 1) * 0.35,
+      1 + (cap(tint.g) - 1) * 0.35,
+      1 + (cap(tint.b) - 1) * 0.35,
+    );
+  }
+  return tint.clone().lerp(mild, blend);
 }
 
 export function materialColorPolicy(
@@ -178,7 +231,7 @@ export function applyRuntimeColor(
     }
     return mat.color.clone();
   }
-  const base = raw.clone().multiply(policy.tint);
+  const base = raw.clone().multiply(effectiveTint(policy.tint, srgb));
   mat.color.copy(base).multiplyScalar(1 / policy.mapMeanLinear);
   if (policy.emissiveMode === 'fixed' && policy.fixedEmissive) {
     mat.emissive.copy(policy.fixedEmissive);
@@ -215,14 +268,29 @@ export function materialForInstance(inst: BundleInstance): ResolvedMaterial {
       }
     }
   }
-  // Warna dasar tanpa kompensasi: (Color3/BrickColor, atau putih
-  // bila tidak ada) x tint. Diffuse final membaginya dengan mean
-  // linear map; emissive memakai warna dasar apa adanya.
+  // Warna dasar tanpa kompensasi: Color3/BrickColor x tint
+  // EFEKTIF (V11: tidak menggelapkan warna jenuh dua kali), atau
+  // tint penuh bila tidak ada Color. Diffuse final membaginya
+  // dengan mean linear map; emissive memakai warna dasar apa
+  // adanya.
   const tint = new THREE.Color(p.tint);
-  const baseColor = color ? color.clone().multiply(tint) : tint.clone();
+  const srgbOf = color?.getRGB(new THREE.Color(), THREE.SRGBColorSpace);
+  const baseColor = color && srgbOf
+    ? color.clone().multiply(effectiveTint(tint, [srgbOf.r, srgbOf.g, srgbOf.b]))
+    : tint.clone();
 
   const transparency = getNumber(inst, 'Transparency') ?? 0;
-  const opacity = THREE.MathUtils.clamp((1 - transparency) * p.opacityFactor, 0, 1);
+  const localTransparencyModifier =
+    getNumber(inst, 'LocalTransparencyModifier') ?? 0;
+  // V11: Transparency authored sudah keputusan final pembuat game
+  // (sungai Glass transp 0,3 di PC biru terang); mengalikannya
+  // lagi dengan opacityFactor Glass 0,35 membuatnya nyaris tak
+  // terlihat di atas dasar gelap. opacityFactor hanya untuk part
+  // Glass/Ice/ForceField yang Transparency-nya 0 (transparansi
+  // bawaan material Roblox). Formula yang sama dipakai dirty
+  // runtime lewat materialOpacity + policy di bawah.
+  const opacity = materialOpacity(
+    transparency, p.opacityFactor, localTransparencyModifier);
   const reflectance = getNumber(inst, 'Reflectance') ?? 0;
 
   // V4: pola prosedural ter-cache sebagai map+bumpMap. Tekstur yang
@@ -270,6 +338,7 @@ export function materialForInstance(inst: BundleInstance): ResolvedMaterial {
   material.userData.colorPolicy = {
     tint,
     mapMeanLinear,
+    opacityFactor: p.opacityFactor,
     emissiveMode: p.emissiveIntensity > 0
       ? (isLava ? 'fixed' : 'follow-color')
       : 'none',

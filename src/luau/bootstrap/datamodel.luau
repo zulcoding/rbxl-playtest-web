@@ -1678,6 +1678,11 @@ local DIRTY_KEYS = {
 	Transparency = true, LocalTransparencyModifier = true,
 	CanCollide = true, CanTouch = true,
 	WalkSpeed = true, JumpHeight = true, Health = true,
+	-- PointLight runtime (V11 fix Dot PR49): host registry lampu
+	-- mengikuti create/update/reparent/destroy dari dirty queue.
+	Brightness = true, Range = true, Enabled = true,
+	-- Model.PrimaryPart: jangkar PointLight di bawah Model.
+	PrimaryPart = true,
 	-- Ancestry/destroy eksplisit (Dot PR#9 loop 2): host merge
 	-- per-property dari daftar `changed`, jadi Parent/Destroyed
 	-- harus tercatat sebagai key, bukan entry tanpa key.
@@ -1714,8 +1719,17 @@ local function markDirty(record, key)
 		-- lolos: GUI + prompt (T10) semua tulis masuk dirty supaya
 		-- host me-refresh snapshot DOM/prompt (Enabled/teks/hold).
 	elseif isAClass(record.className, "BasePart")
-		or record.className == "Humanoid" then
+		or record.className == "Humanoid"
+		or record.className == "Attachment"
+		or record.className == "PointLight" then
 		if key ~= nil and not DIRTY_KEYS[key] then return end
+	elseif key == "Parent" or key == "Destroyed" then
+		-- Ancestry semua kelas (Dot PR49 loop2): Folder/Model yang
+		-- pindah keluar Workspace harus sampai ke host, kalau tidak
+		-- registry PointLight memakai ancestry basi dan lampu di
+		-- subtree-nya tetap menyala di storage.
+	elseif record.className == "Model" and key == "PrimaryPart" then
+		-- Jangkar PointLight Model berubah.
 	else
 		return
 	end
@@ -5540,6 +5554,31 @@ local function drainDirtyJson()
 				props.WalkSpeed = getPropertyValue(record, "WalkSpeed")
 				props.JumpHeight = getPropertyValue(record, "JumpHeight")
 				props.Health = getPropertyValue(record, "Health")
+			elseif record.className == "Attachment" then
+				-- CFrame lokal terhadap parent part; host
+				-- mengomposisikannya dengan CFrame part untuk
+				-- posisi dunia PointLight di bawahnya.
+				local cf = typedData[getPropertyValue(record, "CFrame")]
+				props.CFrame = {
+					position = jsonArray({ cf.x, cf.y, cf.z }),
+					rotation = jsonArray(table.clone(cf.r)),
+				}
+			elseif record.className == "PointLight" then
+				local color = typedData[getPropertyValue(record, "Color")]
+				props.Color = jsonArray({ color.r, color.g, color.b })
+				props.Brightness = getPropertyValue(record, "Brightness")
+				props.Range = getPropertyValue(record, "Range")
+				props.Enabled = getPropertyValue(record, "Enabled")
+			elseif record.className == "Model" then
+				-- PrimaryPart nil = field absen; host membacanya
+				-- bersama `changed` (PrimaryPart berubah + absen
+				-- berarti di-set nil).
+				local primary = getPropertyValue(record, "PrimaryPart")
+				local target = type(primary) == "table"
+					and proxyToRecord[primary] or nil
+				if target ~= nil then
+					props.PrimaryPartId = target.id
+				end
 			end
 		end
 		local flags = dirtySet[record]

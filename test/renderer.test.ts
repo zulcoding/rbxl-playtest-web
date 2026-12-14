@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { cframeToMatrix4 } from '../src/render/typed';
 import { cornerWedgeGeometry, geometryExtents, geometryForShape, triangleCount, trussGeometry, wedgeGeometry } from '../src/render/geometry';
-import { MATERIAL_PROXIES, materialForInstance } from '../src/render/materials';
+import { effectiveTint, MATERIAL_PROXIES, materialForInstance } from '../src/render/materials';
 import { clearTextureCache, proceduralTextures, textureCacheSize } from '../src/render/materialTextures';
 import { applyDirtyToScene, buildScene, clearMeshCache, loadMeshCached, MESH_TRIANGLE_BUDGET, updateDistanceCulling, type InstancedRef } from '../src/render/scene';
 import type { DirtyEntry } from '../src/luau/DataModel';
@@ -309,7 +309,7 @@ describe('material proxy', () => {
       props: { Color: [0.5, 0.25, 0.125] },
     }]);
     // Brick non-emissive: tetap instanced, instanceColor + handle
-    // sama-sama raw x tint / meanLinear (bukan raw mentah).
+    // sama-sama raw x tint EFEKTIF (V11) / meanLinear.
     expect(built.objectsById.get('b1')).toBe(handle);
     const srgbToLinear = (c: number) =>
       c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
@@ -322,7 +322,8 @@ describe('material proxy', () => {
     // linear Brick 0,912 — kompensasi memakai angka final ini.
     expect(meanLin).toBeCloseTo(0.912, 2);
     const rawLin = new THREE.Color().setRGB(0.5, 0.25, 0.125, THREE.SRGBColorSpace);
-    const tintLin = new THREE.Color(MATERIAL_PROXIES.Brick!.tint);
+    const tintLin = effectiveTint(
+      new THREE.Color(MATERIAL_PROXIES.Brick!.tint), [0.5, 0.25, 0.125]);
     const expected = rawLin.clone().multiply(tintLin).multiplyScalar(1 / meanLin);
     const slot = new THREE.Color();
     ref.mesh.getColorAt(ref.index, slot);
