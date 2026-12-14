@@ -148,8 +148,26 @@ export interface MaterialColorPolicy {
   /** Tint preset penuh (linear) — identitas material. */
   tint: THREE.Color;
   mapMeanLinear: number;
+  /** Transparansi bawaan Glass/Ice/ForceField saat Transparency=0. */
+  opacityFactor: number;
   emissiveMode: 'none' | 'follow-color' | 'fixed';
   fixedEmissive: THREE.Color | null;
+}
+
+/**
+ * Satu formula opacity untuk bundle + dirty runtime (Dot PR49):
+ * Transparency authored >0 adalah keputusan final; Glass/Ice/
+ * ForceField dengan Transparency=0 memakai opacityFactor material.
+ * LocalTransparencyModifier selalu mengalikan hasil akhirnya.
+ */
+export function materialOpacity(
+  transparency: number,
+  opacityFactor: number,
+  localTransparencyModifier = 0,
+): number {
+  const base = transparency > 0 ? 1 - transparency : opacityFactor;
+  return THREE.MathUtils.clamp(
+    base * (1 - localTransparencyModifier), 0, 1);
 }
 
 /**
@@ -262,14 +280,17 @@ export function materialForInstance(inst: BundleInstance): ResolvedMaterial {
     : tint.clone();
 
   const transparency = getNumber(inst, 'Transparency') ?? 0;
+  const localTransparencyModifier =
+    getNumber(inst, 'LocalTransparencyModifier') ?? 0;
   // V11: Transparency authored sudah keputusan final pembuat game
   // (sungai Glass transp 0,3 di PC biru terang); mengalikannya
   // lagi dengan opacityFactor Glass 0,35 membuatnya nyaris tak
   // terlihat di atas dasar gelap. opacityFactor hanya untuk part
   // Glass/Ice/ForceField yang Transparency-nya 0 (transparansi
-  // bawaan material Roblox).
-  const opacity = THREE.MathUtils.clamp(
-    transparency > 0 ? 1 - transparency : p.opacityFactor, 0, 1);
+  // bawaan material Roblox). Formula yang sama dipakai dirty
+  // runtime lewat materialOpacity + policy di bawah.
+  const opacity = materialOpacity(
+    transparency, p.opacityFactor, localTransparencyModifier);
   const reflectance = getNumber(inst, 'Reflectance') ?? 0;
 
   // V4: pola prosedural ter-cache sebagai map+bumpMap. Tekstur yang
@@ -317,6 +338,7 @@ export function materialForInstance(inst: BundleInstance): ResolvedMaterial {
   material.userData.colorPolicy = {
     tint,
     mapMeanLinear,
+    opacityFactor: p.opacityFactor,
     emissiveMode: p.emissiveIntensity > 0
       ? (isLava ? 'fixed' : 'follow-color')
       : 'none',

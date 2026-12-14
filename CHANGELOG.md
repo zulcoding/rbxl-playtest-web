@@ -17,6 +17,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Lighting.Ambient/Brightness bundle jadi AmbientLight +
   PointLight nyata cap 12 terkuat (interior warung terangkat;
   exporter +Enabled). Tes color-v11 6 baru.
+  Fix loop 1 Dot PR#49: PointLight di bawah Attachment kini
+  berposisi dunia (CFrame part x offset Attachment; exporter
+  +Attachment CFrame/Position/Visible), registry lampu dinamis
+  mengikuti dirty move/reparent/update/destroy parent,
+  Attachment, dan lampu runtime Luau; opacity Glass satu
+  formula bundle+dirty (Transparency=0 tetap opacityFactor
+  saat LTM berubah, tidak melonjak opaque). Tes color-v11
+  +4 (posisi dunia/move/destroy, runtime create/update,
+  dirty Luau, opacity konsisten).
 
 - V10 kamera occlusion/zoom + free-cam QA (ADR-0029, issue
   #43, P1 ss-compare): occluder kamera = CanQuery +

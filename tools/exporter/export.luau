@@ -347,6 +347,9 @@ local ALLOWLIST: { [string]: { string } } = {
 	Script = { "Disabled", "RunContext" },
 	LocalScript = { "Disabled" },
 	Sound = { "SoundId", "Volume", "Looped", "PlaybackSpeed", "Playing" },
+	-- Attachment CFrame lokal wajib ikut: PointLight/prompt di
+	-- bawahnya berposisi dunia part x offset ini (Dot PR49).
+	Attachment = { "CFrame", "Position", "Visible" },
 	PointLight = { "Brightness", "Range", "Color", "Shadows", "Enabled" },
 	SpotLight = { "Brightness", "Range", "Color", "Shadows", "Angle", "Face", "Enabled" },
 	SurfaceLight = { "Brightness", "Range", "Color", "Shadows", "Angle", "Face", "Enabled" },

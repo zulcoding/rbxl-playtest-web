@@ -116,6 +116,10 @@ export interface DirtyEntry {
     WalkSpeed?: number;
     JumpHeight?: number;
     Health?: number;
+    /** PointLight runtime (V11 fix Dot PR49). */
+    Brightness?: number;
+    Range?: number;
+    Enabled?: boolean;
   };
 }
 

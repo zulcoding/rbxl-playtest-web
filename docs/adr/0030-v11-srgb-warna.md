@@ -50,10 +50,28 @@ linear (V4). Yang salah bukan konversi, tapi tiga hal lain:
   skala tidak terasa). Ambient hitam/absen = perilaku lama
   persis, fog/horizon pixel test V2 tidak disentuh.
 - **PointLight nyata cap 12 terkuat** (Brightness x Range),
-  posisi handle parent, tanpa shadow, decay 1,5, intensitas
-  Brightness x Range x 1,5 (three fisik intensity/d^2).
-  Exporter +Enabled (Point/Spot/SurfaceLight) + default
-  save-back Enabled=true; Enabled=false dilewati.
+  tanpa shadow, decay 1,5, intensitas Brightness x Range x 1,5
+  (three fisik intensity/d^2). Exporter +Enabled
+  (Point/Spot/SurfaceLight) + default save-back Enabled=true;
+  Enabled=false dilewati.
+- **Fix loop 1 Dot PR#49 (86/100)**: PointLight bukan lagi
+  cahaya statis di posisi parent. Registry dinamis menyimpan
+  spesifikasi + ancestry bundle/runtime: parent BasePart
+  langsung, Attachment (posisi dunia = CFrame part x CFrame
+  lokal Attachment, termasuk part berotasi; exporter kini
+  mengekspor Attachment CFrame/Position/Visible + default
+  save-back), atau Model PrimaryPart. Dirty Luau kini membawa
+  Attachment/PointLight (create/update Brightness/Range/Color/
+  Enabled/reparent/destroy), lampu mengikuti move parent/
+  Attachment dan hilang saat parent/Attachment/lampu
+  di-destroy; spesifikasi di luar cap 12 tetap dilacak dan naik
+  saat lampu lebih kuat mati. Opacity satu formula
+  `materialOpacity` untuk bundle + dirty: Transparency>0 final,
+  Glass/Ice/ForceField Transparency=0 memakai opacityFactor,
+  LocalTransparencyModifier mengalikan hasil — dirty LTM tidak
+  lagi membuat Glass melonjak opaque, dan Transparency/LTM
+  authored di-seed ke handle supaya merge per-property tidak
+  memakai nilai basi konteks lain.
 - **Tidak diubah**: ACES tone mapping + exposure (fog
   pre-tonemap V2 bergantung padanya), FogColor/FogStart/FogEnd
   bundle (menerapkannya mentah memutus seam sky/fog V2 —

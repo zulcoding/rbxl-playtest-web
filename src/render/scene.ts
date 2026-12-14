@@ -9,7 +9,7 @@ import {
   type PlaytestBundle,
 } from '../bundle/validateBundle';
 import { cornerWedgeGeometry, geometryForShape, triangleCount, trussGeometry, wedgeGeometry, type ShapeKind } from './geometry';
-import { applyRuntimeColor, BRICK_COLORS, materialColorPolicy, materialForInstance } from './materials';
+import { applyRuntimeColor, BRICK_COLORS, materialColorPolicy, materialForInstance, materialOpacity } from './materials';
 import { animateCharacter, buildAvatar, rigOf, type BodyColors, type LimbName } from '../character/avatar';
 import { createFog, createLighting, skyGradient } from './lighting';
 import { cframeToMatrix4, getBoolean, getBrickColorNumber, getCFrame, getColor3, getEnumName, getNumber, getString, getVector3 } from './typed';
@@ -121,6 +121,201 @@ export interface BuiltScene {
   distanceCullHandles: THREE.Object3D[];
 }
 
+/**
+ * Registry PointLight dinamis (V11 fix Dot PR49). Lampu bundle
+ * maupun runtime Luau disimpan sebagai spesifikasi + ancestry,
+ * bukan THREE.PointLight statis: posisi dunia dihitung ulang
+ * dari parent BasePart / Attachment (CFrame lokal di atas part
+ * berotasi) / Model PrimaryPart setiap dirty move, dan destroy
+ * parent/Attachment/lampu mencabutnya. Cap shader tetap 12
+ * terkuat; spesifikasi di luar cap tetap dilacak supaya bisa
+ * naik saat lampu yang lebih kuat mati/destroy.
+ */
+interface AttachmentState {
+  parentId: string | null;
+  localPosition: THREE.Vector3;
+  localQuaternion: THREE.Quaternion;
+}
+interface PointLightState {
+  id: string;
+  name: string;
+  parentId: string | null;
+  brightness: number;
+  range: number;
+  color: THREE.Color;
+  enabled: boolean;
+  light: THREE.PointLight | null;
+}
+interface PointLightRegistry {
+  parents: Map<string, string | null>;
+  attachments: Map<string, AttachmentState>;
+  lights: Map<string, PointLightState>;
+  modelPrimaryParts: Map<string, string>;
+  workspaceId: string | null;
+}
+const POINT_LIGHT_CAP = 12;
+
+function pointLightRegistry(scene: THREE.Scene): PointLightRegistry {
+  const existing = scene.userData.pointLightRegistry as PointLightRegistry | undefined;
+  if (existing) return existing;
+  const registry: PointLightRegistry = {
+    parents: new Map(), attachments: new Map(), lights: new Map(),
+    modelPrimaryParts: new Map(), workspaceId: null,
+  };
+  scene.userData.pointLightRegistry = registry;
+  scene.userData.pointLightCount = 0;
+  return registry;
+}
+
+function attachmentStateFromInstance(inst: BundleInstance): AttachmentState {
+  const cf = getCFrame(inst);
+  if (cf) {
+    const matrix = cframeToMatrix4(cf);
+    const position = new THREE.Vector3();
+    const quaternion = new THREE.Quaternion();
+    matrix.decompose(position, quaternion, new THREE.Vector3());
+    return { parentId: inst.parentId, localPosition: position, localQuaternion: quaternion };
+  }
+  return {
+    parentId: inst.parentId,
+    localPosition: getVector3(inst, 'Position') ?? new THREE.Vector3(),
+    localQuaternion: new THREE.Quaternion(),
+  };
+}
+
+function refTargetId(inst: BundleInstance, name: string): string | null {
+  const value = inst.properties?.[name] as
+    { $type?: unknown; value?: unknown } | undefined;
+  return value?.$type === 'Ref' && typeof value.value === 'string'
+    ? value.value : null;
+}
+
+/** True bila ancestry mencapai Workspace; bundle fixture tanpa
+ * Workspace diperlakukan sebagai dunia playable. */
+function registryInWorkspace(
+  registry: PointLightRegistry, id: string | null,
+): boolean {
+  if (!registry.workspaceId) return true;
+  const seen = new Set<string>();
+  let cursor = id;
+  while (cursor && !seen.has(cursor)) {
+    if (cursor === registry.workspaceId) return true;
+    seen.add(cursor);
+    cursor = registry.parents.get(cursor) ?? null;
+  }
+  return false;
+}
+
+/**
+ * Posisi dunia lampu: komposisi transform Attachment lokal di
+ * atas handle part jangkar. Skala handle (rasio Size) sengaja
+ * tidak ikut — offset Attachment dalam stud, bukan fraksi Size.
+ */
+function resolvePointLightPosition(
+  registry: PointLightRegistry,
+  objectsById: Map<string, THREE.Object3D>,
+  state: PointLightState,
+): THREE.Vector3 | null {
+  const localMatrices: THREE.Matrix4[] = [];
+  const seen = new Set<string>();
+  let cursor = state.parentId;
+  while (cursor && !seen.has(cursor)) {
+    seen.add(cursor);
+    const attachment = registry.attachments.get(cursor);
+    if (attachment) {
+      localMatrices.push(new THREE.Matrix4().compose(
+        attachment.localPosition, attachment.localQuaternion,
+        new THREE.Vector3(1, 1, 1)));
+      cursor = attachment.parentId;
+      continue;
+    }
+    const anchorId = registry.modelPrimaryParts.get(cursor) ?? cursor;
+    const anchor = objectsById.get(anchorId);
+    if (!anchor) return null;
+    const matrix = new THREE.Matrix4().compose(
+      anchor.position, anchor.quaternion, new THREE.Vector3(1, 1, 1));
+    for (const local of localMatrices) matrix.multiply(local);
+    return new THREE.Vector3().setFromMatrixPosition(matrix);
+  }
+  return null;
+}
+
+/** Rekonsiliasi THREE.PointLight aktif dengan spesifikasi registry. */
+function syncPointLights(
+  scene: THREE.Scene,
+  objectsById: Map<string, THREE.Object3D>,
+): void {
+  const registry = pointLightRegistry(scene);
+  const candidates = [...registry.lights.values()]
+    .filter((state) => state.enabled && state.brightness > 0 && state.range > 0
+      && registryInWorkspace(registry, state.id))
+    .map((state) => ({
+      state,
+      position: resolvePointLightPosition(registry, objectsById, state),
+      score: state.brightness * state.range,
+    }))
+    .filter((entry) => entry.position !== null)
+    .sort((a, b) => b.score - a.score || a.state.id.localeCompare(b.state.id))
+    .slice(0, POINT_LIGHT_CAP);
+  const active = new Set(candidates.map((entry) => entry.state.id));
+  for (const state of registry.lights.values()) {
+    if (!active.has(state.id) && state.light) {
+      state.light.removeFromParent();
+      state.light = null;
+    }
+  }
+  for (const { state, position } of candidates) {
+    if (!state.light) {
+      state.light = new THREE.PointLight(0xffffff, 1, state.range, 1.5);
+      scene.add(state.light);
+    }
+    state.light.name = `__pointLight:${state.name}`;
+    state.light.color.copy(state.color);
+    state.light.intensity = state.brightness * state.range * 1.5;
+    state.light.distance = state.range;
+    state.light.decay = 1.5;
+    state.light.position.copy(position!);
+  }
+  scene.userData.pointLightCount = candidates.length;
+}
+
+/**
+ * Cabut lampu/Attachment pada subtree yang di-destroy. Mengembalikan
+ * true bila ada spesifikasi yang benar-benar dicabut (entry destroy
+ * anak yang menyusul sesudah parent jadi no-op).
+ */
+function removePointLightSubtree(
+  scene: THREE.Scene,
+  objectsById: Map<string, THREE.Object3D>,
+  rootId: string,
+): boolean {
+  const registry = pointLightRegistry(scene);
+  const inSubtree = (id: string) => {
+    const seen = new Set<string>();
+    let cursor: string | null = id;
+    while (cursor && !seen.has(cursor)) {
+      if (cursor === rootId) return true;
+      seen.add(cursor);
+      cursor = registry.parents.get(cursor) ?? null;
+    }
+    return false;
+  };
+  let removed = false;
+  for (const [id, state] of [...registry.lights]) {
+    if (!inSubtree(id)) continue;
+    state.light?.removeFromParent();
+    registry.lights.delete(id);
+    removed = true;
+  }
+  for (const id of [...registry.attachments.keys()]) {
+    if (!inSubtree(id)) continue;
+    registry.attachments.delete(id);
+    removed = true;
+  }
+  if (removed) syncPointLights(scene, objectsById);
+  return removed;
+}
+
 const PART_CLASSES = new Set(['Part', 'WedgePart', 'CornerWedgePart', 'TrussPart', 'SpawnLocation', 'Seat', 'VehicleSeat']);
 const FALLBACK_BOX_CLASSES = new Set(['UnionOperation', 'NegateOperation', 'IntersectOperation']);
 /**
@@ -145,6 +340,7 @@ const NON_RENDERED_KNOWN = new Set([
   'CFrameValue', 'BrickColorValue', 'Attachment', 'Camera', 'Sound', 'Decal', 'Texture',
   'SpecialMesh', 'BlockMesh', 'CylinderMesh', 'BillboardGui', 'SurfaceGui', 'ClickDetector',
   'BodyColors', 'Shirt', 'Pants', 'ShirtGraphic', 'CharacterMesh',
+  'PointLight', 'SpotLight', 'SurfaceLight',
 ]);
 const CUT_LIST_NON_RENDERED = new Set([
   'WeldConstraint', 'Weld', 'Motor6D', 'HingeConstraint', 'ParticleEmitter', 'Beam',
@@ -525,6 +721,15 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     obj.name = inst.name;
     obj.userData.instanceId = inst.id;
     obj.userData.baseSize = size.clone();
+    // Seed opacity authored: dirty client-only (LTM) membawa
+    // Transparency basi konteks client; nilai bundle/server yang
+    // sudah diketahui tidak boleh hilang (merge per-property).
+    const transparency = getNumber(inst, 'Transparency');
+    if (transparency !== null) obj.userData.transparency = transparency;
+    const localTransparencyModifier = getNumber(inst, 'LocalTransparencyModifier');
+    if (localTransparencyModifier !== null) {
+      obj.userData.localTransparencyModifier = localTransparencyModifier;
+    }
     objectsById.set(inst.id, obj);
     partPositions.push(obj.position.clone());
     expandBounds(size, matrix);
@@ -905,35 +1110,36 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
 
   // V11: PointLight bundle sebagai cahaya nyata (interior warung
   // + NPC terbaca; sebelumnya 62 PointLight Desa tidak digambar
-  // sama sekali). Cap 12 terkuat (Brightness x Range) demi
-  // performa shader; tanpa shadow. Posisi = handle parent.
-  // SpotLight/SurfaceLight belum (arah Face belum dimodelkan).
-  const pointLights = bundle.instances
-    .filter((i) => i.className === 'PointLight' && getBoolean(i, 'Enabled') !== false)
-    .map((i) => ({
-      inst: i,
-      parent: i.parentId ? objectsById.get(i.parentId) : undefined,
-      score: (getNumber(i, 'Brightness') ?? 1) * (getNumber(i, 'Range') ?? 8),
-    }))
-    .filter((e) => e.parent !== undefined && e.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 12);
-  for (const { inst, parent } of pointLights) {
-    const range = Math.max(1, getNumber(inst, 'Range') ?? 8);
-    const brightness = Math.max(0, getNumber(inst, 'Brightness') ?? 1);
-    const light = new THREE.PointLight(
-      getColor3(inst, 'Color') ?? new THREE.Color(0xffffff),
-      // three fisik: irradiance = intensity/d^2; skala supaya di
-      // setengah Range efeknya ~Brightness/2.
-      brightness * range * 1.5,
-      range,
-      1.5,
-    );
-    light.position.copy(parent!.position);
-    light.name = `__pointLight:${inst.name}`;
-    scene.add(light);
+  // sama sekali). Registry dinamis (fix Dot PR49): parent boleh
+  // BasePart langsung atau Attachment (posisi dunia = CFrame part
+  // x CFrame lokal Attachment), lampu mengikuti dirty move parent
+  // dan hilang saat parent/Attachment/lampu di-destroy. Cap 12
+  // terkuat (Brightness x Range) demi performa shader; tanpa
+  // shadow. SpotLight/SurfaceLight belum (arah Face belum
+  // dimodelkan).
+  const registry = pointLightRegistry(scene);
+  for (const inst of bundle.instances) {
+    registry.parents.set(inst.id, inst.parentId);
+    if (inst.className === 'Workspace') registry.workspaceId = inst.id;
+    if (inst.className === 'Attachment') {
+      registry.attachments.set(inst.id, attachmentStateFromInstance(inst));
+    } else if (inst.className === 'Model') {
+      const primary = refTargetId(inst, 'PrimaryPart');
+      if (primary) registry.modelPrimaryParts.set(inst.id, primary);
+    } else if (inst.className === 'PointLight') {
+      registry.lights.set(inst.id, {
+        id: inst.id,
+        name: inst.name,
+        parentId: inst.parentId,
+        brightness: Math.max(0, getNumber(inst, 'Brightness') ?? 1),
+        range: Math.max(1, getNumber(inst, 'Range') ?? 8),
+        color: getColor3(inst, 'Color') ?? new THREE.Color(0xffffff),
+        enabled: getBoolean(inst, 'Enabled') !== false,
+        light: null,
+      });
+    }
   }
-  scene.userData.pointLightCount = pointLights.length;
+  syncPointLights(scene, objectsById);
 
   // --- Terrain proxy V5 (terrain.ts: vertex color material + air) --
   const terrainData = (bundle.terrainProxy ?? null) as TerrainProxyData | null;
@@ -1144,9 +1350,17 @@ export function applyDirtyToScene(
     let applied = 0;
     for (const entry of entries) {
       // Entry GUI (T09) dirender DOM, bukan box proxy Three.
-      if (entry.gui || entry.characterPart || entry.className === 'Humanoid') continue;
+      // PointLight/Attachment tetap diproses walau di bawah
+      // character (lampu mengikuti rig), part character dilewati.
+      if (entry.gui || entry.className === 'Humanoid'
+        || (entry.characterPart
+          && entry.className !== 'PointLight'
+          && entry.className !== 'Attachment')) continue;
       let obj = objectsById.get(entry.id);
       if (entry.destroyed) {
+        // Destroy parent part/Attachment mencabut lampu di
+        // subtree-nya walau entry anak belum/tidak menyusul.
+        const removedLight = removePointLightSubtree(scene, objectsById, entry.id);
         if (obj) {
           const rigLimbMesh = obj.userData.rigLimbMesh as THREE.Mesh | undefined;
           const ref = obj.userData.instancedRef as InstancedRef | undefined;
@@ -1168,6 +1382,8 @@ export function applyDirtyToScene(
           }
           objectsById.delete(entry.id);
           applied++;
+        } else if (removedLight) {
+          applied++;
         }
         continue;
       }
@@ -1180,6 +1396,59 @@ export function applyDirtyToScene(
       const isNew = !obj;
       const applies = (key: string) =>
         changed === null || changed.has(key) || isNew;
+      // Attachment/PointLight runtime (V11 fix Dot PR49): update
+      // registry, bukan box proxy. Merge per-property sama seperti
+      // part: hanya key di `changed` (atau entry baru) yang menimpa.
+      if (entry.className === 'Attachment' || entry.className === 'PointLight') {
+        const registry = pointLightRegistry(scene);
+        if (applies('Parent') || !registry.parents.has(entry.id)) {
+          registry.parents.set(entry.id, entry.parentId);
+        }
+        if (entry.className === 'Attachment') {
+          const existing = registry.attachments.get(entry.id);
+          const state: AttachmentState = existing ?? {
+            parentId: entry.parentId,
+            localPosition: new THREE.Vector3(),
+            localQuaternion: new THREE.Quaternion(),
+          };
+          if (applies('Parent')) state.parentId = entry.parentId;
+          if (entry.props.CFrame && (applies('CFrame') || applies('Position') || !existing)) {
+            const matrix = cframeToMatrix4(entry.props.CFrame);
+            matrix.decompose(
+              state.localPosition, state.localQuaternion, new THREE.Vector3());
+          }
+          registry.attachments.set(entry.id, state);
+        } else {
+          const existing = registry.lights.get(entry.id);
+          const state: PointLightState = existing ?? {
+            id: entry.id, name: entry.name, parentId: entry.parentId,
+            brightness: 1, range: 8, color: new THREE.Color(0xffffff),
+            enabled: true, light: null,
+          };
+          state.name = entry.name;
+          if (applies('Parent')) state.parentId = entry.parentId;
+          if (entry.props.Brightness !== undefined
+            && (applies('Brightness') || !existing)) {
+            state.brightness = Math.max(0, entry.props.Brightness);
+          }
+          if (entry.props.Range !== undefined && (applies('Range') || !existing)) {
+            state.range = Math.max(1, entry.props.Range);
+          }
+          if (entry.props.Color && (applies('Color') || !existing)) {
+            state.color.setRGB(
+              entry.props.Color[0], entry.props.Color[1], entry.props.Color[2],
+              THREE.SRGBColorSpace);
+          }
+          if (entry.props.Enabled !== undefined
+            && (applies('Enabled') || !existing)) {
+            state.enabled = entry.props.Enabled;
+          }
+          registry.lights.set(entry.id, state);
+        }
+        syncPointLights(scene, objectsById);
+        applied++;
+        continue;
+      }
       if (!obj && !MESH_CLASSES.has(entry.className)) {
         // Bukan kelas part yang didukung (mis. ProximityPrompt
         // toggle Enabled): tidak ada mesh yang dibuat/diperbarui
@@ -1223,14 +1492,19 @@ export function applyDirtyToScene(
       ) {
         obj.userData.localTransparencyModifier = LocalTransparencyModifier;
       }
-      const effectiveOpacity = THREE.MathUtils.clamp(
-        (1 - ((obj.userData.transparency as number | undefined) ?? Transparency ?? 0)) *
-          (1 -
-            ((obj.userData.localTransparencyModifier as number | undefined) ??
-              LocalTransparencyModifier ??
-              0)),
-        0,
-        1,
+      // Formula sama dengan materialForInstance (Dot PR49): Glass
+      // Transparency=0 tetap opacityFactor 0,35 saat dirty LTM
+      // datang, bukan melonjak opaque; Transparency authored >0
+      // tetap final tanpa faktor material.
+      const opacityFactor = obj instanceof THREE.Mesh
+        ? materialColorPolicy(obj.material as THREE.MeshStandardMaterial)?.opacityFactor ?? 1
+        : 1;
+      const effectiveOpacity = materialOpacity(
+        (obj.userData.transparency as number | undefined) ?? Transparency ?? 0,
+        opacityFactor,
+        (obj.userData.localTransparencyModifier as number | undefined) ??
+          LocalTransparencyModifier ??
+          0,
       );
       // Promosi instanced -> Mesh individu bila perubahan tidak bisa
       // diekspresikan per-instance: opacity slot tidak ada, dan
@@ -1368,6 +1642,17 @@ export function applyDirtyToScene(
             mat.needsUpdate = true;
           });
         }
+      }
+      // Lampu berjangkar part ini mengikuti move/reparent; part
+      // runtime baru juga bisa jadi jangkar lampu yang entry-nya
+      // datang lebih dulu dalam batch yang sama.
+      const registry = pointLightRegistry(scene);
+      if (applies('Parent') || !registry.parents.has(entry.id)) {
+        registry.parents.set(entry.id, entry.parentId);
+      }
+      if (registry.lights.size > 0
+        && (isNew || applies('CFrame') || applies('Parent'))) {
+        syncPointLights(scene, objectsById);
       }
       applied++;
     }
