@@ -26,9 +26,11 @@ Aturan kerja agent di repo ini. PRD: `docs/PRD.md`, task plan:
 
 - Satu task = satu branch = satu PR; CI hijau + review Dot ≥90 +
   approval Rizky sebelum merge; merge commit saja.
-- Player read-only: jangan tambah jalur edit/save-back, multiplayer,
-  fetch aset cloud, cookie Roblox, atau parse `.rbxl` di browser
-  (cut list PRD §3; masuk hanya lewat ADR + approval Rizky).
+- Player read-only: jangan tambah multiplayer, fetch aset cloud,
+  cookie Roblox, atau parse `.rbxl` di browser (cut list PRD §3;
+  masuk hanya lewat ADR + approval Rizky). Jalur edit/save-back
+  hanya Studio S1–S4 (ADR-0023..0026): file-first lokal
+  Rojo+Lune, verifikasi round-trip, tanpa auto-publish.
 - Script game Luau tidak boleh punya cabang khusus web; paritas
   Studio PC adalah gate akhir.
 - Tier 1 di `docs/API-CONTRACT.md` berstatus TARGET sampai tes

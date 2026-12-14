@@ -20,6 +20,11 @@ export interface BundleServerOptions {
   watchDebounceMs?: number;
   exporter?: ((inputPath: string, tmpOutPath: string) => Promise<void>) | null;
   lunePath?: string;
+  rojoPath?: string;
+  saveBackRunner?: ((
+    bundle: unknown, opts: { format: string },
+  ) => Promise<{ bytes: Uint8Array; report: Record<string, unknown> }>) | null;
+  maxSaveBackBodyBytes?: number;
   exporterPath?: string;
   logger?: (line: string) => void;
 }

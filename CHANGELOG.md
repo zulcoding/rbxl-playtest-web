@@ -7,6 +7,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- S4 save-back file-first + export .rbxl/.rbx (ADR-0026,
+  issue #24): bundle edit Studio diserialisasi jadi proyek
+  Rojo (default.project.json + .model.json per service +
+  file .luau per script + manifest), rojo build, Lune
+  memasang source script dari file + strip atribut Rojo_*
+  tambahan + rename top-level duplikat, Lune reimpor
+  verifikasi round-trip (struktur/CFrame/Size/script/
+  atribut/tags/Ref berubah = export ditolak, source tidak
+  ditulis). .rbx arsip STORE deterministik ADR-0011.
+  Endpoint POST /api/save-back (auth sama): download file
+  atau save atomik ke source dir dengan backup
+  .roplay-backups/; tombol toolbar Studio Edit, guard drag
+  + flush draft, konfirmasi save. Tanpa auto-publish/GPL.
+  Exporter allowlist +light/billboard/surface, angka
+  non-finite di-omit+warning. Bukti game asli: Mancing
+  704 + Kebun 458 round-trip bersih, Desa gate26 9.630
+  instance bersih (4 warning aset placeholder), .rbxl
+  binary 395KB. Tes save-back 11 baru, total 327/327.
+
 - S3 script editor + playtest loop (ADR-0025, issue #23):
   Script/LocalScript/ModuleScript terpilih membuka panel
   editor bawah (highlight tokenizer Luau murni tanpa

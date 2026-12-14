@@ -16,7 +16,8 @@ ROPLAY_TOKEN=<token-internal> npm run server -- \
 
 Opsi: `--cache <dir>` (default `.roplay-cache`), `--port`,
 `--host` (default `127.0.0.1`), `--static <dir>|--no-static`,
-`--build <place>` (build awal), `--no-watch`.
+`--lune/--rojo <path>` (save-back S4), `--build <place>`
+(build awal), `--no-watch`.
 
 Tanpa `ROPLAY_TOKEN` API terbuka — hanya loopback/internal
 tepercaya. Jangan expose ke publik.
@@ -29,6 +30,12 @@ tepercaya. Jangan expose ke publik.
 - `GET /api/bundles/<sha256>?place=X` — bundle per hash, immutable.
 - `POST /api/build/trigger` `{"place":"X"}` — rebuild single-flight.
 - `GET /api/events?place=X` — SSE `hello`/`bundle`/`build-error`.
+- `POST /api/save-back` `{"place":"X","format":"rbxl|rbx",
+  "mode":"download|save","bundle":{...}}` — S4: bundle edit
+  Studio diekspor Rojo+Lune lokal + verifikasi round-trip.
+  `download` mengembalikan file; `save` (hanya rbxl) menulis
+  `<place>.rbxl` ke source dir secara atomik, source lama
+  di-backup ke `.roplay-backups/`. Tanpa auto-publish.
 
 Auth API: `Authorization: Bearer <token>` atau
 `x-roplay-token: <token>` (SSE: `?token=` karena EventSource

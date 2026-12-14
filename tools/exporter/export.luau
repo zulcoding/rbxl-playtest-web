@@ -183,8 +183,18 @@ end
 local idByInstance = {}
 
 local encodeValue
-encodeValue = function(value, instanceId: string, what: string)
+encodeValue = function(value, instanceId: string, what: string, quiet: boolean?)
 	local t = typeof(value)
+	-- Angka non-finite (mis. BillboardGui.MaxDistance = inf)
+	-- tidak bisa JSON: omit + warning, jangan gagalkan ekspor.
+	-- Perbandingan default memakai quiet supaya default inf
+	-- tidak menghasilkan warning palsu per instance.
+	if t == "number" and (value ~= value or value == math.huge or value == -math.huge) then
+		if not quiet then
+			warn("unencodable-value", instanceId, what .. " is non-finite; omitted")
+		end
+		return nil, true
+	end
 	if value == nil or t == "string" or t == "number" or t == "boolean" then
 		return value
 	elseif t == "Vector3" then
@@ -277,6 +287,11 @@ local ALLOWLIST: { [string]: { string } } = {
 	Script = { "Disabled", "RunContext" },
 	LocalScript = { "Disabled" },
 	Sound = { "SoundId", "Volume", "Looped", "PlaybackSpeed", "Playing" },
+	PointLight = { "Brightness", "Range", "Color", "Shadows" },
+	SpotLight = { "Brightness", "Range", "Color", "Shadows", "Angle", "Face" },
+	SurfaceLight = { "Brightness", "Range", "Color", "Shadows", "Angle", "Face" },
+	BillboardGui = { "Size", "StudsOffset", "MaxDistance", "AlwaysOnTop", "Enabled", "LightInfluence" },
+	SurfaceGui = { "Face", "CanvasSize", "AlwaysOnTop", "Enabled", "LightInfluence", "PixelsPerStud" },
 	WeldConstraint = { "Part0", "Part1" },
 	Weld = { "Part0", "Part1", "C0", "C1", "Enabled" },
 	Motor6D = { "Part0", "Part1", "C0", "C1" },
@@ -505,8 +520,8 @@ for _, entry in ordered do
 		if not ALWAYS[prop] and default ~= nil then
 			local okDefault, defaultValue = readProperty(default, prop)
 			if okDefault then
-				local encodedDefault = encodeValue(defaultValue, id, "default " .. prop)
-				if encodeJson(encoded, 0) == encodeJson(encodedDefault, 0) then
+				local encodedDefault, omitDefault = encodeValue(defaultValue, id, "default " .. prop, true)
+				if not omitDefault and encodeJson(encoded, 0) == encodeJson(encodedDefault, 0) then
 					continue -- non-default only
 				end
 			end

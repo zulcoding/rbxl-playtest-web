@@ -23,6 +23,9 @@ import {
 import { createServer } from 'node:http';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  exportBundle, saveBackToSource, SaveBackError,
+} from '../save-back/saveBack.mjs';
 
 const PLACE_EXTS = ['.rbxl', '.rbxlx'];
 const PLACE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$/;
@@ -30,11 +33,14 @@ const BUNDLE_ID_RE = /^[a-f0-9]{64}$/;
 const DEFAULT_MAX_BUNDLE_BYTES = 64 * 1024 * 1024;
 const DEFAULT_BUILD_TIMEOUT_MS = 120_000;
 const MAX_BODY_BYTES = 16 * 1024;
+// Save-back S4 menerima bundle edit utuh (Desa ~16MB).
+const DEFAULT_MAX_SAVE_BACK_BODY_BYTES = 64 * 1024 * 1024;
 const STDERR_CAP = 8 * 1024;
 // Client beda origin (?server=) membaca x-bundle-id/etag dari
 // respons fetch: tanpa expose-headers browser menyembunyikannya
 // walau allow-origin ada (fix loop 2 Dot PR#35).
-const CORS_EXPOSE_HEADERS = 'etag, x-bundle-id';
+const CORS_EXPOSE_HEADERS = 'etag, x-bundle-id, content-disposition, '
+  + 'x-roundtrip-instances, x-roundtrip-scripts, x-roundtrip-warnings';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -125,6 +131,10 @@ export function createBundleServer(options) {
     watchDebounceMs = 300,
     exporter = null,
     lunePath = 'lune',
+    rojoPath = process.env.ROJO_BIN ?? 'rojo',
+    // Injeksi tes: (bundle, {format}) -> {bytes, report}.
+    saveBackRunner = null,
+    maxSaveBackBodyBytes = DEFAULT_MAX_SAVE_BACK_BODY_BYTES,
     exporterPath = join(
       dirname(fileURLToPath(import.meta.url)), '..', 'exporter', 'export.luau',
     ),
@@ -142,6 +152,7 @@ export function createBundleServer(options) {
   // (source berubah selagi build aktif).
   const followUp = new Map();
   const latestCache = new Map(); // place -> meta
+  const saveBackInflight = new Set(); // place
   const sseClients = new Map(); // place -> Set<res>
   // place -> { timer, sourceChangedAt } debounce watcher;
   // timestamp perubahan pertama dipertahankan supaya pipeline
@@ -506,12 +517,12 @@ export function createBundleServer(options) {
     return true;
   }
 
-  async function readBody(req) {
+  async function readBody(req, limit = MAX_BODY_BYTES) {
     const chunks = [];
     let size = 0;
     for await (const chunk of req) {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > limit) {
         throw new BundleServerError(413, 'body-too-large', 'body terlalu besar');
       }
       chunks.push(chunk);
@@ -573,6 +584,98 @@ export function createBundleServer(options) {
           await resolvePlace(place);
           const meta = await build(place);
           sendJson(res, 200, meta);
+          return;
+        }
+        if (pathname === '/api/save-back' && req.method === 'POST') {
+          // S4: bundle edit Studio -> .rbxl/.rbx terverifikasi
+          // round-trip (Rojo+Lune lokal). mode download = file
+          // ke browser; mode save = save-back file-first ke
+          // source dir dengan backup. Tanpa auto-publish.
+          const body = await readBody(req, maxSaveBackBodyBytes);
+          const place = body.place ?? '';
+          await resolvePlace(place);
+          const format = body.format ?? 'rbxl';
+          const mode = body.mode ?? 'download';
+          if (format !== 'rbxl' && format !== 'rbx') {
+            throw new BundleServerError(
+              400, 'saveback-format', 'format harus rbxl/rbx');
+          }
+          if (mode !== 'download' && mode !== 'save') {
+            throw new BundleServerError(
+              400, 'saveback-mode', 'mode harus download/save');
+          }
+          if (mode === 'save' && format !== 'rbxl') {
+            throw new BundleServerError(
+              400, 'saveback-mode',
+              'save-back ke source hanya .rbxl (watcher source)');
+          }
+          if (saveBackInflight.has(place)) {
+            throw new BundleServerError(
+              409, 'saveback-busy',
+              'save-back/export place ini sedang berjalan');
+          }
+          if (!body.bundle || typeof body.bundle !== 'object') {
+            throw new BundleServerError(
+              400, 'saveback-bundle', 'bundle edit wajib');
+          }
+          saveBackInflight.add(place);
+          let result;
+          let runnerOk = false;
+          try {
+            result = saveBackRunner
+              ? await saveBackRunner(body.bundle, { format })
+              : await exportBundle(body.bundle, {
+                format, rojoPath, lunePath,
+                timeoutMs: buildTimeoutMs,
+              });
+            runnerOk = true;
+          } catch (error) {
+            if (error instanceof SaveBackError) {
+              sendJson(res, error.status, {
+                error: error.code,
+                message: error.message,
+                ...(error.report ?? {}),
+              });
+              return;
+            }
+            throw error;
+          } finally {
+            // Kunci hanya diteruskan ke blok save bila runner
+            // sukses; error/return awal tidak boleh membocorkan
+            // kunci single-flight.
+            if (mode !== 'save' || !runnerOk) {
+              saveBackInflight.delete(place);
+            }
+          }
+          if (mode === 'save') {
+            let saved;
+            try {
+              saved = await saveBackToSource({
+                sourceDir: await realSourceDir(),
+                place,
+                bytes: result.bytes,
+              });
+            } finally {
+              saveBackInflight.delete(place);
+            }
+            logger(`save-back ${place} -> ${saved.savedFile} `
+              + `(${saved.bytes} byte, backup ${saved.backups.length})`);
+            sendJson(res, 200, { ...result.report, ...saved, place });
+            return;
+          }
+          res.writeHead(200, {
+            'content-type': 'application/octet-stream',
+            'content-length': result.bytes.length,
+            'content-disposition':
+              `attachment; filename="${place}.${format}"`,
+            'x-roundtrip-instances': String(result.report.instances),
+            'x-roundtrip-scripts': String(result.report.scripts),
+            'x-roundtrip-warnings':
+              String(result.report.warnings?.length ?? 0),
+            'access-control-allow-origin': '*',
+            'access-control-expose-headers': CORS_EXPOSE_HEADERS,
+          });
+          res.end(result.bytes);
           return;
         }
         if (pathname === '/api/events' && req.method === 'GET') {

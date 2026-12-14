@@ -23,6 +23,7 @@ const opts = {
   host: '127.0.0.1',
   staticDir: 'dist',
   lune: process.env.LUNE_BIN ?? 'lune',
+  rojo: process.env.ROJO_BIN ?? 'rojo',
   build: null,
   watch: true,
 };
@@ -40,10 +41,11 @@ for (let i = 0; i < args.length; i += 1) {
   else if (arg === '--static') opts.staticDir = next();
   else if (arg === '--no-static') opts.staticDir = null;
   else if (arg === '--lune') opts.lune = next();
+  else if (arg === '--rojo') opts.rojo = next();
   else if (arg === '--build') opts.build = next();
   else if (arg === '--no-watch') opts.watch = false;
   else if (arg === '--help' || arg === '-h') {
-    console.log('usage: node tools/server/cli.mjs --source <dir-game> [--cache <dir>] [--port 8787] [--host 127.0.0.1] [--static dist|--no-static] [--lune <path>] [--build <place>] [--no-watch]');
+    console.log('usage: node tools/server/cli.mjs --source <dir-game> [--cache <dir>] [--port 8787] [--host 127.0.0.1] [--static dist|--no-static] [--lune <path>] [--rojo <path>] [--build <place>] [--no-watch]');
     process.exit(0);
   } else {
     console.error(`argumen tidak dikenal: ${arg}`);
@@ -65,6 +67,7 @@ const app = createBundleServer({
   staticDir: opts.staticDir ? resolve(opts.staticDir) : null,
   token: process.env.ROPLAY_TOKEN ?? null,
   lunePath: opts.lune,
+  rojoPath: opts.rojo,
   logger: (line) => console.log(`[roplay-server] ${line}`),
 });
 const address = await app.listen(opts.port, opts.host, { watchSource: opts.watch });
