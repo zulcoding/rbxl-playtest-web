@@ -36,6 +36,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (CanCollide/Anchored/Disabled/Transparency non-default hilang
   = error), sibling duplikat matching rekursif subtree +
   identitas Ref konsisten. Tes save-back 15, total 331/331.
+  Fix loop 2 Dot PR#40 (88): meta revisi immutable dikunci
+  (bundleId, sourceFingerprint), sesi Studio memaku bundleId +
+  sourceSha di URL (fetch by-id ?source=, SHA beda/tak dikenal
+  ditolak, ambigu tanpa pin = SHA null), CI memasang Rojo
+  7.7.1 + Lune 0.11.2 ter-pin + checksum dan tes native wajib
+  (ROPLAY_REQUIRE_NATIVE), voxel Terrain SmoothGrid 8192 byte
+  terbukti byte-identik sebelum/sesudah save-back. Total 332/332.
 
 - S3 script editor + playtest loop (ADR-0025, issue #23):
   Script/LocalScript/ModuleScript terpilih membuka panel

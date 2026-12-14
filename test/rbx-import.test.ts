@@ -341,9 +341,14 @@ describe(".rbx import -> bundle (Lune exporter path)", () => {
     expect(bundle.warnings?.map((w) => w.code)).toContain("rbx-asset-placeholder");
   });
 
-  // Real Lune E2E: runs where the Lune binary exists (VM), skipped in CI
-  // (Lune not installed there, same constraint as the exporter itself).
-  const lunePath = join(homedir(), "workspace/tools/rojo-lune/lune");
+  // Real Lune E2E: CI memasang Lune ter-pin (ROPLAY_REQUIRE_NATIVE
+  // membuat skip jadi gagal bila binary hilang).
+  const lunePath = process.env.LUNE_PATH
+    ?? join(homedir(), "workspace/tools/rojo-lune/lune");
+  if (process.env.ROPLAY_REQUIRE_NATIVE === "1"
+    && !existsSync(lunePath)) {
+    throw new Error(`ROPLAY_REQUIRE_NATIVE=1 tapi Lune tidak ada: ${lunePath}`);
+  }
   it.skipIf(!existsSync(lunePath))(
     "real Lune exporter on embedded Place.rbxl produces the place bundle",
     async () => {

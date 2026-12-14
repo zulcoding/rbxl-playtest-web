@@ -33,6 +33,14 @@ export function studioBundleAction(
  * pin, player kembali fetch latest.
  */
 export const STUDIO_PIN_PARAM = 'bundleId';
+/**
+ * Pin kedua (fix Dot PR#40 loop2): SHA-256 file source asli.
+ * bundleId saja tidak cukup — dua revisi source berbeda bisa
+ * menghasilkan bundle JSON sama (edit di luar allowlist
+ * exporter), dan sesi lama tidak boleh menerima SHA revisi
+ * baru sebagai asal sesinya.
+ */
+export const STUDIO_SOURCE_PIN_PARAM = 'sourceSha';
 
 const BUNDLE_ID_RE = /^[a-f0-9]{64}$/;
 
@@ -58,17 +66,41 @@ export function studioPinnedBundleId(
   return raw;
 }
 
-/** URL sesi Studio dengan pin bundleId terpasang. */
-export function studioPinUrl(url: string, bundleId: string): string {
+/** Pin SHA source yang berlaku: hanya Studio, rusak = error. */
+export function studioPinnedSourceSha(
+  studioOn: boolean,
+  raw: string | null,
+): string | null {
+  if (!studioOn || !raw) return null;
+  if (!isBundleId(raw)) {
+    throw new Error(
+      `Pin source Studio tidak valid: "${raw}" bukan SHA-256. `
+      + 'Hapus parameter sourceSha atau keluar Studio.');
+  }
+  return raw;
+}
+
+/** URL sesi Studio dengan pin bundleId + SHA source terpasang. */
+export function studioPinUrl(
+  url: string,
+  bundleId: string,
+  sourceSha?: string | null,
+): string {
   const next = new URL(url);
   next.searchParams.set(STUDIO_PIN_PARAM, bundleId);
+  if (isBundleId(sourceSha)) {
+    next.searchParams.set(STUDIO_SOURCE_PIN_PARAM, sourceSha!);
+  } else {
+    next.searchParams.delete(STUDIO_SOURCE_PIN_PARAM);
+  }
   return next.toString();
 }
 
-/** URL keluar Studio: pin dicabut, player fetch latest lagi. */
+/** URL keluar Studio: kedua pin dicabut, fetch latest lagi. */
 export function studioUnpinUrl(url: string): string {
   const next = new URL(url);
   next.searchParams.delete(STUDIO_PIN_PARAM);
+  next.searchParams.delete(STUDIO_SOURCE_PIN_PARAM);
   return next.toString();
 }
 

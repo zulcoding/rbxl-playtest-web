@@ -222,15 +222,55 @@ export function createBundleServer(options) {
     return null;
   }
 
-  async function readBundleMeta(place, bundleId) {
+  // Meta revisi IMMUTABLE per (bundleId, sourceFingerprint):
+  // bundleId meng-hash JSON hasil ekspor, sourceFingerprint
+  // meng-hash file place asli — dua revisi source berbeda bisa
+  // menghasilkan bundleId sama (edit di luar allowlist exporter).
+  // Meta lama per bundleId saja tertimpa revisi terbaru, sesi
+  // Studio terpaku lama bisa menerima SHA yang bukan asalnya
+  // (fix Dot PR#40 loop2). Karena itu file meta dikunci kedua
+  // nilai dan tidak pernah ditimpa.
+  function revisionMetaPath(place, bundleId, sourceFingerprint) {
+    return join(
+      placeCacheDir(place),
+      `${bundleId}.${sourceFingerprint}.meta.json`,
+    );
+  }
+
+  async function readBundleMeta(place, bundleId, sourceFingerprint) {
     if (!BUNDLE_ID_RE.test(bundleId ?? '')) return null;
+    if (sourceFingerprint !== undefined
+      && sourceFingerprint !== null) {
+      if (!BUNDLE_ID_RE.test(sourceFingerprint)) return null;
+      try {
+        const meta = JSON.parse(await readFile(
+          revisionMetaPath(place, bundleId, sourceFingerprint),
+          'utf8'));
+        return meta?.bundleId === bundleId
+          && meta?.sourceFingerprint === sourceFingerprint
+          ? meta : null;
+      } catch {
+        return null;
+      }
+    }
+    // Tanpa pin SHA: hanya jawab bila tepat satu revisi meta
+    // untuk bundleId ini. Ambigu (>1 revisi) = null, client
+    // tidak menerima SHA tebakan; save-back wajib pin ganda.
+    const dir = placeCacheDir(place);
+    const names = await readdir(dir).catch(() => []);
+    const matches = names.filter((name) => name.startsWith(`${bundleId}.`)
+      && name.endsWith('.meta.json'));
+    if (matches.length !== 1) {
+      const latest = await readLatestMeta(place);
+      return matches.length === 0 && latest?.bundleId === bundleId
+        ? latest : null;
+    }
     try {
-      const meta = JSON.parse(await readFile(
-        join(placeCacheDir(place), `${bundleId}.meta.json`), 'utf8'));
+      const meta = JSON.parse(
+        await readFile(join(dir, matches[0]), 'utf8'));
       return meta?.bundleId === bundleId ? meta : null;
     } catch {
-      const latest = await readLatestMeta(place);
-      return latest?.bundleId === bundleId ? latest : null;
+      return null;
     }
   }
 
@@ -360,13 +400,21 @@ export function createBundleServer(options) {
         join(dir, 'latest.json'),
         Buffer.from(JSON.stringify(meta)),
       );
-      // Meta per bundleId: sesi Studio terpaku bundle lama tetap
-      // tahu SHA source asalnya untuk optimistic concurrency
-      // save-back, walau latest sudah pindah.
-      await atomicWrite(
-        join(dir, `${bundleId}.meta.json`),
-        Buffer.from(JSON.stringify(meta)),
-      );
+      // Meta revisi immutable per (bundleId, fingerprint):
+      // sesi Studio terpaku lama tetap tahu SHA source asalnya
+      // untuk optimistic concurrency save-back, walau latest
+      // sudah pindah dan bundleId sama terbit dari revisi lain.
+      // File yang sudah ada TIDAK ditimpa (isi inti sama);
+      // builtAt/sourceChangedAt build pertama yang berlaku.
+      const revisionPath = revisionMetaPath(place, bundleId, fingerprint);
+      const existingMeta = await readFile(revisionPath, 'utf8')
+        .then((raw) => JSON.parse(raw)).catch(() => null);
+      if (!existingMeta
+        || existingMeta.bundleId !== bundleId
+        || existingMeta.sourceFingerprint !== fingerprint) {
+        await atomicWrite(
+          revisionPath, Buffer.from(JSON.stringify(meta)));
+      }
       latestCache.set(place, meta);
       logger(`build ${place} -> ${bundleId.slice(0, 12)} (${meta.bytes} byte)`);
       if (previous?.bundleId !== bundleId) {
@@ -470,13 +518,26 @@ export function createBundleServer(options) {
     res.end(bytes);
   }
 
-  async function serveBundle(req, res, place, bundleId) {
+  async function serveBundle(req, res, place, bundleId, sourceSha) {
+    // Pin ganda sesi Studio: ?source=<sha256> memilih meta
+    // revisi persis itu. Pin SHA yang tidak dikenal untuk
+    // bundleId ini = 409, bukan diam-diam SHA revisi lain.
+    let pinnedMeta = null;
+    if (bundleId && sourceSha) {
+      pinnedMeta = await readBundleMeta(place, bundleId, sourceSha);
+      if (!pinnedMeta) {
+        throw new BundleServerError(
+          409, 'bundle-revision-unknown',
+          'revisi bundle+source sesi Studio tidak ada di cache; '
+          + 'muat ulang Studio dari source terbaru');
+      }
+    }
     const meta = bundleId
       ? {
         bundleId,
         etag: `"${bundleId}"`,
-        sourceFingerprint:
-          (await readBundleMeta(place, bundleId))?.sourceFingerprint,
+        sourceFingerprint: pinnedMeta?.sourceFingerprint
+          ?? (await readBundleMeta(place, bundleId))?.sourceFingerprint,
       }
       : await ensureLatest(place);
     const sourceHeaders = typeof meta.sourceFingerprint === 'string'
@@ -604,7 +665,9 @@ export function createBundleServer(options) {
         if (byId && req.method === 'GET') {
           const place = url.searchParams.get('place') ?? '';
           await resolvePlace(place);
-          await serveBundle(req, res, place, byId[1]);
+          await serveBundle(
+            req, res, place, byId[1],
+            url.searchParams.get('source'));
           return;
         }
         if (pathname === '/api/build/trigger' && req.method === 'POST') {
@@ -669,7 +732,7 @@ export function createBundleServer(options) {
             // yang sama: bundleId sesi A + SHA source B tidak
             // boleh dicampur (diff A diterapkan ke place B).
             const originalMeta = await readBundleMeta(
-              place, expectedBundleId);
+              place, expectedBundleId, expectedSourceSha256);
             if (originalMeta?.sourceFingerprint
               !== expectedSourceSha256) {
               throw new BundleServerError(

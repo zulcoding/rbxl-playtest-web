@@ -29,7 +29,8 @@ import {
 } from './studio/persist';
 import {
   isBundleId, studioBundleAction, studioBundleNotice,
-  studioPinUrl, studioPinnedBundleId, studioUnpinUrl,
+  studioPinUrl, studioPinnedBundleId, studioPinnedSourceSha,
+  studioUnpinUrl,
 } from './studio/hotReload';
 import {
   canDispatchGameplay, createSerialRefresh,
@@ -104,6 +105,10 @@ document.querySelector('#studioToggle')?.addEventListener('click', () => {
     const currentId = document.body.dataset.bundleId;
     if (isBundleId(currentId)) {
       url.searchParams.set('bundleId', currentId!);
+      const currentSource = document.body.dataset.sourceSha;
+      if (isBundleId(currentSource)) {
+        url.searchParams.set('sourceSha', currentSource!);
+      }
     }
   }
   location.href = url.toString();
@@ -180,19 +185,28 @@ try {
     // dipasang ke URL di bawah; player biasa selalu latest.
     const pinnedId = studioPinnedBundleId(
       studioOn, params.get('bundleId'));
+    const pinnedSource = studioPinnedSourceSha(
+      studioOn, params.get('sourceSha'));
     const latest = pinnedId
-      ? await fetchBundleById(serverBase, placeParam, pinnedId, token)
+      ? await fetchBundleById(
+        serverBase, placeParam, pinnedId, token, fetch, pinnedSource)
       : await fetchLatestBundle(serverBase, placeParam, token);
     bundle = latest.bundle;
     saveBackTarget.expectedBundleId = latest.bundleId;
     saveBackTarget.expectedSourceSha256 = latest.sourceSha256;
     document.body.dataset.bundleId = latest.bundleId ?? '';
+    document.body.dataset.sourceSha = latest.sourceSha256 ?? '';
     document.body.dataset.place = placeParam;
     if (studioOn && isBundleId(latest.bundleId)) {
       document.body.dataset.studioPin = latest.bundleId!;
-      if (pinnedId !== latest.bundleId) {
+      document.body.dataset.studioSourcePin =
+        latest.sourceSha256 ?? '';
+      if (pinnedId !== latest.bundleId
+        || pinnedSource !== latest.sourceSha256) {
         history.replaceState(
-          null, '', studioPinUrl(location.href, latest.bundleId!));
+          null, '',
+          studioPinUrl(
+            location.href, latest.bundleId!, latest.sourceSha256));
       }
     }
     subscribeBundleEvents(serverBase, placeParam, token, (event) => {
@@ -668,7 +682,9 @@ try {
       // sudah pindah selama Edit (fix Dot PR#37 loop3).
       const pin = document.body.dataset.studioPin;
       if (pin && isBundleId(pin)) {
-        location.href = studioPinUrl(location.href, pin);
+        location.href = studioPinUrl(
+          location.href, pin,
+          document.body.dataset.studioSourcePin);
       } else {
         location.reload();
       }

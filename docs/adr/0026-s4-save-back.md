@@ -124,3 +124,24 @@ cookie/akun Roblox.
   Lune asli mempertahankan CollisionGroup luar allowlist +
   Terrain sambil memindah CoinPad + edit script, stale 400/409
   endpoint + saveBackToSource, client revisi wajib).
+
+## Fix loop 2 Dot PR#40 (88)
+
+- P2 meta revisi tidak immutable: bundleId meng-hash JSON ekspor,
+  SHA source meng-hash file place asli — dua revisi source bisa
+  menghasilkan bundleId sama dan meta per bundleId tertimpa.
+  Sekarang meta dikunci (bundleId, sourceFingerprint) sebagai
+  `<bundleId>.<fingerprint>.meta.json` dan tidak pernah ditimpa;
+  sesi Studio memaku KEDUA pin di URL (`?bundleId=&sourceSha=`),
+  fetch by-id mengirim `?source=` dan menolak respons SHA beda,
+  pin SHA tak dikenal = 409, fetch tanpa pin saat ambigu tidak
+  menerima SHA tebakan (null). Save-back membaca meta revisi
+  persis (expectedBundleId, expectedSourceSha256).
+- P2 regresi native ter-skip di CI: workflow memasang Rojo
+  7.7.1 + Lune 0.11.2 ter-pin dari release GitHub dengan
+  verifikasi checksum SHA-256, `ROPLAY_REQUIRE_NATIVE=1`
+  membuat tes native save-back + .rbx gagal (bukan skip) bila
+  binary hilang. Tes diff kini menyuntik voxel Terrain asli
+  (SmoothGrid 8192 byte) dan membuktikan hash voxel persis sama
+  sebelum vs sesudah save-back, selain CollisionGroup luar
+  allowlist.

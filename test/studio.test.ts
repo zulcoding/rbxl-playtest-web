@@ -11,7 +11,7 @@ import {
 } from '../src/studio/persist';
 import {
   studioBundleAction, studioBundleNotice, studioPinUrl,
-  studioPinnedBundleId, studioUnpinUrl,
+  studioPinnedBundleId, studioPinnedSourceSha, studioUnpinUrl,
 } from '../src/studio/hotReload';
 import {
   canDispatchGameplay, createSerialRefresh,
@@ -283,6 +283,19 @@ describe('S1 studio edit model (issue #21)', () => {
     expect(studioPinnedBundleId(false, A)).toBeNull();
     expect(studioPinnedBundleId(true, null)).toBeNull();
     expect(() => studioPinnedBundleId(true, 'bukan-hash')).toThrow(
+      'tidak valid');
+    // Pin ganda: SHA source ikut terpaku di URL sesi dan
+    // dicabut bersama pin bundleId saat keluar Studio.
+    const SHA = 'c'.repeat(64);
+    const pinnedBoth = studioPinUrl(
+      'http://localhost/?place=Desa&studio=1', A, SHA);
+    expect(studioPinnedSourceSha(
+      true, new URL(pinnedBoth).searchParams.get('sourceSha')))
+      .toBe(SHA);
+    expect(new URL(studioUnpinUrl(pinnedBoth))
+      .searchParams.get('sourceSha')).toBeNull();
+    expect(studioPinnedSourceSha(false, SHA)).toBeNull();
+    expect(() => studioPinnedSourceSha(true, 'rusak')).toThrow(
       'tidak valid');
   });
 

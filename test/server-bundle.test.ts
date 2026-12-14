@@ -178,6 +178,46 @@ describe('bundle server (issue #25)', () => {
       .rejects.toThrow('mengembalikan bundleId');
   });
 
+  it('pin ganda: bundleId sama dua revisi source, meta immutable', async () => {
+    // Exporter menghasilkan bundle IDENTIK walau source berubah
+    // (edit di luar allowlist): bundleId sama, SHA source beda.
+    const h = await start({
+      exporter: async (_input: string, out: string) => {
+        writeFileSync(out, bundleJson('Desa-sama'));
+      },
+    });
+    const first = await fetchLatestBundle(h.base, 'Desa');
+    const shaA = first.sourceSha256!;
+    expect(shaA).toMatch(/^[a-f0-9]{64}$/);
+    writeFileSync(join(h.sourceDir, 'Desa.rbxl'), 'v2-luar-allowlist');
+    const trigger = await fetch(`${h.base}/api/build/trigger`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ place: 'Desa' }),
+    });
+    expect(trigger.status).toBe(200);
+    const second = await fetchLatestBundle(h.base, 'Desa');
+    expect(second.bundleId).toBe(first.bundleId);
+    const shaB = second.sourceSha256!;
+    expect(shaB).not.toBe(shaA);
+    // Sesi lama terpaku (bundleId, shaA) tetap menerima shaA,
+    // bukan tertimpa meta revisi B.
+    const pinnedA = await fetchBundleById(
+      h.base, 'Desa', first.bundleId!, null, fetch, shaA);
+    expect(pinnedA.sourceSha256).toBe(shaA);
+    const pinnedB = await fetchBundleById(
+      h.base, 'Desa', first.bundleId!, null, fetch, shaB);
+    expect(pinnedB.sourceSha256).toBe(shaB);
+    // Tanpa pin SHA ambigu: server tidak menebak SHA.
+    const unpinned = await fetchBundleById(
+      h.base, 'Desa', first.bundleId!);
+    expect(unpinned.sourceSha256).toBeNull();
+    // Pin SHA tak dikenal untuk bundleId ini ditolak 409.
+    await expect(fetchBundleById(
+      h.base, 'Desa', first.bundleId!, null, fetch, 'c'.repeat(64)))
+      .rejects.toThrow('409');
+  });
+
   it('auth token: API 401 tanpa token, lolos dengan Bearer', async () => {
     const h = await start({ token: 'rahasia-internal' });
     expect((await fetch(`${h.base}/api/health`)).status).toBe(200);

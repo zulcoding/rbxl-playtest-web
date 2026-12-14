@@ -27,9 +27,20 @@ import spikegame from './fixtures/spikegame-bundle.json';
 const spike = (): PlaytestBundle =>
   structuredClone(spikegame) as unknown as PlaytestBundle;
 
-const rojoPath = join(homedir(), 'workspace/tools/rojo-lune/rojo');
-const lunePath = join(homedir(), 'workspace/tools/rojo-lune/lune');
+const rojoPath = process.env.ROJO_PATH
+  ?? join(homedir(), 'workspace/tools/rojo-lune/rojo');
+const lunePath = process.env.LUNE_PATH
+  ?? join(homedir(), 'workspace/tools/rojo-lune/lune');
 const hasTools = existsSync(rojoPath) && existsSync(lunePath);
+// CI memasang Rojo+Lune ter-pin dan menyetel flag ini: tes
+// native save-back WAJIB jalan di sana, bukan skip diam-diam
+// (fix Dot PR#40 loop2 — fitur menimpa file asli tidak boleh
+// lolos tanpa regresi native).
+if (process.env.ROPLAY_REQUIRE_NATIVE === '1' && !hasTools) {
+  throw new Error(
+    `ROPLAY_REQUIRE_NATIVE=1 tapi Rojo/Lune tidak ada: `
+    + `${rojoPath} / ${lunePath}`);
+}
 
 describe('S4 konverter bundle -> proyek Rojo', () => {
   it('file-first: project + model per service + file script + manifest', () => {
@@ -366,7 +377,7 @@ describe('S4 pipeline Rojo+Lune asli', () => {
   );
 
   it.skipIf(!hasTools)(
-    'diff ke place asli mempertahankan property luar allowlist + Terrain',
+    'diff ke place asli mempertahankan property luar allowlist + voxel Terrain',
     async () => {
       const root = mkdtempSync(join(tmpdir(), 'roplay-s4-diff-'));
       try {
@@ -376,7 +387,10 @@ describe('S4 pipeline Rojo+Lune asli', () => {
         const originalPath = join(root, 'Spike.rbxl');
         writeFileSync(originalPath, bytes);
         // Suntik data yang TIDAK masuk bundle: CollisionGroup
-        // (di luar allowlist exporter) + instance Terrain.
+        // (di luar allowlist exporter) + voxel Terrain asli
+        // (SmoothGrid = encoding voxel material/occupancy;
+        // pola run deterministik 8192 byte, hash-nya wajib
+        // persis sama sebelum vs sesudah save-back).
         const injectPath = join(root, 'inject.luau');
         writeFileSync(injectPath, `
 local fs = require("@lune/fs")
@@ -386,10 +400,31 @@ local coinpad = game.Workspace:FindFirstChild("CoinPad")
 coinpad.CollisionGroup = "RoPlayCustom"
 local terrain = roblox.Instance.new("Terrain")
 terrain.Name = "Terrain"
+local parts = {}
+for i = 1, 8192 do parts[i] = string.char((i * 37 + math.floor(i / 64)) % 256) end
+terrain.SmoothGrid = table.concat(parts)
 terrain.Parent = game.Workspace
 fs.writeFile("${originalPath}", roblox.serializePlace(game, false))
 `);
         execFileSync(lunePath, ['run', injectPath]);
+        // Hash voxel SEBELUM save-back (baca ulang dari file).
+        const voxelHash = (path: string) => {
+          const probe = join(root, 'voxel-probe.luau');
+          writeFileSync(probe, `
+local fs = require("@lune/fs")
+local roblox = require("@lune/roblox")
+local game = roblox.deserializePlace(fs.readFile("${path}"))
+local terrain = game.Workspace:FindFirstChildOfClass("Terrain")
+local grid = terrain.SmoothGrid
+local sum = 0
+for i = 1, #grid do sum = (sum * 31 + string.byte(grid, i)) % 4294967296 end
+print(string.format("voxel=%d:%d", #grid, sum))
+`);
+          return execFileSync(lunePath, ['run', probe],
+            { encoding: 'utf8' }).trim();
+        };
+        const voxelBefore = voxelHash(originalPath);
+        expect(voxelBefore).toMatch(/^voxel=8192:\d+$/);
         // Bundle asli = hasil exporter Lune sesudah suntik:
         // Terrain ikut sebagai instance, CollisionGroup tidak.
         const originalJson = join(root, 'original.json');
@@ -436,6 +471,8 @@ print("pos=" .. tostring(coinpad.CFrame.Position))
         expect(inspected).toContain('collision=RoPlayCustom');
         expect(inspected).toContain('terrain=true');
         expect(inspected).toContain('pos=7, 3, -2');
+        // Voxel Terrain SESUDAH save-back: byte persis sama.
+        expect(voxelHash(outPath)).toBe(voxelBefore);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }

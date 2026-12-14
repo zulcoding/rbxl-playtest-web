@@ -124,17 +124,34 @@ export async function fetchBundleById(
   bundleId: string,
   token?: string | null,
   fetchFn: typeof fetch = fetch,
+  sourceSha256?: string | null,
 ): Promise<ServerBundleResult> {
   if (!/^[a-f0-9]{64}$/.test(bundleId)) {
     throw new Error(`bundleId tidak valid: "${bundleId}" bukan SHA-256`);
   }
-  const result = await fetchBundlePath(
-    base, place, `api/bundles/${bundleId}`, token, fetchFn);
+  if (sourceSha256 && !/^[a-f0-9]{64}$/.test(sourceSha256)) {
+    throw new Error(
+      `sourceSha tidak valid: "${sourceSha256}" bukan SHA-256`);
+  }
+  // Pin ganda (fix Dot PR#40 loop2): SHA source ikut dikirim,
+  // server memilih meta revisi persis itu — bundleId sama dari
+  // revisi source lain tidak boleh mengganti asal sesi.
+  const path = sourceSha256
+    ? `api/bundles/${bundleId}?source=${sourceSha256}`
+    : `api/bundles/${bundleId}`;
+  const result = await fetchBundlePath(base, place, path, token, fetchFn);
   if (result.bundleId !== bundleId) {
     throw new Error(
       `bundle server mengembalikan bundleId ${result.bundleId ?? '(kosong)'} `
       + `untuk pin ${bundleId}; sesi Studio dibatalkan supaya `
       + 'state edit tidak menempel ke bundle lain');
+  }
+  if (sourceSha256 && result.sourceSha256 !== sourceSha256) {
+    throw new Error(
+      `bundle server mengembalikan sourceSha `
+      + `${result.sourceSha256 ?? '(kosong)'} untuk pin source `
+      + `${sourceSha256}; sesi Studio dibatalkan supaya save-back `
+      + 'tidak menimpa revisi source lain');
   }
   return result;
 }
