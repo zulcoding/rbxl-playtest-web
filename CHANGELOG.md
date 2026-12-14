@@ -35,6 +35,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tidak lagi mem-fork antrean waiter; capture paralel satu
   place tetap satu tab dan kamera+screenshot atomik.
   Tes roplay-mcp +3 regresi tail ownership/parallel capture.
+  Fix deploy MCP: capture tunggal tidak lagi meneruskan
+  place/hiRes ke normalizeShot (strictArgs menolaknya, capture
+  selalu gagal); ready websocket/enable, polling handshake,
+  dan operasi capture/diagnostics/contact-sheet mengikuti
+  deadline captureTimeoutMs, bukan default CDP 30 detik yang
+  menggagalkan cold boot/frame pertama SwiftShader di host
+  deploy; timeout evaluate polling handshake non-fatal (main
+  thread sibuk load bundle tidak membunuh socket sehat).
+  Operator bisa menaikkan deadline via
+  ROPLAY_MCP_CAPTURE_TIMEOUT_MS/ROPLAY_MCP_CDP_TIMEOUT_MS.
+  Tes roplay-mcp +3 regresi capture/deadline/non-fatal.
+  Fix loop 1 Dot PR#52: satu budget deadline per operasi —
+  antre lock, startup, cold boot, dan semua langkah capture
+  (setCamera/waitMs/rAF/overlap/errors/screenshot) berbagi
+  captureTimeoutMs yang sama, bukan timeout penuh per langkah;
+  diagnostics/contact-sheet sama. Budget habis saat antre =
+  fn tidak jalan dan tail lock tidak teracuni. Tes roplay-mcp
+  +3 regresi budget antre/cold boot/langkah terpisah.
+  Fix loop 2 Dot PR#52: waiter yang timeout saat antre tidak
+  lagi menghapus tail lock-nya sendiri — job baru yang datang
+  sesudahnya tetap mengantre di belakang holder aktif, bukan
+  menyalip paralel; tail settle membersihkan dirinya hanya
+  bila masih pemilik terdaftar. Target CDP yang tercipta
+  telat sesudah deadline (cold boot/contact-sheet) ditutup
+  begitu promise-nya settle, tidak yatim; grace cleanup
+  closeTarget berhenti di deadline operasi (cleanup tetap
+  dimulai di background), bukan menambah 5 detik di atas
+  budget. Tes roplay-mcp +3 regresi waiter/late-target/grace.
 
 ### Fixed
 
