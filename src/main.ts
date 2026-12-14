@@ -480,7 +480,7 @@ try {
           }, bridge.guiWorldOverrides);
           hud.updateProjection(renderer.activeCamera, {
             width: viewEl.clientWidth, height: viewEl.clientHeight,
-          });
+          }, [], controller.colliders);
           const [serverPrompts, clientPrompts] = await Promise.all([
             contexts.server.promptSnapshot(),
             contexts.client.promptSnapshot(),
@@ -1093,7 +1093,7 @@ try {
     lastPromptUpdate = nowMs;
     hud.updateProjection(renderer.activeCamera, viewport, [
       ...screenRects, ...promptRects,
-    ]);
+    ], controller.colliders);
     document.body.dataset.fps = state.fps.toFixed(1);
     document.body.dataset.frames = String(state.frames);
     document.body.dataset.drawCalls = String(state.drawCalls);

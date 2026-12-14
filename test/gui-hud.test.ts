@@ -6,6 +6,7 @@ import type {
   PlaytestBundle,
 } from '../src/bundle/validateBundle';
 import { CharacterController } from '../src/character/controller';
+import type { Collider } from '../src/character/aabb';
 import { WorldBridge } from '../src/luau/WorldBridge';
 import {
   PlaytestContexts,
@@ -346,7 +347,9 @@ describe('T09 DomHud reconcile', () => {
     billboard.adorneeRotation = [1, 0, 0, 0, 1, 0, 0, 0, 1];
     const surface = node('sg', 'SurfaceGui', 'SG', {
       Enabled: true, Size: udim2(0, 160, 0, 40), MaxDistance: 0,
-      Face: enumV('Front'),
+      // V8 backface: kamera di +Z, muka yang menghadap kamera
+      // adalah Back (+Z); Front (-Z) kini benar disembunyikan.
+      Face: enumV('Back'),
     }, [node('sgl', 'TextLabel', 'SGLabel', {
       Text: 'Sign', Size: udim2(1, 0, 1, 0), Visible: true,
     })]);
@@ -376,6 +379,75 @@ describe('T09 DomHud reconcile', () => {
     hud.updateProjection(camera, { width: 800, height: 600 });
     expect(el(hud, 'bb').style.display).toBe('none');
     expect(el(hud, 'sg').style.display).toBe('block');
+  });
+
+  it('V8 loop2: grid occlusion lazy + sekali per projection (Dot P2-01)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const label = (id: string, x: number, alwaysOnTop = false) => {
+      const bb = node(id, 'BillboardGui', id, {
+        Enabled: true, AlwaysOnTop: alwaysOnTop,
+        Size: udim2(0, 180, 0, 44), MaxDistance: 0,
+      }, [node(`${id}l`, 'TextLabel', `${id}Label`, {
+        Text: id, Size: udim2(1, 0, 1, 0), Visible: true,
+      })]);
+      bb.adorneePosition = [x, 0, 0];
+      bb.adorneeSize = [4, 1, 4];
+      bb.adorneeRotation = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+      return bb;
+    };
+    // Collider jauh dari jalur pandang; getter box menghitung
+    // berapa kali cache memindai geometri collider.
+    let boxReads = 0;
+    const colliders: Collider[] = [0, 1, 2, 3].map((i) => {
+      const box = {
+        min: { x: 100 + i * 10, y: 0, z: 100 },
+        max: { x: 104 + i * 10, y: 4, z: 104 },
+      };
+      const collider = {
+        instanceId: `c${i}`, name: `c${i}`, className: 'Part',
+        canCollide: true, canTouch: true, rotated: false,
+      } as Collider;
+      Object.defineProperty(collider, 'box', {
+        get() { boxReads++; return box; },
+      });
+      return collider;
+    });
+    const camera = new THREE.PerspectiveCamera(60, 4 / 3, 0.1, 500);
+    camera.position.set(0, 3, 14);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    // Lazy: semua AlwaysOnTop = grid tidak pernah di-resolve.
+    hud.update(
+      { screen: [], world: [label('q1', -4, true), label('q2', 4, true)] },
+      { width: 800, height: 600 },
+    );
+    hud.updateProjection(
+      camera, { width: 800, height: 600 }, [], colliders,
+    );
+    expect(boxReads).toBe(0);
+    // Sekali: 3 kandidat non-AlwaysOnTop, pemindaian revisi
+    // collider tetap satu kali per projection (frame kedua,
+    // grid sudah terbangun: tepat 1x baca box per collider,
+    // bukan 3x per kandidat).
+    hud.update(
+      {
+        screen: [],
+        world: [label('a', -6), label('b', 0), label('c', 6)],
+      },
+      { width: 800, height: 600 },
+    );
+    hud.updateProjection(
+      camera, { width: 800, height: 600 }, [], colliders,
+    );
+    boxReads = 0;
+    hud.updateProjection(
+      camera, { width: 800, height: 600 }, [], colliders,
+    );
+    expect(boxReads).toBe(colliders.length);
+    expect(el(hud, 'a').style.display).toBe('block');
+    expect(el(hud, 'b').style.display).toBe('block');
+    expect(el(hud, 'c').style.display).toBe('block');
   });
 
   it('V7 fix1: screenRects hanya turunan ScreenGui, billboard stabil kamera diam', () => {
