@@ -15,6 +15,7 @@ import { isFormTarget, routeConsoleKey } from './gui/keyboardRouting';
 import { bundleFingerprint } from './diagnostics/diagnostics';
 import type { PromptEntry } from './luau/DataModel';
 import {
+  fetchBundleById,
   fetchLatestBundle,
   hotReloadElapsedMs,
   subscribeBundleEvents,
@@ -27,7 +28,8 @@ import {
   studioStorageKey, type StudioPersistResult,
 } from './studio/persist';
 import {
-  studioBundleAction, studioBundleNotice,
+  isBundleId, studioBundleAction, studioBundleNotice,
+  studioPinUrl, studioPinnedBundleId, studioUnpinUrl,
 } from './studio/hotReload';
 import {
   canDispatchGameplay, createSerialRefresh,
@@ -83,8 +85,19 @@ document.querySelector('#studioToggle')?.addEventListener('click', () => {
     url.searchParams.delete('studio');
     discardStudioProject(
       sessionStorage, Object.keys(sessionStorage), project);
+    // Keluar Studio mencabut pin bundle: player fetch latest
+    // lagi, termasuk bundle baru yang tertahan selama Edit.
+    location.href = studioUnpinUrl(url.toString());
+    return;
   } else {
     url.searchParams.set('studio', '1');
+    // Masuk Studio memaku bundle yang sedang dimainkan, jadi
+    // sesi Edit tidak balapan dengan latest yang terbit di
+    // antara klik dan load (fix Dot PR#37 loop3).
+    const currentId = document.body.dataset.bundleId;
+    if (isBundleId(currentId)) {
+      url.searchParams.set('bundleId', currentId!);
+    }
   }
   location.href = url.toString();
 });
@@ -142,10 +155,26 @@ try {
   } else if (placeParam) {
     const serverBase = params.get('server') ?? location.origin;
     const token = params.get('token');
-    const latest = await fetchLatestBundle(serverBase, placeParam, token);
+    // Sesi Studio memaku bundleId sumber (?bundleId=): reload
+    // Play/Stop/F5 fetch bundle by-id yang sama, BUKAN latest
+    // yang mungkin terbit selama Edit (fix Dot PR#37 loop3).
+    // Load Studio pertama tanpa pin fetch latest lalu pin
+    // dipasang ke URL di bawah; player biasa selalu latest.
+    const pinnedId = studioPinnedBundleId(
+      studioOn, params.get('bundleId'));
+    const latest = pinnedId
+      ? await fetchBundleById(serverBase, placeParam, pinnedId, token)
+      : await fetchLatestBundle(serverBase, placeParam, token);
     bundle = latest.bundle;
     document.body.dataset.bundleId = latest.bundleId ?? '';
     document.body.dataset.place = placeParam;
+    if (studioOn && isBundleId(latest.bundleId)) {
+      document.body.dataset.studioPin = latest.bundleId!;
+      if (pinnedId !== latest.bundleId) {
+        history.replaceState(
+          null, '', studioPinUrl(location.href, latest.bundleId!));
+      }
+    }
     subscribeBundleEvents(serverBase, placeParam, token, (event) => {
       const action = studioBundleAction(
         studioOn, latest.bundleId, event.bundleId);
@@ -588,7 +617,16 @@ try {
         return;
       }
       shell.setError(null);
-      location.reload();
+      // Reload Play/Stop tetap di bundle terpaku sesi ini:
+      // URL dipastikan membawa pin bundleId sumber, jadi load
+      // berikutnya fetch by-id yang sama walau latest server
+      // sudah pindah selama Edit (fix Dot PR#37 loop3).
+      const pin = document.body.dataset.studioPin;
+      if (pin && isBundleId(pin)) {
+        location.href = studioPinUrl(location.href, pin);
+      } else {
+        location.reload();
+      }
     };
     shell = new StudioShell(viewEl, studioModel, studioMode, {
       onEdit: () => {

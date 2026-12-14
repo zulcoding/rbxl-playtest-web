@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createBundleServer } from '../tools/server/bundleServer.mjs';
 import {
+  fetchBundleById,
   fetchLatestBundle,
   subscribeBundleEvents,
 } from '../src/bundle/serverBundle';
@@ -155,6 +156,26 @@ describe('bundle server (issue #25)', () => {
     expect(result.bundle.meta.gameName).toBe('Desa-v1');
     expect(result.bundleId).toMatch(/^[a-f0-9]{64}$/);
     expect(result.etag).toBe(`"${result.bundleId}"`);
+  });
+
+  it('client fetchBundleById: pin sesi Studio fetch by-id, bukan latest', async () => {
+    const h = await start();
+    const latest = await fetchLatestBundle(h.base, 'Desa');
+    const pinned = await fetchBundleById(h.base, 'Desa', latest.bundleId!);
+    expect(pinned.bundleId).toBe(latest.bundleId);
+    expect(pinned.bundle.meta.gameName).toBe('Desa-v1');
+    // ID bukan SHA-256 ditolak sebelum request.
+    await expect(fetchBundleById(h.base, 'Desa', 'latest'))
+      .rejects.toThrow('tidak valid');
+    // Respons bundleId beda dari pin ditolak: fingerprint
+    // state edit tidak boleh diam-diam pindah bundle.
+    const lyingFetch = (async () => new Response(
+      JSON.stringify(latest.bundle),
+      { headers: { 'x-bundle-id': 'b'.repeat(64) } },
+    )) as typeof fetch;
+    await expect(fetchBundleById(
+      h.base, 'Desa', latest.bundleId!, null, lyingFetch))
+      .rejects.toThrow('mengembalikan bundleId');
   });
 
   it('auth token: API 401 tanpa token, lolos dengan Bearer', async () => {

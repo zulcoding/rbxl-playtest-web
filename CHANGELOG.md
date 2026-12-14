@@ -25,7 +25,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   SSE ditahan selama Studio aktif, bundle baru dinotifikasi di
   toolbar (bukan reload yang membuang edit); keluar Studio =
   discard eksplisit terkonfirmasi hanya state project ini,
-  project lain utuh. Tes 298/298.
+  project lain utuh. Tes 298/298. Fix loop 3 Dot PR#37:
+  bundleId sumber dipaku di URL sesi Studio (`?bundleId=`),
+  reload Play/Stop/F5 fetch bundle by-id immutable yang sama
+  bukan latest yang terbit selama Edit (state edit tidak lagi
+  yatim karena fingerprint pindah); keluar Studio mencabut
+  pin. Tes skenario Edit A -> SSE B -> Play -> Stop state A
+  utuh. Tes 300/300.
 
 - T12/T13 diagnostik (ADR-0022, issue #20): konsol Luau overlay
   (F2/tombol header/?console=1) berisi Output, input Luau

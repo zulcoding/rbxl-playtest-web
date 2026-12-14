@@ -70,13 +70,14 @@ function apiUrl(base: string, path: string, place: string): string {
   return url.toString();
 }
 
-export async function fetchLatestBundle(
+async function fetchBundlePath(
   base: string,
   place: string,
+  path: string,
   token?: string | null,
   fetchFn: typeof fetch = fetch,
 ): Promise<ServerBundleResult> {
-  const response = await fetchFn(apiUrl(base, 'api/bundles/latest', place), {
+  const response = await fetchFn(apiUrl(base, path, place), {
     headers: token ? { authorization: `Bearer ${token}` } : {},
     cache: 'no-cache',
   });
@@ -95,6 +96,44 @@ export async function fetchLatestBundle(
     bundleId: response.headers.get('x-bundle-id'),
     etag: response.headers.get('etag'),
   };
+}
+
+export function fetchLatestBundle(
+  base: string,
+  place: string,
+  token?: string | null,
+  fetchFn: typeof fetch = fetch,
+): Promise<ServerBundleResult> {
+  return fetchBundlePath(base, place, 'api/bundles/latest', token, fetchFn);
+}
+
+/**
+ * Fetch bundle per hash (immutable di server): sesi Studio
+ * memaku bundleId sumbernya (fix Dot PR#37 loop3) supaya
+ * reload Play/Stop tidak pindah ke latest yang terbit selama
+ * Edit. ID bukan SHA-256 ditolak sebelum request; respons
+ * dengan bundleId beda dari yang diminta juga ditolak —
+ * fingerprint state edit tidak boleh diam-diam berubah.
+ */
+export async function fetchBundleById(
+  base: string,
+  place: string,
+  bundleId: string,
+  token?: string | null,
+  fetchFn: typeof fetch = fetch,
+): Promise<ServerBundleResult> {
+  if (!/^[a-f0-9]{64}$/.test(bundleId)) {
+    throw new Error(`bundleId tidak valid: "${bundleId}" bukan SHA-256`);
+  }
+  const result = await fetchBundlePath(
+    base, place, `api/bundles/${bundleId}`, token, fetchFn);
+  if (result.bundleId !== bundleId) {
+    throw new Error(
+      `bundle server mengembalikan bundleId ${result.bundleId ?? '(kosong)'} `
+      + `untuk pin ${bundleId}; sesi Studio dibatalkan supaya `
+      + 'state edit tidak menempel ke bundle lain');
+  }
+  return result;
 }
 
 /**

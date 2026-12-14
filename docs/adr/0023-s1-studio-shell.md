@@ -79,3 +79,29 @@ Rizky); save-back tetap S4, belum ada di S1.
   fingerprint-nya); state project lain utuh
   (`discardStudioProject`).
 - Tes 298/298.
+
+## Fix loop 3 (Dot PR#37, 89)
+
+- Pin fingerprint bundle sumber sepanjang sesi Studio:
+  menahan reload SSE (loop 2) tidak cukup karena Play/Stop
+  tetap reload dan fetch latest — bundle B yang terbit selama
+  Edit A mengubah fingerprint dan state edit A tidak
+  ter-restore. Sekarang bundleId sumber dipaku di URL
+  (`?bundleId=<sha256>`) sejak Studio dibuka (masuk Studio
+  memaku bundle yang sedang dimainkan; load Studio pertama
+  tanpa pin fetch latest lalu pin dipasang via replaceState).
+  Setiap reload sesi (Play, Stop, F5) fetch bundle by-id
+  immutable yang sama (`fetchBundleById`, respons bundleId
+  beda ditolak), bukan latest. SSE bundle baru tetap
+  notifikasi toolbar. Keluar Studio mencabut pin, player
+  fetch latest lagi. Player biasa mengabaikan pin; pin rusak
+  di Studio error jelas, tidak jatuh diam ke latest.
+- Tes regresi skenario Dot: Edit A -> SSE B (notify) -> Play
+  -> Stop -> state edit A ter-restore utuh; fetchBundleById
+  terhadap server asli + penolakan ID invalid/respons beda.
+- Batas jujur: pin hanya untuk bundle server (`?place=`);
+  bundle lokal `?bundle=` tidak punya by-id, file sumber yang
+  berubah di tengah sesi tetap mengubah fingerprint (state
+  lama tersimpan tapi tidak ter-restore). Bundle terpaku yang
+  terhapus dari cache server = error jelas, state edit tetap
+  di sessionStorage dan keluar Studio tetap bisa.

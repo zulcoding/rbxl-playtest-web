@@ -10,7 +10,8 @@ import {
   studioStorageKey,
 } from '../src/studio/persist';
 import {
-  studioBundleAction, studioBundleNotice,
+  studioBundleAction, studioBundleNotice, studioPinUrl,
+  studioPinnedBundleId, studioUnpinUrl,
 } from '../src/studio/hotReload';
 import {
   canDispatchGameplay, createSerialRefresh,
@@ -222,6 +223,67 @@ describe('S1 studio edit model (issue #21)', () => {
     expect(notice).toContain('bbb12345');
     expect(notice).toContain('ditahan selama Studio aktif');
     expect(notice).toContain('Keluar Studio');
+  });
+
+  it('pin bundle sesi: Edit A -> SSE B -> Play -> Stop, state A utuh', () => {
+    // Skenario Dot PR#37 loop3: bundle B terbit selama Edit A;
+    // reload Play/Stop tidak boleh fetch latest B (fingerprint
+    // berubah, state edit A tidak ter-restore).
+    const A = 'a'.repeat(64);
+    const B = 'b'.repeat(64);
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    };
+    const keyA = studioStorageKey('Desa', A);
+    // Edit di bundle A, pin terpasang di URL sesi.
+    const model = new StudioEditModel(bundle());
+    model.rename(COIN, 'Koin Edit A');
+    const editUrl = studioPinUrl(
+      'http://localhost/?place=Desa&studio=1', A);
+    expect(studioPinnedBundleId(
+      true, new URL(editUrl).searchParams.get('bundleId'))).toBe(A);
+    // SSE B tiba: notify saja, pin tetap A.
+    expect(studioBundleAction(true, A, B)).toBe('notify');
+    // Play: persist mode play, reload ke URL terpaku A —
+    // load berikutnya fetch by-id A, bukan latest B.
+    expect(saveStudioState(storage, keyA, {
+      version: 1, project: 'Desa', fingerprint: A,
+      mode: 'play', state: model.toState(),
+    })).toEqual({ ok: true });
+    const playUrl = studioPinUrl(editUrl, A);
+    const playPin = studioPinnedBundleId(
+      true, new URL(playUrl).searchParams.get('bundleId'));
+    expect(playPin).toBe(A);
+    const inPlay = loadStudioState(storage, keyA, 'Desa', playPin!);
+    expect(inPlay?.mode).toBe('play');
+    expect(StudioEditModel.fromState(inPlay!.state).byId(COIN)?.name)
+      .toBe('Koin Edit A');
+    // Stop: persist mode edit, reload tetap terpaku A, state
+    // edit A ter-restore persis.
+    expect(saveStudioState(storage, keyA, {
+      version: 1, project: 'Desa', fingerprint: A,
+      mode: 'edit', state: inPlay!.state,
+    })).toEqual({ ok: true });
+    const stopPin = studioPinnedBundleId(
+      true,
+      new URL(studioPinUrl(playUrl, A)).searchParams.get('bundleId'));
+    const backInEdit = loadStudioState(storage, keyA, 'Desa', stopPin!);
+    expect(backInEdit?.mode).toBe('edit');
+    expect(StudioEditModel.fromState(backInEdit!.state).byId(COIN)?.name)
+      .toBe('Koin Edit A');
+    // Keluar Studio mencabut pin: player fetch latest (B) lagi.
+    const exitUrl = studioUnpinUrl(
+      'http://localhost/?place=Desa&bundleId=' + A);
+    expect(new URL(exitUrl).searchParams.get('bundleId')).toBeNull();
+    // Player biasa mengabaikan pin; pin rusak di Studio error
+    // jelas, tidak diam-diam jatuh ke latest.
+    expect(studioPinnedBundleId(false, A)).toBeNull();
+    expect(studioPinnedBundleId(true, null)).toBeNull();
+    expect(() => studioPinnedBundleId(true, 'bukan-hash')).toThrow(
+      'tidak valid');
   });
 
   it('exit Studio discard hanya project ini, project lain utuh', () => {
