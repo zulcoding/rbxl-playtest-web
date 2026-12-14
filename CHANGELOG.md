@@ -7,6 +7,32 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- S1 studio shell (ADR-0023, issue #21): tombol Studio /
+  `?studio=1` membuka Explorer + Properties + toolbar
+  Edit/Play/Undo/Redo. Instance.new 16 kelas, duplikat subtree
+  (Ref internal remap, script tersalin), hapus subtree+script,
+  rename, Properties typed (Vector3/Color3/CFrame/Enum/UDim2),
+  undo/redo snapshot cap 50 + shortcut. Isolasi Edit/Play:
+  Edit tidak jalan script/bridge/HUD, Play deep clone lewat
+  reload, Stop balik Edit tanpa mutasi runtime; state edit di
+  sessionStorage, scene+collider dibangun ulang tiap edit.
+  Screenshot desktop+mobile CoinPad terpilih. Tes 292/292.
+  Fix loop 1 Dot PR#37: persist namespace project+fingerprint,
+  gagal simpan batalkan reload Play/Stop + error jelas; hapus
+  bersihkan Ref dangling jadi null (undo kembalikan); Edit
+  tutup konsol Luau + dispatch gameplay; refresh scene pulih
+  dari reject. Tes 296/296. Fix loop 2 Dot PR#37: hot-reload
+  SSE ditahan selama Studio aktif, bundle baru dinotifikasi di
+  toolbar (bukan reload yang membuang edit); keluar Studio =
+  discard eksplisit terkonfirmasi hanya state project ini,
+  project lain utuh. Tes 298/298. Fix loop 3 Dot PR#37:
+  bundleId sumber dipaku di URL sesi Studio (`?bundleId=`),
+  reload Play/Stop/F5 fetch bundle by-id immutable yang sama
+  bukan latest yang terbit selama Edit (state edit tidak lagi
+  yatim karena fingerprint pindah); keluar Studio mencabut
+  pin. Tes skenario Edit A -> SSE B -> Play -> Stop state A
+  utuh. Tes 300/300.
+
 - T12/T13 diagnostik (ADR-0022, issue #20): konsol Luau overlay
   (F2/tombol header/?console=1) berisi Output, input Luau
   server/client (awalan c:/s:), Missing API Telemetry tergrup

@@ -15,12 +15,27 @@ import { isFormTarget, routeConsoleKey } from './gui/keyboardRouting';
 import { bundleFingerprint } from './diagnostics/diagnostics';
 import type { PromptEntry } from './luau/DataModel';
 import {
+  fetchBundleById,
   fetchLatestBundle,
   hotReloadElapsedMs,
   subscribeBundleEvents,
   type HotReloadRecord,
 } from './bundle/serverBundle';
 import spikegameBundle from '../test/fixtures/spikegame-bundle.json';
+import { StudioEditModel } from './studio/editModel';
+import {
+  discardStudioProject, loadStudioState, saveStudioState,
+  studioStorageKey, type StudioPersistResult,
+} from './studio/persist';
+import {
+  isBundleId, studioBundleAction, studioBundleNotice,
+  studioPinUrl, studioPinnedBundleId, studioUnpinUrl,
+} from './studio/hotReload';
+import {
+  canDispatchGameplay, createSerialRefresh,
+  STUDIO_EDIT_DISPATCH_ERROR,
+} from './studio/refreshQueue';
+import { StudioShell } from './studio/StudioShell';
 
 /**
  * T11: player generik. Default bundle SpikeGame (demo T08–T10:
@@ -51,6 +66,41 @@ const applyDebug = () => {
   if (btn) btn.textContent = debugOn ? 'Debug: on (F3)' : 'Debug: off (F3)';
 };
 applyDebug();
+document.querySelector('#studioToggle')?.addEventListener('click', () => {
+  const url = new URL(location.href);
+  if (url.searchParams.get('studio') === '1') {
+    // Keluar Studio = discard eksplisit state project INI saja;
+    // state project lain utuh (fix Dot PR#37 loop2). Project
+    // aktif dicatat dataset saat studio init; fallback parameter
+    // URL / bundle default sebelum init selesai.
+    const project = document.body.dataset.studioProject
+      || url.searchParams.get('place')
+      || url.searchParams.get('bundle')
+      || 'SpikeGame';
+    if (!window.confirm(
+      `Keluar Studio dan buang state edit project "${project}"? `
+      + 'State project lain tidak disentuh.')) {
+      return;
+    }
+    url.searchParams.delete('studio');
+    discardStudioProject(
+      sessionStorage, Object.keys(sessionStorage), project);
+    // Keluar Studio mencabut pin bundle: player fetch latest
+    // lagi, termasuk bundle baru yang tertahan selama Edit.
+    location.href = studioUnpinUrl(url.toString());
+    return;
+  } else {
+    url.searchParams.set('studio', '1');
+    // Masuk Studio memaku bundle yang sedang dimainkan, jadi
+    // sesi Edit tidak balapan dengan latest yang terbit di
+    // antara klik dan load (fix Dot PR#37 loop3).
+    const currentId = document.body.dataset.bundleId;
+    if (isBundleId(currentId)) {
+      url.searchParams.set('bundleId', currentId!);
+    }
+  }
+  location.href = url.toString();
+});
 document.querySelector('#debugToggle')?.addEventListener('click', () => {
   debugOn = !debugOn;
   applyDebug();
@@ -94,24 +144,53 @@ try {
   // ?server=<base> bila server beda origin, default origin ini.
   // SSE hot-reload: source berubah -> bundle baru -> reload.
   const placeParam = params.get('place');
+  const studioOn = params.get('studio') === '1';
+  // Notifikasi bundle baru yang tertahan selama Studio aktif;
+  // shell dibuat sesudah bundle siap, jadi antre dulu di sini.
+  let studioShell: StudioShell | null = null;
+  let pendingStudioBundleNotice: string | null = null;
   let bundle: PlaytestBundle;
   if (bundleParam) {
     bundle = (await (await fetch(bundleParam)).json()) as PlaytestBundle;
   } else if (placeParam) {
     const serverBase = params.get('server') ?? location.origin;
     const token = params.get('token');
-    const latest = await fetchLatestBundle(serverBase, placeParam, token);
+    // Sesi Studio memaku bundleId sumber (?bundleId=): reload
+    // Play/Stop/F5 fetch bundle by-id yang sama, BUKAN latest
+    // yang mungkin terbit selama Edit (fix Dot PR#37 loop3).
+    // Load Studio pertama tanpa pin fetch latest lalu pin
+    // dipasang ke URL di bawah; player biasa selalu latest.
+    const pinnedId = studioPinnedBundleId(
+      studioOn, params.get('bundleId'));
+    const latest = pinnedId
+      ? await fetchBundleById(serverBase, placeParam, pinnedId, token)
+      : await fetchLatestBundle(serverBase, placeParam, token);
     bundle = latest.bundle;
     document.body.dataset.bundleId = latest.bundleId ?? '';
     document.body.dataset.place = placeParam;
+    if (studioOn && isBundleId(latest.bundleId)) {
+      document.body.dataset.studioPin = latest.bundleId!;
+      if (pinnedId !== latest.bundleId) {
+        history.replaceState(
+          null, '', studioPinUrl(location.href, latest.bundleId!));
+      }
+    }
     subscribeBundleEvents(serverBase, placeParam, token, (event) => {
-      if (event.bundleId && event.bundleId !== latest.bundleId) {
+      const action = studioBundleAction(
+        studioOn, latest.bundleId, event.bundleId);
+      if (action === 'notify') {
+        // Studio aktif: JANGAN reload (edit hilang diam);
+        // beri tahu bundle baru tersedia di toolbar + dataset.
+        pendingStudioBundleNotice = studioBundleNotice(event.bundleId!);
+        document.body.dataset.studioBundleUpdate = event.bundleId!;
+        studioShell?.setNotice(pendingStudioBundleNotice);
+      } else if (action === 'reload') {
         // T13: ukur edit->player-siap dari source-change di
         // server (debounce + exporter ikut terukur), bukan dari
         // SSE tiba. Record diikat place+bundleId tujuan.
         const record: HotReloadRecord = {
           place: placeParam,
-          bundleId: event.bundleId,
+          bundleId: event.bundleId!,
           sourceChangedAt: event.sourceChangedAt ?? null,
           serverNow: event.serverNow ?? null,
           receivedAt: Date.now(),
@@ -126,27 +205,75 @@ try {
   } else {
     bundle = spikegameBundle as unknown as PlaytestBundle;
   }
+  // S1 studio (?studio=1, issue #21): Edit/Play terpisah.
+  // Bundle edit + undo/redo disimpan sessionStorage; Play jalan
+  // di deep clone lewat reload, Stop reload balik ke Edit —
+  // mutasi runtime tidak pernah ditulis ke state Edit.
+  let studioMode: 'edit' | 'play' = 'edit';
+  let studioModel: StudioEditModel | null = null;
+  // Namespace persist per project + fingerprint bundle sumber:
+  // state edit project/konten lain tidak pernah ter-restore.
+  const studioProject = placeParam ?? bundleParam
+    ?? bundle.meta.gameName;
+  const studioFingerprint = studioOn
+    ? (document.body.dataset.bundleId
+      || await bundleFingerprint(bundle))
+    : '';
+  const studioKey = studioStorageKey(studioProject, studioFingerprint);
+  const persistStudio = (): StudioPersistResult => {
+    if (!studioModel) return { ok: true };
+    return saveStudioState(sessionStorage, studioKey, {
+      version: 1,
+      project: studioProject,
+      fingerprint: studioFingerprint,
+      mode: studioMode,
+      state: studioModel.toState(),
+    });
+  };
+  if (studioOn) {
+    const restored = loadStudioState(
+      sessionStorage, studioKey, studioProject, studioFingerprint);
+    if (restored) {
+      studioMode = restored.mode === 'play' ? 'play' : 'edit';
+      studioModel = StudioEditModel.fromState(restored.state);
+    } else {
+      studioModel = new StudioEditModel(bundle);
+    }
+    const selectParam = params.get('select');
+    if (selectParam) studioModel.select(selectParam);
+    bundle = studioMode === 'play'
+      ? studioModel.playBundle()
+      : structuredClone(studioModel.bundle);
+    document.body.dataset.studio = '1';
+    document.body.dataset.studioProject = studioProject;
+  }
+  const studioEditing = studioOn && studioMode === 'edit';
   const isSpikeGame = bundle.meta.gameName === 'SpikeGame';
   const report = await renderer.loadBundle(bundle);
   panelEl.textContent = 'bundle siap, membuat konteks Luau…';
-  const controller = renderer.enablePlayable(bundle);
+  let controller = renderer.enablePlayable(bundle);
+  if (studioEditing) renderer.setInputSuspended(true);
   const output: string[] = [];
   const contexts = await PlaytestContexts.create(bundle, {
     onOutput: (entry) => output.push(`[${entry.level}] ${entry.message}`),
   });
   const bridge = new WorldBridge(contexts, renderer, controller);
+  const dispatchAllowed = canDispatchGameplay(studioOn, studioMode);
   const hud = new DomHud(viewEl, {
     onButtonClick: (id) => {
+      if (!dispatchAllowed) return;
       void contexts.client.fireGuiClick(id);
     },
   });
   const promptOverlay = new PromptOverlay(viewEl, {
     onTrigger: (id) => {
+      if (!dispatchAllowed) return;
       // Bundle: server revalidasi dulu, client hanya bila lolos.
       // Runtime: hanya konteks pemilik (Dot PR#10 B1+B2).
       void dispatchPromptTrigger(contexts, id);
     },
     onHoldPhase: (id, phase) => {
+      if (!dispatchAllowed) return;
       void dispatchPromptPhase(contexts, id, phase);
     },
   });
@@ -180,9 +307,9 @@ try {
     heldUserKeys.clear();
   };
   const diagnostics = new DiagnosticsConsole(viewEl, {
-    initiallyOpen: params.get('console') === '1',
+    initiallyOpen: params.get('console') === '1' && dispatchAllowed,
     onOpenChange: (open) => {
-      renderer.setInputSuspended(open);
+      renderer.setInputSuspended(open || studioEditing);
       releaseActiveKeys();
     },
     getState: () => ({
@@ -193,11 +320,19 @@ try {
       hotReloadMs,
     }),
     runLuau: async (context, source) => {
+      if (!dispatchAllowed) {
+        throw new Error(STUDIO_EDIT_DISPATCH_ERROR);
+      }
       output.push(`[konsol:${context}] ${source}`);
       await contexts[context].run(source, `console-${context}`);
     },
   });
   document.querySelector('#consoleToggle')?.addEventListener('click', () => {
+    if (!dispatchAllowed) {
+      panelEl.textContent = STUDIO_EDIT_DISPATCH_ERROR;
+      document.body.dataset.studioError = STUDIO_EDIT_DISPATCH_ERROR;
+      return;
+    }
     diagnostics.toggle();
   });
   window.addEventListener('keydown', (event) => {
@@ -207,6 +342,12 @@ try {
       formTarget: isFormTarget(event.target),
       repeat: event.repeat,
     });
+    if (!dispatchAllowed
+      && (route.route === 'toggle-console'
+        || route.route === 'close-console')) {
+      event.preventDefault();
+      return;
+    }
     if (route.route === 'toggle-console') {
       event.preventDefault();
       diagnostics.toggle();
@@ -240,7 +381,7 @@ try {
       formTarget: isFormTarget(event.target),
       repeat: event.repeat,
     });
-    if (route.route !== 'game') return;
+    if (route.route !== 'game' || !dispatchAllowed) return;
     promptOverlay.keyDown(event.code, event.repeat);
     const keyName = keyNameFor(event.code);
     if (keyName && !event.repeat) {
@@ -264,6 +405,7 @@ try {
     promptOverlay.keyUp(event.code);
   });
   viewEl.addEventListener('pointerdown', (event) => {
+    if (!dispatchAllowed) return;
     void contexts.client.fireUserInput(
       'InputBegan', '',
       event.pointerType === 'touch' ? 'Touch' : 'MouseButton1',
@@ -271,6 +413,7 @@ try {
     );
   });
   viewEl.addEventListener('pointerup', (event) => {
+    if (!dispatchAllowed) return;
     void contexts.client.fireUserInput(
       'InputEnded', '',
       event.pointerType === 'touch' ? 'Touch' : 'MouseButton1',
@@ -321,6 +464,7 @@ try {
   // GUI Desa besar; tween HUD sedikit kurang halus = degradasi
   // kualitas yang diizinkan, state quest tetap akurat <=250ms).
   const refreshHud = () => {
+    if (studioEditing) return; // HUD game tidak tampil di Edit
     const wait = 250 - (performance.now() - lastHudRefresh);
     if (wait <= 0) {
       lastHudRefresh = performance.now();
@@ -337,9 +481,11 @@ try {
   window.addEventListener('resize', () => refreshHud());
   panelEl.textContent = 'konteks siap, sinkron avatar…';
   await bridge.syncInitial();
-  panelEl.textContent = 'menjalankan script bundle…';
-  await contexts.runBundleScripts();
-  if (isSpikeGame) {
+  panelEl.textContent = studioEditing
+    ? 'studio Edit: script tidak dijalankan'
+    : 'menjalankan script bundle…';
+  if (!studioEditing) await contexts.runBundleScripts();
+  if (isSpikeGame && !studioEditing) {
   // Demo world mutation dari server Luau: prompt -> tween pad.
   await contexts.server.run(
     `
@@ -443,7 +589,82 @@ try {
     't09-demo-client',
   );
   }
-  refreshHud();
+  if (studioOn && studioModel) {
+    let shell: StudioShell;
+    const enqueueRefresh = createSerialRefresh(
+      async (snapshot: PlaytestBundle) => {
+        controller = await renderer.refreshPlayable(snapshot);
+        renderer.setInputSuspended(studioEditing);
+        document.body.dataset.studioInstances =
+          String(snapshot.instances.length);
+        document.body.dataset.studioColliders =
+          String(controller.colliders.length);
+      },
+      (err) => {
+        // Refresh reject tidak meracuni edit berikutnya.
+        shell.setError('Refresh scene edit gagal: '
+          + (err instanceof Error ? err.message : String(err))
+          + ' — edit berikutnya mencoba lagi.');
+      },
+    );
+    const reloadIfPersisted = (mode: 'edit' | 'play') => {
+      studioMode = mode;
+      const result = persistStudio();
+      if (!result.ok) {
+        // Persist gagal: JANGAN reload, edit akan hilang.
+        studioMode = mode === 'play' ? 'edit' : 'play';
+        shell.setError(result.error);
+        return;
+      }
+      shell.setError(null);
+      // Reload Play/Stop tetap di bundle terpaku sesi ini:
+      // URL dipastikan membawa pin bundleId sumber, jadi load
+      // berikutnya fetch by-id yang sama walau latest server
+      // sudah pindah selama Edit (fix Dot PR#37 loop3).
+      const pin = document.body.dataset.studioPin;
+      if (pin && isBundleId(pin)) {
+        location.href = studioPinUrl(location.href, pin);
+      } else {
+        location.reload();
+      }
+    };
+    shell = new StudioShell(viewEl, studioModel, studioMode, {
+      onEdit: () => {
+        const result = persistStudio();
+        shell.setError(result.ok ? null : result.error);
+        void enqueueRefresh(structuredClone(studioModel!.bundle));
+      },
+      onPlay: () => reloadIfPersisted('play'),
+      onStop: () => reloadIfPersisted('edit'),
+    });
+    studioShell = shell;
+    if (pendingStudioBundleNotice) {
+      shell.setNotice(pendingStudioBundleNotice);
+    }
+    document.body.dataset.studioInstances =
+      String(studioModel.bundle.instances.length);
+    document.body.dataset.studioColliders =
+      String(controller.colliders.length);
+    if (studioEditing) {
+      window.addEventListener('keydown', (event) => {
+        if (isFormTarget(event.target)) return;
+        const mod = event.ctrlKey || event.metaKey;
+        if (mod && event.code === 'KeyZ' && !event.shiftKey) {
+          event.preventDefault();
+          if (studioModel!.undo()) shell.notifyEdit();
+        } else if ((mod && event.code === 'KeyY')
+          || (mod && event.shiftKey && event.code === 'KeyZ')) {
+          event.preventDefault();
+          if (studioModel!.redo()) shell.notifyEdit();
+        } else if (event.code === 'Delete' && studioModel!.selectedId) {
+          if (studioModel!.deleteInstance(studioModel!.selectedId)) {
+            shell.notifyEdit();
+          }
+        }
+      });
+    }
+  }
+  if (!studioEditing) refreshHud();
   window.__playtest = {
     state: () => renderer.playableState(),
     controller,
@@ -491,6 +712,9 @@ try {
   let frameInFlight = false;
   let accumulated = 0;
   renderer.externalFrame = (dt, input) => {
+    // Studio Edit: simulasi Luau/bridge tidak maju, state edit
+    // tidak dikotori runtime.
+    if (studioEditing) return;
     accumulated += dt;
     if (frameInFlight) return;
     frameInFlight = true;
@@ -545,6 +769,10 @@ try {
     // V7 anti-overlap: prompt quest ditempatkan dulu (menang),
     // billboard menghindari prompt + HUD layar; semua ter-clamp
     // tepi viewport, tidak saling menutupi.
+    if (studioEditing) {
+      document.body.dataset.fps = state.fps.toFixed(1);
+      return;
+    }
     const screenRects = hud.screenRects();
     const promptRects = promptOverlay.update(
       promptEntries, controller.position, renderer.activeCamera,

@@ -60,6 +60,7 @@ export class ProxyRenderer {
   private keys = new Set<string>();
   /** Konsol diagnostik terbuka: ketikan bukan input avatar. */
   private inputSuspended = false;
+  private playableListeners = false;
   private dragging: { id: number; x: number; y: number } | null = null;
   private lastTime = 0;
   private lastAnimElapsed = 0;
@@ -155,20 +156,44 @@ export class ProxyRenderer {
     this.camera.far = Math.max(800, skyRadius * 1.3);
     this.camera.updateProjectionMatrix();
 
-    window.addEventListener('keydown', this.onKeyDown);
-    window.addEventListener('keyup', this.onKeyUp);
-    window.addEventListener('blur', this.onBlur);
-    const canvas = this.renderer.domElement;
-    canvas.style.touchAction = 'none';
-    canvas.addEventListener('pointerdown', this.onPointerDown);
-    canvas.addEventListener('pointermove', this.onPointerMove);
-    canvas.addEventListener('pointerup', this.onPointerUp);
-    canvas.addEventListener('pointercancel', this.onPointerUp);
-    canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    if (!this.playableListeners) {
+      this.playableListeners = true;
+      window.addEventListener('keydown', this.onKeyDown);
+      window.addEventListener('keyup', this.onKeyUp);
+      window.addEventListener('blur', this.onBlur);
+      const canvas = this.renderer.domElement;
+      canvas.style.touchAction = 'none';
+      canvas.addEventListener('pointerdown', this.onPointerDown);
+      canvas.addEventListener('pointermove', this.onPointerMove);
+      canvas.addEventListener('pointerup', this.onPointerUp);
+      canvas.addEventListener('pointercancel', this.onPointerUp);
+      canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    }
 
     this.syncPlayable(0);
     this.renderOnce();
     return this.controller;
+  }
+
+  /**
+   * S1 studio Edit: bangun ulang scene + collider + avatar dari
+   * bundle edit sesudah operasi Explorer/Properties/undo. Kamera
+   * orbit dipertahankan; listener input tidak diduplikasi.
+   * Collider selalu dari bundle edit terkini — tidak ada collider
+   * basi dari state Play/edit sebelumnya.
+   */
+  async refreshPlayable(bundle: PlaytestBundle): Promise<CharacterController> {
+    const yaw = this.thirdPerson?.yaw;
+    const pitch = this.thirdPerson?.pitch;
+    await this.loadBundle(bundle);
+    const controller = this.enablePlayable(bundle);
+    if (yaw !== undefined && this.thirdPerson) this.thirdPerson.yaw = yaw;
+    if (pitch !== undefined && this.thirdPerson) {
+      this.thirdPerson.pitch = pitch;
+    }
+    this.syncPlayable(0);
+    this.renderOnce();
+    return controller;
   }
 
   private onKeyDown = (e: KeyboardEvent): void => {
