@@ -8,6 +8,7 @@ import { CharacterController, type CharacterInput } from '../character/controlle
 import { ThirdPersonCamera } from '../character/camera';
 import { animateCharacter, buildAvatar } from '../character/avatar';
 import { LIGHTING, type SceneLighting } from './lighting';
+import { isFormTarget } from '../gui/keyboardRouting';
 
 /**
  * WebGLRenderer host for the proxy scene (T04) + playable character
@@ -57,6 +58,8 @@ export class ProxyRenderer {
   externalFrame: ((dt: number, input: CharacterInput) => void) | null = null;
   private avatar: THREE.Group | null = null;
   private keys = new Set<string>();
+  /** Konsol diagnostik terbuka: ketikan bukan input avatar. */
+  private inputSuspended = false;
   private dragging: { id: number; x: number; y: number } | null = null;
   private lastTime = 0;
   private lastAnimElapsed = 0;
@@ -169,6 +172,11 @@ export class ProxyRenderer {
   }
 
   private onKeyDown = (e: KeyboardEvent): void => {
+    // Ketik di konsol/form bukan input avatar (WASD/Space di
+    // input Luau tidak jalan/lompat, Space tetap bisa diketik).
+    // Repeat tidak menghidupkan lagi tombol yang sudah dilepas
+    // saat konsol dibuka/ditutup atau fokus hilang.
+    if (this.inputSuspended || isFormTarget(e.target) || e.repeat) return;
     if (e.code === 'Space') e.preventDefault();
     this.keys.add(e.code);
   };
@@ -180,6 +188,17 @@ export class ProxyRenderer {
   private onBlur = (): void => {
     this.keys.clear();
   };
+
+  /** Lepas semua tombol avatar aktif (transisi konsol F2/Escape). */
+  releaseKeys(): void {
+    this.keys.clear();
+  }
+
+  /** Suspend input avatar selama konsol diagnostik terbuka. */
+  setInputSuspended(suspended: boolean): void {
+    this.inputSuspended = suspended;
+    if (suspended) this.keys.clear();
+  }
   private onPointerDown = (e: PointerEvent): void => {
     this.dragging = { id: e.pointerId, x: e.clientX, y: e.clientY };
     this.renderer.domElement.setPointerCapture(e.pointerId);

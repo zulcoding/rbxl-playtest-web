@@ -7,6 +7,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- T12/T13 diagnostik (ADR-0022, issue #20): konsol Luau overlay
+  (F2/tombol header/?console=1) berisi Output, input Luau
+  server/client (awalan c:/s:), Missing API Telemetry tergrup
+  per konteks+tier+api, script error, kebijakan degradasi
+  (kualitas boleh turun, bentuk tetap, tier tercatat), checklist
+  parity Studio PC 8 item tersimpan per bundleId
+  (docs/parity-gate.md), dan verdict hot-reload terukur
+  edit->siap gate <15 detik. Tes 282/282; screenshot konsol
+  SpikeGame telemetry kosong parity 0/8. Fix loop 1 Dot PR#36:
+  hot-reload dihitung dari timestamp source-change server
+  (SSE place+bundleId+sourceChangedAt+serverNow, koreksi beda
+  jam; tes exporter lambat 900ms), routing keyboard konsol
+  terpusat (F2/Escape dari input fokus, transisi melepas tombol
+  aktif avatar/prompt/UserInput, ketik WASD/Space/E tidak ke
+  game), parity bundle lokal diikat fingerprint SHA-256 konten
+  bukan gameName. Tes 286/286.
+
 - Server bundle (ADR-0021, issue #25): file source game di server,
   exporter Lune pra-run sebelum player main, bundle cache per
   content hash SHA-256/ETag (latest 304, by-id immutable), atomic

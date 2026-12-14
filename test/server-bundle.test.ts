@@ -269,6 +269,65 @@ describe('bundle server (issue #25)', () => {
     expect(second.bundleId).not.toBe(first.bundleId);
   });
 
+  it('watcher exporter lambat: SSE membawa timestamp source-change + place + bundleId', async () => {
+    const h = await start({
+      watch: true,
+      exporter: async (input, out) => {
+        const source = new TextDecoder().decode(readFileSync(input));
+        // Pipeline lambat: waktu exporter harus ikut terukur
+        // hot-reload, bukan hilang karena timestamp baru dicatat
+        // saat SSE tiba di client (P2-01 Dot PR#36).
+        await new Promise((r) => setTimeout(r, 900));
+        writeFileSync(out, bundleJson(`Desa-${source}`));
+      },
+    });
+    const first = await fetchLatestBundle(h.base, 'Desa');
+
+    const controller = new AbortController();
+    const stream = await fetch(`${h.base}/api/events?place=Desa`, {
+      signal: controller.signal,
+    });
+    const reader = stream.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const bundleEvent = (async () => {
+      while (!buffer.includes('event: bundle')) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+      }
+      const frame = buffer.split('\n\n')
+        .find((f) => f.includes('event: bundle'))!;
+      return JSON.parse(frame.split('\ndata: ')[1]!);
+    })();
+
+    const editedAt = Date.now();
+    writeFileSync(join(h.sourceDir, 'Desa.rbxl'), 'v2');
+    const event = await Promise.race([
+      bundleEvent,
+      new Promise((_, reject) => setTimeout(
+        () => reject(new Error('SSE bundle tidak datang')), 8000,
+      )),
+    ]) as {
+      place: string; bundleId: string;
+      sourceChangedAt: number; serverNow: number;
+    };
+    const receivedAt = Date.now();
+    controller.abort();
+
+    const latest = await fetchLatestBundle(h.base, 'Desa');
+    expect(latest.bundle.meta.gameName).toBe('Desa-v2');
+    expect(event.place).toBe('Desa');
+    expect(event.bundleId).toBe(latest.bundleId);
+    expect(event.bundleId).not.toBe(first.bundleId);
+    // Timestamp dari saat watcher melihat perubahan source,
+    // sebelum debounce + exporter 900ms.
+    expect(event.sourceChangedAt).toBeGreaterThanOrEqual(editedAt - 50);
+    expect(event.sourceChangedAt).toBeLessThan(editedAt + 500);
+    expect(receivedAt - event.sourceChangedAt).toBeGreaterThanOrEqual(850);
+    expect(event.serverNow).toBeGreaterThanOrEqual(event.sourceChangedAt + 850);
+  });
+
   it('watcher: source berubah saat build aktif -> build susulan ekspor versi baru', async () => {
     let releaseFirst!: () => void;
     const gate = new Promise<void>((r) => { releaseFirst = r; });

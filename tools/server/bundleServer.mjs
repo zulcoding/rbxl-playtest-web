@@ -138,10 +138,15 @@ export function createBundleServer(options) {
   });
 
   const inflight = new Map(); // place -> Promise<meta>
-  const followUp = new Set(); // place berubah selagi build aktif
+  // place -> sourceChangedAt paling awal yang belum ter-build
+  // (source berubah selagi build aktif).
+  const followUp = new Map();
   const latestCache = new Map(); // place -> meta
   const sseClients = new Map(); // place -> Set<res>
-  const watchTimers = new Map();
+  // place -> { timer, sourceChangedAt } debounce watcher;
+  // timestamp perubahan pertama dipertahankan supaya pipeline
+  // hot-reload terukur dari edit, bukan dari SSE tiba.
+  const watchPending = new Map();
   let watcher = null;
   let heartbeat = null;
 
@@ -254,7 +259,7 @@ export function createBundleServer(options) {
     for (const res of clients) res.write(frame);
   }
 
-  async function buildNow(place) {
+  async function buildNow(place, sourceChangedAt = null) {
     const { sourcePath } = await resolvePlace(place);
     const dir = placeCacheDir(place);
     await mkdir(dir, { recursive: true });
@@ -322,6 +327,9 @@ export function createBundleServer(options) {
         instances: bundle.instances.length,
         scripts: bundle.scripts.length,
         builtAt: new Date().toISOString(),
+        // Awal pipeline hot-reload (watcher melihat source
+        // berubah); null untuk build trigger/latest biasa.
+        sourceChangedAt,
       };
       const previous = await readLatestMeta(place);
       await atomicWrite(
@@ -331,7 +339,9 @@ export function createBundleServer(options) {
       latestCache.set(place, meta);
       logger(`build ${place} -> ${bundleId.slice(0, 12)} (${meta.bytes} byte)`);
       if (previous?.bundleId !== bundleId) {
-        broadcast(place, 'bundle', meta);
+        // serverNow: client mengoreksi beda jam server/client
+        // saat menghitung edit->ready dari sourceChangedAt.
+        broadcast(place, 'bundle', { ...meta, serverNow: Date.now() });
       }
       return meta;
     } catch (error) {
@@ -355,21 +365,29 @@ export function createBundleServer(options) {
    * selesai (sukses/gagal), tanpa menunggu edit berikutnya.
    * Trigger/latest biasa tetap coalesce ke build aktif.
    */
-  function build(place, { followUpIfBusy = false } = {}) {
+  function build(place, { followUpIfBusy = false, sourceChangedAt = null } = {}) {
     const current = inflight.get(place);
     if (current) {
-      if (followUpIfBusy) followUp.add(place);
+      if (followUpIfBusy) {
+        const pending = followUp.get(place);
+        followUp.set(place, pending == null
+          ? sourceChangedAt
+          : Math.min(pending, sourceChangedAt ?? pending));
+      }
       return current;
     }
     const promise = (async () => {
       try {
-        return await buildNow(place);
+        return await buildNow(place, sourceChangedAt);
       } finally {
         if (inflight.get(place) === promise) inflight.delete(place);
-        if (followUp.delete(place)) {
-          build(place).catch((error) => {
-            logger(`build susulan ${place} gagal: ${error.message}`);
-          });
+        if (followUp.has(place)) {
+          const followUpChangedAt = followUp.get(place);
+          followUp.delete(place);
+          build(place, { sourceChangedAt: followUpChangedAt })
+            .catch((error) => {
+              logger(`build susulan ${place} gagal: ${error.message}`);
+            });
         }
       }
     })();
@@ -574,7 +592,12 @@ export function createBundleServer(options) {
           // basi (restart) tidak diklaim sebagai versi terbaru —
           // build jalan dan event bundle menyusul ke client ini.
           const meta = await validatedLatest(place).catch(() => null);
-          res.write(`event: hello\ndata: ${JSON.stringify({ place, bundleId: meta?.bundleId ?? null })}\n\n`);
+          res.write(`event: hello\ndata: ${JSON.stringify({
+            place,
+            bundleId: meta?.bundleId ?? null,
+            sourceChangedAt: meta?.sourceChangedAt ?? null,
+            serverNow: Date.now(),
+          })}\n\n`);
           if (!meta) {
             build(place).catch((error) => {
               logger(`build hello ${place} gagal: ${error.message}`);
@@ -614,12 +637,19 @@ export function createBundleServer(options) {
       if (!PLACE_EXTS.includes(extname(name).toLowerCase())) return;
       const place = basename(name, extname(name));
       if (!PLACE_NAME_RE.test(place)) return;
-      clearTimeout(watchTimers.get(place));
-      watchTimers.set(place, setTimeout(() => {
-        build(place, { followUpIfBusy: true }).catch((error) => {
-          logger(`watch build ${place} gagal: ${error.message}`);
-        });
-      }, watchDebounceMs));
+      // Timestamp perubahan pertama dalam jendela debounce:
+      // awal pipeline hot-reload yang diukur client.
+      const pending = watchPending.get(place);
+      const sourceChangedAt = pending?.sourceChangedAt ?? Date.now();
+      clearTimeout(pending?.timer);
+      const timer = setTimeout(() => {
+        watchPending.delete(place);
+        build(place, { followUpIfBusy: true, sourceChangedAt })
+          .catch((error) => {
+            logger(`watch build ${place} gagal: ${error.message}`);
+          });
+      }, watchDebounceMs);
+      watchPending.set(place, { timer, sourceChangedAt });
     });
     watcher.on('error', (error) => logger(`watcher error: ${error.message}`));
   }
@@ -647,7 +677,7 @@ export function createBundleServer(options) {
     },
     async close() {
       clearInterval(heartbeat);
-      for (const timer of watchTimers.values()) clearTimeout(timer);
+      for (const pending of watchPending.values()) clearTimeout(pending.timer);
       watcher?.close();
       for (const clients of sseClients.values()) {
         for (const res of clients) res.end();

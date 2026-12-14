@@ -18,6 +18,50 @@ export interface ServerBundleResult {
 export interface BundleEvent {
   place: string;
   bundleId: string | null;
+  /**
+   * Epoch ms (jam server) saat watcher pertama melihat source
+   * berubah — awal pipeline hot-reload, sebelum debounce +
+   * exporter. Null untuk build trigger/latest biasa.
+   */
+  sourceChangedAt?: number | null;
+  /** Epoch ms jam server saat event dikirim (koreksi beda jam). */
+  serverNow?: number | null;
+}
+
+/** Catatan reload yang disimpan sebelum location.reload(). */
+export interface HotReloadRecord {
+  place: string;
+  bundleId: string;
+  sourceChangedAt: number | null;
+  serverNow: number | null;
+  /** Epoch ms jam client saat SSE diterima. */
+  receivedAt: number;
+}
+
+/**
+ * Elapsed edit->player-siap dari record hot-reload (fix loop1
+ * Dot PR#36 P2-01): dihitung dari source-change di server,
+ * jadi debounce + exporter lambat ikut terukur — bukan dari
+ * SSE tiba di client. Beda jam server/client dikoreksi lewat
+ * serverNow vs receivedAt. Record untuk place/bundle lain atau
+ * tanpa timestamp source-change tidak diklaim (null).
+ */
+export function hotReloadElapsedMs(
+  record: HotReloadRecord,
+  current: { place: string; bundleId: string; now: number },
+): number | null {
+  if (record.place !== current.place
+    || record.bundleId !== current.bundleId
+    || typeof record.sourceChangedAt !== 'number'
+    || !Number.isFinite(record.sourceChangedAt)) {
+    return null;
+  }
+  const clockOffset = typeof record.serverNow === 'number'
+    && Number.isFinite(record.serverNow)
+    ? record.serverNow - record.receivedAt
+    : 0;
+  const elapsed = current.now - (record.sourceChangedAt - clockOffset);
+  return elapsed >= 0 ? elapsed : null;
 }
 
 function apiUrl(base: string, path: string, place: string): string {

@@ -9,11 +9,16 @@ import {
 import { WorldBridge } from './luau/WorldBridge';
 import { DomHud } from './gui/DomHud';
 import { PromptOverlay } from './gui/PromptOverlay';
+import { DiagnosticsConsole } from './gui/DiagnosticsConsole';
 import { isDebugToggleKey, parseDebugParam } from './gui/debugToggle';
+import { isFormTarget, routeConsoleKey } from './gui/keyboardRouting';
+import { bundleFingerprint } from './diagnostics/diagnostics';
 import type { PromptEntry } from './luau/DataModel';
 import {
   fetchLatestBundle,
+  hotReloadElapsedMs,
   subscribeBundleEvents,
+  type HotReloadRecord,
 } from './bundle/serverBundle';
 import spikegameBundle from '../test/fixtures/spikegame-bundle.json';
 
@@ -51,6 +56,7 @@ document.querySelector('#debugToggle')?.addEventListener('click', () => {
   applyDebug();
 });
 window.addEventListener('keydown', (event) => {
+  if (isFormTarget(event.target)) return;
   if (isDebugToggleKey(event.code)) {
     event.preventDefault();
     debugOn = !debugOn;
@@ -74,6 +80,7 @@ declare global {
       snapshotPng?: () => string;
       hud?: DomHud;
       prompts?: PromptOverlay;
+      diagnostics?: DiagnosticsConsole;
     };
   }
 }
@@ -99,6 +106,20 @@ try {
     document.body.dataset.place = placeParam;
     subscribeBundleEvents(serverBase, placeParam, token, (event) => {
       if (event.bundleId && event.bundleId !== latest.bundleId) {
+        // T13: ukur edit->player-siap dari source-change di
+        // server (debounce + exporter ikut terukur), bukan dari
+        // SSE tiba. Record diikat place+bundleId tujuan.
+        const record: HotReloadRecord = {
+          place: placeParam,
+          bundleId: event.bundleId,
+          sourceChangedAt: event.sourceChangedAt ?? null,
+          serverNow: event.serverNow ?? null,
+          receivedAt: Date.now(),
+        };
+        try {
+          sessionStorage.setItem(
+            'roplay:reloadStart', JSON.stringify(record));
+        } catch { /* abaikan */ }
         location.reload();
       }
     }, EventSource, latest.bundleId);
@@ -129,6 +150,71 @@ try {
       void dispatchPromptPhase(contexts, id, phase);
     },
   });
+  // T12/T13 konsol diagnostik: F2/tombol header/?console=1.
+  let hotReloadMs: number | null = null;
+  let reloadRecord: HotReloadRecord | null = null;
+  try {
+    const raw = sessionStorage.getItem('roplay:reloadStart');
+    if (raw) {
+      sessionStorage.removeItem('roplay:reloadStart');
+      reloadRecord = JSON.parse(raw) as HotReloadRecord;
+    }
+  } catch { /* record rusak/format lama: tidak diklaim */ }
+  // Parity checklist diikat konten: bundleId server (hash isi)
+  // atau fingerprint SHA-256 bundle lokal — bukan gameName,
+  // konten berubah nama sama mulai checklist baru (P2-03).
+  const parityBundleId = document.body.dataset.bundleId
+    || await bundleFingerprint(bundle);
+  document.body.dataset.parityBundleId = parityBundleId;
+  // Tombol UserInput yang sedang ditahan; dilepas saat konsol
+  // buka/tutup supaya tidak ada InputBegan tanpa InputEnded dan
+  // avatar/prompt tidak macet oleh keyup yang tertelan fokus.
+  const heldUserKeys = new Map<string, string>(); // code -> keyName
+  const releaseActiveKeys = () => {
+    renderer.releaseKeys();
+    promptOverlay.blur();
+    for (const keyName of heldUserKeys.values()) {
+      void contexts.client.fireUserInput(
+        'InputEnded', keyName, 'Keyboard', 0, 0);
+    }
+    heldUserKeys.clear();
+  };
+  const diagnostics = new DiagnosticsConsole(viewEl, {
+    initiallyOpen: params.get('console') === '1',
+    onOpenChange: (open) => {
+      renderer.setInputSuspended(open);
+      releaseActiveKeys();
+    },
+    getState: () => ({
+      output,
+      telemetry: contexts.telemetry(),
+      scriptErrors: contexts.scriptErrors(),
+      bundleId: parityBundleId,
+      hotReloadMs,
+    }),
+    runLuau: async (context, source) => {
+      output.push(`[konsol:${context}] ${source}`);
+      await contexts[context].run(source, `console-${context}`);
+    },
+  });
+  document.querySelector('#consoleToggle')?.addEventListener('click', () => {
+    diagnostics.toggle();
+  });
+  window.addEventListener('keydown', (event) => {
+    const route = routeConsoleKey({
+      code: event.code,
+      consoleOpen: diagnostics.isOpen,
+      formTarget: isFormTarget(event.target),
+      repeat: event.repeat,
+    });
+    if (route.route === 'toggle-console') {
+      event.preventDefault();
+      diagnostics.toggle();
+    } else if (route.route === 'close-console') {
+      event.preventDefault();
+      diagnostics.close();
+    }
+  });
   // UserInputService (T11): input fisik host -> sinyal Luau client.
   const keyNameFor = (code: string): string => {
     if (/^Key[A-Z]$/.test(code)) return code.slice(3);
@@ -147,18 +233,35 @@ try {
     return map[code] ?? '';
   };
   window.addEventListener('keydown', (event) => {
+    // Routing konsol: ketikan konsol/form bukan input game.
+    const route = routeConsoleKey({
+      code: event.code,
+      consoleOpen: diagnostics.isOpen,
+      formTarget: isFormTarget(event.target),
+      repeat: event.repeat,
+    });
+    if (route.route !== 'game') return;
     promptOverlay.keyDown(event.code, event.repeat);
     const keyName = keyNameFor(event.code);
     if (keyName && !event.repeat) {
+      heldUserKeys.set(event.code, keyName);
       void contexts.client.fireUserInput('InputBegan', keyName, 'Keyboard', 0, 0);
     }
   });
   window.addEventListener('keyup', (event) => {
-    promptOverlay.keyUp(event.code);
-    const keyName = keyNameFor(event.code);
-    if (keyName) {
-      void contexts.client.fireUserInput('InputEnded', keyName, 'Keyboard', 0, 0);
+    // Keyup selalu melepas tombol yang tercatat ditahan, walau
+    // fokus sudah pindah ke konsol/form; tombol yang tidak
+    // tercatat (ditekan di konsol) tidak menghasilkan InputEnded
+    // yatim.
+    const held = heldUserKeys.get(event.code);
+    if (held) {
+      heldUserKeys.delete(event.code);
+      promptOverlay.keyUp(event.code);
+      void contexts.client.fireUserInput('InputEnded', held, 'Keyboard', 0, 0);
+      return;
     }
+    if (diagnostics.isOpen || isFormTarget(event.target)) return;
+    promptOverlay.keyUp(event.code);
   });
   viewEl.addEventListener('pointerdown', (event) => {
     void contexts.client.fireUserInput(
@@ -174,7 +277,7 @@ try {
       event.clientX, event.clientY,
     );
   });
-  window.addEventListener('blur', () => promptOverlay.blur());
+  window.addEventListener('blur', () => releaseActiveKeys());
   let promptEntries: PromptEntry[] = [];
   let hudRefreshQueued = false;
   let hudRefreshAgain = false;
@@ -349,6 +452,7 @@ try {
     contexts,
     hud,
     prompts: promptOverlay,
+    diagnostics,
     scoreText: async () => {
       const snapshot = await contexts.client.guiSnapshot();
       const find = (nodes: typeof snapshot.screen): string => {
@@ -472,6 +576,16 @@ try {
   };
   panelEl.textContent = [...header, scoreLine].join('\n');
   renderer.start();
+  if (reloadRecord && placeParam) {
+    hotReloadMs = hotReloadElapsedMs(reloadRecord, {
+      place: placeParam,
+      bundleId: document.body.dataset.bundleId ?? '',
+      now: Date.now(),
+    });
+    if (hotReloadMs !== null) {
+      document.body.dataset.hotReloadMs = String(hotReloadMs);
+    }
+  }
   document.body.dataset.ready = '1';
 } catch (err) {
   panelEl.textContent = `ERROR: ${err instanceof Error ? err.message : String(err)}`;
