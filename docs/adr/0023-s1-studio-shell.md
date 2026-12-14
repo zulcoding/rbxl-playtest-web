@@ -23,8 +23,7 @@ Rizky); save-back tetap S4, belum ada di S1.
   game tidak tampil. Play = deep clone bundle edit lewat reload
   halaman; Stop = reload balik Edit. State Edit + undo/redo +
   seleksi di sessionStorage; mutasi runtime Play tidak pernah
-  ditulis balik. Bundle edit raksasa yang gagal sessionStorage
-  tetap jalan sesi berjalan (persist best-effort).
+  ditulis balik.
 - Sesudah operasi edit, scene + collider dibangun ulang dari
   bundle edit (`ProxyRenderer.refreshPlayable`, kamera orbit
   dipertahankan, listener tidak diduplikasi) — collider tidak
@@ -43,3 +42,23 @@ Rizky); save-back tetap S4, belum ada di S1.
   Explorer CoinPad terpilih, Properties/Attributes terbaca,
   HUD game tidak tampil di Edit. FPS GPU laptop ≥60 masih
   belum terverifikasi.
+
+## Fix loop 1 (Dot PR#37, 78)
+
+- Persist di-namespace `roplay:studio:<project>:<fingerprint>`
+  (project = place/bundle/gameName, fingerprint SHA-256 bundle
+  sumber / bundleId server); restore hanya bila project +
+  fingerprint persis sama. Persist gagal (quota) = error jelas
+  di toolbar dan reload Play/Stop **dibatalkan** supaya edit
+  tidak hilang diam (`src/studio/persist.ts`).
+- Hapus instance membersihkan Ref dangling dari instance tersisa
+  jadi `null` (properties + attributes, rekursif); bundle edit
+  tetap valid semantik, undo mengembalikan Ref asli.
+- Mode Edit menutup batas dispatch: konsol Luau (tombol/F2/
+  `?console=1`/runLuau) dan dispatch gameplay (klik HUD,
+  prompt trigger/hold, UserInput keyboard/pointer) nonaktif
+  sampai Play (`canDispatchGameplay`).
+- Refresh scene Edit serial yang pulih dari reject
+  (`createSerialRefresh`): gagal dilaporkan di toolbar, edit
+  berikutnya tetap refresh.
+- Tes 296/296; screenshot Edit CoinPad terpilih sesudah fix.

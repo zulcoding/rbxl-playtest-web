@@ -21,7 +21,15 @@ import {
   type HotReloadRecord,
 } from './bundle/serverBundle';
 import spikegameBundle from '../test/fixtures/spikegame-bundle.json';
-import { StudioEditModel, type StudioState } from './studio/editModel';
+import { StudioEditModel } from './studio/editModel';
+import {
+  loadStudioState, saveStudioState, studioStorageKey,
+  STUDIO_STORAGE_PREFIX, type StudioPersistResult,
+} from './studio/persist';
+import {
+  canDispatchGameplay, createSerialRefresh,
+  STUDIO_EDIT_DISPATCH_ERROR,
+} from './studio/refreshQueue';
 import { StudioShell } from './studio/StudioShell';
 
 /**
@@ -57,7 +65,11 @@ document.querySelector('#studioToggle')?.addEventListener('click', () => {
   const url = new URL(location.href);
   if (url.searchParams.get('studio') === '1') {
     url.searchParams.delete('studio');
-    sessionStorage.removeItem('roplay:studio');
+    for (const key of Object.keys(sessionStorage)) {
+      if (key.startsWith(STUDIO_STORAGE_PREFIX)) {
+        sessionStorage.removeItem(key);
+      }
+    }
   } else {
     url.searchParams.set('studio', '1');
   }
@@ -145,21 +157,29 @@ try {
   const studioOn = params.get('studio') === '1';
   let studioMode: 'edit' | 'play' = 'edit';
   let studioModel: StudioEditModel | null = null;
-  const persistStudio = () => {
-    if (!studioModel) return;
-    try {
-      sessionStorage.setItem('roplay:studio', JSON.stringify({
-        mode: studioMode, state: studioModel.toState(),
-      }));
-    } catch { /* bundle raksasa: studio tetap jalan sesi ini */ }
+  // Namespace persist per project + fingerprint bundle sumber:
+  // state edit project/konten lain tidak pernah ter-restore.
+  const studioProject = placeParam ?? bundleParam
+    ?? bundle.meta.gameName;
+  const studioFingerprint = studioOn
+    ? (document.body.dataset.bundleId
+      || await bundleFingerprint(bundle))
+    : '';
+  const studioKey = studioStorageKey(studioProject, studioFingerprint);
+  const persistStudio = (): StudioPersistResult => {
+    if (!studioModel) return { ok: true };
+    return saveStudioState(sessionStorage, studioKey, {
+      version: 1,
+      project: studioProject,
+      fingerprint: studioFingerprint,
+      mode: studioMode,
+      state: studioModel.toState(),
+    });
   };
   if (studioOn) {
-    let restored: { mode: 'edit' | 'play'; state: StudioState } | null = null;
-    try {
-      const raw = sessionStorage.getItem('roplay:studio');
-      if (raw) restored = JSON.parse(raw);
-    } catch { restored = null; }
-    if (restored?.state?.bundle?.instances) {
+    const restored = loadStudioState(
+      sessionStorage, studioKey, studioProject, studioFingerprint);
+    if (restored) {
       studioMode = restored.mode === 'play' ? 'play' : 'edit';
       studioModel = StudioEditModel.fromState(restored.state);
     } else {
@@ -171,6 +191,7 @@ try {
       ? studioModel.playBundle()
       : structuredClone(studioModel.bundle);
     document.body.dataset.studio = '1';
+    document.body.dataset.studioProject = studioProject;
   }
   const studioEditing = studioOn && studioMode === 'edit';
   const isSpikeGame = bundle.meta.gameName === 'SpikeGame';
@@ -183,18 +204,22 @@ try {
     onOutput: (entry) => output.push(`[${entry.level}] ${entry.message}`),
   });
   const bridge = new WorldBridge(contexts, renderer, controller);
+  const dispatchAllowed = canDispatchGameplay(studioOn, studioMode);
   const hud = new DomHud(viewEl, {
     onButtonClick: (id) => {
+      if (!dispatchAllowed) return;
       void contexts.client.fireGuiClick(id);
     },
   });
   const promptOverlay = new PromptOverlay(viewEl, {
     onTrigger: (id) => {
+      if (!dispatchAllowed) return;
       // Bundle: server revalidasi dulu, client hanya bila lolos.
       // Runtime: hanya konteks pemilik (Dot PR#10 B1+B2).
       void dispatchPromptTrigger(contexts, id);
     },
     onHoldPhase: (id, phase) => {
+      if (!dispatchAllowed) return;
       void dispatchPromptPhase(contexts, id, phase);
     },
   });
@@ -228,7 +253,7 @@ try {
     heldUserKeys.clear();
   };
   const diagnostics = new DiagnosticsConsole(viewEl, {
-    initiallyOpen: params.get('console') === '1',
+    initiallyOpen: params.get('console') === '1' && dispatchAllowed,
     onOpenChange: (open) => {
       renderer.setInputSuspended(open || studioEditing);
       releaseActiveKeys();
@@ -241,11 +266,19 @@ try {
       hotReloadMs,
     }),
     runLuau: async (context, source) => {
+      if (!dispatchAllowed) {
+        throw new Error(STUDIO_EDIT_DISPATCH_ERROR);
+      }
       output.push(`[konsol:${context}] ${source}`);
       await contexts[context].run(source, `console-${context}`);
     },
   });
   document.querySelector('#consoleToggle')?.addEventListener('click', () => {
+    if (!dispatchAllowed) {
+      panelEl.textContent = STUDIO_EDIT_DISPATCH_ERROR;
+      document.body.dataset.studioError = STUDIO_EDIT_DISPATCH_ERROR;
+      return;
+    }
     diagnostics.toggle();
   });
   window.addEventListener('keydown', (event) => {
@@ -255,6 +288,12 @@ try {
       formTarget: isFormTarget(event.target),
       repeat: event.repeat,
     });
+    if (!dispatchAllowed
+      && (route.route === 'toggle-console'
+        || route.route === 'close-console')) {
+      event.preventDefault();
+      return;
+    }
     if (route.route === 'toggle-console') {
       event.preventDefault();
       diagnostics.toggle();
@@ -288,7 +327,7 @@ try {
       formTarget: isFormTarget(event.target),
       repeat: event.repeat,
     });
-    if (route.route !== 'game') return;
+    if (route.route !== 'game' || !dispatchAllowed) return;
     promptOverlay.keyDown(event.code, event.repeat);
     const keyName = keyNameFor(event.code);
     if (keyName && !event.repeat) {
@@ -312,6 +351,7 @@ try {
     promptOverlay.keyUp(event.code);
   });
   viewEl.addEventListener('pointerdown', (event) => {
+    if (!dispatchAllowed) return;
     void contexts.client.fireUserInput(
       'InputBegan', '',
       event.pointerType === 'touch' ? 'Touch' : 'MouseButton1',
@@ -319,6 +359,7 @@ try {
     );
   });
   viewEl.addEventListener('pointerup', (event) => {
+    if (!dispatchAllowed) return;
     void contexts.client.fireUserInput(
       'InputEnded', '',
       event.pointerType === 'touch' ? 'Touch' : 'MouseButton1',
@@ -495,30 +536,43 @@ try {
   );
   }
   if (studioOn && studioModel) {
-    let editRefresh: Promise<void> = Promise.resolve();
-    const shell = new StudioShell(viewEl, studioModel, studioMode, {
+    let shell: StudioShell;
+    const enqueueRefresh = createSerialRefresh(
+      async (snapshot: PlaytestBundle) => {
+        controller = await renderer.refreshPlayable(snapshot);
+        renderer.setInputSuspended(studioEditing);
+        document.body.dataset.studioInstances =
+          String(snapshot.instances.length);
+        document.body.dataset.studioColliders =
+          String(controller.colliders.length);
+      },
+      (err) => {
+        // Refresh reject tidak meracuni edit berikutnya.
+        shell.setError('Refresh scene edit gagal: '
+          + (err instanceof Error ? err.message : String(err))
+          + ' — edit berikutnya mencoba lagi.');
+      },
+    );
+    const reloadIfPersisted = (mode: 'edit' | 'play') => {
+      studioMode = mode;
+      const result = persistStudio();
+      if (!result.ok) {
+        // Persist gagal: JANGAN reload, edit akan hilang.
+        studioMode = mode === 'play' ? 'edit' : 'play';
+        shell.setError(result.error);
+        return;
+      }
+      shell.setError(null);
+      location.reload();
+    };
+    shell = new StudioShell(viewEl, studioModel, studioMode, {
       onEdit: () => {
-        persistStudio();
-        const snapshot = structuredClone(studioModel!.bundle);
-        editRefresh = editRefresh.then(async () => {
-          controller = await renderer.refreshPlayable(snapshot);
-          renderer.setInputSuspended(true);
-          document.body.dataset.studioInstances =
-            String(snapshot.instances.length);
-          document.body.dataset.studioColliders =
-            String(controller.colliders.length);
-        });
+        const result = persistStudio();
+        shell.setError(result.ok ? null : result.error);
+        void enqueueRefresh(structuredClone(studioModel!.bundle));
       },
-      onPlay: () => {
-        studioMode = 'play';
-        persistStudio();
-        location.reload();
-      },
-      onStop: () => {
-        studioMode = 'edit';
-        persistStudio();
-        location.reload();
-      },
+      onPlay: () => reloadIfPersisted('play'),
+      onStop: () => reloadIfPersisted('edit'),
     });
     document.body.dataset.studioInstances =
       String(studioModel.bundle.instances.length);

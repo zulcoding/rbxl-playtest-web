@@ -60,6 +60,14 @@ export class StudioShell {
   private explorerEl: HTMLDivElement;
   private propsEl: HTMLDivElement;
   private barEl: HTMLDivElement;
+  private errorMessage: string | null = null;
+
+  /** Error jelas di toolbar (mis. persist gagal, reload batal). */
+  setError(message: string | null): void {
+    this.errorMessage = message;
+    document.body.dataset.studioError = message ?? '';
+    this.renderBar();
+  }
 
   constructor(
     container: HTMLElement,
@@ -132,6 +140,13 @@ export class StudioShell {
     } else {
       this.barEl.appendChild(
         this.button('■ Stop', () => this.callbacks.onStop()));
+    }
+    if (this.errorMessage) {
+      const err = document.createElement('span');
+      err.className = 'studio-error';
+      err.setAttribute('role', 'alert');
+      err.textContent = this.errorMessage;
+      this.barEl.appendChild(err);
     }
   }
 

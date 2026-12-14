@@ -5,6 +5,12 @@ import {
   parsePropertyInput,
 } from '../src/studio/editModel';
 import { validateBundleSemantics } from '../src/bundle/validateBundle';
+import {
+  loadStudioState, saveStudioState, studioStorageKey,
+} from '../src/studio/persist';
+import {
+  canDispatchGameplay, createSerialRefresh,
+} from '../src/studio/refreshQueue';
 import type { PlaytestBundle } from '../src/bundle/validateBundle';
 import spikegame from './fixtures/spikegame-bundle.json';
 
@@ -134,5 +140,90 @@ describe('S1 studio edit model (issue #21)', () => {
     expect(formatPropertyValue(
       { $type: 'Color3', value: [1, 0.7490196, 0.1019607] }))
       .toBe('1, 0.749, 0.102');
+  });
+
+  it('hapus bersihkan Ref dangling jadi null, undo kembalikan Ref', () => {
+    const model = new StudioEditModel(bundle());
+    const board = 'game/workspace/signpost/signboard';
+    // Ref dari luar subtree (CoinPad) ke SignBoard.
+    model.setProperty(COIN, 'LinkedBoard', { $type: 'Ref', value: board });
+    expect(model.deleteInstance(board)).toBe(true);
+    expect(model.byId(COIN)?.properties?.LinkedBoard)
+      .toEqual({ $type: 'Ref', value: null });
+    expect(validateBundleSemantics(model.bundle)).toEqual([]);
+    expect(model.undo()).toBe(true);
+    expect(model.byId(COIN)?.properties?.LinkedBoard)
+      .toEqual({ $type: 'Ref', value: board });
+    expect(model.byId(board)).toBeDefined();
+    expect(validateBundleSemantics(model.bundle)).toEqual([]);
+    // Hapus induk yang di-Ref dari luar subtree juga bersih.
+    model.setProperty(COIN, 'LinkedSign', { $type: 'Ref', value: SIGN });
+    expect(model.deleteInstance(SIGN)).toBe(true);
+    expect(model.byId(COIN)?.properties?.LinkedSign)
+      .toEqual({ $type: 'Ref', value: null });
+    expect(validateBundleSemantics(model.bundle)).toEqual([]);
+  });
+
+  it('persist namespace project+fingerprint, gagal = error jelas', () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    };
+    const model = new StudioEditModel(bundle());
+    const keyA = studioStorageKey('Desa', 'fp-a');
+    const keyB = studioStorageKey('Mancing', 'fp-a');
+    const keyA2 = studioStorageKey('Desa', 'fp-b');
+    expect(keyA).not.toBe(keyB);
+    expect(keyA).not.toBe(keyA2);
+    expect(saveStudioState(storage, keyA, {
+      version: 1, project: 'Desa', fingerprint: 'fp-a',
+      mode: 'edit', state: model.toState(),
+    })).toEqual({ ok: true });
+    expect(loadStudioState(storage, keyA, 'Desa', 'fp-a')?.project)
+      .toBe('Desa');
+    // Project/fingerprint lain tidak ter-restore dari kunci sama.
+    expect(loadStudioState(storage, keyA, 'Mancing', 'fp-a')).toBeNull();
+    expect(loadStudioState(storage, keyA, 'Desa', 'fp-b')).toBeNull();
+    expect(loadStudioState(storage, keyB, 'Mancing', 'fp-a')).toBeNull();
+    // Quota gagal: ok=false + pesan, pemanggil batalkan reload.
+    const full = {
+      ...storage,
+      setItem: () => { throw new Error('QuotaExceededError'); },
+    };
+    const failed = saveStudioState(full, keyA, {
+      version: 1, project: 'Desa', fingerprint: 'fp-a',
+      mode: 'play', state: model.toState(),
+    });
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) {
+      expect(failed.error).toContain('dibatalkan');
+      expect(failed.error).toContain('QuotaExceededError');
+    }
+  });
+
+  it('Edit: dispatch gameplay/konsol ditutup, Play/player terbuka', () => {
+    expect(canDispatchGameplay(true, 'edit')).toBe(false);
+    expect(canDispatchGameplay(true, 'play')).toBe(true);
+    expect(canDispatchGameplay(false, 'edit')).toBe(true);
+  });
+
+  it('refresh reject pulih: edit berikutnya tetap refresh', async () => {
+    const seen: number[] = [];
+    const errors: string[] = [];
+    let failFirst = true;
+    const enqueue = createSerialRefresh<number>(
+      async (n) => {
+        if (failFirst) { failFirst = false; throw new Error('boom'); }
+        seen.push(n);
+      },
+      (err) => errors.push(err instanceof Error ? err.message : '?'),
+    );
+    await enqueue(1);
+    await enqueue(2);
+    await enqueue(3);
+    expect(errors).toEqual(['boom']);
+    expect(seen).toEqual([2, 3]);
   });
 });

@@ -17,6 +17,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reload, Stop balik Edit tanpa mutasi runtime; state edit di
   sessionStorage, scene+collider dibangun ulang tiap edit.
   Screenshot desktop+mobile CoinPad terpilih. Tes 292/292.
+  Fix loop 1 Dot PR#37: persist namespace project+fingerprint,
+  gagal simpan batalkan reload Play/Stop + error jelas; hapus
+  bersihkan Ref dangling jadi null (undo kembalikan); Edit
+  tutup konsol Luau + dispatch gameplay; refresh scene pulih
+  dari reject. Tes 296/296.
 
 - T12/T13 diagnostik (ADR-0022, issue #20): konsol Luau overlay
   (F2/tombol header/?console=1) berisi Output, input Luau

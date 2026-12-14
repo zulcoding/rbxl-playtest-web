@@ -210,6 +210,32 @@ export class StudioEditModel {
       .filter((i) => !doomed.has(i.id));
     this.bundle.scripts = this.bundle.scripts
       .filter((s) => !doomed.has(s.instanceId));
+    // Ref dari instance yang tersisa ke subtree terhapus
+    // dibersihkan jadi null (bukan dangling): bundle edit tetap
+    // valid semantik; undo snapshot mengembalikan Ref asli.
+    const cleanRefs = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(cleanRefs);
+      if (value && typeof value === 'object') {
+        const rec = value as Record<string, unknown>;
+        if (rec.$type === 'Ref' && typeof rec.value === 'string'
+          && doomed.has(rec.value)) {
+          return { ...rec, value: null };
+        }
+        return Object.fromEntries(
+          Object.entries(rec).map(([k, v]) => [k, cleanRefs(v)]));
+      }
+      return value;
+    };
+    for (const inst of this.bundle.instances) {
+      if (inst.properties) {
+        inst.properties = cleanRefs(inst.properties) as
+          Record<string, unknown>;
+      }
+      if (inst.attributes) {
+        inst.attributes = cleanRefs(inst.attributes) as
+          Record<string, unknown>;
+      }
+    }
     if (this.selectedId && doomed.has(this.selectedId)) {
       this.selectedId = target.parentId;
     }
