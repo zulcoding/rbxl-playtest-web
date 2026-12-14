@@ -22,10 +22,13 @@ export const FREECAM_MAX_FOV = 120;
 
 function parseVec3(raw: string | null): [number, number, number] | null {
   if (!raw) return null;
-  const parts = raw.split(',').map((p) => Number(p.trim()));
-  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
-    return null;
-  }
+  const fields = raw.split(',').map((p) => p.trim());
+  // Komponen kosong/spasi ditolak: Number('') dan Number(' ')
+  // sama-sama 0, jadi cam=1,,3 dulu diam-diam jadi [1,0,3] dan
+  // screenshot QA diambil dari tempat yang salah (Dot PR48).
+  if (fields.length !== 3 || fields.some((f) => f === '')) return null;
+  const parts = fields.map((f) => Number(f));
+  if (parts.some((n) => !Number.isFinite(n))) return null;
   return [parts[0]!, parts[1]!, parts[2]!];
 }
 

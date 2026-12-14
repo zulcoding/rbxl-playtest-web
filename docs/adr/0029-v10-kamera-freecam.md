@@ -58,6 +58,22 @@ mengembalikan hit 0 sehingga distance difloor 0.05, dan
 - **Capture mode** `?capture=1`: header + panel disembunyikan,
   view penuh untuk screenshot pasangan PC.
 
+## Fix loop 1 (Dot PR#48, 84/100)
+
+- **Target di dalam AABB diperluas dibedakan masuk/keluar**:
+  interval sinar box asli menentukan. Dinding di depan dalam
+  radius kamera (target z=0, dinding z[0.2,0.8]) dulu hit
+  expanded 0 lalu floor 0.35 menaruh pusat kamera 0.15 di
+  dalam dinding; sekarang distance dibatasi muka masuk box
+  asli (pusat tidak pernah masuk occluder, floor pun tidak).
+  Dinding yang sama di belakang target (kamera bergerak
+  menjauh, jalur kosong) diabaikan, bukan ditarik ke 0.35.
+  Target di dalam box asli tetap diabaikan (plaza).
+- **Free-cam komponen kosong ditolak**: `cam=1,,3` /
+  `look=0, ,0` dulu diterima sebagai 0 (`Number('') === 0`)
+  sehingga screenshot QA bisa dari tempat salah diam-diam;
+  sekarang fail-loud seperti parameter rusak lain.
+
 ## Batasan jujur
 
 - Occlusion tetap AABB (bukan mesh): part rotasi over-bounded

@@ -76,6 +76,24 @@ describe('V10 kamera occlusion (ss-compare P1)', () => {
     expect(cam().allowedDistance(target, [arch])).toBe(14);
   });
 
+  it('target dalam AABB diperluas: muka masuk membatasi, menjauh diabaikan (Dot PR48)', () => {
+    // Dinding di depan dalam radius kamera: target z=0 di dalam
+    // box diperluas z[-0.15,1.15] tapi di luar box asli
+    // z[0.2,0.8]. Hit expanded = 0; floor lama 0.35 menaruh
+    // pusat kamera 0.15 di dalam dinding. Batasnya muka masuk.
+    const ahead = collider({ min: [-10, 0, 0.2], max: [10, 9, 0.8] });
+    const allowedAhead = cam().allowedDistance(target, [ahead]);
+    expect(allowedAhead).toBeLessThan(0.2);
+    expect(allowedAhead).toBeCloseTo(0.2, 3);
+    // Dinding yang sama di belakang target: kamera bergerak
+    // menjauh (+Z), jalur kosong — tidak boleh ditarik ke 0.35.
+    const behind = collider({ min: [-10, 0, -0.8], max: [10, 9, -0.2] });
+    expect(cam().allowedDistance(target, [behind])).toBe(14);
+    // Target persis di muka masuk: tidak ada jarak aman ke depan.
+    const touching = collider({ min: [-10, 0, 0], max: [10, 9, 0.6] });
+    expect(cam().allowedDistance(target, [touching])).toBe(0);
+  });
+
   it('dinding sangat dekat: floor anti-runtuh tanpa penetrasi', () => {
     const wall = collider({ min: [-10, 0, 0.6], max: [10, 9, 1] });
     const allowed = cam().allowedDistance(target, [wall]);
@@ -119,6 +137,12 @@ describe('V10 free-cam QA deterministik', () => {
       'freecam=1&cam=a,b,c&look=0,0,0',
       'freecam=1&cam=1,2&look=0,0,0',
       'freecam=1&cam=1,2,3&look=1,2,3',
+      // Komponen kosong/spasi bukan 0 (Dot PR48): Number('')
+      // dan Number(' ') sama-sama 0, dulu diterima diam-diam.
+      'freecam=1&cam=1,,3&look=0,0,0',
+      'freecam=1&cam=1, ,3&look=0,0,0',
+      'freecam=1&cam=0,5,10&look=,0,0',
+      'freecam=1&cam=0,5,10&look=0, ,0',
       'freecam=1&cam=0,5,10&look=0,2,0&fov=200',
       'freecam=1&cam=0,5,10&look=0,2,0&fov=abc',
     ]) {
