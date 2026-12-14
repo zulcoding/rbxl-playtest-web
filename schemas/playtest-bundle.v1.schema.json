@@ -106,7 +106,8 @@
         "colorSequence": {
             "description": "[[time,[r,g,b]],...] keypoints",
             "items": {
-                "items": [
+                "items": false,
+                "prefixItems": [
                     {
                         "type": "number"
                     },
