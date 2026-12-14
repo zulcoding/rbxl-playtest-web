@@ -77,13 +77,50 @@ cookie/akun Roblox.
 
 ## Batasan jujur
 
-- Bundle hanya membawa property allowlist exporter; property
-  di luar allowlist dari .rbxl asli tidak ada di bundle dan
-  tidak bisa dikembalikan save-back (batas ADR-0004, tercatat
-  warning exporter). Terrain voxel + isi aset placeholder
-  tidak ikut file (warning laporan).
+- Bundle hanya membawa property allowlist exporter. Mode save
+  menerapkan diff ke place asli sehingga property di luar
+  allowlist + voxel Terrain utuh; mode download adalah
+  rekonstruksi bundle dan lossy untuk data itu (warning
+  `lossy-reconstruction` selalu di laporan). Isi aset
+  placeholder tidak ikut file download.
 - `.rbx` hasil pack belum diuji dibuka Studio PC asli
   (spesifikasi digest masih asumsi ADR-0011); .rbxl hasil
   belum dibuka di Studio PC — parity gate PC tetap manual
   (docs/parity-gate.md).
 - FPS GPU laptop ≥60 masih belum terverifikasi.
+
+## Fix loop 1 Dot PR#40 (79)
+
+- P1 save destruktif dari bundle lossy: mode `save` tidak lagi
+  merekonstruksi place dari bundle edit. Server mengambil bundle
+  asli sesi Studio dari cache (per `expectedBundleId`), menghitung
+  diff asli -> edit (`tools/save-back/bundleDiff.mjs`: create/
+  update/delete, property reset ke default, atribut/tag per nama,
+  script), dan Lune menerapkan diff itu ke file place ASLI
+  (`apply-bundle-diff.luau`, pemetaan id algoritma exporter +
+  verifikasi nama/kelas/parent sebelum mutasi). Property di luar
+  allowlist, voxel Terrain, dan data asli lain yang tidak pernah
+  masuk bundle utuh. Reimpor + `compareBundles` tetap gate.
+  Mode `download` tetap rekonstruksi Rojo dan kini selalu membawa
+  warning `lossy-reconstruction` eksplisit di laporan.
+- P1 stale session: fetch bundle membawa header
+  `x-source-sha256` (meta per bundleId di cache, jadi pin lama
+  tetap tahu SHA source asalnya); client mengirim
+  `expectedBundleId` + `expectedSourceSha256` wajib untuk save.
+  Server memverifikasi SHA source saat ini sebelum pipeline dan
+  `saveBackToSource` memverifikasi lagi tepat sebelum rename
+  commit: source berubah eksternal = 409, file tidak ditimpa.
+- P2 compare: property hilang/muncul hanya warning bila nilainya
+  persis default class (tabel default allowlist terverifikasi
+  Lune `Instance.new`); CanCollide/Anchored/Disabled/Transparency
+  non-default yang hilang, property tak dikenal, dan default tak
+  terbaca (ClockTime/Health) = error korupsi.
+- P2 sibling duplikat: matching rekursif per subtree utuh
+  (hash struktural + sadar-Ref untuk bucketing, verifikasi persis
+  rekursif) dengan pemetaan identitas expected->actual konsisten;
+  Ref ke sibling duplikat tertentu wajib menunjuk instance
+  terpetakan dari target itu, bukan sibling sejenis lain.
+- Bukti: tes save-back 15 (diff plan, defaults, duplikat+Ref,
+  Lune asli mempertahankan CollisionGroup luar allowlist +
+  Terrain sambil memindah CoinPad + edit script, stale 400/409
+  endpoint + saveBackToSource, client revisi wajib).

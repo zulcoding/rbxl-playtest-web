@@ -525,19 +525,267 @@ function valuesEqual(a, b) {
   return a === b;
 }
 
+// Default class Roblox untuk property allowlist exporter
+// (diverifikasi Lune Instance.new, pola exporter non-default-only).
+// Property hilang/muncul di reimpor HANYA warning bila nilai yang
+// ada persis default class-nya; selain itu (termasuk default tidak
+// dikenal, mis. property di luar allowlist atau ClockTime/Health
+// yang default-nya tidak terbaca Lune) = error korupsi. Tanpa ini
+// CanCollide=false / Anchored=true / Disabled=true yang hilang
+// lolos sebagai "warning default" (Dot PR#40 P2-01).
+const dV2 = (x, y) => ({ $type: 'Vector2', value: [x, y] });
+const dV3 = (x, y, z) => ({ $type: 'Vector3', value: [x, y, z] });
+const dColor = (r, g, b) => ({ $type: 'Color3', value: [r, g, b] });
+const dEnum = (enumName, name) => ({
+  $type: 'Enum', value: { enum: enumName, name },
+});
+const dUDim = (scale, offset) => ({ $type: 'UDim', value: [scale, offset] });
+const dUDim2 = (xs, xo, ys, yo) => ({
+  $type: 'UDim2', value: [xs, xo, ys, yo],
+});
+const dRefNull = () => ({ $type: 'Ref', value: null });
+const dCFrameIdentity = () => ({
+  $type: 'CFrame',
+  value: { position: [0, 0, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+});
+const GREY = dColor(0.6392157, 0.63529414, 0.64705884);
+const DARK = dColor(0.105882354, 0.16470589, 0.20784314);
+const WHITE = dColor(1, 1, 1);
+
+const BASE_PART_DEFAULTS = {
+  Color: GREY, Material: dEnum('Material', 'Plastic'),
+  Transparency: 0, Reflectance: 0, Anchored: false,
+  CanCollide: true, CanQuery: true, CanTouch: true,
+  CastShadow: true, Massless: false,
+};
+const GUI_OBJECT_DEFAULTS = {
+  AnchorPoint: dV2(0, 0), BackgroundColor3: GREY,
+  BackgroundTransparency: 0, BorderSizePixel: 1,
+  BorderColor3: DARK, Visible: true, ZIndex: 1, Rotation: 0,
+  LayoutOrder: 0, ClipsDescendants: false, Active: false,
+};
+const TEXT_DEFAULTS = {
+  TextColor3: DARK, TextSize: 8, TextScaled: false,
+  TextWrapped: false, TextXAlignment: dEnum('TextXAlignment', 'Center'),
+  TextYAlignment: dEnum('TextYAlignment', 'Center'),
+  TextTransparency: 0, RichText: false,
+};
+const LAYER_GUI_DEFAULTS = {
+  Enabled: true, ResetOnSpawn: true,
+  ZIndexBehavior: dEnum('ZIndexBehavior', 'Global'),
+};
+const LIGHT_DEFAULTS = {
+  Brightness: 1, Color: WHITE, Shadows: false, Enabled: true,
+};
+
+const CLASS_DEFAULTS = {
+  Part: { Shape: dEnum('PartType', 'Block') },
+  SpawnLocation: {
+    Shape: dEnum('PartType', 'Block'), Neutral: true, Enabled: true,
+    Duration: 10, TeamColor: { $type: 'BrickColor', value: 194 },
+    AllowTeamChangeOnTouch: false,
+  },
+  MeshPart: { MeshId: '', TextureID: '', DoubleSided: false },
+  SpecialMesh: {
+    MeshId: '', TextureId: '', Scale: dV3(1, 1, 1),
+    MeshType: dEnum('MeshType', 'Head'), Offset: dV3(0, 0, 0),
+  },
+  Decal: {
+    Texture: '', Transparency: 0, Color3: WHITE,
+    Face: dEnum('NormalId', 'Front'), ZIndex: 1, Rotation: 0,
+  },
+  Texture: {
+    Texture: '', Transparency: 0, Color3: WHITE,
+    Face: dEnum('NormalId', 'Front'), StudsPerTileU: 2,
+    StudsPerTileV: 2, ZIndex: 1, Rotation: 0,
+  },
+  Workspace: { Gravity: 196.2 },
+  Lighting: {
+    Brightness: 1.981249213218689, Ambient: dColor(0.5, 0.5, 0.5),
+    OutdoorAmbient: dColor(0.5, 0.5, 0.5),
+    FogColor: dColor(0.75, 0.75, 0.75), FogStart: 0, FogEnd: 100000,
+    GlobalShadows: false, EnvironmentDiffuseScale: 0,
+    EnvironmentSpecularScale: 0, GeographicLatitude: 41.733299255371094,
+  },
+  Model: { PrimaryPart: dRefNull() },
+  Humanoid: {
+    MaxHealth: 100, WalkSpeed: 16, JumpHeight: 7.2, JumpPower: 50,
+    UseJumpPower: true, DisplayName: '', HipHeight: 0,
+  },
+  ProximityPrompt: {
+    ActionText: 'Interact', ObjectText: '',
+    MaxActivationDistance: 10, HoldDuration: 0,
+    RequiresLineOfSight: true, Enabled: true,
+    KeyboardKeyCode: dEnum('KeyCode', 'E'),
+    Style: dEnum('ProximityPromptStyle', 'Default'),
+  },
+  ScreenGui: {
+    DisplayOrder: 0, IgnoreGuiInset: false,
+  },
+  Frame: { Style: dEnum('FrameStyle', 'Custom') },
+  TextLabel: { ...TEXT_DEFAULTS },
+  TextButton: {
+    ...TEXT_DEFAULTS, Active: true, AutoButtonColor: true,
+    Style: dEnum('ButtonStyle', 'Custom'),
+  },
+  TextBox: {
+    ...TEXT_DEFAULTS, Active: true, PlaceholderText: '',
+    ClearTextOnFocus: true,
+  },
+  ImageLabel: {
+    Image: '', ImageColor3: WHITE, ImageTransparency: 0,
+    ScaleType: dEnum('ScaleType', 'Stretch'),
+  },
+  ImageButton: {
+    Image: '', ImageColor3: WHITE, ImageTransparency: 0,
+    ScaleType: dEnum('ScaleType', 'Stretch'), Active: true,
+    AutoButtonColor: true, Style: dEnum('ButtonStyle', 'Custom'),
+  },
+  UICorner: { CornerRadius: dUDim(0, 8) },
+  UIStroke: {
+    Color: dColor(0, 0, 0), Thickness: 1, Transparency: 0,
+    ApplyStrokeMode: dEnum('ApplyStrokeMode', 'Contextual'),
+    Enabled: true, ZIndex: 1,
+  },
+  UIPadding: {
+    PaddingLeft: dUDim(0, 0), PaddingRight: dUDim(0, 0),
+    PaddingTop: dUDim(0, 0), PaddingBottom: dUDim(0, 0),
+  },
+  UIListLayout: {
+    FillDirection: dEnum('FillDirection', 'Vertical'),
+    Padding: dUDim(0, 0),
+    HorizontalAlignment: dEnum('HorizontalAlignment', 'Left'),
+    VerticalAlignment: dEnum('VerticalAlignment', 'Top'),
+    SortOrder: dEnum('SortOrder', 'Name'),
+  },
+  UIGridLayout: {
+    CellSize: dUDim2(0, 100, 0, 100),
+    CellPadding: dUDim2(0, 5, 0, 5),
+    FillDirection: dEnum('FillDirection', 'Horizontal'),
+    HorizontalAlignment: dEnum('HorizontalAlignment', 'Left'),
+    VerticalAlignment: dEnum('VerticalAlignment', 'Top'),
+    SortOrder: dEnum('SortOrder', 'Name'),
+  },
+  Script: {
+    Disabled: false, RunContext: dEnum('RunContext', 'Legacy'),
+  },
+  LocalScript: { Disabled: false },
+  ModuleScript: {},
+  Sound: {
+    SoundId: '', Volume: 0.5, Looped: false, PlaybackSpeed: 1,
+    Playing: false,
+  },
+  PointLight: { Range: 8 },
+  SpotLight: {
+    Range: 16, Angle: 90, Face: dEnum('NormalId', 'Front'),
+  },
+  SurfaceLight: {
+    Range: 16, Angle: 90, Face: dEnum('NormalId', 'Front'),
+  },
+  BillboardGui: {
+    StudsOffset: dV3(0, 0, 0),
+    // Default MaxDistance = inf: tidak bisa ada di bundle JSON,
+    // jadi nilai finite yang hilang selalu error.
+    MaxDistance: { $type: 'NonFinite', value: 'Infinity' },
+    AlwaysOnTop: false, LightInfluence: 0, Brightness: 1,
+    ClipsDescendants: false, Active: false,
+  },
+  SurfaceGui: {
+    Face: dEnum('NormalId', 'Front'), CanvasSize: dV2(800, 600),
+    AlwaysOnTop: false, LightInfluence: 0, PixelsPerStud: 50,
+    Brightness: 1, ClipsDescendants: false, Active: true,
+    MaxDistance: 0,
+  },
+  WeldConstraint: { Part0: dRefNull(), Part1: dRefNull() },
+  Weld: {
+    Part0: dRefNull(), Part1: dRefNull(), Enabled: true,
+    C0: dCFrameIdentity(), C1: dCFrameIdentity(),
+  },
+  Motor6D: {
+    Part0: dRefNull(), Part1: dRefNull(), Enabled: true,
+    C0: dCFrameIdentity(), C1: dCFrameIdentity(),
+  },
+  ObjectValue: {},
+  StringValue: {},
+  NumberValue: {},
+  IntValue: {},
+  BoolValue: {},
+  Color3Value: {},
+  Vector3Value: {},
+  CFrameValue: {},
+  BrickColorValue: {},
+};
+
+const CLASS_GROUPS = [
+  [new Set([
+    'Part', 'SpawnLocation', 'MeshPart', 'WedgePart',
+    'CornerWedgePart', 'TrussPart', 'Seat', 'VehicleSeat',
+    'Terrain',
+  ]), BASE_PART_DEFAULTS],
+  [new Set([
+    'Frame', 'ScrollingFrame', 'CanvasGroup', 'TextLabel',
+    'TextButton', 'TextBox', 'ImageLabel', 'ImageButton',
+    'ViewportFrame',
+  ]), GUI_OBJECT_DEFAULTS],
+  [new Set(['ScreenGui', 'BillboardGui', 'SurfaceGui']),
+    LAYER_GUI_DEFAULTS],
+  [new Set(['PointLight', 'SpotLight', 'SurfaceLight']),
+    LIGHT_DEFAULTS],
+];
+
+/** Default property class, atau undefined bila tidak dikenal. */
+const mergedDefaultsCache = new Map();
+export function classPropertyDefault(className, property) {
+  let merged = mergedDefaultsCache.get(className);
+  if (!merged) {
+    merged = {};
+    for (const [classes, defaults] of CLASS_GROUPS) {
+      if (classes.has(className)) Object.assign(merged, defaults);
+    }
+    Object.assign(merged, CLASS_DEFAULTS[className] ?? {});
+    mergedDefaultsCache.set(className, merged);
+  }
+  return merged[property];
+}
+
+function isRefValue(value) {
+  return isRecord(value) && value.$type === 'Ref';
+}
+
+// Hash cepat (cyrb53) untuk bucketing subtree; kecocokan persis
+// tetap diverifikasi rekursif, hash hanya memilih kandidat.
+function hashString(text) {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507)
+    ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507)
+    ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h2 >>> 0).toString(16)}-${(h1 >>> 0).toString(16)}`;
+}
+
 /**
  * Bandingkan bundle edit vs bundle hasil reimpor .rbxl (Lune
- * exporter). Struktur dicocokkan per pohon (nama+kelas, sibling
- * duplikat sebagai multiset kanonis) karena id hasil ekspor ulang
- * bisa beda dari id edit. Return { errors, warnings }:
+ * exporter). Return { errors, warnings }:
  * - errors: korupsi inti (struktur, CFrame/Size/Text/Value,
- *   script, atribut, tags, target Ref, nilai property berubah).
- * - warnings: property hilang/muncul yang konsisten dengan
- *   exporter non-default-only (nilai = default dihilangkan).
+ *   script, atribut, tags, target Ref, nilai property berubah,
+ *   property hilang/muncul yang BUKAN default class-nya).
+ * - warnings: property hilang/muncul yang persis default class
+ *   (konsisten exporter non-default-only).
+ *
+ * Sibling duplikat (nama+kelas sama) dicocokkan rekursif per
+ * subtree utuh — bukan urutan/indeks sibling — dengan pemetaan
+ * identitas expected->actual yang konsisten untuk target Ref:
+ * Ref ke sibling duplikat tertentu harus menunjuk instance yang
+ * terpetakan dari target itu, bukan sibling sejenis lain
+ * (Dot PR#40 P2-02).
  */
 export function compareBundles(expected, actual) {
-  const errors = [];
-  const warnings = [];
   const index = (bundle) => {
     const byId = new Map(bundle.instances.map((i) => [i.id, i]));
     const children = new Map();
@@ -547,131 +795,360 @@ export function compareBundles(expected, actual) {
     }
     const scripts = new Map(
       bundle.scripts.map((s) => [s.instanceId, s.source]));
-    // Jalur struktural per instance untuk membandingkan target Ref
-    // tanpa bergantung id: segmen nama+kelas+indeks sibling sejenis.
-    const pathOf = new Map();
-    const assign = (inst, prefix) => {
-      pathOf.set(inst.id, prefix);
-      const groups = new Map();
-      for (const child of children.get(inst.id) ?? []) {
-        const key = `${child.name} ${child.className}`;
-        const n = groups.get(key) ?? 0;
-        groups.set(key, n + 1);
-        assign(child, `${prefix}/${child.name}[${child.className}#${n}]`);
-      }
-    };
     const root = bundle.instances.find((i) => i.parentId === null);
-    if (root) assign(root, root.name);
-    return { byId, children, scripts, pathOf, root };
+    // Hash struktural subtree (Ref = nama/kelas target saja,
+    // anti-siklus), lalu hash sadar-Ref yang memasukkan hash
+    // struktural target Ref: sibling duplikat yang subtree-nya
+    // beda — atau menunjuk target Ref yang beda — terpisah bucket.
+    const structuralHash = new Map();
+    const refAwareHash = new Map();
+    const propForHash = (value, withRefTarget) => {
+      if (isRefValue(value)) {
+        if (value.value === null || value.value === undefined) {
+          return { $type: 'Ref', value: null };
+        }
+        const target = byId.get(value.value);
+        return {
+          $type: 'Ref',
+          target: target
+            ? `${target.name} ${target.className}` : 'missing',
+          ...(withRefTarget && target
+            ? { targetHash: structuralHash.get(target.id) } : {}),
+        };
+      }
+      return value;
+    };
+    const hashValue = (value) => {
+      if (typeof value === 'number') {
+        return Number(value.toPrecision(6));
+      }
+      if (Array.isArray(value)) return value.map(hashValue);
+      if (isRecord(value)) {
+        return Object.fromEntries(Object.entries(value).map(
+          ([k, v]) => [k, hashValue(v)]));
+      }
+      return value;
+    };
+    const mapForHash = (inst, map, kind, withRefTarget) => {
+      const entries = [];
+      for (const k of Object.keys(map ?? {}).sort()) {
+        const v = map[k];
+        // Property = default class setara dengan tidak ada
+        // (exporter non-default-only): samakan hash-nya supaya
+        // bucketing tidak memisahkan subtree yang setara.
+        if (kind === 'property' && !CORE_PROPERTIES.has(k)) {
+          const def = classPropertyDefault(inst.className, k);
+          if (def !== undefined && valuesEqual(v, def)) continue;
+        }
+        entries.push(
+          `${k}=${JSON.stringify(hashValue(propForHash(v, withRefTarget)))}`);
+      }
+      return entries.join(';');
+    };
+    const subtreeHasRef = new Map();
+    const computeStructural = (inst) => {
+      if (structuralHash.has(inst.id)) return structuralHash.get(inst.id);
+      structuralHash.set(inst.id, 'cycle');
+      const childList = children.get(inst.id) ?? [];
+      const childHashes = childList.map(computeStructural).sort();
+      const ownRef = [...Object.values(inst.properties ?? {}),
+        ...Object.values(inst.attributes ?? {})].some(isRefValue);
+      subtreeHasRef.set(inst.id, ownRef
+        || childList.some((c) => subtreeHasRef.get(c.id)));
+      const hash = hashString([
+        inst.name, inst.className,
+        mapForHash(inst, inst.properties, 'property', false),
+        mapForHash(inst, inst.attributes, 'atribut', false),
+        [...(inst.tags ?? [])].sort().join(','),
+        scripts.get(inst.id) ?? '',
+        childHashes.join(','),
+      ].join('|'));
+      structuralHash.set(inst.id, hash);
+      return hash;
+    };
+    const computeRefAware = (inst) => {
+      if (refAwareHash.has(inst.id)) return refAwareHash.get(inst.id);
+      // Subtree tanpa Ref sama sekali: hash struktural sudah
+      // cukup membedakan, tidak perlu hash kedua — tapi semua
+      // descendant tetap wajib terisi refAwareHash-nya, kalau
+      // tidak mereka jatuh ke bucket undefined yang sama.
+      if (!subtreeHasRef.get(inst.id)) {
+        const assign = (node) => {
+          refAwareHash.set(node.id, structuralHash.get(node.id));
+          for (const child of children.get(node.id) ?? []) {
+            assign(child);
+          }
+        };
+        assign(inst);
+        return structuralHash.get(inst.id);
+      }
+      refAwareHash.set(inst.id, 'cycle');
+      const childHashes = (children.get(inst.id) ?? [])
+        .map(computeRefAware).sort();
+      const hash = hashString([
+        structuralHash.get(inst.id),
+        mapForHash(inst, inst.properties, 'property', true),
+        mapForHash(inst, inst.attributes, 'atribut', true),
+        childHashes.join(','),
+      ].join('|'));
+      refAwareHash.set(inst.id, hash);
+      return hash;
+    };
+    if (root) {
+      computeStructural(root);
+      computeRefAware(root);
+    }
+    return {
+      byId, children, scripts, root, structuralHash, refAwareHash,
+    };
   };
   const exp = index(expected);
   const act = index(actual);
   if (!exp.root || !act.root) {
-    return { errors: ['root DataModel hilang di salah satu bundle'], warnings };
+    return {
+      errors: ['root DataModel hilang di salah satu bundle'],
+      warnings: [],
+    };
   }
 
-  const normalizeValue = (value, side) => {
-    if (isRecord(value) && value.$type === 'Ref') {
-      return {
-        $type: 'Ref',
-        value: value.value === null || value.value === undefined
-          ? null
-          : side.pathOf.get(value.value) ?? `missing:${value.value}`,
-      };
+  // Pemetaan identitas expected id -> actual id (+ kebalikannya),
+  // jurnal untuk rollback percobaan kandidat duplikat yang gagal.
+  const mapping = new Map();
+  const reverseMapping = new Map();
+  const journal = [];
+  const mapPair = (eId, aId) => {
+    mapping.set(eId, aId);
+    reverseMapping.set(aId, eId);
+    journal.push([eId, aId]);
+  };
+  const rollback = (mark) => {
+    while (journal.length > mark) {
+      const [eId, aId] = journal.pop();
+      if (mapping.get(eId) === aId) mapping.delete(eId);
+      if (reverseMapping.get(aId) === eId) reverseMapping.delete(aId);
     }
-    return value;
   };
 
-  const compareInstance = (e, a, path) => {
-    const eProps = e.properties ?? {};
-    const aProps = a.properties ?? {};
-    for (const key of new Set([...Object.keys(eProps), ...Object.keys(aProps)])) {
-      const inE = key in eProps;
-      const inA = key in aProps;
-      if (inE && !inA) {
-        const msg = `${path}: property ${key} hilang di reimpor`;
-        if (CORE_PROPERTIES.has(key)) errors.push(msg);
-        else warnings.push(`${msg} (default/tidak ter-ekspor)`);
+  const compareValueMap = (e, a, eMap, aMap, path, kind, out) => {
+    const keys = Object.keys(eMap);
+    for (const key of Object.keys(aMap)) {
+      if (!(key in eMap)) keys.push(key);
+    }
+    for (const key of keys) {
+      const inE = key in eMap;
+      const inA = key in aMap;
+      if (kind === 'atribut') {
+        if (!inE || !inA) {
+          out.errors.push(`${path}: atribut ${key} berubah/hilang`);
+          continue;
+        }
+      } else if (inE && !inA) {
+        const def = classPropertyDefault(e.className, key);
+        if (!CORE_PROPERTIES.has(key) && def !== undefined
+          && valuesEqual(eMap[key], def)) {
+          out.warnings.push(
+            `${path}: property ${key} hilang di reimpor `
+            + '(nilai = default class)');
+        } else {
+          out.errors.push(
+            `${path}: property ${key} hilang di reimpor `
+            + '(bukan default class: korupsi)');
+        }
+        continue;
+      } else if (!inE && inA) {
+        const def = classPropertyDefault(a.className, key);
+        if (!CORE_PROPERTIES.has(key) && def !== undefined
+          && valuesEqual(aMap[key], def)) {
+          out.warnings.push(
+            `${path}: property ${key} muncul di reimpor `
+            + '(nilai = default class)');
+        } else {
+          out.errors.push(
+            `${path}: property ${key} muncul di reimpor `
+            + '(bukan default class: korupsi)');
+        }
         continue;
       }
-      if (!inE && inA) {
-        const msg = `${path}: property ${key} muncul di reimpor`;
-        if (CORE_PROPERTIES.has(key)) errors.push(msg);
-        else warnings.push(msg);
+      const eValue = eMap[key];
+      const aValue = aMap[key];
+      if (isRefValue(eValue) || isRefValue(aValue)) {
+        const eTarget = isRefValue(eValue) ? eValue.value : undefined;
+        const aTarget = isRefValue(aValue) ? aValue.value : undefined;
+        if (eTarget === null || eTarget === undefined
+          || aTarget === null || aTarget === undefined) {
+          const eNull = eTarget === null || eTarget === undefined;
+          const aNull = aTarget === null || aTarget === undefined;
+          if (eNull !== aNull) {
+            out.errors.push(
+              `${path}: ${kind} ${key} Ref berubah null<->target`);
+          }
+          continue;
+        }
+        // Identitas target harus konsisten dengan pemetaan
+        // subtree: target yang sudah terpetakan wajib sama;
+        // yang belum terpetakan dipaku sekarang dan diverifikasi
+        // saat subtree target dicocokkan.
+        if ((mapping.has(eTarget) && mapping.get(eTarget) !== aTarget)
+          || (reverseMapping.has(aTarget)
+            && reverseMapping.get(aTarget) !== eTarget)) {
+          out.errors.push(
+            `${path}: ${kind} ${key} Ref menunjuk instance lain `
+            + 'dari yang terpetakan (identitas sibling duplikat)');
+        } else if (!mapping.has(eTarget)) {
+          mapPair(eTarget, aTarget);
+        }
         continue;
       }
-      if (!valuesEqual(
-        normalizeValue(eProps[key], exp),
-        normalizeValue(aProps[key], act),
-      )) {
-        errors.push(
-          `${path}: property ${key} berubah `
-          + `${JSON.stringify(canonical(eProps[key]))} -> `
-          + `${JSON.stringify(canonical(aProps[key]))}`);
+      if (!valuesEqual(eValue, aValue)) {
+        out.errors.push(
+          `${path}: ${kind} ${key} berubah `
+          + `${JSON.stringify(canonical(eValue))} -> `
+          + `${JSON.stringify(canonical(aValue))}`);
       }
     }
-    const eAttrs = e.attributes ?? {};
-    const aAttrs = a.attributes ?? {};
-    for (const key of new Set([...Object.keys(eAttrs), ...Object.keys(aAttrs)])) {
-      if (!(key in eAttrs) || !(key in aAttrs)
-        || !valuesEqual(
-          normalizeValue(eAttrs[key], exp),
-          normalizeValue(aAttrs[key], act))) {
-        errors.push(`${path}: atribut ${key} berubah/hilang`);
-      }
+  };
+
+  const matchInstance = (e, a, path) => {
+    const out = { errors: [], warnings: [] };
+    if ((mapping.has(e.id) && mapping.get(e.id) !== a.id)
+      || (reverseMapping.has(a.id) && reverseMapping.get(a.id) !== e.id)) {
+      out.errors.push(
+        `${path}: identitas instance bertabrakan dengan pemetaan Ref`);
+      return out;
     }
+    if (!mapping.has(e.id)) mapPair(e.id, a.id);
+    if (e.name !== a.name || e.className !== a.className) {
+      out.errors.push(
+        `${path}: nama/kelas berubah ${e.name}/${e.className} -> `
+        + `${a.name}/${a.className}`);
+    }
+    compareValueMap(
+      e, a, e.properties ?? {}, a.properties ?? {}, path, 'property', out);
+    compareValueMap(
+      e, a, e.attributes ?? {}, a.attributes ?? {}, path, 'atribut', out);
     const eTags = [...(e.tags ?? [])].sort();
     const aTags = [...(a.tags ?? [])].sort();
     if (!valuesEqual(eTags, aTags)) {
-      errors.push(`${path}: tags berubah ${eTags} -> ${aTags}`);
+      out.errors.push(`${path}: tags berubah ${eTags} -> ${aTags}`);
     }
-    const eScript = exp.scripts.get(e.id);
-    const aScript = act.scripts.get(a.id);
-    if (SCRIPT_CLASSES.has(e.className) && eScript !== aScript) {
-      errors.push(`${path}: source script berubah`);
+    if (SCRIPT_CLASSES.has(e.className)
+      && exp.scripts.get(e.id) !== act.scripts.get(a.id)) {
+      out.errors.push(`${path}: source script berubah`);
     }
-    // Anak: kelompok nama+kelas, urut kanonis subtree supaya
-    // sibling duplikat yang tertukar urutan tidak jadi error palsu.
-    const group = (side, parent) => {
-      const map = new Map();
+    // Anak: kelompok nama+kelas; kandidat diurut hash subtree
+    // sadar-Ref persis dulu, lalu hash struktural, lalu sisanya.
+    const groupChildren = (side, parent) => {
+      const groups = new Map();
       for (const child of side.children.get(parent.id) ?? []) {
-        const key = `${child.name} ${child.className}`;
-        if (!map.has(key)) map.set(key, []);
-        map.get(key).push(child);
+        const key = `${child.name} ${child.className}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(child);
       }
-      for (const list of map.values()) {
-        list.sort((x, y) => JSON.stringify(canonical({
-          p: x.properties ?? {}, a: x.attributes ?? {},
-          t: x.tags ?? [], s: side.scripts.get(x.id) ?? '',
-        })).localeCompare(JSON.stringify(canonical({
-          p: y.properties ?? {}, a: y.attributes ?? {},
-          t: y.tags ?? [], s: side.scripts.get(y.id) ?? '',
-        }))));
-      }
-      return map;
+      return groups;
     };
-    const eGroups = group(exp, e);
-    const aGroups = group(act, a);
+    const eGroups = groupChildren(exp, e);
+    const aGroups = groupChildren(act, a);
     for (const key of new Set([...eGroups.keys(), ...aGroups.keys()])) {
       const eList = eGroups.get(key) ?? [];
       const aList = aGroups.get(key) ?? [];
       if (eList.length !== aList.length) {
-        errors.push(
-          `${path}: jumlah anak '${key.replace(' ', ' ')}' `
+        out.errors.push(
+          `${path}: jumlah anak '${key}' `
           + `${eList.length} -> ${aList.length}`);
         continue;
       }
-      eList.forEach((child, i) => {
-        compareInstance(
-          child, aList[i], `${path}/${child.name}[${child.className}]`);
-      });
+      if (eList.length === 1) {
+        const child = eList[0];
+        const result = matchInstance(
+          child, aList[0], `${path}/${child.name}[${child.className}]`);
+        out.errors.push(...result.errors);
+        out.warnings.push(...result.warnings);
+        continue;
+      }
+      const used = new Set();
+      const buckets = new Map();
+      for (const candidate of aList) {
+        const hash = act.refAwareHash.get(candidate.id);
+        if (!buckets.has(hash)) buckets.set(hash, []);
+        buckets.get(hash).push(candidate);
+      }
+      const bucketPointer = new Map();
+      for (const child of eList) {
+        const childPath = `${path}/${child.name}[${child.className}]`;
+        const hash = exp.refAwareHash.get(child.id);
+        const bucket = buckets.get(hash) ?? [];
+        let pointer = bucketPointer.get(hash) ?? 0;
+        while (pointer < bucket.length && used.has(bucket[pointer].id)) {
+          pointer += 1;
+        }
+        bucketPointer.set(hash, pointer);
+        let committed = null;
+        let bestDiagnostic = null;
+        const tryCandidate = (candidate) => {
+          const mark = journal.length;
+          const result = matchInstance(child, candidate, childPath);
+          if (result.errors.length === 0) {
+            committed = { candidate, result };
+            return true;
+          }
+          rollback(mark);
+          if (!bestDiagnostic
+            || result.errors.length < bestDiagnostic.result.errors.length) {
+            bestDiagnostic = { candidate, result };
+          }
+          return false;
+        };
+        // Fase 1: kandidat hash subtree persis (bucket). Ini
+        // jalur umum ribuan sibling duplikat identik: kandidat
+        // pertama langsung persis, tanpa scan seluruh grup.
+        for (let i = pointer; i < bucket.length && !committed; i += 1) {
+          if (!used.has(bucket[i].id)) tryCandidate(bucket[i]);
+        }
+        // Fase 2 (hanya bila tidak ada yang persis): kandidat
+        // hash struktural sama, lalu sisanya, untuk diagnostik.
+        if (!committed) {
+          const fallback = aList.filter((c) => !used.has(c.id)
+            && act.refAwareHash.get(c.id) !== hash);
+          fallback.sort((x, y) => {
+            const xSame = act.structuralHash.get(x.id)
+              === exp.structuralHash.get(child.id) ? 0 : 1;
+            const ySame = act.structuralHash.get(y.id)
+              === exp.structuralHash.get(child.id) ? 0 : 1;
+            return xSame - ySame;
+          });
+          for (const candidate of fallback) {
+            if (tryCandidate(candidate)) break;
+            // Beda hash tidak akan persis kecuali beda hanya
+            // default-omitted; satu diagnostik terbaik cukup
+            // kecuali kandidat berikutnya hash struktural sama.
+            if (act.structuralHash.get(candidate.id)
+              !== exp.structuralHash.get(child.id)) break;
+          }
+        }
+        if (!committed && bestDiagnostic) {
+          // Tidak ada kandidat persis: commit diagnostik terbaik
+          // (pemetaan + error) supaya laporan menunjuk beda nyata.
+          const mark = journal.length;
+          const result = matchInstance(
+            child, bestDiagnostic.candidate, childPath);
+          committed = { candidate: bestDiagnostic.candidate, result };
+          void mark;
+        }
+        if (committed) {
+          used.add(committed.candidate.id);
+          out.errors.push(...committed.result.errors);
+          out.warnings.push(...committed.result.warnings);
+        }
+      }
     }
+    return out;
   };
-  compareInstance(exp.root, act.root, exp.root.name);
+
+  const result = matchInstance(exp.root, act.root, exp.root.name);
   if (expected.instances.length !== actual.instances.length) {
-    errors.push(
+    result.errors.push(
       `jumlah instance ${expected.instances.length} -> `
       + `${actual.instances.length}`);
   }
-  return { errors, warnings };
+  return result;
 }

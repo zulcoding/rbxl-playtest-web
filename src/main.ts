@@ -161,13 +161,18 @@ try {
   // lokal/default tidak punya source file di server.
   let saveBackTarget: {
     serverBase: string; place: string; token: string | null;
+    expectedBundleId: string | null;
+    expectedSourceSha256: string | null;
   } | null = null;
   if (bundleParam) {
     bundle = (await (await fetch(bundleParam)).json()) as PlaytestBundle;
   } else if (placeParam) {
     const serverBase = params.get('server') ?? location.origin;
     const token = params.get('token');
-    saveBackTarget = { serverBase, place: placeParam, token };
+    saveBackTarget = {
+      serverBase, place: placeParam, token,
+      expectedBundleId: null, expectedSourceSha256: null,
+    };
     // Sesi Studio memaku bundleId sumber (?bundleId=): reload
     // Play/Stop/F5 fetch bundle by-id yang sama, BUKAN latest
     // yang mungkin terbit selama Edit (fix Dot PR#37 loop3).
@@ -179,6 +184,8 @@ try {
       ? await fetchBundleById(serverBase, placeParam, pinnedId, token)
       : await fetchLatestBundle(serverBase, placeParam, token);
     bundle = latest.bundle;
+    saveBackTarget.expectedBundleId = latest.bundleId;
+    saveBackTarget.expectedSourceSha256 = latest.sourceSha256;
     document.body.dataset.bundleId = latest.bundleId ?? '';
     document.body.dataset.place = placeParam;
     if (studioOn && isBundleId(latest.bundleId)) {

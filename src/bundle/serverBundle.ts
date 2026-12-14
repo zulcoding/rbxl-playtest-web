@@ -13,6 +13,8 @@ export interface ServerBundleResult {
   bundle: PlaytestBundle;
   bundleId: string | null;
   etag: string | null;
+  /** SHA-256 file source asal bundle (optimistic concurrency save-back). */
+  sourceSha256: string | null;
 }
 
 export interface BundleEvent {
@@ -95,6 +97,7 @@ async function fetchBundlePath(
     bundle: (await response.json()) as PlaytestBundle,
     bundleId: response.headers.get('x-bundle-id'),
     etag: response.headers.get('etag'),
+    sourceSha256: response.headers.get('x-source-sha256'),
   };
 }
 

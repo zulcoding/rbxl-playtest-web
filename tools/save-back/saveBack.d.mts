@@ -10,6 +10,8 @@ export interface SaveBackReport {
   errors: string[];
   bytes?: number;
   sha256?: string;
+  preservedOriginalData?: boolean;
+  diff?: { creates: number; updates: number; deletes: number };
 }
 
 export class SaveBackError extends Error {
@@ -39,13 +41,26 @@ export function exportBundle(
   },
 ): Promise<{ bytes: Uint8Array; report: SaveBackReport }>;
 
+export function exportBundleDiff(
+  bundle: PlaytestBundle,
+  options: {
+    originalBundle: PlaytestBundle;
+    originalPlacePath: string;
+    lunePath?: string;
+    timeoutMs?: number;
+    maxOutputBytes?: number;
+  },
+): Promise<{ bytes: Uint8Array; report: SaveBackReport }>;
+
 export function saveBackToSource(options: {
   sourceDir: string;
   place: string;
   bytes: Uint8Array;
+  expectedSourceSha256?: string | null;
 }): Promise<{
   savedFile: string;
   backups: string[];
+  warnings: string[];
   sha256: string;
   bytes: number;
 }>;

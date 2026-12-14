@@ -27,15 +27,21 @@ tepercaya. Jangan expose ke publik.
 - `GET /api/health` — publik, daftar place.
 - `GET /api/bundles/latest?place=X` — bundle terbaru (build
   pra-run bila belum ada), ETag = hash, `If-None-Match` -> 304.
-- `GET /api/bundles/<sha256>?place=X` — bundle per hash, immutable.
+  Header `x-bundle-id` + `x-source-sha256` (SHA file source asal).
+- `GET /api/bundles/<sha256>?place=X` — bundle per hash, immutable
+  (header yang sama dari meta per bundleId di cache).
 - `POST /api/build/trigger` `{"place":"X"}` — rebuild single-flight.
 - `GET /api/events?place=X` — SSE `hello`/`bundle`/`build-error`.
 - `POST /api/save-back` `{"place":"X","format":"rbxl|rbx",
-  "mode":"download|save","bundle":{...}}` — S4: bundle edit
-  Studio diekspor Rojo+Lune lokal + verifikasi round-trip.
-  `download` mengembalikan file; `save` (hanya rbxl) menulis
-  `<place>.rbxl` ke source dir secara atomik, source lama
-  di-backup ke `.roplay-backups/`. Tanpa auto-publish.
+  "mode":"download|save","bundle":{...},
+  "expectedBundleId":"<sha256>","expectedSourceSha256":"<sha256>"}`
+  — S4: `download` rekonstruksi bundle Rojo+Lune (warning
+  lossy); `save` (hanya rbxl, revisi sesi wajib) menerapkan diff
+  bundle asli->edit ke place ASLI via Lune (data di luar bundle
+  utuh), verifikasi round-trip, SHA source dicek sebelum
+  pipeline + tepat sebelum rename (berubah = 409), menulis
+  `<place>.rbxl` atomik, source lama di-backup ke
+  `.roplay-backups/`. Tanpa auto-publish.
 
 Auth API: `Authorization: Bearer <token>` atau
 `x-roplay-token: <token>` (SSE: `?token=` karena EventSource

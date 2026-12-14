@@ -20,6 +20,8 @@ export interface SaveBackReport {
   errors: string[];
   bytes?: number;
   sha256?: string;
+  preservedOriginalData?: boolean;
+  diff?: { creates: number; updates: number; deletes: number };
   savedFile?: string;
   backups?: string[];
 }
@@ -53,8 +55,17 @@ export async function requestSaveBack(options: {
   format: SaveBackFormat;
   mode: SaveBackMode;
   bundle: PlaytestBundle;
+  /** Revisi sesi Studio: wajib mode save (server menolak stale). */
+  expectedBundleId?: string | null;
+  expectedSourceSha256?: string | null;
   fetchFn?: typeof fetch;
 }): Promise<SaveBackDownload | SaveBackSaved> {
+  if (options.mode === 'save'
+    && (!options.expectedBundleId || !options.expectedSourceSha256)) {
+    throw new Error(
+      'Save-back butuh revisi source sesi Studio '
+      + '(bundleId + SHA source); muat ulang Studio lalu coba lagi.');
+  }
   const fetchFn = options.fetchFn ?? fetch;
   const res = await fetchFn(
     `${options.serverBase.replace(/\/$/, '')}/api/save-back`,
@@ -70,6 +81,8 @@ export async function requestSaveBack(options: {
         format: options.format,
         mode: options.mode,
         bundle: options.bundle,
+        expectedBundleId: options.expectedBundleId ?? null,
+        expectedSourceSha256: options.expectedSourceSha256 ?? null,
       }),
     },
   );

@@ -22,6 +22,9 @@ export function validateSaveBackBundle(
 export function bundleToRojoProject(
   bundle: PlaytestBundle,
 ): RojoProjectResult;
+export function classPropertyDefault(
+  className: string, property: string,
+): unknown;
 export function compareBundles(
   expected: PlaytestBundle,
   actual: PlaytestBundle,

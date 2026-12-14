@@ -4,6 +4,7 @@ export interface BundleMeta {
   bundleId: string;
   etag: string;
   bytes: number;
+  sourceFingerprint?: string;
   gameName: string;
   instances: number;
   scripts: number;
@@ -22,7 +23,15 @@ export interface BundleServerOptions {
   lunePath?: string;
   rojoPath?: string;
   saveBackRunner?: ((
-    bundle: unknown, opts: { format: string },
+    bundle: unknown,
+    opts: {
+      format: string;
+      mode: string;
+      originalBundle: unknown;
+      sourcePath: string;
+      expectedBundleId: string | null;
+      expectedSourceSha256: string | null;
+    },
   ) => Promise<{ bytes: Uint8Array; report: Record<string, unknown> }>) | null;
   maxSaveBackBodyBytes?: number;
   exporterPath?: string;

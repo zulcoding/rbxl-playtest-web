@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,8 +9,9 @@ import { requestSaveBack, saveBackFilename } from '../src/studio/saveBack';
 import {
   bundleToRojoProject, compareBundles,
 } from '../tools/save-back/rojoProject.mjs';
+import { diffBundles } from '../tools/save-back/bundleDiff.mjs';
 import {
-  exportBundle, packRbx, saveBackToSource,
+  exportBundle, exportBundleDiff, packRbx, saveBackToSource,
 } from '../tools/save-back/saveBack.mjs';
 import { parseRbxArchive } from '../tools/rbx-import/rbxImport';
 import { createBundleServer } from '../tools/server/bundleServer.mjs';
@@ -109,21 +112,198 @@ describe('S4 compare round-trip', () => {
       .toBeGreaterThan(0);
   });
 
-  it('property default hilang = warning; CFrame hilang = error', () => {
+  it('property hilang hanya warning bila persis default class', () => {
+    const coinpadOf = (bundle: PlaytestBundle) => bundle.instances
+      .find((i) => i.id === 'game/workspace/coinpad')!;
+
+    // Anchored=true BUKAN default Part (false): hilang = korupsi,
+    // bukan warning (Dot PR#40 P2-01).
     const noAnchored = spike();
-    delete noAnchored.instances
-      .find((i) => i.id === 'game/workspace/coinpad')!
-      .properties!.Anchored;
-    const result = compareBundles(spike(), noAnchored);
-    expect(result.errors).toEqual([]);
-    expect(result.warnings.join()).toContain('Anchored hilang');
+    delete coinpadOf(noAnchored).properties!.Anchored;
+    const anchoredResult = compareBundles(spike(), noAnchored);
+    expect(anchoredResult.errors.join()).toContain('Anchored hilang');
+    expect(anchoredResult.warnings.join()).not.toContain('Anchored');
+
+    // Anchored=false = default: hilang konsisten exporter
+    // non-default-only = warning saja.
+    const defaultAnchored = spike();
+    coinpadOf(defaultAnchored).properties!.Anchored = false;
+    const omitted = structuredClone(defaultAnchored);
+    delete coinpadOf(omitted).properties!.Anchored;
+    const defaultResult = compareBundles(defaultAnchored, omitted);
+    expect(defaultResult.errors).toEqual([]);
+    expect(defaultResult.warnings.join()).toContain('Anchored hilang');
+
+    // CanCollide=false / Disabled=true / Transparency=0.5 hilang
+    // = error; nilai default-nya hilang = warning.
+    for (const [key, nonDefault, def] of [
+      ['CanCollide', false, true],
+      ['Transparency', 0.5, 0],
+    ] as const) {
+      const expected = spike();
+      coinpadOf(expected).properties![key] = nonDefault;
+      const missing = structuredClone(expected);
+      delete coinpadOf(missing).properties![key];
+      expect(compareBundles(expected, missing).errors.join())
+        .toContain(`${key} hilang`);
+      const expectedDefault = spike();
+      coinpadOf(expectedDefault).properties![key] = def;
+      const missingDefault = structuredClone(expectedDefault);
+      delete coinpadOf(missingDefault).properties![key];
+      expect(compareBundles(expectedDefault, missingDefault).errors)
+        .toEqual([]);
+    }
+    const disabled = spike();
+    disabled.instances.find((i) => i.className === 'Script')!
+      .properties = { Disabled: true };
+    const disabledMissing = structuredClone(disabled);
+    delete disabledMissing.instances
+      .find((i) => i.className === 'Script')!.properties!.Disabled;
+    expect(compareBundles(disabled, disabledMissing).errors.join())
+      .toContain('Disabled hilang');
+
+    // Property di luar allowlist/default tidak dikenal hilang
+    // atau muncul non-default = error, bukan warning.
+    const unknown = spike();
+    coinpadOf(unknown).properties!.CollisionGroup = 'Custom';
+    const unknownMissing = spike();
+    expect(compareBundles(unknown, unknownMissing).errors.join())
+      .toContain('CollisionGroup hilang');
+    expect(compareBundles(unknownMissing, unknown).errors.join())
+      .toContain('CollisionGroup muncul');
 
     const noCFrame = spike();
-    delete noCFrame.instances
-      .find((i) => i.id === 'game/workspace/coinpad')!
-      .properties!.CFrame;
+    delete coinpadOf(noCFrame).properties!.CFrame;
     expect(compareBundles(spike(), noCFrame).errors.join())
       .toContain('CFrame hilang');
+  });
+
+  it('sibling duplikat dicocokkan rekursif + identitas Ref', () => {
+    const makeBundle = (order: string[], refTarget: string) => {
+      const model = (id: string, label: string) => ([
+        {
+          id, className: 'Model', name: 'Sama',
+          parentId: 'game/workspace',
+        },
+        {
+          id: `${id}/anak`, className: 'StringValue', name: 'Label',
+          parentId: id, properties: { Value: label },
+        },
+      ]);
+      return {
+        schemaVersion: 1,
+        meta: { gameName: 'Dup', exportedAt: '', exporterVersion: 't' },
+        instances: [
+          {
+            id: 'game', className: 'DataModel', name: 'Dup',
+            parentId: null,
+          },
+          {
+            id: 'game/workspace', className: 'Workspace',
+            name: 'Workspace', parentId: 'game',
+          },
+          ...order.flatMap((which) => model(
+            `game/workspace/sama-${which}`, which)),
+          {
+            id: 'game/workspace/penunjuk', className: 'ObjectValue',
+            name: 'Penunjuk', parentId: 'game/workspace',
+            properties: {
+              Value: { $type: 'Ref', value: refTarget },
+            },
+          },
+        ],
+        scripts: [], assets: [],
+      } as unknown as PlaytestBundle;
+    };
+    const expected = makeBundle(
+      ['a', 'b'], 'game/workspace/sama-b');
+    // Reimpor: urutan sibling tertukar + id beda, Ref tetap ke
+    // subtree 'b' (anak Label=b) = bersih.
+    const reordered = makeBundle(
+      ['b', 'a'], 'game/workspace/sama-b');
+    expect(compareBundles(expected, reordered))
+      .toEqual({ errors: [], warnings: [] });
+    // Ref dialihkan ke sibling duplikat lain ('a') = error
+    // identitas, walau nama/kelas target sama.
+    const wrongRef = makeBundle(
+      ['b', 'a'], 'game/workspace/sama-a');
+    expect(compareBundles(expected, wrongRef).errors.join())
+      .toContain('Ref');
+  });
+  it('60 sibling duplikat distinct terbalik tetap bersih', () => {
+    const make = (ids: number[]) => ({
+      schemaVersion: 1,
+      meta: { gameName: 'Dup', exportedAt: '', exporterVersion: 't' },
+      instances: [
+        {
+          id: 'game', className: 'DataModel', name: 'Dup',
+          parentId: null,
+        },
+        {
+          id: 'game/workspace', className: 'Workspace',
+          name: 'Workspace', parentId: 'game',
+        },
+        ...ids.map((n) => ({
+          id: `game/workspace/part-${n}`, className: 'Part',
+          name: 'Part', parentId: 'game/workspace',
+          properties: {
+            Anchored: true,
+            CFrame: {
+              $type: 'CFrame',
+              value: {
+                position: [n, 1, 0],
+                rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+              },
+            },
+            Size: { $type: 'Vector3', value: [1, 1, 1] },
+          },
+        })),
+      ],
+      scripts: [], assets: [],
+    }) as unknown as PlaytestBundle;
+    const ids = Array.from({ length: 60 }, (_, i) => i);
+    expect(compareBundles(make(ids), make([...ids].reverse())))
+      .toEqual({ errors: [], warnings: [] });
+  });
+});
+
+describe('S4 diff bundle asli -> edit', () => {
+  it('create/update/delete/reset/atribut/tag/script per nama', () => {
+    const edited = spike();
+    const coinpad = edited.instances
+      .find((i) => i.id === 'game/workspace/coinpad')!;
+    (coinpad.properties!.CFrame as { value: { position: number[] } })
+      .value.position = [9, 3, 9];
+    delete coinpad.properties!.Anchored;
+    coinpad.attributes!.Baru = 'x';
+    delete coinpad.attributes!.ScoreValue;
+    coinpad.tags = ['TagBaru'];
+    edited.scripts[0]!.source += '-- edit\n';
+    edited.instances.push({
+      id: 'game/workspace/baru', className: 'Part', name: 'Baru',
+      parentId: 'game/workspace',
+      properties: { Anchored: true },
+    });
+    edited.instances = edited.instances
+      .filter((i) => i.id !== 'game/workspace/targetref');
+    const plan = diffBundles(spike(), edited);
+    expect(plan.counts).toEqual({ creates: 1, updates: 2, deletes: 1 });
+    expect(plan.creates[0]).toMatchObject({ id: 'game/workspace/baru' });
+    const coinpadUpdate = plan.updates
+      .find((u) => u.id === 'game/workspace/coinpad')!;
+    expect(coinpadUpdate.propertyResets).toEqual(['Anchored']);
+    expect(coinpadUpdate.attributeRemovals).toEqual(['ScoreValue']);
+    expect(coinpadUpdate.attributes).toEqual({ Baru: 'x' });
+    expect(coinpadUpdate.tagsAdd).toEqual(['TagBaru']);
+    expect(coinpadUpdate.tagsRemove).toContain('SpikeCoin');
+    expect(plan.deletes).toEqual(['game/workspace/targetref']);
+    // Kelas berubah ditolak jelas.
+    const classChanged = spike();
+    classChanged.instances
+      .find((i) => i.id === 'game/workspace/coinpad')!
+      .className = 'WedgePart';
+    expect(() => diffBundles(spike(), classChanged))
+      .toThrow('tidak mengganti kelas');
   });
 });
 
@@ -156,6 +336,7 @@ describe('S4 pipeline Rojo+Lune asli', () => {
         format: 'rbxl', rojoPath, lunePath,
       });
       expect(report.errors).toEqual([]);
+      expect(report.warnings.join()).toContain('lossy-reconstruction');
       expect(report.instances).toBe(21);
       expect(bytes.length).toBeGreaterThan(0);
       // .rbxl final tidak membawa atribut konverter.
@@ -180,6 +361,84 @@ describe('S4 pipeline Rojo+Lune asli', () => {
       expect(parsed.placeBytes.length).toBeGreaterThan(0);
       expect(parsed.scriptContents).toHaveLength(2);
       expect(parsed.scriptContents[0]!.source).toContain('print');
+    },
+    60_000,
+  );
+
+  it.skipIf(!hasTools)(
+    'diff ke place asli mempertahankan property luar allowlist + Terrain',
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), 'roplay-s4-diff-'));
+      try {
+        const { bytes } = await exportBundle(spike(), {
+          format: 'rbxl', rojoPath, lunePath,
+        });
+        const originalPath = join(root, 'Spike.rbxl');
+        writeFileSync(originalPath, bytes);
+        // Suntik data yang TIDAK masuk bundle: CollisionGroup
+        // (di luar allowlist exporter) + instance Terrain.
+        const injectPath = join(root, 'inject.luau');
+        writeFileSync(injectPath, `
+local fs = require("@lune/fs")
+local roblox = require("@lune/roblox")
+local game = roblox.deserializePlace(fs.readFile("${originalPath}"))
+local coinpad = game.Workspace:FindFirstChild("CoinPad")
+coinpad.CollisionGroup = "RoPlayCustom"
+local terrain = roblox.Instance.new("Terrain")
+terrain.Name = "Terrain"
+terrain.Parent = game.Workspace
+fs.writeFile("${originalPath}", roblox.serializePlace(game, false))
+`);
+        execFileSync(lunePath, ['run', injectPath]);
+        // Bundle asli = hasil exporter Lune sesudah suntik:
+        // Terrain ikut sebagai instance, CollisionGroup tidak.
+        const originalJson = join(root, 'original.json');
+        execFileSync(lunePath, [
+          'run', join(process.cwd(), 'tools/exporter/export.luau'),
+          '--', originalPath, originalJson,
+          '--deterministic', '--game-name', 'SpikeGame',
+        ]);
+        const original = JSON.parse(
+          new TextDecoder().decode(readFileSync(originalJson))) as PlaytestBundle;
+        expect(original.instances.some(
+          (i) => i.className === 'Terrain')).toBe(true);
+        expect(JSON.stringify(original)).not.toContain('RoPlayCustom');
+        const edited = structuredClone(original);
+        const coinpad = edited.instances
+          .find((i) => i.id === 'game/workspace/coinpad')!;
+        (coinpad.properties!.CFrame as { value: { position: number[] } })
+          .value.position = [7, 3, -2];
+        edited.scripts[0]!.source += 'print("[S4-diff]")\n';
+        const result = await exportBundleDiff(edited, {
+          originalBundle: original,
+          originalPlacePath: originalPath,
+          lunePath,
+        });
+        expect(result.report.errors).toEqual([]);
+        expect(result.report.preservedOriginalData).toBe(true);
+        expect(result.report.diff).toEqual({
+          creates: 0, updates: 2, deletes: 0,
+        });
+        const outPath = join(root, 'out.rbxl');
+        writeFileSync(outPath, result.bytes);
+        const inspectPath = join(root, 'inspect.luau');
+        writeFileSync(inspectPath, `
+local fs = require("@lune/fs")
+local roblox = require("@lune/roblox")
+local game = roblox.deserializePlace(fs.readFile("${outPath}"))
+local coinpad = game.Workspace:FindFirstChild("CoinPad")
+print("collision=" .. coinpad.CollisionGroup)
+print("terrain=" .. tostring(game.Workspace:FindFirstChild("Terrain") ~= nil))
+print("pos=" .. tostring(coinpad.CFrame.Position))
+`);
+        const inspected = execFileSync(
+          lunePath, ['run', inspectPath], { encoding: 'utf8' });
+        expect(inspected).toContain('collision=RoPlayCustom');
+        expect(inspected).toContain('terrain=true');
+        expect(inspected).toContain('pos=7, 3, -2');
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     },
     60_000,
   );
@@ -228,6 +487,14 @@ describe('S4 save-back ke source + endpoint server', () => {
     });
     expect(new TextDecoder().decode(readFileSync(join(root, saved2.backups[0]!))))
       .toBe('rbxl-baru');
+    // Expected SHA basi: ditolak 409, source tidak ditimpa.
+    await expect(saveBackToSource({
+      sourceDir: root, place: 'Desa',
+      bytes: new TextEncoder().encode('timpa-jahat'),
+      expectedSourceSha256: '0'.repeat(64),
+    })).rejects.toMatchObject({ status: 409 });
+    expect(new TextDecoder().decode(readFileSync(join(root, 'Desa.rbxl'))))
+      .toBe('rbxl-baru-2');
   });
 
   it('endpoint download + save + auth + verifikasi gagal tidak menulis', async () => {
@@ -236,6 +503,7 @@ describe('S4 save-back ke source + endpoint server', () => {
     mkdirSync(sourceDir, { recursive: true });
     writeFileSync(join(sourceDir, 'Desa.rbxl'), 'lama');
     let failVerify = false;
+    let runnerOpts: Record<string, unknown> | null = null;
     const app = createBundleServer({
       sourceDir,
       cacheDir: join(root, 'cache'),
@@ -243,7 +511,11 @@ describe('S4 save-back ke source + endpoint server', () => {
       exporter: async (_input: string, out: string) => {
         writeFileSync(out, JSON.stringify(spike()));
       },
-      saveBackRunner: async (bundle: unknown, opts: { format: string }) => {
+      saveBackRunner: async (
+        bundle: unknown,
+        opts: { format: string; [key: string]: unknown },
+      ) => {
+        runnerOpts = opts;
         if (failVerify) {
           const { SaveBackError } = await import(
             '../tools/save-back/saveBack.mjs');
@@ -295,8 +567,46 @@ describe('S4 save-back ke source + endpoint server', () => {
     expect(download.headers.get('x-roundtrip-instances')).toBe('20');
     expect(await download.text()).toBe('hasil-rbx');
 
+    // Sesi Studio: fetch latest memberi bundleId + SHA source.
+    const latest = await fetch(
+      `${base}/api/bundles/latest?place=Desa`,
+      { headers: { authorization: 'Bearer rahasia' } });
+    expect(latest.status).toBe(200);
+    const expectedBundleId = latest.headers.get('x-bundle-id')!;
+    const expectedSourceSha256 = latest.headers.get('x-source-sha256')!;
+    expect(expectedBundleId).toMatch(/^[a-f0-9]{64}$/);
+    expect(expectedSourceSha256).toBe(
+      createHash('sha256').update('lama').digest('hex'));
+    await latest.text();
+
+    // Save tanpa revisi sesi: 400, source utuh.
+    expect((await post({
+      place: 'Desa', format: 'rbxl', mode: 'save', bundle: spike(),
+    }, 'rahasia')).status).toBe(400);
+    // Save dengan SHA basi (source berubah eksternal): 409.
+    const stale = await post({
+      place: 'Desa', format: 'rbxl', mode: 'save', bundle: spike(),
+      expectedBundleId, expectedSourceSha256: '0'.repeat(64),
+    }, 'rahasia');
+    expect(stale.status).toBe(409);
+    expect(new TextDecoder().decode(readFileSync(join(sourceDir, 'Desa.rbxl'))))
+      .toBe('lama');
+
+    // Verifikasi gagal: 422 + source tidak disentuh.
+    failVerify = true;
+    const failed = await post({
+      place: 'Desa', format: 'rbxl', mode: 'save', bundle: spike(),
+      expectedBundleId, expectedSourceSha256,
+    }, 'rahasia');
+    expect(failed.status).toBe(422);
+    expect((await failed.json()).errors).toEqual(['CoinPad berubah']);
+    expect(new TextDecoder().decode(readFileSync(join(sourceDir, 'Desa.rbxl'))))
+      .toBe('lama');
+    failVerify = false;
+
     const save = await post({
       place: 'Desa', format: 'rbxl', mode: 'save', bundle: spike(),
+      expectedBundleId, expectedSourceSha256,
     }, 'rahasia');
     expect(save.status).toBe(200);
     const saveReport = await save.json();
@@ -304,16 +614,26 @@ describe('S4 save-back ke source + endpoint server', () => {
     expect(saveReport.backups).toHaveLength(1);
     expect(new TextDecoder().decode(readFileSync(join(sourceDir, 'Desa.rbxl'))))
       .toBe('hasil-rbxl');
+    // Runner save menerima bundle asli cache + path place asli
+    // untuk diff, bukan rekonstruksi bundle edit.
+    expect(runnerOpts).toMatchObject({
+      mode: 'save', expectedBundleId, expectedSourceSha256,
+    });
+    expect((runnerOpts!.originalBundle as PlaytestBundle)
+      .instances.length).toBe(20);
+    expect(String(runnerOpts!.sourcePath)).toContain('Desa.rbxl');
 
-    // Verifikasi gagal: 422 + source tidak disentuh.
-    failVerify = true;
-    const failed = await post({
+    // Source berubah eksternal sesudah sesi: save berikutnya
+    // dengan revisi lama ditolak 409, file eksternal utuh.
+    writeFileSync(join(sourceDir, 'Desa.rbxl'), 'edit-eksternal');
+    const staleAfterExternal = await post({
       place: 'Desa', format: 'rbxl', mode: 'save', bundle: spike(),
+      expectedBundleId, expectedSourceSha256,
     }, 'rahasia');
-    expect(failed.status).toBe(422);
-    expect((await failed.json()).errors).toEqual(['CoinPad berubah']);
+    expect(staleAfterExternal.status).toBe(409);
     expect(new TextDecoder().decode(readFileSync(join(sourceDir, 'Desa.rbxl'))))
-      .toBe('hasil-rbxl');
+      .toBe('edit-eksternal');
+
   });
 });
 
@@ -340,6 +660,31 @@ describe('S4 client helper', () => {
       expect(download.warnings).toBe(1);
     }
 
+    // Save tanpa revisi sesi ditolak client sebelum request.
+    await expect(requestSaveBack({
+      serverBase: 'http://x', place: 'Desa', format: 'rbxl',
+      mode: 'save', bundle: spike(), fetchFn: downloadFetch,
+    })).rejects.toThrow('revisi source sesi Studio');
+    // Save mengirim expectedBundleId + expectedSourceSha256.
+    let sentBody: Record<string, unknown> = {};
+    const saveFetch = (async (_url: string, init: { body: string }) => {
+      sentBody = JSON.parse(init.body);
+      return new Response(JSON.stringify({
+        format: 'rbxl', gameName: 'Desa', instances: 20,
+        scripts: 2, warnings: [], errors: [],
+        savedFile: 'Desa.rbxl', backups: [],
+      }));
+    }) as unknown as typeof fetch;
+    const saved = await requestSaveBack({
+      serverBase: 'http://x', place: 'Desa', format: 'rbxl',
+      mode: 'save', bundle: spike(), fetchFn: saveFetch,
+      expectedBundleId: 'a'.repeat(64),
+      expectedSourceSha256: 'b'.repeat(64),
+    });
+    expect(saved.kind).toBe('save');
+    expect(sentBody.expectedBundleId).toBe('a'.repeat(64));
+    expect(sentBody.expectedSourceSha256).toBe('b'.repeat(64));
+
     const errorFetch = (async () => new Response(
       JSON.stringify({
         message: 'verifikasi round-trip gagal',
@@ -350,6 +695,8 @@ describe('S4 client helper', () => {
     await expect(requestSaveBack({
       serverBase: 'http://x', place: 'Desa', format: 'rbxl',
       mode: 'save', bundle: spike(), fetchFn: errorFetch,
+      expectedBundleId: 'a'.repeat(64),
+      expectedSourceSha256: 'b'.repeat(64),
     })).rejects.toThrow('CoinPad CFrame berubah');
   });
 });

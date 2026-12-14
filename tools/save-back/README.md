@@ -6,6 +6,16 @@ Tanpa auto-publish, tanpa akun/cookie Roblox.
 
 ## Pipeline
 
+Mode `save` (save-back ke source): diff bundle asli sesi Studio
+-> bundle edit (`bundleDiff.mjs`) diterapkan Lune ke file place
+ASLI (`apply-bundle-diff.luau`) — property di luar allowlist
+exporter + voxel Terrain utuh — lalu reimpor + compare. Wajib
+`expectedBundleId` + `expectedSourceSha256`; source berubah
+sejak sesi dibuka = 409, tidak ditimpa.
+
+Mode `download` (rekonstruksi bundle, warning
+`lossy-reconstruction`):
+
 1. Bundle ditulis jadi proyek Rojo: `default.project.json`,
    `src/<service>.model.json`, `src/scripts/*.luau`,
    `save-back-manifest.json`.
@@ -35,7 +45,8 @@ daftar beda, file output tidak ditulis.
 
 Bundle server (`tools/server/`) menyediakan
 `POST /api/save-back` (auth token sama): mode `download`
-mengembalikan file, mode `save` menulis `<place>.rbxl` ke
-source dir secara atomik dengan backup source lama di
-`.roplay-backups/`. Di Studio (`?place=<Nama>&studio=1`)
+mengembalikan file, mode `save` menerapkan diff ke place asli lalu menulis
+`<place>.rbxl` ke source dir secara atomik dengan backup source
+lama di `.roplay-backups/` (SHA source diverifikasi sebelum
+pipeline dan tepat sebelum rename). Di Studio (`?place=<Nama>&studio=1`)
 toolbar Edit punya tombol ⬇ .rbxl / ⬇ .rbx / 💾 Save-back.

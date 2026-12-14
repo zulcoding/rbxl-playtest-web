@@ -25,6 +25,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   704 + Kebun 458 round-trip bersih, Desa gate26 9.630
   instance bersih (4 warning aset placeholder), .rbxl
   binary 395KB. Tes save-back 11 baru, total 327/327.
+  Fix loop 1 Dot PR#40 (79): mode save menerapkan diff bundle
+  asli->edit ke place ASLI via Lune (property luar allowlist +
+  voxel Terrain utuh; download rekonstruksi kini warning
+  lossy-reconstruction eksplisit), optimistic concurrency
+  expectedBundleId + expectedSourceSha256 (header
+  x-source-sha256, meta per bundleId; source berubah = 409
+  sebelum pipeline + tepat sebelum rename), compare property
+  hilang/muncul hanya warning bila persis default class
+  (CanCollide/Anchored/Disabled/Transparency non-default hilang
+  = error), sibling duplikat matching rekursif subtree +
+  identitas Ref konsisten. Tes save-back 15, total 331/331.
 
 - S3 script editor + playtest loop (ADR-0025, issue #23):
   Script/LocalScript/ModuleScript terpilih membuka panel

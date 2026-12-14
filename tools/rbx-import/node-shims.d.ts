@@ -1,7 +1,7 @@
 /** Minimal node: module declarations (no @types/node dependency, ADR-0011). */
 declare module "node:crypto" {
   export function createHash(algorithm: string): {
-    update(data: Uint8Array): { digest(encoding: "hex"): string };
+    update(data: string | Uint8Array): { digest(encoding: "hex"): string };
   };
 }
 declare module "node:zlib" {
@@ -23,7 +23,12 @@ declare module "node:child_process" {
   export function execFileSync(
     file: string,
     args: string[],
-    options: { cwd: string; stdio: "pipe" },
+    options: { cwd?: string; stdio?: "pipe"; encoding: "utf8" },
+  ): string;
+  export function execFileSync(
+    file: string,
+    args: string[],
+    options?: { cwd?: string; stdio?: "pipe" },
   ): Uint8Array;
   export function execFile(
     file: string,
@@ -49,5 +54,6 @@ declare const process: {
   argv: string[];
   execPath: string;
   env: Record<string, string | undefined>;
+  cwd(): string;
   exit(code: number): never;
 };

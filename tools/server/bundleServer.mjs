@@ -24,7 +24,7 @@ import { createServer } from 'node:http';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  exportBundle, saveBackToSource, SaveBackError,
+  exportBundle, exportBundleDiff, saveBackToSource, SaveBackError,
 } from '../save-back/saveBack.mjs';
 
 const PLACE_EXTS = ['.rbxl', '.rbxlx'];
@@ -39,7 +39,8 @@ const STDERR_CAP = 8 * 1024;
 // Client beda origin (?server=) membaca x-bundle-id/etag dari
 // respons fetch: tanpa expose-headers browser menyembunyikannya
 // walau allow-origin ada (fix loop 2 Dot PR#35).
-const CORS_EXPOSE_HEADERS = 'etag, x-bundle-id, content-disposition, '
+const CORS_EXPOSE_HEADERS = 'etag, x-bundle-id, x-source-sha256, '
+  + 'content-disposition, '
   + 'x-roundtrip-instances, x-roundtrip-scripts, x-roundtrip-warnings';
 
 const MIME = {
@@ -221,6 +222,18 @@ export function createBundleServer(options) {
     return null;
   }
 
+  async function readBundleMeta(place, bundleId) {
+    if (!BUNDLE_ID_RE.test(bundleId ?? '')) return null;
+    try {
+      const meta = JSON.parse(await readFile(
+        join(placeCacheDir(place), `${bundleId}.meta.json`), 'utf8'));
+      return meta?.bundleId === bundleId ? meta : null;
+    } catch {
+      const latest = await readLatestMeta(place);
+      return latest?.bundleId === bundleId ? latest : null;
+    }
+  }
+
   async function atomicWrite(path, bytes) {
     const tmp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
     try {
@@ -347,6 +360,13 @@ export function createBundleServer(options) {
         join(dir, 'latest.json'),
         Buffer.from(JSON.stringify(meta)),
       );
+      // Meta per bundleId: sesi Studio terpaku bundle lama tetap
+      // tahu SHA source asalnya untuk optimistic concurrency
+      // save-back, walau latest sudah pindah.
+      await atomicWrite(
+        join(dir, `${bundleId}.meta.json`),
+        Buffer.from(JSON.stringify(meta)),
+      );
       latestCache.set(place, meta);
       logger(`build ${place} -> ${bundleId.slice(0, 12)} (${meta.bytes} byte)`);
       if (previous?.bundleId !== bundleId) {
@@ -452,12 +472,20 @@ export function createBundleServer(options) {
 
   async function serveBundle(req, res, place, bundleId) {
     const meta = bundleId
-      ? { bundleId, etag: `"${bundleId}"` }
+      ? {
+        bundleId,
+        etag: `"${bundleId}"`,
+        sourceFingerprint:
+          (await readBundleMeta(place, bundleId))?.sourceFingerprint,
+      }
       : await ensureLatest(place);
+    const sourceHeaders = typeof meta.sourceFingerprint === 'string'
+      ? { 'x-source-sha256': meta.sourceFingerprint } : {};
     if (req.headers['if-none-match'] === meta.etag) {
       res.writeHead(304, {
         etag: meta.etag,
         'x-bundle-id': meta.bundleId,
+        ...sourceHeaders,
         'access-control-allow-origin': '*',
         'access-control-expose-headers': CORS_EXPOSE_HEADERS,
       });
@@ -475,6 +503,7 @@ export function createBundleServer(options) {
       'content-length': bytes.length,
       etag: meta.etag,
       'x-bundle-id': meta.bundleId,
+      ...sourceHeaders,
       'cache-control': bundleId
         ? 'public, max-age=31536000, immutable'
         : 'no-cache',
@@ -589,11 +618,14 @@ export function createBundleServer(options) {
         if (pathname === '/api/save-back' && req.method === 'POST') {
           // S4: bundle edit Studio -> .rbxl/.rbx terverifikasi
           // round-trip (Rojo+Lune lokal). mode download = file
-          // ke browser; mode save = save-back file-first ke
-          // source dir dengan backup. Tanpa auto-publish.
+          // rekonstruksi bundle ke browser (warning lossy);
+          // mode save = diff diterapkan ke place ASLI (data di
+          // luar bundle utuh) + optimistic concurrency SHA
+          // source, lalu save file-first dengan backup. Tanpa
+          // auto-publish. (Fix Dot PR#40 P1-01/P1-02.)
           const body = await readBody(req, maxSaveBackBodyBytes);
           const place = body.place ?? '';
-          await resolvePlace(place);
+          const { sourcePath } = await resolvePlace(place);
           const format = body.format ?? 'rbxl';
           const mode = body.mode ?? 'download';
           if (format !== 'rbxl' && format !== 'rbx') {
@@ -609,74 +641,144 @@ export function createBundleServer(options) {
               400, 'saveback-mode',
               'save-back ke source hanya .rbxl (watcher source)');
           }
+          if (!body.bundle || typeof body.bundle !== 'object') {
+            throw new BundleServerError(
+              400, 'saveback-bundle', 'bundle edit wajib');
+          }
+          let originalBundle = null;
+          if (mode === 'save') {
+            const { expectedBundleId, expectedSourceSha256 } = body;
+            if (!BUNDLE_ID_RE.test(expectedBundleId ?? '')
+              || !BUNDLE_ID_RE.test(expectedSourceSha256 ?? '')) {
+              throw new BundleServerError(
+                400, 'saveback-expected-revision',
+                'save-back wajib expectedBundleId + '
+                + 'expectedSourceSha256 sesi Studio; muat ulang '
+                + 'Studio lalu coba lagi');
+            }
+            const currentSourceSha256 = sha256Hex(
+              await readFile(sourcePath));
+            if (currentSourceSha256 !== expectedSourceSha256) {
+              throw new BundleServerError(
+                409, 'saveback-stale-source',
+                'source berubah sejak sesi Studio dibuka; '
+                + 'save ditolak, muat ulang Studio dari '
+                + 'source terbaru');
+            }
+            // Bundle asli cache wajib berasal dari revisi source
+            // yang sama: bundleId sesi A + SHA source B tidak
+            // boleh dicampur (diff A diterapkan ke place B).
+            const originalMeta = await readBundleMeta(
+              place, expectedBundleId);
+            if (originalMeta?.sourceFingerprint
+              !== expectedSourceSha256) {
+              throw new BundleServerError(
+                409, 'saveback-stale-source',
+                'bundle asli sesi Studio tidak berasal dari '
+                + 'revisi source ini; muat ulang Studio lalu '
+                + 'coba lagi');
+            }
+            const originalBytes = await readFile(join(
+              placeCacheDir(place), `${expectedBundleId}.json`,
+            )).catch(() => null);
+            if (!originalBytes
+              || sha256Hex(originalBytes) !== expectedBundleId) {
+              throw new BundleServerError(
+                409, 'saveback-original-bundle-missing',
+                'bundle asli sesi Studio tidak ada di cache; '
+                + 'muat ulang Studio lalu coba lagi');
+            }
+            try {
+              originalBundle = JSON.parse(originalBytes.toString('utf8'));
+            } catch {
+              throw new BundleServerError(
+                409, 'saveback-original-bundle-missing',
+                'bundle asli sesi Studio rusak di cache; '
+                + 'muat ulang Studio lalu coba lagi');
+            }
+          }
           if (saveBackInflight.has(place)) {
             throw new BundleServerError(
               409, 'saveback-busy',
               'save-back/export place ini sedang berjalan');
           }
-          if (!body.bundle || typeof body.bundle !== 'object') {
-            throw new BundleServerError(
-              400, 'saveback-bundle', 'bundle edit wajib');
-          }
           saveBackInflight.add(place);
-          let result;
-          let runnerOk = false;
           try {
-            result = saveBackRunner
-              ? await saveBackRunner(body.bundle, { format })
-              : await exportBundle(body.bundle, {
-                format, rojoPath, lunePath,
-                timeoutMs: buildTimeoutMs,
-              });
-            runnerOk = true;
-          } catch (error) {
-            if (error instanceof SaveBackError) {
-              sendJson(res, error.status, {
-                error: error.code,
-                message: error.message,
-                ...(error.report ?? {}),
-              });
+            let result;
+            try {
+              const runnerOptions = {
+                format,
+                mode,
+                originalBundle,
+                sourcePath,
+                expectedBundleId: body.expectedBundleId ?? null,
+                expectedSourceSha256:
+                  body.expectedSourceSha256 ?? null,
+              };
+              result = saveBackRunner
+                ? await saveBackRunner(body.bundle, runnerOptions)
+                : mode === 'save'
+                  ? await exportBundleDiff(body.bundle, {
+                    originalBundle,
+                    originalPlacePath: sourcePath,
+                    lunePath,
+                    timeoutMs: buildTimeoutMs,
+                  })
+                  : await exportBundle(body.bundle, {
+                    format, rojoPath, lunePath,
+                    timeoutMs: buildTimeoutMs,
+                  });
+            } catch (error) {
+              if (error instanceof SaveBackError) {
+                sendJson(res, error.status, {
+                  error: error.code,
+                  message: error.message,
+                  ...(error.report ?? {}),
+                });
+                return;
+              }
+              throw error;
+            }
+            if (mode === 'save') {
+              let saved;
+              try {
+                saved = await saveBackToSource({
+                  sourceDir: await realSourceDir(),
+                  place,
+                  bytes: result.bytes,
+                  expectedSourceSha256: body.expectedSourceSha256,
+                });
+              } catch (error) {
+                if (error instanceof SaveBackError) {
+                  sendJson(res, error.status, {
+                    error: error.code, message: error.message,
+                  });
+                  return;
+                }
+                throw error;
+              }
+              logger(`save-back ${place} -> ${saved.savedFile} `
+                + `(${saved.bytes} byte, backup ${saved.backups.length})`);
+              sendJson(res, 200, { ...result.report, ...saved, place });
               return;
             }
-            throw error;
-          } finally {
-            // Kunci hanya diteruskan ke blok save bila runner
-            // sukses; error/return awal tidak boleh membocorkan
-            // kunci single-flight.
-            if (mode !== 'save' || !runnerOk) {
-              saveBackInflight.delete(place);
-            }
-          }
-          if (mode === 'save') {
-            let saved;
-            try {
-              saved = await saveBackToSource({
-                sourceDir: await realSourceDir(),
-                place,
-                bytes: result.bytes,
-              });
-            } finally {
-              saveBackInflight.delete(place);
-            }
-            logger(`save-back ${place} -> ${saved.savedFile} `
-              + `(${saved.bytes} byte, backup ${saved.backups.length})`);
-            sendJson(res, 200, { ...result.report, ...saved, place });
+            res.writeHead(200, {
+              'content-type': 'application/octet-stream',
+              'content-length': result.bytes.length,
+              'content-disposition':
+                `attachment; filename="${place}.${format}"`,
+              'x-roundtrip-instances': String(result.report.instances),
+              'x-roundtrip-scripts': String(result.report.scripts),
+              'x-roundtrip-warnings':
+                String(result.report.warnings?.length ?? 0),
+              'access-control-allow-origin': '*',
+              'access-control-expose-headers': CORS_EXPOSE_HEADERS,
+            });
+            res.end(result.bytes);
             return;
+          } finally {
+            saveBackInflight.delete(place);
           }
-          res.writeHead(200, {
-            'content-type': 'application/octet-stream',
-            'content-length': result.bytes.length,
-            'content-disposition':
-              `attachment; filename="${place}.${format}"`,
-            'x-roundtrip-instances': String(result.report.instances),
-            'x-roundtrip-scripts': String(result.report.scripts),
-            'x-roundtrip-warnings':
-              String(result.report.warnings?.length ?? 0),
-            'access-control-allow-origin': '*',
-            'access-control-expose-headers': CORS_EXPOSE_HEADERS,
-          });
-          res.end(result.bytes);
-          return;
         }
         if (pathname === '/api/events' && req.method === 'GET') {
           const place = url.searchParams.get('place') ?? '';
