@@ -99,7 +99,25 @@ jobs:
           cache: npm
       - name: Install (lockfile)
         run: npm ci
-      - name: Test (Vitest, headless Node)
+      # Rojo+Lune ter-pin (versi sama dengan VM Rizky) supaya tes
+      # native save-back/exporter/.rbx WAJIB jalan di CI, bukan
+      # skip (fix Dot PR#40 loop2). Checksum SHA-256 diverifikasi.
+      - name: Install Rojo 7.7.1 + Lune 0.11.2 (pinned, checksum)
+        run: |
+          mkdir -p "$HOME/workspace/tools/rojo-lune"
+          cd "$HOME/workspace/tools/rojo-lune"
+          curl -fsSL -o rojo.zip https://github.com/rojo-rbx/rojo/releases/download/v7.7.1/rojo-7.7.1-linux-x86_64.zip
+          curl -fsSL -o lune.zip https://github.com/lune-org/lune/releases/download/v0.11.2/lune-0.11.2-linux-x86_64.zip
+          echo "00feb4fa0829a1dd72b49df2639da519a352bfe13cadcd83969e2ba2bb5693c4  rojo.zip" | sha256sum -c -
+          echo "319d7ffaca3a0c18ce3bea918f05a9c4d92baec66b9dde4b497d528bdead6b7e  lune.zip" | sha256sum -c -
+          unzip -o -q rojo.zip && unzip -o -q lune.zip
+          chmod +x rojo lune
+          ./rojo --version && ./lune --version
+      - name: Test (Vitest, headless Node, native wajib)
+        env:
+          ROJO_PATH: /home/runner/workspace/tools/rojo-lune/rojo
+          LUNE_PATH: /home/runner/workspace/tools/rojo-lune/lune
+          ROPLAY_REQUIRE_NATIVE: "1"
         run: npm test
       - name: Build (tsc + Vite)
         run: npm run build

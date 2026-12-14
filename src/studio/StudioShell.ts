@@ -27,6 +27,12 @@ export interface StudioShellCallbacks {
   onSelectionChange?: () => void;
   /** Mode gizmo / snap berubah dari toolbar. */
   onGizmoChange?: () => void;
+  /** S4: export bundle edit .rbxl/.rbx (download, terverifikasi). */
+  onExport?: (format: 'rbxl' | 'rbx') => void;
+  /** S4: save-back file-first ke source server (backup lama). */
+  onSaveBack?: () => void;
+  /** Save-back/export butuh bundle server (?place=). */
+  canSaveBack?: boolean;
 }
 
 const CSS = `
@@ -120,11 +126,12 @@ export class StudioShell {
 
   private button(
     label: string, onClick: () => void, disabled = false,
-    active = false,
+    active = false, title?: string,
   ): HTMLButtonElement {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = label;
+    if (title) btn.title = title;
     btn.disabled = disabled;
     if (active) btn.className = 'active';
     btn.addEventListener('click', onClick);
@@ -190,6 +197,23 @@ export class StudioShell {
         this.button('↪ Redo', () => {
           if (this.model.redo()) this.notifyEdit();
         }, dragging || !this.model.canRedo),
+        this.button('⬇ .rbxl', () => {
+          if (!this.model.inTransaction) {
+            this.callbacks.onExport?.('rbxl');
+          }
+        }, dragging || !this.callbacks.canSaveBack, false,
+          'Export terverifikasi round-trip (butuh ?place= server)'),
+        this.button('⬇ .rbx', () => {
+          if (!this.model.inTransaction) {
+            this.callbacks.onExport?.('rbx');
+          }
+        }, dragging || !this.callbacks.canSaveBack),
+        this.button('💾 Save-back', () => {
+          if (!this.model.inTransaction) {
+            this.callbacks.onSaveBack?.();
+          }
+        }, dragging || !this.callbacks.canSaveBack, false,
+          'Save-back ke source server + backup (butuh ?place=)'),
       );
     } else {
       this.barEl.append(

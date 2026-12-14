@@ -7,6 +7,43 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- S4 save-back file-first + export .rbxl/.rbx (ADR-0026,
+  issue #24): bundle edit Studio diserialisasi jadi proyek
+  Rojo (default.project.json + .model.json per service +
+  file .luau per script + manifest), rojo build, Lune
+  memasang source script dari file + strip atribut Rojo_*
+  tambahan + rename top-level duplikat, Lune reimpor
+  verifikasi round-trip (struktur/CFrame/Size/script/
+  atribut/tags/Ref berubah = export ditolak, source tidak
+  ditulis). .rbx arsip STORE deterministik ADR-0011.
+  Endpoint POST /api/save-back (auth sama): download file
+  atau save atomik ke source dir dengan backup
+  .roplay-backups/; tombol toolbar Studio Edit, guard drag
+  + flush draft, konfirmasi save. Tanpa auto-publish/GPL.
+  Exporter allowlist +light/billboard/surface, angka
+  non-finite di-omit+warning. Bukti game asli: Mancing
+  704 + Kebun 458 round-trip bersih, Desa gate26 9.630
+  instance bersih (4 warning aset placeholder), .rbxl
+  binary 395KB. Tes save-back 11 baru, total 327/327.
+  Fix loop 1 Dot PR#40 (79): mode save menerapkan diff bundle
+  asli->edit ke place ASLI via Lune (property luar allowlist +
+  voxel Terrain utuh; download rekonstruksi kini warning
+  lossy-reconstruction eksplisit), optimistic concurrency
+  expectedBundleId + expectedSourceSha256 (header
+  x-source-sha256, meta per bundleId; source berubah = 409
+  sebelum pipeline + tepat sebelum rename), compare property
+  hilang/muncul hanya warning bila persis default class
+  (CanCollide/Anchored/Disabled/Transparency non-default hilang
+  = error), sibling duplikat matching rekursif subtree +
+  identitas Ref konsisten. Tes save-back 15, total 331/331.
+  Fix loop 2 Dot PR#40 (88): meta revisi immutable dikunci
+  (bundleId, sourceFingerprint), sesi Studio memaku bundleId +
+  sourceSha di URL (fetch by-id ?source=, SHA beda/tak dikenal
+  ditolak, ambigu tanpa pin = SHA null), CI memasang Rojo
+  7.7.1 + Lune 0.11.2 ter-pin + checksum dan tes native wajib
+  (ROPLAY_REQUIRE_NATIVE), voxel Terrain SmoothGrid 8192 byte
+  terbukti byte-identik sebelum/sesudah save-back. Total 332/332.
+
 - S3 script editor + playtest loop (ADR-0025, issue #23):
   Script/LocalScript/ModuleScript terpilih membuka panel
   editor bawah (highlight tokenizer Luau murni tanpa

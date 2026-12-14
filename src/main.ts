@@ -29,7 +29,8 @@ import {
 } from './studio/persist';
 import {
   isBundleId, studioBundleAction, studioBundleNotice,
-  studioPinUrl, studioPinnedBundleId, studioUnpinUrl,
+  studioPinUrl, studioPinnedBundleId, studioPinnedSourceSha,
+  studioUnpinUrl,
 } from './studio/hotReload';
 import {
   canDispatchGameplay, createSerialRefresh,
@@ -40,6 +41,9 @@ import { StudioGuiEditor } from './studio/StudioGuiEditor';
 import { StudioScriptEditor } from './studio/StudioScriptEditor';
 import { studioTransitionBlock } from './studio/scriptEditor';
 import { readPartTransform, type GizmoMode } from './studio/gizmo';
+import {
+  requestSaveBack, type SaveBackFormat, type SaveBackMode,
+} from './studio/saveBack';
 
 /**
  * T11: player generik. Default bundle SpikeGame (demo T08–T10:
@@ -101,6 +105,10 @@ document.querySelector('#studioToggle')?.addEventListener('click', () => {
     const currentId = document.body.dataset.bundleId;
     if (isBundleId(currentId)) {
       url.searchParams.set('bundleId', currentId!);
+      const currentSource = document.body.dataset.sourceSha;
+      if (isBundleId(currentSource)) {
+        url.searchParams.set('sourceSha', currentSource!);
+      }
     }
   }
   location.href = url.toString();
@@ -154,11 +162,22 @@ try {
   let studioShell: StudioShell | null = null;
   let pendingStudioBundleNotice: string | null = null;
   let bundle: PlaytestBundle;
+  // S4: target save-back hanya bundle server (?place=); bundle
+  // lokal/default tidak punya source file di server.
+  let saveBackTarget: {
+    serverBase: string; place: string; token: string | null;
+    expectedBundleId: string | null;
+    expectedSourceSha256: string | null;
+  } | null = null;
   if (bundleParam) {
     bundle = (await (await fetch(bundleParam)).json()) as PlaytestBundle;
   } else if (placeParam) {
     const serverBase = params.get('server') ?? location.origin;
     const token = params.get('token');
+    saveBackTarget = {
+      serverBase, place: placeParam, token,
+      expectedBundleId: null, expectedSourceSha256: null,
+    };
     // Sesi Studio memaku bundleId sumber (?bundleId=): reload
     // Play/Stop/F5 fetch bundle by-id yang sama, BUKAN latest
     // yang mungkin terbit selama Edit (fix Dot PR#37 loop3).
@@ -166,17 +185,28 @@ try {
     // dipasang ke URL di bawah; player biasa selalu latest.
     const pinnedId = studioPinnedBundleId(
       studioOn, params.get('bundleId'));
+    const pinnedSource = studioPinnedSourceSha(
+      studioOn, params.get('sourceSha'));
     const latest = pinnedId
-      ? await fetchBundleById(serverBase, placeParam, pinnedId, token)
+      ? await fetchBundleById(
+        serverBase, placeParam, pinnedId, token, fetch, pinnedSource)
       : await fetchLatestBundle(serverBase, placeParam, token);
     bundle = latest.bundle;
+    saveBackTarget.expectedBundleId = latest.bundleId;
+    saveBackTarget.expectedSourceSha256 = latest.sourceSha256;
     document.body.dataset.bundleId = latest.bundleId ?? '';
+    document.body.dataset.sourceSha = latest.sourceSha256 ?? '';
     document.body.dataset.place = placeParam;
     if (studioOn && isBundleId(latest.bundleId)) {
       document.body.dataset.studioPin = latest.bundleId!;
-      if (pinnedId !== latest.bundleId) {
+      document.body.dataset.studioSourcePin =
+        latest.sourceSha256 ?? '';
+      if (pinnedId !== latest.bundleId
+        || pinnedSource !== latest.sourceSha256) {
         history.replaceState(
-          null, '', studioPinUrl(location.href, latest.bundleId!));
+          null, '',
+          studioPinUrl(
+            location.href, latest.bundleId!, latest.sourceSha256));
       }
     }
     subscribeBundleEvents(serverBase, placeParam, token, (event) => {
@@ -652,9 +682,75 @@ try {
       // sudah pindah selama Edit (fix Dot PR#37 loop3).
       const pin = document.body.dataset.studioPin;
       if (pin && isBundleId(pin)) {
-        location.href = studioPinUrl(location.href, pin);
+        location.href = studioPinUrl(
+          location.href, pin,
+          document.body.dataset.studioSourcePin);
       } else {
         location.reload();
+      }
+    };
+    // S4 save-back/export: guard yang sama dengan Play (drag
+    // aktif / draft script rejected = tahan), lalu bundle edit
+    // dikirim ke server lokal untuk ekspor Rojo+Lune +
+    // verifikasi round-trip. Download = file ke browser;
+    // save = konfirmasi eksplisit, source lama di-backup server.
+    const runSaveBack = async (
+      format: SaveBackFormat, mode: SaveBackMode,
+    ) => {
+      if (!saveBackTarget) {
+        shell.setError('Export/save-back butuh bundle server '
+          + '(?place=<Nama>); bundle lokal tidak punya source '
+          + 'di server.');
+        return;
+      }
+      const block = studioTransitionBlock(
+        studioModel!.inTransaction,
+        scriptEditor?.flush());
+      if (block) {
+        shell.setError(block);
+        return;
+      }
+      if (mode === 'save' && !window.confirm(
+        `Save-back ${saveBackTarget.place}.rbxl ke source server? `
+        + 'Source lama di-backup ke .roplay-backups/, '
+        + 'tidak ada auto-publish.')) {
+        return;
+      }
+      shell.setError(null);
+      shell.setNotice(`Export .${format} + verifikasi round-trip…`);
+      try {
+        const result = await requestSaveBack({
+          ...saveBackTarget,
+          format,
+          mode,
+          bundle: structuredClone(studioModel!.bundle),
+        });
+        if (result.kind === 'download') {
+          const url = URL.createObjectURL(new Blob(
+            [result.bytes], { type: 'application/octet-stream' }));
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = result.filename;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          document.body.dataset.studioExport =
+            `${result.filename}:${result.bytes.byteLength}`;
+          shell.setNotice(
+            `Export ${result.filename} terverifikasi round-trip `
+            + `(${result.instances} instance, ${result.scripts} `
+            + `script, ${result.warnings} warning).`);
+        } else {
+          document.body.dataset.studioExport =
+            `${result.report.savedFile}:${result.report.bytes ?? 0}`;
+          shell.setNotice(
+            `Save-back ${result.report.savedFile} terverifikasi `
+            + `round-trip (${result.report.instances} instance, `
+            + `${result.report.warnings.length} warning; backup: `
+            + `${result.report.backups?.join(', ') || '-'}).`);
+        }
+      } catch (err) {
+        shell.setNotice(null);
+        shell.setError(err instanceof Error ? err.message : String(err));
       }
     };
     // S2: gizmo 3D + editor layout UI. Seleksi (Explorer/klik
@@ -699,6 +795,9 @@ try {
       onRestart: () => reloadIfPersisted('play'),
       onSelectionChange: () => syncStudioSelection(),
       onGizmoChange: () => syncStudioSelection(),
+      canSaveBack: saveBackTarget !== null,
+      onExport: (format) => { void runSaveBack(format, 'download'); },
+      onSaveBack: () => { void runSaveBack('rbxl', 'save'); },
     });
     const gizmoParam = params.get('gizmo');
     if (gizmoParam === 'rotate' || gizmoParam === 'scale'
