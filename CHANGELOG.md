@@ -46,6 +46,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Mode capture player + MCP (ADR-0033): `clean-geometry`,
+  `clean-labels`, `gameplay-hud` serta override `hud`, `prompts`,
+  `avatar`, `billboards` (termasuk `target` untuk subtree GUI/Adornee).
+  Opsi berlaku per shot atau sebagai default batch; state melaporkan
+  layer efektif. Tanpa mode tetap kompatibel. Prompt frozen dapat
+  diproyeksikan tanpa menjalankan simulasi.
+  Fix loop 1 Dot PR#53 (merge main V12): identity target ID persis /
+  nama unik (duplikat ambigu ditolak), target di dalam GUI membawa
+  root ancestor, kamera+lookAt eksplisit tanpa bounds GUI tetap sah,
+  satu sisi kosong dari bounds Adornee/ancestor.
+
 - RoPlay MCP Phase 1 read-only (ADR-0032): server MCP Node
   stdlib stdio + Streamable HTTP stateless untuk custom
   connector Gemini, tool health/ping_image (Spike 0 PNG

@@ -43,6 +43,10 @@ import { studioTransitionBlock } from './studio/scriptEditor';
 import { readPartTransform, type GizmoMode } from './studio/gizmo';
 import { parseCapture, parseFreeCam } from './character/freecam';
 import {
+  captureLayers, captureSubtree, mergeCaptureOptions, parseCaptureOptions,
+  resolveCaptureTarget, type CaptureOptions,
+} from './character/captureModes';
+import {
   requestSaveBack, type SaveBackFormat, type SaveBackMode,
 } from './studio/saveBack';
 
@@ -129,14 +133,14 @@ window.addEventListener('keydown', (event) => {
 
 export interface RoPlayCaptureApi {
   whenReady: () => Promise<Record<string, unknown>>;
-  setCamera: (spec: {
+  setCamera: (spec: CaptureOptions & {
     position: [number, number, number];
     lookAt: [number, number, number];
-    fov?: number; billboards?: boolean; shadows?: boolean;
+    fov?: number; shadows?: boolean;
   }) => Record<string, unknown>;
-  frameNode: (instanceId: string, options?: {
+  frameNode: (instanceId: string, options?: CaptureOptions & {
     azimuthDeg?: number; elevationDeg?: number; margin?: number;
-    fov?: number; billboards?: boolean; shadows?: boolean;
+    fov?: number; shadows?: boolean;
   }) => Record<string, unknown>;
   getOverlapReport: () => unknown;
   getErrors: () => Record<string, unknown>;
@@ -316,6 +320,22 @@ try {
     renderer.setCaptureFrozen(true);
     renderer.setShadowsEnabled(false);
   }
+  let urlOptions: CaptureOptions = {};
+  const resolveLayers = (options: CaptureOptions) => {
+    const layers = captureLayers(options, captureMode);
+    const target = layers.billboards === 'target'
+      ? captureSubtree(bundle.instances, options.targetPath) : null;
+    return { layers, target };
+  };
+  let visibility: ReturnType<typeof resolveLayers>;
+  try {
+    urlOptions = parseCaptureOptions(params);
+    visibility = resolveLayers(urlOptions);
+  } catch (error) {
+    document.body.dataset.captureError = (error as Error).message;
+    visibility = resolveLayers({ billboards: 'off' });
+  }
+  renderer.setAvatarVisible(visibility.layers.avatar);
   const report = await renderer.loadBundle(bundle);
   panelEl.textContent = 'bundle siap, membuat konteks Luau…';
   let controller = renderer.enablePlayable(bundle);
@@ -504,7 +524,28 @@ try {
   });
   window.addEventListener('blur', () => releaseActiveKeys());
   let promptEntries: PromptEntry[] = [];
-  let hudRefreshQueued = false;
+  const applyLayers = ({ layers, target }: ReturnType<typeof resolveLayers>) => {
+    renderer.setAvatarVisible(layers.avatar);
+    hud.setScreenVisible(layers.hud);
+    hud.setWorldLabelsVisible(
+      layers.billboards !== 'off', target?.ids, target?.guiAncestorIds);
+    promptOverlay.setVisible(layers.prompts);
+  };
+  applyLayers(visibility);
+  // Sama untuk frame biasa dan shot frozen (dt=0): hanya layer
+  // terlihat yang boleh menggeser label berikutnya.
+  const projectOverlays = (dt: number) => {
+    const viewport = { width: viewEl.clientWidth, height: viewEl.clientHeight };
+    const screenRects = hud.screenRects();
+    const promptRects = promptOverlay.update(
+      promptEntries, controller.position, renderer.activeCamera,
+      viewport, controller.colliders, dt, screenRects,
+    );
+    hud.updateProjection(renderer.activeCamera, viewport, [
+      ...screenRects, ...promptRects,
+    ], controller.colliders);
+  };
+  let hudRefreshQueued: Promise<void> | null = null;
   let hudRefreshAgain = false;
   let lastHudRefresh = 0;
   let hudRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -515,10 +556,9 @@ try {
     // hold benar-benar hilang dari pilihan overlay.
     if (hudRefreshQueued) {
       hudRefreshAgain = true;
-      return;
+      return hudRefreshQueued;
     }
-    hudRefreshQueued = true;
-    void (async () => {
+    hudRefreshQueued = (async () => {
       try {
         do {
           hudRefreshAgain = false;
@@ -526,9 +566,6 @@ try {
           hud.update(snapshot, {
             width: viewEl.clientWidth, height: viewEl.clientHeight,
           }, bridge.guiWorldOverrides);
-          hud.updateProjection(renderer.activeCamera, {
-            width: viewEl.clientWidth, height: viewEl.clientHeight,
-          }, [], controller.colliders);
           const [serverPrompts, clientPrompts] = await Promise.all([
             contexts.server.promptSnapshot(),
             contexts.client.promptSnapshot(),
@@ -536,11 +573,13 @@ try {
           // Server otoritatif prompt bundle; salinan client
           // bundle dibuang (B1), runtime client tetap tampil.
           promptEntries = mergePromptEntries(serverPrompts, clientPrompts);
+          projectOverlays(0);
         } while (hudRefreshAgain);
       } finally {
-        hudRefreshQueued = false;
+        hudRefreshQueued = null;
       }
     })();
+    return hudRefreshQueued;
   };
   // Throttle snapshot HUD/prompt maks 4x/detik (T11 perf: snapshot
   // GUI Desa besar; tween HUD sedikit kurang halus = degradasi
@@ -1043,7 +1082,10 @@ try {
       });
     }
   }
-  if (!studioEditing) refreshHud();
+  if (!studioEditing) {
+    if (captureMode) await refreshHudNow();
+    else refreshHud();
+  }
   window.__playtest = {
     state: () => renderer.playableState(),
     controller,
@@ -1090,6 +1132,9 @@ try {
   const captureState = (): Record<string, unknown> => ({
     ready: document.body.dataset.ready ?? null,
     captureMode,
+    ...visibility.layers,
+    targetPath: visibility.target?.id ?? null,
+    captureError: document.body.dataset.captureError ?? null,
     characterControl: captureMode ? 'disabled' : 'enabled',
     simulation: captureMode ? 'frozen-after-load' : 'running',
     gameName: bundle.meta.gameName,
@@ -1112,24 +1157,20 @@ try {
       return captureState();
     },
     setCamera: (spec) => {
+      visibility = resolveLayers(mergeCaptureOptions(urlOptions, spec));
+      applyLayers(visibility);
       renderer.setFreeCam({
         position: spec.position, lookAt: spec.lookAt,
         fov: spec.fov ?? 70,
       });
-      hud.setWorldLabelsVisible(spec.billboards ?? true);
       renderer.setShadowsEnabled(spec.shadows ?? false);
       document.body.dataset.freecam = JSON.stringify(renderer.freeCamSpec);
-      hud.updateProjection(renderer.activeCamera, {
-        width: viewEl.clientWidth, height: viewEl.clientHeight,
-      }, hud.screenRects(), controller.colliders);
-      renderer.renderOnce();
+      projectOverlays(0); // setFreeCam sudah render sesudah mask avatar
       return captureState();
     },
     frameNode: (instanceId, options = {}) => {
       const byId = new Map(bundle.instances.map((i) => [i.id, i]));
-      const root = byId.get(instanceId)
-        ?? bundle.instances.find((i) => i.name === instanceId);
-      if (!root) throw new Error(`frameNode tidak ada: ${instanceId}`);
+      const root = resolveCaptureTarget(bundle.instances, instanceId);
       const children = new Map<string | null, typeof bundle.instances>();
       for (const inst of bundle.instances) {
         const list = children.get(inst.parentId) ?? [];
@@ -1168,6 +1209,55 @@ try {
         stack.push(...(children.get(inst.id) ?? []));
       }
       if (!Number.isFinite(min[0])) {
+        // GUI tanpa CFrame: bounds dari Adornee Ref subtree, lalu
+        // ancestor berposisi terdekat (Billboard di bawah Part).
+        const extra: typeof bundle.instances = [];
+        for (const id of seen) {
+          const ref = (byId.get(id)?.properties?.Adornee as {
+            value?: string | null;
+          } | undefined)?.value;
+          const adornee = ref ? byId.get(ref) : undefined;
+          if (adornee) extra.push(adornee);
+        }
+        let cursor = root.parentId ? byId.get(root.parentId) : undefined;
+        while (cursor && !extra.length) {
+          const pos = (cursor.properties?.CFrame as {
+            value?: { position?: number[] };
+          } | undefined)?.value?.position;
+          if (pos) extra.push(cursor);
+          cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+        }
+        const extraStack = [...extra];
+        const extraSeen = new Set<string>();
+        while (extraStack.length && extraSeen.size < 5000) {
+          const inst = extraStack.pop()!;
+          if (extraSeen.has(inst.id)) continue;
+          extraSeen.add(inst.id);
+          const pos = (inst.properties?.CFrame as {
+            value?: { position?: number[] };
+          } | undefined)?.value?.position;
+          const size = (inst.properties?.Size as {
+            value?: number[];
+          } | undefined)?.value ?? [0, 0, 0];
+          const rotation = (inst.properties?.CFrame as {
+            value?: { rotation?: number[] };
+          } | undefined)?.value?.rotation
+            ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
+          if (pos) {
+            for (let a = 0; a < 3; a++) {
+              const extent = (
+                Math.abs(rotation[a * 3] ?? 0) * Math.abs(size[0] ?? 0)
+                + Math.abs(rotation[a * 3 + 1] ?? 0) * Math.abs(size[1] ?? 0)
+                + Math.abs(rotation[a * 3 + 2] ?? 0) * Math.abs(size[2] ?? 0)
+              ) / 2;
+              min[a] = Math.min(min[a]!, pos[a]! - extent);
+              max[a] = Math.max(max[a]!, pos[a]! + extent);
+            }
+          }
+          extraStack.push(...(children.get(inst.id) ?? []));
+        }
+      }
+      if (!Number.isFinite(min[0])) {
         throw new Error(`frameNode tanpa posisi: ${instanceId}`);
       }
       const center = min.map((v, a) => (v + max[a]!) / 2) as
@@ -1184,9 +1274,7 @@ try {
       ];
       return {
         ...window.__ROPLAY_CAPTURE__!.setCamera({
-          position, lookAt: center, fov: options.fov ?? 70,
-          billboards: options.billboards ?? true,
-          shadows: options.shadows ?? false,
+          ...options, position, lookAt: center, targetPath: root.id,
         }),
         framed: {
           id: root.id, name: root.name, className: root.className,
@@ -1263,9 +1351,6 @@ try {
   let lastPanel = 0;
   let lastPromptUpdate = performance.now();
   renderer.onPlayableFrame = (state) => {
-    const viewport = {
-      width: viewEl.clientWidth, height: viewEl.clientHeight,
-    };
     const nowMs = performance.now();
     // V7 anti-overlap: prompt quest ditempatkan dulu (menang),
     // billboard menghindari prompt + HUD layar; semua ter-clamp
@@ -1274,18 +1359,8 @@ try {
       document.body.dataset.fps = state.fps.toFixed(1);
       return;
     }
-    const screenRects = hud.screenRects();
-    const promptRects = promptOverlay.update(
-      promptEntries, controller.position, renderer.activeCamera,
-      viewport,
-      controller.colliders,
-      Math.min((nowMs - lastPromptUpdate) / 1000, 0.1),
-      screenRects,
-    );
+    projectOverlays(Math.min((nowMs - lastPromptUpdate) / 1000, 0.1));
     lastPromptUpdate = nowMs;
-    hud.updateProjection(renderer.activeCamera, viewport, [
-      ...screenRects, ...promptRects,
-    ], controller.colliders);
     document.body.dataset.fps = state.fps.toFixed(1);
     document.body.dataset.frames = String(state.frames);
     document.body.dataset.drawCalls = String(state.drawCalls);

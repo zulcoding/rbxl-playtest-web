@@ -485,6 +485,7 @@ export class ProxyRenderer {
     this.thirdPerson.yaw = 0.55;
     this.thirdPerson.pitch = 0.32;
     this.avatar = buildAvatar();
+    this.avatarOpacity = -1;
     this.scene.add(this.avatar);
     this.controls.enabled = false;
     this.camera.near = 0.1;
@@ -642,11 +643,19 @@ export class ProxyRenderer {
     this.setAvatarOpacity(Math.max(0, Math.min(1, (d - 1) / 2.5)));
   }
 
+  private avatarEnabled = true;
   private avatarOpacity = -1;
+
+  /** Mask lokal, tidak memindahkan controller atau menyembunyikan NPC. */
+  setAvatarVisible(visible: boolean): void {
+    this.avatarEnabled = visible;
+    if (this.avatar) this.avatar.visible = visible && this.avatarOpacity > 0.01;
+  }
+
   private setAvatarOpacity(opacity: number): void {
     if (!this.avatar || Math.abs(opacity - this.avatarOpacity) < 0.01) return;
     this.avatarOpacity = opacity;
-    this.avatar.visible = opacity > 0.01;
+    this.avatar.visible = this.avatarEnabled && opacity > 0.01;
     this.avatar.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       const mats = Array.isArray(mesh.material)

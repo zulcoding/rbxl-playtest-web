@@ -152,6 +152,7 @@ export class PromptOverlay {
   readonly root: HTMLElement;
   private readonly elements = new Map<string, ElementRecord>();
   private visible: VisiblePrompt[] = [];
+  private enabled = true;
   private hold: HoldState | null = null;
   /** Tombol yang sudah memicu dan belum dilepas (anti repeat). */
   private readonly consumedCodes = new Set<string>();
@@ -168,6 +169,11 @@ export class PromptOverlay {
       pointerEvents: 'none',
     });
     container.appendChild(this.root);
+  }
+
+  setVisible(visible: boolean): void {
+    this.enabled = visible;
+    this.root.style.display = visible ? '' : 'none';
   }
 
   get elementCount(): number {
@@ -206,7 +212,7 @@ export class PromptOverlay {
     obstacles: readonly Omit<LabelBox, 'id'>[] = [],
   ): PlacedLabel[] {
     this.visible = selectVisiblePrompts(
-      entries, avatar, colliders, camera, viewport,
+      this.enabled ? entries : [], avatar, colliders, camera, viewport,
     );
     const seen = new Set<string>();
     const wanted: LabelBox[] = [];

@@ -936,9 +936,9 @@ export class CapturePool {
       const started = Date.now();
       const camera = await page.cdp.evaluate(`window.__ROPLAY_CAPTURE__
         .setCamera(${JSON.stringify({
-    position: shot.camera, lookAt: shot.lookAt, fov: shot.fov,
-    billboards: shot.billboards, shadows: shot.shadows,
-  })})`, this.remainingMs(deadline, place, 'setCamera'));
+          position: shot.camera, lookAt: shot.lookAt, fov: shot.fov,
+          ...shotLayers(shot), targetPath: shot.target?.id, shadows: shot.shadows,
+        })})`, this.remainingMs(deadline, place, 'setCamera'));
       if (shot.waitMs) {
         await this.withDeadline(
           new Promise((r) => { setTimeout(r, shot.waitMs); }),
@@ -1084,6 +1084,32 @@ const vec3Schema = {
   type: 'array', items: { type: 'number' },
   minItems: 3, maxItems: 3,
 };
+const labelModes = ['on', 'off', 'target'];
+const layerSchema = {
+  mode: { type: 'string', enum: ['clean-geometry', 'clean-labels', 'gameplay-hud'] },
+  hud: { type: 'boolean' }, prompts: { type: 'boolean' }, avatar: { type: 'boolean' },
+  billboards: {
+    anyOf: [{ type: 'boolean' }, { type: 'string', enum: labelModes }],
+    description: 'BillboardGui + SurfaceGui; target perlu targetPath per shot.',
+  },
+};
+function shotLayers({ mode, hud, prompts, avatar, billboards }) {
+  return { mode, hud, prompts, avatar, billboards };
+}
+function validateLayers(options) {
+  for (const key of ['hud', 'prompts', 'avatar']) {
+    if (options[key] !== undefined && typeof options[key] !== 'boolean') {
+      throw new McpToolError(`${key} harus boolean`);
+    }
+  }
+  if (options.mode !== undefined && !layerSchema.mode.enum.includes(options.mode)) {
+    throw new McpToolError('mode tidak valid');
+  }
+  const b = options.billboards;
+  if (b !== undefined && typeof b !== 'boolean' && !labelModes.includes(b)) {
+    throw new McpToolError('billboards harus boolean/on/off/target');
+  }
+}
 const shotSchema = {
   type: 'object', additionalProperties: false,
   properties: {
@@ -1094,7 +1120,7 @@ const shotSchema = {
     elevationDeg: { type: 'number', minimum: -80, maximum: 85 },
     margin: { type: 'number', minimum: 1, maximum: 4 },
     fov: { type: 'number', minimum: 10, maximum: 120 },
-    billboards: { type: 'boolean' },
+    ...layerSchema,
     shadows: { type: 'boolean' },
     waitMs: { type: 'integer', minimum: 0, maximum: 5000 },
   },
@@ -1210,6 +1236,7 @@ export const TOOL_DEFINITIONS = [
       required: ['place', 'shots'],
       properties: {
         place: { type: 'string', maxLength: 64 },
+        ...layerSchema,
         shots: {
           type: 'array', minItems: 1, maxItems: 36, items: shotSchema,
         },
@@ -1378,38 +1405,76 @@ export class RoPlayMcpService {
       'place wajib (lebih dari satu/kosong): '
       + (places.map((p) => p.place).join(', ') || '(kosong)'));
   }
-  frameTarget(bundle, targetPath, shot) {
+  resolveTarget(bundle, targetPath) {
     const byId = new Map(bundle.instances.map((i) => [i.id, i]));
-    const root = byId.get(targetPath)
-      ?? bundle.instances.find((i) => i.name === targetPath);
-    if (!root) throw new McpToolError(`targetPath tidak ada: ${targetPath}`);
+    const exact = byId.get(targetPath);
+    if (exact) return { root: exact, byId };
+    const byName = bundle.instances.filter((i) => i.name === targetPath);
+    if (byName.length > 1) {
+      throw new McpToolError(
+        `targetPath ambigu: ${targetPath} (${byName.map((i) => i.id).join(', ')})`);
+    }
+    if (!byName[0]) {
+      throw new McpToolError(`targetPath tidak ada: ${targetPath}`);
+    }
+    return { root: byName[0], byId };
+  }
+  frameTarget(bundle, targetPath, shot, requireBounds = true) {
+    const { root, byId } = this.resolveTarget(bundle, targetPath);
     const children = new Map();
     for (const inst of bundle.instances) {
       if (!children.has(inst.parentId)) children.set(inst.parentId, []);
       children.get(inst.parentId).push(inst);
     }
-    const stack = [root];
-    const seen = new Set();
-    let min = [Infinity, Infinity, Infinity];
-    let max = [-Infinity, -Infinity, -Infinity];
-    let count = 0;
-    while (stack.length && count < 5000) {
-      const inst = stack.pop();
-      if (!inst || seen.has(inst.id)) continue;
-      seen.add(inst.id);
-      count++;
-      const p = typedPosition(inst);
-      if (p) {
-        const extent = typedExtents(inst);
-        for (let a = 0; a < 3; a++) {
-          min[a] = Math.min(min[a], p[a] - extent[a]);
-          max[a] = Math.max(max[a], p[a] + extent[a]);
+    const collect = (roots) => {
+      const stack = [...roots];
+      const seen = new Set();
+      const min = [Infinity, Infinity, Infinity];
+      const max = [-Infinity, -Infinity, -Infinity];
+      while (stack.length && seen.size < 5000) {
+        const inst = stack.pop();
+        if (!inst || seen.has(inst.id)) continue;
+        seen.add(inst.id);
+        const pos = typedPosition(inst);
+        if (pos) {
+          const extent = typedExtents(inst);
+          for (let a = 0; a < 3; a++) {
+            min[a] = Math.min(min[a], pos[a] - extent[a]);
+            max[a] = Math.max(max[a], pos[a] + extent[a]);
+          }
         }
+        stack.push(...(children.get(inst.id) ?? []));
       }
-      stack.push(...(children.get(inst.id) ?? []));
-    }
+      return { seen, min, max };
+    };
+    let { seen, min, max } = collect([root]);
+    const descendantCount = seen.size;
     if (!Number.isFinite(min[0])) {
-      throw new McpToolError(`targetPath tanpa posisi: ${targetPath}`);
+      // GUI tanpa CFrame: Adornee Ref subtree, lalu ancestor
+      // berposisi terdekat. ScreenGui tetap tanpa bounds dunia.
+      const extra = [];
+      for (const id of seen) {
+        const ref = byId.get(id)?.properties?.Adornee?.value;
+        const adornee = typeof ref === 'string' ? byId.get(ref) : undefined;
+        if (adornee) extra.push(adornee);
+      }
+      let cursor = root.parentId ? byId.get(root.parentId) : undefined;
+      while (cursor && !extra.length) {
+        if (typedPosition(cursor)) extra.push(cursor);
+        cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+      }
+      ({ min, max } = collect(extra));
+    }
+    const target = {
+      id: root.id, name: root.name, className: root.className,
+      descendantCount,
+      bounds: Number.isFinite(min[0]) ? { min, max } : null,
+    };
+    if (!target.bounds) {
+      if (requireBounds) {
+        throw new McpToolError(`targetPath tanpa posisi: ${targetPath}`);
+      }
+      return { camera: null, lookAt: null, target };
     }
     const center = min.map((v, a) => (v + max[a]) / 2);
     const span = Math.max(
@@ -1424,23 +1489,28 @@ export class RoPlayMcpService {
         center[1] + Math.sin(elevation) * distance,
         center[2] + Math.cos(azimuth) * Math.cos(elevation) * distance,
       ],
-      target: {
-        id: root.id, name: root.name, className: root.className,
-        descendantCount: count, bounds: { min, max },
-      },
+      target,
     };
   }
-  normalizeShot(bundle, raw, hiRes, index = 0) {
-    const shot = strictArgs(raw, [
-      'name', 'camera', 'lookAt', 'targetPath', 'azimuthDeg',
-      'elevationDeg', 'margin', 'fov', 'billboards', 'shadows',
-      'waitMs',
-    ]);
+  normalizeShot(bundle, raw, hiRes, index = 0, defaults = {}) {
+    const shot = { ...defaults, ...strictArgs(raw, Object.keys(shotSchema.properties)) };
+    validateLayers(shot);
+    if (shot.targetPath !== undefined && (typeof shot.targetPath !== 'string'
+      || !shot.targetPath.trim() || shot.targetPath.length > 512)) {
+      throw new McpToolError('targetPath harus string 1..512');
+    }
+    if (shot.billboards === 'target' && !shot.targetPath) {
+      throw new McpToolError('billboards=target perlu targetPath');
+    }
     let camera = shot.camera ? vec3(shot.camera, 'camera') : null;
     let lookAt = shot.lookAt ? vec3(shot.lookAt, 'lookAt') : null;
     let target = null;
     if (shot.targetPath) {
-      const framed = this.frameTarget(bundle, shot.targetPath, shot);
+      // Kamera+lookAt eksplisit: targetPath hanya identity/filter
+      // billboards, bounds GUI tidak wajib ada. Satu sisi kosong:
+      // bounds mengisi sisi itu saja.
+      const framed = this.frameTarget(
+        bundle, shot.targetPath, shot, !(camera && lookAt));
       camera ??= framed.camera;
       lookAt ??= framed.lookAt;
       target = framed.target;
@@ -1462,10 +1532,14 @@ export class RoPlayMcpService {
       throw new McpToolError('fov harus 10..120');
     }
     const dims = hiRes ? CAPTURE_HI_RES : CAPTURE_DEFAULT;
+    const clean = shot.mode === 'clean-geometry' || shot.mode === 'clean-labels';
+    const labels = shot.billboards ?? (shot.mode !== 'clean-geometry');
     return {
       name: slug(shot.name ?? target?.name ?? `shot-${index + 1}`),
-      camera, lookAt, fov, target,
-      billboards: shot.billboards ?? true,
+      camera, lookAt, fov, target, mode: shot.mode,
+      hud: shot.hud ?? !clean, avatar: shot.avatar ?? !clean,
+      prompts: shot.prompts ?? (shot.mode === 'gameplay-hud'),
+      billboards: labels === 'target' ? labels : labels === true || labels === 'on',
       shadows: shot.shadows ?? false,
       waitMs: clampInt(shot.waitMs, 0, 5000, 0),
       ...dims,
@@ -1686,27 +1760,19 @@ export class RoPlayMcpService {
         return this.result(out);
       }
       case 'capture': {
-        const args = strictArgs(rawArgs, [
-          'place', 'hiRes', 'name', 'camera', 'lookAt', 'targetPath',
-          'azimuthDeg', 'elevationDeg', 'margin', 'fov', 'billboards',
-          'shadows', 'waitMs',
+        const { place, hiRes, ...options } = strictArgs(rawArgs, [
+          'place', 'hiRes', ...Object.keys(shotSchema.properties),
         ]);
-        const record = await this.loadPlace(args.place);
-        // place/hiRes adalah argumen tool, bukan field shot:
-        // normalizeShot strictArgs menolaknya sebagai argumen tak
-        // dikenal, jadi capture tunggal selalu gagal sebelum fix ini.
-        const { place: _place, hiRes, ...shotArgs } = args;
-        const shot = this.normalizeShot(
-          record.bundle, shotArgs, hiRes ?? false);
-        const captured = await this.pool.capture(args.place, record, shot);
-        const artifact = await this.saveArtifact(
-          args.place, shot.name, captured.bytes);
+        const record = await this.loadPlace(place);
+        const shot = this.normalizeShot(record.bundle, options, hiRes ?? false);
+        const captured = await this.pool.capture(place, record, shot);
+        const artifact = await this.saveArtifact(place, shot.name, captured.bytes);
         const structured = {
           place: record.place, bundleHash: record.hash,
           shot: {
             name: shot.name, camera: shot.camera, lookAt: shot.lookAt,
             fov: shot.fov, width: shot.width, height: shot.height,
-            quality: shot.quality, billboards: shot.billboards,
+            quality: shot.quality, ...shotLayers(shot),
             shadows: shot.shadows, target: shot.target,
           },
           bytes: captured.bytes.length, artifact,
@@ -1724,8 +1790,10 @@ export class RoPlayMcpService {
       }
       case 'capture_batch': {
         const args = strictArgs(rawArgs, [
-          'place', 'shots', 'page', 'hiRes',
+          'place', 'shots', 'page', 'hiRes', ...Object.keys(layerSchema),
         ]);
+        validateLayers(args);
+        const defaults = shotLayers(args);
         if (!Array.isArray(args.shots) || args.shots.length < 1
           || args.shots.length > 36) {
           throw new McpToolError('shots harus 1..36');
@@ -1733,7 +1801,7 @@ export class RoPlayMcpService {
         const page = clampInt(args.page, 0, 3, 0);
         const record = await this.loadPlace(args.place);
         const all = args.shots.map((raw, i) => this.normalizeShot(
-          record.bundle, raw, args.hiRes ?? false, i));
+          record.bundle, raw, args.hiRes ?? false, i, defaults));
         const pageShots = all.slice(page * 9, page * 9 + 9);
         if (!pageShots.length) {
           throw new McpToolError(`page ${page} kosong`);
@@ -1750,7 +1818,7 @@ export class RoPlayMcpService {
         const index = pageShots.map((shot, i) => ({
           index: page * 9 + i, name: shot.name,
           camera: shot.camera, lookAt: shot.lookAt, fov: shot.fov,
-          target: shot.target, bytes: captures[i].bytes.length,
+          ...shotLayers(shot), target: shot.target, bytes: captures[i].bytes.length,
           coldBootMs: captures[i].coldBootMs,
           captureMs: captures[i].captureMs,
           overlap: captures[i].overlap, errors: captures[i].errors,
