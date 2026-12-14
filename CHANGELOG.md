@@ -7,6 +7,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Desa browser gameplay proof runner and artifact judge for fresh Chromium
+  sessions, plus a read-only playable readiness and gameplay snapshot signal.
 - Desa deterministic movement proof v1: pinned route, pure evidence judge with
   a physics-derived per-tick vertical continuity check, and two real-controller
   replays. On the pinned export, steering through a corridor

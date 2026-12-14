@@ -1,0 +1,34 @@
+# Desa browser gameplay proof (G3)
+
+```sh
+npm run build && node tools/desa-proof/browser-proof.mjs
+node --test tools/desa-proof/judge.test.mjs
+```
+
+Requires Node with global `WebSocket` and Chromium discoverable by the MCP
+helper (or set `ROPLAY_MCP_CHROMIUM`). The local bundle path and SHA-256 are
+pinned in `route.json`; the tool serves verified bytes on loopback only. Do
+not add the bundle or evidence to Git. The browser uses SwiftShader, an
+640×480 CSS viewport at half device scale (320×240 PNGs), and `shadows=0` for software rendering; gameplay and
+camera parameters are unchanged. No capture mode is used.
+
+`--runs N` defaults to two and requires at least two. `--out DIR` defaults to
+`/tmp/roplay-g3-evidence`; use a new directory to retain earlier attempts.
+`--journey-seconds N` sets the per-run gameplay wall-clock budget (default 900);
+boot and the fixed-step ceiling have separate limits.
+Each run starts a new Chromium process with a fresh profile. `runN/evidence.json`
+contains the samples, keyboard events, recovery, gates, prompt and camera
+observations, and before/after observations around each PNG capture.
+`summary.json` contains judge errors and key artifact metadata. A failed run
+retains partial evidence and tries to capture `failure.png`.
+
+Acceptance: runtime playable readiness, start-menu (MAIN) dismissed by a real CDP mouse click, and spawn identity → 1-stud trail
+corridor → airborne Space jump and grounded landing → grounded Berry7 arrival
+within 8 XZ studs after step 103 → visible Berry7 prompt, E trigger, and
+successful Luau prompt dispatch. The
+judge checks keyboard provenance, motion continuity, five distinct PNGs per
+run, non-loading panel state, avatar in the camera frustum and camera pullback.
+Projection is not a pixel-level occlusion test. Repeats must reach the same
+gates and finish within 3 XZ studs of each other; browser timing is not
+expected to repeat tick-exactly. This is separate from the Vitest controller
+regression, which does not exercise browser input or render gameplay.
