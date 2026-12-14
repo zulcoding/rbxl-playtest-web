@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applyGuiDrag, DEFAULT_SNAP, isGuiLayoutTarget,
+  applyGuiDrag, DEFAULT_SNAP, GuiPointerDrag, isGuiLayoutTarget,
   matrixToQuaternion, quaternionToMatrix, readPartTransform,
   snapTransform, snapValue,
 } from '../src/studio/gizmo';
@@ -244,6 +244,45 @@ describe('S2 editor layout UI (issue #22)', () => {
     const tiny = applyGuiDrag(
       [0, 0, 0, 0], [0, 20, 0, 20], [0, 0], -100, -100, 'resize', 4);
     expect(tiny.size).toEqual([0, 8, 0, 8]);
+  });
+
+  it('dua pointer simultan: pointer lain tidak mutasi/commit/cancel', () => {
+    // Skenario Dot PR#38 loop 2: drag pointer 1 membuka
+    // transaksi model; semua event pointer 2 harus ignore.
+    const model = new StudioEditModel(bundle());
+    const session = new GuiPointerDrag(1);
+    expect(model.beginTransaction('gui:owner')).toBe(true);
+    for (const type of [
+      'pointermove', 'pointerup', 'pointercancel',
+      'lostpointercapture',
+    ] as const) {
+      expect(session.handle(type, 2)).toBe('ignore');
+    }
+    expect(session.active).toBe(true);
+    expect(model.inTransaction).toBe(true);
+    // Pemilik tetap bisa gerak; pointer 2 up di tengah tidak
+    // meng-commit transaksi pemilik.
+    expect(session.handle('pointermove', 1)).toBe('move');
+    model.applyGuiLayout(LABEL, [0, 40, 0, 40], [0, 220, 0, 48]);
+    expect(session.handle('pointerup', 2)).toBe('ignore');
+    expect(model.inTransaction).toBe(true);
+    expect(session.handle('pointerup', 1)).toBe('commit');
+    expect(model.endTransaction('gui:owner')).toBe(true);
+    expect(model.byId(LABEL)?.properties?.Position)
+      .toEqual({ $type: 'UDim2', value: [0, 40, 0, 40] });
+    // Sesudah commit sesi mati: event pemilik pun ignore.
+    expect(session.handle('pointermove', 1)).toBe('ignore');
+    expect(session.handle('pointercancel', 1)).toBe('ignore');
+    expect(session.abort()).toBe(false);
+    // Cancel pemilik + capture gagal: rollback tepat sekali.
+    const cancelled = new GuiPointerDrag(7);
+    expect(cancelled.handle('pointercancel', 8)).toBe('ignore');
+    expect(cancelled.handle('lostpointercapture', 7)).toBe('cancel');
+    expect(cancelled.active).toBe(false);
+    const captureFailed = new GuiPointerDrag(9);
+    expect(captureFailed.abort()).toBe(true);
+    expect(captureFailed.abort()).toBe(false);
+    expect(captureFailed.handle('pointerup', 9)).toBe('ignore');
   });
 
   it('layout drag di model = satu undo, target GUI terdeteksi', () => {

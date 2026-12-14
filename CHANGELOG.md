@@ -25,7 +25,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   lostpointercapture/Escape = cancel pulih persis, drag
   tanpa perubahan tidak mengotori undo/redo), proxy+highlight
   sinkron transform ternormalisasi selama drag (skala negatif
-  tidak mirror). Tes 308/308.
+  tidak mirror). Tes 308/308. Fix loop 2 Dot PR#38 (89):
+  kepemilikan pointer drag editor UI — pointerId pemilik
+  divalidasi di semua handler (move/up/cancel/lostcapture),
+  pointer kedua tidak memutasi/commit/cancel transaksi,
+  setPointerCapture gagal rollback cancel tepat sekali.
+  Tes 309/309.
 
 - S1 studio shell (ADR-0023, issue #21): tombol Studio /
   `?studio=1` membuka Explorer + Properties + toolbar

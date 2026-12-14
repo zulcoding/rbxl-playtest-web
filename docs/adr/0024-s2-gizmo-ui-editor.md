@@ -92,3 +92,21 @@ editor tetap S3, save-back S4.
   skala drag melewati nol tidak lagi meninggalkan proxy
   negatif/mirror yang beda dari part+collider selama drag.
   Tes 308/308.
+
+## Fix loop 2 (Dot PR#38, 89/100)
+
+- Kepemilikan pointer drag editor UI (`GuiPointerDrag` di
+  `gizmo.ts`): sesi drag memaku `pointerId` pointer yang
+  memulai; handler pointermove/pointerup/pointercancel/
+  lostpointercapture memvalidasi ID itu — event pointer lain
+  (sentuhan kedua) selalu diabaikan, tidak memutasi layout
+  dan tidak commit/cancel transaksi pemilik. Pointerdown
+  kedua selama drag aktif juga ditolak sebelum seleksi.
+- `setPointerCapture` dipanggil sesudah handler terpasang
+  dalam try/catch: capture gagal = abort sesi + finish
+  cancel (rollback transaksi model + kotak kembali), tepat
+  sekali; sesi yang sudah commit/cancel tidak bisa dihidupkan
+  lagi oleh event berikutnya.
+- Tes regresi dua pointer simultan mengikat sesi ke transaksi
+  model asli: pointer 2 tidak mengakhiri transaksi, pemilik
+  commit normal. Tes 309/309.

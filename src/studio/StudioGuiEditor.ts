@@ -1,8 +1,8 @@
 import type { BundleInstance } from '../bundle/validateBundle';
 import { resolveGuiBox } from '../gui/DomHud';
 import {
-  applyGuiDrag, GUI_OBJECT_CLASSES, readAnchor, readUDim2,
-  type UDim2Tuple,
+  applyGuiDrag, GUI_OBJECT_CLASSES, GuiPointerDrag, readAnchor,
+  readUDim2, type UDim2Tuple,
 } from './gizmo';
 import type { StudioEditModel } from './editModel';
 
@@ -166,6 +166,9 @@ export class StudioGuiEditor {
   ): void {
     el.addEventListener('pointerdown', (event) => {
       event.stopPropagation();
+      // Pointer kedua selama drag aktif tidak boleh memilih,
+      // memulai drag lain, atau mengganggu transaksi pemilik.
+      if (this.dragging) return;
       const target = event.target as HTMLElement;
       const mode = target.dataset.resizeHandle === '1'
         ? 'resize' as const : 'move' as const;
@@ -183,8 +186,10 @@ export class StudioGuiEditor {
       const startY = event.clientY;
       if (!this.callbacks.onDragStart(inst.id)) return;
       this.dragging = true;
-      el.setPointerCapture(event.pointerId);
+      const session = new GuiPointerDrag(event.pointerId);
       const onMove = (move: PointerEvent) => {
+        if (session.handle('pointermove', move.pointerId)
+          !== 'move') return;
         const next = applyGuiDrag(
           startPosition, startSize, anchor,
           move.clientX - startX, move.clientY - startY,
@@ -200,14 +205,13 @@ export class StudioGuiEditor {
         el.style.width = `${box.width}px`;
         el.style.height = `${box.height}px`;
       };
-      let finished = false;
+      // finish hanya dipanggil sesudah sesi memutuskan
+      // commit/cancel/abort; sesi menjamin tepat sekali.
       const finish = (cancelled: boolean) => {
-        if (finished) return;
-        finished = true;
         el.removeEventListener('pointermove', onMove);
         el.removeEventListener('pointerup', onUp);
         el.removeEventListener('pointercancel', onCancel);
-        el.removeEventListener('lostpointercapture', onCancel);
+        el.removeEventListener('lostpointercapture', onLostCapture);
         this.dragging = false;
         if (cancelled) {
           // Kotak kembali ke layout sebelum drag; model
@@ -226,12 +230,30 @@ export class StudioGuiEditor {
           this.render();
         }
       };
-      const onUp = () => finish(false);
-      const onCancel = () => finish(true);
+      const onUp = (up: PointerEvent) => {
+        if (session.handle('pointerup', up.pointerId) === 'commit') {
+          finish(false);
+        }
+      };
+      const onCancel = (cancel: PointerEvent) => {
+        if (session.handle('pointercancel', cancel.pointerId)
+          === 'cancel') finish(true);
+      };
+      const onLostCapture = (lost: PointerEvent) => {
+        if (session.handle('lostpointercapture', lost.pointerId)
+          === 'cancel') finish(true);
+      };
       el.addEventListener('pointermove', onMove);
       el.addEventListener('pointerup', onUp);
       el.addEventListener('pointercancel', onCancel);
-      el.addEventListener('lostpointercapture', onCancel);
+      el.addEventListener('lostpointercapture', onLostCapture);
+      try {
+        el.setPointerCapture(event.pointerId);
+      } catch {
+        // Capture gagal (pointer sudah lepas dsb): rollback
+        // transaksi yang baru dibuka, jangan tinggalkan yatim.
+        if (session.abort()) finish(true);
+      }
     });
   }
 }

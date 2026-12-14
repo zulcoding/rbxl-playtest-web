@@ -251,6 +251,42 @@ export function applyGuiDrag(
   };
 }
 
+export type GuiDragEventType =
+  'pointermove' | 'pointerup' | 'pointercancel'
+  | 'lostpointercapture';
+export type GuiDragAction = 'move' | 'commit' | 'cancel' | 'ignore';
+
+/**
+ * Kepemilikan pointer satu drag editor UI (Dot PR#38 loop 2):
+ * hanya pointer yang memulai drag boleh menggerakkan, commit,
+ * atau cancel transaksi. Event pointer lain (sentuhan kedua)
+ * selalu 'ignore' — tidak memutasi dan tidak mengakhiri drag.
+ * Sesudah commit/cancel/abort sesi selesai permanen.
+ */
+export class GuiPointerDrag {
+  private finished = false;
+
+  constructor(readonly pointerId: number) {}
+
+  get active(): boolean {
+    return !this.finished;
+  }
+
+  handle(type: GuiDragEventType, pointerId: number): GuiDragAction {
+    if (this.finished || pointerId !== this.pointerId) return 'ignore';
+    if (type === 'pointermove') return 'move';
+    this.finished = true;
+    return type === 'pointerup' ? 'commit' : 'cancel';
+  }
+
+  /** setPointerCapture gagal: rollback sekali, lalu selesai. */
+  abort(): boolean {
+    if (this.finished) return false;
+    this.finished = true;
+    return true;
+  }
+}
+
 /** Instance ini GuiObject di bawah ScreenGui (bisa di-layout)? */
 export function isGuiLayoutTarget(
   instances: readonly BundleInstance[], id: string,
