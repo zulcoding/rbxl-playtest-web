@@ -516,6 +516,59 @@ describe('V11 Lighting bundle', () => {
     }
   });
 
+  it('Parent + PrimaryPart nil Model satu batch menghapus jangkar lama (Dot PR49 loop3)', async () => {
+    const bundle = bundleOf([
+      { id: 'game', className: 'DataModel', name: 'DataModel', parentId: null },
+      { id: 'game/workspace', className: 'Workspace', name: 'Workspace', parentId: 'game' },
+      {
+        id: 'model', className: 'Model', name: 'LampModel', parentId: 'game/workspace',
+        properties: { PrimaryPart: { $type: 'Ref', value: 'model-base' } },
+      },
+      {
+        id: 'model-base', className: 'Part', name: 'ModelBase', parentId: 'model',
+        properties: {
+          Size: { $type: 'Vector3', value: [2, 2, 2] },
+          CFrame: { $type: 'CFrame', value: { position: [30, 2, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+        },
+      },
+      {
+        id: 'model-lamp', className: 'PointLight', name: 'ModelLamp', parentId: 'model',
+        properties: { Brightness: 1, Range: 12, Enabled: true },
+      },
+    ]);
+    const built = buildScene(bundle);
+    expect(pointLights(built.scene)).toHaveLength(1);
+    expect(pointLights(built.scene)[0]!.position.toArray()).toEqual([30, 2, 0]);
+
+    const ctx = await DataModelContext.create(bundle, 'server', {
+      hostFunctions: {}, onOutput: () => undefined,
+    });
+    try {
+      await ctx.run(`
+        local model = workspace.LampModel
+        model.Parent = nil
+        model.PrimaryPart = nil
+      `, 'v11-parent-primary-nil');
+      const entries = await ctx.drainDirty();
+      const modelEntry = entries.find((e) => e.id === 'model');
+      expect(modelEntry?.changed).toContain('Parent');
+      expect(modelEntry?.changed).toContain('PrimaryPart');
+      expect(modelEntry?.parentId ?? null).toBeNull();
+      expect(modelEntry?.props.PrimaryPartId).toBeUndefined();
+      applyDirtyToScene(built.scene, built.objectsById, entries);
+      expect(pointLights(built.scene)).toHaveLength(0);
+
+      // Model kembali ke Workspace tanpa PrimaryPart: jangkar lama
+      // tidak boleh menghidupkan lampu lagi.
+      applyDirtyToScene(built.scene, built.objectsById, [
+        dirty('model', 'Model', 'game/workspace', {}, ['Parent']),
+      ]);
+      expect(pointLights(built.scene)).toHaveLength(0);
+    } finally {
+      ctx.destroy();
+    }
+  });
+
   it('dirty Luau membawa Attachment/PointLight runtime + destroy parent', async () => {
     const ctx = await DataModelContext.create(bundleOf([
       { id: 'game', className: 'DataModel', name: 'DataModel', parentId: null },

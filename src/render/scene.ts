@@ -1499,8 +1499,13 @@ export function applyDirtyToScene(
                 !== entry.props.PrimaryPartId;
             registry.modelPrimaryParts.set(entry.id, entry.props.PrimaryPartId);
           } else if (changed?.has('PrimaryPart')) {
-            registryUpdated = registryUpdated
-              || registry.modelPrimaryParts.delete(entry.id);
+            // Hapus tanpa short-circuit (Dot PR49 loop3): Parent +
+            // PrimaryPart nil satu batch membuat ancestryChanged
+            // true, dan `registryUpdated || delete(...)` tidak
+            // pernah menjalankan delete — jangkar lama hidup lagi
+            // saat Model kembali ke Workspace.
+            const removed = registry.modelPrimaryParts.delete(entry.id);
+            registryUpdated = registryUpdated || removed;
           }
         }
         if (registryUpdated && registry.lights.size > 0) {

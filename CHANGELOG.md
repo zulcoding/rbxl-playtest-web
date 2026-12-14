@@ -35,6 +35,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   runtime sebagai jangkar lampu. Tes color-v11 +4 (snapshot
   basi, seed registry baru, ancestry ancestor, dirty Luau
   Folder/PrimaryPart).
+  Fix loop 3 Dot PR#49: Parent + PrimaryPart nil Model satu
+  batch menghapus jangkar lampu lama (delete registry tidak
+  lagi ter-short-circuit ancestryChanged; lampu tidak menyala
+  lagi saat Model kembali ke Workspace). Tes color-v11 +1.
 
 - V10 kamera occlusion/zoom + free-cam QA (ADR-0029, issue
   #43, P1 ss-compare): occluder kamera = CanQuery +

@@ -87,6 +87,13 @@ linear (V4). Yang salah bukan konversi, tapi tiga hal lain:
   benar-benar berubah, dan Model.PrimaryPart runtime ikut
   dirty (`props.PrimaryPartId`; berubah + absen = nil)
   sebagai jangkar lampu Model.
+- **Fix loop 3 Dot PR#49 (89/100)**: Parent + PrimaryPart nil
+  Model dalam satu batch kini benar-benar menghapus jangkar
+  lama. Sebelumnya `registryUpdated || modelPrimaryParts
+  .delete(...)` short-circuit saat ancestry berubah, jadi
+  delete tidak pernah jalan dan lampu menyala lagi di
+  PrimaryPart lama saat Model kembali ke Workspace. Delete
+  kini dieksekusi tanpa syarat sebelum digabung ke flag.
 - **Tidak diubah**: ACES tone mapping + exposure (fog
   pre-tonemap V2 bergantung padanya), FogColor/FogStart/FogEnd
   bundle (menerapkannya mentah memutus seam sky/fog V2 —
