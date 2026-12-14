@@ -346,7 +346,9 @@ describe('T09 DomHud reconcile', () => {
     billboard.adorneeRotation = [1, 0, 0, 0, 1, 0, 0, 0, 1];
     const surface = node('sg', 'SurfaceGui', 'SG', {
       Enabled: true, Size: udim2(0, 160, 0, 40), MaxDistance: 0,
-      Face: enumV('Front'),
+      // V8 backface: kamera di +Z, muka yang menghadap kamera
+      // adalah Back (+Z); Front (-Z) kini benar disembunyikan.
+      Face: enumV('Back'),
     }, [node('sgl', 'TextLabel', 'SGLabel', {
       Text: 'Sign', Size: udim2(1, 0, 1, 0), Visible: true,
     })]);

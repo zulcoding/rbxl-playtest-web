@@ -5,6 +5,12 @@ import type {
 import {
   resolveLabelLayout, type LabelBox, type PlacedLabel,
 } from './layoutLabels';
+import {
+  OcclusionGrid, billboardMetrics, distanceFade, faceNormalWorld,
+  hasWorldContent, isBackface, selectWorldLabels, surfaceMetrics,
+  worldContentText, type LabelMetrics,
+} from './worldLabels';
+import type { Collider } from '../character/aabb';
 
 /**
  * DomHud (T09, ADR-0009) — renderer DOM untuk GUI client Luau.
@@ -246,6 +252,11 @@ export class DomHud {
   private readonly worldLayoutSize = new Map<
     string, { width: number; height: number }
   >();
+  /** Grid occlusion V8, dibangun ulang hanya bila array
+   *  collider berganti identitas (rebuild scene). */
+  private occlusionCache: {
+    colliders: readonly Collider[]; length: number; grid: OcclusionGrid;
+  } | null = null;
   /** Statistik reconcile untuk panel/tes. */
   readonly stats = { updates: 0, created: 0, removed: 0, clicks: 0 };
 
@@ -386,81 +397,214 @@ export class DomHud {
     return rects;
   }
 
-  /** Ukuran final label dunia: Size UDim2 dengan lebar ter-cap
-   *  viewport-16px (mobile) supaya teks wrap di dalam kotak yang
-   *  ter-clamp dan anak di-layout terhadap lebar yang sama. */
+  /** Ruang layout label dunia (V8): billboard Size scale=stud
+   *  di-layout 50px/stud + offset piksel; surface CanvasSize
+   *  atau muka stud x PixelsPerStud. Lebar ter-cap viewport-16px
+   *  (mobile) supaya anak di-layout terhadap lebar final yang
+   *  sama; skala tampil diterapkan terpisah via CSS transform. */
+  private worldLayoutMetrics(
+    node: GuiNode,
+    viewport: HudViewport,
+    distance: number,
+    fovDeg: number,
+  ): LabelMetrics & { width: number; height: number } {
+    let metrics: LabelMetrics;
+    if (node.className === 'SurfaceGui') {
+      const size = node.adorneeSize ?? [0, 0, 0];
+      const face = enumName(node.props.Face, 'Front');
+      const faceStuds: [number, number] =
+        face === 'Right' || face === 'Left'
+          ? [size[2], size[1]]
+          : face === 'Top' || face === 'Bottom'
+            ? [size[0], size[2]]
+            : [size[0], size[1]];
+      const canvas = typed(node.props.CanvasSize);
+      metrics = surfaceMetrics(
+        faceStuds,
+        canvas && canvas.length >= 2
+          ? [canvas[0] ?? 0, canvas[1] ?? 0] : null,
+        num(node.props.PixelsPerStud, 50),
+        distance, viewport.height, fovDeg,
+      );
+    } else {
+      metrics = billboardMetrics(
+        udim2(node.props.Size, [0, 200, 0, 50]),
+        distance, viewport.height, fovDeg,
+      );
+    }
+    return {
+      ...metrics,
+      width: Math.min(
+        metrics.layoutWidth, Math.max(0, viewport.width - 16),
+      ),
+      height: metrics.layoutHeight,
+    };
+  }
+
   private worldLabelSize(
     node: GuiNode,
     viewport: HudViewport,
   ): { width: number; height: number } {
-    const size = udim2(node.props.Size, [0, 200, 0, 50]);
-    return {
-      width: Math.min(
-        Math.max(0, size[0] * viewport.width + size[1]),
-        Math.max(0, viewport.width - 16),
-      ),
-      height: Math.max(0, size[2] * viewport.height + size[3]),
-    };
+    const { width, height } = this.worldLayoutMetrics(
+      node, viewport, 25, 60,
+    );
+    return { width, height };
   }
 
-  /** Posisikan Billboard/Surface dari kamera; sembunyikan yang di
-   *  belakang kamera / melebihi MaxDistance / Enabled=false.
+  private occlusionGrid(colliders: readonly Collider[]): OcclusionGrid {
+    // Array collider dimutasi in-place (bridge/studio): identitas
+    // + panjang jadi kunci; part yang berpindah tempat tanpa
+    // tambah/kurang bisa basi sesaat (occlusion aproksimasi).
+    if (
+      this.occlusionCache?.colliders !== colliders ||
+      this.occlusionCache.length !== colliders.length
+    ) {
+      this.occlusionCache = {
+        colliders, length: colliders.length,
+        grid: new OcclusionGrid(colliders),
+      };
+    }
+    return this.occlusionCache.grid;
+  }
+
+  /** Posisikan Billboard/Surface dari kamera (V8 paritas):
+   *  skala perspektif + atenuasi offset, fade MaxDistance,
+   *  occlusion AABB untuk non-AlwaysOnTop, backface SurfaceGui,
+   *  skip label kosong/duplikat, cap label terdekat; z-layer
+   *  dunia (100/900) selalu di bawah ScreenGui (1000+).
    *  V7: kotak label di-clamp ke viewport + anti-overlap antar
-   *  label dan terhadap `obstacles` (prompt quest + HUD layar
-   *  yang sudah ditempatkan menang). Return rect final. */
+   *  label dan terhadap `obstacles`. Return rect final. */
   updateProjection(
     camera: THREE.PerspectiveCamera,
     viewport: HudViewport,
     obstacles: readonly Omit<LabelBox, 'id'>[] = [],
+    colliders: readonly Collider[] = [],
   ): PlacedLabel[] {
     this.viewport = viewport;
-    const wanted: LabelBox[] = [];
+    const cameraPos: [number, number, number] = [
+      camera.position.x, camera.position.y, camera.position.z,
+    ];
+    interface Candidate {
+      id: string;
+      distance: number;
+      alwaysOnTop: boolean;
+      dedupeKey: string;
+      node: GuiNode;
+      el: HTMLElement;
+      x: number;
+      y: number;
+      fade: number;
+      metrics: LabelMetrics & { width: number; height: number };
+    }
+    const candidates: Candidate[] = [];
     for (const node of this.snapshot.world) {
       const record = this.elements.get(node.id);
       if (!record) continue;
       const el = record.el;
+      const hide = () => { el.style.display = 'none'; };
       const override = node.adorneeId
         ? this.worldOverrides.get(node.adorneeId) : undefined;
       if (
         !bool(node.props.Enabled, true) || !node.adorneePosition ||
         override?.destroyed || override?.inWorkspace === false ||
-        (!override && node.adorneeInWorkspace === false)
+        (!override && node.adorneeInWorkspace === false) ||
+        !hasWorldContent(node)
       ) {
-        el.style.display = 'none';
+        hide();
         continue;
       }
       const point = this.worldAnchor(node);
       const projected = projectWorldPoint(camera, point, viewport);
-      const maxDistance = num(node.props.MaxDistance, 0);
-      if (
-        projected.behind ||
-        (maxDistance > 0 && projected.distance > maxDistance)
-      ) {
-        el.style.display = 'none';
+      const alwaysOnTop = bool(node.props.AlwaysOnTop, false);
+      const fade = distanceFade(
+        projected.distance, num(node.props.MaxDistance, 0), alwaysOnTop,
+      );
+      if (projected.behind || fade <= 0) {
+        hide();
         continue;
       }
-      const { width, height } = this.worldLabelSize(node, viewport);
-      el.style.width = `${width}px`;
-      el.style.height = `${height}px`;
+      if (node.className === 'SurfaceGui') {
+        const normal = faceNormalWorld(
+          enumName(node.props.Face, 'Front'),
+          node.adorneeRotation ?? [1, 0, 0, 0, 1, 0, 0, 0, 1],
+        );
+        if (isBackface(normal, point, cameraPos)) {
+          hide();
+          continue;
+        }
+      }
+      if (
+        !alwaysOnTop && colliders.length > 0 &&
+        this.occlusionGrid(colliders).isOccluded(
+          cameraPos, point, node.adorneeId,
+        )
+      ) {
+        hide();
+        continue;
+      }
+      const metrics = this.worldLayoutMetrics(
+        node, viewport, projected.distance, camera.fov,
+      );
+      // Terlalu kecil untuk dibaca = dinding teks jauh; penanda
+      // AlwaysOnTop tetap tampil (quest marker).
+      if (!alwaysOnTop && metrics.displayWidth < 24) {
+        hide();
+        continue;
+      }
+      candidates.push({
+        id: node.id,
+        distance: projected.distance,
+        alwaysOnTop,
+        dedupeKey: `${worldContentText(node)}|${point.map(
+          (v) => Math.round(v * 2) / 2,
+        ).join(',')}`,
+        node, el, x: projected.x, y: projected.y, fade, metrics,
+      });
+    }
+    const selected = selectWorldLabels(candidates);
+    const selectedIds = new Set(selected.map((c) => c.id));
+    for (const candidate of candidates) {
+      if (!selectedIds.has(candidate.id)) {
+        candidate.el.style.display = 'none';
+      }
+    }
+    const wanted: LabelBox[] = [];
+    for (const candidate of selected) {
+      const { node, el, metrics } = candidate;
+      el.style.width = `${metrics.width}px`;
+      el.style.height = `${metrics.height}px`;
       // Viewport berubah (resize/rotasi) tanpa snapshot baru:
       // layout anak diulangi dengan lebar final supaya isi
       // billboard tidak terpotong / tidak basi (Dot PR#34 P2).
       const laidOut = this.worldLayoutSize.get(node.id);
-      if (!laidOut || laidOut.width !== width ||
-          laidOut.height !== height) {
-        this.worldLayoutSize.set(node.id, { width, height });
-        this.layoutChildren(node, el, width, height, new Set());
+      if (!laidOut || laidOut.width !== metrics.width ||
+          laidOut.height !== metrics.height) {
+        this.worldLayoutSize.set(node.id, {
+          width: metrics.width, height: metrics.height,
+        });
+        this.layoutChildren(
+          node, el, metrics.width, metrics.height, new Set(),
+        );
       }
+      const displayWidth = metrics.width * metrics.scale;
+      const displayHeight = metrics.height * metrics.scale;
       wanted.push({
         id: node.id,
-        left: projected.x - width / 2,
-        top: projected.y - height / 2,
-        width,
-        height,
+        left: candidate.x - displayWidth / 2,
+        top: candidate.y - displayHeight / 2,
+        width: displayWidth,
+        height: displayHeight,
         // AlwaysOnTop lebih penting: digeser belakangan.
-        priority: bool(node.props.AlwaysOnTop, false) ? 10 : 20,
+        priority: candidate.alwaysOnTop ? 10 : 20,
       });
+      el.style.opacity = String(candidate.fade);
+      el.style.transform =
+        `translate(-50%,-50%) scale(${metrics.scale})`;
+      el.dataset.labelScale = metrics.scale.toFixed(3);
+      el.dataset.labelDistance = candidate.distance.toFixed(1);
     }
+    this.root.dataset.worldLabelsVisible = String(selected.length);
+    this.root.dataset.worldLabelsTotal = String(this.snapshot.world.length);
     const placed = resolveLabelLayout(wanted, viewport, obstacles);
     for (const box of placed) {
       const el = this.elements.get(box.id)?.el;

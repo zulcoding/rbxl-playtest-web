@@ -1122,6 +1122,8 @@ local PROPERTY_SCHEMA = {
 		AlwaysOnTop = P("boolean", false),
 		Active = P("boolean", false),
 		Face = P("Enum", TV("Enum", { enum = "NormalId", name = "Front" })),
+		-- [0,0] = auto: muka part x PixelsPerStud (V8); authored non-default dari bundle.
+		CanvasSize = P("Vector2", TV("Vector2", { 0, 0 })),
 		PixelsPerStud = P("number", 50),
 		Adornee = P("Ref", nil),
 		LightInfluence = P("number", 1),
@@ -4319,7 +4321,7 @@ end
 -- snapshot Desa 1,46MB -> jauh lebih kecil; props lain tetap
 -- hidup di Luau, hanya tidak dikirim ke host DOM).
 local GUI_SNAPSHOT_PROPS = {
-	Active = true, AlwaysOnTop = true, AnchorPoint = true,
+	Active = true, AlwaysOnTop = true, AnchorPoint = true, CanvasSize = true,
 	BackgroundColor3 = true, BackgroundTransparency = true,
 	BorderColor3 = true, BorderSizePixel = true,
 	CellPadding = true, CellSize = true, ClipsDescendants = true,
@@ -4329,7 +4331,7 @@ local GUI_SNAPSHOT_PROPS = {
 	GroupTransparency = true, HorizontalAlignment = true,
 	Image = true, ImageColor3 = true, ImageTransparency = true,
 	LayoutOrder = true, LineHeight = true, MaxDistance = true,
-	Padding = true, PaddingBottom = true, PaddingLeft = true,
+	Padding = true, PaddingBottom = true, PaddingLeft = true, PixelsPerStud = true,
 	PaddingRight = true, PaddingTop = true, Position = true,
 	Rotation = true, Scale = true, ScaleType = true, Size = true,
 	SortOrder = true, StudsOffset = true, Text = true,

@@ -5,6 +5,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- V8 paritas BillboardGui/SurfaceGui (ADR-0027, issue #41,
+  P0 ss-compare): skala perspektif sejati (Size scale=stud,
+  offset penuh <=25 stud lalu atenuasi), fade MaxDistance +
+  soft-cap tak terbatas, occlusion AABB grid untuk
+  non-AlwaysOnTop (AlwaysOnTop tembus = paritas), SurfaceGui
+  ukuran fisik muka + CanvasSize/PixelsPerStud + backface
+  culling, skip label kosong/duplikat persis, cap 32 label
+  terdekat, z-layer dunia di bawah ScreenGui. Exporter
+  SurfaceGui +MaxDistance; schema CanvasSize auto.
+  Tes world-labels 9 baru.
+
 ### Added
 
 - S4 save-back file-first + export .rbxl/.rbx (ADR-0026,
