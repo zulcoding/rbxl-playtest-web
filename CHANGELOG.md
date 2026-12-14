@@ -23,6 +23,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ZIndexBehavior Global, SortOrder Name, LightInfluence 0),
   exporter allowlist GUI lengkap + encoder
   ColorSequence/NumberSequence. Tes hud-parity 7 baru.
+  Fix loop 1 Dot PR#47: replikasi delta per-field (snapshot
+  hanya create; state lokal client utuh), registry bundle awal
+  (destroy sebelum update pertama tetap remove), apply berfase
+  alokasi/property/reparent/Ref-sinyal/remove, AbsoluteSize/
+  Position Luau sinkron layout DomHud (padding/list/grid/
+  AutomaticSize/constraint/ScrollingFrame). Tes +4, suite 358.
 - V8 paritas BillboardGui/SurfaceGui (ADR-0027, issue #41,
   P0 ss-compare): skala perspektif sejati (Size scale=stud,
   offset penuh <=25 stud lalu atenuasi), fade MaxDistance +

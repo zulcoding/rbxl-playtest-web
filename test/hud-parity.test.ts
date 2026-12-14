@@ -151,15 +151,20 @@ function bundle(
 
 async function contexts(
   records: unknown[][],
-  options: { guiViewport?: { width: number; height: number } } = {},
+  options: {
+    guiViewport?: { width: number; height: number };
+    instances?: BundleInstance[];
+  } = {},
   scripts: BundleScript[] = [],
 ): Promise<PlaytestContexts> {
-  const ctx = await PlaytestContexts.create(bundle(root, scripts), {
-    hostFunctions: {
-      record: (...args: unknown[]) => records.push(args),
-    },
-    ...options,
-  });
+  const { instances, ...rest } = options;
+  const ctx = await PlaytestContexts.create(
+    bundle(instances ?? root, scripts), {
+      hostFunctions: {
+        record: (...args: unknown[]) => records.push(args),
+      },
+      ...rest,
+    });
   cleanups.push(() => ctx.destroy());
   return ctx;
 }
@@ -493,5 +498,232 @@ describe('V9 DomHud styling parity', () => {
     // UISizeConstraint 120 lalu aspect 2:1 -> 120x60.
     expect(el(hud, 'aspect').style.width).toBe('120px');
     expect(el(hud, 'aspect').style.height).toBe('60px');
+  });
+});
+
+describe('V9 fix loop1 Dot PR47', () => {
+  it('delta per-property: state lokal client tidak ditimpa update server lain', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.server.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "QuestGui"
+      local label = Instance.new("TextLabel")
+      label.Name = "QuestLabel"
+      label.Text = "A"
+      label.Parent = gui
+      gui.Parent = game:GetService("Players"):GetPlayers()[1].PlayerGui
+      label:SetAttribute("Quest", "berry")
+      label:AddTag("ServerTag")
+    `, 'v9-delta-create');
+    await ctx.step(1 / 60);
+    await ctx.client.run(`
+      local label = game:GetService("Players").LocalPlayer.PlayerGui
+        .QuestGui.QuestLabel
+      label.Visible = false
+      label:SetAttribute("LocalOnly", "keep")
+      label:AddTag("LocalTag")
+    `, 'v9-delta-local');
+    await ctx.step(1 / 60);
+    // Server hanya mengubah Text + atribut Quest + tag server.
+    await ctx.server.run(`
+      local label = game:GetService("Players"):GetPlayers()[1]
+        .PlayerGui.QuestGui.QuestLabel
+      label.Text = "B"
+      label:SetAttribute("Quest", nil)
+      label:RemoveTag("ServerTag")
+    `, 'v9-delta-update');
+    await ctx.step(1 / 60);
+    await ctx.client.run(`
+      local label = game:GetService("Players").LocalPlayer.PlayerGui
+        .QuestGui.QuestLabel
+      record("delta", label.Text, label.Visible,
+        label:GetAttribute("Quest"), label:GetAttribute("LocalOnly"),
+        label:HasTag("ServerTag"), label:HasTag("LocalTag"))
+    `, 'v9-delta-check');
+    await ctx.step(1 / 60);
+    expect(records).toContainEqual(
+      ['delta', 'B', false, null, 'keep', false, true],
+    );
+  });
+
+  it('instance bundle tereplikasi yang di-destroy server sebelum update pertama hilang di client', async () => {
+    const records: unknown[][] = [];
+    const instances: BundleInstance[] = [
+      ...root,
+      {
+        id: 'game/workspace/bundle-part', className: 'Part',
+        name: 'BundlePart', parentId: 'game/workspace',
+      },
+      {
+        id: 'game/workspace/bundle-model', className: 'Model',
+        name: 'BundleModel', parentId: 'game/workspace',
+      },
+      {
+        id: 'game/workspace/bundle-model/child', className: 'Part',
+        name: 'BundleChild', parentId: 'game/workspace/bundle-model',
+      },
+    ];
+    const ctx = await contexts(records, { instances });
+    await ctx.server.run(`
+      workspace.BundlePart:Destroy()
+      workspace.BundleModel:Destroy()
+    `, 'v9-bundle-destroy');
+    await ctx.step(1 / 60);
+    await ctx.client.run(`
+      record("bundle-gone",
+        workspace:FindFirstChild("BundlePart") == nil,
+        workspace:FindFirstChild("BundleModel") == nil)
+    `, 'v9-bundle-check');
+    await ctx.step(1 / 60);
+    expect(records).toContainEqual(['bundle-gone', true, true]);
+  });
+
+  it('batch phases: reparent keluar parent yang di-remove selamat; Ref baru fire sinyal', async () => {
+    const records: unknown[][] = [];
+    const instances: BundleInstance[] = [
+      ...root,
+      {
+        id: 'game/workspace/old-model', className: 'Model',
+        name: 'OldModel', parentId: 'game/workspace',
+      },
+      {
+        id: 'game/workspace/old-model/keep', className: 'Part',
+        name: 'KeepPart', parentId: 'game/workspace/old-model',
+      },
+    ];
+    const ctx = await contexts(records, { instances });
+    await ctx.server.run(`
+      local holder = Instance.new("ObjectValue")
+      holder.Name = "Holder"
+      holder.Parent = workspace
+    `, 'v9-batch-create');
+    await ctx.step(1 / 60);
+    await ctx.client.run(`
+      local holder = workspace.Holder
+      holder:GetPropertyChangedSignal("Value"):Connect(function()
+        record("ref-signal", holder.Value and holder.Value.Name)
+      end)
+      holder.Changed:Connect(function(value)
+        record("ref-changed", value and value.Name)
+      end)
+    `, 'v9-batch-connect');
+    await ctx.step(1 / 60);
+    // Satu batch: anak pindah keluar, parent lama destroy, target
+    // Ref baru dibuat + di-assign.
+    await ctx.server.run(`
+      local keep = workspace.OldModel.KeepPart
+      keep.Parent = workspace
+      workspace.OldModel:Destroy()
+      local target = Instance.new("Part")
+      target.Name = "NewTarget"
+      target.Parent = workspace
+      workspace.Holder.Value = target
+    `, 'v9-batch-apply');
+    await ctx.step(1 / 60);
+    await ctx.client.run(`
+      record("batch",
+        workspace:FindFirstChild("OldModel") == nil,
+        workspace:FindFirstChild("KeepPart") ~= nil,
+        workspace.Holder.Value and workspace.Holder.Value.Name)
+    `, 'v9-batch-check');
+    await ctx.step(1 / 60);
+    expect(records).toContainEqual(['batch', true, true, 'NewTarget']);
+    expect(records).toContainEqual(['ref-signal', 'NewTarget']);
+    expect(records).toContainEqual(['ref-changed', 'NewTarget']);
+  });
+
+  it('AbsoluteSize/Position Luau sinkron layout DomHud (padding/list/grid/auto/constraint/scroll)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records, {
+      guiViewport: { width: 800, height: 600 },
+    });
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local function frame(parent, name, w, h)
+        local f = Instance.new("Frame")
+        f.Name = name
+        f.Size = UDim2.new(0, w, 0, h)
+        f.Parent = parent
+        return f
+      end
+      -- Padding + UIListLayout SortOrder LayoutOrder.
+      local listBox = frame(gui, "ListBox", 400, 300)
+      local pad = Instance.new("UIPadding")
+      pad.PaddingTop = UDim.new(0, 10)
+      pad.PaddingBottom = UDim.new(0, 10)
+      pad.PaddingLeft = UDim.new(0, 10)
+      pad.PaddingRight = UDim.new(0, 10)
+      pad.Parent = listBox
+      local list = Instance.new("UIListLayout")
+      list.SortOrder = Enum.SortOrder.LayoutOrder
+      list.Padding = UDim.new(0, 5)
+      list.Parent = listBox
+      local a = frame(listBox, "A", 100, 40)
+      a.LayoutOrder = 2
+      local b = frame(listBox, "B", 50, 20)
+      b.LayoutOrder = 1
+      record("list", b.AbsolutePosition.X, b.AbsolutePosition.Y,
+        a.AbsolutePosition.X, a.AbsolutePosition.Y,
+        a.AbsoluteSize.X, a.AbsoluteSize.Y)
+      -- AutomaticSize teks (estimasi DomHud yang sama).
+      local label = Instance.new("TextLabel")
+      label.Text = "Halo"
+      label.TextSize = 20
+      label.AutomaticSize = Enum.AutomaticSize.XY
+      label.Parent = gui
+      record("auto-text", label.AbsoluteSize.X, label.AbsoluteSize.Y)
+      -- AutomaticSize container dari extent list anak.
+      local autoBox = frame(gui, "AutoBox", 10, 10)
+      autoBox.AutomaticSize = Enum.AutomaticSize.XY
+      local autoList = Instance.new("UIListLayout")
+      autoList.Padding = UDim.new(0, 5)
+      autoList.Parent = autoBox
+      frame(autoBox, "I1", 80, 30)
+      frame(autoBox, "I2", 60, 30)
+      record("auto-box", autoBox.AbsoluteSize.X, autoBox.AbsoluteSize.Y)
+      -- UISizeConstraint + UIAspectRatioConstraint.
+      local constrained = frame(gui, "Constrained", 100, 80)
+      local sizeC = Instance.new("UISizeConstraint")
+      sizeC.MaxSize = Vector2.new(60, 30)
+      sizeC.Parent = constrained
+      local aspect = frame(gui, "Aspect", 100, 100)
+      local aspectC = Instance.new("UIAspectRatioConstraint")
+      aspectC.AspectRatio = 2
+      aspectC.Parent = aspect
+      record("constraints", constrained.AbsoluteSize.X,
+        constrained.AbsoluteSize.Y, aspect.AbsoluteSize.X,
+        aspect.AbsoluteSize.Y)
+      -- UIGridLayout: sel persis, baris kedua.
+      local gridBox = frame(gui, "GridBox", 210, 210)
+      gridBox.Position = UDim2.new(0, 0, 0, 320)
+      local grid = Instance.new("UIGridLayout")
+      grid.CellSize = UDim2.new(0, 50, 0, 50)
+      grid.CellPadding = UDim2.new(0, 10, 0, 10)
+      grid.FillDirectionMaxCells = 2
+      grid.Parent = gridBox
+      frame(gridBox, "G1", 5, 5)
+      frame(gridBox, "G2", 5, 5)
+      local g3 = frame(gridBox, "G3", 5, 5)
+      record("grid", g3.AbsoluteSize.X, g3.AbsoluteSize.Y,
+        g3.AbsolutePosition.X, g3.AbsolutePosition.Y)
+      -- ScrollingFrame: anak terhadap CanvasSize (0,0,2,0).
+      local scroll = Instance.new("ScrollingFrame")
+      scroll.Size = UDim2.new(0, 200, 0, 100)
+      scroll.Position = UDim2.new(0, 420, 0, 0)
+      scroll.Parent = gui
+      local scrollChild = frame(scroll, "ScrollChild", 0, 0)
+      scrollChild.Size = UDim2.new(0.5, 0, 0.25, 0)
+      record("scroll", scrollChild.AbsoluteSize.X,
+        scrollChild.AbsoluteSize.Y)
+    `, 'v9-absolute-layout');
+    await ctx.step(1 / 60);
+    expect(records).toContainEqual(['list', 10, 10, 10, 35, 100, 40]);
+    expect(records).toContainEqual(['auto-text', 47, 24]);
+    expect(records).toContainEqual(['auto-box', 80, 65]);
+    expect(records).toContainEqual(['constraints', 60, 30, 100, 50]);
+    expect(records).toContainEqual(['grid', 50, 50, 0, 380]);
+    expect(records).toContainEqual(['scroll', 100, 50]);
   });
 });

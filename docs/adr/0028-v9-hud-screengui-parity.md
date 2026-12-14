@@ -100,3 +100,33 @@ Roblox (diverifikasi `Instance.new` via Lune).
   lebih tua dari bundle gate26, jadi tidak dioverfit.
 - Batas jujur: FPS tetap SwiftShader headless; paritas
   Studio PC adalah gate akhir.
+
+## Fix loop 1 (Dot PR#47 79/100)
+
+- **Delta per-field (P1)**: `replicationState.mark(record, kind,
+  key)` mencatat prop/atribut/tag/name/parent/ancestry/destroy
+  yang berubah; drain mengirim snapshot penuh hanya saat create
+  (pertama tereplikasi), sesudahnya delta saja (atribut hapus =
+  `__nil`, tag add/remove keadaan akhir). State lokal client
+  (Visible disembunyikan LocalScript, atribut/tag lokal) tidak
+  lagi ditimpa update server tak terkait.
+- **Registry awal (P2)**: id instance bundle yang tereplikasi
+  sejak hidrasi tercatat di server, jadi destroy/pindah keluar
+  root sebelum update pertama tetap mengirim remove.
+- **Apply berfase (P2)**: alokasi -> name/property/atribut/tag
+  (Ref belum ter-resolve ditunda, tidak ditulis nil) -> reparent
+  urut kedalaman akhir (descendant yang pindah keluar parent
+  yang di-remove selamat) -> resolve Ref dengan sinyal property
+  -> remove/destroy terakhir.
+- **AbsoluteSize/Position sinkron DomHud (P2)**: layout Luau
+  mencerminkan `DomHud.layoutChildren/contentSize/
+  applySizeModifiers` — UIPadding, UIListLayout
+  SortOrder/Wraps/alignment, UIGridLayout sel/StartCorner/
+  alignment, AutomaticSize extent/teks, UISizeConstraint,
+  UIAspectRatioConstraint, ScrollingFrame CanvasSize/
+  AutomaticCanvasSize (+ CanvasPosition visual).
+  UIAspectRatio/UISize/UITextSizeConstraint kini creatable.
+- Tes hud-parity +4 (delta preserve client-local, bundle
+  destroy, batch reparent+Ref sinyal, AbsoluteSize layout);
+  suite 358/358. Screenshot
+  `~/workspace/roblox/v9-hud/v9-fix1-spike.png` diinspeksi.
