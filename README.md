@@ -30,6 +30,27 @@ at T01 (Luau WASM wrapper) only after the PRD is approved.
 - [ADR-0001](docs/adr/0001-decoupled-hybrid-threejs-luau.md) — why decoupled
 - [Bundle schema](schemas/playtest-bundle.v1.schema.json) — bundle v1 draft
 
+## Desa deterministic movement proof v1
+
+With the pinned bundle at `~/workspace/roblox/.t11-desa-bundle.json`, run:
+
+```sh
+node --test tools/desa-proof/judge.test.mjs
+npm test -- test/desa-proof.test.ts
+```
+
+The integration test drives the real controller twice with steering and a
+low-progress Space pulse. Both runs traverse one corridor waypoint and reach
+7.835 studs XZ from Berry7 at tick 103, with no respawns or teleports. It skips
+only if the pinned bundle is absent.
+
+The export has two eligible SpawnLocations at the same XZ. The controller
+sorts by ID and chooses `game/workspace/spawnlocation`, not the one under
+`structures`. The avatar starts at Y = 17.141418, lifted clear of the upper
+SpawnLocation before tick 0. This headless proof ends airborne and does not
+verify prompt activation, screenshots, or Studio spawn parity. See
+[ADR-0035](docs/adr/0035-desa-movement-proof.md) for the route and evidence.
+
 ## Workflow
 
 One task = one branch = one PR, CI green, Dot review ≥ 90/100 (max 3

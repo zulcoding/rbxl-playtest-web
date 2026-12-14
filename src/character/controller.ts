@@ -73,8 +73,8 @@ export interface SpawnInfo {
 /**
  * Spawn selection: first SpawnLocation (sorted by id, deterministic)
  * with Enabled (default true) and Neutral true. Spawn center sits on
- * the part's top surface + half avatar height, feet exactly touching,
- * never inside the floor. Fallback: above the collider bounds center.
+ * the part's top surface + half avatar height, then lifts clear of
+ * overlapping solid boxes. Fallback is already above all collider bounds.
  */
 export function findSpawn(bundle: PlaytestBundle, colliders: readonly Collider[]): SpawnInfo {
   const byId = new Map(colliders.map((c) => [c.instanceId, c]));
@@ -86,8 +86,24 @@ export function findSpawn(bundle: PlaytestBundle, colliders: readonly Collider[]
     const collider = byId.get(inst.id);
     if (!collider) continue;
     const { min, max } = collider.box;
+    const position = vec3((min.x + max.x) / 2, max.y + AVATAR_HALF.y, (min.z + max.z) / 2);
+    // Each lift clears at least one collider for good: touching its top
+    // face is not an overlap, and all subsequent lifts only move up.
+    for (let i = 0; i <= colliders.length; i++) {
+      const box = avatarBox(position, AVATAR_HALF);
+      let top = -Infinity;
+      for (const solid of colliders) {
+        // A wedge AABB can intersect an avatar correctly standing on its
+        // slope. Leave all wedges to slope snap, even if above the feet.
+        if (solid.canCollide && !solid.wedge && overlaps(box, solid.box)) {
+          top = Math.max(top, solid.box.max.y);
+        }
+      }
+      if (top === -Infinity) break;
+      position.y = top + AVATAR_HALF.y;
+    }
     return {
-      position: vec3((min.x + max.x) / 2, max.y + AVATAR_HALF.y, (min.z + max.z) / 2),
+      position,
       instanceId: inst.id,
       fallback: false,
     };
