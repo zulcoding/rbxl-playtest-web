@@ -108,6 +108,10 @@ export async function judgeBrowserProof(route, evidence, loadArtifact = readFile
   check(route.objective.radiusXZ === 8 && route.corridor[0]?.radiusXZ === 1, 'route-radius');
   for (const run of runs) {
     check(!run.error, `journey:${run.error}`);
+    // Screenshot hanya bukti pendukung: judge tidak OCR piksel stamp,
+    // jadi mismatch visual PNG tidak terverifikasi mesin. Gate G3
+    // adalah telemetry (sampel/gate/keyboard/prompt/budget) di bawah.
+    check(run.screenshotRole === 'supporting' && run.gate === 'telemetry', 'screenshot-role');
     // Akuntansi budget: hanya waktu capture yang boleh dikeluarkan
     // dari journey wall-clock; efektif harus muat budget dan
     // stepCount ceiling (maxTicks) tetap berlaku di gate lain.

@@ -56,7 +56,7 @@ async function journey(index, url) {
   // A failed rerun must not leave evidence from an earlier successful journey.
   await Promise.all(['spawn', 'trail', 'jump', 'landing', 'destination', 'failure']
     .map((label) => rm(join(dir, `${label}.png`), { force: true })));
-  const run = { bundleSha256, cold: { freshProfile: true, profile }, source: 'CDP Input.dispatchKeyEvent',
+  const run = { bundleSha256, screenshotRole: 'supporting', gate: 'telemetry', cold: { freshProfile: true, profile }, source: 'CDP Input.dispatchKeyEvent',
     keys: [], mouse: [], samples: [], gates: {}, screenshots: {}, recovery: [],
     // Akuntansi budget terlihat judge: waktu capture screenshot
     // dikeluarkan dari journey wall-clock (avatar tetap disimulasikan,
@@ -441,7 +441,7 @@ try {
   const url = `http://127.0.0.1:${server.address().port}/?bundle=%2Fpinned.json&shadows=0&debug=0&proofStamp=1`;
   for (let i = 1; i <= runs; i++) evidence.runs.push(await journey(i, url));
   const result = await judgeBrowserProof(route, evidence);
-  const summary = { ...result, bundleSha256, runs: evidence.runs.map((r) => ({
+  const summary = { ...result, bundleSha256, screenshotRole: 'supporting', gate: 'telemetry', runs: evidence.runs.map((r) => ({
     cold: r.cold, error: r.error, spawn: r.gates.spawn?.spawn ?? r.lastState?.spawn,
     playable: r.readyObservation && { frames: r.readyObservation.frames, readyAt: r.readyObservation.readyAt,
       stepCount: r.readyObservation.stepCount, criteria: r.readyObservation.criteria },

@@ -37,6 +37,15 @@ observations, and before/after observations around each PNG capture.
 `summary.json` contains judge errors and key artifact metadata. A failed run
 retains partial evidence and tries to capture `failure.png`.
 
+Gate: telemetry judged from samples (readiness, gates, keyboard, prompt,
+budget, continuity). Screenshots are supporting evidence only
+(`screenshotRole: "supporting"`, `gate: "telemetry"` in evidence/summary):
+the judge verifies PNG artifact integrity and stamp/counter metadata
+correlation, but does not OCR stamp pixels, so a visual PNG mismatch is
+not machine-verified and screenshots are not a visual gate. Human
+inspection of the stamp (e.g. jump `G3 F31` = pausedStampFrame) is
+supporting corroboration.
+
 Acceptance: runtime playable readiness, start-menu (MAIN) dismissed by a real CDP mouse click, and spawn identity → 1-stud trail
 corridor → airborne Space jump and grounded landing → grounded Berry7 arrival
 within 8 XZ studs after step 103 → visible Berry7 prompt, E trigger, and

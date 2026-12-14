@@ -17,6 +17,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- G3 screenshot dilabeli bukti pendukung, gate-nya telemetry
+  (Dot PR#57 loop3): judge tidak OCR piksel stamp, mismatch visual
+  PNG tidak diklaim terverifikasi mesin.
 - G3 screenshot frame binding (Dot PR#57 loop2): capture
   `fromSurface=true` + stamp `G3 F<frame>`
   ter-render tiap frame (`?proofStamp=1`) sehingga PNG memuat counter

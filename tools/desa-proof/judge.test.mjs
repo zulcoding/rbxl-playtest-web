@@ -76,7 +76,7 @@ function browserFixture() {
           gateStampFrame: s.frames, afterStampFrame: s.frames, pausedStampFrame: s.frames },
         sha256: createHash('sha256').update(png).digest('hex') }];
     }));
-    return { bundleSha256: route.bundle.sha256, source: 'CDP Input.dispatchKeyEvent',
+    return { bundleSha256: route.bundle.sha256, screenshotRole: 'supporting', gate: 'telemetry', source: 'CDP Input.dispatchKeyEvent',
       budget: { journeySeconds: 900, captureMs: 60_000, captureBudgetMs: 300_000, wallMs: 120_000,
         effectiveMs: 60_000, staleSamples: 3, evaluateTimeoutMs: 8_000 },
       cold: { freshProfile: true, browser: 'test', pid, profile: `temp${pid}` },
@@ -117,6 +117,7 @@ for (const [reason, mutate] of Object.entries({
   'screenshot-frame-binding:destination': (r) => { r.screenshots.destination.frameBinding.pausedStampFrame += 9; },
   'screenshot-retries:jump': (r) => { r.screenshots.jump.attempts = 3; },
   'retries-accounting': (r) => { r.retries.jumpCaptureAttempts = 4; },
+  'screenshot-role': (r) => { r.screenshotRole = 'visual-gate'; },
 })) test(`browser judge rejects ${reason}`, async () => {
   const { evidence, load } = browserFixture();
   mutate(evidence.runs[0]);
