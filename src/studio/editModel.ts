@@ -7,7 +7,9 @@ import {
   type GizmoMode, type PartTransform, type SnapConfig,
   type UDim2Tuple,
 } from './gizmo';
-import { isScriptClass, runContextFor } from './scriptEditor';
+import {
+  isScriptClass, runContextFor, type ScriptSourceCommit,
+} from './scriptEditor';
 
 /**
  * S1 studio edit model (issue #21): logika murni di atas clone
@@ -398,13 +400,15 @@ export class StudioEditModel {
    * runContext kelasnya. Play membaca dari playBundle() clone,
    * jadi edit ini yang dieksekusi WASM sesudah Play/Restart.
    */
-  setScriptSource(id: string, source: string): boolean {
-    if (this.blockedByDrag) return false;
+  setScriptSource(id: string, source: string): ScriptSourceCommit {
     const target = this.byId(id);
-    if (!target || !isScriptClass(target.className)) return false;
+    if (!target || !isScriptClass(target.className)) return 'rejected';
     const entry = this.bundle.scripts
       .find((s) => s.instanceId === id);
-    if (entry && entry.source === source) return false;
+    if (entry && entry.source === source) return 'unchanged';
+    // Draft beda selama drag: rejected, BUKAN unchanged —
+    // pemanggil (Play) wajib menahan navigasi (Dot PR#39).
+    if (this.blockedByDrag) return 'rejected';
     this.checkpoint();
     if (entry) {
       entry.source = source;
@@ -415,7 +419,7 @@ export class StudioEditModel {
         source,
       });
     }
-    return true;
+    return 'committed';
   }
 
   /**

@@ -20,6 +20,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   E2E CDP: edit SpikeServer -> Play tereksekusi WASM,
   Stop source utuh, sintaks rusak banner + shell hidup.
   Screenshot s3-editor + s3-play-error. Tes 314/314.
+  Fix loop 1 Dot PR#39 (86): commit draft diskriminan
+  committed/unchanged/rejected, guard Play/Stop/Restart di
+  batas bersama menahan navigasi saat transaksi drag aktif
+  atau draft rejected (draft tidak dibuang, editor tidak
+  tutup/ganti script); cek sintaks async terikat revisi
+  id+source, ketik/restore/ganti script meng-invalidate
+  hasil stale dan source restore divalidasi ulang.
+  Tes 316/316.
 
 - S2 gizmo + editor UI (ADR-0024, issue #22): toolbar Edit
   Move/Rotate/Scale (1/2/3) + Snap 1 stud/15°/0,5 (G,

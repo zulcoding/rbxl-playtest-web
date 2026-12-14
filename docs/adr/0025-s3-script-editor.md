@@ -41,6 +41,31 @@ save-back tetap S4.
   script lain tetap jalan (isolasi per-script T11), detail
   di konsol diagnostik F2. Error runtime tetap ke Output.
 
+## Fix loop 1 (Dot PR#39, 86/100)
+
+- P2 Play bypass transaksi drag: hasil commit draft kini
+  diskriminan `committed`/`unchanged`/`rejected`
+  (`ScriptSourceCommit`) — boolean lama menyamakan draft
+  rejected (drag aktif) dengan source sama, sehingga Play
+  editor bisa persist+reload tanpa draft. Guard di batas
+  bersama `reloadIfPersisted` (`studioTransitionBlock`):
+  transaksi drag aktif ATAU flush rejected = navigasi
+  ditahan + error toolbar, untuk semua jalur Play/Stop/
+  Restart (toolbar shell, tombol/Ctrl+Enter editor). Editor
+  sendiri juga menahan Play/tutup/ganti script saat draft
+  rejected karena drag; draft tetap di textarea (dirty).
+  Persist gagal mengembalikan mode sebelumnya persis
+  (Restart dari Play tetap Play).
+- P2 cek sintaks async stale: `SyntaxCheckTracker` mengikat
+  hasil ke revisi (id+source) persis yang dicek; ketik,
+  restore undo/redo, ganti/tutup script meng-invalidate cek
+  berjalan. `reloadFromModel` memvalidasi ulang source hasil
+  restore. Cek draft yang belum ter-commit dilabeli
+  "(draft belum tersimpan)", bukan "tersimpan".
+- Tes regresi: Play saat drag (guard + rejected vs unchanged
+  + commit sesudah drag selesai) dan tracker stale (edit di
+  tengah cek, ganti id, restore). Tes 316/316.
+
 ## Konsekuensi / batas jujur
 
 - Bukan Monaco/CodeMirror: tidak ada autocomplete, lint

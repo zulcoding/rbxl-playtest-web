@@ -1,5 +1,8 @@
 import type { StudioEditModel } from './editModel';
-import { isScriptClass, tokenizeLuau } from './scriptEditor';
+import {
+  isScriptClass, SyntaxCheckTracker, tokenizeLuau,
+  type ScriptSourceCommit,
+} from './scriptEditor';
 
 /**
  * S3 script editor (issue #23): panel bawah Edit untuk
@@ -75,7 +78,7 @@ export class StudioScriptEditor {
   private openId: string | null = null;
   private suppressedId: string | null = null;
   private commitTimer: ReturnType<typeof setTimeout> | null = null;
-  private checkSeq = 0;
+  private syntaxChecks = new SyntaxCheckTracker();
 
   constructor(
     container: HTMLElement,
@@ -104,11 +107,10 @@ export class StudioScriptEditor {
     };
     head.append(
       this.titleEl,
-      btn('Cek Sintaks', () => { this.flush(); void this.check(); }),
-      btn('▶ Play (Ctrl+Enter)', () => {
-        this.flush();
-        this.callbacks.onPlay();
+      btn('Cek Sintaks', () => {
+        void this.check(this.flush() === 'rejected');
       }),
+      btn('▶ Play (Ctrl+Enter)', () => this.requestPlay()),
       btn('Tutup', () => this.close(true)),
       this.statusEl,
     );
@@ -130,6 +132,10 @@ export class StudioScriptEditor {
     container.appendChild(this.root);
 
     this.areaEl.addEventListener('input', () => {
+      // Source berubah: hasil cek sintaks berjalan tidak
+      // lagi berlaku untuk teks ini (Dot PR#39 loop1).
+      this.syntaxChecks.invalidate();
+      document.body.dataset.studioScriptError = '';
       this.paint();
       this.setStatus('● belum tersimpan…');
       this.scheduleCommit();
@@ -143,12 +149,10 @@ export class StudioScriptEditor {
         this.insertText('\t');
       } else if (mod && event.code === 'KeyS') {
         event.preventDefault();
-        this.flush();
-        void this.check();
+        void this.check(this.flush() === 'rejected');
       } else if (mod && event.code === 'Enter') {
         event.preventDefault();
-        this.flush();
-        this.callbacks.onPlay();
+        this.requestPlay();
       } else if (mod && event.code === 'KeyZ' && !event.shiftKey) {
         event.preventDefault();
         this.flush();
@@ -183,9 +187,14 @@ export class StudioScriptEditor {
 
   open(id: string): void {
     if (this.openId === id) { this.paintTitle(); return; }
-    this.flush();
+    // Draft lama rejected (drag aktif): tetap di script lama,
+    // jangan buang draft dengan berpindah script.
+    if (this.flush() === 'rejected' && this.model.inTransaction) {
+      return;
+    }
     const source = this.model.scriptSource(id);
     if (source === null) { this.close(false); return; }
+    this.syntaxChecks.invalidate();
     this.openId = id;
     this.suppressedId = null;
     this.root.style.display = '';
@@ -200,29 +209,57 @@ export class StudioScriptEditor {
   }
 
   close(suppress: boolean): void {
-    this.flush();
+    // Draft rejected karena drag: editor tetap terbuka,
+    // draft tidak dibuang. Rejected bukan karena drag
+    // (script hilang) tetap boleh tutup.
+    if (this.flush() === 'rejected' && this.model.inTransaction) {
+      return;
+    }
+    this.syntaxChecks.invalidate();
     if (suppress && this.openId) this.suppressedId = this.openId;
     this.openId = null;
     this.root.style.display = 'none';
     document.body.dataset.studioScript = '';
   }
 
-  /** Commit draft ke model (satu undo step); true bila berubah. */
-  flush(): boolean {
+  /**
+   * Commit draft ke model (satu undo step). Hasil diskriminan
+   * (Dot PR#39 loop1): `rejected` = draft beda tapi ditolak
+   * (drag aktif/script hilang), draft TETAP di textarea dan
+   * dirty — pemanggil Play wajib menahan navigasi.
+   */
+  flush(): ScriptSourceCommit {
     if (this.commitTimer) {
       clearTimeout(this.commitTimer);
       this.commitTimer = null;
     }
-    if (!this.openId) return false;
-    const changed = this.model.setScriptSource(
+    if (!this.openId) return 'unchanged';
+    const result = this.model.setScriptSource(
       this.openId, this.areaEl.value);
-    if (changed) {
+    if (result === 'committed') {
       this.setStatus('tersimpan');
       document.body.dataset.studioScriptDirty = '0';
       this.callbacks.onCommit(this.openId);
       void this.check();
+    } else if (result === 'unchanged'
+      && document.body.dataset.studioScriptDirty === '1') {
+      // Draft kembali persis ke source model: bersih lagi,
+      // validasi ulang (ketikan tadi meng-invalidate cek).
+      this.setStatus('tersimpan');
+      document.body.dataset.studioScriptDirty = '0';
+      void this.check();
+    } else if (result === 'rejected') {
+      this.setStatus(
+        '✗ draft belum tersimpan — selesaikan drag dulu', 'err');
+      document.body.dataset.studioScriptDirty = '1';
     }
-    return changed;
+    return result;
+  }
+
+  /** Play dari editor: draft rejected = Play ditahan. */
+  private requestPlay(): void {
+    if (this.flush() === 'rejected') return;
+    this.callbacks.onPlay();
   }
 
   /** Sesudah undo/redo/hapus dari luar: muat ulang atau tutup. */
@@ -230,6 +267,12 @@ export class StudioScriptEditor {
     if (!this.openId) { this.syncWithSelection(); return; }
     const source = this.model.scriptSource(this.openId);
     if (source === null) { this.close(false); return; }
+    // Restore undo/redo: cek berjalan untuk source sebelum
+    // restore tidak berlaku lagi; source hasil restore
+    // divalidasi ulang (Dot PR#39 loop1).
+    this.syntaxChecks.invalidate();
+    document.body.dataset.studioScriptError = '';
+    document.body.dataset.studioScriptDirty = '0';
     if (this.areaEl.value !== source) {
       const start = this.areaEl.selectionStart;
       this.areaEl.value = source;
@@ -239,6 +282,7 @@ export class StudioScriptEditor {
     this.paintTitle();
     this.paint();
     this.setStatus('tersimpan');
+    void this.check();
   }
 
   private scheduleCommit(): void {
@@ -250,18 +294,28 @@ export class StudioScriptEditor {
     }, COMMIT_DEBOUNCE_MS);
   }
 
-  private async check(): Promise<void> {
+  private async check(unsavedDraft = false): Promise<void> {
     if (!this.openId) return;
-    const seq = ++this.checkSeq;
     const id = this.openId;
-    const error = await this.callbacks.onCheckSyntax(
-      id, this.areaEl.value);
-    if (seq !== this.checkSeq || this.openId !== id) return;
+    const source = this.areaEl.value;
+    const token = this.syntaxChecks.begin(id, source);
+    let error: string | null;
+    try {
+      error = await this.callbacks.onCheckSyntax(id, source);
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
+    // Hasil hanya untuk revisi (id+source) persis ini; ketik/
+    // restore/ganti script di tengah cek membatalkannya.
+    if (!this.syntaxChecks.isCurrent(
+      token, this.openId, this.areaEl.value)) return;
+    const suffix = unsavedDraft ? ' (draft belum tersimpan)' : '';
     if (error) {
-      this.setStatus(`✗ sintaks: ${error}`, 'err');
+      this.setStatus(`✗ sintaks: ${error}${suffix}`, 'err');
       document.body.dataset.studioScriptError = error;
     } else {
-      this.setStatus('✓ sintaks ok — Play untuk menjalankan', 'ok');
+      this.setStatus(
+        `✓ sintaks ok${suffix} — Play untuk menjalankan`, 'ok');
       document.body.dataset.studioScriptError = '';
     }
   }

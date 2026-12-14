@@ -23,6 +23,71 @@ export function isScriptClass(className: string): boolean {
   return (SCRIPT_CLASSES as readonly string[]).includes(className);
 }
 
+/**
+ * Hasil commit draft script ke model (fix Dot PR#39 loop1):
+ * `unchanged` (source sama, aman lanjut) harus dibedakan dari
+ * `rejected` (draft beda tapi ditolak, mis. transaksi drag
+ * aktif) — boolean lama menyamakan keduanya sehingga Play
+ * bisa reload tanpa draft ter-commit.
+ */
+export type ScriptSourceCommit =
+  | 'committed' | 'unchanged' | 'rejected';
+
+/**
+ * Guard transisi Play/Stop/Restart di batas bersama
+ * (`reloadIfPersisted`): transaksi drag aktif atau draft
+ * script rejected = navigasi DITAHAN (persist+reload akan
+ * membuang draft/transaksi belum selesai). Null = boleh.
+ */
+export function studioTransitionBlock(
+  inTransaction: boolean,
+  flushResult?: ScriptSourceCommit,
+): string | null {
+  if (inTransaction) {
+    return 'Transisi ditahan: selesaikan drag gizmo/UI dulu '
+      + 'supaya edit tidak hilang.';
+  }
+  if (flushResult === 'rejected') {
+    return 'Transisi ditahan: draft script belum ter-commit '
+      + 'ke model.';
+  }
+  return null;
+}
+
+export interface SyntaxCheckToken {
+  revision: number;
+  id: string;
+  source: string;
+}
+
+/**
+ * Pelacak revisi cek sintaks async (fix Dot PR#39 loop1):
+ * hasil cek hanya berlaku untuk (id, source) persis yang
+ * dicek. Setiap perubahan source (ketik, restore undo/redo,
+ * ganti/tutup script) meng-invalidate cek berjalan, jadi
+ * hasil source lama tidak pernah tampil untuk source baru.
+ */
+export class SyntaxCheckTracker {
+  private revision = 0;
+
+  invalidate(): void { this.revision += 1; }
+
+  begin(id: string, source: string): SyntaxCheckToken {
+    this.revision += 1;
+    return { revision: this.revision, id, source };
+  }
+
+  isCurrent(
+    token: SyntaxCheckToken,
+    id: string | null,
+    source: string,
+  ): boolean {
+    return token.revision === this.revision
+      && token.id === id
+      && token.source === source;
+  }
+}
+
 /** runContext bundle untuk kelas script (sama exporter/S1). */
 export function runContextFor(
   className: string,
