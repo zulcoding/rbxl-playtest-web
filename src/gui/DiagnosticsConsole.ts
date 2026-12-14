@@ -31,6 +31,8 @@ export interface DiagnosticsConsoleOptions {
   getState: () => DiagnosticsState;
   runLuau: (context: 'server' | 'client', source: string) => Promise<void>;
   initiallyOpen?: boolean;
+  /** Transisi buka/tutup: host melepas tombol game + suspend input. */
+  onOpenChange?: (open: boolean) => void;
 }
 
 const STYLE = `
@@ -76,7 +78,9 @@ export class DiagnosticsConsole {
     }
     const root = document.createElement('div');
     root.id = 'diagConsole';
-    root.hidden = !options.initiallyOpen;
+    // Selalu mulai tertutup; initiallyOpen lewat open() supaya
+    // timer/fokus/onOpenChange jalan seperti transisi biasa.
+    root.hidden = true;
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', 'Konsol diagnostik Luau');
 
@@ -139,7 +143,12 @@ export class DiagnosticsConsole {
     this.#inputEl.addEventListener('keydown', (event) => {
       event.stopPropagation();
       if (event.key === 'Enter') void this.#run();
-      if (event.key === 'Escape') this.close();
+      // F2/Escape menutup dari input yang sedang fokus juga
+      // (sebelumnya F2 tertelan stopPropagation di sini).
+      if (!event.repeat && (event.key === 'Escape' || event.code === 'F2')) {
+        event.preventDefault();
+        this.close();
+      }
     });
     runRow.append(this.#inputEl, runButton);
     root.append(runRow);
@@ -158,8 +167,10 @@ export class DiagnosticsConsole {
   }
 
   open(): void {
+    if (this.isOpen) return;
     this.#root.hidden = false;
     document.body.dataset.console = '1';
+    this.#options.onOpenChange?.(true);
     this.refresh();
     if (!this.#timer) {
       this.#timer = setInterval(() => this.refresh(), 500);
@@ -168,12 +179,17 @@ export class DiagnosticsConsole {
   }
 
   close(): void {
+    if (!this.isOpen) return;
     this.#root.hidden = true;
     document.body.dataset.console = '0';
+    this.#options.onOpenChange?.(false);
     if (this.#timer) {
       clearInterval(this.#timer);
       this.#timer = null;
     }
+    // Fokus keluar dari input tersembunyi supaya WASD berikutnya
+    // kembali jadi input game, bukan ketikan form.
+    this.#inputEl.blur();
   }
 
   refresh(): void {

@@ -42,3 +42,29 @@ tertulis yang bisa dicentang.
   checklist hanya mencatat, tidak mengklaim lolos otomatis.
 - FPS GPU laptop >=60 masih belum terverifikasi (headless
   SwiftShader saja).
+
+## Fix loop 1 (Dot PR#36, 85/100)
+
+- P2-01 hot-reload jujur pipeline: watcher server mencatat
+  `sourceChangedAt` saat pertama melihat source berubah
+  (sebelum debounce), diteruskan lewat build (termasuk build
+  susulan) ke meta + event SSE `bundle`/`hello` bersama
+  `place`, `bundleId`, dan `serverNow`. Client menyimpan
+  record terikat place+bundleId sebelum reload dan menghitung
+  edit->player-siap dari timestamp itu dengan koreksi beda jam
+  server/client; record place/bundle lain atau tanpa timestamp
+  tidak diklaim. Tes exporter lambat 900ms membuktikan waktu
+  exporter ikut terukur.
+- P2-02 routing keyboard terpusat
+  (`src/gui/keyboardRouting.ts`): F2 toggle dari mana pun
+  termasuk input konsol fokus, Escape menutup konsol terbuka,
+  ketikan konsol/form tidak jadi input game. Transisi
+  buka/tutup melepas tombol aktif renderer + prompt hold +
+  UserInput (`InputEnded` untuk yang tercatat ditahan), input
+  avatar di-suspend selama konsol terbuka, key repeat tidak
+  menghidupkan lagi tombol yang sudah dilepas.
+- P2-03 parity fingerprint konten: bundle lokal
+  (`?bundle=`/default) memakai SHA-256 JSON kanonis seluruh
+  bundle sebagai kunci checklist, bukan `gameName`; bundle
+  server tetap bundleId hash isi. Konten berubah dengan nama
+  sama mulai checklist baru.

@@ -103,6 +103,37 @@ export function hotReloadVerdict(ms: number | null): string {
     : `hot-reload: ${seconds}s (gate <15s GAGAL)`;
 }
 
+/** JSON kanonis: key objek terurut rekursif, array apa adanya. */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'null';
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(',')}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries
+    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`)
+    .join(',')}}`;
+}
+
+/**
+ * Fingerprint konten bundle lokal (fix loop1 Dot PR#36 P2-03):
+ * SHA-256 JSON kanonis seluruh bundle. Dipakai sebagai kunci
+ * checklist parity untuk bundle ?bundle=/default yang tidak
+ * punya bundleId server — gameName saja tidak cukup, konten
+ * berubah dengan nama sama harus mulai checklist baru.
+ */
+export async function bundleFingerprint(bundle: unknown): Promise<string> {
+  const bytes = new TextEncoder().encode(canonicalJson(bundle));
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 export interface ConsoleCommand {
   context: 'server' | 'client';
   source: string;
