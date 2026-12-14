@@ -7,7 +7,7 @@ import {
 } from '../src/character/controller';
 import {
   CAMERA_EPSILON, CAMERA_MAX_PITCH, CAMERA_MAX_ZOOM, CAMERA_MIN_PITCH,
-  CAMERA_MIN_ZOOM, ThirdPersonCamera,
+  CAMERA_MIN_ZOOM, CAMERA_RADIUS, ThirdPersonCamera,
 } from '../src/character/camera';
 import { avatarExtents, buildAvatar } from '../src/character/avatar';
 import fixture from './fixtures/renderer-fixture-bundle.json';
@@ -382,8 +382,10 @@ describe('risk gates (Gemini Neon)', () => {
     cam.distance = 14;
     cam.currentDistance = 14;
     const pos = cam.update(c.position, c.colliders, 1 / 60);
-    // Hit at z=15.8 -> distance 3.8 - epsilon.
-    expect(cam.currentDistance).toBeCloseTo(3.8 - CAMERA_EPSILON, 6);
+    // Hit at z=15.8, occluder diperluas CAMERA_RADIUS (V10)
+    // -> distance 3.8 - radius - epsilon.
+    expect(cam.currentDistance).toBeCloseTo(
+      3.8 - CAMERA_RADIUS - CAMERA_EPSILON, 6);
     expect(pos.z).toBeLessThan(15.8);
     // Repeated updates identical (no flicker).
     const again = cam.update(c.position, c.colliders, 1 / 60);
