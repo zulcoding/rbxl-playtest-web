@@ -9,6 +9,7 @@ import {
 import { WorldBridge } from './luau/WorldBridge';
 import { DomHud } from './gui/DomHud';
 import { PromptOverlay } from './gui/PromptOverlay';
+import { DiagnosticsConsole } from './gui/DiagnosticsConsole';
 import { isDebugToggleKey, parseDebugParam } from './gui/debugToggle';
 import type { PromptEntry } from './luau/DataModel';
 import {
@@ -50,7 +51,12 @@ document.querySelector('#debugToggle')?.addEventListener('click', () => {
   debugOn = !debugOn;
   applyDebug();
 });
+const isFormTarget = (event: KeyboardEvent): boolean =>
+  event.target instanceof HTMLInputElement ||
+  event.target instanceof HTMLTextAreaElement ||
+  event.target instanceof HTMLSelectElement;
 window.addEventListener('keydown', (event) => {
+  if (isFormTarget(event)) return;
   if (isDebugToggleKey(event.code)) {
     event.preventDefault();
     debugOn = !debugOn;
@@ -74,6 +80,7 @@ declare global {
       snapshotPng?: () => string;
       hud?: DomHud;
       prompts?: PromptOverlay;
+      diagnostics?: DiagnosticsConsole;
     };
   }
 }
@@ -99,6 +106,10 @@ try {
     document.body.dataset.place = placeParam;
     subscribeBundleEvents(serverBase, placeParam, token, (event) => {
       if (event.bundleId && event.bundleId !== latest.bundleId) {
+        // T13: ukur edit->reload sampai player siap lagi (gate <15s).
+        try {
+          sessionStorage.setItem('roplay:reloadStart', String(Date.now()));
+        } catch { /* abaikan */ }
         location.reload();
       }
     }, EventSource, latest.bundleId);
@@ -129,6 +140,39 @@ try {
       void dispatchPromptPhase(contexts, id, phase);
     },
   });
+  // T12/T13 konsol diagnostik: F2/tombol header/?console=1.
+  let hotReloadMs: number | null = null;
+  let reloadStart = 0;
+  try {
+    reloadStart = Number(sessionStorage.getItem('roplay:reloadStart')) || 0;
+    if (reloadStart > 0) sessionStorage.removeItem('roplay:reloadStart');
+  } catch { /* abaikan */ }
+  const diagnostics = new DiagnosticsConsole(viewEl, {
+    initiallyOpen: params.get('console') === '1',
+    getState: () => ({
+      output,
+      telemetry: contexts.telemetry(),
+      scriptErrors: contexts.scriptErrors(),
+      bundleId: document.body.dataset.bundleId ?? bundle.meta.gameName,
+      hotReloadMs,
+    }),
+    runLuau: async (context, source) => {
+      output.push(`[konsol:${context}] ${source}`);
+      await contexts[context].run(source, `console-${context}`);
+    },
+  });
+  document.querySelector('#consoleToggle')?.addEventListener('click', () => {
+    diagnostics.toggle();
+  });
+  window.addEventListener('keydown', (event) => {
+    if (event.code === 'F2') {
+      event.preventDefault();
+      diagnostics.toggle();
+    } else if (event.code === 'Escape' && diagnostics.isOpen &&
+      !isFormTarget(event)) {
+      diagnostics.close();
+    }
+  });
   // UserInputService (T11): input fisik host -> sinyal Luau client.
   const keyNameFor = (code: string): string => {
     if (/^Key[A-Z]$/.test(code)) return code.slice(3);
@@ -147,6 +191,7 @@ try {
     return map[code] ?? '';
   };
   window.addEventListener('keydown', (event) => {
+    if (isFormTarget(event)) return;
     promptOverlay.keyDown(event.code, event.repeat);
     const keyName = keyNameFor(event.code);
     if (keyName && !event.repeat) {
@@ -154,6 +199,7 @@ try {
     }
   });
   window.addEventListener('keyup', (event) => {
+    if (isFormTarget(event)) return;
     promptOverlay.keyUp(event.code);
     const keyName = keyNameFor(event.code);
     if (keyName) {
@@ -349,6 +395,7 @@ try {
     contexts,
     hud,
     prompts: promptOverlay,
+    diagnostics,
     scoreText: async () => {
       const snapshot = await contexts.client.guiSnapshot();
       const find = (nodes: typeof snapshot.screen): string => {
@@ -472,6 +519,10 @@ try {
   };
   panelEl.textContent = [...header, scoreLine].join('\n');
   renderer.start();
+  if (reloadStart > 0) {
+    hotReloadMs = Date.now() - reloadStart;
+    document.body.dataset.hotReloadMs = String(hotReloadMs);
+  }
   document.body.dataset.ready = '1';
 } catch (err) {
   panelEl.textContent = `ERROR: ${err instanceof Error ? err.message : String(err)}`;
