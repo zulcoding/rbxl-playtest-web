@@ -542,6 +542,46 @@ describe('RoPlay MCP read-only MVP (ADR-0032)', () => {
     expect(shots[4]).not.toHaveProperty('place');
   });
 
+  it('capture dan batch menerima FPS per shot tanpa mengubah hasil shot biasa', async () => {
+    const svc = service();
+    const fpsStats = { samples: 2, fpsMedian: 60 };
+    Object.assign(svc.pool, {
+      async capture(_place: string, _record: unknown, shot: Record<string, unknown>) {
+        return {
+          bytes: WEBP_800x450, overlap: {}, errors: {},
+          ...(shot.fps === undefined ? {} : { fpsStats }),
+        };
+      },
+      async contactSheet() { return WEBP_1200x247; },
+    });
+    const place = 'TMII-Test';
+    const targetPath = 'AnjunganBali';
+    const single = await svc.callTool('capture', { place, targetPath, fps: true });
+    expect(single.structuredContent).toMatchObject({ fpsStats, shot: { fps: true } });
+    expect(single.content[0]?.text).toContain('FPS:');
+    const ordinary = await svc.callTool('capture', { place, targetPath });
+    expect(ordinary.structuredContent).not.toHaveProperty('fpsStats');
+    expect(ordinary.structuredContent.shot).not.toHaveProperty('fps');
+    expect(ordinary.content[0]?.text).not.toContain('FPS:');
+    const fps = { warmupFrames: 0, sampleFrames: 2 };
+    const batch = await svc.callTool('capture_batch', { place, shots: [{ targetPath, fps }, { targetPath }] });
+    const index = batch.structuredContent.index as Array<Record<string, unknown>>;
+    expect(index[0]).toMatchObject({ fps, fpsStats });
+    expect(index[1]).not.toHaveProperty('fpsStats');
+  });
+
+  it('menolak opsi FPS tidak valid sebelum capture', async () => {
+    const svc = service();
+    Object.assign(svc.pool, { capture() { throw new Error('unexpected render'); } });
+    const place = 'TMII-Test';
+    for (const fps of [false, null, [], 'true', { bogus: 1 }, { sampleFrames: 0 },
+      { sampleFrames: 601 }, { sampleFrames: 1.5 }, { sampleFrames: '2' },
+      { warmupFrames: -1 }, { warmupFrames: 301 }, { warmupFrames: null }]) {
+      await expect(svc.callTool('capture', { place, fps })).rejects.toThrow('fps');
+      await expect(svc.callTool('capture_batch', { place, shots: [{ fps }] })).rejects.toThrow('fps');
+    }
+  });
+
   it('menolak tipe/nilai salah di capture, batch dan item sebelum render', async () => {
     const svc = service();
     const place = 'TMII-Test';
@@ -749,6 +789,43 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
   }
   const record = { hash: 'hash-1', bytes: new Uint8Array([123, 125]) };
   const viewport = { width: 800, height: 450 };
+
+  it('sampling FPS di warm tab sesudah setCamera dan sebelum screenshot, dalam sisa deadline', async () => {
+    const { pool } = fakePool([{}], 500);
+    try {
+      const page = await pool.warmPage('TMII', record, viewport);
+      const calls: string[] = [];
+      const cdp = page.cdp as {
+        evaluate: (expression: string, timeoutMs: number) => Promise<unknown>;
+        send: (method: string, params: unknown, timeoutMs: number) => Promise<unknown>;
+      };
+      const evaluate = cdp.evaluate.bind(cdp);
+      const send = cdp.send.bind(cdp);
+      cdp.evaluate = async (expression, timeoutMs) => {
+        calls.push(expression);
+        if (expression.includes('measureFps')) {
+          expect(timeoutMs).toBeGreaterThan(0);
+          expect(timeoutMs).toBeLessThanOrEqual(500);
+          return { samples: 2 };
+        }
+        return evaluate(expression, timeoutMs);
+      };
+      cdp.send = async (method, params, timeoutMs) => {
+        calls.push(method);
+        return send(method, params, timeoutMs);
+      };
+      const shot = { ...viewport, camera: [0, 0, 5], lookAt: [0, 0, 0], fov: 70, quality: 80 };
+      const result = await pool.capture('TMII', record, { ...shot, fps: { sampleFrames: 2 } });
+      expect(result.fpsStats).toEqual({ samples: 2 });
+      const measure = calls.findIndex((call) => call.includes('measureFps({"sampleFrames":2})'));
+      expect(calls.findIndex((call) => call.includes('setCamera'))).toBeLessThan(measure);
+      expect(measure).toBeLessThan(calls.findIndex((call) => call.includes('getOverlapReport')));
+      expect(measure).toBeLessThan(calls.indexOf('Page.captureScreenshot'));
+      calls.length = 0;
+      expect(await pool.capture('TMII', record, shot)).not.toHaveProperty('fpsStats');
+      expect(calls.some((call) => call.includes('measureFps'))).toBe(false);
+    } finally { await pool.close(); }
+  });
 
   it('ready=1 tanpa capture API timeout, tab dibersihkan, retry sukses', async () => {
     const { pool, closed } = fakePool([

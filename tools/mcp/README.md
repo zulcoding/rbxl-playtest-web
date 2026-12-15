@@ -66,6 +66,13 @@ simulasi, geometri atau bundle.
 - `target` menyaring BillboardGui **dan** SurfaceGui berdasarkan subtree instance atau Adornee. Gunakan `targetPath` ID bundle persis (menang atas nama) atau nama unik per shot — nama duplikat ditolak ambigu — juga bila kamera manual. `camera`+`lookAt` eksplisit tidak digeser framing dan target GUI tanpa bounds dunia (mis. ScreenGui) tetap sah sebagai filter; satu sisi kamera kosong diisi dari bounds subtree/Adornee/ancestor berposisi. `frameNode(id, options)` memakai ID yang dibingkai. URL `targetPath` memilih filter saja, bukan menggerakkan kamera. Aturan jarak, occlusion, arah muka, `Enabled` dan batas label V8 tetap berlaku.
 - `window.__ROPLAY_CAPTURE__.getState()` melaporkan `mode` (null bila tanpa preset), `hud`, `prompts`, `avatar`, `billboards`, `targetPath` filter aktif dan `captureError`. `gameplay-hud` hanya mengaktifkan layer: prompt tetap harus dalam jangkauan avatar dan tidak memicu gameplay saat frozen.
 
+### Sampling FPS dan kualitas (ADR-0038)
+
+- `capture` dan tiap item `capture_batch.shots` menerima `fps: true` (10 frame warmup, 60 sampel) atau `fps: {"warmupFrames": 5, "sampleFrames": 30}`. Kedua field objek opsional; batas integer masing-masing 0–300 dan 1–600. Hilangkan `fps` agar tidak mengukur.
+- Sampling berjalan setelah kamera siap dan `waitMs`, sebelum screenshot, dalam deadline capture yang sama. Hasil `fpsStats` muncul di metadata dan teks capture, atau per entri `index` batch. Tanpa opsi ini tidak ada field FPS tambahan.
+- Pada URL player, `?quality=low|standard|desktop` memilih cap DPR 1/1,5/2 dan shadow map 512/1024/2048. Capture tanpa tier eksplisit tetap DPR tepat 1. Nilai salah atau ganda dilaporkan lewat `qualityError` dan `captureError`; player kembali ke `standard` non-eksplisit. `quality` pada metadata shot MCP yang lama tetap berarti kualitas enkode WebP, bukan tier renderer.
+- `window.__ROPLAY_CAPTURE__.measureFps({ warmupFrames, sampleFrames })` merender frame nyata via rAF tanpa memajukan simulasi. `getState()` memuat tier `quality` dan `renderStats`. FPS staged bergantung pada viewport, kamera, refresh rate dan backend render; hasil SwiftShader bukan klaim performa GPU.
+
 Contoh `capture_batch` untuk membandingkan dua shot:
 
 ```json

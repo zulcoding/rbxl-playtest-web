@@ -1,4 +1,5 @@
 import { ProxyRenderer, type PlayableState } from './render/ProxyRenderer';
+import { parseQualityParam } from './render/quality';
 import type { PlaytestBundle } from './bundle/validateBundle';
 import {
   dispatchPromptPhase,
@@ -147,6 +148,7 @@ window.addEventListener('keydown', (event) => {
 });
 
 export interface RoPlayCaptureApi {
+  measureFps: ProxyRenderer['measureFps'];
   whenReady: () => Promise<Record<string, unknown>>;
   setCamera: (spec: CaptureOptions & {
     position: [number, number, number];
@@ -350,6 +352,15 @@ try {
   } catch (error) {
     document.body.dataset.captureError = (error as Error).message;
     visibility = resolveLayers({ billboards: 'off' });
+  }
+  try {
+    const { tier, explicit } = parseQualityParam(params);
+    renderer.setQuality(tier, explicit);
+  } catch (error) {
+    const message = (error as Error).message;
+    document.body.dataset.captureError ??= message;
+    document.body.dataset.qualityError = message;
+    renderer.setQuality('standard', false);
   }
   renderer.setAvatarVisible(visibility.layers.avatar);
   // Pilihan kualitas grafis untuk browser software; tidak mengubah simulasi.
@@ -1169,25 +1180,32 @@ try {
 
   // MCP capture contract (ADR-0032): permukaan kecil stabil
   // untuk warm tab headless; bukan API gameplay/script game.
-  const captureState = (): Record<string, unknown> => ({
-    ready: document.body.dataset.ready ?? null,
-    captureMode,
-    ...visibility.layers,
-    targetPath: visibility.target?.id ?? null,
-    captureError: document.body.dataset.captureError ?? null,
-    characterControl: captureMode ? 'disabled' : 'enabled',
-    simulation: captureMode ? 'frozen-after-load' : 'running',
-    gameName: bundle.meta.gameName,
-    bundleId: document.body.dataset.bundleId || parityBundleId,
-    place: document.body.dataset.place || placeParam,
-    instances: report.total,
-    rendered: report.rendered,
-    colliders: controller.colliders.length,
-    camera: renderer.freeCamSpec,
-    shadows: renderer.shadowsEnabled,
-    state: renderer.playableState(),
-  });
+  const captureState = (): Record<string, unknown> => {
+    const renderStats = renderer.renderStats();
+    return {
+      ready: document.body.dataset.ready ?? null,
+      captureMode,
+      ...visibility.layers,
+      targetPath: visibility.target?.id ?? null,
+      captureError: document.body.dataset.captureError ?? null,
+      characterControl: captureMode ? 'disabled' : 'enabled',
+      simulation: captureMode ? 'frozen-after-load' : 'running',
+      gameName: bundle.meta.gameName,
+      bundleId: document.body.dataset.bundleId || parityBundleId,
+      place: document.body.dataset.place || placeParam,
+      instances: report.total,
+      rendered: report.rendered,
+      colliders: controller.colliders.length,
+      camera: renderer.freeCamSpec,
+      shadows: renderer.shadowsEnabled,
+      quality: renderStats.quality,
+      renderStats,
+      qualityError: document.body.dataset.qualityError ?? null,
+      state: renderer.playableState(),
+    };
+  };
   window.__ROPLAY_CAPTURE__ = {
+    measureFps: (options) => renderer.measureFps(options),
     whenReady: async () => {
       // API dipasang sebelum ready=1; tunggu dua frame supaya
       // HUD projection pertama selesai.

@@ -94,6 +94,7 @@ export interface BuildOptions {
   loadMeshObject?: (url: string, asset: BundleAsset) => Promise<THREE.Object3D>;
   /** Batas sumbu tekstur GPU; ProxyRenderer mengisi dari capabilities. */
   maxTextureSize?: number;
+  shadowMapSize?: number;
 }
 
 /**
@@ -1333,21 +1334,26 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   const radius = Math.max(robustRadius(partPositions, center), 10);
   const boundsSize = bounds.getSize(new THREE.Vector3());
   const skyRadius = Math.min(6000, Math.max(800, boundsSize.length() * 1.2, radius * 4));
-  scene.add(skyGradient(skyRadius, center));
   scene.userData.skyRadius = skyRadius;
   scene.userData.sceneCenter = center.clone();
-  scene.fog = createFog();
 
-  // V2: tight shadow frustum that FOLLOWS the avatar (ProxyRenderer
-  // calls lighting.follow each frame); initial focus = robust
-  // center so orbit/debug view is lit before playable starts.
-  // V11: Lighting.Ambient/Brightness dari bundle (exporter sudah
-  // mengekspornya; sebelumnya renderer mengabaikannya).
+  // Pertahankan bayangan yang mengikuti avatar dan fog tanpa sambungan V2.
   const lightingInst = bundle.instances.find((i) => i.className === 'Lighting');
   const lighting = createLighting(center, {
     ambient: lightingInst ? getColor3(lightingInst, 'Ambient') ?? undefined : undefined,
     brightness: lightingInst ? getNumber(lightingInst, 'Brightness') ?? undefined : undefined,
-  });
+    outdoorAmbient: lightingInst ? getColor3(lightingInst, 'OutdoorAmbient') ?? undefined : undefined,
+    fogColor: lightingInst ? getColor3(lightingInst, 'FogColor') ?? undefined : undefined,
+    fogStart: lightingInst ? getNumber(lightingInst, 'FogStart') ?? undefined : undefined,
+    fogEnd: lightingInst ? getNumber(lightingInst, 'FogEnd') ?? undefined : undefined,
+    clockTime: lightingInst ? getNumber(lightingInst, 'ClockTime') ?? undefined : undefined,
+    globalShadows: lightingInst ? getBoolean(lightingInst, 'GlobalShadows') ?? undefined : undefined,
+    envDiffuseScale: lightingInst ? getNumber(lightingInst, 'EnvironmentDiffuseScale') ?? undefined : undefined,
+    envSpecularScale: lightingInst ? getNumber(lightingInst, 'EnvironmentSpecularScale') ?? undefined : undefined,
+  }, { shadowMapSize: options.shadowMapSize });
+  scene.userData.lightingConfig = lighting.config;
+  scene.add(skyGradient(skyRadius, center, lighting.config.skyHorizon));
+  scene.fog = createFog(lighting.config);
   scene.add(lighting.hemi);
   if (lighting.ambient) scene.add(lighting.ambient);
   scene.add(lighting.sun);
@@ -1446,6 +1452,7 @@ export function disposeScene(root: THREE.Object3D): void {
   const materials = new Set<THREE.Material>();
   const textures = new Set<THREE.Texture>();
   root.traverse((obj) => {
+    if (obj instanceof THREE.DirectionalLight) obj.dispose();
     if (obj instanceof THREE.InstancedMesh) obj.dispose(); // instance buffers
     if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
       if (obj.geometry) geometries.add(obj.geometry);

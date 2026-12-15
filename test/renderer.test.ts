@@ -119,7 +119,7 @@ describe('material proxy', () => {
       return `${p.tint}/${p.roughness}/${p.metalness}/${p.emissiveIntensity}/${p.opacityFactor}`;
     }));
     expect(sigs.size).toBe(names.length);
-    expect(materialForInstance(inst({ Material: mat('Metal') })).material.metalness).toBeGreaterThan(0.5) // capped: no env map in proxy (ADR-0005);
+    expect(materialForInstance(inst({ Material: mat('Metal') })).material.metalness).toBeGreaterThan(0.5);
     expect(materialForInstance(inst({ Material: mat('Neon') })).material.emissiveIntensity).toBeGreaterThan(1);
     expect(materialForInstance(inst({ Material: mat('Glass') })).material.opacity).toBeLessThan(0.5);
     expect(materialForInstance(inst({ Material: mat('Wood') })).material.roughness).toBeGreaterThan(0.8);
