@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Replikasi atribut Player server → LocalPlayer client
+  (ADR-0037): delta atribut saja + sinyal AttributeChanged,
+  ditemukan Ragunan HUD proof (counter HUD tidak sinkron).
+
 - HUD+prompt proof telemetry + judge generik (ADR-0036, Astra
   additions): `prompts.visibleDetails` (identitas/konfigurasi/jarak),
   `hud.visibleTexts` ter-scope ScreenGui dengan total/truncated,
