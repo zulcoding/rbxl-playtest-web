@@ -10,6 +10,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Replikasi atribut Player server → LocalPlayer client
   (ADR-0037): delta atribut saja + sinyal AttributeChanged,
   ditemukan Ragunan HUD proof (counter HUD tidak sinkron).
+- BillboardGui dan SurfaceGui dirender sebagai signage 3D dengan depth test,
+  canvas texture bersama, dan batas 32 sign terdekat. Layer capture tetap
+  berlaku; `?worldGui=dom` memilih fallback V8 (ADR-0039).
 
 - HUD+prompt proof telemetry + judge generik (ADR-0036, Astra
   additions): `prompts.visibleDetails` (identitas/konfigurasi/jarak),

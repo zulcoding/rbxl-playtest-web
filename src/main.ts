@@ -1,5 +1,6 @@
 import { ProxyRenderer, type PlayableState } from './render/ProxyRenderer';
 import { parseQualityParam } from './render/quality';
+import { parseWorldGuiParam } from './render/worldGui';
 import type { PlaytestBundle } from './bundle/validateBundle';
 import {
   dispatchPromptPhase,
@@ -198,6 +199,7 @@ try {
   const placeParam = params.get('place');
   const studioOn = params.get('studio') === '1';
   const captureMode = parseCapture(params);
+  const worldGuiMode = parseWorldGuiParam(params);
   // V10 capture QA: header+panel sembunyi, view penuh untuk
   // screenshot pasangan PC (Gemini ss-compare task 3).
   // MCP capture contract (ADR-0032): capture juga mematikan
@@ -571,7 +573,11 @@ try {
     renderer.setAvatarVisible(layers.avatar);
     hud.setScreenVisible(layers.hud);
     hud.setWorldLabelsVisible(
-      layers.billboards !== 'off', target?.ids, target?.guiAncestorIds);
+      worldGuiMode === 'dom' && layers.billboards !== 'off', target?.ids, target?.guiAncestorIds);
+    renderer.setWorldGuiLayers({
+      enabled: worldGuiMode === '3d' && layers.billboards !== 'off',
+      subtree: target?.ids, guiAncestors: target?.guiAncestorIds,
+    });
     promptOverlay.setVisible(layers.prompts);
   };
   applyLayers(visibility);
@@ -607,9 +613,15 @@ try {
         do {
           hudRefreshAgain = false;
           const snapshot = await contexts.client.guiSnapshot();
-          hud.update(snapshot, {
+          const world3d = worldGuiMode === '3d';
+          if (world3d) renderer.syncWorldGui(snapshot.world, bridge.guiWorldOverrides);
+          hud.update(world3d ? { screen: snapshot.screen, world: [] } : snapshot, {
             width: viewEl.clientWidth, height: viewEl.clientHeight,
           }, bridge.guiWorldOverrides);
+          if (world3d && captureMode) {
+            await renderer.whenWorldGuiReady();
+            renderer.renderOnce();
+          }
           const [serverPrompts, clientPrompts, serverAttrs, clientAttrs] =
             await Promise.all([
               contexts.server.promptSnapshot(),
@@ -1202,6 +1214,7 @@ try {
       renderStats,
       qualityError: document.body.dataset.qualityError ?? null,
       state: renderer.playableState(),
+      worldGui: { mode: worldGuiMode, ...renderer.worldGuiStats() },
     };
   };
   window.__ROPLAY_CAPTURE__ = {
@@ -1340,7 +1353,7 @@ try {
         },
       };
     },
-    getOverlapReport: () => hud.overlapReport(),
+    getOverlapReport: () => worldGuiMode === '3d' ? renderer.worldGuiOverlapReport() : hud.overlapReport(),
     getErrors: () => ({
       scriptErrors: contexts.scriptErrors(),
       telemetry: contexts.telemetry(),

@@ -1,0 +1,174 @@
+import * as THREE from 'three';
+import { describe, expect, it, vi } from 'vitest';
+import type { GuiNode, GuiWorldOverride } from '../src/luau/DataModel';
+import { authoredWorldGuiOptions, billboardStuds, localImagePaths, parseWorldGuiParam, signInLayer, signOpacity, signPaint, signTextureKey, surfaceFace, WorldGui } from '../src/render/worldGui';
+
+const sign = (id = 'sign', distance = 10): GuiNode => ({
+  id, className: 'BillboardGui', name: 'Sign', props: {},
+  adorneeId: `part-${id}`, adorneePosition: [0, 0, -distance], adorneeSize: [6, 4, 2],
+  children: [{ id: `${id}-text`, name: 'Text', className: 'TextLabel', props: { Text: 'Papan nama', TextScaled: true }, children: [] }],
+});
+const camera = () => new THREE.PerspectiveCamera(90, 800 / 450, 0.1, 1000);
+const mesh = (gui: WorldGui, index = 0) => gui.group.children[index] as THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+const noOverrides = new Map<string, GuiWorldOverride>();
+const noImages = new Map<string, string>();
+
+function fixture() {
+  const textureDisposed = vi.fn();
+  const close = vi.fn();
+  const raster = vi.fn(() => {
+    const texture = new THREE.Texture();
+    texture.addEventListener('dispose', textureDisposed);
+    return { texture, close };
+  });
+  return { gui: new WorldGui(noImages, 1, raster), raster, close, textureDisposed };
+}
+
+describe('World GUI 3D', () => {
+  it.each([
+    ['Front', [0, 0, -1], [6, 4]], ['Back', [0, 0, 1], [6, 4]],
+    ['Left', [-1, 0, 0], [2, 4]], ['Right', [1, 0, 0], [2, 4]],
+    ['Top', [0, 1, 0], [6, 2]], ['Bottom', [0, -1, 0], [6, 2]],
+  ] as const)('muka %s memiliki dimensi fisik dan normal keluar', (name, normal, dimensions) => {
+    const { width, height, offset, rotation } = surfaceFace(name, [6, 4, 2]);
+    expect([width, height]).toEqual(dimensions);
+    const n = new THREE.Vector3(...normal);
+    expect(new THREE.Vector3(0, 0, 1).applyQuaternion(rotation).distanceTo(n)).toBeLessThan(1e-10);
+    expect(offset.clone().normalize().distanceTo(n)).toBeLessThan(1e-10);
+    expect(offset.length()).toBeCloseTo(new THREE.Vector3(3, 2, 1).dot(n.clone().set(Math.abs(n.x), Math.abs(n.y), Math.abs(n.z))) + 0.002);
+  });
+
+  it('SurfaceGui mengikuti rotasi part dan tidak tampil dari belakang', () => {
+    const { gui } = fixture();
+    const node = sign();
+    node.className = 'SurfaceGui';
+    node.adorneeRotation = [-1, 0, 0, 0, 1, 0, 0, 0, -1];
+    gui.sync([node], noOverrides);
+    const cam = camera();
+    gui.update(cam, 450);
+    expect(mesh(gui).position.z).toBeCloseTo(-8.998);
+    expect(mesh(gui).scale.toArray()).toEqual([6, 4, 1]);
+    expect(gui.stats().visible).toBe(1);
+    cam.position.z = -20;
+    cam.lookAt(0, 0, -10);
+    gui.update(cam, 450);
+    expect(gui.stats().visible).toBe(0);
+    gui.dispose();
+  });
+
+  it('Billboard UDim2 mencampur skala stud dengan offset piksel pada kedalaman kamera', () => {
+    expect(billboardStuds([2, 45, 1, 90], 10, 450, 90).toArray()).toEqual([4, 5, 1]);
+    expect(billboardStuds([2, 45, 1, 90], 20, 450, 90).toArray()).toEqual([6, 9, 1]);
+  });
+
+  it('membaca offset dunia authored tanpa perubahan snapshot Luau', () => {
+    const node = sign();
+    const options = authoredWorldGuiOptions([{
+      id: node.id, parentId: 'part-sign', className: 'BillboardGui', name: node.name,
+      properties: { StudsOffsetWorldSpace: { $type: 'Vector3', value: [1, 2, 0] } },
+    }]);
+    const gui = new WorldGui(noImages, 1, () => ({ texture: new THREE.Texture() }), options);
+    node.props.StudsOffset = { __t: 'Vector3', v: [1, 0, 0] };
+    gui.sync([node], noOverrides);
+    const cam = camera();
+    cam.rotateZ(Math.PI / 2);
+    gui.update(cam, 450);
+    expect(mesh(gui).position.distanceTo(new THREE.Vector3(1, 3, -10))).toBeLessThan(1e-10);
+    expect(mesh(gui).quaternion.angleTo(cam.quaternion)).toBeLessThan(1e-10);
+    gui.dispose();
+  });
+
+  it('MaxDistance mengatur fade; AlwaysOnTop mengubah depth test, bukan batas jarak', () => {
+    expect([signOpacity(1000, 0), signOpacity(75, 100), signOpacity(87.5, 100), signOpacity(100, 100)]).toEqual([1, 1, 0.5, 0]);
+    const { gui } = fixture();
+    const normal = sign('normal', 7), top = sign('top', 7);
+    top.props.AlwaysOnTop = true;
+    top.props.MaxDistance = 8;
+    gui.sync([normal, top], noOverrides);
+    const cam = camera();
+    gui.update(cam, 450);
+    expect(mesh(gui).material.depthTest).toBe(true);
+    expect(mesh(gui, 1).material.depthTest).toBe(false);
+    expect(mesh(gui, 1).renderOrder).toBeGreaterThan(mesh(gui).renderOrder);
+    expect(mesh(gui, 1).material.opacity).toBe(0.5);
+    cam.position.z = 2;
+    gui.update(cam, 450);
+    expect(mesh(gui, 1).visible).toBe(false);
+    gui.dispose();
+  });
+
+  it('cache didasarkan pada hasil layout, bukan identitas; raster ulang hanya bila berubah', () => {
+    const { gui, raster, close, textureDisposed } = fixture();
+    const a = sign('a'), b = sign('b');
+    const key = (node: GuiNode, width: number) => signTextureKey(width, 50, signPaint(node, width, 50, noImages));
+    expect(key(a, 200)).toEqual(key(b, 200));
+    expect(key(a, 200)).not.toEqual(key(a, 201));
+    gui.sync([a, b], noOverrides);
+    gui.update(camera(), 450);
+    gui.sync([a, b], noOverrides);
+    expect(raster).toHaveBeenCalledTimes(1);
+    expect(mesh(gui).material.map).toBe(mesh(gui, 1).material.map);
+    expect(gui.overlapReport(camera(), 800, 450)).toMatchObject({ visible: 2, total: 2, moved: 0, overlaps: [{ a: 'a', b: 'b' }] });
+    b.children[0]!.props.TextColor3 = { __t: 'Color3', v: [1, 0, 0] };
+    gui.sync([a, b], noOverrides);
+    expect(raster).toHaveBeenCalledTimes(2);
+    gui.sync([b], noOverrides);
+    expect(textureDisposed).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    const geometryDisposed = vi.fn(), materialDisposed = vi.fn();
+    mesh(gui).geometry.addEventListener('dispose', geometryDisposed);
+    mesh(gui).material.addEventListener('dispose', materialDisposed);
+    gui.dispose(); gui.dispose();
+    expect(geometryDisposed).toHaveBeenCalledTimes(1);
+    expect(materialDisposed).toHaveBeenCalledTimes(1);
+    expect(textureDisposed).toHaveBeenCalledTimes(2);
+    expect(gui.stats()).toEqual({ visible: 0, total: 0, textures: 0 });
+  });
+
+  it('hanya menerima ImageLabel dengan aset lokal yang terdaftar', () => {
+    const images = localImagePaths([
+      { assetId: 'rbxassetid://1', placeholder: false, localPath: 'local/a.png' },
+      { assetId: 'rbxassetid://2', placeholder: false, localPath: 'https://example.com/a.png' },
+      { assetId: 'rbxassetid://3', placeholder: false, localPath: '//example.com/a.png' },
+      { assetId: 'rbxassetid://4', placeholder: true, localPath: 'local/b.png' },
+    ]);
+    const node = sign();
+    node.children[0]!.className = 'ImageLabel';
+    node.children[0]!.props.Image = 'rbxassetid://1';
+    expect(signPaint(node, 100, 50, images)).toMatchObject([{ image: 'local/a.png' }]);
+    for (const id of [2, 3, 4, 5]) {
+      node.children[0]!.props.Image = `rbxassetid://${id}`;
+      expect(signPaint(node, 100, 50, images)).toEqual([]);
+    }
+  });
+
+  it('memilih 32 sign terdekat setelah filter layer, frustum dan Enabled', () => {
+    const { gui } = fixture();
+    const nodes = Array.from({ length: 35 }, (_, i) => sign(`sign-${i}`, 50 - i));
+    nodes[34]!.props.Enabled = false;
+    nodes[33]!.adorneePosition = [10000, 0, -17];
+    gui.sync(nodes, noOverrides);
+    const cam = camera();
+    gui.update(cam, 450);
+    expect(gui.stats()).toEqual({ total: 35, visible: 32, textures: 1 });
+    expect(mesh(gui, 0).visible).toBe(false);
+    expect(mesh(gui, 1).visible).toBe(true);
+    expect(mesh(gui, 33).visible).toBe(false);
+    expect(mesh(gui, 34).visible).toBe(false);
+    gui.setLayers({ enabled: true, subtree: new Set(['part-sign-0']), guiAncestors: new Set(['sign-1']) });
+    gui.update(cam, 450);
+    expect(gui.stats().visible).toBe(2);
+    expect(signInLayer(nodes[0]!, { enabled: true, subtree: new Set(['sign-0']) })).toBe(true);
+    gui.setLayers({ enabled: false });
+    gui.update(cam, 450);
+    expect(gui.stats().visible).toBe(0);
+    gui.dispose();
+  });
+
+  it('fallback DOM hanya diaktifkan oleh parameter eksplisit tunggal', () => {
+    for (const query of ['', 'worldGui=3d', 'worldGui=bad', 'worldGui=dom&worldGui=3d']) {
+      expect(parseWorldGuiParam(new URLSearchParams(query))).toBe('3d');
+    }
+    expect(parseWorldGuiParam(new URLSearchParams('worldGui=dom'))).toBe('dom');
+  });
+});
