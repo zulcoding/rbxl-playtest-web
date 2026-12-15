@@ -155,11 +155,11 @@ export interface RoPlayCaptureApi {
     position: [number, number, number];
     lookAt: [number, number, number];
     fov?: number; shadows?: boolean;
-  }) => Record<string, unknown>;
+  }) => Promise<Record<string, unknown>>;
   frameNode: (instanceId: string, options?: CaptureOptions & {
     azimuthDeg?: number; elevationDeg?: number; margin?: number;
     fov?: number; shadows?: boolean;
-  }) => Record<string, unknown>;
+  }) => Promise<Record<string, unknown>>;
   getOverlapReport: () => unknown;
   getErrors: () => Record<string, unknown>;
   getState: () => Record<string, unknown>;
@@ -1227,7 +1227,7 @@ try {
       });
       return captureState();
     },
-    setCamera: (spec) => {
+    setCamera: async (spec) => {
       visibility = resolveLayers(mergeCaptureOptions(urlOptions, spec));
       applyLayers(visibility);
       renderer.setFreeCam({
@@ -1236,10 +1236,18 @@ try {
       });
       renderer.setShadowsEnabled(spec.shadows ?? false);
       document.body.dataset.freecam = JSON.stringify(renderer.freeCamSpec);
-      projectOverlays(0); // setFreeCam sudah render sesudah mask avatar
+      // Warm tab ganti layer off/target A -> target B (Dot PR62):
+      // tunggu texture eligible shot ini (deadline MCP membungkus
+      // evaluate ini), lalu render ulang dengan texture settled —
+      // loop normal frozen di capture mode.
+      if (worldGuiMode === '3d') {
+        await renderer.whenWorldGuiReady();
+        renderer.renderOnce();
+      }
+      projectOverlays(0);
       return captureState();
     },
-    frameNode: (instanceId, options = {}) => {
+    frameNode: async (instanceId, options = {}) => {
       const byId = new Map(bundle.instances.map((i) => [i.id, i]));
       const root = resolveCaptureTarget(bundle.instances, instanceId);
       const children = new Map<string | null, typeof bundle.instances>();
@@ -1344,7 +1352,7 @@ try {
         center[2] + Math.cos(azimuth) * Math.cos(elevation) * distance,
       ];
       return {
-        ...window.__ROPLAY_CAPTURE__!.setCamera({
+        ...await window.__ROPLAY_CAPTURE__!.setCamera({
           ...options, position, lookAt: center, targetPath: root.id,
         }),
         framed: {

@@ -182,8 +182,17 @@ describe('World GUI 3D', () => {
     gui.setLayers({ enabled: true, subtree: new Set(['a']) });
     const readyA = gui.ready();
     expect(raster).toHaveBeenCalledTimes(1); // hanya target a
+    let settled = false;
+    void readyA.then(() => { settled = true; });
+    await Promise.resolve();
+    expect(settled).toBe(false); // decode tertunda belum selesai
     release();
     await readyA;
+    expect(settled).toBe(true);
+    // Ganti target A -> B di warm tab: hanya B yang diraster baru.
+    gui.setLayers({ enabled: true, subtree: new Set(['b']) });
+    await gui.ready();
+    expect(raster).toHaveBeenCalledTimes(2);
     gui.dispose();
   });
 
