@@ -222,6 +222,9 @@ interface Sign {
   size: UDim2Tuple; face: ReturnType<typeof surfaceFace> | null; partSize: readonly number[];
   offset: THREE.Vector3; worldOffset: THREE.Vector3;
   maxDistance: number; distance: number;
+  // Raster ditunda sampai sign eligible layer/terlihat (Dot PR62):
+  // sign di luar capture layer tidak memulai kerja gambar.
+  key: string; width: number; height: number; ops: ReturnType<typeof signPaint>;
 }
 const nearest = (a: Sign, b: Sign) => a.distance - b.distance || a.node.id.localeCompare(b.node.id);
 
@@ -278,24 +281,20 @@ export class WorldGui {
       const ops = signPaint(node, width, height, this.images);
       if (!ops.length) continue;
       const key = signTextureKey(width, height, ops);
-      let entry = this.textures.get(key);
-      if (!entry) {
-        entry = this.raster(width, height, ops);
-        entry.texture.colorSpace = THREE.SRGBColorSpace;
-        entry.texture.anisotropy = this.anisotropy;
-        this.textures.set(key, entry);
-      }
       usedTextures.add(key); usedSigns.add(node.id);
       const old = this.signs.get(node.id);
       const mesh = old?.mesh ?? new THREE.Mesh(this.geometry, new THREE.MeshBasicMaterial({
         transparent: true, depthWrite: false, toneMapped: false, fog: false, alphaTest: 0.005,
       }));
       if (!old) { this.group.add(mesh); mesh.visible = false; }
-      if (mesh.material.map !== entry.texture) { mesh.material.map = entry.texture; mesh.material.needsUpdate = true; }
+      const existing = this.textures.get(key);
+      if (existing && mesh.material.map !== existing.texture) {
+        mesh.material.map = existing.texture; mesh.material.needsUpdate = true;
+      }
       const top = p.AlwaysOnTop === true;
       mesh.material.depthTest = !top;
       mesh.renderOrder = top ? 1000 : 1;
-      this.signs.set(node.id, { node, mesh, face, partSize, size, distance: 0,
+      this.signs.set(node.id, { node, mesh, face, partSize, size, distance: 0, key, width, height, ops,
         offset: new THREE.Vector3().fromArray([...values(p.StudsOffset), 0, 0, 0]),
         worldOffset: values(p.StudsOffsetWorldSpace).length === 3
           ? new THREE.Vector3().fromArray(values(p.StudsOffsetWorldSpace)) : authored?.offset ?? new THREE.Vector3(),
@@ -359,11 +358,34 @@ export class WorldGui {
     }
     this.candidates.sort(nearest);
     this.visible = Math.min(this.candidates.length, MAX_WORLD_LABELS);
-    for (let i = 0; i < this.visible; i++) this.candidates[i]!.mesh.visible = true;
+    for (let i = 0; i < this.visible; i++) {
+      const sign = this.candidates[i]!;
+      this.ensureTexture(sign);
+      sign.mesh.visible = true;
+    }
   }
 
+  private ensureTexture(sign: Sign): void {
+    let entry = this.textures.get(sign.key);
+    if (!entry) {
+      entry = this.raster(sign.width, sign.height, sign.ops);
+      entry.texture.colorSpace = THREE.SRGBColorSpace;
+      entry.texture.anisotropy = this.anisotropy;
+      this.textures.set(sign.key, entry);
+    }
+    if (sign.mesh.material.map !== entry.texture) {
+      sign.mesh.material.map = entry.texture;
+      sign.mesh.material.needsUpdate = true;
+    }
+  }
+
+  /** Hanya sign eligible layer saat ini yang diraster/ditunggu. */
   async ready(): Promise<void> {
-    await Promise.all([...this.textures.values()].map((entry) => entry.ready));
+    const eligible = [...this.signs.values()]
+      .filter((sign) => signInLayer(sign.node, this.layers) && sign.node.props.Enabled !== false);
+    for (const sign of eligible) this.ensureTexture(sign);
+    const keys = new Set(eligible.map((sign) => sign.key));
+    await Promise.all([...keys].map((key) => this.textures.get(key)?.ready));
   }
 
   stats() { return { total: this.signs.size, visible: this.visible, textures: this.textures.size }; }

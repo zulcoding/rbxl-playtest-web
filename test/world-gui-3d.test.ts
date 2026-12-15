@@ -111,6 +111,9 @@ describe('World GUI 3D', () => {
     expect(gui.overlapReport(camera(), 800, 450)).toMatchObject({ visible: 2, total: 2, moved: 0, overlaps: [{ a: 'a', b: 'b' }] });
     b.children[0]!.props.TextColor3 = { __t: 'Color3', v: [1, 0, 0] };
     gui.sync([a, b], noOverrides);
+    // Raster ditunda sampai terlihat (Dot PR62), bukan saat sync.
+    expect(raster).toHaveBeenCalledTimes(1);
+    gui.update(camera(), 450);
     expect(raster).toHaveBeenCalledTimes(2);
     gui.sync([b], noOverrides);
     expect(textureDisposed).toHaveBeenCalledTimes(1);
@@ -162,6 +165,25 @@ describe('World GUI 3D', () => {
     gui.setLayers({ enabled: false });
     gui.update(cam, 450);
     expect(gui.stats().visible).toBe(0);
+    gui.dispose();
+  });
+
+  it('capture layer off/target tidak meraster sign terlarang (Dot PR62)', async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const raster = vi.fn(() => ({ texture: new THREE.Texture(), ready: pending }));
+    const gui = new WorldGui(noImages, 1, raster);
+    const a = sign('a'), b = sign('b');
+    b.children[0]!.props.Text = 'Sign lain';
+    gui.setLayers({ enabled: false });
+    gui.sync([a, b], noOverrides);
+    await gui.ready(); // tidak menunggu gambar pending sign terlarang
+    expect(raster).not.toHaveBeenCalled();
+    gui.setLayers({ enabled: true, subtree: new Set(['a']) });
+    const readyA = gui.ready();
+    expect(raster).toHaveBeenCalledTimes(1); // hanya target a
+    release();
+    await readyA;
     gui.dispose();
   });
 
