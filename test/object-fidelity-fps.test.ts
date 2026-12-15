@@ -139,7 +139,8 @@ describe('Statistik frame', () => {
     });
     try {
       ProxyRenderer.prototype.start.call(loopState as unknown as ProxyRenderer);
-      const start = performance.now();
+      // Basis integer: selisih float performance.now() bisa != 1000 persis (flaky CI).
+      const start = 100_000;
       frame!(start + 10);
       expect(perf.snapshot().samples).toBe(0);
       expect(loopState.fpsEma).toBe(0);

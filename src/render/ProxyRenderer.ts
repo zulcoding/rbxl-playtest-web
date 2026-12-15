@@ -3,7 +3,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import type { PlaytestBundle } from '../bundle/validateBundle';
 import { animateSceneCharacters, applyDirtyToScene, buildScene, disposeScene, sortTransparentInstances, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
-import type { DirtyEntry } from '../luau/DataModel';
+import type { DirtyEntry, GuiNode, GuiWorldOverride } from '../luau/DataModel';
+import { authoredWorldGuiOptions, localImagePaths, WorldGui } from './worldGui';
 import { collidersFromBundle } from '../character/aabb';
 import { CharacterController, type CharacterInput } from '../character/controller';
 import { ThirdPersonCamera } from '../character/camera';
@@ -52,6 +53,11 @@ export class ProxyRenderer {
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
   private scene: THREE.Scene | null = null;
+  private worldGui: WorldGui | null = null;
+  private worldGuiImages = new Map<string, string>();
+  private worldGuiAuthored: ReturnType<typeof authoredWorldGuiOptions> = new Map();
+  private worldGuiLayers: Parameters<WorldGui['setLayers']>[0] = { enabled: true };
+  private viewportHeight = 1;
   private objectsById = new Map<string, THREE.Object3D>();
   private distanceCullHandles: THREE.Object3D[] = [];
   private distanceCulled = 0;
@@ -142,6 +148,7 @@ export class ProxyRenderer {
     // Capture lama tetap 1x; tier eksplisit mengikuti cap DPR normal.
     this.renderer.setPixelRatio(this.captureFrozen && !this.explicitQuality
       ? 1 : Math.min(window.devicePixelRatio || 1, QUALITY_TIERS[this.quality].pixelRatioCap));
+    this.viewportHeight = h;
     this.renderer.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
@@ -189,6 +196,9 @@ export class ProxyRenderer {
     // supaya geometry/material helper tidak ikut terbuang.
     this.detachStudioObjects();
     this.disposeEnvironment();
+    this.disposeWorldGui();
+    this.worldGuiImages = localImagePaths(bundle.assets);
+    this.worldGuiAuthored = authoredWorldGuiOptions(bundle.instances);
     if (this.scene) disposeScene(this.scene);
     const built = buildScene(bundle, {
       ...options,
@@ -220,6 +230,36 @@ export class ProxyRenderer {
     this.attachStudioObjects();
     this.renderOnce();
     return built.report;
+  }
+
+  syncWorldGui(nodes: readonly GuiNode[], overrides: ReadonlyMap<string, GuiWorldOverride>): void {
+    if (!this.scene) return;
+    if (!this.worldGui) {
+      this.worldGui = new WorldGui(this.worldGuiImages,
+        Math.max(1, Math.min(4, this.renderer.capabilities.getMaxAnisotropy())), undefined, this.worldGuiAuthored);
+      this.worldGui.setLayers(this.worldGuiLayers);
+      this.scene.add(this.worldGui.group);
+    }
+    this.worldGui.sync(nodes, overrides);
+  }
+
+  setWorldGuiLayers(layers: Parameters<WorldGui['setLayers']>[0]): void {
+    this.worldGuiLayers = layers;
+    this.worldGui?.setLayers(layers);
+  }
+
+  async whenWorldGuiReady(): Promise<void> { await this.worldGui?.ready(); }
+
+  worldGuiStats() { return this.worldGui?.stats() ?? { total: 0, visible: 0, textures: 0 }; }
+
+  worldGuiOverlapReport() {
+    return this.worldGui?.overlapReport(this.camera, this.container.clientWidth, this.viewportHeight)
+      ?? { total: 0, visible: 0, moved: 0, overlaps: [], labels: [] };
+  }
+
+  private disposeWorldGui(): void {
+    this.worldGui?.dispose();
+    this.worldGui = null;
   }
 
   private detachStudioObjects(): void {
@@ -837,6 +877,7 @@ export class ProxyRenderer {
     sortTransparentInstances(
       this.scene, this.objectsById, this.camera.position,
       this.camera.getWorldDirection(new THREE.Vector3()));
+    this.worldGui?.update(this.camera, this.viewportHeight);
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -920,6 +961,7 @@ export class ProxyRenderer {
     }
     this.controls.dispose();
     this.disposeEnvironment();
+    this.disposeWorldGui();
     if (this.scene) disposeScene(this.scene);
     this.scene = null;
     this.renderer.dispose();
