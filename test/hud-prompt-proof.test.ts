@@ -1,0 +1,271 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { vec3 } from '../src/character/aabb';
+import { DomHud } from '../src/gui/DomHud';
+import { PromptOverlay } from '../src/gui/PromptOverlay';
+import {
+  PlaytestContexts, type GuiNode, type PromptEntry,
+} from '../src/luau/DataModel';
+// @ts-expect-error judge .mjs tanpa deklarasi tipe
+import { judgeHudPromptProof } from '../tools/hud-prompt-proof/judge.mjs';
+import spikegame from './fixtures/spikegame-bundle.json';
+import type { PlaytestBundle } from '../src/bundle/validateBundle';
+
+/**
+ * Proof HUD+prompt (Astra 2026-12-15): visibleDetails prompt,
+ * visibleScreenTexts HUD ter-scope + truncation, atribut Player
+ * primitif, dan judge tiga kanal dengan regresi false-positive.
+ */
+
+const cleanups: Array<() => void> = [];
+afterEach(() => { while (cleanups.length) cleanups.pop()?.(); });
+
+class FakeElement {
+  children: FakeElement[] = [];
+  parent: FakeElement | null = null;
+  style: Record<string, string> = {};
+  dataset: Record<string, string> = {};
+  #text = '';
+  constructor(readonly tagName: string) {}
+  get textContent() { return this.#text; }
+  set textContent(v: string) {
+    this.#text = v;
+    for (const c of this.children) c.parent = null;
+    this.children = [];
+  }
+  appendChild(c: FakeElement) { c.remove(); c.parent = this; this.children.push(c); return c; }
+  remove() {
+    if (this.parent) {
+      this.parent.children = this.parent.children.filter((c) => c !== this);
+      this.parent = null;
+    }
+  }
+  addEventListener() {}
+}
+function fakeDom(): HTMLElement {
+  const container = new FakeElement('div');
+  (globalThis as { document?: unknown }).document = {
+    createElement: (t: string) => new FakeElement(t),
+  };
+  cleanups.push(() => delete (globalThis as { document?: unknown }).document);
+  return container as unknown as HTMLElement;
+}
+
+const node = (
+  id: string, className: string, name: string,
+  props: GuiNode['props'] = {}, children: GuiNode[] = [],
+): GuiNode => ({ id, className, name, props, children });
+
+describe('DomHud.visibleScreenTexts', () => {
+  const snapshot = {
+    screen: [
+      node('gui1', 'ScreenGui', 'RagunanPassportHud', { Enabled: true }, [
+        node('panel', 'Frame', 'Panel', { Visible: true }, [
+          node('counter', 'TextLabel', 'Counter',
+            { Visible: true, Text: 'Cap Kandang  0/18' }),
+          node('hidden', 'TextLabel', 'Hidden',
+            { Visible: false, Text: 'sembunyi' }),
+        ]),
+        node('offPanel', 'Frame', 'Off', { Visible: false }, [
+          node('nested', 'TextLabel', 'Nested',
+            { Visible: true, Text: 'induk sembunyi' }),
+        ]),
+      ]),
+      node('gui2', 'ScreenGui', 'OtherHud', { Enabled: true }, [
+        node('dup', 'TextLabel', 'Counter',
+          { Visible: true, Text: 'Cap Kandang  0/18' }),
+      ]),
+      node('gui3', 'ScreenGui', 'DisabledHud', { Enabled: false }, [
+        node('dis', 'TextLabel', 'Counter',
+          { Visible: true, Text: 'Cap Kandang  0/18' }),
+      ]),
+    ],
+    world: [],
+  };
+
+  it('scope ScreenGui + ancestor Visible + identitas duplikat', () => {
+    const hud = new DomHud(fakeDom(), { onButtonClick: () => {} });
+    hud.update(snapshot, { width: 800, height: 450 });
+    const scoped = hud.visibleScreenTexts({ screenGuiName: 'RagunanPassportHud' });
+    expect(scoped.total).toBe(1);
+    expect(scoped.truncated).toBe(false);
+    expect(scoped.texts[0]).toMatchObject({
+      id: 'counter', screenGuiId: 'gui1',
+      screenGuiName: 'RagunanPassportHud',
+      instancePath: 'RagunanPassportHud.Panel.Counter',
+      text: 'Cap Kandang  0/18', renderedWidth: null,
+    });
+    const all = hud.visibleScreenTexts();
+    expect(all.texts.map((t) => t.id)).toEqual(['counter', 'dup']);
+  });
+
+  it('cap melaporkan total + truncated, tidak diam-diam', () => {
+    const hud = new DomHud(fakeDom(), { onButtonClick: () => {} });
+    hud.update(snapshot, { width: 800, height: 450 });
+    const capped = hud.visibleScreenTexts({ limit: 1 });
+    expect(capped.texts).toHaveLength(1);
+    expect(capped.total).toBe(2);
+    expect(capped.truncated).toBe(true);
+  });
+});
+
+describe('PromptOverlay.visibleDetails', () => {
+  it('identitas + konfigurasi + jarak, urutan = visibleIds', () => {
+    const overlay = new PromptOverlay(fakeDom(), { onTrigger: () => {} });
+    const entry: PromptEntry = {
+      id: 'p1', name: 'StampPrompt', owner: 'server', parentId: 'post',
+      position: [0, 3, 0], enabled: true, actionText: 'Cap Paspor',
+      objectText: 'Pintu Utara', holdDuration: 0,
+      maxActivationDistance: 12, requiresLineOfSight: false,
+      keyboardKeyCode: 'E', clickablePrompt: true,
+      exclusivity: 'OnePerButton', uiOffset: [0, 0],
+      instancePath: 'Workspace.PintuUtara.StampPrompt',
+    };
+    const camera = new THREE.PerspectiveCamera(70, 800 / 450, 0.1, 1000);
+    camera.position.set(0, 4, 14);
+    camera.lookAt(0, 3, 0);
+    camera.updateMatrixWorld();
+    overlay.update([entry], vec3(0, 3, 5), camera,
+      { width: 800, height: 450 }, [], 0);
+    expect(overlay.visibleIds).toEqual(['p1']);
+    expect(overlay.visibleDetails).toEqual([{
+      id: 'p1', instancePath: 'Workspace.PintuUtara.StampPrompt',
+      name: 'StampPrompt', actionText: 'Cap Paspor',
+      objectText: 'Pintu Utara', keyboardKeyCode: 'E', distance: 5,
+      maxActivationDistance: 12, holdDuration: 0,
+    }]);
+  });
+});
+
+describe('playerAttributes', () => {
+  it('primitif saja, mutasi terlihat, hilang != nol', async () => {
+    const contexts = await PlaytestContexts.create(
+      spikegame as unknown as PlaytestBundle, {},
+    );
+    cleanups.push(() => contexts.destroy());
+    expect(await contexts.server.playerAttributes()).toEqual({});
+    await contexts.server.run(`
+      local Players = game:GetService("Players")
+      local player = Players:GetPlayers()[1]
+      player:SetAttribute("RagunanStamps", 1)
+      player:SetAttribute("RagunanPhotos", 0)
+      player:SetAttribute("Label", "x")
+    `, 'set-attrs');
+    const attrs = await contexts.server.playerAttributes();
+    expect(attrs).toEqual({ RagunanStamps: 1, RagunanPhotos: 0, Label: 'x' });
+    // Snapshot salinan: mutasi hasil tidak mengubah state Luau.
+    attrs.RagunanStamps = 99;
+    expect((await contexts.server.playerAttributes()).RagunanStamps).toBe(1);
+  });
+});
+
+describe('judgeHudPromptProof', () => {
+  const scenario = {
+    expectedBundleId: 'sha-exp', screenGuiName: 'RagunanPassportHud',
+    counterPattern: '^Cap Kandang (\\d+)\\s*/\\s*(\\d+)$', denominator: 18,
+    prompt: {
+      actionText: 'Cap Paspor', objectText: 'Pintu Utara',
+      keyboardKeyCode: 'E', maxActivationDistance: 12, holdDuration: 0,
+    },
+    attribute: 'RagunanStamps', attributeBefore: 0, attributeAfter: 1,
+    unchangedAttribute: 'RagunanPhotos', unchangedValue: 0,
+  };
+  const snap = (over: Record<string, unknown> = {}) => ({
+    bundleId: 'sha-exp', scriptErrors: 0, playableReady: true,
+    stepCount: 100, respawnCount: 0,
+    prompts: {
+      triggers: 0, dispatches: 0, visibleIds: ['p1'],
+      visibleDetails: [{
+        id: 'p1', actionText: 'Cap Paspor', objectText: 'Pintu Utara',
+        keyboardKeyCode: 'E', distance: 5, maxActivationDistance: 12,
+        holdDuration: 0,
+      }],
+      lastTriggeredPromptId: null, lastDispatchedPromptId: null,
+    },
+    hud: {
+      visibleTextsTruncated: false,
+      visibleTexts: [{
+        id: 'counter', screenGuiName: 'RagunanPassportHud',
+        text: 'Cap Kandang  0/18',
+      }],
+    },
+    player: { attributes: { RagunanStamps: 0, RagunanPhotos: 0 } },
+    ...over,
+  });
+  const afterSnap = (over: Record<string, unknown> = {}) => snap({
+    stepCount: 200,
+    prompts: {
+      triggers: 1, dispatches: 1, visibleIds: [],
+      visibleDetails: [],
+      lastTriggeredPromptId: 'p1', lastDispatchedPromptId: 'p1',
+    },
+    hud: {
+      visibleTextsTruncated: false,
+      visibleTexts: [{
+        id: 'counter', screenGuiName: 'RagunanPassportHud',
+        text: 'Cap Kandang  1/18',
+      }],
+    },
+    player: { attributes: { RagunanStamps: 1, RagunanPhotos: 0 } },
+    ...over,
+  });
+  const evidence = (over: Record<string, unknown> = {}) => ({
+    baseline: snap(), preInput: snap({ stepCount: 110 }),
+    after: afterSnap(), stability: afterSnap({ stepCount: 260 }),
+    selectedPromptId: 'p1', ...over,
+  });
+
+  it('PASS: tiga kanal sepakat', () => {
+    expect(judgeHudPromptProof(scenario, evidence())).toEqual([]);
+  });
+  it('FAIL: HUD berubah atribut diam', () => {
+    const e = evidence({
+      after: afterSnap({ player: { attributes: { RagunanStamps: 0, RagunanPhotos: 0 } } }),
+      stability: afterSnap({ stepCount: 260, player: { attributes: { RagunanStamps: 0, RagunanPhotos: 0 } } }),
+    });
+    expect(judgeHudPromptProof(scenario, e)).toContain('attribute-outcome');
+  });
+  it('FAIL: atribut naik HUD diam', () => {
+    const hud0 = snap().hud;
+    const e = evidence({
+      after: afterSnap({ hud: hud0 }),
+      stability: afterSnap({ stepCount: 260, hud: hud0 }),
+    });
+    expect(judgeHudPromptProof(scenario, e)).toContain('hud-sync');
+  });
+  it('FAIL: prompt salah / dispatch ganda / SHA salah', () => {
+    const wrong = evidence({
+      after: afterSnap({ prompts: { ...afterSnap().prompts, lastDispatchedPromptId: 'p2' } }),
+    });
+    expect(judgeHudPromptProof(scenario, wrong)).toContain('prompt-identity');
+    const twice = evidence({
+      after: afterSnap({ prompts: { ...afterSnap().prompts, dispatches: 2 } }),
+      stability: afterSnap({ stepCount: 260, prompts: { ...afterSnap().prompts, dispatches: 2 } }),
+    });
+    expect(judgeHudPromptProof(scenario, twice)).toContain('dispatch-delta');
+    const sha = evidence({ baseline: snap({ bundleId: 'sha-main' }) });
+    expect(judgeHudPromptProof(scenario, sha)).toContain('bundle-id');
+  });
+  it('FAIL: label ScreenGui lain / truncated / award sebelum input / reset', () => {
+    const otherHud = {
+      visibleTextsTruncated: false,
+      visibleTexts: [{ id: 'x', screenGuiName: 'OtherHud', text: 'Cap Kandang  1/18' }],
+    };
+    const e1 = evidence({ after: afterSnap({ hud: otherHud }) });
+    expect(judgeHudPromptProof(scenario, e1)).toContain('hud-counter-missing');
+    const e2 = evidence({
+      preInput: snap({ stepCount: 110, hud: { ...snap().hud, visibleTextsTruncated: true } }),
+    });
+    expect(judgeHudPromptProof(scenario, e2)).toContain('hud-truncated');
+    const e3 = evidence({
+      preInput: snap({ stepCount: 110, player: { attributes: { RagunanStamps: 1, RagunanPhotos: 0 } } }),
+    });
+    expect(judgeHudPromptProof(scenario, e3)).toContain('award-before-input');
+    const e4 = evidence({ after: afterSnap({ stepCount: 50 }) });
+    expect(judgeHudPromptProof(scenario, e4)).toContain('continuity-step');
+    const e5 = evidence({
+      after: afterSnap({ scriptErrors: 1 }),
+    });
+    expect(judgeHudPromptProof(scenario, e5)).toContain('script-errors');
+  });
+});

@@ -5679,6 +5679,7 @@ local function promptSnapshotJson()
 						or "OnePerButton",
 					uiOffset = jsonArray(uiOffset
 						and { uiOffset.x, uiOffset.y } or { 0, 0 }),
+					instancePath = fullName(record),
 				})
 			end
 		end
@@ -6611,6 +6612,22 @@ return function(action, ...)
 		return guiSnapshotJson()
 	elseif action == "promptSnapshot" then
 		return promptSnapshotJson()
+	elseif action == "playerAttributes" then
+		-- Atribut primitif Player (read-only, inline: chunk
+		-- bootstrap dekat batas 200 local).
+		local out = {}
+		if playerRecord ~= nil and not playerRecord.destroyed then
+			for key, value in playerRecord.attributes do
+				local kind = typeof(value)
+				if kind == "string" or kind == "boolean"
+					or (kind == "number" and value == value
+						and value ~= math.huge
+						and value ~= -math.huge) then
+					out[key] = value
+				end
+			end
+		end
+		return jsonEncodePlain(out)
 	elseif action == "drainMoveRequests" then
 		return drainMoveRequestsJson()
 	elseif action == "fireMoveToFinished" then

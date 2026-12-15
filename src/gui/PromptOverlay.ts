@@ -39,6 +39,20 @@ export interface VisiblePrompt {
   distance: number;
 }
 
+/** Detail prompt terlihat untuk telemetry proof: identitas +
+ *  konfigurasi + jarak, urutan sama dengan visibleIds. */
+export interface VisiblePromptDetail {
+  id: string;
+  instancePath: string | null;
+  name: string;
+  actionText: string;
+  objectText: string;
+  keyboardKeyCode: string;
+  distance: number;
+  maxActivationDistance: number;
+  holdDuration: number;
+}
+
 /** Enum.KeyCode name -> KeyboardEvent.code (subset umum). */
 export function keyCodeToCode(name: string): string {
   if (/^[A-Z]$/.test(name)) return `Key${name}`;
@@ -182,6 +196,21 @@ export class PromptOverlay {
 
   get visibleIds(): string[] {
     return this.visible.map((v) => v.entry.id);
+  }
+
+  get visibleDetails(): VisiblePromptDetail[] {
+    return this.visible.map(({ entry, distance }) => ({
+      id: entry.id,
+      instancePath: entry.instancePath ?? null,
+      name: entry.name,
+      actionText: entry.actionText,
+      objectText: entry.objectText,
+      keyboardKeyCode: entry.keyboardKeyCode,
+      distance,
+      maxActivationDistance: entry.maxActivationDistance > 0
+        ? entry.maxActivationDistance : 10,
+      holdDuration: entry.holdDuration,
+    }));
   }
 
   get holdProgress(): number {
