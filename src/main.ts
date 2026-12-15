@@ -551,6 +551,11 @@ try {
   });
   window.addEventListener('blur', () => releaseActiveKeys());
   let promptEntries: PromptEntry[] = [];
+  // Cache atribut Player untuk telemetry proof (refresh bersama
+  // snapshot HUD/prompt <=4x/detik). Server = otoritatif in-process;
+  // client = cermin yang dilihat HUD. Keduanya dilabeli eksplisit.
+  let playerAttributesServer: Record<string, string | number | boolean> = {};
+  let playerAttributesClient: Record<string, string | number | boolean> = {};
   const applyLayers = ({ layers, target }: ReturnType<typeof resolveLayers>) => {
     renderer.setAvatarVisible(layers.avatar);
     hud.setScreenVisible(layers.hud);
@@ -594,10 +599,15 @@ try {
           hud.update(snapshot, {
             width: viewEl.clientWidth, height: viewEl.clientHeight,
           }, bridge.guiWorldOverrides);
-          const [serverPrompts, clientPrompts] = await Promise.all([
-            contexts.server.promptSnapshot(),
-            contexts.client.promptSnapshot(),
-          ]);
+          const [serverPrompts, clientPrompts, serverAttrs, clientAttrs] =
+            await Promise.all([
+              contexts.server.promptSnapshot(),
+              contexts.client.promptSnapshot(),
+              contexts.server.playerAttributes(),
+              contexts.client.playerAttributes(),
+            ]);
+          playerAttributesServer = serverAttrs;
+          playerAttributesClient = clientAttrs;
           // Server otoritatif prompt bundle; salinan client
           // bundle dibuang (B1), runtime client tetap tampil.
           promptEntries = mergePromptEntries(serverPrompts, clientPrompts);
@@ -1381,6 +1391,10 @@ try {
   let groundedFrames = 0;
   let lastObservedFrame = 0;
   let readyAt = 0;
+  // Identitas sesi runtime per page load (Dot PR59): bundleId sama
+  // tidak membuktikan snapshot berasal dari launch yang sama.
+  const runtimeId = globalThis.crypto?.randomUUID?.()
+    ?? `runtime-${Date.now()}-${Math.random()}`;
   const cameraState = () => {
     const { yaw, pitch, distance, currentDistance } = renderer.thirdPerson!;
     const target = renderer.thirdPerson!.targetFor(controller.position);
@@ -1417,9 +1431,18 @@ try {
         velocity: { ...controller.velocity }, spawn: { ...controller.spawn,
           position: { ...controller.spawn.position } },
         camera, prompts: { ...promptOverlay.stats, visibleIds: [...promptOverlay.visibleIds],
+          visibleDetails: promptOverlay.visibleDetails,
           elementCount: promptOverlay.elementCount, lastTriggeredPromptId,
           lastDispatchedPromptId, dispatches: promptDispatches },
+        hud: (() => { const v = hud.visibleScreenTexts(); return {
+          elementCount: hud.elementCount, stats: { ...hud.stats },
+          visibleTexts: v.texts, visibleTextCount: v.total,
+          visibleTextsTruncated: v.truncated }; })(),
+        player: { attributes: { ...playerAttributesServer },
+          clientAttributes: { ...playerAttributesClient },
+          attributeSource: 'server+client-mirror' },
         scriptErrors: contexts.scriptErrors().length, bundleId: parityBundleId,
+        runtimeId,
         playableReady: readyAt > 0 && Object.values(criteria).every(Boolean),
         readyAt, criteria, panel: panelEl.textContent,
       };

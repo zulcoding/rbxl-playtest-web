@@ -194,6 +194,9 @@ export interface PromptEntry {
   clickablePrompt: boolean;
   exclusivity: string;
   uiOffset: [number, number];
+  /** Path nama stabil (GetFullName) untuk binding proof; opsional
+   *  pada entry lama/tes. */
+  instancePath?: string;
 }
 
 /**
@@ -656,6 +659,13 @@ export class DataModelContext {
   async guiSnapshot(): Promise<GuiSnapshot> {
     const [json] = await this.#dispatch('guiSnapshot');
     return JSON.parse(String(json)) as GuiSnapshot;
+  }
+
+  /** Atribut primitif Player konteks ini (proof HUD/prompt):
+   *  snapshot read-only, nilai non-primitif dibuang di Luau. */
+  async playerAttributes(): Promise<Record<string, string | number | boolean>> {
+    const [json] = await this.#dispatch('playerAttributes');
+    return JSON.parse(String(json)) as Record<string, string | number | boolean>;
   }
 
   /** Snapshot ProximityPrompt Workspace konteks ini (T10). */

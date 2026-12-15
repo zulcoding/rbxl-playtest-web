@@ -320,6 +320,28 @@ interface ElementRecord {
   node: GuiNode;
 }
 
+/** Satu teks ScreenGui yang terlihat logis (proof HUD): identitas
+ *  ScreenGui + path membedakan label duplikat antar-HUD. Rect
+ *  ter-render hanya bila layout DOM nyata tersedia (null di tes). */
+export interface VisibleScreenText {
+  id: string;
+  screenGuiId: string;
+  screenGuiName: string;
+  instancePath: string;
+  className: string;
+  name: string;
+  text: string;
+  renderedWidth: number | null;
+  renderedHeight: number | null;
+  viewportIntersecting: boolean | null;
+}
+
+export interface VisibleScreenTexts {
+  texts: VisibleScreenText[];
+  total: number;
+  truncated: boolean;
+}
+
 export class DomHud {
   readonly root: HTMLElement;
   private readonly elements = new Map<string, ElementRecord>();
@@ -366,6 +388,71 @@ export class DomHud {
 
   elementFor(instanceId: string): HTMLElement | undefined {
     return this.elements.get(instanceId)?.el;
+  }
+
+  /**
+   * Teks ScreenGui terlihat logis: ScreenGui Enabled + semua
+   * ancestor GuiObject Visible (dan screen layer tidak dimatikan
+   * capture). Urutan snapshot deterministik. `screenGuiName`
+   * membatasi scope; cap tidak pernah diam-diam: total +
+   * truncated selalu dilaporkan (Astra P0-D).
+   */
+  visibleScreenTexts(options: {
+    screenGuiName?: string;
+    limit?: number;
+  } = {}): VisibleScreenTexts {
+    const limit = Math.max(0, Math.floor(options.limit ?? 100));
+    const all: VisibleScreenText[] = [];
+    if (this.screenVisible) {
+      const rootRect = typeof this.root.getBoundingClientRect === 'function'
+        ? this.root.getBoundingClientRect() : null;
+      const walk = (
+        node: GuiNode, screen: GuiNode, path: string, visible: boolean,
+      ): void => {
+        const nodeVisible = visible &&
+          (node === screen
+            ? bool(node.props.Enabled, true)
+            : bool(node.props.Visible, true));
+        if (nodeVisible && TEXT_CLASSES.has(node.className)) {
+          const text = str(node.props.Text);
+          if (text !== '') {
+            const el = this.elements.get(node.id)?.el;
+            const rect = el && typeof el.getBoundingClientRect === 'function'
+              ? el.getBoundingClientRect() : null;
+            const hasRect = !!rect && !!rootRect && rootRect.width > 0 &&
+              (rect.width > 0 || rect.height > 0);
+            all.push({
+              id: node.id,
+              screenGuiId: screen.id,
+              screenGuiName: screen.name,
+              instancePath: path,
+              className: node.className,
+              name: node.name,
+              text,
+              renderedWidth: hasRect ? rect.width : null,
+              renderedHeight: hasRect ? rect.height : null,
+              viewportIntersecting: hasRect
+                ? rect.right > rootRect.left && rect.left < rootRect.right &&
+                  rect.bottom > rootRect.top && rect.top < rootRect.bottom
+                : null,
+            });
+          }
+        }
+        for (const child of node.children) {
+          walk(child, screen, `${path}.${child.name}`, nodeVisible);
+        }
+      };
+      for (const screen of this.snapshot.screen) {
+        if (options.screenGuiName !== undefined &&
+            screen.name !== options.screenGuiName) continue;
+        walk(screen, screen, screen.name, true);
+      }
+    }
+    return {
+      texts: all.slice(0, limit),
+      total: all.length,
+      truncated: all.length > limit,
+    };
   }
 
   setScreenVisible(visible: boolean): void {

@@ -7,6 +7,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- HUD+prompt proof telemetry + judge generik (ADR-0036, Astra
+  additions): `prompts.visibleDetails` (identitas/konfigurasi/jarak),
+  `hud.visibleTexts` ter-scope ScreenGui dengan total/truncated,
+  `player.attributes` server + `clientAttributes` cermin, dan
+  `tools/hud-prompt-proof/judge.mjs` tiga kanal dengan regresi
+  false-positive. Judge fail-closed identitas sesi runtime
+  (`runtimeId`), sampel strictly newer + jendela stabilitas
+  minimum, attributeSource server, dan flag truncated afirmatif
+  (Dot PR59 loop1). Eksekusi browser Ragunan belum diklaim.
+
 - Desa browser gameplay proof runner and artifact judge for fresh Chromium
   sessions, plus a read-only playable readiness and gameplay snapshot signal.
 - Desa deterministic movement proof v1: pinned route, pure evidence judge with
