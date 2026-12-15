@@ -855,4 +855,52 @@ describe('V9 fix loop2 Dot PR47', () => {
     await ctx.step(1 / 60);
     expect(records).toContainEqual(['pending-reassign', 'KeepA', true]);
   });
+
+  it('atribut Player server tereplikasi ke LocalPlayer client + sinyal', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local player = game:GetService("Players").LocalPlayer
+      player:GetAttributeChangedSignal("RagunanStamps"):Connect(function(v)
+        record("attr-signal", v)
+      end)
+      record("attr-init", player:GetAttribute("RagunanStamps"))
+    `, 'player-attr-connect');
+    await ctx.step(1 / 60);
+    await ctx.server.run(`
+      local player = game:GetService("Players"):GetPlayers()[1]
+      player:SetAttribute("RagunanStamps", 0)
+      player:SetAttribute("RagunanPhotos", 0)
+    `, 'player-attr-init');
+    await ctx.step(1 / 60);
+    await ctx.server.run(`
+      local player = game:GetService("Players"):GetPlayers()[1]
+      player:SetAttribute("RagunanStamps", 1)
+    `, 'player-attr-stamp');
+    await ctx.step(1 / 60);
+    await ctx.client.run(`
+      local player = game:GetService("Players").LocalPlayer
+      record("attr-after", player:GetAttribute("RagunanStamps"),
+        player:GetAttribute("RagunanPhotos"))
+    `, 'player-attr-check');
+    await ctx.step(1 / 60);
+    // Hapus atribut server: client melihat nil, bukan nilai basi.
+    await ctx.server.run(`
+      local player = game:GetService("Players"):GetPlayers()[1]
+      player:SetAttribute("RagunanStamps", nil)
+    `, 'player-attr-clear');
+    await ctx.step(1 / 60);
+    await ctx.client.run(`
+      record("attr-cleared",
+        game:GetService("Players").LocalPlayer
+          :GetAttribute("RagunanStamps"))
+    `, 'player-attr-cleared-check');
+    await ctx.step(1 / 60);
+    expect(records).toContainEqual(['attr-init', null]);
+    expect(records).toContainEqual(['attr-signal', 0]);
+    expect(records).toContainEqual(['attr-signal', 1]);
+    expect(records).toContainEqual(['attr-after', 1, 0]);
+    expect(records).toContainEqual(['attr-cleared', null]);
+    expect(await ctx.client.playerAttributes()).toEqual({ RagunanPhotos: 0 });
+  });
 });

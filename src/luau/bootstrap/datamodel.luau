@@ -5020,7 +5020,11 @@ end
 -- milik server terlihat client; ServerStorage/ServerScriptService/
 -- StarterGui/StarterPlayer tidak. Character/player/camera punya
 -- id sama di kedua konteks dan disinkronkan host terpisah, jadi
--- subtree-nya dikecualikan (kecuali isi PlayerGui).
+-- subtree-nya dikecualikan (kecuali isi PlayerGui). Pengecualian
+-- (Ragunan proof 2026-12-15): atribut Player server tereplikasi
+-- ke LocalPlayer client seperti Roblox — HUD client membaca
+-- atribut itu; tanpa ini counter HUD tidak pernah sinkron.
+-- Hanya delta atribut; props/name/parent/tag Player tidak ikut.
 do
 local REPLICABLE_ROOTS = {
 	Workspace = true, ReplicatedStorage = true,
@@ -5167,7 +5171,22 @@ function replicationState.drain()
 	for _, record in records do
 		local delta = deltas[record]
 			or { props = {}, attrs = {}, tags = {} }
-		if isReplicable(record) then
+		if record == playerRecord and not record.destroyed then
+			-- Atribut Player saja (lihat catatan V9 di atas):
+			-- entry delta tanpa create/props/parent, record
+			-- LocalPlayer client ber-id sama menerima sinyal
+			-- AttributeChanged/GetAttributeChangedSignal.
+			local attributes = {}
+			for key in delta.attrs do
+				attributes[key] =
+					encodeTypedValue(record.attributes[key])
+			end
+			if next(attributes) ~= nil then
+				table.insert(entries, {
+					id = record.id, attributes = attributes,
+				})
+			end
+		elseif isReplicable(record) then
 			if not replicationState.ids[record.id] then
 				local props = {}
 				for key in schemaFor(record.className) do
