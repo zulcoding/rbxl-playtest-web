@@ -108,6 +108,23 @@ describe('Statistik frame', () => {
     expect(stats.snapshot()).toMatchObject({ samples: 5, minMs: 20, p50Ms: 30, maxMs: 100 });
   });
 
+  it('cachedSnapshot membatasi hitung persentil per-frame (Dot PR61)', () => {
+    const stats = new PerfStats();
+    stats.push(20);
+    const first = stats.cachedSnapshot(1000);
+    stats.push(100);
+    // Dalam jendela 250ms: objek sama, tanpa sort ulang per frame.
+    expect(stats.cachedSnapshot(1100)).toBe(first);
+    expect(stats.cachedSnapshot(1249)).toBe(first);
+    // Lewat jendela: dihitung ulang dan memuat sampel baru.
+    const refreshed = stats.cachedSnapshot(1250);
+    expect(refreshed).not.toBe(first);
+    expect(refreshed).toMatchObject({ samples: 2, maxMs: 100 });
+    // snapshot() on-demand selalu segar.
+    stats.push(50);
+    expect(stats.snapshot()).toMatchObject({ samples: 3, maxMs: 100 });
+  });
+
   it('loop tidak menyampel startup atau resume, tetapi mencatat stall aktif', () => {
     const perf = new PerfStats();
     const renderOnce = vi.fn();

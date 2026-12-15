@@ -783,7 +783,7 @@ export class ProxyRenderer {
       elapsedSeconds: this.elapsed,
       touching: [...this.controller.touchingIds],
       ...this.renderCounters(),
-      perf: this.perf.snapshot(),
+      perf: this.perf.cachedSnapshot(),
       distanceCulled: this.distanceCulled,
     };
   }

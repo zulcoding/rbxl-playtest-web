@@ -2,6 +2,8 @@ export class PerfStats {
   private readonly values: Float64Array;
   private next = 0;
   private count = 0;
+  private cached: ReturnType<PerfStats['snapshot']> | null = null;
+  private cachedAt = -Infinity;
 
   constructor(capacity = 240) {
     if (!Number.isSafeInteger(capacity) || capacity < 1) throw new Error('Kapasitas perf harus integer positif');
@@ -33,6 +35,19 @@ export class PerfStats {
       minMs: sorted[0] ?? null, maxMs: sorted[samples - 1] ?? null,
       fpsMedian: p50Ms === null ? null : 1000 / p50Ms,
     };
+  }
+
+  /**
+   * Snapshot ter-cache untuk jalur per-frame (callback gameplay):
+   * persentil dihitung ulang paling sering tiap 250ms, bukan tiap
+   * frame. snapshot() tetap selalu segar untuk pemanggil on-demand.
+   */
+  cachedSnapshot(nowMs = performance.now()) {
+    if (!this.cached || nowMs - this.cachedAt >= 250) {
+      this.cached = this.snapshot();
+      this.cachedAt = nowMs;
+    }
+    return this.cached;
   }
 }
 
