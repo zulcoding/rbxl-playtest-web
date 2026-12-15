@@ -1182,6 +1182,9 @@ export class CapturePool {
         'new Promise(r => requestAnimationFrame('
         + '() => requestAnimationFrame(r)))',
         this.remainingMs(deadline, place, 'rAF'));
+      const fpsStats = shot.fps === undefined ? undefined : await page.cdp.evaluate(
+        `window.__ROPLAY_CAPTURE__.measureFps(${JSON.stringify(shot.fps === true ? {} : shot.fps)})`,
+        this.remainingMs(deadline, place, 'measureFps'));
       const overlap = await page.cdp.evaluate(
         'window.__ROPLAY_CAPTURE__.getOverlapReport()',
         this.remainingMs(deadline, place, 'getOverlapReport'));
@@ -1201,6 +1204,7 @@ export class CapturePool {
       page.lastUsed = Date.now();
       return {
         bytes, camera, overlap, errors,
+        ...(fpsStats === undefined ? {} : { fpsStats }),
         coldBootMs: page.coldBootMs ?? 0,
         captureMs: Date.now() - started,
       };
@@ -1342,6 +1346,21 @@ function validateLayers(options) {
     throw new McpToolError('billboards harus boolean/on/off/target');
   }
 }
+const fpsFields = {
+  warmupFrames: { type: 'integer', minimum: 0, maximum: 300 },
+  sampleFrames: { type: 'integer', minimum: 1, maximum: 600 },
+};
+function validateShotFps(fps) {
+  if (fps === undefined || fps === true) return;
+  if (!isRecord(fps)) throw new McpToolError('fps harus true atau objek opsi');
+  for (const [key, value] of Object.entries(fps)) {
+    if (!Object.hasOwn(fpsFields, key)) throw new McpToolError(`fps.${key} tidak dikenal`);
+    const { minimum, maximum } = fpsFields[key];
+    if (!Number.isInteger(value) || value < minimum || value > maximum) {
+      throw new McpToolError(`fps.${key} harus integer ${minimum}..${maximum}`);
+    }
+  }
+}
 const shotSchema = {
   type: 'object', additionalProperties: false,
   properties: {
@@ -1355,6 +1374,10 @@ const shotSchema = {
     ...layerSchema,
     shadows: { type: 'boolean' },
     waitMs: { type: 'integer', minimum: 0, maximum: 5000 },
+    fps: { anyOf: [
+      { type: 'boolean', const: true },
+      { type: 'object', additionalProperties: false, properties: fpsFields },
+    ] },
   },
 };
 export const TOOL_DEFINITIONS = [
@@ -1728,6 +1751,7 @@ export class RoPlayMcpService {
   normalizeShot(bundle, raw, hiRes, index = 0, defaults = {}) {
     const shot = { ...defaults, ...strictArgs(raw, Object.keys(shotSchema.properties)) };
     validateLayers(shot);
+    validateShotFps(shot.fps);
     if (shot.targetPath !== undefined && (typeof shot.targetPath !== 'string'
       || !shot.targetPath.trim() || shot.targetPath.length > 512)) {
       throw new McpToolError('targetPath harus string 1..512');
@@ -1775,6 +1799,7 @@ export class RoPlayMcpService {
       billboards: labels === 'target' ? labels : labels === true || labels === 'on',
       shadows: shot.shadows ?? false,
       waitMs: clampInt(shot.waitMs, 0, 5000, 0),
+      ...(shot.fps === undefined ? {} : { fps: shot.fps }),
       ...dims,
     };
   }
@@ -2022,6 +2047,7 @@ export class RoPlayMcpService {
             fov: shot.fov, width: shot.width, height: shot.height,
             quality: shot.quality, ...shotLayers(shot),
             shadows: shot.shadows, target: shot.target,
+            ...(shot.fps === undefined ? {} : { fps: shot.fps }),
           },
           bytes: captured.bytes.length, artifact,
           image: imageMetadata({
@@ -2039,13 +2065,15 @@ export class RoPlayMcpService {
           coldBootMs: captured.coldBootMs,
           captureMs: captured.captureMs,
           overlap: captured.overlap, errors: captured.errors,
+          ...(captured.fpsStats === undefined ? {} : { fpsStats: captured.fpsStats }),
         };
         return this.result(structured,
           `Capture ${shot.name} ${shot.width}x${shot.height} WebP q${
             shot.quality}, ${captured.bytes.length} byte, kamera ${
             JSON.stringify(shot.camera)} -> ${JSON.stringify(shot.lookAt)}`
           + ` fov ${shot.fov}. Overlap: ${JSON.stringify(captured.overlap)}`
-          + ` Errors: ${JSON.stringify(captured.errors)}`,
+          + ` Errors: ${JSON.stringify(captured.errors)}`
+          + (captured.fpsStats === undefined ? '' : ` FPS: ${JSON.stringify(captured.fpsStats)}`),
           [{ bytes: captured.bytes }]);
       }
       case 'capture_batch': {
@@ -2094,6 +2122,8 @@ export class RoPlayMcpService {
           coldBootMs: captures[i].coldBootMs,
           captureMs: captures[i].captureMs,
           overlap: captures[i].overlap, errors: captures[i].errors,
+          ...(shot.fps === undefined ? {} : { fps: shot.fps }),
+          ...(captures[i].fpsStats === undefined ? {} : { fpsStats: captures[i].fpsStats }),
         }));
         const sheetRows = Math.ceil(pageShots.length / 3);
         const counts = captures.map((c) => scriptErrorCount(c.errors));

@@ -57,8 +57,8 @@ export const LIGHTING = {
 } as const;
 
 /** World-space size of one shadow texel (for snapping). */
-export function shadowTexelSize(): number {
-  return (LIGHTING.shadowHalf * 2) / LIGHTING.shadowMapSize;
+export function shadowTexelSize(mapSize: number = LIGHTING.shadowMapSize): number {
+  return (LIGHTING.shadowHalf * 2) / mapSize;
 }
 
 /**
@@ -67,10 +67,10 @@ export function shadowTexelSize(): number {
  * back = sunDirection, right = normalize(cross(up, back)),
  * upCam = cross(back, right). Orthonormal.
  */
-export function shadowLightBasis(): {
+export function shadowLightBasis(direction = LIGHTING.sunDirection): {
   right: THREE.Vector3; up: THREE.Vector3; back: THREE.Vector3;
 } {
-  const back = LIGHTING.sunDirection.clone();
+  const back = direction.clone();
   const right = new THREE.Vector3(0, 1, 0).cross(back).normalize();
   const up = back.clone().cross(right);
   return { right, up, back };
@@ -89,9 +89,11 @@ export function shadowLightBasis(): {
  * are integers, i.e. UV*1024 of the grid is integer, while the
  * avatar moves in X/Z staircases.
  */
-export function snapShadowFocus(focus: THREE.Vector3): THREE.Vector3 {
-  const texel = shadowTexelSize();
-  const { right, up, back } = shadowLightBasis();
+export function snapShadowFocus(
+  focus: THREE.Vector3, direction = LIGHTING.sunDirection, mapSize: number = LIGHTING.shadowMapSize,
+): THREE.Vector3 {
+  const texel = shadowTexelSize(mapSize);
+  const { right, up, back } = shadowLightBasis(direction);
   const u = Math.round(focus.dot(right) / texel) * texel;
   const v = Math.round(focus.dot(up) / texel) * texel;
   const w = focus.dot(back);
@@ -105,9 +107,70 @@ export interface BundleLightingProps {
   ambient?: THREE.Color | undefined;
   /** Lighting.Brightness (default Roblox 3). */
   brightness?: number | undefined;
+  outdoorAmbient?: THREE.Color | undefined;
+  fogColor?: THREE.Color | undefined;
+  fogStart?: number | undefined;
+  fogEnd?: number | undefined;
+  clockTime?: number | undefined;
+  globalShadows?: boolean | undefined;
+  envDiffuseScale?: number | undefined;
+  envSpecularScale?: number | undefined;
 }
 
+export function resolveBundleLighting(props: BundleLightingProps = {}) {
+  const clamp = THREE.MathUtils.clamp;
+  const anchor = 14.5;
+  const finiteOr = (value: number | undefined, fallback: number) =>
+    value !== undefined && Number.isFinite(value) ? value : fallback;
+  const clock = finiteOr(props.clockTime, anchor);
+  const time = clock >= 0 && clock < 24 ? clock : ((clock % 24) + 24) % 24;
+  const daylight = (t: number) => clamp(Math.sin(Math.PI * (t - 6) / 12), 0, 1);
+  const dayRatio = daylight(time) / daylight(anchor);
+  const sunDirection = LIGHTING.sunDirection.clone();
+  // Aproksimasi: putar azimut pada +Y, skala elevasi dengan cahaya
+  // siang. Lantai 12° menjaga adegan malam tetap terbaca untuk QA.
+  if (time !== anchor) {
+    const elevation = clamp(Math.asin(sunDirection.y) * dayRatio, Math.PI / 15, 89 * Math.PI / 180);
+    sunDirection.y = 0;
+    sunDirection.normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), (time - anchor) * Math.PI / 12);
+    sunDirection.multiplyScalar(Math.cos(elevation));
+    sunDirection.y = Math.sin(elevation);
+  }
+  const hemiSky = new THREE.Color(LIGHTING.hemiSky);
+  let outdoorScale = 1;
+  const outdoor = props.outdoorAmbient;
+  const grey = new THREE.Color().setScalar(0.5).convertSRGBToLinear().r;
+  if (outdoor && [outdoor.r, outdoor.g, outdoor.b].some((c) => Math.abs(c - grey) > 1e-5)) {
+    hemiSky.lerp(outdoor, 0.5);
+    outdoorScale = clamp((0.2126 * outdoor.r + 0.7152 * outdoor.g + 0.0722 * outdoor.b) / grey, 0.75, 1.25);
+  }
+  // Fog jarak jauh/default Roblox tidak mengganti fog keterbacaan V2.
+  const end = finiteOr(props.fogEnd, Infinity);
+  const authoredFog = end >= 10 && end < 10000;
+  const skyHorizon = authoredFog && props.fogColor
+    ? props.fogColor.clone() : new THREE.Color(LIGHTING.skyHorizon);
+  return {
+    sunDirection,
+    sunIntensity: LIGHTING.sunIntensity * clamp(dayRatio, 0.35, 1.15),
+    hemiSky,
+    hemiGround: LIGHTING.hemiGround,
+    hemiIntensity: LIGHTING.hemiIntensity * outdoorScale * clamp(dayRatio, 0.55, 1.1),
+    skyHorizon,
+    fogNear: authoredFog ? clamp(finiteOr(props.fogStart, 0), 0, end - 1) : LIGHTING.fogNear,
+    fogFar: authoredFog ? end : LIGHTING.fogFar,
+    fogColor: acesFilmic(skyHorizon),
+    globalShadows: props.globalShadows !== false,
+    environmentIntensity: 0.35 * clamp(
+      finiteOr(props.envDiffuseScale, 1) / 2 + finiteOr(props.envSpecularScale, 1) / 2, 0, 2),
+  };
+}
+
+export type BundleLightingConfig = ReturnType<typeof resolveBundleLighting>;
+
 export interface SceneLighting {
+  config: BundleLightingConfig;
+  sunDirection: THREE.Vector3;
+  setShadowMapSize(size: number): void;
   sun: THREE.DirectionalLight;
   hemi: THREE.HemisphereLight;
   /** AmbientLight dari Lighting.Ambient bundle (V11); null bila
@@ -121,10 +184,11 @@ export interface SceneLighting {
 export function createLighting(
   center: THREE.Vector3,
   bundleLighting: BundleLightingProps = {},
+  options: { shadowMapSize?: number | undefined } = {},
 ): SceneLighting {
-  const hemi = new THREE.HemisphereLight(
-    LIGHTING.hemiSky, LIGHTING.hemiGround, LIGHTING.hemiIntensity,
-  );
+  const config = resolveBundleLighting(bundleLighting);
+  const { sunDirection } = config;
+  const hemi = new THREE.HemisphereLight(config.hemiSky, config.hemiGround, config.hemiIntensity);
   // V11 (issue #44): Lighting.Ambient bundle sebelumnya diabaikan
   // total — interior warung + sisi bayangan atap jauh lebih gelap
   // dari PC (Desa Ambient 0,275 abu + Brightness 2,4). Ambient
@@ -140,9 +204,9 @@ export function createLighting(
     const scale = THREE.MathUtils.clamp((bundleLighting.brightness ?? 3) / 3, 0.5, 1.5);
     ambient = new THREE.AmbientLight(a.clone(), 4 * scale);
   }
-  const sun = new THREE.DirectionalLight(LIGHTING.sunColor, LIGHTING.sunIntensity);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(LIGHTING.shadowMapSize, LIGHTING.shadowMapSize);
+  const sun = new THREE.DirectionalLight(LIGHTING.sunColor, config.sunIntensity);
+  sun.castShadow = config.globalShadows;
+  sun.shadow.mapSize.setScalar(options.shadowMapSize ?? LIGHTING.shadowMapSize);
   const half = LIGHTING.shadowHalf;
   sun.shadow.camera.left = -half;
   sun.shadow.camera.right = half;
@@ -157,13 +221,21 @@ export function createLighting(
   sun.shadow.normalBias = 0.6;
 
   const follow = (focus: THREE.Vector3): void => {
-    const snapped = snapShadowFocus(focus);
+    const snapped = snapShadowFocus(focus, sunDirection, sun.shadow.mapSize.x);
     sun.target.position.copy(snapped);
-    sun.position.copy(snapped).addScaledVector(LIGHTING.sunDirection, sunDist);
+    sun.position.copy(snapped).addScaledVector(sunDirection, sunDist);
     sun.target.updateMatrixWorld();
   };
   follow(center);
-  return { sun, hemi, ambient, follow };
+  const setShadowMapSize = (size: number): void => {
+    if (size === sun.shadow.mapSize.x) return;
+    sun.shadow.dispose();
+    sun.shadow.map = null;
+    sun.shadow.mapPass = null;
+    sun.shadow.mapSize.setScalar(size);
+    sun.shadow.needsUpdate = true;
+  };
+  return { config, sunDirection, sun, hemi, ambient, follow, setShadowMapSize };
 }
 
 /**
@@ -215,13 +287,15 @@ export function horizonDisplayColor(): THREE.Color {
  * fog.color = ACES(horizon) (linear) makes both identical.
  * Near field (play view) stays unfogged.
  */
-export function createFog(): THREE.Fog {
-  const fog = new THREE.Fog(0xffffff, LIGHTING.fogNear, LIGHTING.fogFar);
-  fog.color.copy(acesFilmic(new THREE.Color(LIGHTING.skyHorizon)));
+export function createFog(config = resolveBundleLighting()): THREE.Fog {
+  const fog = new THREE.Fog(0xffffff, config.fogNear, config.fogFar);
+  fog.color.copy(config.fogColor);
   return fog;
 }
 
-export function skyGradient(radius: number, center: THREE.Vector3): THREE.Mesh {
+export function skyGradient(
+  radius: number, center: THREE.Vector3, horizon = new THREE.Color(LIGHTING.skyHorizon),
+): THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial> {
   const geo = new THREE.SphereGeometry(radius, 24, 16);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -229,7 +303,7 @@ export function skyGradient(radius: number, center: THREE.Vector3): THREE.Mesh {
     fog: false,
     uniforms: {
       top: { value: new THREE.Color(LIGHTING.skyTop) },
-      horizon: { value: new THREE.Color(LIGHTING.skyHorizon) },
+      horizon: { value: horizon.clone() },
       bottom: { value: new THREE.Color(LIGHTING.skyBottom) },
     },
     vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',

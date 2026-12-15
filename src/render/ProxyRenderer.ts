@@ -9,7 +9,9 @@ import { CharacterController, type CharacterInput } from '../character/controlle
 import { ThirdPersonCamera } from '../character/camera';
 import type { FreeCamSpec } from '../character/freecam';
 import { animateCharacter, buildAvatar } from '../character/avatar';
-import { LIGHTING, type SceneLighting } from './lighting';
+import { LIGHTING, skyGradient, type SceneLighting } from './lighting';
+import { PerfStats, validateMeasureFpsOptions, type PerfSnapshot, type MeasureFpsOptions } from './perfStats';
+import { QUALITY_TIERS, type QualityTier } from './quality';
 import { isFormTarget } from '../gui/keyboardRouting';
 import {
   matrixToQuaternion, quaternionToMatrix,
@@ -35,6 +37,12 @@ export interface PlayableState {
   /** Draw call nyata frame terakhir (renderer.info, V1). */
   drawCalls: number;
   triangles: number;
+  perf: PerfSnapshot;
+  geometries: number;
+  textures: number;
+  programs: number;
+  pixelRatio: number;
+  quality: QualityTier;
   /** Part kecil yang sedang distance-culled (V1). */
   distanceCulled: number;
 }
@@ -94,10 +102,16 @@ export class ProxyRenderer {
   private gizmoDrag: { id: string; mode: GizmoMode } | null = null;
   private gizmoCancelling = false;
   private lastTime = 0;
+  private lastRenderedAt: number | null = null;
   private lastAnimElapsed = 0;
   private frames = 0;
   private elapsed = 0;
   private fpsEma = 0;
+  private perf = new PerfStats();
+  private quality: QualityTier = 'standard';
+  private explicitQuality = false;
+  private measuring = false;
+  private environmentTarget: THREE.WebGLRenderTarget | null = null;
 
   constructor(private container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -125,29 +139,70 @@ export class ProxyRenderer {
   private resize = (): void => {
     const w = Math.max(this.container.clientWidth, 1);
     const h = Math.max(this.container.clientHeight, 1);
+    // Capture lama tetap 1x; tier eksplisit mengikuti cap DPR normal.
+    this.renderer.setPixelRatio(this.captureFrozen && !this.explicitQuality
+      ? 1 : Math.min(window.devicePixelRatio || 1, QUALITY_TIERS[this.quality].pixelRatioCap));
     this.renderer.setSize(w, h);
-    // Degradasi kualitas yang diizinkan Rizky (T11): resolusi render
-    // dibatasi 1.5x — bentuk/siluet objek tidak berubah.
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   };
+
+  setQuality(tier: QualityTier, explicit = true): void {
+    this.quality = tier;
+    this.explicitQuality = explicit;
+    this.resize();
+    this.lighting?.setShadowMapSize(QUALITY_TIERS[tier].shadowMapSize);
+  }
+
+  private get lighting(): SceneLighting | undefined {
+    return this.scene?.userData.lighting as SceneLighting | undefined;
+  }
+
+  private disposeEnvironment(): void {
+    if (this.scene) this.scene.environment = null;
+    this.environmentTarget?.dispose();
+    this.environmentTarget = null;
+  }
+
+  private buildEnvironment(): void {
+    const scene = this.scene;
+    const config = this.lighting?.config;
+    if (!scene || !config) return;
+    const envScene = new THREE.Scene();
+    const sky = skyGradient(10, new THREE.Vector3(), config.skyHorizon);
+    sky.material.toneMapped = false; // PMREM harus menyimpan warna linear, bukan hasil ACES.
+    envScene.add(sky);
+    const generator = new THREE.PMREMGenerator(this.renderer);
+    try {
+      this.environmentTarget = generator.fromScene(envScene);
+      scene.environment = this.environmentTarget.texture;
+      scene.environmentIntensity = config.environmentIntensity;
+    } finally {
+      generator.dispose();
+      disposeScene(envScene);
+    }
+  }
 
   /** Validate + build + frame the bundle. Awaits local mesh loads. */
   async loadBundle(bundle: PlaytestBundle, options: BuildOptions = {}): Promise<RenderReport> {
     // Objek gizmo bukan milik scene bundle: lepas sebelum dispose
     // supaya geometry/material helper tidak ikut terbuang.
     this.detachStudioObjects();
+    this.disposeEnvironment();
     if (this.scene) disposeScene(this.scene);
     const built = buildScene(bundle, {
       ...options,
+      shadowMapSize: QUALITY_TIERS[this.quality].shadowMapSize,
       maxTextureSize: options.maxTextureSize ?? this.renderer.capabilities.maxTextureSize,
     });
     this.scene = built.scene;
+    this.lastRenderedAt = null;
     this.objectsById = built.objectsById;
     this.distanceCullHandles = built.distanceCullHandles;
     this.report = built.report;
     await built.ready;
+    if (this.disposed || this.scene !== built.scene) return built.report;
+    this.buildEnvironment();
 
     const center = built.bounds.getCenter(new THREE.Vector3());
     const size = built.bounds.getSize(new THREE.Vector3());
@@ -469,10 +524,7 @@ export class ProxyRenderer {
 
   setCaptureFrozen(frozen: boolean): void {
     this.captureFrozen = frozen;
-    if (frozen) {
-      this.renderer.setPixelRatio(1);
-      this.resize();
-    }
+    this.resize();
   }
 
   /**
@@ -673,6 +725,51 @@ export class ProxyRenderer {
     });
   }
 
+  private renderCounters() {
+    const { render, memory, programs } = this.renderer.info;
+    const sun = this.lighting?.sun;
+    return {
+      drawCalls: render.calls, triangles: render.triangles, lines: render.lines, points: render.points,
+      geometries: memory.geometries, textures: memory.textures, programs: programs?.length ?? 0,
+      pixelRatio: this.renderer.getPixelRatio(), quality: this.quality,
+      shadowMapSize: sun?.shadow.mapSize.x ?? QUALITY_TIERS[this.quality].shadowMapSize,
+      shadowsEnabled: this.renderer.shadowMap.enabled && (sun?.castShadow ?? false),
+    };
+  }
+
+  renderStats() {
+    return { ...this.renderCounters(), fps: this.fpsEma, frames: this.frames, perf: this.perf.snapshot() };
+  }
+
+  async measureFps(options?: MeasureFpsOptions) {
+    const { warmupFrames, sampleFrames } = validateMeasureFpsOptions(options);
+    if (this.measuring) throw new Error('Pengukuran FPS sedang berjalan');
+    const scene = this.scene;
+    if (!scene || this.disposed) throw new Error('Scene belum siap untuk pengukuran FPS');
+    this.measuring = true;
+    const perf = new PerfStats(sampleFrames);
+    try {
+      let previous = 0;
+      // Tanpa warmup, render satu baseline agar sampel pertama tetap
+      // berupa selang antara dua frame yang benar-benar dirender.
+      const baselineFrames = Math.max(1, warmupFrames);
+      for (let i = 0; i < baselineFrames + sampleFrames; i++) {
+        await new Promise<void>((resolve, reject) => requestAnimationFrame((now) => {
+          try {
+            if (this.disposed || this.scene !== scene) throw new Error('Scene berubah selama pengukuran FPS');
+            this.renderOnce();
+            if (i >= baselineFrames) perf.push(now - previous);
+            previous = now;
+            resolve();
+          } catch (error) { reject(error); }
+        }));
+      }
+      return { warmupFrames, sampleFrames, ...perf.snapshot(), ...this.renderCounters() };
+    } finally {
+      this.measuring = false;
+    }
+  }
+
   playableState(): PlayableState | null {
     if (!this.controller || !this.thirdPerson) return null;
     const p = this.controller.position;
@@ -685,8 +782,8 @@ export class ProxyRenderer {
       frames: this.frames,
       elapsedSeconds: this.elapsed,
       touching: [...this.controller.touchingIds],
-      drawCalls: this.renderer.info.render.calls,
-      triangles: this.renderer.info.render.triangles,
+      ...this.renderCounters(),
+      perf: this.perf.cachedSnapshot(),
       distanceCulled: this.distanceCulled,
     };
   }
@@ -753,33 +850,42 @@ export class ProxyRenderer {
   start(): void {
     if (this.raf) return;
     this.lastTime = performance.now();
+    this.lastRenderedAt = null;
     const loop = (now: number) => {
       if (this.disposed) return;
-      if (this.proofFrozen) { this.raf = requestAnimationFrame(loop); return; }
-      const dt = Math.min(Math.max((now - this.lastTime) / 1000, 0), 0.5);
+      const ms = now - this.lastTime;
       this.lastTime = now;
-      if (dt > 0) {
-        this.frames++;
-        this.elapsed += dt;
-        const instant = 1 / dt;
-        // Time-constant EMA (~0.5s) so low-FPS frames weigh correctly.
-        const k = 1 - Math.exp(-dt / 0.5);
-        this.fpsEma = this.fpsEma === 0 ? instant : this.fpsEma * (1 - k) + instant * k;
-      }
-      if (this.captureFrozen) {
+      if (!this.scene || this.captureFrozen || this.proofFrozen || this.measuring) {
+        this.lastRenderedAt = null;
         this.raf = requestAnimationFrame(loop);
         return;
       }
+      const dt = Math.min(Math.max(ms / 1000, 0), 0.5);
+      this.elapsed += dt;
       if (this.controller && this.thirdPerson) {
         if (this.externalFrame) this.externalFrame(dt, this.currentInput());
         else this.controller.advance(dt, this.currentInput());
         this.syncPlayable(dt);
-        const state = this.playableState();
-        if (state) this.onPlayableFrame?.(state);
       } else {
         this.controls.update();
       }
       this.renderOnce();
+      this.frames++;
+      const previous = this.lastRenderedAt;
+      this.lastRenderedAt = now;
+      if (previous !== null) {
+        const frameMs = now - previous;
+        if (frameMs > 0) {
+          this.perf.push(frameMs);
+          const instant = 1000 / frameMs;
+          const k = 1 - Math.exp(-Math.min(frameMs / 1000, 0.5) / 0.5);
+          this.fpsEma = this.fpsEma === 0 ? instant : this.fpsEma * (1 - k) + instant * k;
+        }
+      }
+      if (this.onPlayableFrame) {
+        const state = this.playableState();
+        if (state) this.onPlayableFrame(state);
+      }
       this.raf = requestAnimationFrame(loop);
     };
     this.raf = requestAnimationFrame(loop);
@@ -813,6 +919,7 @@ export class ProxyRenderer {
       this.gizmoProxy = null;
     }
     this.controls.dispose();
+    this.disposeEnvironment();
     if (this.scene) disposeScene(this.scene);
     this.scene = null;
     this.renderer.dispose();

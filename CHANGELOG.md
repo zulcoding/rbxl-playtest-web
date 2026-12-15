@@ -20,6 +20,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`runtimeId`), sampel strictly newer + jendela stabilitas
   minimum, attributeSource server, dan flag truncated afirmatif
   (Dot PR59 loop1). Eksekusi browser Ragunan belum diklaim.
+- Fidelitas objek RoPlay: Lighting bundle, refleksi langit prosedural, dan
+  roughness/metalness Astra tanpa perubahan siluet. Tambahkan tier kualitas,
+  statistik frame render, dan sampling FPS staged per shot capture/MCP
+  (ADR-0038).
 
 - Desa browser gameplay proof runner and artifact judge for fresh Chromium
   sessions, plus a read-only playable readiness and gameplay snapshot signal.
