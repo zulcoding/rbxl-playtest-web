@@ -54,9 +54,13 @@ function validScenario(scenario) {
   }
   if (scenario.unchangedAttribute !== undefined &&
       !isNonEmptyString(scenario.unchangedAttribute)) return false;
+  // Override hanya boleh menaikkan lantai 30 step, tidak
+  // menurunkan jendela bukti (Dot PR59 loop2).
   if (scenario.stabilityMinSteps !== undefined &&
       (!Number.isInteger(scenario.stabilityMinSteps) ||
-        scenario.stabilityMinSteps <= 0)) return false;
+        scenario.stabilityMinSteps < DEFAULT_STABILITY_MIN_STEPS)) {
+    return false;
+  }
   return true;
 }
 

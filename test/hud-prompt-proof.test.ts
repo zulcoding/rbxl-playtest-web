@@ -299,6 +299,19 @@ describe('judgeHudPromptProof', () => {
     const flatBaseline = evidence({ preInput: snap() });
     expect(judgeHudPromptProof(scenario, flatBaseline))
       .toContain('continuity-step');
+    // Override di bawah lantai 30 step ditolak (Dot PR59 loop2);
+    // override lebih besar dihormati persis.
+    expect(judgeHudPromptProof(
+      { ...scenario, stabilityMinSteps: 1 }, evidence()))
+      .toEqual(['scenario-or-evidence-invalid']);
+    expect(judgeHudPromptProof(
+      { ...scenario, stabilityMinSteps: 29 }, evidence()))
+      .toEqual(['scenario-or-evidence-invalid']);
+    expect(judgeHudPromptProof(
+      { ...scenario, stabilityMinSteps: 60 }, evidence())).toEqual([]);
+    expect(judgeHudPromptProof(
+      { ...scenario, stabilityMinSteps: 61 }, evidence()))
+      .toContain('stability-window');
   });
   it('FAIL Dot PR59: source/truncated hilang, bentuk invalid, identitas HUD baseline', () => {
     const noSource = evidence({
