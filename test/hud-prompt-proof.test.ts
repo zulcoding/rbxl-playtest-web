@@ -171,7 +171,8 @@ describe('judgeHudPromptProof', () => {
     unchangedAttribute: 'RagunanPhotos', unchangedValue: 0,
   };
   const snap = (over: Record<string, unknown> = {}) => ({
-    bundleId: 'sha-exp', scriptErrors: 0, playableReady: true,
+    bundleId: 'sha-exp', runtimeId: 'runtime-1',
+    scriptErrors: 0, playableReady: true,
     stepCount: 100, respawnCount: 0,
     prompts: {
       triggers: 0, dispatches: 0, visibleIds: ['p1'],
@@ -185,11 +186,14 @@ describe('judgeHudPromptProof', () => {
     hud: {
       visibleTextsTruncated: false,
       visibleTexts: [{
-        id: 'counter', screenGuiName: 'RagunanPassportHud',
+        id: 'counter', screenGuiId: 'gui1',
+        screenGuiName: 'RagunanPassportHud',
+        instancePath: 'RagunanPassportHud.Panel.Counter',
         text: 'Cap Kandang  0/18',
       }],
     },
-    player: { attributes: { RagunanStamps: 0, RagunanPhotos: 0 } },
+    player: { attributes: { RagunanStamps: 0, RagunanPhotos: 0 },
+      attributeSource: 'server+client-mirror' },
     ...over,
   });
   const afterSnap = (over: Record<string, unknown> = {}) => snap({
@@ -202,11 +206,14 @@ describe('judgeHudPromptProof', () => {
     hud: {
       visibleTextsTruncated: false,
       visibleTexts: [{
-        id: 'counter', screenGuiName: 'RagunanPassportHud',
+        id: 'counter', screenGuiId: 'gui1',
+        screenGuiName: 'RagunanPassportHud',
+        instancePath: 'RagunanPassportHud.Panel.Counter',
         text: 'Cap Kandang  1/18',
       }],
     },
-    player: { attributes: { RagunanStamps: 1, RagunanPhotos: 0 } },
+    player: { attributes: { RagunanStamps: 1, RagunanPhotos: 0 },
+      attributeSource: 'server+client-mirror' },
     ...over,
   });
   const evidence = (over: Record<string, unknown> = {}) => ({
@@ -220,8 +227,8 @@ describe('judgeHudPromptProof', () => {
   });
   it('FAIL: HUD berubah atribut diam', () => {
     const e = evidence({
-      after: afterSnap({ player: { attributes: { RagunanStamps: 0, RagunanPhotos: 0 } } }),
-      stability: afterSnap({ stepCount: 260, player: { attributes: { RagunanStamps: 0, RagunanPhotos: 0 } } }),
+      after: afterSnap({ player: { attributes: { RagunanStamps: 0, RagunanPhotos: 0 }, attributeSource: 'server+client-mirror' } }),
+      stability: afterSnap({ stepCount: 260, player: { attributes: { RagunanStamps: 0, RagunanPhotos: 0 }, attributeSource: 'server+client-mirror' } }),
     });
     expect(judgeHudPromptProof(scenario, e)).toContain('attribute-outcome');
   });
@@ -258,7 +265,7 @@ describe('judgeHudPromptProof', () => {
     });
     expect(judgeHudPromptProof(scenario, e2)).toContain('hud-truncated');
     const e3 = evidence({
-      preInput: snap({ stepCount: 110, player: { attributes: { RagunanStamps: 1, RagunanPhotos: 0 } } }),
+      preInput: snap({ stepCount: 110, player: { attributes: { RagunanStamps: 1, RagunanPhotos: 0 }, attributeSource: 'server+client-mirror' } }),
     });
     expect(judgeHudPromptProof(scenario, e3)).toContain('award-before-input');
     const e4 = evidence({ after: afterSnap({ stepCount: 50 }) });
@@ -267,5 +274,76 @@ describe('judgeHudPromptProof', () => {
       after: afterSnap({ scriptErrors: 1 }),
     });
     expect(judgeHudPromptProof(scenario, e5)).toContain('script-errors');
+  });
+  it('FAIL Dot PR59: sesi runtime beda / stability diulang / jendela pendek', () => {
+    // Snapshot launch lain, bundle sama: bukan satu sesi.
+    const otherSession = evidence({
+      after: afterSnap({ runtimeId: 'runtime-2' }),
+      stability: afterSnap({ stepCount: 260, runtimeId: 'runtime-2' }),
+    });
+    expect(judgeHudPromptProof(scenario, otherSession))
+      .toContain('runtime-session');
+    // Stability = sampel after yang sama persis.
+    const repeated = evidence({ stability: afterSnap() });
+    expect(judgeHudPromptProof(scenario, repeated))
+      .toContain('continuity-step');
+    expect(judgeHudPromptProof(scenario, repeated))
+      .toContain('stability-window');
+    // Lebih baru tapi di bawah jendela minimum 30 step.
+    const shortWindow = evidence({
+      stability: afterSnap({ stepCount: 220 }),
+    });
+    expect(judgeHudPromptProof(scenario, shortWindow))
+      .toContain('stability-window');
+    // Baseline tidak lebih lama dari pre-input.
+    const flatBaseline = evidence({ preInput: snap() });
+    expect(judgeHudPromptProof(scenario, flatBaseline))
+      .toContain('continuity-step');
+  });
+  it('FAIL Dot PR59: source/truncated hilang, bentuk invalid, identitas HUD baseline', () => {
+    const noSource = evidence({
+      after: afterSnap({
+        player: { attributes: { RagunanStamps: 1, RagunanPhotos: 0 } },
+      }),
+    });
+    expect(judgeHudPromptProof(scenario, noSource))
+      .toContain('attribute-source');
+    const clientOnly = evidence({
+      stability: afterSnap({
+        stepCount: 260,
+        player: {
+          attributes: { RagunanStamps: 1, RagunanPhotos: 0 },
+          attributeSource: 'client',
+        },
+      }),
+    });
+    expect(judgeHudPromptProof(scenario, clientOnly))
+      .toContain('attribute-source');
+    const noFlag = evidence({
+      preInput: snap({
+        stepCount: 110,
+        hud: { visibleTexts: snap().hud.visibleTexts },
+      }),
+    });
+    expect(judgeHudPromptProof(scenario, noFlag))
+      .toContain('hud-telemetry-incomplete');
+    expect(judgeHudPromptProof({ ...scenario, denominator: 0 }, evidence()))
+      .toEqual(['scenario-or-evidence-invalid']);
+    expect(judgeHudPromptProof(scenario, { ...evidence(), after: null }))
+      .toEqual(['snapshot-shape-invalid']);
+    // Counter baseline elemen lain: kontinuitas identitas gagal
+    // walau teks/nilai benar.
+    const baseHud = {
+      visibleTextsTruncated: false,
+      visibleTexts: [{
+        id: 'counter-2', screenGuiId: 'gui1',
+        screenGuiName: 'RagunanPassportHud',
+        instancePath: 'RagunanPassportHud.Panel.Counter',
+        text: 'Cap Kandang  0/18',
+      }],
+    };
+    const swapped = evidence({ baseline: snap({ hud: baseHud }) });
+    expect(judgeHudPromptProof(scenario, swapped))
+      .toContain('hud-counter-identity');
   });
 });

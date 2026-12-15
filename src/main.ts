@@ -1391,6 +1391,10 @@ try {
   let groundedFrames = 0;
   let lastObservedFrame = 0;
   let readyAt = 0;
+  // Identitas sesi runtime per page load (Dot PR59): bundleId sama
+  // tidak membuktikan snapshot berasal dari launch yang sama.
+  const runtimeId = globalThis.crypto?.randomUUID?.()
+    ?? `runtime-${Date.now()}-${Math.random()}`;
   const cameraState = () => {
     const { yaw, pitch, distance, currentDistance } = renderer.thirdPerson!;
     const target = renderer.thirdPerson!.targetFor(controller.position);
@@ -1438,6 +1442,7 @@ try {
           clientAttributes: { ...playerAttributesClient },
           attributeSource: 'server+client-mirror' },
         scriptErrors: contexts.scriptErrors().length, bundleId: parityBundleId,
+        runtimeId,
         playableReady: readyAt > 0 && Object.values(criteria).every(Boolean),
         readyAt, criteria, panel: panelEl.textContent,
       };

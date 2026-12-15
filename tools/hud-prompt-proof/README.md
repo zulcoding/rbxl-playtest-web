@@ -6,7 +6,8 @@ counter) — lihat ADR-0036. Runner browser mengumpulkan snapshot
 baseline stabil → jalan real-input ke prompt → pre-input (pilih
 prompt dari `prompts.visibleDetails`, simpan id-nya) → tekan key
 konfigurasi (hormati holdDuration) → polling konvergen sampai
-atribut+HUD berubah → stability window. Screenshot before/after
+atribut+HUD berubah → stability window (≥30 step sesudah after,
+satu `runtimeId` untuk semua snapshot). Screenshot before/after
 = bukti pendukung untuk inspeksi visual.
 
 ```js

@@ -42,6 +42,16 @@ tidak cukup; tiga kanal independen harus sepakat.
    (elemen id sama, numerator/denominator ter-parse, whitespace
    dinormalisasi) sinkron, tidak truncated/ambigu. Screenshot
    tetap bukti pendukung, bukan gate.
+5. **Sesi runtime (Dot PR59 loop1, 87/100)**: bundleId sama
+   bukan bukti satu launch. `getState()` mengekspos `runtimeId`
+   per page load; judge mewajibkan runtimeId sama di keempat
+   snapshot, sampel strictly newer baseline<preInput<after<
+   stability, jendela stabilitas minimum 30 step (0,5 dtk
+   @60Hz, dapat dinaikkan scenario), `attributeSource` persis
+   `server+client-mirror`, flag truncated afirmatif `false`,
+   identitas HUD lengkap (id+screenGuiId+instancePath) sama di
+   keempat observasi, dan bentuk scenario/snapshot invalid
+   fail-closed sebelum scoring.
 
 Ekspektasi spesifik game (nama ScreenGui, pola counter, atribut)
 hidup di scenario runner, bukan di RoPlay.
