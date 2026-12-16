@@ -51,6 +51,10 @@ import type {
  * visual/grid/renderer-nya, dan hanya reappearance sah yang
  * me-reset: Parent client kembali ke Workspace, atau transisi
  * server keluar->masuk Workspace (remove+create replikasi).
+ * Teardown otoritatif server (Destroy / Parent keluar, loop3
+ * P2) tidak ikut terfilter dari renderer — hanya resurrection
+ * update in-Workspace yang difilter — dan Destroy server
+ * membersihkan generasi hidden-nya.
  */
 export interface BridgeStats {
   frames: number;
@@ -284,11 +288,19 @@ export class WorldBridge {
       // unparented/ReplicatedStorage bukan dinding tak terlihat.
       // Override visual lokal ikut dibuang: salinan client part
       // ini hilang/terbuat ulang dari server saat masuk lagi.
-      // Status visual client (Destroy/Parent-out lokal) TIDAK
-      // dibuang di sini: reset-nya hanya pada transisi masuk
-      // berikutnya di bawah, supaya urutan flush server-remove
-      // + client-destroy (replikasi remove) tetap ter-reset
-      // saat server create lagi (loop2 P2).
+      // Status visual client (Destroy/Parent-out lokal) tidak
+      // dibuang pada parent-out: reset-nya hanya pada transisi
+      // masuk berikutnya di bawah, supaya urutan flush
+      // server-remove + client-destroy (replikasi remove) tetap
+      // ter-reset saat server create lagi (loop2 P2). Destroy
+      // otoritatif server beda (loop3 P2): generasi instance ini
+      // berakhir, jadi status hidden-nya dibersihkan di sini —
+      // kalau tidak, id yang sama dipakai part baru berikutnya
+      // tertekan status generasi lama, dan teardown-nya sendiri
+      // ikut terfilter dari renderer (lihat flushDirty).
+      if (entry.destroyed) {
+        this.clientVisualHiddenIds.delete(entry.id);
+      }
       this.serverInWorkspaceIds.delete(entry.id);
       if (index >= 0) colliders.splice(index, 1);
       this.clientVisualOverrides.delete(entry.id);
@@ -533,16 +545,23 @@ export class WorldBridge {
     );
     let applied = 0;
     if (this.renderer) {
-      // Entry server untuk part yang visual client-nya hilang
-      // (Destroy/Parent-out lokal, loop2 P2) tidak diteruskan
-      // ke renderer: scene akan membuat ulang proxy runtime
-      // dari snapshot server dan menghidupkan visual yang
-      // client hancurkan. Fisika collider-nya sudah diterapkan
-      // applyCollider di atas; reappearance sah me-reset status
-      // di applyCollider sebelum filter ini, jadi entry
-      // create-nya tetap sampai renderer.
+      // Entry server in-Workspace untuk part yang visual
+      // client-nya hilang (Destroy/Parent-out lokal, loop2 P2)
+      // tidak diteruskan ke renderer: scene akan membuat ulang
+      // proxy runtime dari snapshot server dan menghidupkan
+      // visual yang client hancurkan. Fisika collider-nya sudah
+      // diterapkan applyCollider di atas; reappearance sah
+      // me-reset status di applyCollider sebelum filter ini,
+      // jadi entry create-nya tetap sampai renderer. Yang
+      // difilter hanya resurrection update itu (hidup +
+      // in-Workspace): teardown otoritatif (Destroy server /
+      // Parent keluar Workspace, loop3 P2) WAJIB diteruskan —
+      // kalau ikut terfilter, proxy + slot instanced/merged
+      // part yang sudah mati tertinggal selamanya di renderer
+      // dan visual lama bisa bangkit dari handle basi.
       const visibleServerEntries = serverEntries.filter(
-        (entry) => !this.clientVisualHiddenIds.has(entry.id),
+        (entry) => !this.clientVisualHiddenIds.has(entry.id) ||
+          entry.destroyed || !entry.inWorkspace,
       );
       applied += this.renderer.applyWorldDirty(visibleServerEntries);
       applied += this.renderer.applyWorldDirty(liveClientEntries);

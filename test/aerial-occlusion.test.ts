@@ -737,6 +737,132 @@ describe('Dot PR76 P2: CanQuery dirty + LTM occlusion', () => {
     }
   });
 
+  it('parent-out lokal lalu server Destroy: teardown diteruskan, proxy+slot+collider bersih, visual lama tidak bangkit', async () => {
+    const bundle = wallBundle();
+    const contexts = await PlaytestContexts.create(bundle);
+    const controller = new CharacterController(bundle);
+    const built = buildScene(bundle);
+    // Batch pertama tiap flush = entry server, kedua = client:
+    // echo replikasi ke replica parent-out tetap sampai renderer
+    // sebagai entry client, jadi filter server harus dibaca dari
+    // batch-nya sendiri.
+    const rendererBatches: string[][] = [];
+    const renderer = {
+      applyWorldDirty: (entries: readonly { id: string }[]) => {
+        rendererBatches.push(entries.map((e) => e.id));
+        return applyDirtyToScene(
+          built.scene, built.objectsById, entries as never);
+      },
+    } as unknown as ProxyRenderer;
+    const bridge = new WorldBridge(contexts, renderer, controller);
+    const cache = new OcclusionGridCache();
+    const occluded = () =>
+      cache.get(controller.colliders).isOccluded(
+        CAM, ANCHOR, 'game/workspace/sign');
+    const wall = () => controller.colliders.find(
+      (c) => c.instanceId === WALL_ID);
+    const flush = async () => {
+      rendererBatches.length = 0;
+      await contexts.step(1 / 60);
+      await bridge.flushDirty();
+    };
+    try {
+      await bridge.syncInitial();
+      expect(occluded()).toBe(true);
+      const handle = built.objectsById.get(WALL_ID)!;
+      const ref = handle.userData.instancedRef as {
+        mesh: { getMatrixAt: (i: number, m: never) => void };
+        index: number;
+      } | undefined;
+      // Dinding opaque ter-batch: teardown harus memutus slot
+      // instanced-nya, bukan hanya menyembunyikan handle.
+      expect(ref).toBeDefined();
+      const slotDiagonal = () => {
+        const m = handle.matrix.clone();
+        ref!.mesh.getMatrixAt(ref!.index, m as never);
+        return [m.elements[0], m.elements[5], m.elements[10]];
+      };
+      expect(slotDiagonal()).not.toEqual([0, 0, 0]);
+
+      // Parent-out lokal client: visual/slot/grid hilang,
+      // collider fisik server tetap solid (loop2).
+      await contexts.client.run(
+        '__wallClient = workspace.Wall\n__wallClient.Parent = nil',
+        'wall-client-parent-out-before-server-destroy');
+      await flush();
+      expect(handle.visible).toBe(false);
+      expect(slotDiagonal()).toEqual([0, 0, 0]);
+      expect(occluded()).toBe(false);
+      expect(wall()).toBeDefined();
+      expect(wall()!.canCollide).toBe(true);
+
+      // Update server in-Workspace (gerak) adalah resurrection
+      // update: tetap terfilter dari renderer, box fisik ikut.
+      await contexts.server.run(
+        'workspace.Wall.Position = Vector3.new(0, 7, 6)',
+        'wall-server-move-before-destroy');
+      await flush();
+      expect(rendererBatches[0]).not.toContain(WALL_ID);
+      expect(wall()!.box.min.z).toBeCloseTo(5.5);
+      expect(built.objectsById.get(WALL_ID)).toBe(handle);
+      expect(handle.visible).toBe(false);
+
+      // Destroy otoritatif server saat visual client hidden
+      // (loop3 P2): teardown WAJIB diteruskan ke renderer —
+      // proxy dibongkar + slot diputus — dan generasi hidden
+      // dibersihkan. Sebelum fix entry ini ikut terfilter
+      // bersama resurrection update, jadi proxy/slot lama
+      // tertinggal selamanya di objectsById.
+      await contexts.server.run(
+        'workspace.Wall:Destroy()', 'wall-server-destroy-hidden');
+      await flush();
+      expect(rendererBatches[0]).toContain(WALL_ID);
+      expect(built.objectsById.get(WALL_ID)).toBeUndefined();
+      expect(handle.userData.instancedRef).toBeUndefined();
+      expect(slotDiagonal()).toEqual([0, 0, 0]);
+      expect(wall()).toBeUndefined();
+      expect(occluded()).toBe(false);
+      expect(bridge.guiWorldOverrides.get(WALL_ID)?.destroyed)
+        .toBe(true);
+
+      // Visual lama tidak bangkit: client mencoba mem-Parent
+      // kembali replica lamanya (pcall: replica bisa sudah
+      // terkunci/hancur oleh replikasi Destroy).
+      await contexts.client.run(
+        'pcall(function() __wallClient.Parent = workspace end)',
+        'wall-client-parent-back-after-server-destroy');
+      await flush();
+      expect(built.objectsById.get(WALL_ID)).toBeUndefined();
+      expect(wall()).toBeUndefined();
+      expect(occluded()).toBe(false);
+
+      // Generasi bersih: part baru server bernama sama tidak
+      // tertekan status hidden/destroyed generasi lama —
+      // proxy segar (bukan handle lama), collider + grid hidup.
+      await contexts.server.run(
+        'local w = Instance.new("Part")\n' +
+        'w.Name = "Wall"\nw.Anchored = true\n' +
+        'w.Size = Vector3.new(16, 20, 1)\n' +
+        'w.Position = Vector3.new(0, 7, 5)\n' +
+        'w.Parent = workspace',
+        'wall-server-create-new-generation');
+      await flush();
+      const fresh = controller.colliders.find(
+        (c) => c.name === 'Wall');
+      expect(fresh).toBeDefined();
+      expect(fresh!.canCollide).toBe(true);
+      expect(fresh!.clientVisualHidden).toBe(false);
+      expect(occluded()).toBe(true);
+      const freshHandle = built.objectsById.get(fresh!.instanceId);
+      expect(freshHandle).toBeDefined();
+      expect(freshHandle).not.toBe(handle);
+      expect(freshHandle!.visible).toBe(true);
+    } finally {
+      contexts.destroy();
+      disposeScene(built.scene);
+    }
+  });
+
   it('effectiveTransparency + bundle LTM + cache flip + kamera', () => {
     expect(effectiveTransparency(
       { transparency: 0, localTransparencyModifier: 0 })).toBe(0);

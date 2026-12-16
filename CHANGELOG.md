@@ -7,6 +7,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Teardown server saat visual client hidden (Dot PR76 loop3,
+  89/100, P2): filter renderer untuk part yang salinan
+  client-nya di-Destroy / di-Parent keluar Workspace lokal
+  kini hanya menahan resurrection update (entry server hidup
+  in-Workspace: gerak/reparent-di-dalam). Teardown otoritatif
+  server (`Destroy()` / Parent keluar Workspace) diteruskan
+  ke renderer, jadi proxy + slot instanced/merged part yang
+  sudah mati benar-benar dibongkar/diputus, bukan tertinggal
+  sebagai handle basi yang visual lamanya bisa bangkit.
+  `Destroy()` server juga membersihkan generasi status
+  hidden-nya, jadi part baru berikutnya tidak tertekan status
+  generasi lama; collider dicabut dan label tetap suppressed
+  sampai reappearance sah. Regresi: parent-out lokal ->
+  gerak server terfilter -> server Destroy -> proxy/slot/
+  collider bersih -> Parent-back replica lama tidak
+  menghidupkan visual -> part baru server tampil segar.
 - Lifecycle visual client (Dot PR76 loop2, 89/100, P2):
   salinan client part yang di-`Destroy()` / di-Parent keluar
   Workspace oleh script lokal kini dicatat sebagai status

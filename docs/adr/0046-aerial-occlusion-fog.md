@@ -69,6 +69,17 @@ Dua kegagalan capture terbukti 2026-12-14:
    tetap hilang), termasuk reset override label destroyed.
    Renderer menyembunyikan/menampilkan proxy + slot
    instanced/merged mengikuti Parent keluar/masuk.
+   Teardown otoritatif (loop3, 89/100, P2): filter renderer
+   untuk id hidden hanya menahan resurrection update (entry
+   server hidup in-Workspace); Destroy server / Parent
+   keluar Workspace diteruskan supaya proxy + slot
+   instanced/merged dibongkar/diputus, bukan tertinggal
+   sebagai handle basi. Destroy server membersihkan
+   generasi `clientVisualHiddenIds`-nya (parent-out tidak:
+   reset-nya tetap transisi masuk berikutnya), collider
+   dicabut, dan override label destroyed tetap menahan
+   Parent-back replica lama; part baru berikutnya tampil
+   segar tanpa tekanan status generasi lama.
 3. **Ignore own ancestor.** Snapshot GUI Luau membawa
    `adorneeAncestorIds` (rantai ancestor adornee saja,
    cycle-safe, dedupe; parent GUI yang bukan ancestor adornee
