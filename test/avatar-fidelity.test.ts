@@ -739,3 +739,267 @@ it('loader awal yang dibatalkan dan mengabaikan AbortSignal tidak memblokir read
     for (const spy of releases) expect(spy).toHaveBeenCalledTimes(1);
   }
 });
+
+it('Handle sendiri pindah: pemilik lama bersih, tujuan pending satu holder, pengganti + detach persis (Dot PR65 loop4)', async () => {
+  const built = buildScene(bundle(), {
+    loadDecalImage: async () => new THREE.Texture(),
+    loadMeshObject: async () => new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()),
+  });
+  await built.ready;
+  const npc1 = rigOf(built.objectsById.get('npc1Torso')!)!;
+  const npc2 = rigOf(built.objectsById.get('npc2Torso')!)!;
+  const patch = (...entries: DirtyEntry[]) => applyDirtyToScene(built.scene, built.objectsById, entries);
+  const handle = (id: string, parentId: string, props: DirtyEntry['props'] = {}, changed = ['Parent']) =>
+    ({ ...dirty(id, 'Part', parentId, props, false, changed), name: 'Handle' });
+  const holders = (name: string) => [npc1, npc2]
+    .map((npc) => npc.group.getObjectByName(name)).filter(Boolean);
+  // Attached authored -> pending tujuan di rig lain, hanya entry
+  // Handle yang datang: holder lama hilang + di-dispose tepat
+  // sekali, tujuan memasang satu-satunya holder Handle itu.
+  const hat = npc1.group.getObjectByName('AccessoryHandle:hat')!;
+  const hatGeo = vi.spyOn((hat.children[0] as THREE.Mesh).geometry, 'dispose');
+  patch(dirty('accDest', 'Accessory', 'npc2', { AccessoryType: 'Hat' }));
+  patch(handle('hat-handle', 'accDest',
+    { Size: [1.45, 0.32, 1.35], Color: [0, 0, 1], Transparency: 0.25 }));
+  expect(holders('AccessoryHandle:hat')).toEqual([]);
+  expect(hat.parent).toBeNull();
+  expect(hatGeo).toHaveBeenCalledTimes(1);
+  const dest = npc2.group.getObjectByName('AccessoryHandle:accDest')!;
+  expect(dest).toBeDefined();
+  expect(dest).not.toBe(hat);
+  expect(holders('AccessoryHandle:accDest')).toEqual([dest]);
+  expect(standard(dest.children[0] as THREE.Mesh).color.b).toBe(1);
+  expect(standard(dest.children[0] as THREE.Mesh).opacity).toBe(0.75);
+  // Accessory lama pindah rig sesudah Handle pergi: tidak
+  // menghidupkan Handle itu lagi.
+  patch(dirty('hat', 'Accessory', 'npc2', {}, false, ['Parent']));
+  expect(holders('AccessoryHandle:hat')).toEqual([]);
+  expect(holders('AccessoryHandle:accDest')).toEqual([dest]);
+  // Handle pengganti masuk Accessory lama: menempel di rig
+  // Accessory itu sekarang, holder tujuan tidak tersentuh.
+  patch(handle('hat-handle-2', 'hat', { Size: [2, 1, 1], Color: [0, 1, 0] }));
+  const replacement = npc2.group.getObjectByName('AccessoryHandle:hat')!;
+  expect(replacement).toBeDefined();
+  expect(replacement).not.toBe(hat);
+  expect(standard(replacement.children[0] as THREE.Mesh).color.g).toBe(1);
+  expect(holders('AccessoryHandle:accDest')).toEqual([dest]);
+  expect(hatGeo).toHaveBeenCalledTimes(1);
+  // Handle pengganti detach sendiri ke Workspace: holder aksesori
+  // hilang + dispose tepat sekali, Handle tampil sekali sebagai
+  // part generik biasa.
+  const replacementGeo = vi.spyOn((replacement.children[0] as THREE.Mesh).geometry, 'dispose');
+  patch(handle('hat-handle-2', 'game/workspace', {
+    Size: [2, 1, 1], Color: [0, 1, 0],
+    CFrame: { position: [10, 3, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+  }));
+  expect(holders('AccessoryHandle:hat')).toEqual([]);
+  expect(replacement.parent).toBeNull();
+  expect(replacementGeo).toHaveBeenCalledTimes(1);
+  const generic = built.objectsById.get('hat-handle-2') as THREE.Mesh;
+  expect(generic).toBeInstanceOf(THREE.Mesh);
+  expect(generic.parent).toBe(built.scene);
+  expect(generic.position.x).toBe(10);
+  // Kembali ke Accessory lama: proxy generik dibersihkan tepat
+  // sekali, holder aksesori satu-satunya tampilan lagi.
+  const genericGeo = vi.spyOn(generic.geometry, 'dispose');
+  patch(handle('hat-handle-2', 'hat', { Size: [2, 1, 1], Color: [0, 1, 0] }));
+  expect(generic.parent).toBeNull();
+  expect(genericGeo).toHaveBeenCalledTimes(1);
+  const returned = npc2.group.getObjectByName('AccessoryHandle:hat')!;
+  expect(returned).toBeDefined();
+  expect(returned).not.toBe(replacement);
+  expect(holders('AccessoryHandle:hat')).toEqual([returned]);
+  // Destroy Handle saja: holder bersih tepat sekali, Accessory
+  // hidup pending dan menerima pengganti berikutnya.
+  const returnedGeo = vi.spyOn((returned.children[0] as THREE.Mesh).geometry, 'dispose');
+  patch({ ...dirty('hat-handle-2', 'Part', 'hat', {}, true, ['Destroyed']), name: 'Handle' });
+  expect(holders('AccessoryHandle:hat')).toEqual([]);
+  expect(returnedGeo).toHaveBeenCalledTimes(1);
+  patch(handle('hat-handle-3', 'hat', { Size: [1, 1, 1], Color: [1, 0, 0] }));
+  const third = npc2.group.getObjectByName('AccessoryHandle:hat')!;
+  expect(third).toBeDefined();
+  expect(standard(third.children[0] as THREE.Mesh).color.r).toBe(1);
+  // Destroy Accessory sesudahnya tetap tepat sekali; entry
+  // destroy Handle susulan tidak men-dispose lagi.
+  const thirdGeo = vi.spyOn((third.children[0] as THREE.Mesh).geometry, 'dispose');
+  patch(dirty('hat', 'Accessory', 'npc2', {}, true));
+  patch({ ...dirty('hat-handle-3', 'Part', 'hat', {}, true, ['Destroyed']), name: 'Handle' });
+  expect(holders('AccessoryHandle:hat')).toEqual([]);
+  expect(thirdGeo).toHaveBeenCalledTimes(1);
+  patch(dirty('accDest', 'Accessory', 'npc2', {}, true));
+  disposeScene(built.scene);
+  expect(hatGeo).toHaveBeenCalledTimes(1);
+  expect(replacementGeo).toHaveBeenCalledTimes(1);
+  expect(returnedGeo).toHaveBeenCalledTimes(1);
+  expect(thirdGeo).toHaveBeenCalledTimes(1);
+});
+
+it('Handle pending pindah/detach dan penggantian attached: satu pemilik, yang tergantikan tidak bangkit (Dot PR65 loop4)', async () => {
+  const built = buildScene(bundle(), {
+    loadDecalImage: async () => new THREE.Texture(),
+    loadMeshObject: async () => new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()),
+  });
+  await built.ready;
+  const npc1 = rigOf(built.objectsById.get('npc1Torso')!)!;
+  const npc2 = rigOf(built.objectsById.get('npc2Torso')!)!;
+  const patch = (...entries: DirtyEntry[]) => applyDirtyToScene(built.scene, built.objectsById, entries);
+  const handle = (id: string, parentId: string, props: DirtyEntry['props'] = {}, changed = ['Parent']) =>
+    ({ ...dirty(id, 'Part', parentId, props, false, changed), name: 'Handle' });
+  const holders = (name: string) => [npc1, npc2]
+    .map((npc) => npc.group.getObjectByName(name)).filter(Boolean);
+  // Pending detach ber-Handle -> pending tujuan di rig: snapshot
+  // lama dibersihkan, reattach Accessory lama tidak memasangnya.
+  patch(dirty('accP1', 'Accessory', 'game/workspace', { AccessoryType: 'Hat' }));
+  patch(handle('p-handle', 'accP1', { Size: [1, 2, 1], Color: [0, 0, 1] }));
+  expect(holders('AccessoryHandle:accP1')).toEqual([]);
+  patch(dirty('accP2', 'Accessory', 'npc1', { AccessoryType: 'Hat' }));
+  patch(handle('p-handle', 'accP2', { Size: [1, 2, 1], Color: [0, 0, 1] }));
+  const p2 = npc1.group.getObjectByName('AccessoryHandle:accP2')!;
+  expect(p2).toBeDefined();
+  expect(holders('AccessoryHandle:accP2')).toEqual([p2]);
+  patch(dirty('accP1', 'Accessory', 'npc2', {}, false, ['Parent']));
+  expect(holders('AccessoryHandle:accP1')).toEqual([]);
+  expect(holders('AccessoryHandle:accP2')).toEqual([p2]);
+  // Handle pending/attached itu detach ke Workspace, lalu
+  // Accessory tujuan pindah rig: tetap tidak ada holder.
+  const p2Geo = vi.spyOn((p2.children[0] as THREE.Mesh).geometry, 'dispose');
+  patch(handle('p-handle', 'game/workspace', {
+    Size: [1, 2, 1], Color: [0, 0, 1],
+    CFrame: { position: [-10, 3, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+  }));
+  expect(holders('AccessoryHandle:accP2')).toEqual([]);
+  expect(p2Geo).toHaveBeenCalledTimes(1);
+  patch(dirty('accP2', 'Accessory', 'npc2', {}, false, ['Parent']));
+  expect(holders('AccessoryHandle:accP2')).toEqual([]);
+  // Kembali ke Accessory pending pertama (sekarang di npc2):
+  // proxy generik bersih, satu holder di rig yang benar.
+  const generic = built.objectsById.get('p-handle') as THREE.Mesh;
+  const genericGeo = vi.spyOn(generic.geometry, 'dispose');
+  patch(handle('p-handle', 'accP1', { Size: [1, 2, 1], Color: [0, 0, 1] }));
+  expect(generic.parent).toBeNull();
+  expect(genericGeo).toHaveBeenCalledTimes(1);
+  expect(holders('AccessoryHandle:accP1')).toHaveLength(1);
+  expect(npc2.group.getObjectByName('AccessoryHandle:accP1')).toBeDefined();
+  // Penggantian langsung di attached authored: Handle baru
+  // Parent-masuk menggantikan yang lama tepat sekali; Handle
+  // lama yang kemudian pindah keluar adalah no-op untuk holder
+  // pengganti, dan props-nya tidak menyentuh pengganti.
+  const hat = npc1.group.getObjectByName('AccessoryHandle:hat')!;
+  const hatGeo = vi.spyOn((hat.children[0] as THREE.Mesh).geometry, 'dispose');
+  patch(handle('new-handle', 'hat', { Size: [1, 1, 1], Color: [0, 1, 0] }));
+  const swapped = npc1.group.getObjectByName('AccessoryHandle:hat')!;
+  expect(swapped).toBeDefined();
+  expect(swapped).not.toBe(hat);
+  expect(hat.parent).toBeNull();
+  expect(hatGeo).toHaveBeenCalledTimes(1);
+  expect(standard(swapped.children[0] as THREE.Mesh).color.g).toBe(1);
+  const swappedGeo = vi.spyOn((swapped.children[0] as THREE.Mesh).geometry, 'dispose');
+  patch(handle('hat-handle', 'game/workspace', {
+    Size: [1.45, 0.32, 1.35], Color: [1, 0, 0],
+    CFrame: { position: [5, 3, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+  }));
+  expect(npc1.group.getObjectByName('AccessoryHandle:hat')).toBe(swapped);
+  expect(swappedGeo).not.toHaveBeenCalled();
+  patch(handle('hat-handle', 'game/workspace', { Color: [1, 0, 0] }, ['Color']));
+  expect(standard(swapped.children[0] as THREE.Mesh).color.g).toBe(1);
+  expect(standard(swapped.children[0] as THREE.Mesh).color.r).toBe(0);
+  // Handle kedua props-saja (Parent tidak berubah) bukan pemilik
+  // dan tidak menggantikan; snapshot parent basi pemilik terkini
+  // juga tidak memindahkan kepemilikan.
+  patch(handle('sneaky-handle', 'hat', { Size: [9, 9, 9], Color: [1, 0, 0] }, ['Color']));
+  expect(npc1.group.getObjectByName('AccessoryHandle:hat')).toBe(swapped);
+  expect(swappedGeo).not.toHaveBeenCalled();
+  patch(handle('new-handle', 'accP2', { Color: [0, 0, 1] }, ['Color']));
+  expect(npc1.group.getObjectByName('AccessoryHandle:hat')).toBe(swapped);
+  expect(standard(swapped.children[0] as THREE.Mesh).color.b).toBe(1);
+  expect(holders('AccessoryHandle:accP2')).toEqual([]);
+  disposeScene(built.scene);
+  expect(hatGeo).toHaveBeenCalledTimes(1);
+  expect(p2Geo).toHaveBeenCalledTimes(1);
+});
+
+it('mesh aksesori tertunda: Handle pindah/teardown membatalkan race ready, publish terlambat dibuang tepat sekali (Dot PR65 loop4)', async () => {
+  const build = () => {
+    let resolveMesh!: (obj: THREE.Object3D) => void;
+    const built = buildScene(bundle(), {
+      loadDecalImage: async () => new THREE.Texture(),
+      loadMeshObject: () => new Promise<THREE.Object3D>((resolve) => { resolveMesh = resolve; }),
+    });
+    return { built, resolveMesh: (obj: THREE.Object3D) => resolveMesh(obj) };
+  };
+  const lateMesh = () => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.3, 0.5),
+      new THREE.MeshStandardMaterial());
+    return { mesh, geo: vi.spyOn(mesh.geometry, 'dispose') };
+  };
+  // Handle MeshPart sendiri pindah ke pending tujuan selama load:
+  // ready resolve tanpa menunggu loader, bucket ter-account
+  // fallback tepat sekali, mesh terlambat tidak dipublish ke
+  // pemilik lama maupun tujuan dan di-dispose tepat sekali.
+  {
+    const { built, resolveMesh } = build();
+    await flush();
+    const npc1 = rigOf(built.objectsById.get('npc1Torso')!)!;
+    const npc2 = rigOf(built.objectsById.get('npc2Torso')!)!;
+    const patch = (...entries: DirtyEntry[]) => applyDirtyToScene(built.scene, built.objectsById, entries);
+    const box = npc1.group.getObjectByName('AccessoryHandle:backpack')!;
+    const boxGeo = vi.spyOn((box.children[0] as THREE.Mesh).geometry, 'dispose');
+    patch(dirty('accDest', 'Accessory', 'npc2', { AccessoryType: 'Back' }));
+    patch({ ...dirty('back-handle', 'MeshPart', 'accDest',
+      { Size: [0.9, 1.3, 0.5], Color: [0, 1, 0] }, false, ['Parent']), name: 'Handle' });
+    expect(npc1.group.getObjectByName('AccessoryHandle:backpack')).toBeUndefined();
+    expect(boxGeo).toHaveBeenCalledTimes(1);
+    const dest = npc2.group.getObjectByName('AccessoryHandle:accDest')!;
+    expect(dest).toBeDefined();
+    await built.ready;
+    expect(built.report.rendered + built.report.fallback + built.report.nonRendered)
+      .toBe(built.report.total);
+    const { mesh, geo } = lateMesh();
+    resolveMesh(mesh);
+    await flush();
+    expect(mesh.parent).toBeNull();
+    expect(dest.children).not.toContain(mesh);
+    expect(geo).toHaveBeenCalledTimes(1);
+    expect(built.report.rendered + built.report.fallback + built.report.nonRendered)
+      .toBe(built.report.total);
+    disposeScene(built.scene);
+    expect(geo).toHaveBeenCalledTimes(1);
+    expect(boxGeo).toHaveBeenCalledTimes(1);
+  }
+  // Teardown scene dispose sebelum loader settle: ready tidak
+  // memblokir, hasil terlambat di-dispose tepat sekali.
+  {
+    const { built, resolveMesh } = build();
+    await flush();
+    disposeScene(built.scene);
+    await built.ready;
+    expect(built.report.rendered + built.report.fallback + built.report.nonRendered)
+      .toBe(built.report.total);
+    const { mesh, geo } = lateMesh();
+    resolveMesh(mesh);
+    await flush();
+    expect(mesh.parent).toBeNull();
+    expect(geo).toHaveBeenCalledTimes(1);
+    await built.ready;
+  }
+  // Teardown Accessory destroy sebelum loader settle: sama —
+  // ready bebas loader, publish terlambat dibuang tepat sekali.
+  {
+    const { built, resolveMesh } = build();
+    await flush();
+    const npc1 = rigOf(built.objectsById.get('npc1Torso')!)!;
+    applyDirtyToScene(built.scene, built.objectsById,
+      [dirty('backpack', 'Accessory', 'npc1', {}, true)]);
+    expect(npc1.group.getObjectByName('AccessoryHandle:backpack')).toBeUndefined();
+    await built.ready;
+    expect(built.report.rendered + built.report.fallback + built.report.nonRendered)
+      .toBe(built.report.total);
+    const { mesh, geo } = lateMesh();
+    resolveMesh(mesh);
+    await flush();
+    expect(mesh.parent).toBeNull();
+    expect(geo).toHaveBeenCalledTimes(1);
+    disposeScene(built.scene);
+    expect(geo).toHaveBeenCalledTimes(1);
+  }
+});

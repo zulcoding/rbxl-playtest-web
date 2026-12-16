@@ -32,7 +32,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   snapshot penuh walau hanya Parent yang berubah lalu partial
   berikutnya merge per-key, dan loader awal yang dibatalkan dan
   mengabaikan AbortSignal tidak memblokir `ready` (hasil
-  terlambatnya tetap di-dispose) (Dot PR65 loop3).
+  terlambatnya tetap di-dispose) (Dot PR65 loop3). Handle yang
+  Parent-nya sendiri pindah keluar Accessory membersihkan pemilik
+  lama attached/pending tepat sekali (satu pemilik, satu holder;
+  tujuan pending memasang holder tunggalnya, tujuan attached
+  menggantikan Handle lamanya, detach ke Workspace menjadi part
+  generik sekali, Accessory lama menerima pengganti tanpa
+  menghidupkan Handle yang pergi, publish mesh tertunda
+  terinvalidasi), dan teardown (scene dispose, Accessory/Handle
+  destroy, Handle pindah/tergantikan) membatalkan race job mesh
+  aksesori di `ready` dengan bucket fallback ter-account tepat
+  sekali dan hasil terlambat di-dispose tanpa dipublish (Dot
+  PR65 loop4).
 
 - Material prosedural mengulang pola per stud pada muka besar tanpa menambah
   draw call; decal mengikuti lighting, fog dan bayangan scene. Capture

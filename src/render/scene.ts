@@ -272,11 +272,20 @@ export interface BuiltScene {
   report: RenderReport;
   /**
    * Snapshot job asinkron yang sedang berjalan SAAT properti ini
-   * diakses: job awal bundle plus job pengganti pakaian runtime
-   * (template berubah / reparent / entri baru) yang sudah dimulai
-   * sebelum akses. Job yang dimulai SESUDAH akses tidak ikut —
-   * capture yang benar: flush dirty dulu, akses `ready`, await,
-   * baru capture (Dot PR65 loop2).
+   * diakses: job awal bundle (termasuk mesh Handle aksesori
+   * authored) plus job pengganti pakaian runtime (template
+   * berubah / reparent / entri baru) yang sudah dimulai sebelum
+   * akses. Job yang dimulai SESUDAH akses tidak ikut — capture
+   * yang benar: flush dirty dulu, akses `ready`, await, baru
+   * capture (Dot PR65 loop2). Teardown membatalkan race job yang
+   * hasilnya pasti dibuang — loader pakaian/wajah awal yang
+   * di-abort (loop3) dan mesh aksesori saat scene dispose,
+   * Accessory/Handle destroy, Handle pindah keluar atau
+   * tergantikan (loop4) — jadi `ready` resolve tanpa menunggu
+   * loader yang tidak pernah settle, bucket report ter-account
+   * tepat sekali, dan hasil terlambat tetap di-dispose tanpa
+   * dipublish. Pindah Parent Accessory saja tidak membatalkan
+   * mesh-nya: mesh mengikuti rig tujuan / tersimpan (loop2).
    */
   ready: Promise<void>;
   bounds: THREE.Box3;
@@ -847,17 +856,46 @@ interface AccessoryEntry {
   /** Keadaan dirty terakhir Handle; publish mesh tertunda memakainya. */
   currentSize: THREE.Vector3;
   color: [number, number, number] | null; transparency: number;
+  /**
+   * Batalkan race job mesh authored (loop4): teardown (scene
+   * dispose, Accessory/Handle destroy, Handle pindah keluar,
+   * Handle tergantikan) menyelesaikan job yang terlihat `ready`
+   * walau loader tidak pernah settle, meng-account bucket
+   * fallback tepat sekali; hasil terlambat tetap di-dispose dan
+   * tidak pernah dipublish. Pindah Parent Accessory saja TIDAK
+   * membatalkan — mesh mengikuti rig tujuan / tersimpan (loop2).
+   */
+  cancelMeshJob?: (() => void) | undefined;
 }
 /** Accessory runtime yang Handle-nya belum (atau sudah tapi detach) terpasang. */
 interface PendingAccessory {
   rig: CharacterRig | null; type: string | undefined; parentId: string | null;
   handle: { id: string; props: DirtyEntry['props'] } | null;
+  /**
+   * Spec attach yang dipertahankan saat Handle attached pergi /
+   * hancur / tergantikan (loop4): target/offset/rotasi authored
+   * tetap dipakai Handle pengganti atau Handle yang kembali,
+   * sedangkan Size/Color/Transparency datang dari snapshot
+   * Handle yang masuk.
+   */
+  spec?: AccessoryHandleSpec | undefined;
 }
 interface SceneAvatarAssets {
   urls: Map<string, string>; load: LoadDecalImage; rigs: Map<string, CharacterRig>;
   garments: Map<string, GarmentEntry>; faces: Map<string, CharacterRig>;
   accessories: Map<string, AccessoryEntry>;
   pendingAccessories: Map<string, PendingAccessory>;
+  /**
+   * Kepemilikan Handle (Dot PR65 loop4): handleId -> accessoryId
+   * pemilik tunggalnya, attached maupun pending. Handle yang
+   * Parent-nya sendiri pindah keluar Accessory membersihkan
+   * pemilik lama (holder attached di-dispose tepat sekali /
+   * snapshot pending dihapus) sebelum pemilik tujuan dicatat,
+   * jadi tidak pernah ada dua holder untuk satu Handle dan
+   * pemilik lama tidak bisa menghidupkannya lagi. Handle tanpa
+   * pemilik adalah part biasa (proxy generik di Workspace).
+   */
+  handleOwners: Map<string, string>;
   /** Job load pakaian yang sedang berjalan; snapshot `ready` mengambilnya. */
   pendingJobs: Set<Promise<unknown>>;
   nextGarmentSeq: number;
@@ -1045,12 +1083,118 @@ function destroyAccessory(
   assets: SceneAvatarAssets, state: AccessoryEntry,
   objectsById: Map<string, THREE.Object3D>,
 ): void {
+  // Teardown membatalkan race mesh (loop4): ready tidak menunggu
+  // loader yang hasilnya pasti dibuang.
+  state.cancelMeshJob?.(); state.cancelMeshJob = undefined;
   if (state.attached) state.rig.removeAccessory(state.id);
   else disposeAccessoryHolder(state.holder);
   if (state.loadedMesh) disposeAccessoryHolder(state.loadedMesh);
   state.loadedMesh = null; state.attached = false;
   assets.accessories.delete(state.id);
-  objectsById.delete(state.id); objectsById.delete(state.handleId);
+  if (assets.handleOwners.get(state.handleId) === state.id) {
+    assets.handleOwners.delete(state.handleId);
+  }
+  if (objectsById.get(state.id)?.userData.clothingEntry === state) {
+    objectsById.delete(state.id);
+  }
+  if (objectsById.get(state.handleId)?.userData.clothingEntry === state) {
+    objectsById.delete(state.handleId);
+  }
+}
+/**
+ * Lepas proxy generik Handle tanpa pemilik (part Workspace biasa)
+ * saat Handle masuk ke Accessory (loop4): satu Handle hanya boleh
+ * tampil sekali — sebagai holder aksesori ATAU proxy generik,
+ * tidak dua-duanya. Dummy aksesori/pending bukan proxy generik.
+ */
+function removeGenericHandleProxy(
+  objectsById: Map<string, THREE.Object3D>, handleId: string,
+): void {
+  const obj = objectsById.get(handleId);
+  if (!obj || obj.userData.clothingEntry || obj.userData.pendingAccessory) return;
+  severInstancedRef(obj);
+  obj.removeFromParent();
+  disposeScene(obj);
+  objectsById.delete(handleId);
+}
+/**
+ * Handle attached pergi/hancur/tergantikan (loop4): holder +
+ * mesh simpanan di-dispose tepat sekali, job mesh tertunda
+ * dibatalkan (publish terlambat terinvalidasi), kepemilikan
+ * dibersihkan, dan Accessory menjadi pending tanpa Handle —
+ * spec attach dipertahankan supaya Handle pengganti / yang
+ * kembali menempel persis, tapi Accessory ini tidak lagi bisa
+ * menghidupkan Handle yang sudah pergi.
+ */
+function clearAttachedHandle(
+  assets: SceneAvatarAssets, state: AccessoryEntry,
+  objectsById: Map<string, THREE.Object3D>,
+): PendingAccessory {
+  state.cancelMeshJob?.(); state.cancelMeshJob = undefined;
+  if (state.attached) state.rig.removeAccessory(state.id);
+  else disposeAccessoryHolder(state.holder);
+  if (state.loadedMesh) disposeAccessoryHolder(state.loadedMesh);
+  state.loadedMesh = null; state.attached = false;
+  assets.accessories.delete(state.id);
+  if (assets.handleOwners.get(state.handleId) === state.id) {
+    assets.handleOwners.delete(state.handleId);
+  }
+  if (objectsById.get(state.handleId)?.userData.clothingEntry === state) {
+    objectsById.delete(state.handleId);
+  }
+  const rig = state.parentId ? assets.rigs.get(state.parentId) : undefined;
+  const pending: PendingAccessory = {
+    rig: rig && !rig.disposed ? rig : null,
+    type: undefined, parentId: state.parentId, handle: null, spec: state.spec,
+  };
+  assets.pendingAccessories.set(state.id, pending);
+  const dummy = new THREE.Object3D();
+  dummy.userData.pendingAccessory = pending;
+  objectsById.set(state.id, dummy);
+  return pending;
+}
+/**
+ * Bersihkan kepemilikan Handle dari pemilik lamanya, attached
+ * maupun pending (loop4); Accessory pemilik lama tetap hidup
+ * sebagai pending tanpa Handle.
+ */
+function clearHandleOwnership(
+  assets: SceneAvatarAssets, handleId: string, ownerId: string,
+  objectsById: Map<string, THREE.Object3D>,
+): void {
+  const state = assets.accessories.get(ownerId);
+  if (state && state.handleId === handleId) {
+    clearAttachedHandle(assets, state, objectsById);
+    return;
+  }
+  const pending = assets.pendingAccessories.get(ownerId);
+  if (pending?.handle?.id === handleId) pending.handle = null;
+  if (assets.handleOwners.get(handleId) === ownerId) {
+    assets.handleOwners.delete(handleId);
+  }
+  const dummy = objectsById.get(handleId);
+  if (dummy?.userData.clothingEntry) objectsById.delete(handleId);
+}
+/**
+ * Catat Handle sebagai milik pending accessory tujuan (loop4).
+ * Seed pertama / Handle pengganti memakai snapshot penuh walau
+ * `changed` hanya Parent (loop3); entry berikutnya dari Handle
+ * yang sama merge per-key yang benar-benar berubah.
+ */
+function seedPendingHandle(
+  assets: SceneAvatarAssets, accessoryId: string, pending: PendingAccessory,
+  entry: DirtyEntry, objectsById: Map<string, THREE.Object3D>,
+): void {
+  removeGenericHandleProxy(objectsById, entry.id);
+  const seeded = pending.handle?.id !== entry.id;
+  const props = seeded ? {} : pending.handle!.props;
+  if (seeded || !entry.changed) Object.assign(props, entry.props);
+  else for (const key of entry.changed) {
+    if (key in entry.props) (props as Record<string, unknown>)[key] =
+      (entry.props as Record<string, unknown>)[key];
+  }
+  pending.handle = { id: entry.id, props };
+  assets.handleOwners.set(entry.id, accessoryId);
 }
 /** Pasang pending accessory yang rig + Handle-nya sudah diketahui. */
 function attachPendingAccessory(
@@ -1060,20 +1204,30 @@ function attachPendingAccessory(
   const { rig, handle } = pending;
   if (!rig || rig.disposed || !handle) return false;
   const size = new THREE.Vector3(...(handle.props.Size ?? [1, 1, 1]));
-  const target = /neck|shoulder|front|back|waist/i.test(pending.type ?? '') ? 'Torso' : 'Head';
+  // Spec yang dipertahankan (Handle sebelumnya pergi) menang atas
+  // tebakan AccessoryType; Size/Color/Transparency tetap dari
+  // snapshot Handle yang masuk.
+  const kept = pending.spec;
+  const target = kept?.target
+    ?? (/neck|shoulder|front|back|waist/i.test(pending.type ?? '') ? 'Torso' : 'Head');
   const color = handle.props.Color
     ? new THREE.Color().setRGB(...handle.props.Color, THREE.SRGBColorSpace)
+    : kept ? new THREE.Color(kept.color)
     : new THREE.Color(0xc4281c);
+  const transparency = handle.props.Transparency ?? kept?.transparency;
   const spec: AccessoryHandleSpec = { id, target, size, color,
-    offset: target === 'Head' ? new THREE.Vector3(0, 1.05, 0) : new THREE.Vector3(0, 0, -0.65),
-    ...(handle.props.Transparency === undefined ? {} : { transparency: handle.props.Transparency }) };
+    offset: kept ? kept.offset.clone()
+      : target === 'Head' ? new THREE.Vector3(0, 1.05, 0) : new THREE.Vector3(0, 0, -0.65),
+    ...(kept?.rotation ? { rotation: kept.rotation.clone() } : {}),
+    ...(transparency === undefined ? {} : { transparency }) };
   const state: AccessoryEntry = { rig, id, holder: rig.addAccessory(spec), size,
     handleId: handle.id, parentId: pending.parentId, attached: true, spec, loadedMesh: null,
     currentSize: size.clone(),
     color: handle.props.Color ? [...handle.props.Color] : null,
-    transparency: handle.props.Transparency ?? 0 };
+    transparency: transparency ?? 0 };
   assets.pendingAccessories.delete(id);
   assets.accessories.set(id, state);
+  assets.handleOwners.set(handle.id, id);
   for (const key of [id, handle.id]) {
     const dummy = new THREE.Object3D();
     dummy.userData.clothingEntry = state; dummy.userData.rigAccessoryMesh = state.holder;
@@ -1185,7 +1339,8 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   }
   const avatarAssets: SceneAvatarAssets = { urls: avatarUrls, load: options.loadDecalImage ?? loadDecalImage,
     rigs: new Map(), garments: new Map(), faces: new Map(),
-    accessories: new Map(), pendingAccessories: new Map(), pendingJobs: new Set(),
+    accessories: new Map(), pendingAccessories: new Map(), handleOwners: new Map(),
+    pendingJobs: new Set(),
     nextGarmentSeq: 0 };
   scene.userData.avatarAssets = avatarAssets;
   const avatarHandled = new Set<string>();
@@ -1252,6 +1407,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         parentId: character.modelId, attached: true, spec, loadedMesh: null,
         currentSize: spec.size.clone(), color: null, transparency: spec.transparency ?? 0 };
       avatarAssets.accessories.set(inst.id, state);
+      avatarAssets.handleOwners.set(handle.id, inst.id);
       for (const id of [inst.id, handle.id]) {
         const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = state;
         dummy.userData.rigAccessoryMesh = state.holder; objectsById.set(id, dummy);
@@ -1263,34 +1419,70 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         const asset = assetsById.get(getString(handle, 'MeshId') ?? '');
         const url = asset && avatarUrls.get(asset.assetId);
         if (!asset || !url) { warn('accessory-placeholder', handle.id, 'Mesh lokal tidak tersedia; tidak mengambil aset cloud'); account(true); }
-        else meshJobs.push(Promise.resolve().then(() => (options.loadMeshObject ?? defaultLoadMesh)(url, asset)).then((mesh) => {
-          // Publish mengikuti kepemilikan TERKINI (Dot PR65 loop2):
-          // pindah A->B selama load memasang mesh di B; detach ke
-          // Workspace menyimpan mesh untuk reattach; destroy/scene
-          // dispose membuangnya. Rig authored lama tidak dipakai lagi.
-          if (avatarAssets.accessories.get(inst.id) !== state
-            || state.rig.disposed || scene.userData.roplayDisposed) {
-            disposeScene(mesh); account(true); return;
-          }
-          const tris = triangleCount(mesh);
-          if (tris > MESH_TRIANGLE_BUDGET) { disposeScene(mesh); throw new Error('Budget segitiga terlampaui'); }
-          // Publish memakai keadaan dirty TERAKHIR selama mesh
-          // dimuat, bukan spec authored (Dot PR65): Color,
-          // Transparency, dan skala dari Size terakhir.
-          const tint = materialForInstance(handle).material;
-          if (state.color) tint.color.setRGB(...state.color, THREE.SRGBColorSpace);
-          fitMeshToSize(mesh, spec.size, tint, true);
-          report.localMeshesLoaded++; report.localMeshTriangles += tris;
-          if (state.attached) {
-            installAccessoryMesh(state, mesh, objectsById);
-            account(false);
-          } else {
-            // Belum tampil saat settle: bucket authored fallback,
-            // mesh disimpan entri dan dipasang saat reattach.
-            state.loadedMesh = mesh;
-            account(true);
-          }
-        }).catch(() => { warn('accessory-load-failed', handle.id, 'Mesh aksesori lokal gagal dimuat; memakai kotak'); account(true); }));
+        else {
+          // Race pembatalan mesh aksesori (Dot PR65 loop4, P3):
+          // job ini ikut `ready`, tapi teardown — scene dispose,
+          // Accessory/Handle destroy, Handle pindah keluar atau
+          // tergantikan — menyelesaikannya sekarang walau loader
+          // tidak pernah settle, dengan bucket fallback ter-account
+          // tepat sekali supaya total report lengkap saat `ready`
+          // resolve. Hasil terlambat loader tetap di-dispose di
+          // handler bawah dan tidak di-account / dipublish lagi.
+          // Pindah Parent Accessory saja tidak membatalkan (loop2).
+          let accounted = false;
+          const accountOnce = (fallback: boolean) => {
+            if (accounted) return;
+            accounted = true; account(fallback);
+          };
+          let cancelled = false;
+          let cancel!: () => void;
+          const cancelledJob = new Promise<void>((resolve) => { cancel = resolve; });
+          state.cancelMeshJob = () => {
+            if (cancelled) return;
+            cancelled = true;
+            accountOnce(true);
+            cancel();
+          };
+          const loadJob = Promise.resolve().then(() => (options.loadMeshObject ?? defaultLoadMesh)(url, asset)).then((mesh) => {
+            // Publish mengikuti kepemilikan TERKINI (Dot PR65 loop2):
+            // pindah A->B selama load memasang mesh di B; detach ke
+            // Workspace menyimpan mesh untuk reattach; destroy/scene
+            // dispose membuangnya. Rig authored lama tidak dipakai lagi.
+            // Handle yang sendiri pindah keluar/tergantikan (loop4)
+            // menginvalidasi publish ini persis sama.
+            if (cancelled || avatarAssets.accessories.get(inst.id) !== state
+              || avatarAssets.handleOwners.get(handle.id) !== inst.id
+              || state.rig.disposed || scene.userData.roplayDisposed) {
+              disposeScene(mesh); accountOnce(true); return;
+            }
+            const tris = triangleCount(mesh);
+            if (tris > MESH_TRIANGLE_BUDGET) { disposeScene(mesh); throw new Error('Budget segitiga terlampaui'); }
+            // Publish memakai keadaan dirty TERAKHIR selama mesh
+            // dimuat, bukan spec authored (Dot PR65): Color,
+            // Transparency, dan skala dari Size terakhir.
+            const tint = materialForInstance(handle).material;
+            if (state.color) tint.color.setRGB(...state.color, THREE.SRGBColorSpace);
+            fitMeshToSize(mesh, spec.size, tint, true);
+            report.localMeshesLoaded++; report.localMeshTriangles += tris;
+            if (state.attached) {
+              installAccessoryMesh(state, mesh, objectsById);
+              accountOnce(false);
+            } else {
+              // Belum tampil saat settle: bucket authored fallback,
+              // mesh disimpan entri dan dipasang saat reattach.
+              state.loadedMesh = mesh;
+              accountOnce(true);
+            }
+          }).catch(() => {
+            // Penolakan terlambat sesudah teardown sudah
+            // ter-account fallback saat pembatalan; jangan warn /
+            // account kedua kali.
+            if (cancelled) { accountOnce(true); return; }
+            warn('accessory-load-failed', handle.id, 'Mesh aksesori lokal gagal dimuat; memakai kotak');
+            accountOnce(true);
+          });
+          meshJobs.push(Promise.race([loadJob, cancelledJob]));
+        }
       } else account(false);
     }
   }
@@ -2021,11 +2213,16 @@ export function disposeScene(root: THREE.Object3D): void {
   // Holder aksesori detach + mesh simpanan tidak terjangkau
   // traversal scene; yang terpasang dilepas rig.dispose di bawah.
   for (const state of avatarAssets?.accessories.values() ?? []) {
+    // Teardown membatalkan race mesh aksesori (loop4): `ready`
+    // resolve tanpa menunggu loader, bucket fallback ter-account
+    // tepat sekali, hasil terlambat di-dispose handler load-nya.
+    state.cancelMeshJob?.(); state.cancelMeshJob = undefined;
     if (!state.attached) disposeAccessoryHolder(state.holder);
     if (state.loadedMesh) disposeAccessoryHolder(state.loadedMesh);
     state.loadedMesh = null;
   }
   avatarAssets?.pendingAccessories.clear();
+  avatarAssets?.handleOwners.clear();
   // Lepas rig lebih dulu; texture pakaian dapat dibagi antar anggota.
   const rigs: THREE.Object3D[] = [];
   root.traverse((obj) => { if (rigOf(obj)) rigs.push(obj); });
@@ -2551,6 +2748,13 @@ export function applyDirtyToScene(
         const existing = assets.pendingAccessories.get(entry.id);
         if (entry.destroyed) {
           if (existing) {
+            // Kepemilikan Handle pending ikut dibersihkan (loop4):
+            // Handle yang selamat tidak menempel lagi ke Accessory
+            // yang sudah hancur.
+            if (existing.handle
+              && assets.handleOwners.get(existing.handle.id) === entry.id) {
+              assets.handleOwners.delete(existing.handle.id);
+            }
             assets.pendingAccessories.delete(entry.id);
             objectsById.delete(entry.id);
             applied++;
@@ -2577,60 +2781,112 @@ export function applyDirtyToScene(
         attachPendingAccessory(assets, entry.id, pending, objectsById);
         applied++; continue;
       }
-      const pendingAccessory = assets && entry.parentId
-        ? assets.pendingAccessories.get(entry.parentId) : undefined;
-      if (pendingAccessory && !entry.characterPart && entry.name === 'Handle'
+      // Handle sendiri (Dot PR65 loop4): kepemilikan tunggal
+      // dilacak di handleOwners. Parent Handle yang benar-benar
+      // berubah keluar Accessory pemiliknya membersihkan pemilik
+      // lama dulu — holder attached di-dispose tepat sekali dan
+      // Accessory lama jadi pending tanpa Handle, snapshot
+      // pending lama dihapus, job mesh tertunda dibatalkan —
+      // baru tujuan dicatat: pending tujuan memasang holder
+      // tunggalnya, attached tujuan menggantikan Handle lamanya
+      // (pengganti menang, yang tergantikan kehilangan pemilik),
+      // dan tujuan non-Accessory di Workspace merender Handle
+      // sebagai part biasa lewat jalur generik di bawah (di luar
+      // Workspace: tidak dirender). Entry props saja (Parent
+      // tidak berubah) selalu mengenai pemilik terkini; parentId
+      // snapshot basi tidak memindahkan kepemilikan, dan Handle
+      // kedua props-saja di Accessory yang sudah ber-Handle bukan
+      // pemilik. Destroy Handle membersihkan kepemilikan saja;
+      // Accessory-nya hidup sebagai pending untuk pengganti.
+      if (assets && !entry.characterPart
+        && (entry.name === 'Handle' || assets.handleOwners.has(entry.id))
         && MESH_CLASSES.has(entry.className)) {
-        if (entry.destroyed) {
-          if (pendingAccessory.handle?.id === entry.id) pendingAccessory.handle = null;
-        } else if (!pendingAccessory.handle || pendingAccessory.handle.id === entry.id) {
-          // Seed pertama Handle dari snapshot penuh (loop3), walau
-          // `changed` hanya Parent: Size/Color/Transparency
-          // nondefault di snapshot tidak boleh hilang jadi default.
-          // Entry berikutnya hanya menimpa key yang benar-benar
-          // berubah, snapshot basi key lain diabaikan.
-          const seeded = !pendingAccessory.handle;
-          const props = pendingAccessory.handle?.props ?? {};
-          if (seeded || !entry.changed) Object.assign(props, entry.props);
-          else for (const key of entry.changed) {
-            if (key in entry.props) (props as Record<string, unknown>)[key] =
-              (entry.props as Record<string, unknown>)[key];
-          }
-          pendingAccessory.handle = { id: entry.id, props };
-          attachPendingAccessory(assets!, entry.parentId!, pendingAccessory, objectsById);
+        const parentChanged = !entry.changed || entry.changed.includes('Parent');
+        if (parentChanged && !entry.destroyed) {
+          const registry = pointLightRegistry(scene);
+          const ancestryChanged = registry.parents.get(entry.id) !== entry.parentId;
+          registry.parents.set(entry.id, entry.parentId);
+          if (ancestryChanged && registry.lights.size > 0) syncPointLights(scene, objectsById);
         }
-        applied++; continue;
-      }
-      const accessory = objectsById.get(entry.id)?.userData.clothingEntry as AccessoryEntry | undefined;
-      if (accessory?.holder) {
+        let ownerId = assets.handleOwners.get(entry.id);
+        if (ownerId
+          && assets.accessories.get(ownerId)?.handleId !== entry.id
+          && assets.pendingAccessories.get(ownerId)?.handle?.id !== entry.id) {
+          assets.handleOwners.delete(entry.id);
+          ownerId = undefined;
+        }
         if (entry.destroyed) {
-          destroyAccessory(assets!, accessory, objectsById);
-        } else if (entry.id === accessory.handleId) {
-          const changed = (key: string) => !entry.changed || entry.changed.includes(key);
-          const { Size, Color, Transparency } = entry.props;
-          // Catat keadaan terakhir untuk publish mesh tertunda.
-          if (Size && changed('Size')) {
-            accessory.currentSize.set(Size[0], Size[1], Size[2]);
-            accessory.holder.scale.set(
-              Size[0] / Math.max(0.01, accessory.size.x), Size[1] / Math.max(0.01, accessory.size.y), Size[2] / Math.max(0.01, accessory.size.z));
+          if (ownerId) {
+            clearHandleOwnership(assets, entry.id, ownerId, objectsById);
+            applied++; continue;
           }
-          if (Color && changed('Color')) accessory.color = [...Color];
-          if (Transparency !== undefined && changed('Transparency')) {
-            accessory.transparency = Transparency;
-          }
-          accessory.holder.traverse((obj) => {
-            if (!(obj instanceof THREE.Mesh)) return;
-            for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
-              if (Color && changed('Color') && mat instanceof THREE.MeshStandardMaterial) mat.color.setRGB(...Color, THREE.SRGBColorSpace);
-              if (Transparency !== undefined && changed('Transparency')) {
-                mat.opacity = 1 - THREE.MathUtils.clamp(Transparency, 0, 1);
-                mat.transparent = mat.opacity < 1; mat.depthWrite = !mat.transparent; mat.needsUpdate = true;
-              }
+          // Handle tanpa pemilik: destroy proxy generik di bawah.
+        } else if (ownerId && (!parentChanged || entry.parentId === ownerId)) {
+          const accessory = assets.accessories.get(ownerId);
+          if (accessory) {
+            const changed = (key: string) => !entry.changed || entry.changed.includes(key);
+            const { Size, Color, Transparency } = entry.props;
+            // Catat keadaan terakhir untuk publish mesh tertunda.
+            if (Size && changed('Size')) {
+              accessory.currentSize.set(Size[0], Size[1], Size[2]);
+              accessory.holder.scale.set(
+                Size[0] / Math.max(0.01, accessory.size.x), Size[1] / Math.max(0.01, accessory.size.y), Size[2] / Math.max(0.01, accessory.size.z));
             }
-          });
+            if (Color && changed('Color')) accessory.color = [...Color];
+            if (Transparency !== undefined && changed('Transparency')) {
+              accessory.transparency = Transparency;
+            }
+            accessory.holder.traverse((obj) => {
+              if (!(obj instanceof THREE.Mesh)) return;
+              for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
+                if (Color && changed('Color') && mat instanceof THREE.MeshStandardMaterial) mat.color.setRGB(...Color, THREE.SRGBColorSpace);
+                if (Transparency !== undefined && changed('Transparency')) {
+                  mat.opacity = 1 - THREE.MathUtils.clamp(Transparency, 0, 1);
+                  mat.transparent = mat.opacity < 1; mat.depthWrite = !mat.transparent; mat.needsUpdate = true;
+                }
+              }
+            });
+          } else {
+            const pending = assets.pendingAccessories.get(ownerId)!;
+            seedPendingHandle(assets, ownerId, pending, entry, objectsById);
+            attachPendingAccessory(assets, ownerId, pending, objectsById);
+          }
+          applied++; continue;
+        } else {
+          const destId = entry.parentId;
+          const destState = destId ? assets.accessories.get(destId) : undefined;
+          const destPending = destId ? assets.pendingAccessories.get(destId) : undefined;
+          if (destId && (destState || destPending)) {
+            const destHandleId = destState?.handleId ?? destPending?.handle?.id;
+            if (!parentChanged && destHandleId && destHandleId !== entry.id) {
+              applied++; continue;
+            }
+            if (ownerId && ownerId !== destId) {
+              clearHandleOwnership(assets, entry.id, ownerId, objectsById);
+            }
+            let pending = destPending;
+            if (destState) {
+              // Penggantian di tujuan attached: Handle lama
+              // tujuan kehilangan pemilik, holder-nya di-dispose
+              // tepat sekali, spec attach dipertahankan.
+              pending = clearAttachedHandle(assets, destState, objectsById);
+            } else if (pending?.handle && pending.handle.id !== entry.id) {
+              if (assets.handleOwners.get(pending.handle.id) === destId) {
+                assets.handleOwners.delete(pending.handle.id);
+              }
+              pending.handle = null;
+            }
+            seedPendingHandle(assets, destId, pending!, entry, objectsById);
+            attachPendingAccessory(assets, destId, pending!, objectsById);
+            applied++; continue;
+          }
+          if (ownerId) {
+            clearHandleOwnership(assets, entry.id, ownerId, objectsById);
+            if (!entry.inWorkspace) { applied++; continue; }
+            // Pindah ke Workspace/non-Accessory: jatuh ke jalur
+            // generik sebagai part biasa, satu-satunya tampilan.
+          }
         }
-        applied++;
-        continue;
       }
       const changed = entry.changed ? new Set(entry.changed) : null;
       const registry = pointLightRegistry(scene);
