@@ -41,7 +41,10 @@ const MAX_BUNDLE_BYTES = 64 * 1024 * 1024;
 // Porsi maksimum sisa budget capture untuk discovery alias
 // (cek entri remote bernama persis alias): sisanya direservasi
 // render supaya health lambat tidak menelan deadline total
-// (Dot PR74 loop3 P2).
+// (Dot PR74 loop3 P2). Loop4: lewat sub-deadline itu identitas
+// AMBIGU — alias lokal dunia lain tidak lagi dilayani diam-diam
+// hanya karena health lambat; caller wajib pin expectedBundleId
+// atau opt-in allowAliasSubstitution.
 const ALIAS_DISCOVERY_BUDGET_FRACTION = 0.25;
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -315,6 +318,40 @@ function strictArgs(args, allowed) {
     }
   }
   return args;
+}
+// Pin identitas caller (Dot PR74 loop4 P2): expectedBundleId
+// dari list_places/get_context harus cocok persis dengan bundle
+// yang benar-benar dibaca/dirender, atau operasi gagal eksplisit
+// tanpa gambar pengganti. allowAliasSubstitution adalah satu-
+// satunya opt-in melayani alias lokal (dunia kanonik berbeda)
+// saat entri remote bernama persis alias tidak dapat dipastikan
+// (health timeout/gagal/malformed).
+const identitySchema = {
+  expectedBundleId: { type: 'string', minLength: 1, maxLength: 128 },
+  allowAliasSubstitution: { type: 'boolean' },
+};
+function identityOptions(args, normalized = false) {
+  let { expectedBundleId, allowAliasSubstitution } = args ?? {};
+  // Bentuk ternormalisasi internal memakai null/false; dari
+  // caller MCP, null eksplisit tetap ditolak di bawah.
+  if (normalized && expectedBundleId === null) {
+    expectedBundleId = undefined;
+  }
+  if (expectedBundleId !== undefined
+    && (typeof expectedBundleId !== 'string'
+      || !expectedBundleId.trim() || expectedBundleId.length > 128)) {
+    throw new McpToolError(
+      'expectedBundleId harus string 1..128 (pin dari '
+      + 'list_places/get_context)');
+  }
+  if (allowAliasSubstitution !== undefined
+    && typeof allowAliasSubstitution !== 'boolean') {
+    throw new McpToolError('allowAliasSubstitution harus boolean');
+  }
+  return {
+    expectedBundleId: expectedBundleId ?? null,
+    allowAliasSubstitution: allowAliasSubstitution === true,
+  };
 }
 function slug(v, fallback = 'shot') {
   const s = String(v ?? '').toLowerCase()
@@ -1411,7 +1448,10 @@ export const TOOL_DEFINITIONS = [
     name: 'list_places',
     title: 'List RoPlay places',
     description: 'Place/bundle yang dikonfigurasi operator + hash, '
-      + 'jumlah instance, preset kamera/POI, status warm/cold.',
+      + 'jumlah instance, preset kamera/POI, status warm/cold. '
+      + 'bundleId di sini adalah pin untuk expectedBundleId '
+      + 'capture/batch; discoveryError non-null berarti daftar '
+      + 'remote belum terkonfirmasi (jangan anggap lengkap).',
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: { includePresets: { type: 'boolean' } },
@@ -1426,7 +1466,9 @@ export const TOOL_DEFINITIONS = [
       + 'preset kamera. Panggil pertama dalam loop on-demand.',
     inputSchema: {
       type: 'object', additionalProperties: false,
-      properties: { place: { type: 'string', maxLength: 64 } },
+      properties: {
+        place: { type: 'string', maxLength: 64 }, ...identitySchema,
+      },
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -1449,6 +1491,7 @@ export const TOOL_DEFINITIONS = [
         offset: { type: 'integer', minimum: 0, maximum: 100000 },
         includeBounds: { type: 'boolean' },
         includeProperties: { type: 'boolean' },
+        ...identitySchema,
       },
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -1466,6 +1509,7 @@ export const TOOL_DEFINITIONS = [
       properties: {
         place: { type: 'string', maxLength: 64 },
         runtime: { type: 'boolean' },
+        ...identitySchema,
       },
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -1474,7 +1518,11 @@ export const TOOL_DEFINITIONS = [
     name: 'capture',
     title: 'Capture one RoPlay screenshot',
     description: 'Screenshot WebP q80 800x450 (hiRes=1280x720) '
-      + 'dari warm tab. Kamera eksplisit atau targetPath '
+      + 'dari warm tab. expectedBundleId memaku identitas dari '
+      + 'list_places/get_context (mismatch = gagal, tanpa gambar '
+      + 'pengganti); alias ambigu timeout/gagal discovery juga '
+      + 'gagal kecuali allowAliasSubstitution=true. Kamera '
+      + 'eksplisit atau targetPath '
       + 'auto-framing azimuth/elevation/margin. Metadata kamera '
       + '+ overlap + error ikut sebagai teks terstruktur.',
     inputSchema: {
@@ -1483,6 +1531,7 @@ export const TOOL_DEFINITIONS = [
       properties: {
         place: { type: 'string', maxLength: 64 },
         hiRes: { type: 'boolean' },
+        ...identitySchema,
         ...shotSchema.properties,
       },
     },
@@ -1493,12 +1542,16 @@ export const TOOL_DEFINITIONS = [
     title: 'Capture contact sheet batch',
     description: 'Maks 9 shot per halaman menjadi SATU contact '
       + 'sheet WebP 3x3 + indeks JSON (tidak pernah 33 gambar). '
+      + 'expectedBundleId/allowAliasSubstitution sama seperti '
+      + 'capture: identitas mismatch/ambigu = gagal tanpa sheet '
+      + 'pengganti. '
       + 'page untuk halaman berikutnya dari daftar yang sama.',
     inputSchema: {
       type: 'object', additionalProperties: false,
       required: ['place', 'shots'],
       properties: {
         place: { type: 'string', maxLength: 64 },
+        ...identitySchema,
         ...layerSchema,
         shots: {
           type: 'array', minItems: 1, maxItems: 36, items: shotSchema,
@@ -1561,7 +1614,10 @@ export class RoPlayMcpService {
       try {
         const record = await this.loadBundleFile(
           bundleFileAlias, this.options.bundleFile);
-        bundleFileEntry = { place: record.place, source: 'bundle-file' };
+        bundleFileEntry = {
+          place: record.place, source: 'bundle-file',
+          bundleId: record.bundleId,
+        };
       } catch {
         if (PLACE_RE.test(bundleFileAlias)) {
           bundleFileEntry = {
@@ -1643,11 +1699,18 @@ export class RoPlayMcpService {
     // sisanya direservasi render — health lambat/hang tidak
     // lagi menghabiskan deadline capture sampai render
     // kelaparan, dan total tidak diperpanjang (Dot PR74
-    // loop3 P2). Entri remote persis hanya menang bila health
-    // menjawab dalam sub-deadline; lewat itu alias lokal
-    // dilayani (fallback loadPlace). Jalur non-render tetap
-    // deadline penuh: identitas persis tidak dikorbankan
-    // demi reserve yang tidak dipakai.
+    // loop3 P2). Loop4 P2: health yang melewati sub-deadline
+    // (atau gagal/malformed) membuat identitas AMBIGU — place
+    // yang sama tidak boleh merender dunia alias lokal hanya
+    // karena latensi, sementara health cepat merender entri
+    // remote persis. Tanpa pin expectedBundleId yang cocok
+    // dengan alias lokal atau opt-in allowAliasSubstitution,
+    // operasi gagal eksplisit ambigu/timeout tanpa gambar
+    // pengganti. Pin yang cocok dengan bundleId alias lokal
+    // adalah identitas eksplisit caller: discovery dilewati
+    // dan loadPlace tetap memverifikasi pin pada bundle yang
+    // benar-benar dibaca. Jalur non-render tetap deadline
+    // penuh sebelum menyatakan ambigu.
     const wantedAlias = !wantedLocal && options.wantedPlace
       ? [...places.values()].find(
         (p) => p.aliases?.includes(options.wantedPlace))
@@ -1655,8 +1718,11 @@ export class RoPlayMcpService {
     const wantedAliasUsable = wantedAlias
       && wantedAlias.source !== 'source-only'
       && (!wantedAlias.localInvalid || wantedAlias.dirFallbackPlace);
+    const aliasPinnedLocal = Boolean(wantedAliasUsable
+      && options.expectedBundleId
+      && wantedAlias.bundleId === options.expectedBundleId);
     let discoveryDeadline = deadline;
-    if (options.reserveRender && wantedAliasUsable) {
+    if (options.reserveRender && wantedAliasUsable && !aliasPinnedLocal) {
       const now = Date.now();
       const totalDeadline = deadline
         ?? now + this.options.captureTimeoutMs;
@@ -1666,46 +1732,67 @@ export class RoPlayMcpService {
         : now + Math.max(1, Math.floor(
           remainingMs * ALIAS_DISCOVERY_BUDGET_FRACTION));
     }
+    let discoveryError = null;
     if (this.options.serverUrl && !options.localOnly
-      && !wantedUsableLocal) {
+      && !wantedUsableLocal && !aliasPinnedLocal) {
       // Place yang diminta sudah tersedia sebagai bundle
-      // lokal: discovery remote dilewati seluruhnya supaya
-      // health remote yang hang tidak menghabiskan deadline
-      // capture place lokal (Sol review loop2 P2). Bundle
-      // lokal eksplisit menang atas discovery server untuk
-      // nama yang sama; source-only tetap butuh server.
-      // Health hang tidak boleh me-wedge MCP: timeout bounded
+      // lokal bernama persis (atau alias ter-pin bundleId-nya):
+      // discovery remote dilewati seluruhnya supaya health
+      // remote yang hang tidak menghabiskan deadline capture
+      // place lokal (Sol review loop2 P2). Bundle lokal
+      // eksplisit menang atas discovery server untuk nama
+      // yang sama; source-only tetap butuh server. Health
+      // hang tidak boleh me-wedge MCP: timeout bounded
       // deadline pemanggil / captureTimeoutMs (issue #69).
-      // Kegagalan lain (server mati/HTTP) degradasi ke place
-      // lokal saja. Timeout diteruskan jujur HANYA bila place
-      // yang diminta tidak tersedia lokal — discovery remote
-      // yang hang tidak boleh menggagalkan place lokal yang
-      // sudah ditemukan (Sol review batch #67-#71 P2).
-      let discoveryAttempted = true;
-      const health = await this.serverFetchJson(
-        '/api/health', false, discoveryDeadline).catch((error) => {
-        // Timeout selalu diteruskan di sini: bundle lokal
-        // bernama persis usable sudah melewati discovery di
-        // atas, jadi yang tersisa place remote/source-only
-        // yang memang butuh server (timeout tidak boleh
-        // tersamarkan menjadi error konfigurasi, Sol loop3
-        // P3) dan alias usable yang sub-deadline-nya habis —
-        // loadPlace melayani alias lokal itu dengan reserve
-        // render yang masih utuh (Dot PR74 loop3 P2).
-        if (error?.serverTimeout) throw error;
-        return null;
-      });
-      const remotePlaces = Array.isArray(health?.places)
-        ? health.places : [];
-      // Discovery selesai (health sukses): tandai semua entri
-      // lokal sudah dicek, supaya fallback lokal rusak tidak
-      // mengulang health yang hasilnya sudah diketahui
-      // negatif (Sol loop8 P2).
-      if (health || discoveryAttempted) {
-        for (const entry of places.values()) entry.remoteChecked = true;
+      let health = null;
+      let healthError = null;
+      try {
+        health = await this.serverFetchJson(
+          '/api/health', false, discoveryDeadline);
+      } catch (error) {
+        healthError = error;
       }
+      const healthValid = Array.isArray(health?.places)
+        && health.places.every((place) => typeof place === 'string');
+      if (!healthValid) {
+        discoveryError = healthError
+          ? (healthError.message ?? String(healthError))
+          : 'bundle server /api/health respons tidak valid '
+            + '(places bukan array string)';
+        if (wantedAliasUsable
+          && options.allowAliasSubstitution !== true) {
+          const error = new McpToolError(
+            `place '${options.wantedPlace}' ambigu: discovery `
+            + `bundle server ${healthError?.serverTimeout
+              ? 'timeout' : 'gagal'} (${discoveryError}); entri `
+            + `remote bernama persis '${options.wantedPlace}' `
+            + `tidak dapat dipastikan, jadi alias lokal `
+            + `'${wantedAlias.place}' tidak dilayani sebagai `
+            + 'pengganti dunia lain. Pin expectedBundleId dari '
+            + 'list_places/get_context yang sama, atau opt-in '
+            + 'allowAliasSubstitution=true untuk menerima alias '
+            + 'lokal itu secara eksplisit.');
+          error.ambiguousPlace = true;
+          if (healthError?.serverTimeout) error.serverTimeout = true;
+          throw error;
+        }
+        // Timeout diteruskan jujur bila place yang diminta
+        // memang butuh server (remote/source-only; timeout
+        // tidak boleh tersamarkan menjadi error konfigurasi,
+        // Sol loop3 P3). Alias usable hanya sampai sini bila
+        // caller opt-in substitusi: degradasi ke alias lokal
+        // dengan discoveryError tercatat, reserve render utuh.
+        if (healthError?.serverTimeout && !wantedAliasUsable) {
+          throw healthError;
+        }
+      }
+      const remotePlaces = healthValid ? health.places : [];
+      // Discovery sudah dicoba: tandai semua entri lokal sudah
+      // dicek, supaya fallback lokal rusak tidak mengulang
+      // health yang hasilnya sudah diketahui (Sol loop8/9 P2).
+      for (const entry of places.values()) entry.remoteChecked = true;
       for (const place of remotePlaces) {
-        if (typeof place !== 'string' || !PLACE_RE.test(place)) continue;
+        if (!PLACE_RE.test(place)) continue;
         // Bundle lokal usable menang atas discovery remote
         // untuk nama sama di SEMUA tool: get_context{} dan
         // capture{place} tidak boleh membaca revisi berbeda
@@ -1727,7 +1814,11 @@ export class RoPlayMcpService {
         places.set(place, { place, source: 'bundle-server' });
       }
     }
-    return [...places.values()];
+    const result = [...places.values()];
+    // Daftar tanpa discovery terkonfirmasi tidak boleh tampak
+    // lengkap: list_places/health meneruskan ini apa adanya.
+    result.discoveryError = discoveryError;
+    return result;
   }
   serverTimeoutError(path) {
     const error = new McpToolError(
@@ -1972,6 +2063,7 @@ export class RoPlayMcpService {
       || place.includes('..')) {
       throw new McpToolError('place tidak valid');
     }
+    const identity = identityOptions(options, true);
     let places = prefetchedPlaces;
     if (!places) {
       try {
@@ -1980,23 +2072,32 @@ export class RoPlayMcpService {
           // Jalur render: discovery alias sub-deadline,
           // reserve render dalam total yang sama.
           reserveRender: options.reserveRender === true,
+          ...identity,
         });
       } catch (error) {
-        // Discovery remote hang: identitas lokal persis/alias
-        // yang usable tetap dilayani dari enumerasi lokal
-        // (alias wajib discovery dulu supaya entri remote
-        // berbeda bernama sama tidak tertelan; hang tidak
-        // boleh me-wedge alias lokal valid). Tanpa identitas
-        // lokal usable, timeout asli diteruskan.
-        if (!error?.serverTimeout) throw error;
+        // Ambigu alias (loop4) tidak pernah di-degradasi di
+        // sini: itu justru substitusi dunia lain yang dilarang
+        // tanpa pin/opt-in caller.
+        if (error?.ambiguousPlace || !error?.serverTimeout) throw error;
+        // Discovery remote hang: identitas lokal persis yang
+        // usable tetap dilayani dari enumerasi lokal. Alias
+        // hanya bila caller opt-in substitusi atau pin-nya
+        // cocok dengan bundleId alias lokal itu.
         const local = await this.configuredPlaces(
           deadline, { localOnly: true });
-        const usable = local.find((p) => p.place === place)
-          ?? local.find((p) => p.aliases?.includes(place));
+        const exact = local.find((p) => p.place === place);
+        const alias = exact ? null
+          : local.find((p) => p.aliases?.includes(place));
+        const usable = exact ?? (alias
+          && (identity.allowAliasSubstitution
+            || (identity.expectedBundleId
+              && alias.bundleId === identity.expectedBundleId))
+          ? alias : null);
         if (!usable || usable.source === 'source-only'
           || (usable.localInvalid && !usable.dirFallbackPlace)) {
           throw error;
         }
+        local.discoveryError = error.message ?? String(error);
         places = local;
       }
     }
@@ -2010,17 +2111,38 @@ export class RoPlayMcpService {
         `place '${place}' tidak dikonfigurasi; tersedia: ${
           places.map((p) => p.place).join(', ') || '(kosong)'}`);
     }
-    if (found.source === 'bundle-server') {
-      return this.loadServerPlace(place, deadline);
+    const resolvedViaAlias = found.place !== place;
+    if (resolvedViaAlias && this.options.serverUrl
+      && places.discoveryError
+      && !identity.allowAliasSubstitution
+      && identity.expectedBundleId !== found.bundleId) {
+      // Jalur prefetched (list/default) dengan discovery belum
+      // terkonfirmasi: aturan ambigu yang sama, tidak ada
+      // substitusi alias diam-diam.
+      const error = new McpToolError(
+        `place '${place}' ambigu: discovery bundle server belum `
+        + `terkonfirmasi (${places.discoveryError}); alias lokal `
+        + `'${found.place}' tidak dilayani sebagai pengganti `
+        + 'dunia lain. Pin expectedBundleId dari '
+        + 'list_places/get_context yang sama, atau opt-in '
+        + 'allowAliasSubstitution=true.');
+      error.ambiguousPlace = true;
+      throw error;
     }
-    if (found.source === 'bundle-file' || found.source === 'bundle-dir') {
+    let record = null;
+    if (found.source === 'bundle-server') {
+      record = await this.loadServerPlace(place, deadline);
+    } else if (found.source === 'bundle-file'
+      || found.source === 'bundle-dir') {
       try {
-        return await this.loadLocalPlace(found, place);
+        record = await this.loadLocalPlace(found, place);
       } catch (localError) {
         // Bundle lokal valid menang atas remote, tetapi lokal
         // RUSAK tidak menutupi remote sehat dalam deadline
         // yang sama (Sol loop6 P2). Tanpa server, error lokal
-        // diteruskan apa adanya.
+        // diteruskan apa adanya. Pin caller tetap diverifikasi
+        // pada hasil fallback di bawah: revisi remote berbeda
+        // dari pin = gagal eksplisit, bukan pengganti.
         if (!this.options.serverUrl) throw localError;
         if (!found.remoteAvailable && found.remoteChecked) {
           throw localError;
@@ -2032,6 +2154,7 @@ export class RoPlayMcpService {
             return null;
           });
           const remotePlaces = Array.isArray(health?.places)
+            && health.places.every((p) => typeof p === 'string')
             ? health.places : [];
           // Fallback remote hanya nama kanonik persis; remote
           // bernama alias basename adalah entri berbeda,
@@ -2042,7 +2165,7 @@ export class RoPlayMcpService {
           found.remotePlace = remotePlace;
         }
         try {
-          return await this.loadServerPlace(
+          record = await this.loadServerPlace(
             found.remotePlace ?? found.place, deadline);
         } catch (remoteError) {
           if (remoteError?.serverTimeout) throw remoteError;
@@ -2052,9 +2175,36 @@ export class RoPlayMcpService {
         }
       }
     }
-    throw new McpToolError(
-      `place '${place}' hanya source .rbxl; sediakan bundleDir `
-      + 'atau bundle server supaya MCP read-only tidak menjalankan exporter');
+    if (!record) {
+      throw new McpToolError(
+        `place '${place}' hanya source .rbxl; sediakan bundleDir `
+        + 'atau bundle server supaya MCP read-only tidak menjalankan exporter');
+    }
+    // Pin identitas (loop4): bundle yang benar-benar dibaca
+    // harus persis bundleId yang caller paku dari
+    // list_places/get_context sebelumnya — health yang berubah
+    // antar-call sekuensial (entri persis muncul/hilang, revisi
+    // remote berganti, fallback lokal rusak) menghasilkan
+    // gagal eksplisit di sini, sebelum render, tanpa gambar
+    // pengganti dunia/revisi lain.
+    if (identity.expectedBundleId
+      && record.bundleId !== identity.expectedBundleId) {
+      const error = new McpToolError(
+        `bundleId tidak cocok untuk place '${place}': `
+        + `expectedBundleId '${identity.expectedBundleId}' `
+        + `tetapi identitas ter-resolve '${record.place}' `
+        + `bundleId '${record.bundleId}' — operasi dihentikan `
+        + 'tanpa fallback/gambar pengganti; ulangi '
+        + 'list_places/get_context untuk pin terbaru.');
+      error.bundleIdMismatch = true;
+      throw error;
+    }
+    return {
+      ...record,
+      requestedPlace: place,
+      resolvedViaAlias,
+      discoveryError: places.discoveryError ?? null,
+    };
   }
   async defaultPlace(place, deadline = null) {
     return (await this.resolveDefaultPlace(place, deadline)).place;
@@ -2079,6 +2229,7 @@ export class RoPlayMcpService {
       // discovery remote; source-only tetap butuh server,
       // jadi timeout aslinya yang diteruskan (Sol loop4 P3).
       if (local.length === 1 && local[0].source !== 'source-only') {
+        local.discoveryError = error.message ?? String(error);
         return { place: local[0].place, places: local };
       }
       throw error;
@@ -2256,13 +2407,20 @@ export class RoPlayMcpService {
     switch (name) {
       case 'health': {
         strictArgs(rawArgs, []);
+        let discoveryError = null;
         const places = await this.configuredPlaces().catch(
-          () => this.configuredPlaces(null, { localOnly: true })
-            .catch(() => []));
+          async (error) => {
+            discoveryError = error?.message ?? String(error);
+            const local = await this.configuredPlaces(
+              null, { localOnly: true }).catch(() => []);
+            local.discoveryError = discoveryError;
+            return local;
+          });
         return this.result({
           ok: true, service: 'roplay-mcp', phase: 1, readOnly: true,
           phase2: 'HOLD — edit/export sandbox belum diekspos',
           places: places.map((p) => p.place),
+          discoveryError: places.discoveryError ?? discoveryError,
           warm: this.pool.warmPlaces(),
           buildSha: this.options.buildSha,
           imageContract: {
@@ -2315,13 +2473,20 @@ export class RoPlayMcpService {
         // remoteAvailable yang sama tanpa health per place,
         // dan tiap load fallback bounded captureTimeoutMs.
         let places;
+        let discoveryError = null;
         try {
           places = await this.configuredPlaces(
             Date.now() + this.options.captureTimeoutMs);
+          discoveryError = places.discoveryError ?? null;
         } catch (error) {
           if (!error?.serverTimeout) throw error;
+          // Daftar lokal saja TIDAK lengkap: discoveryError
+          // eksplisit supaya caller tidak memin/menganggap
+          // entri remote persis tidak ada (loop4).
+          discoveryError = error.message ?? String(error);
           places = await this.configuredPlaces(
             null, { localOnly: true });
+          places.discoveryError = discoveryError;
         }
         const warm = new Map(this.pool.warmPlaces().map((w) => [w.place, w]));
         const out = [];
@@ -2352,16 +2517,21 @@ export class RoPlayMcpService {
             cameraPresets: presets, error,
           });
         }
-        return this.result({ places: out });
+        return this.result({ places: out, discoveryError });
       }
       case 'get_context': {
-        const args = strictArgs(rawArgs, ['place']);
+        const args = strictArgs(rawArgs, [
+          'place', ...Object.keys(identitySchema),
+        ]);
         const deadline = Date.now() + this.options.captureTimeoutMs;
         const { place, places } = await this.resolveDefaultPlace(
           args.place, deadline);
-        const record = await this.loadPlace(place, deadline, places);
+        const record = await this.loadPlace(
+          place, deadline, places, identityOptions(args));
         return this.result({
           place: record.place, requestedPlace: place,
+          resolvedViaAlias: record.resolvedViaAlias,
+          discoveryError: record.discoveryError,
           source: record.source, bundleId: record.bundleId,
           sourceSha256: record.sourceSha256,
           summary: bundleSummary(record.bundle, record.hash),
@@ -2401,8 +2571,10 @@ export class RoPlayMcpService {
         const args = strictArgs(rawArgs, [
           'place', 'path', 'className', 'query', 'depth', 'limit',
           'offset', 'includeBounds', 'includeProperties',
+          ...Object.keys(identitySchema),
         ]);
-        const record = await this.loadPlace(args.place);
+        const record = await this.loadPlace(
+          args.place, null, null, identityOptions(args));
         const limit = clampInt(args.limit, 1, 100, 80);
         const offset = clampInt(args.offset, 0, 100000, 0);
         const depth = clampInt(args.depth, 0, 12, 12);
@@ -2453,7 +2625,10 @@ export class RoPlayMcpService {
           return row;
         });
         return this.result({
-          place: record.place, bundleHash: record.hash,
+          place: record.place, requestedPlace: args.place,
+          resolvedViaAlias: record.resolvedViaAlias,
+          discoveryError: record.discoveryError,
+          bundleId: record.bundleId, bundleHash: record.hash,
           total: filtered.length, offset, limit,
           nextOffset: offset + rows.length < filtered.length
             ? offset + rows.length : null,
@@ -2461,14 +2636,20 @@ export class RoPlayMcpService {
         });
       }
       case 'diagnostics': {
-        const args = strictArgs(rawArgs, ['place', 'runtime']);
+        const args = strictArgs(rawArgs, [
+          'place', 'runtime', ...Object.keys(identitySchema),
+        ]);
         const deadline = Date.now() + this.options.captureTimeoutMs;
         const record = await this.loadPlace(
           args.place, deadline, null,
-          { reserveRender: args.runtime === true });
+          { reserveRender: args.runtime === true,
+            ...identityOptions(args) });
         const summary = bundleSummary(record.bundle, record.hash);
         const out = {
-          place: record.place, bundleHash: record.hash,
+          place: record.place, requestedPlace: args.place,
+          resolvedViaAlias: record.resolvedViaAlias,
+          discoveryError: record.discoveryError,
+          bundleId: record.bundleId, bundleHash: record.hash,
           summary, semanticErrors: semanticErrors(record.bundle),
           scripts: record.bundle.scripts.map((s) => ({
             instanceId: s.instanceId, runContext: s.runContext,
@@ -2486,23 +2667,33 @@ export class RoPlayMcpService {
         return this.result(out);
       }
       case 'capture': {
-        const { place, hiRes, ...options } = strictArgs(rawArgs, [
-          'place', 'hiRes', ...Object.keys(shotSchema.properties),
+        const { place, hiRes, expectedBundleId,
+          allowAliasSubstitution, ...options } = strictArgs(rawArgs, [
+          'place', 'hiRes', ...Object.keys(identitySchema),
+          ...Object.keys(shotSchema.properties),
         ]);
+        const identity = identityOptions({
+          expectedBundleId, allowAliasSubstitution,
+        });
         // Budget capture dimulai SEBELUM loadPlace: health +
         // download bundle server berbagi deadline yang sama
         // dengan cold boot + screenshot (issue #69).
         // reserveRender: discovery alias sub-deadline supaya
-        // health lambat tidak menelan reserve render.
+        // health lambat tidak menelan reserve render; lewat
+        // sub-deadline identitas ambigu = gagal eksplisit
+        // tanpa gambar pengganti kecuali pin/opt-in (loop4).
         const deadline = Date.now() + this.options.captureTimeoutMs;
         const record = await this.loadPlace(
-          place, deadline, null, { reserveRender: true });
+          place, deadline, null, { reserveRender: true, ...identity });
         const shot = this.normalizeShot(record.bundle, options, hiRes ?? false);
         const captured = await this.pool.capture(
           place, record, shot, deadline);
         const artifact = await this.saveArtifact(place, shot.name, captured.bytes);
         const structured = {
-          place: record.place, bundleHash: record.hash,
+          place: record.place, requestedPlace: place,
+          resolvedViaAlias: record.resolvedViaAlias,
+          discoveryError: record.discoveryError,
+          bundleId: record.bundleId, bundleHash: record.hash,
           shot: {
             name: shot.name, camera: shot.camera, lookAt: shot.lookAt,
             fov: shot.fov, width: shot.width, height: shot.height,
@@ -2539,8 +2730,10 @@ export class RoPlayMcpService {
       }
       case 'capture_batch': {
         const args = strictArgs(rawArgs, [
-          'place', 'shots', 'page', 'hiRes', ...Object.keys(layerSchema),
+          'place', 'shots', 'page', 'hiRes',
+          ...Object.keys(identitySchema), ...Object.keys(layerSchema),
         ]);
+        const identity = identityOptions(args);
         validateLayers(args);
         const defaults = shotLayers(args);
         if (!Array.isArray(args.shots) || args.shots.length < 1
@@ -2550,9 +2743,11 @@ export class RoPlayMcpService {
         const page = clampInt(args.page, 0, 3, 0);
         const deadline = Date.now() + this.options.captureTimeoutMs;
         // reserveRender melindungi shot pertama (yang berbagi
-        // budget ini) + contact sheet sesudahnya.
+        // budget ini) + contact sheet sesudahnya; identitas
+        // ambigu/mismatch gagal sebelum shot pertama (loop4).
         const record = await this.loadPlace(
-          args.place, deadline, null, { reserveRender: true });
+          args.place, deadline, null,
+          { reserveRender: true, ...identity });
         const all = args.shots.map((raw, i) => this.normalizeShot(
           record.bundle, raw, args.hiRes ?? false, i, defaults));
         const pageShots = all.slice(page * 9, page * 9 + 9);
@@ -2597,7 +2792,10 @@ export class RoPlayMcpService {
         const sheetRows = Math.ceil(pageShots.length / 3);
         const counts = captures.map((c) => scriptErrorCount(c.errors));
         const structured = {
-          place: record.place, bundleHash: record.hash,
+          place: record.place, requestedPlace: args.place,
+          resolvedViaAlias: record.resolvedViaAlias,
+          discoveryError: record.discoveryError,
+          bundleId: record.bundleId, bundleHash: record.hash,
           page, pageCount: Math.ceil(all.length / 9),
           shotCount: all.length, contactSheetBytes: sheet.length,
           image: imageMetadata({

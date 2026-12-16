@@ -2042,23 +2042,58 @@ describe('RoPlay MCP discovery vs validasi lokal (Dot PR74 P2)', () => {
     expect(bundle).toBeGreaterThanOrEqual(1);
   });
 
-  it('alias lokal valid tetap dilayani saat health remote hang', async () => {
-    globalThis.fetch = (() => new Promise(() => {})) as never;
+  it('alias + health hang: ambigu eksplisit, opt-in/pin melayani', async () => {
+    // Dot PR74 loop4 P2: health hang tidak boleh diam-diam
+    // melayani dunia alias Harbor untuk place 'City' — health
+    // cepat bisa saja membuktikan entri remote City berbeda.
+    let healthFetches = 0;
+    globalThis.fetch = (() => {
+      healthFetches++;
+      return new Promise(() => {});
+    }) as never;
     const { svc } = aliasService({
       serverUrl: 'http://bundle-server.invalid',
       captureTimeoutMs: 300,
     });
-    const ctx = await svc.callTool('get_context', { place: 'City' });
-    expect(ctx.structuredContent.place).toBe('Harbor');
-    expect(ctx.structuredContent.requestedPlace).toBe('City');
-    expect(ctx.structuredContent.bundleId).toMatch(/^[a-f0-9]{64}$/);
+    // list_places degradasi lokal TETAPI discoveryError eksplisit:
+    // daftar tidak boleh tampak lengkap/terkonfirmasi.
+    const listed = await svc.callTool('list_places', {});
+    expect(listed.structuredContent.discoveryError)
+      .toMatch(/timeout/);
+    const harbor = (listed.structuredContent.places as Array<
+      Record<string, unknown>>)[0]!;
+    expect(harbor.place).toBe('Harbor');
+    await expect(svc.callTool('get_context', { place: 'City' }))
+      .rejects.toThrow(/ambigu.*timeout|timeout.*ambigu/s);
+    // Opt-in eksplisit: substitusi alias dilayani + dilabeli.
+    const optIn = await svc.callTool('get_context', {
+      place: 'City', allowAliasSubstitution: true,
+    });
+    expect(optIn.structuredContent.place).toBe('Harbor');
+    expect(optIn.structuredContent.requestedPlace).toBe('City');
+    expect(optIn.structuredContent.resolvedViaAlias).toBe(true);
+    expect(optIn.structuredContent.discoveryError).toMatch(/timeout/);
+    expect(optIn.structuredContent.bundleId).toBe(harbor.bundleId);
+    // Pin bundleId Harbor dari list: identitas eksplisit caller,
+    // discovery hang dilewati seluruhnya (tanpa health baru).
+    const before = healthFetches;
+    const pinned = await svc.callTool('get_context', {
+      place: 'City', expectedBundleId: harbor.bundleId,
+    });
+    expect(pinned.structuredContent.place).toBe('Harbor');
+    expect(pinned.structuredContent.bundleId).toBe(harbor.bundleId);
+    expect(healthFetches).toBe(before);
   });
 
-  // Dot PR74 loop3 P2: discovery alias (cek entri remote
+  // Dot PR74 loop3+4 P2: discovery alias (cek entri remote
   // bernama persis) tidak boleh menghabiskan deadline capture
-  // sampai render kelaparan. Sub-deadline discovery menyisakan
-  // mayoritas budget total untuk render; entri remote persis
-  // hanya menang bila health menjawab dalam sub-deadline itu.
+  // sampai render kelaparan, DAN place yang sama tidak boleh
+  // merender dunia berbeda hanya karena latensi health.
+  // Sub-deadline discovery menyisakan mayoritas budget total:
+  // health cepat = entri remote persis; lewat sub-deadline =
+  // ambigu eksplisit tanpa gambar pengganti, kecuali caller
+  // pin expectedBundleId atau opt-in allowAliasSubstitution
+  // (opt-in tetap memakai reserve render loop3).
   function stubAliasRender(
     svc: RoPlayMcpService, renderMs: number,
     seen: Array<Record<string, unknown>>,
@@ -2089,7 +2124,7 @@ describe('RoPlay MCP discovery vs validasi lokal (Dot PR74 P2)', () => {
   }
   const aliasShot = { camera: [0, 5, 30], lookAt: [0, 5, 0] };
 
-  it('capture alias: health lambat tidak menelan budget render', async () => {
+  it('capture alias opt-in: health lambat tidak menelan budget render', async () => {
     let bundleFetches = 0;
     let healthSignal: { aborted: boolean } | undefined;
     globalThis.fetch = ((url: string, init?: { signal?: never }) => {
@@ -2117,12 +2152,18 @@ describe('RoPlay MCP discovery vs validasi lokal (Dot PR74 P2)', () => {
     stubAliasRender(svc, 400, seen);
     const started = Date.now();
     const result = await svc.callTool('capture', {
-      place: 'City', ...aliasShot,
+      place: 'City', allowAliasSubstitution: true, ...aliasShot,
     });
     const elapsed = Date.now() - started;
-    // Alias lokal Harbor yang dirender, gambar benar-benar ada,
-    // dan total tidak diperpanjang melewati budget capture.
+    // Opt-in eksplisit: alias lokal Harbor yang dirender,
+    // gambar benar-benar ada, substitusi dilabeli, dan total
+    // tidak diperpanjang melewati budget capture.
     expect(result.structuredContent.place).toBe('Harbor');
+    expect(result.structuredContent.requestedPlace).toBe('City');
+    expect(result.structuredContent.resolvedViaAlias).toBe(true);
+    expect(result.structuredContent.discoveryError).toMatch(/timeout/);
+    expect(result.structuredContent.bundleId)
+      .toMatch(/^[a-f0-9]{64}$/);
     const image = result.content.find((c) => c.type === 'image')!;
     expect(NodeBuffer.from(String(image.data), 'base64').length)
       .toBe(WEBP_800x450.length);
@@ -2157,15 +2198,18 @@ describe('RoPlay MCP discovery vs validasi lokal (Dot PR74 P2)', () => {
     const seen: Array<Record<string, unknown>> = [];
     stubAliasRender(svc, 50, seen);
     const result = await svc.callTool('capture', {
-      place: 'City', ...aliasShot,
+      place: 'City', expectedBundleId: 'remote-city', ...aliasShot,
     });
     expect(result.structuredContent.place).toBe('City');
+    expect(result.structuredContent.bundleId).toBe('remote-city');
+    expect(result.structuredContent.resolvedViaAlias).toBe(false);
+    expect(result.structuredContent.discoveryError).toBeNull();
     expect(seen[0]!.recordPlace).toBe('City');
     expect(seen[0]!.bundleId).toBe('remote-city');
     expect(result.content.some((c) => c.type === 'image')).toBe(true);
   });
 
-  it('capture_batch alias: shot pertama/contact sheet tidak kelaparan', async () => {
+  it('capture_batch alias opt-in: shot pertama/contact sheet tidak kelaparan', async () => {
     globalThis.fetch = ((url: string) => {
       if (url.includes('/api/health')) {
         return new Promise((resolvePromise) => {
@@ -2187,10 +2231,15 @@ describe('RoPlay MCP discovery vs validasi lokal (Dot PR74 P2)', () => {
     stubAliasRender(svc, 400, seen);
     const started = Date.now();
     const result = await svc.callTool('capture_batch', {
-      place: 'City', shots: [aliasShot, aliasShot],
+      place: 'City', allowAliasSubstitution: true,
+      shots: [aliasShot, aliasShot],
     });
     const elapsed = Date.now() - started;
     expect(result.structuredContent.place).toBe('Harbor');
+    expect(result.structuredContent.resolvedViaAlias).toBe(true);
+    expect(result.structuredContent.discoveryError).toMatch(/timeout/);
+    expect(result.structuredContent.bundleId)
+      .toMatch(/^[a-f0-9]{64}$/);
     expect(result.structuredContent.image).toMatchObject({
       mode: 'contact-sheet', place: 'Harbor',
     });
@@ -2204,5 +2253,160 @@ describe('RoPlay MCP discovery vs validasi lokal (Dot PR74 P2)', () => {
     expect(seen[0]!.remainingMs as number).toBeGreaterThan(650);
     expect(seen[1]!.remainingMs).toBeNull();
     expect(elapsed).toBeLessThan(1_200);
+  });
+
+  // Dot PR74 loop4 P2 (inti): urutan sekuensial list/context
+  // (health cepat, City remote) lalu capture/batch (health
+  // lambat) tidak boleh menghasilkan gambar dunia Harbor
+  // pengganti — pin bundleId yang sama atau gagal ambigu
+  // eksplisit tanpa render sama sekali.
+  it('sekuensial list/context -> capture/batch lambat: ambigu, tanpa gambar pengganti', async () => {
+    let healthDelayMs = 0;
+    let bundleFetches = 0;
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) {
+        return new Promise((resolvePromise) => {
+          setTimeout(() => resolvePromise(new Response(
+            JSON.stringify({ ok: true, places: ['City'] }),
+            { status: 200 })), healthDelayMs);
+        });
+      }
+      bundleFetches++;
+      return Promise.resolve(new Response(
+        namedJson('City', 'remote-city'), {
+          status: 200, headers: { 'x-bundle-id': 'remote-city' },
+        }));
+    }) as never;
+    const { svc } = aliasService({
+      serverUrl: 'http://bundle-server.invalid',
+      captureTimeoutMs: 1_200,
+    });
+    const seen: Array<Record<string, unknown>> = [];
+    stubAliasRender(svc, 50, seen);
+    const listed = await svc.callTool('list_places', {});
+    expect(listed.structuredContent.discoveryError).toBeNull();
+    const city = (listed.structuredContent.places as Array<
+      Record<string, unknown>>).find((pl) => pl.place === 'City')!;
+    expect(city.bundleId).toBe('remote-city');
+    const ctx = await svc.callTool('get_context', { place: 'City' });
+    expect(ctx.structuredContent.bundleId).toBe(city.bundleId);
+    // Health yang sama kini lambat melewati sub-deadline render.
+    healthDelayMs = 900;
+    const bundlesBefore = bundleFetches;
+    const started = Date.now();
+    await expect(svc.callTool('capture', {
+      place: 'City', expectedBundleId: 'remote-city', ...aliasShot,
+    })).rejects.toThrow(/ambigu/);
+    await expect(svc.callTool('capture_batch', {
+      place: 'City', expectedBundleId: 'remote-city',
+      shots: [aliasShot],
+    })).rejects.toThrow(/ambigu/);
+    // Tanpa pin pun ambigu — bukan Harbor diam-diam.
+    await expect(svc.callTool('capture', {
+      place: 'City', ...aliasShot,
+    })).rejects.toThrow(/ambigu.*timeout|timeout.*ambigu/s);
+    expect(seen).toHaveLength(0);
+    expect(bundleFetches).toBe(bundlesBefore);
+    // Tiga kegagalan ambigu di sub-deadline (~300ms), bukan
+    // menunggu health 900ms / budget penuh 1200ms per call.
+    expect(Date.now() - started).toBeLessThan(1_800);
+  });
+
+  it('pin mismatch: revisi remote berganti / entri persis hilang = gagal tanpa render', async () => {
+    let remotePlaces: string[] = ['City'];
+    let remoteId = 'remote-city-v2';
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) {
+        return Promise.resolve(new Response(
+          JSON.stringify({ ok: true, places: remotePlaces }),
+          { status: 200 }));
+      }
+      return Promise.resolve(new Response(
+        namedJson('City', remoteId), {
+          status: 200, headers: { 'x-bundle-id': remoteId },
+        }));
+    }) as never;
+    const { svc } = aliasService({
+      serverUrl: 'http://bundle-server.invalid',
+      captureTimeoutMs: 2_000,
+    });
+    const seen: Array<Record<string, unknown>> = [];
+    stubAliasRender(svc, 50, seen);
+    // Health cepat + entri persis ada, tetapi bundleId berganti
+    // dari pin context sebelumnya: mismatch eksplisit.
+    await expect(svc.callTool('capture', {
+      place: 'City', expectedBundleId: 'remote-city', ...aliasShot,
+    })).rejects.toThrow(/bundleId tidak cocok/);
+    await expect(svc.callTool('get_context', {
+      place: 'City', expectedBundleId: 'remote-city',
+    })).rejects.toThrow(/bundleId tidak cocok/);
+    // Entri persis hilang: alias Harbor ter-resolve, tetapi pin
+    // remote-city tetap mismatch — bukan gambar pengganti.
+    // Opt-in substitusi pun tidak menimpa pin.
+    remotePlaces = [];
+    await expect(svc.callTool('capture_batch', {
+      place: 'City', expectedBundleId: 'remote-city',
+      allowAliasSubstitution: true, shots: [aliasShot],
+    })).rejects.toThrow(/bundleId tidak cocok/);
+    expect(seen).toHaveLength(0);
+  });
+
+  it('alias + health gagal/malformed: ambigu eksplisit, opt-in melayani', async () => {
+    let mode: 'http' | 'malformed' = 'http';
+    globalThis.fetch = (() => Promise.resolve(mode === 'http'
+      ? new Response('{}', { status: 503 })
+      : new Response(
+        JSON.stringify({ ok: true, places: 'City' }),
+        { status: 200 }))) as never;
+    const { svc } = aliasService({
+      serverUrl: 'http://bundle-server.invalid',
+      captureTimeoutMs: 2_000,
+    });
+    // Server mati/malformed sama tidak membuktikan entri persis
+    // City tidak ada: bukan alasan melayani dunia Harbor.
+    await expect(svc.callTool('get_context', { place: 'City' }))
+      .rejects.toThrow(/ambigu/);
+    mode = 'malformed';
+    await expect(svc.callTool('diagnostics', { place: 'City' }))
+      .rejects.toThrow(/ambigu/);
+    const optIn = await svc.callTool('get_context', {
+      place: 'City', allowAliasSubstitution: true,
+    });
+    expect(optIn.structuredContent.place).toBe('Harbor');
+    expect(optIn.structuredContent.resolvedViaAlias).toBe(true);
+    expect(optIn.structuredContent.discoveryError)
+      .toMatch(/tidak valid/);
+  });
+
+  it('argumen identitas tidak valid ditolak eksplisit', async () => {
+    const { svc } = aliasService();
+    const seen: Array<Record<string, unknown>> = [];
+    stubAliasRender(svc, 10, seen);
+    await expect(svc.callTool('capture', {
+      place: 'City', expectedBundleId: '', ...aliasShot,
+    })).rejects.toThrow(/expectedBundleId/);
+    await expect(svc.callTool('capture', {
+      place: 'City', expectedBundleId: null, ...aliasShot,
+    })).rejects.toThrow(/expectedBundleId/);
+    await expect(svc.callTool('capture_batch', {
+      place: 'City', allowAliasSubstitution: 'yes',
+      shots: [aliasShot],
+    })).rejects.toThrow(/allowAliasSubstitution/);
+    await expect(svc.callTool('get_context', {
+      place: 'City', expectedBundleId: 123,
+    })).rejects.toThrow(/expectedBundleId/);
+    expect(seen).toHaveLength(0);
+    // Skema tool mengekspos pin/opt-in di semua tool ber-place.
+    for (const name of [
+      'get_context', 'scene_tree', 'diagnostics',
+      'capture', 'capture_batch',
+    ]) {
+      const tool = TOOL_DEFINITIONS.find((t) => t.name === name)!;
+      const props = (tool.inputSchema as {
+        properties: Record<string, unknown>;
+      }).properties;
+      expect(props.expectedBundleId).toBeDefined();
+      expect(props.allowAliasSubstitution).toBeDefined();
+    }
   });
 });

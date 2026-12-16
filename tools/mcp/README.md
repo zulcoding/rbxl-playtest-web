@@ -63,10 +63,28 @@ sendiri dan nama persis menang atas alias. Pada jalur render
 (`capture`/`capture_batch`/diagnostics runtime), cek
 discovery alias ke bundle server dibatasi sub-deadline 25%
 sisa budget capture dan 75% sisanya direservasi render dalam
-deadline total yang sama: entri remote bernama persis hanya
-menang bila health menjawab dalam sub-deadline itu, health
-lambat/hang melayani alias lokal tanpa menelan budget render
-shot pertama/contact sheet.
+deadline total yang sama. Identitas tidak bergantung latensi:
+health menjawab dalam sub-deadline = entri remote bernama
+persis menang (atau alias lokal bila health membuktikan entri
+persis tidak ada); health timeout/gagal/malformed = error
+**ambigu eksplisit** — alias lokal dunia kanonik berbeda
+tidak dilayani diam-diam sebagai pengganti. Dua jalan keluar
+eksplisit caller di semua tool ber-place (`get_context`,
+`scene_tree`, `diagnostics`, `capture`, `capture_batch`):
+`expectedBundleId` memaku `bundleId` dari
+`list_places`/`get_context` sebelumnya (urutan sekuensial
+list/context -> capture/batch wajib ID sama; mismatch =
+gagal sebelum render, tanpa gambar/contact sheet pengganti;
+pin yang cocok dengan alias lokal melewati discovery), atau
+`allowAliasSubstitution=true` opt-in menerima alias lokal
+saat discovery tidak terkonfirmasi (tetap memakai reserve
+render, hasil dilabeli `resolvedViaAlias` + `discoveryError`;
+opt-in tidak menimpa pin). `list_places`/`health` yang
+discovery-nya belum terkonfirmasi mengembalikan
+`discoveryError` non-null — daftar lokal saja tidak lengkap.
+Hasil capture/batch/diagnostics/scene_tree menyertakan
+`bundleId`, `requestedPlace`, `resolvedViaAlias`,
+`discoveryError` untuk verifikasi identitas gambar.
 
 Warm tab per place (TTL 15 menit), lock per place,
 deviceScaleFactor=1, shadow off default. Chromium dicari dari

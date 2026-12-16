@@ -241,6 +241,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   render shot pertama/contact sheet kelaparan; entri remote
   bernama persis alias tetap menang bila health menjawab
   dalam sub-deadline, jalur non-render tetap deadline penuh.
+  Fix Dot PR74 loop4: place yang sama tidak lagi merender
+  dunia berbeda hanya karena latensi health — discovery alias
+  timeout/gagal/malformed adalah error ambigu eksplisit tanpa
+  gambar pengganti, bukan substitusi alias lokal diam-diam.
+  Caller memaku identitas dengan `expectedBundleId` dari
+  `list_places`/`get_context` (sekuensial list/context ->
+  capture/batch wajib bundleId sama, mismatch gagal sebelum
+  render; pin cocok alias lokal melewati discovery) atau
+  opt-in `allowAliasSubstitution=true` menerima alias lokal
+  berlabel `resolvedViaAlias`+`discoveryError` dengan reserve
+  render loop3; `list_places`/`health` discovery belum
+  terkonfirmasi mengembalikan `discoveryError` non-null.
 - G3 screenshot dilabeli bukti pendukung, gate-nya telemetry
   (Dot PR#57 loop3): judge tidak OCR piksel stamp, mismatch visual
   PNG tidak diklaim terverifikasi mesin.
