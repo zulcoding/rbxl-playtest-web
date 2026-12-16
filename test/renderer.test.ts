@@ -853,8 +853,10 @@ describe('T11 instancing + offset-bundle centering', () => {
     expect(proxy.getObjectByName('__terrainWater')).toBeUndefined();
     expect(built.scene.userData.terrainWaterCells).toBe(0);
     const ground = proxy.getObjectByName('__terrainGround') as THREE.Mesh;
-    // Segmen ter-cap 192/sumbu (degradasi kualitas, bentuk tetap).
-    expect(ground.geometry.getAttribute('position').count).toBe(193 * 193);
+    // Segmen ter-cap 256/sumbu (ADR-0047 fix Dot PR#77: cap
+    // menutupi grid maksimum exporter 256 kolom; di atas cap
+    // mesh + collision di-sample indeks yang sama).
+    expect(ground.geometry.getAttribute('position').count).toBe(257 * 257);
   });
 
   it('V5 fix Dot: air padat 301x301 ter-cap, renggang tetap ketemu, tanpa materials tak dipindai', () => {

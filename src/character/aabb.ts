@@ -1,4 +1,5 @@
 import type { PlaytestBundle } from '../bundle/validateBundle';
+import { terrainGridSampling } from '../bundle/terrainGrid';
 import { getBoolean, getCFrame, getEnumName, getNumber, getVector3 } from '../render/typed';
 
 /**
@@ -378,12 +379,23 @@ export function raycastWedge(
  * renderer (diagonal anti: (x0,z1)-(x1,z0)); di luar grid
  * sejauh setengah sel tidak ada terrain. Grid ragged legacy
  * dipertahankan per sel (sel hilang = tanpa support), bukan
- * membuang seluruh collider.
+ * membuang seluruh collider. Grid di atas cap segmen mesh
+ * di-sample dengan indeks yang sama persis seperti vertex mesh
+ * (src/bundle/terrainGrid.ts, fix Dot PR#77 P2): collision dan
+ * mesh satu permukaan ter-sample, kolom terlewat (termasuk
+ * puncak) hilang dari keduanya — bukan lantai tak terlihat.
  */
 export interface TerrainHeightfield {
   /** Id instance Terrain untuk event Touched, atau null. */
   instanceId: string | null;
+  /** cellSize bundle asli (sebelum sampling). */
   cellSize: number;
+  /** Jarak antar vertex heightfield efektif per sumbu (sesudah
+   *  sampling mesh; sama dengan cellSize bila tidak ter-sample). */
+  cellSizeX: number;
+  cellSizeZ: number;
+  /** True bila grid di-sample mengikuti cap segmen mesh. */
+  sampled: boolean;
   minX: number;
   minZ: number;
   maxX: number;
@@ -420,9 +432,52 @@ export function terrainFromBundle(
       .every((n) => typeof n === 'number' && Number.isFinite(n))) {
     return null;
   }
+  const rawMaterials = Array.isArray(data.materials)
+    && data.materials.every((row) => Array.isArray(row))
+    ? data.materials
+    : null;
+  const rawSolidMask = Array.isArray(data.solidMask)
+    && data.solidMask.every((row) => Array.isArray(row))
+    ? data.solidMask
+    : null;
+  // Sampling bersama mesh (fix Dot PR#77 P2): grid di atas cap
+  // segmen memakai subgrid vertex mesh yang sama persis —
+  // heights/materials/solidMask di indeks ter-sample, jarak
+  // vertex efektif width/segX x depth/segZ. Sel heights
+  // hilang/non-finite di jalur ter-sample menjadi 0, persis
+  // vertex mesh renderer (heightAt defensifnya), supaya kedua
+  // permukaan tidak berbeda; Air/solidMask=false tetap tanpa
+  // support. Grid tidak ter-sample: perilaku ragged lama utuh.
+  const sampling = terrainGridSampling(
+    min[0]!, max[0]!, min[2]!, max[2]!, data.cellSize);
+  let heights: readonly (readonly number[])[] = data.heights;
+  let materials = rawMaterials;
+  let solidMask = rawSolidMask;
+  let effRows = rows;
+  let effCols = cols;
+  let cellSizeX = data.cellSize;
+  let cellSizeZ = data.cellSize;
+  if (sampling.sampled) {
+    heights = sampling.indicesZ.map((gz) => sampling.indicesX.map((gx) => {
+      const h = data.heights![gz]?.[gx];
+      return typeof h === 'number' && Number.isFinite(h) ? h : 0;
+    }));
+    materials = rawMaterials
+      ? sampling.indicesZ.map((gz) => sampling.indicesX.map(
+        (gx) => rawMaterials[gz]?.[gx] as string))
+      : null;
+    solidMask = rawSolidMask
+      ? sampling.indicesZ.map((gz) => sampling.indicesX.map(
+        (gx) => rawSolidMask[gz]?.[gx] as boolean))
+      : null;
+    effRows = sampling.indicesZ.length;
+    effCols = sampling.indicesX.length;
+    cellSizeX = sampling.width / sampling.segX;
+    cellSizeZ = sampling.depth / sampling.segZ;
+  }
   let minY = Infinity;
   let maxY = -Infinity;
-  for (const row of data.heights) {
+  for (const row of heights) {
     if (!Array.isArray(row)) continue;
     for (const h of row) {
       if (typeof h !== 'number' || !Number.isFinite(h)) continue;
@@ -431,25 +486,20 @@ export function terrainFromBundle(
     }
   }
   if (!Number.isFinite(minY)) return null;
-  const materials = Array.isArray(data.materials)
-    && data.materials.every((row) => Array.isArray(row))
-    ? data.materials
-    : null;
-  const solidMask = Array.isArray(data.solidMask)
-    && data.solidMask.every((row) => Array.isArray(row))
-    ? data.solidMask
-    : null;
   const terrainInst = bundle.instances.find((i) => i.className === 'Terrain');
   return {
     instanceId: terrainInst?.id ?? null,
     cellSize: data.cellSize,
+    cellSizeX,
+    cellSizeZ,
+    sampled: sampling.sampled,
     minX: min[0]!, minZ: min[2]!, maxX: max[0]!, maxZ: max[2]!,
     minY, maxY,
-    heights: data.heights,
+    heights,
     materials,
     solidMask,
-    rows,
-    cols,
+    rows: effRows,
+    cols: effCols,
   };
 }
 
@@ -465,8 +515,8 @@ export function terrainHeightAt(
   terrain: TerrainHeightfield, x: number, z: number,
 ): number | null {
   const { rows, cols } = terrain;
-  const fx = (x - terrain.minX) / terrain.cellSize;
-  const fz = (z - terrain.minZ) / terrain.cellSize;
+  const fx = (x - terrain.minX) / (terrain.cellSizeX ?? terrain.cellSize);
+  const fz = (z - terrain.minZ) / (terrain.cellSizeZ ?? terrain.cellSize);
   if (fx < -0.5 || fz < -0.5 || fx > cols - 0.5 || fz > rows - 0.5) {
     return null;
   }
@@ -524,13 +574,14 @@ export function terrainSupportPoint(
       if (terrain.solidMask?.[gz]?.[gx] === false) continue;
       const h = terrain.heights[gz]?.[gx];
       if (typeof h !== 'number' || !Number.isFinite(h)) continue;
-      const px = terrain.minX + gx * terrain.cellSize;
-      const pz = terrain.minZ + gz * terrain.cellSize;
+      const px = terrain.minX + gx * (terrain.cellSizeX ?? terrain.cellSize);
+      const pz = terrain.minZ + gz * (terrain.cellSizeZ ?? terrain.cellSize);
       const dist = (px - x) ** 2 + (pz - z) ** 2;
       // Kolom Water bed tetap support, tapi daratan sama dekat
       // lebih dipilih (spawn tidak di danau bila ada pilihan).
       const penalty = terrain.materials?.[gz]?.[gx] === 'Water'
-        ? terrain.cellSize ** 2 : 0;
+        ? (terrain.cellSizeX ?? terrain.cellSize)
+          * (terrain.cellSizeZ ?? terrain.cellSize) : 0;
       if (dist + penalty < bestDist) {
         bestDist = dist + penalty;
         best = { x: px, z: pz, y: h };
@@ -546,8 +597,10 @@ export function terrainMaterialAt(
 ): string | null {
   if (!terrain.materials) return null;
   const { rows, cols } = terrain;
-  const cx = Math.round((x - terrain.minX) / terrain.cellSize);
-  const cz = Math.round((z - terrain.minZ) / terrain.cellSize);
+  const cx = Math.round((x - terrain.minX)
+    / (terrain.cellSizeX ?? terrain.cellSize));
+  const cz = Math.round((z - terrain.minZ)
+    / (terrain.cellSizeZ ?? terrain.cellSize));
   if (cx < 0 || cz < 0 || cx >= cols || cz >= rows) return null;
   return terrain.materials[cz]?.[cx] ?? null;
 }

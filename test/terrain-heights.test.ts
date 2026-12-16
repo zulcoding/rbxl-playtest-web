@@ -9,6 +9,13 @@ import {
 } from '../src/character/controller';
 import { buildScene } from '../src/render/scene';
 import { diffBundles } from '../tools/save-back/bundleDiff.mjs';
+import { compareBundles } from '../tools/save-back/rojoProject.mjs';
+import { exportBundleDiff } from '../tools/save-back/saveBack.mjs';
+import {
+  chmodSync, mkdtempSync, rmSync, writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as THREE from 'three';
 
 /**
@@ -431,5 +438,156 @@ describe('slice10 terrain heights: save-back dirty', () => {
     delete noTerrainEdit.terrainProxy;
     expect(diffBundles(noTerrain, noTerrainEdit).terrainProxy)
       .toBe('absent');
+  });
+});
+
+describe('slice10 terrain heights: regresi Dot PR#77 (88, 2 P2)', () => {
+  it('satu grid ter-sample mesh+collision: puncak 256 kolom tidak terlewat, di atas cap hilang dari keduanya', () => {
+    // P2-1: mesh dulu ter-cap 192 segmen sehingga puncak grid
+    // 256 kolom (maksimum agregasi exporter) di gx=2 terlewat
+    // sampling vertex, tapi collision grid penuh memberi lantai
+    // tak terlihat setinggi puncak. Sekarang cap 256 + sampling
+    // bersama (terrainGrid.ts): 256 kolom utuh di mesh dan
+    // collision; grid di atas cap ter-sample identik di keduanya.
+    const gridBundle = (cols: number, peakGx: number) => {
+      const bundle = terrainBundle();
+      const heights = Array.from(
+        { length: 3 }, () => Array<number>(cols).fill(0));
+      heights[1]![peakGx] = 40;
+      bundle.terrainProxy = {
+        cellSize: 4,
+        bounds: { min: [0, 0, 0], max: [(cols - 1) * 4, 40, 8] },
+        heights,
+        materials: Array.from(
+          { length: 3 }, () => Array<string>(cols).fill('Grass')),
+      };
+      return bundle;
+    };
+    const meshMaxY = (bundle: PlaytestBundle): number => {
+      const built = buildScene(bundle);
+      const ground = built.scene.getObjectByName('__terrainProxy')!
+        .getObjectByName('__terrainGround') as THREE.Mesh;
+      const pos = ground.geometry.getAttribute('position');
+      let max = -Infinity;
+      for (let i = 0; i < pos.count; i++) {
+        max = Math.max(max, pos.getY(i));
+      }
+      return max;
+    };
+    // 256 kolom, puncak gx=2 (terlewat cap 192 lama): tergambar
+    // dan ter-collision sama persis.
+    const full = gridBundle(256, 2);
+    expect(meshMaxY(full)).toBeCloseTo(40);
+    const fullTerrain = terrainFromBundle(full)!;
+    expect(fullTerrain.sampled).toBe(false);
+    expect(terrainHeightAt(fullTerrain, 8, 4)).toBeCloseTo(40);
+    // 512 kolom di atas cap: puncak gx=3 terlewat sampling
+    // bersama — hilang dari mesh DAN collision (bukan lantai
+    // tak terlihat).
+    const sampled = gridBundle(512, 3);
+    expect(meshMaxY(sampled)).toBeCloseTo(0);
+    const sampledTerrain = terrainFromBundle(sampled)!;
+    expect(sampledTerrain.sampled).toBe(true);
+    expect(terrainHeightAt(sampledTerrain, 12, 4)).toBeCloseTo(0);
+    expect(sampledTerrain.maxY).toBeCloseTo(0);
+  });
+
+  it('save-back: Terrain dihapus/diduplikat/di-reparent walau terrainProxy disalin utuh ditolak', () => {
+    // P2-2: terrainProxy salinan utuh tidak menyelamatkan voxel
+    // bila instance Terrain-nya sendiri dihapus dari bundle edit.
+    const deleted = terrainBundle();
+    deleted.instances = deleted.instances
+      .filter((i) => i.className !== 'Terrain');
+    expect(deleted.terrainProxy).toEqual(terrainBundle().terrainProxy);
+    expect(() => diffBundles(terrainBundle(), deleted))
+      .toThrow('instance Terrain berubah');
+    const copied = terrainBundle();
+    copied.instances.push({
+      id: 'game/workspace/terrain-2', className: 'Terrain',
+      name: 'Terrain', parentId: 'game/workspace',
+    });
+    expect(() => diffBundles(terrainBundle(), copied))
+      .toThrow('instance Terrain berubah');
+    const reparented = terrainBundle();
+    reparented.instances
+      .find((i) => i.className === 'Terrain')!.parentId = 'game';
+    expect(() => diffBundles(terrainBundle(), reparented))
+      .toThrow('instance Terrain berubah');
+    // Property air Terrain tetap boleh berubah (voxel utuh).
+    const waterProps = terrainBundle();
+    waterProps.instances
+      .find((i) => i.className === 'Terrain')!
+      .properties!.WaterTransparency = 0.9;
+    expect(diffBundles(terrainBundle(), waterProps).terrainProxy)
+      .toBe('unchanged');
+  });
+
+  it('compare strict (save file asli) mismatch terrainProxy = error, lossy (Rojo) = warning terpisah', () => {
+    const lost = terrainBundle();
+    lost.terrainProxy = null;
+    const lossy = compareBundles(terrainBundle(), lost);
+    expect(lossy.errors).toEqual([]);
+    expect(lossy.warnings.join(' ')).toContain('terrainProxy');
+    const strict = compareBundles(
+      terrainBundle(), lost, { terrainProxy: 'strict' });
+    expect(strict.errors.join(' ')).toContain('terrainProxy');
+    expect(strict.errors.join(' ')).toContain('mode save');
+    expect(strict.warnings.join(' ')).not.toContain('terrainProxy');
+    const intact = compareBundles(
+      terrainBundle(), terrainBundle(), { terrainProxy: 'strict' });
+    expect(intact.errors).toEqual([]);
+  });
+
+  it('mode save strict: reimpor kehilangan terrainProxy menggagalkan exportBundleDiff, utuh lolos', async () => {
+    // Lune palsu: apply menyalin place asli, exporter menulis
+    // reimpor dari file FAKE_REIMPORT — membuktikan wiring
+    // strict di pipeline save (bukan hanya compareBundles).
+    const root = mkdtempSync(join(tmpdir(), 'roplay-terrain-strict-'));
+    try {
+      const fakeLune = join(root, 'fake-lune');
+      writeFileSync(fakeLune, [
+        '#!/usr/bin/env node',
+        "const fs = require('node:fs');",
+        "if (process.argv[3].includes('apply-bundle-diff')) {",
+        '  fs.copyFileSync(process.argv[5], process.argv[7]);',
+        '} else {',
+        '  fs.copyFileSync(process.env.FAKE_REIMPORT, process.argv[6]);',
+        '}',
+        '',
+      ].join('\n'));
+      chmodSync(fakeLune, 0o755);
+      const originalPlacePath = join(root, 'Place.rbxl');
+      writeFileSync(originalPlacePath, 'place-asli');
+      const lost = terrainBundle();
+      lost.terrainProxy = null;
+      const lostPath = join(root, 'reimport-lost.json');
+      writeFileSync(lostPath, JSON.stringify(lost));
+      process.env.FAKE_REIMPORT = lostPath;
+      await expect(exportBundleDiff(terrainBundle(), {
+        originalBundle: terrainBundle(),
+        originalPlacePath,
+        lunePath: fakeLune,
+      })).rejects.toMatchObject({
+        status: 422,
+        code: 'saveback-roundtrip',
+        report: {
+          errors: [expect.stringContaining('terrainProxy')],
+        },
+      });
+      const intactPath = join(root, 'reimport-intact.json');
+      writeFileSync(intactPath, JSON.stringify(terrainBundle()));
+      process.env.FAKE_REIMPORT = intactPath;
+      const result = await exportBundleDiff(terrainBundle(), {
+        originalBundle: terrainBundle(),
+        originalPlacePath,
+        lunePath: fakeLune,
+      });
+      expect(result.report.errors).toEqual([]);
+      expect(result.report.terrainProxy).toBe('unchanged');
+      expect(result.report.preservedOriginalData).toBe(true);
+    } finally {
+      delete process.env.FAKE_REIMPORT;
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

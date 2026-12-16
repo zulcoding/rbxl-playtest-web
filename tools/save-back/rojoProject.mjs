@@ -884,7 +884,7 @@ function hashString(text) {
  * terpetakan dari target itu, bukan sibling sejenis lain
  * (Dot PR#40 P2-02).
  */
-export function compareBundles(expected, actual) {
+export function compareBundles(expected, actual, options = {}) {
   const index = (bundle) => {
     const byId = new Map(bundle.instances.map((i) => [i.id, i]));
     const children = new Map();
@@ -1254,19 +1254,32 @@ export function compareBundles(expected, actual) {
   };
 
   const result = matchInstance(exp.root, act.root, exp.root.name);
-  // Terrain (ADR-0047): rekonstruksi Rojo tidak membawa voxel,
-  // jadi terrainProxy hasil reimpor kosong/berbeda. Itu lossy
-  // yang sudah di-warning bundleToRojoProject — di sini dicatat
-  // sebagai warning compare, bukan error korupsi inti dan bukan
-  // diam-diam dianggap sama.
+  // Terrain (ADR-0047 + fix Dot PR#77 P2): dua mode terpisah.
+  // - 'lossy' (default, download rekonstruksi Rojo): voxel tidak
+  //   ikut rekonstruksi, terrainProxy reimpor kosong/berbeda =
+  //   warning eksplisit, bukan error dan bukan dianggap sama.
+  // - 'strict' (mode save ke file asli, exportBundleDiff): diff
+  //   diterapkan ke place asli yang voxelnya wajib utuh, jadi
+  //   terrainProxy reimpor yang berbeda/hilang (mis. instance
+  //   Terrain terhapus di jalur Lune) = ERROR, save gagal —
+  //   tidak boleh lolos sebagai warning sambil mengklaim data
+  //   asli terpreservasi.
   const expectedTerrain = expected.terrainProxy ?? null;
   const actualTerrain = actual.terrainProxy ?? null;
   if (!valuesEqual(expectedTerrain, actualTerrain)) {
-    result.warnings.push(
-      'terrainProxy berubah/hilang pada reimpor '
-      + '(voxel Terrain tidak ikut rekonstruksi Rojo; '
-      + 'mode save ke file asli mempertahankan voxel bila '
-      + 'terrainProxy tidak diedit)');
+    if (options.terrainProxy === 'strict') {
+      result.errors.push(
+        'terrainProxy berubah/hilang pada reimpor mode save '
+        + 'file asli: voxel Terrain tidak utuh terpreservasi, '
+        + 'save ditolak (terrainProxy bundle edit wajib sama '
+        + 'persis dengan hasil reimpor place asli)');
+    } else {
+      result.warnings.push(
+        'terrainProxy berubah/hilang pada reimpor '
+        + '(voxel Terrain tidak ikut rekonstruksi Rojo; '
+        + 'mode save ke file asli mempertahankan voxel bila '
+        + 'terrainProxy tidak diedit)');
+    }
   }
   if (expected.instances.length !== actual.instances.length) {
     result.errors.push(

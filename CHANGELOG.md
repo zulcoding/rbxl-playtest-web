@@ -7,6 +7,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Terrain mesh/collision + save-back strict (Dot PR#77, 88/100,
+  2 P2, ADR-0047): cap segmen mesh naik 192 -> 256/sumbu dengan
+  definisi sampling bersama (`src/bundle/terrainGrid.ts`)
+  sehingga puncak grid 256 kolom (maksimum agregasi exporter)
+  tidak lagi terlewat mesh sementara collision grid penuh
+  memberi lantai tak terlihat; grid di atas cap di-sample
+  indeks yang sama persis untuk vertex mesh dan heightfield
+  collision (kolom terlewat hilang dari keduanya). Save-back
+  mode file asli kini strict soal preservasi Terrain:
+  menghapus/menduplikat/me-reparent instance Terrain ditolak
+  `diffBundles` walau `terrainProxy` disalin utuh, dan
+  `terrainProxy` hasil reimpor yang berbeda/hilang
+  menggagalkan `exportBundleDiff` (error, bukan warning);
+  download rekonstruksi Rojo tetap lossy terpisah dengan
+  warning eksplisit.
+
 - Teardown server saat visual client hidden (Dot PR76 loop3,
   89/100, P2): filter renderer untuk part yang salinan
   client-nya di-Destroy / di-Parent keluar Workspace lokal

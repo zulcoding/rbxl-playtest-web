@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import {
+  TERRAIN_MAX_SEGMENTS, terrainGridSampling,
+} from '../bundle/terrainGrid';
 import { MATERIAL_PROXIES } from './materials';
 import { proceduralTextures } from './materialTextures';
 
@@ -50,8 +53,11 @@ export interface TerrainProxy {
   update: (t: number) => void;
 }
 
-/** Cap segmen per sumbu: grid lebih rapat di-sample stride (kualitas turun, bentuk tetap). */
-export const TERRAIN_MAX_SEGMENTS = 192;
+/** Cap segmen per sumbu (definisi bersama collision di
+ *  src/bundle/terrainGrid.ts): 256 menutupi grid maksimum
+ *  exporter; grid lebih rapat di-sample indeks yang sama
+ *  persis untuk mesh + collision (fix Dot PR#77 P2). */
+export { TERRAIN_MAX_SEGMENTS };
 
 /** Cap quad air: run Water digabung persis; sisa lewat cap di-mask per sel. */
 export const TERRAIN_WATER_MAX_QUADS = 8192;
@@ -95,12 +101,10 @@ export function buildTerrainProxy(
     minZ = data.bounds.min[2] ?? minZ; maxZ = data.bounds.max[2] ?? maxZ;
     if (typeof data.cellSize === 'number' && data.cellSize > 0) cell = data.cellSize;
   }
-  const width = Math.max(maxX - minX, cell);
-  const depth = Math.max(maxZ - minZ, cell);
-  const rawSegX = Math.max(1, Math.round(width / cell));
-  const rawSegZ = Math.max(1, Math.round(depth / cell));
-  const segX = Math.min(rawSegX, TERRAIN_MAX_SEGMENTS);
-  const segZ = Math.min(rawSegZ, TERRAIN_MAX_SEGMENTS);
+  // Sampling bersama collision (terrainGrid.ts): vertex mesh
+  // dan heightfield collision membaca subgrid yang sama.
+  const sampling = terrainGridSampling(minX, maxX, minZ, maxZ, cell);
+  const { width, depth, rawSegX, rawSegZ, segX, segZ } = sampling;
 
   const heightAt = (gx: number, gz: number): number => {
     const h = heights[gz]?.[gx];
@@ -114,10 +118,6 @@ export function buildTerrainProxy(
     const w = data.waterHeights?.[gz]?.[gx];
     return typeof w === 'number' && Number.isFinite(w) ? Math.max(w, bed) : bed;
   };
-  // Grid heights bisa lebih rapat dari segmen ter-cap: petakan vertex
-  // ke indeks grid proporsional (stride sampling).
-  const gridX = (i: number) => Math.round((i / segX) * rawSegX);
-  const gridZ = (j: number) => Math.round((j / segZ) * rawSegZ);
 
   const geo = new THREE.PlaneGeometry(width, depth, segX, segZ);
   geo.rotateX(-Math.PI / 2);
@@ -126,8 +126,11 @@ export function buildTerrainProxy(
   const color = new THREE.Color();
   const rock = new THREE.Color(ROCK_TINT);
   for (let i = 0; i < pos.count; i++) {
-    const gx = Math.min(rawSegX, Math.max(0, Math.round(((pos.getX(i) + width / 2) / width) * rawSegX)));
-    const gz = Math.min(rawSegZ, Math.max(0, Math.round(((pos.getZ(i) + depth / 2) / depth) * rawSegZ)));
+    // Ordinal vertex -> indeks grid ter-sample bersama collision.
+    const ix = Math.min(segX, Math.max(0, Math.round(((pos.getX(i) + width / 2) / width) * segX)));
+    const iz = Math.min(segZ, Math.max(0, Math.round(((pos.getZ(i) + depth / 2) / depth) * segZ)));
+    const gx = sampling.indicesX[ix]!;
+    const gz = sampling.indicesZ[iz]!;
     const h = heightAt(gx, gz);
     pos.setY(i, h);
     color.setHex(materialTint(data.materials?.[gz]?.[gx]));

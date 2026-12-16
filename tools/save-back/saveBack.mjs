@@ -175,7 +175,10 @@ export async function exportBundle(bundle, options = {}) {
       throw new SaveBackError(
         502, 'saveback-verify', 'hasil reimpor Lune bukan JSON valid');
     }
-    const comparison = compareBundles(bundle, reimported);
+    // Download Rojo = lossy terpisah: terrainProxy hilang pada
+    // reimpor hanya warning (voxel memang tidak direkonstruksi).
+    const comparison = compareBundles(
+      bundle, reimported, { terrainProxy: 'lossy' });
     const report = {
       format,
       gameName: bundle.meta.gameName,
@@ -282,13 +285,19 @@ export async function exportBundleDiff(bundle, options = {}) {
       throw new SaveBackError(
         502, 'saveback-verify', 'hasil reimpor Lune bukan JSON valid');
     }
-    const comparison = compareBundles(bundle, reimported);
+    // Mode save file asli = strict (fix Dot PR#77 P2):
+    // terrainProxy hasil reimpor wajib sama persis; voxel
+    // Terrain yang hilang/berubah menggagalkan save, bukan
+    // warning seperti jalur download Rojo yang lossy.
+    const comparison = compareBundles(
+      bundle, reimported, { terrainProxy: 'strict' });
     const report = {
       format: 'rbxl',
       gameName: bundle.meta.gameName,
       instances: bundle.instances.length,
       scripts: bundle.scripts.length,
       preservedOriginalData: true,
+      terrainProxy: plan.terrainProxy,
       diff: plan.counts,
       warnings: comparison.warnings,
       errors: comparison.errors,

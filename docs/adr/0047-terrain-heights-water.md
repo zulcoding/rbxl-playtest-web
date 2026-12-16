@@ -57,7 +57,14 @@ sendiri dari fakta format tersebut.
    Terrain kosong -> null + `terrain-empty`, tanpa bidang palsu.
    Properti `WaterColor/WaterTransparency/WaterWaveSize/
    WaterWaveSpeed` ikut diekspor (allowlist Terrain).
-2. **Renderer mesh + air.** `src/render/terrain.ts`: quad air di
+2. **Renderer mesh + air.** `src/render/terrain.ts`: cap segmen
+   mesh 256/sumbu (definisi bersama collision di
+   `src/bundle/terrainGrid.ts`) menutupi grid maksimum exporter
+   (256 kolom = 255 segmen); grid legacy/manual di atas cap
+   di-sample dengan indeks vertex yang sama persis untuk mesh
+   dan collision (fix Dot PR#77 P2 — cap 192 lama melewati
+   puncak grid 256 kolom di mesh sementara collision grid penuh
+   memberi lantai tak terlihat). Quad air di
    `waterHeights` (tidak pernah di bawah bed), bundle lama tanpa
    `waterHeights` tetap quad di `heights` (semantik V5). Kolom
    `Air` berwarna dasar gelap, bukan rumput palsu. Sifat
@@ -78,14 +85,30 @@ sendiri dari fakta format tersebut.
    berdiri di dasar di bawah air; renang/buoyancy tetap cut.
    Lereng sangat curam masih bisa didaki perlahan lewat snap
    (aproksimasi tercatat; slide Roblox belum dimodelkan).
-4. **Save-back dirty.** `diffBundles` menolak `terrainProxy`
-   yang berubah dengan error jelas (heightfield tidak bisa
-   ditulis balik menjadi voxel; dulu edit hilang diam-diam) dan
-   mencatat `plan.terrainProxy = 'unchanged'|'absent'`. Yang
-   tidak berubah aman: diff diterapkan ke file place asli yang
-   voxelnya utuh. Rekonstruksi Rojo (download) tetap lossy dan
-   di-warning (`terrain-proxy-not-saved` + warning compare
-   reimpor), bukan dianggap sama.
+   Grid di atas cap segmen mesh memakai subgrid ter-sample yang
+   sama persis dengan vertex mesh (`terrainGridSampling`:
+   heights/materials/solidMask di indeks ter-sample, jarak
+   vertex efektif per sumbu), jadi kolom terlewat sampling —
+   termasuk puncak — hilang dari mesh dan collision sekaligus,
+   bukan lantai tak terlihat.
+4. **Save-back dirty + preservasi strict.** `diffBundles`
+   menolak `terrainProxy` yang berubah dengan error jelas
+   (heightfield tidak bisa ditulis balik menjadi voxel; dulu
+   edit hilang diam-diam) dan mencatat
+   `plan.terrainProxy = 'unchanged'|'absent'`. Salinan
+   `terrainProxy` utuh saja tidak cukup (fix Dot PR#77 P2):
+   set instance Terrain (id + parent) wajib identik asli vs
+   edit — menghapus/menduplikat/me-reparent Terrain ditolak
+   sebelum diff diterapkan, karena itu menghancurkan voxel
+   file asli sementara plan mengaku `unchanged` (property air
+   dan rename tetap boleh). Verifikasi reimpor mode save ke
+   file asli strict (`compareBundles` opsi
+   `terrainProxy:'strict'` di `exportBundleDiff`):
+   `terrainProxy` hasil reimpor yang berbeda/hilang
+   menggagalkan save (error), bukan warning. Rekonstruksi
+   Rojo (download) terpisah dan tetap lossy: di-warning
+   (`terrain-proxy-not-saved` + warning compare reimpor mode
+   `lossy`), bukan dianggap sama dan bukan error.
 5. **Validator.** `validateBundleSemantics` mengecek
    terrainProxy (sel heights/waterHeights finite, materials
    string, cellSize positif, bounds finite, waterHeights butuh
@@ -103,7 +126,13 @@ sendiri dari fakta format tersebut.
   waterHeights vs bundle lama, bilinear/Air/luar-grid, jatuh +
   berdiri + Touched Terrain, mendaki lereng, tebing memblokir,
   berdiri di bed danau, spawn tertanam terangkat, save-back
-  dirty ditolak/unchanged tercatat. Tes lama character fixture
+  dirty ditolak/unchanged tercatat. Regresi Dot PR#77: satu tes
+  grid ter-sample mesh+collision (puncak 256 kolom tergambar +
+  ter-collision; puncak 512 kolom di atas cap hilang dari
+  keduanya), Terrain dihapus/diduplikat/di-reparent dengan
+  terrainProxy tersalin ditolak, compare strict vs lossy, dan
+  pipeline `exportBundleDiff` (Lune palsu) gagal saat reimpor
+  kehilangan terrainProxy. Tes lama character fixture
   disesuaikan: terrain fixture kini permukaan collision
   (avatar tidak lagi respawn jatuh ke timur).
 - Proof piksel `tools/terrain-heights-proof.mjs` + fixture
@@ -115,7 +144,9 @@ sendiri dari fakta format tersebut.
 ## Batasan jujur
 
 - Heightfield satu permukaan per kolom: gua, overhang, dan
-  dinding vertikal voxel menjadi lereng antar kolom.
+  dinding vertikal voxel menjadi lereng antar kolom. Grid di
+  atas 256 segmen/sumbu (di luar keluaran exporter) ter-sample
+  bersama mesh+collision: kolom terlewat hilang dari keduanya.
 - Warna material = tint preset proxy (ADR-0018), bukan
   `MaterialColors` asli place; material kustom slot >22 jadi
   Ground.
