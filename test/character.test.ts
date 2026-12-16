@@ -231,7 +231,7 @@ describe('movement + collision', () => {
     expect(c.position.y).toBeCloseTo(2.5, 9);
   });
 
-  it('fixture flow: walk west, step-up climbs CoinPad (0.5 stud, P1); east fall respawns', () => {
+  it('fixture flow: walk west, step-up climbs CoinPad (0.5 stud, P1); east terrain supports (ADR-0047)', () => {
     const c = new CharacterController(fixtureBundle);
     settle(c);
     // Spawn x=2, CoinPad x in [-22,-18] top 1.5 vs baseplate top 1:
@@ -243,8 +243,14 @@ describe('movement + collision', () => {
 
     const d = new CharacterController(fixtureBundle);
     settle(d);
-    run(d, input({ right: 1, yaw: 0 }), 300); // east off spawn, terrain is visual-only
-    expect(d.respawnCount).toBeGreaterThanOrEqual(1);
+    // Timur dari spawn: dulu terrain visual-only sehingga avatar
+    // jatuh dari baseplate lalu respawn; sejak ADR-0047 heightfield
+    // terrain adalah permukaan collision, avatar mendarat dan
+    // berdiri di terrain (tidak respawn).
+    run(d, input({ right: 1, yaw: 0 }), 300);
+    expect(d.respawnCount).toBe(0);
+    expect(d.grounded).toBe(true);
+    expect(d.position.x).toBeGreaterThan(2);
   });
 
   it('diagonal into corner slides along wall, then both walls block without snag/jitter', () => {

@@ -23,6 +23,9 @@ export interface TerrainProxyData {
   bounds: { min: number[]; max: number[] };
   heights?: number[][];
   materials?: string[][];
+  /** Permukaan air per kolom Water (ADR-0047); heights kolom itu
+   *  adalah dasar (bed). Absen = quad air di heights (bundle lama). */
+  waterHeights?: number[][];
 }
 
 export interface TerrainWaterProps {
@@ -73,6 +76,9 @@ const ROCK_TINT = MATERIAL_PROXIES.Rock!.tint;
 function materialTint(name: string | undefined): number {
   if (!name) return DEFAULT_GRASS;
   if (name === 'Water') return WATER_BED;
+  // Kolom kosong di dalam bbox terrain (ADR-0047): dasar gelap,
+  // bukan rumput palsu yang terbaca sebagai daratan.
+  if (name === 'Air') return WATER_BED;
   return MATERIAL_PROXIES[name]?.tint ?? DEFAULT_GRASS;
 }
 
@@ -99,6 +105,14 @@ export function buildTerrainProxy(
   const heightAt = (gx: number, gz: number): number => {
     const h = heights[gz]?.[gx];
     return typeof h === 'number' && Number.isFinite(h) ? h : 0;
+  };
+  // Permukaan air (ADR-0047): waterHeights bila ada dan tidak di
+  // bawah dasar; bundle lama tanpa waterHeights memakai heights
+  // (semantik V5: quad air tepat di atas dasar).
+  const waterHeightAt = (gx: number, gz: number): number => {
+    const bed = heightAt(gx, gz);
+    const w = data.waterHeights?.[gz]?.[gx];
+    return typeof w === 'number' && Number.isFinite(w) ? Math.max(w, bed) : bed;
   };
   // Grid heights bisa lebih rapat dari segmen ter-cap: petakan vertex
   // ke indeks grid proporsional (stride sampling).
@@ -241,7 +255,7 @@ export function buildTerrainProxy(
       for (let gz = 0; gz < scanRows; gz++) {
         const len = rowLen(gz);
         for (let gx = 0; gx < len; gx++) {
-          if (isWater(gx, gz)) emitQuad(gx, gz, gx, gz, heightAt(gx, gz) + 0.08 + waveAmp);
+          if (isWater(gx, gz)) emitQuad(gx, gz, gx, gz, waterHeightAt(gx, gz) + 0.08 + waveAmp);
         }
       }
     } else if (waterCells > TERRAIN_WATER_MAX_QUADS) {
@@ -259,8 +273,8 @@ export function buildTerrainProxy(
         while (gx < len && !overCap) {
           if (!isWater(gx, gz)) { gx++; continue; }
           const gx0 = gx;
-          const y = heightAt(gx, gz);
-          while (gx < len && isWater(gx, gz) && heightAt(gx, gz) === y) gx++;
+          const y = waterHeightAt(gx, gz);
+          while (gx < len && isWater(gx, gz) && waterHeightAt(gx, gz) === y) gx++;
           const gx1 = gx - 1;
           const key = `${gx0}:${gx1}:${y}`;
           const extend = prevRow.get(key);
@@ -323,7 +337,7 @@ export function buildTerrainProxy(
           for (let gx = bboxMinX; gx < len && gx <= bboxMaxX; gx++) {
             if (!isWater(gx, gz)) continue;
             const key = Math.floor((gz - bboxMinZ) / step) * blockCols + Math.floor((gx - bboxMinX) / step);
-            const y = heightAt(gx, gz);
+            const y = waterHeightAt(gx, gz);
             const block = blocks.get(key);
             // Tinggi blok = sel tertinggi: quad tidak pernah
             // terkubur di bawah dasar tertinggi bloknya (rata-rata

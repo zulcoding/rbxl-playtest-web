@@ -2886,7 +2886,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     scene.userData.terrainWaterCells = terrain.waterCells;
     if (terrainIds.length > 0) {
       for (const id of terrainIds) {
-        warn('terrain-proxy', id, 'Terrain rendered as heightfield proxy plane from terrainProxy heights (Smooth Terrain cut in v1)');
+        warn('terrain-proxy', id, 'Terrain rendered as heightfield mesh from terrainProxy heights/materials/water (SmoothGrid voxel decode ADR-0047; caves/overhangs not represented)');
       }
     } else {
       warn('terrain-proxy', null, 'terrainProxy heights rendered as heightfield proxy plane');
@@ -2896,7 +2896,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     // origin spawns and sat 900 studs from offset villages). Terrain
     // still counts as rendered per T04 accounting; the warning says
     // plainly that nothing was drawn for it.
-    const detail = 'Terrain has no height data in bundle; no fake ground plane rendered (Smooth Terrain cut in v1)';
+    const detail = 'Terrain has no height data in bundle; no fake ground plane rendered (no SmoothGrid voxels decoded)';
     if (terrainIds.length > 0) {
       for (const id of terrainIds) warn('terrain-proxy', id, detail);
     } else {

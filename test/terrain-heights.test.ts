@@ -1,0 +1,254 @@
+import { describe, expect, it } from 'vitest';
+import type { PlaytestBundle } from '../src/bundle/validateBundle';
+import { validateBundleSemantics } from '../src/bundle/validateBundle';
+import {
+  terrainFromBundle, terrainHeightAt, terrainMaterialAt,
+} from '../src/character/aabb';
+import {
+  CharacterController, IDLE_INPUT, type CharacterInput,
+} from '../src/character/controller';
+import { buildScene } from '../src/render/scene';
+import { diffBundles } from '../tools/save-back/bundleDiff.mjs';
+import * as THREE from 'three';
+
+/**
+ * Slice10 (ADR-0047): terrain voxel heights + water.
+ * Exporter decode SmoothGrid diuji di tools/exporter/
+ * test-exporter.luau case E; di sini kontrak bundle, renderer
+ * mesh/air, collision heightfield, dan save-back dirty.
+ */
+
+// Grid 5x5 kolom, cellSize 4, pusat kolom x/z -8..8.
+// Bukit Grass naik ke tengah, danau Water di (8,0) bed 0
+// permukaan 3, kolom Air di (-8,-8).
+function terrainBundle(): PlaytestBundle {
+  return {
+    schemaVersion: 1,
+    meta: {
+      gameName: 'TerrainHeights', exportedAt: '1970-01-01T00:00:00Z',
+      exporterVersion: 'test',
+    },
+    instances: [
+      { id: 'game', className: 'DataModel', name: 'DataModel', parentId: null },
+      { id: 'game/workspace', className: 'Workspace', name: 'Workspace', parentId: 'game' },
+      {
+        id: 'game/workspace/terrain', className: 'Terrain', name: 'Terrain',
+        parentId: 'game/workspace',
+        properties: {
+          WaterColor: { $type: 'Color3', value: [0.1, 0.4, 0.5] },
+          WaterTransparency: 0.4, WaterWaveSize: 0.15, WaterWaveSpeed: 10,
+        },
+      },
+      {
+        id: 'game/workspace/spawn', className: 'SpawnLocation', name: 'Spawn',
+        parentId: 'game/workspace',
+        properties: {
+          Size: { $type: 'Vector3', value: [4, 1, 4] },
+          CFrame: {
+            $type: 'CFrame',
+            value: { position: [-8, 0.5, 8], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+          },
+          Neutral: true,
+        },
+      },
+    ],
+    scripts: [],
+    assets: [],
+    terrainProxy: {
+      cellSize: 4,
+      bounds: { min: [-8, 0, -8], max: [8, 4, 8] },
+      heights: [
+        [0, 0, 0, 0, 0],
+        [0, 1, 2, 1, 0],
+        [0, 2, 4, 2, 0],
+        [0, 1, 2, 1, 0],
+        [1, 1, 1, 1, 1],
+      ],
+      materials: [
+        ['Air', 'Grass', 'Grass', 'Grass', 'Grass'],
+        ['Grass', 'Grass', 'Rock', 'Grass', 'Grass'],
+        ['Grass', 'Grass', 'Grass', 'Sand', 'Water'],
+        ['Grass', 'Grass', 'Grass', 'Grass', 'Grass'],
+        ['Grass', 'Grass', 'Grass', 'Grass', 'Grass'],
+      ],
+      waterHeights: [
+        [0, 0, 0, 0, 0],
+        [0, 1, 2, 1, 0],
+        [0, 2, 4, 2, 3],
+        [0, 1, 2, 1, 0],
+        [1, 1, 1, 1, 1],
+      ],
+    },
+    warnings: [],
+  };
+}
+
+const input = (patch: Partial<CharacterInput>): CharacterInput =>
+  ({ ...IDLE_INPUT, ...patch });
+function run(c: CharacterController, inp: CharacterInput, steps: number): void {
+  for (let i = 0; i < steps; i++) c.step(inp);
+}
+
+describe('slice10 terrain heights: validator bundle', () => {
+  it('terrainProxy konsisten lolos, bentuk rusak ditolak bernama', () => {
+    expect(validateBundleSemantics(terrainBundle())).toEqual([]);
+    const badCellType = terrainBundle();
+    (badCellType.terrainProxy!.heights![1] as unknown[])[0] = 'tinggi';
+    expect(validateBundleSemantics(badCellType).join(' '))
+      .toContain('terrainProxy.heights');
+    // Grid ragged ditoleransi renderer defensif (Dot PR#32):
+    // validator tidak menolaknya.
+    const ragged = terrainBundle();
+    ragged.terrainProxy!.materials!.push([]);
+    expect(validateBundleSemantics(ragged)).toEqual([]);
+    const orphanWater = terrainBundle();
+    delete orphanWater.terrainProxy!.heights;
+    expect(validateBundleSemantics(orphanWater).join(' '))
+      .toContain('waterHeights requires heights');
+    const nan = terrainBundle();
+    nan.terrainProxy!.waterHeights![2]![4] = Number.NaN;
+    expect(validateBundleSemantics(nan).join(' '))
+      .toContain('terrainProxy.waterHeights');
+    const badCell = terrainBundle();
+    badCell.terrainProxy!.cellSize = 0;
+    expect(validateBundleSemantics(badCell).join(' '))
+      .toContain('cellSize');
+  });
+});
+
+describe('slice10 terrain heights: renderer mesh + air', () => {
+  it('quad air di waterHeights, tanah di heights (bed)', () => {
+    const built = buildScene(terrainBundle());
+    const proxy = built.scene.getObjectByName('__terrainProxy')!;
+    expect(proxy).toBeDefined();
+    const water = proxy.getObjectByName('__terrainWater') as THREE.Mesh;
+    expect(water).toBeDefined();
+    expect(built.scene.userData.terrainWaterCells).toBe(1);
+    const pos = water.geometry.getAttribute('position');
+    // Permukaan air 3 + 0.08 + amplitudo gelombang 0.15*0.4.
+    for (let i = 0; i < pos.count; i++) {
+      expect(pos.getY(i)).toBeCloseTo(3 + 0.08 + 0.06, 5);
+      // Quad menutupi sel kolom (8,0): x 6..10, z -2..2.
+      expect(pos.getX(i)).toBeGreaterThanOrEqual(6 - 1e-6);
+      expect(pos.getX(i)).toBeLessThanOrEqual(10 + 1e-6);
+    }
+    const ground = proxy.getObjectByName('__terrainGround') as THREE.Mesh;
+    const gpos = ground.geometry.getAttribute('position');
+    let maxY = -Infinity;
+    for (let i = 0; i < gpos.count; i++) maxY = Math.max(maxY, gpos.getY(i));
+    expect(maxY).toBeCloseTo(4, 5); // puncak bukit heights
+    const wmat = water.material as THREE.MeshStandardMaterial;
+    expect(wmat.transparent).toBe(true);
+    expect(wmat.depthWrite).toBe(false);
+  });
+
+  it('bundle lama tanpa waterHeights: quad air tetap di heights', () => {
+    const bundle = terrainBundle();
+    delete bundle.terrainProxy!.waterHeights;
+    const built = buildScene(bundle);
+    const water = built.scene.getObjectByName('__terrainWater') as THREE.Mesh;
+    const pos = water.geometry.getAttribute('position');
+    expect(pos.getY(0)).toBeCloseTo(0 + 0.08 + 0.06, 5);
+  });
+});
+
+describe('slice10 terrain heights: collision heightfield', () => {
+  it('heightAt bilinear, Air/luar grid null, material terdekat', () => {
+    const terrain = terrainFromBundle(terrainBundle())!;
+    expect(terrain).not.toBeNull();
+    expect(terrainHeightAt(terrain, 0, 0)).toBeCloseTo(4);
+    expect(terrainHeightAt(terrain, -4, 0)).toBeCloseTo(2);
+    // Di antara kolom (0,0)=4 dan (4,0)=2: bilinear 3.
+    expect(terrainHeightAt(terrain, 2, 0)).toBeCloseTo(3);
+    expect(terrainHeightAt(terrain, -8, -8)).toBeNull(); // Air
+    expect(terrainHeightAt(terrain, 40, 0)).toBeNull(); // luar grid
+    expect(terrainMaterialAt(terrain, 8, 0)).toBe('Water');
+    expect(terrainMaterialAt(terrain, 40, 0)).toBeNull();
+  });
+
+  it('avatar jatuh dan berdiri di permukaan terrain + Touched Terrain', () => {
+    const c = new CharacterController(terrainBundle());
+    c.teleport({ x: 0, y: 12, z: 0 });
+    run(c, IDLE_INPUT, 90);
+    expect(c.grounded).toBe(true);
+    expect(c.position.y).toBeCloseTo(4 + 2.5, 4);
+    expect(c.touchingIds.has('game/workspace/terrain')).toBe(true);
+    const touched = c.drainTouchEvents()
+      .filter((e) => e.phase === 'Touched' && e.name === 'Terrain');
+    expect(touched).toHaveLength(1);
+  });
+
+  it('jalan mendaki lereng terrain mengikuti permukaan', () => {
+    const c = new CharacterController(terrainBundle());
+    c.teleport({ x: -8, y: 2.5, z: 0 });
+    run(c, IDLE_INPUT, 5);
+    expect(c.grounded).toBe(true);
+    // Jalan +X (right=1, yaw 0) naik lereng ke puncak lalu turun.
+    run(c, input({ right: 1 }), 60);
+    expect(c.position.x).toBeGreaterThan(2);
+    expect(c.grounded).toBe(true);
+    const terrain = c.terrain!;
+    const groundY = terrainHeightAt(terrain, c.position.x, c.position.z)!;
+    expect(c.position.y - 2.5).toBeCloseTo(groundY, 3);
+  });
+
+  it('tebing terrain memblokir gerak horizontal', () => {
+    const bundle = terrainBundle();
+    // Tebing: separuh timur tinggi 12, barat 0.
+    bundle.terrainProxy!.heights = bundle.terrainProxy!.heights!
+      .map(() => [0, 0, 12, 12, 12]);
+    bundle.terrainProxy!.materials = bundle.terrainProxy!.materials!
+      .map(() => ['Grass', 'Grass', 'Rock', 'Rock', 'Rock']);
+    delete bundle.terrainProxy!.waterHeights;
+    const c = new CharacterController(bundle);
+    c.teleport({ x: -8, y: 2.5, z: 0 });
+    run(c, IDLE_INPUT, 5);
+    run(c, input({ right: 1 }), 120);
+    // Tidak menembus tebing (pusat kolom tebing x=0, lereng
+    // bilinear mulai x=-4; avatar berhenti sebelum permukaan
+    // melewati kaki+step).
+    expect(c.position.x).toBeLessThan(0);
+    expect(c.position.y).toBeLessThan(6);
+  });
+
+  it('kolom Water: berdiri di dasar (bed), bukan permukaan air', () => {
+    const c = new CharacterController(terrainBundle());
+    c.teleport({ x: 8, y: 10, z: 0 });
+    run(c, IDLE_INPUT, 90);
+    expect(c.grounded).toBe(true);
+    expect(c.position.y).toBeCloseTo(0 + 2.5, 4);
+  });
+
+  it('spawn tertanam terrain diangkat ke permukaan', () => {
+    const bundle = terrainBundle();
+    // Spawn di (-8,8) di atas kolom heights baris terakhir = 1,
+    // part spawn top y=1: kaki spawn y=1 pas. Naikkan terrain
+    // di bawah spawn jadi 5: spawn harus terangkat.
+    bundle.terrainProxy!.heights![4]![0] = 5;
+    const c = new CharacterController(bundle);
+    expect(c.spawn.position.y).toBeCloseTo(5 + 2.5, 4);
+  });
+});
+
+describe('slice10 terrain heights: save-back dirty', () => {
+  it('terrainProxy berubah ditolak jelas, tidak berubah tercatat', () => {
+    const original = terrainBundle();
+    const edited = terrainBundle();
+    edited.terrainProxy!.heights![2]![2] = 9;
+    expect(() => diffBundles(original, edited))
+      .toThrow('terrainProxy berubah');
+    const removed = terrainBundle();
+    removed.terrainProxy = null;
+    expect(() => diffBundles(original, removed))
+      .toThrow('terrainProxy berubah');
+    const plan = diffBundles(original, terrainBundle());
+    expect(plan.terrainProxy).toBe('unchanged');
+    expect(plan.counts).toEqual({ creates: 0, updates: 0, deletes: 0 });
+    const noTerrain = terrainBundle();
+    noTerrain.terrainProxy = null;
+    const noTerrainEdit = terrainBundle();
+    delete noTerrainEdit.terrainProxy;
+    expect(diffBundles(noTerrain, noTerrainEdit).terrainProxy)
+      .toBe('absent');
+  });
+});

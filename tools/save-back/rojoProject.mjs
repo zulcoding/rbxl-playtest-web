@@ -280,8 +280,10 @@ export function bundleToRojoProject(bundle) {
   if (bundle.terrainProxy) {
     warnings.push({
       code: 'terrain-proxy-not-saved',
-      detail: 'terrainProxy bundle tidak ditulis ke .rbxl '
-        + '(voxel Terrain di luar scope save-back v1)',
+      detail: 'terrainProxy bundle tidak ditulis ke .rbxl hasil '
+        + 'rekonstruksi Rojo (heightfield tidak bisa jadi voxel; '
+        + 'mode save ke file asli mempertahankan voxel Terrain '
+        + 'selama terrainProxy tidak diedit, ADR-0047)',
     });
   }
   for (const asset of bundle.assets) {
@@ -1252,6 +1254,20 @@ export function compareBundles(expected, actual) {
   };
 
   const result = matchInstance(exp.root, act.root, exp.root.name);
+  // Terrain (ADR-0047): rekonstruksi Rojo tidak membawa voxel,
+  // jadi terrainProxy hasil reimpor kosong/berbeda. Itu lossy
+  // yang sudah di-warning bundleToRojoProject — di sini dicatat
+  // sebagai warning compare, bukan error korupsi inti dan bukan
+  // diam-diam dianggap sama.
+  const expectedTerrain = expected.terrainProxy ?? null;
+  const actualTerrain = actual.terrainProxy ?? null;
+  if (!valuesEqual(expectedTerrain, actualTerrain)) {
+    result.warnings.push(
+      'terrainProxy berubah/hilang pada reimpor '
+      + '(voxel Terrain tidak ikut rekonstruksi Rojo; '
+      + 'mode save ke file asli mempertahankan voxel bila '
+      + 'terrainProxy tidak diedit)');
+  }
   if (expected.instances.length !== actual.instances.length) {
     result.errors.push(
       `jumlah instance ${expected.instances.length} -> `

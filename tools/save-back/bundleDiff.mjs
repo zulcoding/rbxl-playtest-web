@@ -75,6 +75,20 @@ export function diffBundles(original, edited) {
   if (orig.root.id !== edit.root.id) {
     fail(`root bundle berubah '${orig.root.id}' -> '${edit.root.id}'`);
   }
+  // Terrain dirty (ADR-0047): terrainProxy adalah reduksi
+  // heightfield dari voxel SmoothGrid; mengubahnya di bundle edit
+  // tidak bisa ditulis balik menjadi voxel. Dulu diff mengabaikan
+  // terrainProxy diam-diam (edit hilang, save terasa sukses).
+  // Sekarang perubahan terrainProxy ditolak jelas; yang tidak
+  // berubah aman karena diff diterapkan ke file place asli yang
+  // voxelnya utuh, dan plan mencatat statusnya.
+  const terrainOf = (bundle) => bundle.terrainProxy ?? null;
+  if (!valuesEqual(terrainOf(original), terrainOf(edited))) {
+    fail('terrainProxy berubah: voxel Terrain tidak bisa ditulis '
+      + 'save-back dari heightfield; edit terrain di Studio, '
+      + 'atau kembalikan terrainProxy bundle edit ke nilai asli');
+  }
+  const terrainProxyStatus = terrainOf(original) ? 'unchanged' : 'absent';
   const origScripts = new Map(
     original.scripts.map((s) => [s.instanceId, s.source]));
   const editScripts = new Map(
@@ -212,6 +226,7 @@ export function diffBundles(original, edited) {
 
   return {
     version: 1,
+    terrainProxy: terrainProxyStatus,
     originalIds: original.instances.map((inst) => inst.id),
     originalInstances: original.instances.map((inst) => ({
       id: inst.id, parentId: inst.parentId,

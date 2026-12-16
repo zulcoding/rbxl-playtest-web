@@ -323,6 +323,10 @@ local ALLOWLIST: { [string]: { string } } = {
 	Decal = { "Texture", "Transparency", "Color3", "Face", "ZIndex", "Rotation" },
 	Texture = { "Texture", "Transparency", "Color3", "Face", "ZIndex", "Rotation", "StudsPerTileU", "StudsPerTileV", "OffsetStudsU", "OffsetStudsV" },
 	Workspace = { "Gravity" },
+	-- Properti air Terrain dibaca renderer (ADR-0018/0047);
+	-- SmoothGrid sendiri tidak masuk properties, didecode terpisah
+	-- menjadi terrainProxy (blob biner tidak cocok JSON bundle).
+	Terrain = { "WaterColor", "WaterTransparency", "WaterWaveSize", "WaterWaveSpeed" },
 	Lighting = { "ClockTime", "Brightness", "Ambient", "OutdoorAmbient", "FogColor", "FogStart", "FogEnd", "GlobalShadows", "EnvironmentDiffuseScale", "EnvironmentSpecularScale", "GeographicLatitude", "ShadowSoftness", "ExposureCompensation" },
 	Sky = { "SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp", "SunTextureId", "MoonTextureId", "SunAngularSize", "MoonAngularSize", "CelestialBodiesShown", "StarCount" },
 	Atmosphere = { "Density", "Offset", "Color", "Decay", "Glare", "Haze" },
@@ -415,7 +419,9 @@ local CUT_LIST = {
 	Weld = "constraint physics is cut in v1; refs exported, weld not simulated",
 	Motor6D = "constraint/animation joints are cut in v1; refs exported, joint not simulated",
 	HingeConstraint = "constraint physics is cut in v1",
-	Terrain = "Smooth Terrain voxels are cut in v1; use terrainProxy from generation source",
+	-- Terrain tidak lagi cut (ADR-0047): voxel SmoothGrid didecode
+	-- jadi terrainProxy heightfield + air di bawah; aproksimasinya
+	-- di-warning per Terrain, bukan diam-diam.
 	ParticleEmitter = "particles are cut in v1; not rendered",
 	Beam = "beams are cut in v1; not rendered",
 	Trail = "trails are cut in v1; not rendered",
@@ -738,11 +744,339 @@ for assetId in assetMap do
 	end
 end
 
--- Terrain: proxy comes from generation source, never voxel decode.
-local hasTerrain = false
+-- Terrain (ADR-0047): decode voxel SmoothGrid menjadi
+-- terrainProxy heightfield. Lune tidak punya ReadVoxels/FillBlock,
+-- tapi properti SmoothGrid (BinaryString) terbaca sebagai string.
+-- Format blob (terverifikasi terhadap place Desa asli + catatan
+-- publik rbx-dom/Rook, lihat ADR-0047): byte versi 1, byte log2
+-- ukuran chunk (5 = 32 sel), lalu per chunk: delta posisi chunk
+-- dari chunk sebelumnya sebagai tiga int32 big-endian yang
+-- byte-nya ter-interleave, lalu 32^3 sel urut X tercepat, Z, Y
+-- terlambat dalam run RLE. Lead byte run: [count-present 0x80]
+-- [occupancy-present 0x40][indeks material 6 bit]. Occupancy byte
+-- b berarti sel terisi (b+1)/256; tanpa byte = penuh (255). Count
+-- byte n>0 berarti run n+1 sel; count byte 0 berarti SATU sel
+-- yang diikuti byte occupancy air shoreline. Voxel sel (x,y,z)
+-- menempati stud 4x..4x+4 dst. Indeks material 0=Air, 1=Water,
+-- 2..22 material terrain Enum.Material (tabel di bawah).
+local TERRAIN_MATERIALS = {
+	[0] = "Air", "Water", "Grass", "Slate", "Concrete", "Brick",
+	"Sand", "WoodPlanks", "Rock", "Glacier", "Snow", "Sandstone",
+	"Mud", "Basalt", "Ground", "CrackedLava", "Asphalt",
+	"Cobblestone", "Ice", "LeafyGrass", "Salt", "Limestone",
+	"Pavement",
+}
+-- Cap grid keluaran per sumbu: terrain lebih lebar di-agregasi
+-- per blok factor x factor kolom (degradasi kualitas, bentuk
+-- makro tetap; renderer sendiri meng-cap 192 segmen).
+local TERRAIN_MAX_GRID_AXIS = 256
+local TERRAIN_MAX_CHUNKS = 8192
+-- Cap sel non-air + lebar bbox kolom: blob hostile/rusak tidak
+-- boleh membuat exporter mengalokasi grid tak terbatas.
+local TERRAIN_MAX_CELLS = 8000000
+local TERRAIN_MAX_BBOX_AXIS = 8192
+
+-- Decode satu blob -> terrainProxy table atau nil + alasan.
+-- Kolom (x,z) direduksi jadi permukaan solid teratas (heights),
+-- material sel teratas itu, dan permukaan air teratas bila air
+-- berada di atas solid (materials="Water", heights=dasar/bed,
+-- waterHeights=permukaan air). Gua/overhang di bawah permukaan
+-- hilang dalam reduksi heightfield — dihitung + di-warning.
+local function decodeTerrainProxy(grid: string)
+	if #grid == 0 then
+		return nil, "empty"
+	end
+	if #grid < 2 or string.byte(grid, 1) ~= 1 or string.byte(grid, 2) ~= 5 then
+		return nil, string.format(
+			"unsupported SmoothGrid header %s (want version 1, chunk log2 5)",
+			if #grid >= 2
+				then string.format("%d/%d", string.byte(grid, 1), string.byte(grid, 2))
+				else "truncated")
+	end
+	local columns = {} -- columns[x][z] = {solidY, solidMat, waterY, bedY}
+	local minCellX, maxCellX, minCellZ, maxCellZ
+	local cellCount, chunkCount, unknownMats, buriedCells = 0, 0, 0, 0
+	local offset = 3 -- 1-based: byte berikutnya sesudah header
+	local chunkX, chunkY, chunkZ = 0, 0, 0
+	local function byteAt(pos: number): number
+		local b = string.byte(grid, pos)
+		if b == nil then
+			error("SmoothGrid truncated at byte " .. pos)
+		end
+		return b
+	end
+	while offset <= #grid do
+		chunkCount += 1
+		if chunkCount > TERRAIN_MAX_CHUNKS then
+			error("SmoothGrid chunk count exceeds cap " .. TERRAIN_MAX_CHUNKS)
+		end
+		-- Tiga int32 BE ter-interleave: sumbu c memakai byte
+		-- c, c+3, c+6, c+9 dari blok 12 byte.
+		local deltas = {}
+		for c = 0, 2 do
+			local v = ((byteAt(offset + c) * 256 + byteAt(offset + 3 + c)) * 256
+				+ byteAt(offset + 6 + c)) * 256 + byteAt(offset + 9 + c)
+			if v >= 2147483648 then
+				v -= 4294967296
+			end
+			deltas[c + 1] = v
+		end
+		offset += 12
+		chunkX += deltas[1]
+		chunkY += deltas[2]
+		chunkZ += deltas[3]
+		local consumed = 0
+		while consumed < 32768 do
+			local lead = byteAt(offset)
+			offset += 1
+			local matIndex = lead % 64
+			local occupancy = 255
+			if math.floor(lead / 64) % 2 == 1 then
+				occupancy = byteAt(offset)
+				offset += 1
+			end
+			local count = 1
+			local shoreWater = nil
+			if lead >= 128 then
+				local n = byteAt(offset)
+				offset += 1
+				if n == 0 then
+					-- Satu sel + byte occupancy air shoreline.
+					shoreWater = byteAt(offset)
+					offset += 1
+				else
+					count = n + 1
+				end
+			end
+			if consumed + count > 32768 then
+				error(string.format(
+					"SmoothGrid run overruns chunk (%d,%d,%d) at cell %d",
+					chunkX, chunkY, chunkZ, consumed))
+			end
+			if matIndex ~= 0 then
+				local matName = TERRAIN_MATERIALS[matIndex]
+				if matName == nil then
+					-- Slot material kustom di luar tabel baku:
+					-- bentuk dipertahankan sebagai Ground, dihitung
+					-- untuk warning (tidak ditebak diam-diam).
+					matName = "Ground"
+					unknownMats += count
+				end
+				cellCount += count
+				if cellCount > TERRAIN_MAX_CELLS then
+					error("SmoothGrid cell count exceeds cap " .. TERRAIN_MAX_CELLS)
+				end
+				for i = 0, count - 1 do
+					local index = consumed + i
+					local cellX = chunkX * 32 + index % 32
+					local cellZ = chunkZ * 32 + math.floor(index / 32) % 32
+					local cellY = chunkY * 32 + math.floor(index / 1024)
+					local surfaceY = cellY * 4 + (occupancy + 1) / 256 * 4
+					local byX = columns[cellX]
+					if byX == nil then
+						byX = {}
+						columns[cellX] = byX
+					end
+					local col = byX[cellZ]
+					if col == nil then
+						col = {}
+						byX[cellZ] = col
+						if minCellX == nil or cellX < minCellX then minCellX = cellX end
+						if maxCellX == nil or cellX > maxCellX then maxCellX = cellX end
+						if minCellZ == nil or cellZ < minCellZ then minCellZ = cellZ end
+						if maxCellZ == nil or cellZ > maxCellZ then maxCellZ = cellZ end
+					end
+					if matName == "Water" then
+						if col.waterY == nil or surfaceY > col.waterY then
+							col.waterY = surfaceY
+						end
+						local bottomY = cellY * 4
+						if col.waterBottomY == nil or bottomY < col.waterBottomY then
+							col.waterBottomY = bottomY
+						end
+					else
+						if col.solidY == nil or surfaceY > col.solidY then
+							if col.solidY ~= nil then
+								buriedCells += 1
+							end
+							col.solidY = surfaceY
+							col.solidMat = matName
+						else
+							buriedCells += 1
+						end
+						-- Air shoreline di sel solid yang sama:
+						-- permukaan air kira-kira setinggi fraksi
+						-- occupancy air sel itu (aproksimasi ADR-0047).
+						if shoreWater ~= nil then
+							local shoreY = cellY * 4 + (shoreWater + 1) / 256 * 4
+							if col.waterY == nil or shoreY > col.waterY then
+								col.waterY = shoreY
+							end
+						end
+					end
+				end
+			end
+			consumed += count
+		end
+	end
+	if cellCount == 0 or minCellX == nil then
+		return nil, "empty"
+	end
+	local nx = maxCellX - minCellX + 1
+	local nz = maxCellZ - minCellZ + 1
+	if nx > TERRAIN_MAX_BBOX_AXIS or nz > TERRAIN_MAX_BBOX_AXIS then
+		error(string.format(
+			"SmoothGrid bbox %dx%d columns exceeds cap %d",
+			nx, nz, TERRAIN_MAX_BBOX_AXIS))
+	end
+	local factor = math.max(1, math.ceil(math.max(nx, nz) / TERRAIN_MAX_GRID_AXIS))
+	local outNx = math.ceil(nx / factor)
+	local outNz = math.ceil(nz / factor)
+	-- Tinggi minimum global untuk kolom kosong di dalam bbox
+	-- (material "Air": renderer menggambar dasar gelap, collision
+	-- tidak memberi support di sana).
+	local minHeight = math.huge
+	for _, byX in columns do
+		for _, col in byX do
+			local h = col.solidY or col.waterBottomY or col.waterY
+			if h ~= nil and h < minHeight then
+				minHeight = h
+			end
+		end
+	end
+	local heights, materials, waterHeights = {}, {}, {}
+	local anyWater, emptyCols, waterCols = false, 0, 0
+	local maxHeight = -math.huge
+	for gz = 0, outNz - 1 do
+		local hRow, mRow, wRow = {}, {}, {}
+		for gx = 0, outNx - 1 do
+			-- Representatif blok: kolom permukaan tertinggi
+			-- (max solid/air), supaya puncak + air tidak hilang
+			-- saat agregasi.
+			local best = nil
+			local bestSurface = -math.huge
+			for bz = 0, factor - 1 do
+				for bx = 0, factor - 1 do
+					local byX = columns[minCellX + gx * factor + bx]
+					local col = if byX then byX[minCellZ + gz * factor + bz] else nil
+					if col then
+						local surface = math.max(col.solidY or -math.huge, col.waterY or -math.huge)
+						if surface > bestSurface then
+							bestSurface = surface
+							best = col
+						end
+					end
+				end
+			end
+			if best == nil then
+				emptyCols += 1
+				table.insert(hRow, minHeight)
+				table.insert(mRow, "Air")
+				table.insert(wRow, minHeight)
+			elseif best.waterY ~= nil and (best.solidY == nil or best.waterY > best.solidY) then
+				anyWater = true
+				waterCols += 1
+				local bed = best.solidY or best.waterBottomY or best.waterY
+				table.insert(hRow, bed)
+				table.insert(mRow, "Water")
+				table.insert(wRow, best.waterY)
+				if best.waterY > maxHeight then maxHeight = best.waterY end
+			else
+				table.insert(hRow, best.solidY)
+				table.insert(mRow, best.solidMat)
+				table.insert(wRow, best.solidY)
+				if best.solidY > maxHeight then maxHeight = best.solidY end
+			end
+		end
+		table.insert(heights, arr(hRow))
+		table.insert(materials, arr(mRow))
+		table.insert(waterHeights, arr(wRow))
+	end
+	-- Grid satu kolom/baris diduplikasi tepinya supaya bidang
+	-- renderer punya lebar (bounds min<max) tanpa tebing palsu.
+	local cellSize = 4 * factor
+	local minStudX = (minCellX + (factor - 1) / 2) * 4 + 2
+	local minStudZ = (minCellZ + (factor - 1) / 2) * 4 + 2
+	if outNx == 1 then
+		for i, row in heights do
+			local items = row[ARRAY_ITEMS]
+			heights[i] = arr({ items[1], items[1] })
+			local mItems = materials[i][ARRAY_ITEMS]
+			materials[i] = arr({ mItems[1], mItems[1] })
+			local wItems = waterHeights[i][ARRAY_ITEMS]
+			waterHeights[i] = arr({ wItems[1], wItems[1] })
+		end
+		outNx = 2
+	end
+	if outNz == 1 then
+		table.insert(heights, heights[1])
+		table.insert(materials, materials[1])
+		table.insert(waterHeights, waterHeights[1])
+		outNz = 2
+	end
+	local proxy = {
+		cellSize = cellSize,
+		bounds = {
+			min = arr({ minStudX, minHeight, minStudZ }),
+			max = arr({
+				minStudX + (outNx - 1) * cellSize,
+				maxHeight,
+				minStudZ + (outNz - 1) * cellSize,
+			}),
+		},
+		heights = arr(heights),
+		materials = arr(materials),
+	}
+	if anyWater then
+		proxy.waterHeights = arr(waterHeights)
+	end
+	return proxy, {
+		cells = cellCount,
+		chunks = chunkCount,
+		columns = outNx * outNz,
+		waterColumns = waterCols,
+		emptyColumns = emptyCols,
+		buriedCells = buriedCells,
+		unknownMaterials = unknownMats,
+		factor = factor,
+	}
+end
+
+local terrainProxy = nil
+local terrainSeen = false
 for _, entry in ordered do
-	if entry.instance.ClassName == "Terrain" then
-		hasTerrain = true
+	if entry.instance.ClassName ~= "Terrain" then
+		continue
+	end
+	if terrainSeen then
+		warn("terrain-ignored", entry.id,
+			"Terrain tambahan diabaikan; hanya Terrain pertama yang didecode ke terrainProxy")
+		continue
+	end
+	terrainSeen = true
+	local okGrid, grid = readProperty(entry.instance, "SmoothGrid")
+	if not okGrid or typeof(grid) ~= "string" then
+		warn("terrain-decode-failed", entry.id,
+			"SmoothGrid tidak terbaca di Lune; terrainProxy kosong")
+		continue
+	end
+	local ok, proxy, info = pcall(decodeTerrainProxy, grid)
+	if not ok then
+		warn("terrain-decode-failed", entry.id,
+			"SmoothGrid gagal didecode (" .. tostring(proxy) .. "); terrainProxy kosong")
+	elseif proxy == nil then
+		warn("terrain-empty", entry.id,
+			"Terrain tanpa voxel SmoothGrid; terrainProxy kosong, tidak ada bidang palsu")
+	else
+		terrainProxy = proxy
+		warn("terrain-heightfield", entry.id, string.format(
+			"SmoothGrid didecode ke heightfield: %d sel voxel, %d chunk, "
+				.. "grid %d kolom (%d air, %d kosong), faktor agregasi %d; "
+				.. "%d sel di bawah permukaan (gua/overhang) tidak terwakili, "
+				.. "%d sel material tak dikenal dipetakan Ground",
+			info.cells, info.chunks, info.columns, info.waterColumns,
+			info.emptyColumns, info.factor, info.buriedCells,
+			info.unknownMaterials))
 	end
 end
 
@@ -774,13 +1108,11 @@ local bundle = {
 	instances = arr(instancesOut),
 	scripts = arr(scriptsOut),
 	assets = arr(assetsOut),
-	terrainProxy = nil,
+	-- Heightfield hasil decode SmoothGrid (ADR-0047), atau null
+	-- eksplisit bila tidak ada Terrain/voxel/decode gagal.
+	terrainProxy = terrainProxy or NULL,
 	warnings = arr(warningsOut),
 }
-if hasTerrain then
-	-- terrainProxy stays null; the Terrain instance already warned.
-	bundle.terrainProxy = nil
-end
 
 -- ------------------------------------------------ semantic validation
 -- The exporter refuses to write a bundle that fails semantic checks

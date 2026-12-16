@@ -37,6 +37,22 @@ export interface BundleWarning {
   detail: string;
 }
 
+/**
+ * Heightfield terrain (ADR-0047): heights[z][x] permukaan solid
+ * (dasar/bed di bawah air), materials[z][x] nama material kolom
+ * ('Water'/'Air' termasuk), waterHeights[z][x] permukaan air
+ * untuk kolom Water. bounds.min/max XZ = pusat kolom tepi;
+ * cellSize = jarak antar kolom (4 stud voxel, lebih besar bila
+ * exporter meng-agregasi).
+ */
+export interface TerrainProxy {
+  cellSize: number;
+  bounds: { min: number[]; max: number[] };
+  heights?: number[][];
+  materials?: string[][];
+  waterHeights?: number[][];
+}
+
 export interface PlaytestBundle {
   schemaVersion: 1;
   meta: {
@@ -48,7 +64,7 @@ export interface PlaytestBundle {
   instances: BundleInstance[];
   scripts: BundleScript[];
   assets: BundleAsset[];
-  terrainProxy?: unknown;
+  terrainProxy?: TerrainProxy | null;
   warnings?: BundleWarning[];
 }
 
@@ -146,6 +162,67 @@ export function validateBundleSemantics(bundle: PlaytestBundle): string[] {
       errors.push(
         `asset '${asset.assetId}' placeholder=true must not carry localPath`,
       );
+    }
+  }
+
+  // terrainProxy: bentuk grid yang tidak konsisten membuat
+  // renderer/collision membaca tinggi/material kolom yang salah
+  // diam-diam, jadi dimensi + kefinitan dicek di sini (schema
+  // hanya mengecek tipe per sel).
+  const terrain = bundle.terrainProxy;
+  if (terrain !== undefined && terrain !== null) {
+    if (!isRecord(terrain)) {
+      errors.push('terrainProxy must be an object or null');
+    } else {
+      if (typeof terrain.cellSize !== 'number'
+        || !Number.isFinite(terrain.cellSize) || terrain.cellSize <= 0) {
+        errors.push('terrainProxy.cellSize must be a positive finite number');
+      }
+      const bounds = terrain.bounds;
+      const boundOk = isRecord(bounds)
+        && Array.isArray(bounds.min) && Array.isArray(bounds.max)
+        && bounds.min.length >= 3 && bounds.max.length >= 3
+        && [...bounds.min, ...bounds.max]
+          .every((n) => typeof n === 'number' && Number.isFinite(n));
+      if (!boundOk) {
+        errors.push('terrainProxy.bounds must carry finite min/max [x,y,z]');
+      } else if (bounds.min[0]! > bounds.max[0]!
+        || bounds.min[2]! > bounds.max[2]!) {
+        errors.push('terrainProxy.bounds min must not exceed max on x/z');
+      }
+      // Grid ragged/baris kosong/beda bentuk antar grid
+      // ditoleransi renderer secara defensif (cap pemindaian
+      // Dot PR#32 loop3/4), jadi validator hanya menolak tipe
+      // sel yang salah; exporter selalu menulis grid konsisten.
+      const gridShape = (
+        grid: unknown, name: string, cellOk: (v: unknown) => boolean,
+      ): [number, number] | null => {
+        if (grid === undefined) return null;
+        if (!Array.isArray(grid)
+          || grid.some((row) => !Array.isArray(row))) {
+          errors.push(`terrainProxy.${name} must be a grid of rows`);
+          return null;
+        }
+        if (grid.some((row) => (row as unknown[]).some((v) => !cellOk(v)))) {
+          errors.push(`terrainProxy.${name} cells must be ${name === 'materials' ? 'strings' : 'finite numbers'}`);
+          return null;
+        }
+        if (grid.length === 0) return null;
+        const width = (grid[0] as unknown[]).length;
+        if (width === 0
+          || grid.some((row) => (row as unknown[]).length !== width)) {
+          return null; // ragged: renderer/collision menoleransi
+        }
+        return [grid.length, width];
+      };
+      const finite = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
+      gridShape(terrain.heights, 'heights', finite);
+      gridShape(terrain.materials, 'materials',
+        (v) => typeof v === 'string');
+      gridShape(terrain.waterHeights, 'waterHeights', finite);
+      if (terrain.waterHeights !== undefined && terrain.heights === undefined) {
+        errors.push('terrainProxy.waterHeights requires heights');
+      }
     }
   }
 

@@ -368,6 +368,117 @@ export function raycastWedge(
   return Math.max(0, enter);
 }
 
+/**
+ * Heightfield terrain sebagai permukaan collision (ADR-0047):
+ * bundle.terrainProxy heights/materials hasil decode voxel.
+ * heights = permukaan solid (dasar di bawah air — avatar berdiri
+ * di dasar, renang/buoyancy tetap cut), kolom material 'Air'
+ * tidak memberi support. Interpolasi bilinear antar pusat kolom
+ * meniru mesh renderer (vertex di pusat kolom); di luar grid
+ * sejauh setengah sel tidak ada terrain.
+ */
+export interface TerrainHeightfield {
+  /** Id instance Terrain untuk event Touched, atau null. */
+  instanceId: string | null;
+  cellSize: number;
+  minX: number;
+  minZ: number;
+  maxX: number;
+  maxZ: number;
+  minY: number;
+  maxY: number;
+  heights: readonly (readonly number[])[];
+  materials: readonly (readonly string[])[] | null;
+}
+
+export function terrainFromBundle(
+  bundle: PlaytestBundle,
+): TerrainHeightfield | null {
+  const data = bundle.terrainProxy;
+  if (!data || !Array.isArray(data.heights) || data.heights.length === 0) {
+    return null;
+  }
+  const rows = data.heights.length;
+  const cols = data.heights[0]?.length ?? 0;
+  if (cols === 0 || data.heights.some((row) => row.length !== cols)) return null;
+  if (typeof data.cellSize !== 'number' || !(data.cellSize > 0)) return null;
+  const min = data.bounds?.min;
+  const max = data.bounds?.max;
+  if (!Array.isArray(min) || !Array.isArray(max)
+    || ![min[0], min[2], max[0], max[2]]
+      .every((n) => typeof n === 'number' && Number.isFinite(n))) {
+    return null;
+  }
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const row of data.heights) {
+    for (const h of row) {
+      if (typeof h !== 'number' || !Number.isFinite(h)) return null;
+      if (h < minY) minY = h;
+      if (h > maxY) maxY = h;
+    }
+  }
+  const materials = Array.isArray(data.materials)
+    && data.materials.length === rows
+    && data.materials.every((row) => Array.isArray(row) && row.length === cols)
+    ? data.materials
+    : null;
+  const terrainInst = bundle.instances.find((i) => i.className === 'Terrain');
+  return {
+    instanceId: terrainInst?.id ?? null,
+    cellSize: data.cellSize,
+    minX: min[0]!, minZ: min[2]!, maxX: max[0]!, maxZ: max[2]!,
+    minY, maxY,
+    heights: data.heights,
+    materials,
+  };
+}
+
+/**
+ * Tinggi permukaan terrain di (x,z) atau null bila di luar grid
+ * (>setengah sel dari pusat kolom tepi) / kolom terdekat 'Air'.
+ * Bilinear antar pusat kolom; tepi di-clamp ke kolom tepi.
+ */
+export function terrainHeightAt(
+  terrain: TerrainHeightfield, x: number, z: number,
+): number | null {
+  const rows = terrain.heights.length;
+  const cols = terrain.heights[0]!.length;
+  const fx = (x - terrain.minX) / terrain.cellSize;
+  const fz = (z - terrain.minZ) / terrain.cellSize;
+  if (fx < -0.5 || fz < -0.5 || fx > cols - 0.5 || fz > rows - 0.5) {
+    return null;
+  }
+  const cx = Math.min(cols - 1, Math.max(0, Math.round(fx)));
+  const cz = Math.min(rows - 1, Math.max(0, Math.round(fz)));
+  if (terrain.materials?.[cz]?.[cx] === 'Air') return null;
+  const x0 = Math.min(cols - 1, Math.max(0, Math.floor(fx)));
+  const z0 = Math.min(rows - 1, Math.max(0, Math.floor(fz)));
+  const x1 = Math.min(cols - 1, x0 + 1);
+  const z1 = Math.min(rows - 1, z0 + 1);
+  const tx = Math.min(1, Math.max(0, fx - x0));
+  const tz = Math.min(1, Math.max(0, fz - z0));
+  const h00 = terrain.heights[z0]![x0]!;
+  const h10 = terrain.heights[z0]![x1]!;
+  const h01 = terrain.heights[z1]![x0]!;
+  const h11 = terrain.heights[z1]![x1]!;
+  return (h00 * (1 - tx) + h10 * tx) * (1 - tz)
+    + (h01 * (1 - tx) + h11 * tx) * tz;
+}
+
+/** Material kolom terdekat di (x,z), atau null di luar grid. */
+export function terrainMaterialAt(
+  terrain: TerrainHeightfield, x: number, z: number,
+): string | null {
+  if (!terrain.materials) return null;
+  const rows = terrain.heights.length;
+  const cols = terrain.heights[0]!.length;
+  const cx = Math.round((x - terrain.minX) / terrain.cellSize);
+  const cz = Math.round((z - terrain.minZ) / terrain.cellSize);
+  if (cx < 0 || cz < 0 || cx >= cols || cz >= rows) return null;
+  return terrain.materials[cz]?.[cx] ?? null;
+}
+
 export function colliderBounds(colliders: readonly Collider[]): Aabb | null {
   if (colliders.length === 0) return null;
   const min = vec3(Infinity, Infinity, Infinity);

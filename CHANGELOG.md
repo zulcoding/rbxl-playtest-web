@@ -54,6 +54,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Terrain voxel heights + water (ADR-0047, slice10): exporter
+  Lune kini men-decode SmoothGrid Terrain (RLE chunk 32^3,
+  occupancy + shoreline water) menjadi `terrainProxy`
+  heightfield — `heights` permukaan solid/bed, `materials` per
+  kolom (termasuk `Water`/`Air`), `waterHeights` permukaan air
+  (field schema baru, opsional; bundle lama tetap valid) —
+  bukan lagi `null` cut-list. Renderer menggambar quad air di
+  `waterHeights` dan kolom `Air` sebagai dasar gelap; avatar
+  ber-collision dengan heightfield (landing/snap/support,
+  tebing memblokir, spawn tertanam terangkat, `Touched`
+  Terrain, berdiri di bed danau; renang tetap cut). Save-back:
+  `terrainProxy` yang berubah (dirty) ditolak jelas alih-alih
+  hilang diam-diam, yang tidak berubah tercatat
+  `plan.terrainProxy='unchanged'` dan voxel file asli utuh.
+  Validator bundle mengecek sel/cellSize/bounds terrainProxy. Bukti:
+  exporter case E, unit terrain-heights, proof piksel
+  `npm run proof:terrain-heights` (SwiftShader). Gua/overhang
+  hilang dalam reduksi heightfield (di-warning), Raycast Luau
+  masih mengecualikan Terrain.
 - Occlusion label Banten + capture aerial (ADR-0046): occlusion
   Billboard/SurfaceGui DOM memakai OBB persis part (bukan AABB
   papan rotated bertumpuk yang membuat papan gerbang Banten
