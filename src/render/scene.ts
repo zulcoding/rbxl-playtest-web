@@ -800,35 +800,117 @@ function garmentInfo(className: string) {
   return null;
 }
 type GarmentInfo = NonNullable<ReturnType<typeof garmentInfo>>;
+/**
+ * Kepemilikan slot pakaian (Dot PR65): satu rig hanya menampilkan
+ * satu Shirt/Pants/Graphic. Pemenang deterministik = seq terbesar
+ * (urutan bundle, lalu runtime/reparent terakhir), BUKAN urutan
+ * selesai load. Tekstur yang sedang tampil (`applied`) milik rig
+ * (rig yang dispose saat diganti/dikosongkan); tekstur pemenang
+ * yang belum tampil milik entri ini dan dilepas saat entri
+ * dihancurkan, template-nya berubah, atau scene di-dispose.
+ */
 interface GarmentEntry {
-  rig: CharacterRig; modelId: string; info: GarmentInfo; assetId: string;
+  id: string;
+  rig: CharacterRig | null; modelId: string | null; info: GarmentInfo; assetId: string;
   controller?: AbortController; parentId: string | null;
+  seq: number; generation: number;
+  texture: THREE.Texture | null; applied: boolean;
 }
 interface AccessoryEntry {
   rig: CharacterRig; id: string; holder: THREE.Object3D; size: THREE.Vector3; handleId: string;
+  /** Keadaan dirty terakhir Handle; publish mesh tertunda memakainya. */
+  currentSize: THREE.Vector3;
+  color: [number, number, number] | null; transparency: number;
 }
 interface SceneAvatarAssets {
   urls: Map<string, string>; load: LoadDecalImage; rigs: Map<string, CharacterRig>;
   garments: Map<string, GarmentEntry>; faces: Map<string, CharacterRig>;
+  nextGarmentSeq: number;
 }
-function applyGarment(entry: GarmentEntry, texture: THREE.Texture | null) {
-  if (entry.info.kind === 'graphic') entry.rig.setGraphic(texture);
-  else entry.rig.setClothing(entry.info.kind, texture);
+function applyGarmentTo(rig: CharacterRig, kind: GarmentInfo['kind'], texture: THREE.Texture | null) {
+  if (kind === 'graphic') rig.setGraphic(texture);
+  else rig.setClothing(kind, texture);
+}
+function garmentWinner(
+  assets: SceneAvatarAssets, rig: CharacterRig, kind: GarmentInfo['kind'],
+): GarmentEntry | undefined {
+  let winner: GarmentEntry | undefined;
+  for (const entry of assets.garments.values()) {
+    if (entry.rig === rig && entry.info.kind === kind
+      && entry.parentId !== null && entry.parentId === entry.modelId
+      && (!winner || entry.seq > winner.seq)) winner = entry;
+  }
+  return winner;
+}
+function isGarmentWinner(assets: SceneAvatarAssets, entry: GarmentEntry): boolean {
+  return entry.rig !== null
+    && garmentWinner(assets, entry.rig, entry.info.kind) === entry;
+}
+/**
+ * Tampilkan pemenang slot saat ini di rig. Entri applied lama yang
+ * bukan pemenang kehilangan referensinya di sini; teksturnya
+ * di-dispose rig saat slot diganti/dikosongkan di bawah ini.
+ * Destroy/transfer entri applied menandai applied=false +
+ * texture=null sebelum memanggil ini, jadi slot lama tetap
+ * dibersihkan/diganti pemenang berikutnya.
+ */
+function refreshGarmentSlot(
+  assets: SceneAvatarAssets, rig: CharacterRig, kind: GarmentInfo['kind'],
+) {
+  if (rig.disposed) return;
+  const winner = garmentWinner(assets, rig, kind);
+  for (const entry of assets.garments.values()) {
+    if (entry.rig === rig && entry.info.kind === kind
+      && entry.applied && entry !== winner) {
+      entry.applied = false; entry.texture = null;
+    }
+  }
+  if (winner?.texture) {
+    applyGarmentTo(rig, winner.info.kind, winner.texture);
+    winner.applied = true;
+  } else {
+    if (winner) winner.applied = false;
+    applyGarmentTo(rig, kind, null);
+  }
+}
+function cancelGarmentLoad(entry: GarmentEntry) {
+  entry.controller?.abort();
+  entry.generation++;
 }
 async function loadGarment(assets: SceneAvatarAssets, entry: GarmentEntry): Promise<'ok' | 'missing' | 'failed' | 'cancelled'> {
   entry.controller?.abort();
   const controller = new AbortController(); entry.controller = controller;
+  const generation = ++entry.generation;
+  const stale = () => controller.signal.aborted
+    || entry.generation !== generation
+    || assets.garments.get(entry.id) !== entry
+    || (entry.rig?.disposed ?? false);
   const url = assets.urls.get(entry.assetId);
-  if (!url || entry.parentId !== entry.modelId) { applyGarment(entry, null); return 'missing'; }
+  if (!url || !entry.rig || entry.parentId !== entry.modelId) {
+    // Aset hilang: pemenang mengosongkan slot (tekstur lama
+    // di-dispose rig); entri inaktif melepas tekstur simpanannya.
+    if (entry.texture && !entry.applied) disposeAvatarTexture(entry.texture);
+    entry.texture = null;
+    if (entry.rig) refreshGarmentSlot(assets, entry.rig, entry.info.kind);
+    return 'missing';
+  }
   try {
     const tex = await assets.load(url, controller.signal);
-    if (entry.rig.disposed || controller.signal.aborted) { disposeAvatarTexture(tex); return 'cancelled'; }
+    if (stale()) { disposeAvatarTexture(tex); return 'cancelled'; }
     tex.colorSpace = THREE.SRGBColorSpace; tex.needsUpdate = true;
-    applyGarment(entry, tex);
+    // Tekstur simpan lama (inaktif) diganti; tekstur applied lama
+    // di-dispose rig saat refresh memasang yang baru.
+    if (entry.texture && !entry.applied && entry.texture !== tex) {
+      disposeAvatarTexture(entry.texture);
+    }
+    entry.texture = tex;
+    if (entry.rig) refreshGarmentSlot(assets, entry.rig, entry.info.kind);
     return 'ok';
   } catch {
-    if (entry.rig.disposed || controller.signal.aborted) return 'cancelled';
-    applyGarment(entry, null);
+    if (stale()) return 'cancelled';
+    if (entry.texture && !entry.applied) disposeAvatarTexture(entry.texture);
+    entry.texture = null;
+    if (entry.rig) refreshGarmentSlot(assets, entry.rig, entry.info.kind);
     return 'failed';
   }
 }
@@ -935,7 +1017,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     else if (options.resolveAssetUrl) avatarUrls.set(id, options.resolveAssetUrl(path));
   }
   const avatarAssets: SceneAvatarAssets = { urls: avatarUrls, load: options.loadDecalImage ?? loadDecalImage,
-    rigs: new Map(), garments: new Map(), faces: new Map() };
+    rigs: new Map(), garments: new Map(), faces: new Map(), nextGarmentSeq: 0 };
   scene.userData.avatarAssets = avatarAssets;
   const avatarHandled = new Set<string>();
   const preloadedFaces = new Map<string, THREE.Texture[]>();
@@ -967,11 +1049,20 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     for (const inst of character.garments) {
       avatarHandled.add(inst.id);
       const info = garmentInfo(inst.className)!;
-      const entry: GarmentEntry = { rig, info, modelId: character.modelId, parentId: character.modelId,
-        assetId: getString(inst, info.property) ?? '' };
+      const entry: GarmentEntry = { id: inst.id, rig, info, modelId: character.modelId, parentId: character.modelId,
+        assetId: getString(inst, info.property) ?? '',
+        seq: ++avatarAssets.nextGarmentSeq, generation: 0, texture: null, applied: false };
       avatarAssets.garments.set(inst.id, entry);
       const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = entry; objectsById.set(inst.id, dummy);
       meshJobs.push(loadGarment(avatarAssets, entry).then((result) => {
+        // Duplikat sejenis yang bukan pemenang slot tidak tampil:
+        // nonRendered + warning, bukan rendered diam-diam.
+        if (result !== 'cancelled' && !isGarmentWinner(avatarAssets, entry)) {
+          count(inst, 'nonRendered');
+          warn(`${info.kind === 'graphic' ? 'graphic' : 'clothing'}-duplicate-inactive`, inst.id,
+            'Pakaian sejenis lain memenangkan slot rig ini; yang ini tidak ditampilkan');
+          return;
+        }
         count(inst, result === 'ok' ? 'rendered' : 'fallback');
         if (result === 'missing' || result === 'failed') warn(`${info.kind === 'graphic' ? 'graphic' : 'clothing'}-${result === 'missing' ? 'placeholder' : 'load-failed'}`, inst.id,
           'Pakaian lokal tidak tersedia atau gagal dimuat; tidak mengambil aset cloud');
@@ -982,7 +1073,8 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       avatarHandled.add(inst.id); avatarHandled.add(handle.id);
       const spec = accessorySpec(character, accessory);
       const material = materialForInstance(handle).material;
-      const state: AccessoryEntry = { rig, id: inst.id, holder: rig.addAccessory({ ...spec, material }), size: spec.size, handleId: handle.id };
+      const state: AccessoryEntry = { rig, id: inst.id, holder: rig.addAccessory({ ...spec, material }), size: spec.size, handleId: handle.id,
+        currentSize: spec.size.clone(), color: null, transparency: spec.transparency ?? 0 };
       for (const id of [inst.id, handle.id]) {
         const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = state;
         dummy.userData.rigAccessoryMesh = state.holder; objectsById.set(id, dummy);
@@ -995,14 +1087,35 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         const url = asset && avatarUrls.get(asset.assetId);
         if (!asset || !url) { warn('accessory-placeholder', handle.id, 'Mesh lokal tidak tersedia; tidak mengambil aset cloud'); account(true); }
         else meshJobs.push(Promise.resolve().then(() => (options.loadMeshObject ?? defaultLoadMesh)(url, asset)).then((mesh) => {
-          if (rig.disposed || !state.holder.parent) { disposeScene(mesh); account(true); return; }
+          if (rig.disposed || !state.holder.parent
+            || objectsById.get(inst.id)?.userData.clothingEntry !== state) {
+            disposeScene(mesh); account(true); return;
+          }
           const tris = triangleCount(mesh);
           if (tris > MESH_TRIANGLE_BUDGET) { disposeScene(mesh); throw new Error('Budget segitiga terlampaui'); }
+          // Publish memakai keadaan dirty TERAKHIR selama mesh
+          // dimuat, bukan spec authored (Dot PR65): Color,
+          // Transparency, dan skala dari Size terakhir.
           const tint = materialForInstance(handle).material;
+          if (state.color) tint.color.setRGB(...state.color, THREE.SRGBColorSpace);
           fitMeshToSize(mesh, spec.size, tint, true);
-          const old = state.holder;
-          state.holder = rig.addAccessory({ ...spec, meshObject: mesh });
-          state.holder.scale.copy(old.scale);
+          if (state.color) mesh.traverse((obj) => {
+            if (!(obj instanceof THREE.Mesh)) return;
+            for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
+              if (mat instanceof THREE.MeshStandardMaterial) {
+                mat.color.setRGB(...state.color!, THREE.SRGBColorSpace);
+              }
+            }
+          });
+          state.holder = rig.addAccessory({ ...spec, meshObject: mesh,
+            ...(state.color
+              ? { color: new THREE.Color().setRGB(...state.color, THREE.SRGBColorSpace) }
+              : {}),
+            transparency: state.transparency });
+          state.holder.scale.set(
+            state.currentSize.x / Math.max(0.01, state.size.x),
+            state.currentSize.y / Math.max(0.01, state.size.y),
+            state.currentSize.z / Math.max(0.01, state.size.z));
           for (const id of [inst.id, handle.id]) {
             const dummy = objectsById.get(id);
             if (dummy) dummy.userData.rigAccessoryMesh = state.holder;
@@ -1231,14 +1344,40 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
           placeMesh(inst, holder, size);
           const url = options.resolveAssetUrl ? options.resolveAssetUrl(asset.localPath) : asset.localPath;
           const load = options.loadMeshObject ?? defaultLoadMesh;
+          // Publish tertunda memakai dirty terakhir (Dot PR65):
+          // Color/Transparency yang datang saat holder masih
+          // kosong dicatat applyDirtyToScene di userData holder;
+          // skala holder sudah membawa Size terakhir.
+          const publishLatest = () => {
+            const dirtyColor = holder.userData.dirtyColor as
+              [number, number, number] | undefined;
+            if (dirtyColor) applyRuntimeColor(material, dirtyColor);
+            if (holder.userData.dirtyOpacity) {
+              material.opacity = materialOpacity(
+                (holder.userData.transparency as number | undefined) ?? 0,
+                materialColorPolicy(material)?.opacityFactor ?? 1,
+                (holder.userData.localTransparencyModifier as number | undefined) ?? 0);
+              material.transparent = material.opacity < 1;
+              material.depthWrite = material.opacity >= 1;
+              material.needsUpdate = true;
+            }
+          };
+          const holderGone = () => scene.userData.roplayDisposed
+            || !holder.parent || objectsById.get(inst.id) !== holder;
           meshJobs.push(
             load(url, asset)
               .then((obj) => {
+                if (holderGone()) {
+                  disposeScene(obj); material.dispose();
+                  count(inst, 'fallback');
+                  return;
+                }
                 const tris = triangleCount(obj);
                 if (tris > MESH_TRIANGLE_BUDGET) {
                   warn('mesh-over-budget', inst.id,
                     `local mesh '${asset.localPath}' ${tris} triangles > budget ${MESH_TRIANGLE_BUDGET}; colored box placeholder shown`);
                   disposeScene(obj); // objek ditolak tidak ditahan
+                  publishLatest();
                   const box = new THREE.Mesh(new THREE.BoxGeometry(size.x, size.y, size.z), material);
                   box.castShadow = getBoolean(inst, 'CastShadow') ?? true;
                   box.receiveShadow = true;
@@ -1249,6 +1388,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
                   return;
                 }
                 report.localMeshTriangles += tris;
+                publishLatest();
                 fitMeshToSize(obj, size, material, getBoolean(inst, 'CastShadow') ?? true);
                 holder.add(obj);
                 count(inst, 'rendered');
@@ -1257,6 +1397,11 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
                 report.drawCallsApprox = countDrawCalls(scene);
               })
               .catch((err: unknown) => {
+                if (holderGone()) {
+                  material.dispose();
+                  count(inst, 'fallback');
+                  return;
+                }
                 // Penolakan budget dari cache (loadMeshCached)
                 // adalah mesh-over-budget, bukan kegagalan load.
                 if (err instanceof MeshOverBudgetError) {
@@ -1266,6 +1411,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
                   warn('mesh-load-failed', inst.id,
                     `local mesh '${asset.localPath}' failed to load (${err instanceof Error ? err.message : String(err)}); colored box placeholder shown`);
                 }
+                publishLatest();
                 const box = new THREE.Mesh(new THREE.BoxGeometry(size.x, size.y, size.z), material);
                 box.castShadow = getBoolean(inst, 'CastShadow') ?? true;
                 box.receiveShadow = true;
@@ -1685,7 +1831,13 @@ export function disposeScene(root: THREE.Object3D): void {
   root.userData.roplayDisposed = true;
   (root.userData.disposeAvatarImages as (() => void) | undefined)?.();
   const avatarAssets = root.userData.avatarAssets as SceneAvatarAssets | undefined;
-  for (const entry of avatarAssets?.garments.values() ?? []) entry.controller?.abort();
+  for (const entry of avatarAssets?.garments.values() ?? []) {
+    cancelGarmentLoad(entry);
+    // Tekstur applied milik rig (di-dispose rig.dispose di bawah);
+    // tekstur simpanan entri inaktif milik entri, lepas di sini.
+    if (entry.texture && !entry.applied) disposeAvatarTexture(entry.texture);
+    entry.texture = null; entry.applied = false;
+  }
   // Lepas rig lebih dulu; texture pakaian dapat dibagi antar anggota.
   const rigs: THREE.Object3D[] = [];
   root.traverse((obj) => { if (rigOf(obj)) rigs.push(obj); });
@@ -2079,21 +2231,82 @@ export function applyDirtyToScene(
       if (assets && info && !entry.characterPart) {
         let state = assets.garments.get(entry.id);
         if (entry.destroyed) {
-          if (state) { state.controller?.abort(); applyGarment(state, null); assets.garments.delete(entry.id); objectsById.delete(entry.id); applied++; }
+          if (state) {
+            cancelGarmentLoad(state);
+            const oldRig = state.rig;
+            if (state.applied) {
+              // Tekstur tampil milik rig lama; refresh di bawah
+              // mengosongkan/menggantinya (rig yang dispose).
+              state.applied = false; state.texture = null;
+            } else if (state.texture) {
+              disposeAvatarTexture(state.texture); state.texture = null;
+            }
+            assets.garments.delete(entry.id);
+            objectsById.delete(entry.id);
+            // Destroy entri inaktif tidak menyentuh pemenang;
+            // destroy pemenang memunculkan pemenang berikutnya.
+            if (oldRig) refreshGarmentSlot(assets, oldRig, info.kind);
+            applied++;
+          }
           continue;
         }
         const parentChanged = !entry.changed || entry.changed.includes('Parent');
         const templateChanged = !entry.changed || entry.changed.includes(info.property);
         if (!state) {
+          // Entri pertama di-seed snapshot penuh, termasuk bila
+          // parent-nya belum rig: kepemilikan tetap tercatat
+          // supaya reparent berikutnya ke rig bekerja.
           const rig = entry.parentId ? assets.rigs.get(entry.parentId) : undefined;
-          if (!rig || rig.disposed) continue;
-          state = { rig, modelId: entry.parentId!, info, assetId: entry.props[info.property] ?? '', parentId: entry.parentId };
+          if (rig?.disposed) continue;
+          state = { id: entry.id, rig: rig ?? null,
+            modelId: rig ? entry.parentId : null, info,
+            assetId: entry.props[info.property] ?? '', parentId: entry.parentId,
+            seq: ++assets.nextGarmentSeq, generation: 0, texture: null, applied: false };
           assets.garments.set(entry.id, state);
           const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = state; objectsById.set(entry.id, dummy);
-        } else if (!parentChanged && !templateChanged) continue;
-        if (parentChanged) state.parentId = entry.parentId;
+          if (state.rig) void loadGarment(assets, state);
+          applied++;
+          continue;
+        }
+        if (!parentChanged && !templateChanged) continue;
+        const transferred = parentChanged && entry.parentId !== state.parentId;
+        if (!transferred && !templateChanged) continue;
         if (templateChanged) state.assetId = entry.props[info.property] ?? '';
-        void loadGarment(assets, state);
+        if (transferred) {
+          // Transfer kepemilikan A->B (Dot PR65): load tertunda
+          // untuk A dibatalkan (hasil terlambatnya di-dispose,
+          // tidak pernah tampil di A maupun B), slot A
+          // dibersihkan/diganti pemenang berikutnya, dan entri
+          // menjadi pemenang terbaru di B.
+          cancelGarmentLoad(state);
+          const oldRig = state.rig;
+          if (state.applied) { state.applied = false; state.texture = null; }
+          if (templateChanged && state.texture) {
+            disposeAvatarTexture(state.texture); state.texture = null;
+          }
+          state.parentId = entry.parentId;
+          const rig = entry.parentId ? assets.rigs.get(entry.parentId) : undefined;
+          state.rig = rig && !rig.disposed ? rig : null;
+          state.modelId = state.rig ? entry.parentId : null;
+          state.seq = ++assets.nextGarmentSeq;
+          if (oldRig && oldRig !== state.rig) {
+            refreshGarmentSlot(assets, oldRig, info.kind);
+          }
+          if (state.rig) {
+            if (state.texture && !templateChanged) {
+              refreshGarmentSlot(assets, state.rig, info.kind);
+            } else void loadGarment(assets, state);
+          }
+        } else {
+          // Template berubah di parent yang sama: tekstur
+          // simpanan inaktif dilepas; tekstur tampil pemenang
+          // bertahan sampai penggantinya settle.
+          if (state.texture && !state.applied) {
+            disposeAvatarTexture(state.texture); state.texture = null;
+          }
+          if (state.rig) void loadGarment(assets, state);
+          else cancelGarmentLoad(state);
+        }
         applied++;
         continue;
       }
@@ -2117,7 +2330,10 @@ export function applyDirtyToScene(
         const color = entry.props.Color ? new THREE.Color().setRGB(...entry.props.Color, THREE.SRGBColorSpace) : new THREE.Color(0xc4281c);
         const holder = rig.addAccessory({ id, target, size, color, offset: target === 'Head' ? new THREE.Vector3(0, 1.05, 0) : new THREE.Vector3(0, 0, -0.65),
           ...(entry.props.Transparency === undefined ? {} : { transparency: entry.props.Transparency }) });
-        const state: AccessoryEntry = { rig, id, holder, size, handleId: entry.id };
+        const state: AccessoryEntry = { rig, id, holder, size, handleId: entry.id,
+          currentSize: size.clone(),
+          color: entry.props.Color ? [...entry.props.Color] : null,
+          transparency: entry.props.Transparency ?? 0 };
         for (const key of [id, entry.id]) {
           const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = state; dummy.userData.rigAccessoryMesh = holder;
           objectsById.set(key, dummy);
@@ -2132,8 +2348,16 @@ export function applyDirtyToScene(
         } else if (entry.id === accessory.handleId) {
           const changed = (key: string) => !entry.changed || entry.changed.includes(key);
           const { Size, Color, Transparency } = entry.props;
-          if (Size && changed('Size')) accessory.holder.scale.set(
-            Size[0] / Math.max(0.01, accessory.size.x), Size[1] / Math.max(0.01, accessory.size.y), Size[2] / Math.max(0.01, accessory.size.z));
+          // Catat keadaan terakhir untuk publish mesh tertunda.
+          if (Size && changed('Size')) {
+            accessory.currentSize.set(Size[0], Size[1], Size[2]);
+            accessory.holder.scale.set(
+              Size[0] / Math.max(0.01, accessory.size.x), Size[1] / Math.max(0.01, accessory.size.y), Size[2] / Math.max(0.01, accessory.size.z));
+          }
+          if (Color && changed('Color')) accessory.color = [...Color];
+          if (Transparency !== undefined && changed('Transparency')) {
+            accessory.transparency = Transparency;
+          }
           accessory.holder.traverse((obj) => {
             if (!(obj instanceof THREE.Mesh)) return;
             for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
@@ -2348,6 +2572,13 @@ export function applyDirtyToScene(
       ) {
         obj.userData.localTransparencyModifier = LocalTransparencyModifier;
       }
+      // MeshPart lokal yang masih dimuat: holder-nya grup kosong,
+      // jadi Color/opacity dirty dicatat untuk publish tertunda
+      // (Dot PR65), bukan hilang di traverse tanpa mesh.
+      if (Color !== undefined && applies('Color')) {
+        obj.userData.dirtyColor = [...Color];
+      }
+      if (opacityChanged) obj.userData.dirtyOpacity = true;
       // Formula sama dengan materialForInstance (Dot PR49): Glass
       // Transparency=0 tetap opacityFactor 0,35 saat dirty LTM
       // datang, bukan melonjak opaque; Transparency authored >0

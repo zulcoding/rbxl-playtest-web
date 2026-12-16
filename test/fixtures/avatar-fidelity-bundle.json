@@ -9,7 +9,7 @@
     {
       "id": "game",
       "className": "DataModel",
-      "name": "Game",
+      "name": "DataModel",
       "parentId": null,
       "properties": {}
     },
@@ -690,8 +690,8 @@
           "$type": "Color3",
           "value": [
             0.8,
-            0.14,
-            0.1
+            0.1411764705882353,
+            0.10196078431372549
           ]
         }
       }

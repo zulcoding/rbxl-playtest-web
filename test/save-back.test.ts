@@ -16,6 +16,7 @@ import {
 import { parseRbxArchive } from '../tools/rbx-import/rbxImport';
 import { createBundleServer } from '../tools/server/bundleServer.mjs';
 import spikegame from './fixtures/spikegame-bundle.json';
+import avatarFixture from './fixtures/avatar-fidelity-bundle.json';
 
 /**
  * S4 save-back (issue #24): bundle edit -> proyek Rojo file-first
@@ -316,6 +317,70 @@ describe('S4 diff bundle asli -> edit', () => {
     expect(() => diffBundles(spike(), classChanged))
       .toThrow('tidak mengganti kelas');
   });
+});
+
+
+/** Bundle avatar typed (Dot PR65 P3): Enum/Color3/BrickColor/Vector3/CFrame/string. */
+const typedAvatarBundle = (): PlaytestBundle => {
+  const bundle = structuredClone(avatarFixture) as unknown as PlaytestBundle;
+  const colors = bundle.instances.find((i) => i.id === 'npc1colors')!;
+  colors.properties = {
+    ...colors.properties,
+    HeadColor3: { $type: 'Color3', value: [1, 0.5, 0.25] },
+    LeftLegColor: { $type: 'BrickColor', value: 21 },
+    LeftLegColor3: { $type: 'Color3', value: [196 / 255, 40 / 255, 28 / 255] },
+  };
+  return bundle;
+};
+
+describe('S4 bundle avatar typed (Dot PR65)', () => {
+  it('save-back menulis encoding typed yang bisa dibuka lagi persis', () => {
+    const { files, warnings } = bundleToRojoProject(typedAvatarBundle());
+    expect(warnings.map((w) => w.code)).toEqual(['asset-placeholder']);
+    // Buka lagi file proyek hasil save-back (parse ulang dari disk-format).
+    const workspace = JSON.parse(files.get('src/workspace.model.json')!);
+    const npc1 = workspace.Children.find(
+      (c: { Name: string }) => c.Name === 'npc1');
+    const child = (name: string) => npc1.Children.find(
+      (c: { Name: string }) => c.Name === name);
+    expect(child('Shirt').Properties).toEqual(
+      { ShirtTemplate: 'rbxassetid://fixture-shirt' });
+    expect(child('Pants').Properties).toEqual(
+      { PantsTemplate: 'rbxassetid://fixture-pants' });
+    expect(child('ShirtGraphic').Properties).toEqual(
+      { Graphic: 'rbxassetid://fixture-graphic' });
+    expect(child('Hat').Properties).toEqual({ AccessoryType: 'Hat' });
+    expect(child('Backpack').Properties).toEqual({ AccessoryType: 'Back' });
+    expect(child('BodyColors').Properties).toEqual({
+      TorsoColor3: [0.2, 0.4, 0.7],
+      HeadColor3: [1, 0.5, 0.25],
+      LeftLegColor: { BrickColor: 21 },
+      LeftLegColor3: [196 / 255, 40 / 255, 28 / 255],
+    });
+    const handle = child('Backpack').Children.find(
+      (c: { Name: string }) => c.Name === 'Handle');
+    expect(handle.ClassName).toBe('MeshPart');
+    expect(handle.Properties.MeshId).toBe('rbxassetid://fixture-mesh');
+    expect(handle.Properties.Size).toEqual([0.9, 1.3, 0.5]);
+    expect(handle.Properties.CFrame).toEqual(
+      [-3, 2.65, 0.65, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  });
+
+  it.skipIf(!hasTools)(
+    'bundle avatar typed -> .rbxl -> dibuka lagi Lune tanpa error inti',
+    async () => {
+      const { bytes, report } = await exportBundle(typedAvatarBundle(), {
+        format: 'rbxl', rojoPath, lunePath,
+      });
+      expect(report.errors).toEqual([]);
+      expect(report.instances).toBe(31);
+      expect(report.warnings.join()).toContain('asset-placeholder');
+      expect(report.warnings.join()).toContain('BrickColor turunan Color3');
+      expect(new TextDecoder('latin1').decode(bytes.slice(0, 8)))
+        .toBe('<roblox!');
+    },
+    60_000,
+  );
 });
 
 describe('S4 pipeline Rojo+Lune asli', () => {

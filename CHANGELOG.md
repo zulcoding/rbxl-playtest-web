@@ -9,7 +9,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Rig R6 NPC memakai pakaian klasik, graphic, wajah dan Handle aksesori
   dari bundle lokal; avatar player dan NPC mendapat contact shadow
-  sesuai tier kualitas (ADR-0042).
+  sesuai tier kualitas. Kepemilikan slot pakaian per rig deterministik
+  (duplikat sejenis inaktif tidak menimpa pemenang walau load-nya
+  selesai belakangan, destroy inaktif aman, destroy pemenang
+  memunculkan berikutnya), reparent Shirt antar-NPC membatalkan load
+  tertunda pemilik lama dan memasang di pemilik baru, publish
+  MeshPart tertunda memakai dirty Color/Transparency/Size terakhir
+  persis, dan bundle avatar typed terverifikasi save-back dibuka lagi
+  lewat Rojo+Lune tanpa error inti (ADR-0042, Dot PR65).
 
 - Material prosedural mengulang pola per stud pada muka besar tanpa menambah
   draw call; decal mengikuti lighting, fog dan bayangan scene. Capture

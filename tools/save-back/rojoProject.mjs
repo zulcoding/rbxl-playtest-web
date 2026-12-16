@@ -598,13 +598,16 @@ const CLASS_DEFAULTS = {
   },
   Shirt: { ShirtTemplate: '' }, Pants: { PantsTemplate: '' }, ShirtGraphic: { Graphic: '' },
   Accessory: { AccessoryType: dEnum('AccessoryType', 'Unknown') },
+  // Default BodyColors terverifikasi Lune Instance.new (Dot
+  // PR65): *Color3 modern di bawah; *Color BrickColor tidak
+  // terbaca refleksi Lune dan diturunkan exporter dari *Color3.
   BodyColors: {
-    HeadColor: dBrick(24), HeadColor3: dColor(245 / 255, 205 / 255, 48 / 255),
-    TorsoColor: dBrick(23), TorsoColor3: dColor(13 / 255, 105 / 255, 172 / 255),
-    LeftArmColor: dBrick(24), LeftArmColor3: dColor(245 / 255, 205 / 255, 48 / 255),
-    RightArmColor: dBrick(24), RightArmColor3: dColor(245 / 255, 205 / 255, 48 / 255),
-    LeftLegColor: dBrick(37), LeftLegColor3: dColor(75 / 255, 151 / 255, 75 / 255),
-    RightLegColor: dBrick(37), RightLegColor3: dColor(75 / 255, 151 / 255, 75 / 255),
+    HeadColor: dBrick(226), HeadColor3: dColor(253 / 255, 234 / 255, 141 / 255),
+    TorsoColor: dBrick(28), TorsoColor3: dColor(40 / 255, 127 / 255, 71 / 255),
+    LeftArmColor: dBrick(226), LeftArmColor3: dColor(253 / 255, 234 / 255, 141 / 255),
+    RightArmColor: dBrick(226), RightArmColor3: dColor(253 / 255, 234 / 255, 141 / 255),
+    LeftLegColor: dBrick(23), LeftLegColor3: dColor(13 / 255, 105 / 255, 172 / 255),
+    RightLegColor: dBrick(23), RightLegColor3: dColor(13 / 255, 105 / 255, 172 / 255),
   },
   Decal: {
     Texture: '', Transparency: 0, Color3: WHITE,
@@ -1012,7 +1015,17 @@ export function compareBundles(expected, actual) {
         continue;
       } else if (!inE && inA) {
         const def = classPropertyDefault(a.className, key);
-        if (!CORE_PROPERTIES.has(key) && def !== undefined
+        // BodyColors *Color (BrickColor) diturunkan exporter dari
+        // *Color3 pasangannya (refleksi Lune tidak bisa membaca
+        // BrickColor-nya): kemunculannya deterministik dari
+        // Color3 yang sudah dibandingkan, jadi warning (Dot PR65).
+        const derivedBrick = a.className === 'BodyColors'
+          && /Color$/.test(key) && `${key}3` in aMap;
+        if (derivedBrick) {
+          out.warnings.push(
+            `${path}: property ${key} muncul di reimpor `
+            + '(BrickColor turunan Color3 pasangan)');
+        } else if (!CORE_PROPERTIES.has(key) && def !== undefined
           && valuesEqual(aMap[key], def)) {
           out.warnings.push(
             `${path}: property ${key} muncul di reimpor `
