@@ -3284,6 +3284,13 @@ export function sortTransparentInstances(
 
 /** Write a handle's transform into its instance slot / merged entry. */
 function writeInstanceMatrix(ref: InstancedRef, handle: THREE.Object3D): void {
+  if (handle.userData.outsideWorkspace) {
+    // Parent keluar Workspace (loop2 P2): gerak CFrame /
+    // distance-culling tidak boleh menghidupkan slot part
+    // yang visualnya sudah keluar Workspace.
+    hideInstance(ref);
+    return;
+  }
   if (handle.userData.distanceCulled) {
     // Tetap tersembunyi sampai updateDistanceCulling menampilkannya
     // lagi di posisi handle terbaru.
@@ -3430,6 +3437,12 @@ function promoteInstanced(
   }
   if (handle.userData.decalOutsideWorkspace !== undefined) {
     mesh.userData.decalOutsideWorkspace = handle.userData.decalOutsideWorkspace;
+  }
+  // Ancestry visual ikut pindah (loop2 P2): promosi saat part
+  // di luar Workspace tidak boleh menampilkannya lagi.
+  if (handle.userData.outsideWorkspace !== undefined) {
+    mesh.userData.outsideWorkspace = handle.userData.outsideWorkspace;
+    mesh.visible = !handle.userData.outsideWorkspace;
   }
   if (handle.userData.localTransparencyModifier !== undefined) {
     mesh.userData.localTransparencyModifier = handle.userData.localTransparencyModifier;
@@ -4574,6 +4587,23 @@ export function applyDirtyToScene(
       }
       if (entry.inWorkspace !== undefined && applies('Parent')) {
         obj.userData.decalOutsideWorkspace = !entry.inWorkspace;
+        // Lifecycle visual ancestry (Dot PR76 loop2 P2): part
+        // yang di-Parent keluar Workspace (server atau lokal
+        // client) hilang dari renderer — mesh individu
+        // visible=false, slot instanced/merged disembunyikan —
+        // dan Parent kembali masuk menampilkannya lagi di
+        // transform terakhirnya. Anggota rig dikecualikan:
+        // visibilitasnya milik rig, bukan proxy generik ini.
+        obj.userData.outsideWorkspace = !entry.inWorkspace;
+        if (!obj.userData.avatarRig && !obj.userData.rigLimbName) {
+          obj.visible = entry.inWorkspace;
+        }
+        const parentRef = obj.userData.instancedRef as
+          InstancedRef | undefined;
+        if (parentRef) {
+          if (entry.inWorkspace) writeInstanceMatrix(parentRef, obj);
+          else hideInstance(parentRef);
+        }
       }
       const { CFrame, Size, Color, Transparency, LocalTransparencyModifier } = entry.props;
       // Opacity efektif Roblox: (1-Transparency) *

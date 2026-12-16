@@ -48,6 +48,15 @@ export interface Collider {
    *  fisika collider (box/CanCollide/CanTouch) tidak berubah —
    *  dinding yang di-fade lokal tetap solid untuk avatar. */
   localTransparencyModifier?: number;
+  /** Status visual lokal client terpisah dari fisika (Dot
+   *  PR76 loop2 P2): true bila salinan client part ini
+   *  di-Destroy / di-Parent keluar Workspace oleh script
+   *  lokal, walau part server masih ada. Hanya grid
+   *  occlusion label + kamera yang membacanya; controller
+   *  fisika mengabaikannya — box/CanCollide/CanTouch tetap
+   *  otoritas server, jadi dinding yang hilang visualnya
+   *  tetap solid untuk avatar. Absen/false = terlihat. */
+  clientVisualHidden?: boolean;
   /** True when the CFrame rotation is not axis-aligned (over-bounded). */
   rotated: boolean;
   /** Kotak berorientasi persis part (ADR-0046): occlusion label

@@ -324,6 +324,11 @@ export class OcclusionGrid {
     // seperti depth buffer; dinding tak terlihat / CanQuery=false
     // tidak pernah memblokir.
     if (collider.canQuery === false) return;
+    // Salinan client di-Destroy / di-Parent keluar Workspace
+    // lokal (Dot PR76 loop2 P2): visualnya hilang dari
+    // renderer, jadi tidak meng-occlude label — walau
+    // collider fisik server-nya tetap ada untuk avatar.
+    if (collider.clientVisualHidden) return;
     // Selaras depthWrite renderer (opacity>=1 saja): part
     // transparan efektif berapa pun — Transparency authored
     // ATAU LocalTransparencyModifier fade lokal client
@@ -526,11 +531,13 @@ export class OcclusionGridCache {
     // Rotasi berubah tanpa box berubah (papan yaw di tempat)
     // tetap harus meng-upsert grid. Slot transparansi menyimpan
     // nilai EFEKTIF (Transparency+LTM): flip LTM saja tanpa
-    // CFrame/box berubah tetap terdeteksi (Dot PR76 P2).
+    // CFrame/box berubah tetap terdeteksi (Dot PR76 P2). Slot
+    // terakhir status visual client (Destroy/Parent-out lokal,
+    // loop2 P2): flip-nya saja juga harus meng-upsert grid.
     const { min, max } = c.box;
     const o = c.oriented;
     const rot = o?.rotation;
-    return prev.length === 25 &&
+    return prev.length === 26 &&
       prev[0] === min.x && prev[1] === min.y && prev[2] === min.z &&
       prev[3] === max.x && prev[4] === max.y && prev[5] === max.z &&
       prev[6] === (c.canCollide ? 1 : 0) &&
@@ -547,7 +554,8 @@ export class OcclusionGridCache {
       prev[18] === (rot?.[2] ?? 0) && prev[19] === (rot?.[3] ?? 0) &&
       prev[20] === (rot?.[4] ?? 0) && prev[21] === (rot?.[5] ?? 0) &&
       prev[22] === (rot?.[6] ?? 0) && prev[23] === (rot?.[7] ?? 0) &&
-      prev[24] === (rot?.[8] ?? 0);
+      prev[24] === (rot?.[8] ?? 0) &&
+      prev[25] === (c.clientVisualHidden ? 1 : 0);
   }
 
   private static signature(c: Collider): readonly number[] {
@@ -562,6 +570,7 @@ export class OcclusionGridCache {
       o?.center.x ?? 0, o?.center.y ?? 0, o?.center.z ?? 0,
       o?.size.x ?? 0, o?.size.y ?? 0, o?.size.z ?? 0,
       ...(o?.rotation ?? [0, 0, 0, 0, 0, 0, 0, 0, 0]),
+      c.clientVisualHidden ? 1 : 0,
     ];
   }
 }

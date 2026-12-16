@@ -53,6 +53,22 @@ Dua kegagalan capture terbukti 2026-12-14:
    `DIRTY_KEYS` Luau: toggle CanQuery saja tanpa CFrame
    sampai ke bridge/grid (sebelumnya terfilter dan grid basi
    selamanya) — dua-duanya fix Dot PR76 (88/100, 2 P2).
+   Lifecycle visual client (loop2, 89/100, P2): salinan
+   client yang di-`Destroy()` / di-Parent keluar Workspace
+   lokal dicatat bridge sebagai status visual terpisah
+   (`clientVisualHiddenIds`, cermin
+   `Collider.clientVisualHidden` untuk grid/kamera), bukan
+   dengan mencabut/mengubah collider fisik server — avatar
+   tetap terblokir dinding server, tapi label/kamera bebas
+   dan entry server gerak/reparent-di-dalam tidak membuat
+   ulang proxy renderer. Reset hanya pada reappearance sah:
+   Parent client kembali masuk Workspace, atau transisi
+   server keluar->masuk Workspace yang teramati di flush
+   terpisah (remove+create replikasi; remove+create
+   ter-coalesce satu flush hanya delta ke replica hancur,
+   tetap hilang), termasuk reset override label destroyed.
+   Renderer menyembunyikan/menampilkan proxy + slot
+   instanced/merged mengikuti Parent keluar/masuk.
 3. **Ignore own ancestor.** Snapshot GUI Luau membawa
    `adorneeAncestorIds` (rantai ancestor adornee saja,
    cycle-safe, dedupe; parent GUI yang bukan ancestor adornee

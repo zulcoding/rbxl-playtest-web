@@ -41,6 +41,11 @@ export const CAMERA_RADIUS = 0.35;
  * transparan CanCollide=false tidak menarik kamera.
  */
 export function isCameraOccluder(collider: Collider): boolean {
+  // Salinan client di-Destroy / di-Parent keluar Workspace
+  // lokal (Dot PR76 loop2 P2): tidak ada visual yang
+  // menghalangi kamera, walau collider fisik server tetap
+  // solid untuk avatar.
+  if (collider.clientVisualHidden) return false;
   if (collider.canQuery === false) return false;
   if (collider.canCollide) return true;
   if (effectiveTransparency(collider) >= 0.9) return false;

@@ -16,6 +16,10 @@ import {
   captureCameraDistance, captureFogRange,
 } from '../src/render/lighting';
 import { PlaytestContexts } from '../src/luau/DataModel';
+import type { ProxyRenderer } from '../src/render/ProxyRenderer';
+import {
+  applyDirtyToScene, buildScene, disposeScene,
+} from '../src/render/scene';
 import type { PlaytestBundle } from '../src/bundle/validateBundle';
 import { RoPlayMcpService } from '../tools/mcp/roplayMcp.mjs';
 import fixtureJson from './fixtures/aerial-banten-bundle.json';
@@ -573,6 +577,163 @@ describe('Dot PR76 P2: CanQuery dirty + LTM occlusion', () => {
       expect(occluded()).toBe(true);
     } finally {
       contexts.destroy();
+    }
+  });
+
+  it('client Destroy/Parent-out: grid+kamera+renderer bebas, fisika server tetap, reappearance sah reset', async () => {
+    const bundle = wallBundle();
+    const contexts = await PlaytestContexts.create(bundle);
+    const controller = new CharacterController(bundle);
+    const built = buildScene(bundle);
+    const rendererEntries: string[] = [];
+    const renderer = {
+      applyWorldDirty: (entries: readonly { id: string }[]) => {
+        rendererEntries.push(...entries.map((e) => e.id));
+        return applyDirtyToScene(
+          built.scene, built.objectsById, entries as never);
+      },
+    } as unknown as ProxyRenderer;
+    const bridge = new WorldBridge(contexts, renderer, controller);
+    const cache = new OcclusionGridCache();
+    const occluded = () =>
+      cache.get(controller.colliders).isOccluded(
+        CAM, ANCHOR, 'game/workspace/sign');
+    const wall = () => controller.colliders.find(
+      (c) => c.instanceId === WALL_ID);
+    const wallRendered = () => {
+      const obj = built.objectsById.get(WALL_ID);
+      return obj !== undefined && obj.visible;
+    };
+    // Step replikasi tiap flush seperti frame produksi:
+    // tanpa itu remove+create server ter-coalesce jadi delta
+    // dan replica client yang hancur tidak pernah terbuat ulang.
+    const flush = async () => {
+      await contexts.step(1 / 60);
+      await bridge.flushDirty();
+    };
+    try {
+      await bridge.syncInitial();
+      expect(occluded()).toBe(true);
+      expect(wallRendered()).toBe(true);
+      expect(isCameraOccluder(wall()!)).toBe(true);
+
+      // LocalScript menghancurkan salinan client dinding:
+      // visual (renderer/grid/kamera) hilang, tapi collider
+      // fisik otoritas server TIDAK dicabut — avatar tetap
+      // terblokir dinding yang server masih punya.
+      await contexts.client.run(
+        'workspace.Wall:Destroy()', 'wall-client-destroy');
+      await flush();
+      expect(wallRendered()).toBe(false);
+      expect(occluded()).toBe(false);
+      expect(wall()).toBeDefined();
+      expect(wall()!.canCollide).toBe(true);
+      expect(wall()!.canQuery).toBe(true);
+      expect(isCameraOccluder(wall()!)).toBe(false);
+      controller.teleport(vec3(0, 7, 8));
+      for (let i = 0; i < 12; i++) {
+        controller.step({ forward: 1, right: 0, jump: false, yaw: 0 });
+      }
+      // Muka dinding z=5.5 + setengah badan avatar 1 = 6.5;
+      // tanpa collider avatar sudah di z=4.8 (di dalam dinding).
+      expect(controller.position.z).toBeGreaterThan(6.4);
+
+      // Gerak server sesudah client destroy: box fisik ikut
+      // server, tapi visual/grid tidak bangkit — entry server
+      // tidak boleh membuat ulang proxy renderer yang client
+      // hancurkan, dan reparent di dalam Workspace juga bukan
+      // reappearance (replikasi delta ke replica hilang diabaikan).
+      rendererEntries.length = 0;
+      await contexts.server.run(
+        'workspace.Wall.Position = Vector3.new(0, 7, 6)',
+        'wall-server-move-after-client-destroy');
+      await flush();
+      expect(wall()!.box.min.z).toBeCloseTo(5.5);
+      expect(wall()!.canCollide).toBe(true);
+      expect(occluded()).toBe(false);
+      expect(wallRendered()).toBe(false);
+      expect(rendererEntries).not.toContain(WALL_ID);
+      await contexts.server.run(
+        'workspace.Wall.Parent = workspace.Sign',
+        'wall-server-reparent-inside');
+      await flush();
+      expect(occluded()).toBe(false);
+      expect(wallRendered()).toBe(false);
+      await contexts.server.run(
+        'workspace.Sign.Wall.Parent = workspace',
+        'wall-server-reparent-back');
+      await flush();
+      expect(occluded()).toBe(false);
+      expect(wallRendered()).toBe(false);
+      // Remove+create server ter-coalesce dalam satu flush
+      // juga bukan reappearance: drain replikasi hanya
+      // mengirim delta ke replica client yang sudah hancur
+      // (diabaikan), jadi status visual tetap hilang.
+      await contexts.server.run(
+        '__wall = workspace.Wall\n' +
+        '__wall.Parent = nil\n__wall.Parent = workspace',
+        'wall-server-remove-create-coalesced');
+      await flush();
+      expect(wall()).toBeDefined();
+      expect(occluded()).toBe(false);
+      expect(wallRendered()).toBe(false);
+
+      // Reappearance sah: server remove (keluar Workspace)
+      // lalu create lagi (masuk Workspace) di flush terpisah
+      // me-reset status visual client — grid/renderer/kamera
+      // dan override label hidup lagi, collider fisik kembali.
+      await contexts.server.run(
+        '__wall = workspace.Wall\n__wall.Parent = nil',
+        'wall-server-remove');
+      await flush();
+      expect(wall()).toBeUndefined();
+      expect(occluded()).toBe(false);
+      expect(wallRendered()).toBe(false);
+      await contexts.server.run(
+        '__wall.Parent = workspace', 'wall-server-recreate');
+      await flush();
+      expect(wall()).toBeDefined();
+      expect(wall()!.box.min.z).toBeCloseTo(5.5);
+      expect(wall()!.canCollide).toBe(true);
+      expect(occluded()).toBe(true);
+      expect(wallRendered()).toBe(true);
+      expect(isCameraOccluder(wall()!)).toBe(true);
+      expect(bridge.guiWorldOverrides.get(WALL_ID)?.destroyed)
+        .toBe(false);
+      expect(bridge.guiWorldOverrides.get(WALL_ID)?.inWorkspace)
+        .toBe(true);
+
+      // Parent-out lokal client (bukan Destroy): visual/grid
+      // bebas + renderer sembunyi, fisika server tetap;
+      // Parent kembali ke Workspace = reappearance sah client.
+      await contexts.client.run(
+        '__wallClient = workspace.Wall\n__wallClient.Parent = nil',
+        'wall-client-parent-out');
+      await flush();
+      expect(occluded()).toBe(false);
+      expect(wallRendered()).toBe(false);
+      expect(wall()).toBeDefined();
+      expect(wall()!.canCollide).toBe(true);
+      expect(isCameraOccluder(wall()!)).toBe(false);
+      // Gerak server saat client parent-out juga tidak
+      // menghidupkan visual; box fisik tetap mengikuti server.
+      await contexts.server.run(
+        'workspace.Wall.Position = Vector3.new(0, 7, 5)',
+        'wall-server-move-client-out');
+      await flush();
+      expect(wall()!.box.min.z).toBeCloseTo(4.5);
+      expect(occluded()).toBe(false);
+      expect(wallRendered()).toBe(false);
+      await contexts.client.run(
+        '__wallClient.Parent = workspace',
+        'wall-client-parent-back');
+      await flush();
+      expect(occluded()).toBe(true);
+      expect(wallRendered()).toBe(true);
+      expect(isCameraOccluder(wall()!)).toBe(true);
+    } finally {
+      contexts.destroy();
+      disposeScene(built.scene);
     }
   });
 

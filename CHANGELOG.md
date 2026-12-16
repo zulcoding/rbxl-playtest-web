@@ -7,6 +7,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Lifecycle visual client (Dot PR76 loop2, 89/100, P2):
+  salinan client part yang di-`Destroy()` / di-Parent keluar
+  Workspace oleh script lokal kini dicatat sebagai status
+  visual terpisah (`clientVisualHidden`) — grid occlusion
+  label + kamera tidak lagi terhalang dinding yang visualnya
+  sudah hilang, dan entry server berikutnya (gerak CFrame /
+  reparent di dalam Workspace / remove+create ter-coalesce
+  satu flush) tidak menghidupkan lagi proxy renderer-nya.
+  Collider fisik otoritas server dipertahankan persis
+  (box/CanCollide/CanTouch; avatar tetap terblokir), dan
+  hanya reappearance sah yang me-reset status: Parent client
+  kembali ke Workspace, atau transisi server keluar->masuk
+  Workspace di flush terpisah (remove+create replikasi,
+  termasuk reset override label destroyed). Renderer juga
+  menyembunyikan/menampilkan lagi proxy + slot
+  instanced/merged saat Parent keluar/masuk Workspace.
 - Occlusion label: `CanQuery` masuk dirty queue Luau (toggle
   `CanQuery` saja tanpa CFrame kini sampai ke bridge/grid;
   sebelumnya terfilter `DIRTY_KEYS` dan eligibility occlusion
