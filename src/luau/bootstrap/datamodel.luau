@@ -420,7 +420,7 @@ local ENUM_SUBSET = {
 	SortOrder = { Name = 0, Custom = 1, LayoutOrder = 2 },
 	ZIndexBehavior = { Sibling = 0, Global = 1 },
 	ScreenInsets = { None = 0, DeviceSafeInsets = 1, CoreUISafeInsets = 2 },
-	ScrollingDirection = { X = 0, Y = 1, XY = 2 },
+	ScrollingDirection = { X = 1, Y = 2, XY = 4 },
 	ApplyStrokeMode = { Contextual = 0, Border = 1 },
 	AspectType = { FitWithinMaxSize = 0, ScaleWithParentSize = 1 },
 	DominantAxis = { Width = 0, Height = 1 },
@@ -3361,6 +3361,34 @@ local function setPropertyValue(record, key, value)
 		firePropertyChanged(record, aliasKey, aliasValue)
 	end
 	firePropertyChanged(record, key, value)
+	-- ScreenGui: IgnoreGuiInset <-> ScreenInsets terikat
+	-- (semantik Roblox): true=DeviceSafeInsets,
+	-- false=CoreUISafeInsets; None tidak disentuh.
+	if record.className == "ScreenGui"
+		and (key == "IgnoreGuiInset" or key == "ScreenInsets") then
+		local insets = getPropertyValue(record, "ScreenInsets")
+		local insetsData = type(insets) == "table" and typedData[insets] or nil
+		if key == "IgnoreGuiInset" and insetsData ~= nil
+			and insetsData.name ~= "None" then
+			local want = value and "DeviceSafeInsets" or "CoreUISafeInsets"
+			if insetsData.name ~= want then
+				local enumValue = enumItem("ScreenInsets", want)
+				record.properties.ScreenInsets = enumValue
+				markDirty(record, "ScreenInsets")
+				replicationState.mark(record, "prop", "ScreenInsets")
+				firePropertyChanged(record, "ScreenInsets", enumValue)
+			end
+		elseif key == "ScreenInsets" and insetsData ~= nil
+			and insetsData.name ~= "None" then
+			local wantIgnore = insetsData.name == "DeviceSafeInsets"
+			if getPropertyValue(record, "IgnoreGuiInset") ~= wantIgnore then
+				record.properties.IgnoreGuiInset = wantIgnore
+				markDirty(record, "IgnoreGuiInset")
+				replicationState.mark(record, "prop", "IgnoreGuiInset")
+				firePropertyChanged(record, "IgnoreGuiInset", wantIgnore)
+			end
+		end
+	end
 	if (key == "Size" or key == "Position" or key == "AnchorPoint")
 		and isGuiClass(record.className) then
 		-- AbsoluteSize/AbsolutePosition terhitung (T11): sinyalnya

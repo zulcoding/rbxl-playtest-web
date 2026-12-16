@@ -682,19 +682,30 @@ describe('Gate71 Desa HUD di RoPlay', () => {
       local gui = Instance.new("ScreenGui")
       record("insets-default", gui.ScreenInsets == Enum.ScreenInsets.CoreUISafeInsets)
       gui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
-      record("insets-set", gui.ScreenInsets == Enum.ScreenInsets.DeviceSafeInsets)
+      record("insets-set", gui.ScreenInsets == Enum.ScreenInsets.DeviceSafeInsets,
+        gui.IgnoreGuiInset)
+      gui.IgnoreGuiInset = false
+      record("insets-coupled", gui.ScreenInsets == Enum.ScreenInsets.CoreUISafeInsets)
+      record("scrolldir", Enum.ScrollingDirection.X.Value,
+        Enum.ScrollingDirection.Y.Value, Enum.ScrollingDirection.XY.Value)
       local cam = workspace.CurrentCamera
-      local fired = 0
-      cam:GetPropertyChangedSignal("ViewportSize"):Connect(function() fired += 1 end)
-      record("vp-signal", type(cam.ViewportSize.X), fired)
+      cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+        record("vp-resized", cam.ViewportSize.X, cam.ViewportSize.Y)
+      end)
+      record("vp-signal", type(cam.ViewportSize.X))
       `,
       'gate71-hud',
     );
     expect(records).toEqual([
       ['inset', 0, 0, 0, 0],
       ['insets-default', true],
-      ['insets-set', true],
-      ['vp-signal', 'number', 0],
+      ['insets-set', true, true],
+      ['insets-coupled', true],
+      ['scrolldir', 1, 2, 4],
+      ['vp-signal', 'number'],
     ]);
+    await ctx.setGuiViewport(800, 400);
+    await ctx.step(1 / 60);
+    expect(records.at(-1)).toEqual(['vp-resized', 800, 400]);
   });
 });
