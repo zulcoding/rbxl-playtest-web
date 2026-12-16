@@ -7,6 +7,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Langit bundle: skybox 6 muka `Sky` lokal (cloud/placeholder tetap
+  gradien prosedural + warning, tidak pernah fetch cloud), cakram
+  matahari/bulan dari `SunAngularSize`/`MoonAngularSize` dan
+  ClockTime, bintang malam per tier, `Atmosphere`
+  density/haze/glare/color/decay sebagai aproksimasi fog + blend
+  horizon, dan moonlight malam. Kaca: depthWrite hanya opaque,
+  sorting transparan far-ke-near, refleksi lingkungan per material
+  (Glass/Ice/logam) termasuk jalur batch, PMREM dari skybox lokal
+  atau gradien. Bayangan: filter caster per tier kualitas
+  (kaca/transparan tidak membayangi solid, caster kecil hanya tier
+  atas), `ShadowSoftness`, dan shadow map refresh statis hanya saat
+  invalidasi. Exporter/DataModel/save-back mengenali props
+  Lighting/Sky/Atmosphere (default Lune; bundle fixture typed
+  terverifikasi Rojo+Lune tanpa error inti) (ADR-0043).
+
+### Added (sebelumnya)
+
 - Rig R6 NPC memakai pakaian klasik, graphic, wajah dan Handle aksesori
   dari bundle lokal; avatar player dan NPC mendapat contact shadow
   sesuai tier kualitas. Kepemilikan slot pakaian per rig deterministik

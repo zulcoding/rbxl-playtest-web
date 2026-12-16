@@ -102,6 +102,109 @@ export function snapShadowFocus(
     .addScaledVector(back, w);
 }
 
+/** Atmosphere di bawah Lighting (ADR-0043). Warna linear dari
+ *  getColor3; angka mentah bundle, di-clamp di resolveAtmosphere. */
+export interface AtmosphereProps {
+  density?: number | undefined;
+  offset?: number | undefined;
+  color?: THREE.Color | undefined;
+  decay?: THREE.Color | undefined;
+  glare?: number | undefined;
+  haze?: number | undefined;
+}
+
+export interface ResolvedAtmosphere {
+  density: number;
+  offset: number;
+  haze: number;
+  glare: number;
+  /** 0..0,8: seberapa jauh horizon ditarik ke Atmosphere.Color. */
+  horizonBlend: number;
+  /** Batas atas fogFar dari kepadatan/haze (Infinity = tanpa efek). */
+  fogFarCap: number;
+  /** Batas atas fogNear (haze mulai lebih dekat saat Offset naik). */
+  fogNearCap: number;
+  /** Skala halo matahari dari Glare (1 = tanpa glare). */
+  glareScale: number;
+  /** 0..1: tarikan horizon ke Decay saat matahari rendah. */
+  decayBlend: number;
+}
+
+/**
+ * Aproksimasi Atmosphere Roblox -> fog + blend langit (ADR-0043).
+ * Bukan scattering fisik: Density/Haze menaikkan kepadatan kabut
+ * (fogFar menyusut monoton), Offset menggeser awal kabut, Color
+ * mewarnai horizon, Decay mewarnai horizon saat matahari rendah,
+ * Glare memperbesar halo matahari. Tanpa Atmosphere = tanpa efek
+ * sama sekali (perilaku V2 persis); Density 0 + Haze 0 juga netral
+ * kecuali blend horizon kecil dari Color.
+ */
+export function resolveAtmosphere(
+  props: AtmosphereProps | undefined, daylight01: number,
+): ResolvedAtmosphere {
+  const clamp = THREE.MathUtils.clamp;
+  const finite = (v: number | undefined, fallback: number) =>
+    v !== undefined && Number.isFinite(v) ? v : fallback;
+  if (!props) {
+    return {
+      density: 0, offset: 0, haze: 0, glare: 0, horizonBlend: 0,
+      fogFarCap: Infinity, fogNearCap: Infinity, glareScale: 1,
+      decayBlend: 0,
+    };
+  }
+  const density = clamp(finite(props.density, 0.395), 0, 1);
+  const offset = clamp(finite(props.offset, 0), -1, 1);
+  const haze = clamp(finite(props.haze, 0), 0, 10);
+  const glare = clamp(finite(props.glare, 0), 0, 10);
+  // Faktor kabut 0..0,85; default Roblox (0,395/0) -> 0,20 ringan,
+  // density penuh + haze penuh -> 0,85 kabut tebal tapi near-field
+  // (kamera main 14-40 stud) tetap di bawah fogNear.
+  const fogFactor = clamp(density * 0.5 + haze * 0.08, 0, 0.85);
+  const fogFarCap = fogFactor <= 0 ? Infinity
+    : 950 + (260 - 950) * (fogFactor / 0.85);
+  const fogNearCap = fogFactor <= 0 ? Infinity
+    : Math.max(30, fogFarCap * clamp(0.32 - offset * 0.18, 0.08, 0.6));
+  return {
+    density, offset, haze, glare,
+    horizonBlend: clamp(density * 0.65 + haze * 0.04, 0, 0.8),
+    fogFarCap, fogNearCap,
+    glareScale: 1 + glare * 0.35,
+    decayBlend: clamp((1 - clamp(daylight01, 0, 1)) * density, 0, 1),
+  };
+}
+
+/**
+ * Arah benda langit dari ClockTime (ADR-0043): jangkar 14,5 =
+ * arah matahari V2 persis (bayangan tidak berubah), azimut berputar
+ * 15 derajat/jam mengelilingi +Y, elevasi mengikuti sinus siang
+ * TANPA lantai QA — matahari benar-benar di bawah horizon malam
+ * hari, bulan adalah arah yang sama +12 jam. GeographicLatitude
+ * mengskala elevasi puncak (ekuator lebih tinggi dari lintang
+ * default 41,733); hanya cakram langit yang memakainya, arah cahaya
+ * bayangan tetap aproksimasi resolveBundleLighting.
+ */
+export function celestialDirection(
+  clockTime: number, geographicLatitude?: number,
+): THREE.Vector3 {
+  const anchor = 14.5;
+  const time = ((clockTime % 24) + 24) % 24;
+  const signed = Math.sin(Math.PI * (time - 6) / 12)
+    / Math.sin(Math.PI * (anchor - 6) / 12);
+  const latScale = geographicLatitude !== undefined
+    && Number.isFinite(geographicLatitude)
+    ? THREE.MathUtils.clamp(
+      Math.cos((geographicLatitude - 41.7333) * Math.PI / 180), 0.45, 1.15)
+    : 1;
+  const elevation = Math.asin(LIGHTING.sunDirection.y) * signed * latScale;
+  const dir = LIGHTING.sunDirection.clone();
+  dir.y = 0;
+  dir.normalize()
+    .applyAxisAngle(new THREE.Vector3(0, 1, 0), (time - anchor) * Math.PI / 12);
+  dir.multiplyScalar(Math.cos(elevation));
+  dir.y = Math.sin(elevation);
+  return dir.normalize();
+}
+
 export interface BundleLightingProps {
   /** Lighting.Ambient (linear working-space, dari getColor3). */
   ambient?: THREE.Color | undefined;
@@ -115,6 +218,12 @@ export interface BundleLightingProps {
   globalShadows?: boolean | undefined;
   envDiffuseScale?: number | undefined;
   envSpecularScale?: number | undefined;
+  /** Lighting.ShadowSoftness 0..1 (default Lune 0,5). */
+  shadowSoftness?: number | undefined;
+  /** Lighting.GeographicLatitude (default 41,733). */
+  geographicLatitude?: number | undefined;
+  /** Atmosphere anak Lighting, bila ada. */
+  atmosphere?: AtmosphereProps | undefined;
 }
 
 export function resolveBundleLighting(props: BundleLightingProps = {}) {
@@ -136,6 +245,11 @@ export function resolveBundleLighting(props: BundleLightingProps = {}) {
     sunDirection.multiplyScalar(Math.cos(elevation));
     sunDirection.y = Math.sin(elevation);
   }
+  // Malam: cahaya directional mengikuti bulan (moonlight), bukan
+  // matahari lantai-elevasi yang membuat bayangan pita panjang.
+  if (daylight(time) === 0) {
+    sunDirection.copy(celestialDirection(time + 12));
+  }
   const hemiSky = new THREE.Color(LIGHTING.hemiSky);
   let outdoorScale = 1;
   const outdoor = props.outdoorAmbient;
@@ -147,19 +261,60 @@ export function resolveBundleLighting(props: BundleLightingProps = {}) {
   // Fog jarak jauh/default Roblox tidak mengganti fog keterbacaan V2.
   const end = finiteOr(props.fogEnd, Infinity);
   const authoredFog = end >= 10 && end < 10000;
+  const atmosphere = resolveAtmosphere(props.atmosphere, daylight(time));
   const skyHorizon = authoredFog && props.fogColor
     ? props.fogColor.clone() : new THREE.Color(LIGHTING.skyHorizon);
+  // Atmosphere mewarnai horizon (fog ikut, jadi tidak ada sambungan):
+  // Color dulu, lalu Decay saat matahari rendah. Tanpa Atmosphere
+  // blend 0 = horizon lama persis.
+  if (props.atmosphere?.color && atmosphere.horizonBlend > 0) {
+    skyHorizon.lerp(props.atmosphere.color, atmosphere.horizonBlend);
+  }
+  if (props.atmosphere?.decay && atmosphere.decayBlend > 0) {
+    skyHorizon.lerp(props.atmosphere.decay, atmosphere.decayBlend * 0.6);
+  }
+  // Warna langit mengikuti waktu: jangkar 14,5 = palet V2 persis,
+  // malam top/bawah gelap, senja horizon menghangat. Interpolasi
+  // halus dari daylight; horizon dasar di atas sudah termasuk fog
+  // authored + Atmosphere, jadi hanya diskala gelap malam.
+  const day01 = clamp(daylight(time), 0, 1);
+  // Faktor warna relatif jangkar: 14,5 = palet V2 persis, tengah
+  // hari sedikit lebih terang dari jangkar tidak menggelapkan.
+  const dayFactor = clamp(daylight(time) / daylight(anchor), 0, 1);
+  const dusk = clamp(1 - Math.abs(day01 - 0.25) / 0.25, 0, 1);
+  const skyTop = new THREE.Color(LIGHTING.skyTop)
+    .lerp(new THREE.Color(0x060d24), 1 - dayFactor);
+  const skyBottom = new THREE.Color(LIGHTING.skyBottom)
+    .lerp(new THREE.Color(0x141c2e), 1 - dayFactor);
+  if (time !== anchor) {
+    skyHorizon.lerp(new THREE.Color(0x0e1830), (1 - dayFactor) * 0.72);
+    skyHorizon.lerp(new THREE.Color(0xe88a4a), dusk * 0.35);
+  }
+  const fogFar = Math.min(
+    authoredFog ? end : LIGHTING.fogFar, atmosphere.fogFarCap);
+  const fogNear = Math.min(
+    authoredFog ? clamp(finiteOr(props.fogStart, 0), 0, end - 1)
+      : LIGHTING.fogNear,
+    atmosphere.fogNearCap, Math.max(0, fogFar - 1));
   return {
     sunDirection,
     sunIntensity: LIGHTING.sunIntensity * clamp(dayRatio, 0.35, 1.15),
     hemiSky,
     hemiGround: LIGHTING.hemiGround,
     hemiIntensity: LIGHTING.hemiIntensity * outdoorScale * clamp(dayRatio, 0.55, 1.1),
+    skyTop,
     skyHorizon,
-    fogNear: authoredFog ? clamp(finiteOr(props.fogStart, 0), 0, end - 1) : LIGHTING.fogNear,
-    fogFar: authoredFog ? end : LIGHTING.fogFar,
+    skyBottom,
+    fogNear,
+    fogFar,
     fogColor: acesFilmic(skyHorizon),
     globalShadows: props.globalShadows !== false,
+    clockTime: time,
+    daylight: day01,
+    atmosphere,
+    celestialSun: celestialDirection(time, props.geographicLatitude),
+    celestialMoon: celestialDirection(time + 12, props.geographicLatitude),
+    shadowSoftness: clamp(finiteOr(props.shadowSoftness, 0.5), 0, 1),
     environmentIntensity: 0.35 * clamp(
       finiteOr(props.envDiffuseScale, 1) / 2 + finiteOr(props.envSpecularScale, 1) / 2, 0, 2),
   };
@@ -178,7 +333,8 @@ export interface SceneLighting {
   ambient: THREE.AmbientLight | null;
   /** Move sun+target so the tight frustum centers on `focus`
    *  (texel-snapped). Cheap: two position writes, no realloc. */
-  follow(focus: THREE.Vector3): void;
+  /** True bila fokus ter-snap berubah (shadow perlu refresh). */
+  follow(focus: THREE.Vector3): boolean;
 }
 
 export function createLighting(
@@ -218,13 +374,20 @@ export function createLighting(
   sun.shadow.bias = -0.0004;
   // Normal bias kills acne on sloped wedge roofs at 1024 map
   // without peter-panning block shadows visibly at this texel size.
-  sun.shadow.normalBias = 0.6;
+  // ShadowSoftness authored mengskala radius + normalBias; default
+  // 0,5 menghasilkan nilai lama persis (0,6).
+  sun.shadow.normalBias = 0.35 + config.shadowSoftness * 0.5;
+  sun.shadow.radius = 1 + config.shadowSoftness * 6;
 
-  const follow = (focus: THREE.Vector3): void => {
+  let lastSnapped: THREE.Vector3 | null = null;
+  const follow = (focus: THREE.Vector3): boolean => {
     const snapped = snapShadowFocus(focus, sunDirection, sun.shadow.mapSize.x);
+    const changed = !lastSnapped || !lastSnapped.equals(snapped);
+    lastSnapped = snapped.clone();
     sun.target.position.copy(snapped);
     sun.position.copy(snapped).addScaledVector(sunDirection, sunDist);
     sun.target.updateMatrixWorld();
+    return changed;
   };
   follow(center);
   const setShadowMapSize = (size: number): void => {
@@ -293,18 +456,31 @@ export function createFog(config = resolveBundleLighting()): THREE.Fog {
   return fog;
 }
 
+export interface SkyGradientColors {
+  top: THREE.Color;
+  horizon: THREE.Color;
+  bottom: THREE.Color;
+}
+
 export function skyGradient(
-  radius: number, center: THREE.Vector3, horizon = new THREE.Color(LIGHTING.skyHorizon),
+  radius: number, center: THREE.Vector3,
+  horizon: THREE.Color | SkyGradientColors = new THREE.Color(LIGHTING.skyHorizon),
 ): THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial> {
+  const colors: SkyGradientColors = horizon instanceof THREE.Color
+    ? {
+      top: new THREE.Color(LIGHTING.skyTop), horizon,
+      bottom: new THREE.Color(LIGHTING.skyBottom),
+    }
+    : horizon;
   const geo = new THREE.SphereGeometry(radius, 24, 16);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
     uniforms: {
-      top: { value: new THREE.Color(LIGHTING.skyTop) },
-      horizon: { value: horizon.clone() },
-      bottom: { value: new THREE.Color(LIGHTING.skyBottom) },
+      top: { value: colors.top.clone() },
+      horizon: { value: colors.horizon.clone() },
+      bottom: { value: colors.bottom.clone() },
     },
     vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
     fragmentShader: [
@@ -328,4 +504,49 @@ export function skyGradient(
   mesh.frustumCulled = false;
   mesh.renderOrder = -999;
   return mesh;
+}
+
+/** Perbarui warna gradien langit di tempat (dirty ClockTime dll). */
+export function setSkyGradientColors(
+  mesh: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>,
+  colors: SkyGradientColors,
+): void {
+  const uniforms = mesh.material.uniforms;
+  (uniforms.top!.value as THREE.Color).copy(colors.top);
+  (uniforms.horizon!.value as THREE.Color).copy(colors.horizon);
+  (uniforms.bottom!.value as THREE.Color).copy(colors.bottom);
+}
+
+/**
+ * Kebijakan refresh shadow map statis (ADR-0043): shadow map hanya
+ * digambar ulang bila ada invalidasi nyata (bundle baru, dirty
+ * dunia, fokus shadow berpindah texel, avatar/NPC bergerak, tier
+ * berubah). Kamera orbit saja tidak menginvalidasi — bayangan
+ * tidak bergantung kamera. ProxyRenderer memasang
+ * shadowMap.autoUpdate=false dan mengonsumsi policy ini per frame;
+ * consume() mengembalikan true tepat sekali per invalidasi.
+ */
+export class ShadowRefreshPolicy {
+  private dirty = true;
+  private lastReason = 'init';
+  refreshes = 0;
+  skips = 0;
+
+  invalidate(reason: string): void {
+    this.dirty = true;
+    this.lastReason = reason;
+  }
+
+  get pending(): boolean { return this.dirty; }
+  get reason(): string { return this.lastReason; }
+
+  consume(): boolean {
+    if (this.dirty) {
+      this.dirty = false;
+      this.refreshes++;
+      return true;
+    }
+    this.skips++;
+    return false;
+  }
 }

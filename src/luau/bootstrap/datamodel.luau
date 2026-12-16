@@ -142,6 +142,8 @@ local CLASS_PARENT = {
 	DataModel = "Instance",
 	Players = "Instance",
 	Lighting = "Instance",
+	Sky = "Instance",
+	Atmosphere = "Instance",
 	ReplicatedStorage = "Instance",
 	ServerScriptService = "Instance",
 	ServerStorage = "Instance",
@@ -200,7 +202,7 @@ for _, name in {
 	"UIPadding", "UIListLayout", "UIGridLayout", "UIAspectRatioConstraint",
 	"UISizeConstraint", "UITextSizeConstraint", "Sound", "PointLight",
 	"SpotLight", "SurfaceLight", "WeldConstraint", "Weld", "Motor6D",
-	"Team",
+	"Team", "Sky", "Atmosphere",
 } do
 	CREATABLE[name] = true
 end
@@ -1295,6 +1297,32 @@ local PROPERTY_SCHEMA = {
 		Technology = P("Enum", TV("Enum", { enum = "Technology", name = "ShadowMap" })),
 		EnvironmentDiffuseScale = P("number", 1),
 		EnvironmentSpecularScale = P("number", 1),
+		-- ADR-0043: default terverifikasi Lune Instance.new.
+		GeographicLatitude = P("number", 41.7333),
+		ShadowSoftness = P("number", 0.5),
+		ExposureCompensation = P("number", 0),
+	},
+	Sky = {
+		SkyboxBk = P("string", "rbxasset://textures/sky/sky512_bk.tex"),
+		SkyboxDn = P("string", "rbxasset://textures/sky/sky512_dn.tex"),
+		SkyboxFt = P("string", "rbxasset://textures/sky/sky512_ft.tex"),
+		SkyboxLf = P("string", "rbxasset://textures/sky/sky512_lf.tex"),
+		SkyboxRt = P("string", "rbxasset://textures/sky/sky512_rt.tex"),
+		SkyboxUp = P("string", "rbxasset://textures/sky/sky512_up.tex"),
+		SunTextureId = P("string", "rbxasset://sky/sun.jpg"),
+		MoonTextureId = P("string", "rbxasset://sky/moon.jpg"),
+		SunAngularSize = P("number", 21),
+		MoonAngularSize = P("number", 11),
+		CelestialBodiesShown = P("boolean", true),
+		StarCount = P("number", 3000),
+	},
+	Atmosphere = {
+		Density = P("number", 0.395),
+		Offset = P("number", 0),
+		Color = P("Color3", TV("Color3", { 0.7843, 0.6667, 0.4235 })),
+		Decay = P("Color3", TV("Color3", { 0.3608, 0.2353, 0.0549 })),
+		Glare = P("number", 0),
+		Haze = P("number", 0),
 	},
 	Player = {
 		UserId = P("number", 1),
@@ -1765,6 +1793,22 @@ local function markDirty(record, key)
 		-- pindah keluar Workspace harus sampai ke host, kalau tidak
 		-- registry PointLight memakai ancestry basi dan lampu di
 		-- subtree-nya tetap menyala di storage.
+	elseif record.className == "Lighting" or record.className == "Sky"
+		or record.className == "Atmosphere" then
+		-- Lingkungan hidup host (ADR-0043): hanya prop visual yang
+		-- host terapkan; Skybox* runtime tidak dimuat ulang.
+		local allowed = {
+			ClockTime = true, Brightness = true, Ambient = true,
+			OutdoorAmbient = true, FogColor = true, FogStart = true,
+			FogEnd = true, GlobalShadows = true, ShadowSoftness = true,
+			GeographicLatitude = true, EnvironmentDiffuseScale = true,
+			EnvironmentSpecularScale = true, SunAngularSize = true,
+			MoonAngularSize = true, CelestialBodiesShown = true,
+			StarCount = true, Density = true, Offset = true,
+			Color = true, Decay = true, Glare = true, Haze = true,
+			Parent = true, Destroyed = true,
+		}
+		if key ~= nil and not allowed[key] then return end
 	elseif record.className == "Model" and key == "PrimaryPart" then
 		-- Jangkar PointLight Model berubah.
 	else
@@ -5642,6 +5686,31 @@ local function drainDirtyJson()
 					"StudsPerTileU", "StudsPerTileV", "OffsetStudsU", "OffsetStudsV" } do
 					props[key] = getPropertyValue(record, key)
 				end
+			elseif record.className == "Lighting" then
+				-- Lingkungan hidup host (ADR-0043).
+				for _, key in { "ClockTime", "Brightness", "FogStart",
+					"FogEnd", "GlobalShadows", "ShadowSoftness",
+					"GeographicLatitude", "EnvironmentDiffuseScale",
+					"EnvironmentSpecularScale" } do
+					props[key] = getPropertyValue(record, key)
+				end
+				for _, key in { "Ambient", "OutdoorAmbient", "FogColor" } do
+					local c = typedData[getPropertyValue(record, key)]
+					props[key] = jsonArray({ c.r, c.g, c.b })
+				end
+			elseif record.className == "Sky" then
+				for _, key in { "SunAngularSize", "MoonAngularSize",
+					"CelestialBodiesShown", "StarCount" } do
+					props[key] = getPropertyValue(record, key)
+				end
+			elseif record.className == "Atmosphere" then
+				for _, key in { "Density", "Offset", "Glare", "Haze" } do
+					props[key] = getPropertyValue(record, key)
+				end
+				local c = typedData[getPropertyValue(record, "Color")]
+				props.AtmosphereColor = jsonArray({ c.r, c.g, c.b })
+				local d = typedData[getPropertyValue(record, "Decay")]
+				props.Decay = jsonArray({ d.r, d.g, d.b })
 			elseif record.className == "Model" then
 				-- PrimaryPart nil = field absen; host membacanya
 				-- bersama `changed` (PrimaryPart berubah + absen

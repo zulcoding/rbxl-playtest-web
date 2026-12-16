@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import type { PlaytestBundle } from '../bundle/validateBundle';
-import { animateSceneCharacters, applyDirtyToScene, buildScene, disposeScene, sortTransparentInstances, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
+import { animateSceneCharacters, applyDirtyToScene, applyShadowTier, buildScene, disposeScene, sortTransparentInstances, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
 import type { DirtyEntry, GuiNode, GuiWorldOverride } from '../luau/DataModel';
 import { authoredWorldGuiOptions, localImagePaths, WorldGui } from './worldGui';
 import type { DecalLayers, DecalPlanes } from './decal';
@@ -11,7 +11,8 @@ import { CharacterController, type CharacterInput } from '../character/controlle
 import { ThirdPersonCamera } from '../character/camera';
 import type { FreeCamSpec } from '../character/freecam';
 import { animateCharacter, buildAvatar, rigOf } from '../character/avatar';
-import { LIGHTING, skyGradient, type SceneLighting } from './lighting';
+import { LIGHTING, ShadowRefreshPolicy, skyGradient, type SceneLighting } from './lighting';
+import type { SkyEnvironment } from './sky';
 import { PerfStats, validateMeasureFpsOptions, type PerfSnapshot, type MeasureFpsOptions } from './perfStats';
 import { QUALITY_TIERS, type QualityTier } from './quality';
 import { isFormTarget } from '../gui/keyboardRouting';
@@ -121,11 +122,18 @@ export class ProxyRenderer {
   private explicitQuality = false;
   private measuring = false;
   private environmentTarget: THREE.WebGLRenderTarget | null = null;
+  /** Refresh shadow statis (ADR-0043): hanya invalidasi nyata. */
+  private shadowRefresh = new ShadowRefreshPolicy();
+  private lastAvatarPos = new THREE.Vector3(Infinity, Infinity, Infinity);
 
   constructor(private container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Shadow map statis: digambar ulang hanya saat policy
+    // terinvalidasi (dirty/fokus/avatar/tier), bukan tiap frame.
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     // Exposure from LIGHTING: fog color is pre-tonemapped with the
@@ -159,6 +167,16 @@ export class ProxyRenderer {
 
   setQuality(tier: QualityTier, explicit = true): void {
     this.quality = tier;
+    this.renderer.shadowMap.type = QUALITY_TIERS[tier].shadowType === 'pcf'
+      ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    if (this.scene) applyShadowTier(this.scene, tier);
+    this.shadowRefresh.invalidate('quality');
+    this.scene?.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      const mats = Array.isArray(mesh.material)
+        ? mesh.material : mesh.material ? [mesh.material] : [];
+      for (const mat of mats) mat.needsUpdate = true;
+    });
     const shadow = tier === 'low' ? 'off' : tier;
     if (this.avatar) rigOf(this.avatar)?.setContactShadowTier(shadow);
     this.scene?.traverse((obj) => rigOf(obj)?.setContactShadowTier(shadow));
@@ -182,9 +200,24 @@ export class ProxyRenderer {
     const config = this.lighting?.config;
     if (!scene || !config) return;
     const envScene = new THREE.Scene();
-    const sky = skyGradient(10, new THREE.Vector3(), config.skyHorizon);
-    sky.material.toneMapped = false; // PMREM harus menyimpan warna linear, bukan hasil ACES.
-    envScene.add(sky);
+    // Refleksi kaca (ADR-0043): PMREM dari muka skybox lokal bila
+    // tampil, selain itu gradien atmosfer waktu-terkini.
+    const skyEnv = scene.userData.skyEnvironment as SkyEnvironment | undefined;
+    if (skyEnv?.skyboxVisible && skyEnv.faceTextures) {
+      const cube = new THREE.Mesh(
+        new THREE.BoxGeometry(16, 16, 16),
+        skyEnv.faceTextures.map((map) => new THREE.MeshBasicMaterial({
+          map, side: THREE.BackSide, toneMapped: false,
+        })));
+      envScene.add(cube);
+    } else {
+      const sky = skyGradient(10, new THREE.Vector3(), {
+        top: config.skyTop, horizon: config.skyHorizon,
+        bottom: config.skyBottom,
+      });
+      sky.material.toneMapped = false; // PMREM harus menyimpan warna linear, bukan hasil ACES.
+      envScene.add(sky);
+    }
     const generator = new THREE.PMREMGenerator(this.renderer);
     try {
       this.environmentTarget = generator.fromScene(envScene);
@@ -209,6 +242,7 @@ export class ProxyRenderer {
     const built = buildScene(bundle, {
       ...options,
       shadowMapSize: QUALITY_TIERS[this.quality].shadowMapSize,
+      qualityTier: this.quality,
       decalAnisotropy: Math.max(1, Math.min(4, this.renderer.capabilities.getMaxAnisotropy())),
       maxTextureSize: options.maxTextureSize ?? this.renderer.capabilities.maxTextureSize,
     });
@@ -221,6 +255,7 @@ export class ProxyRenderer {
     this.report = built.report;
     await built.ready;
     if (this.disposed || this.scene !== built.scene) return built.report;
+    this.shadowRefresh.invalidate('bundle');
     this.buildEnvironment();
 
     const center = built.bounds.getCenter(new THREE.Vector3());
@@ -560,6 +595,7 @@ export class ProxyRenderer {
   setShadowsEnabled(enabled: boolean): void {
     if (this.renderer.shadowMap.enabled === enabled) return;
     this.renderer.shadowMap.enabled = enabled;
+    if (enabled) this.shadowRefresh.invalidate('shadows-on');
     this.scene?.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       const mats = Array.isArray(mesh.material)
@@ -624,6 +660,7 @@ export class ProxyRenderer {
       canvas.addEventListener('wheel', this.onWheel, { passive: false });
     }
 
+    this.shadowRefresh.invalidate('playable');
     this.syncPlayable(0);
     this.renderOnce();
     return this.controller;
@@ -794,6 +831,7 @@ export class ProxyRenderer {
       pixelRatio: this.renderer.getPixelRatio(), quality: this.quality,
       shadowMapSize: sun?.shadow.mapSize.x ?? QUALITY_TIERS[this.quality].shadowMapSize,
       shadowsEnabled: this.renderer.shadowMap.enabled && (sun?.castShadow ?? false),
+      shadowRefresh: this.shadowRefreshStats(),
     };
   }
 
@@ -862,7 +900,19 @@ export class ProxyRenderer {
    */
   applyWorldDirty(entries: readonly DirtyEntry[]): number {
     if (!this.scene) return 0;
-    return applyDirtyToScene(this.scene, this.objectsById, entries);
+    const applied = applyDirtyToScene(this.scene, this.objectsById, entries);
+    if (applied > 0) this.shadowRefresh.invalidate('dirty');
+    return applied;
+  }
+
+  /** Statistik refresh shadow statis (bukti/benchmark ADR-0043). */
+  shadowRefreshStats(): { refreshes: number; skips: number; pending: boolean; reason: string } {
+    return {
+      refreshes: this.shadowRefresh.refreshes,
+      skips: this.shadowRefresh.skips,
+      pending: this.shadowRefresh.pending,
+      reason: this.shadowRefresh.reason,
+    };
   }
 
   /** Kamera aktif untuk proyeksi label HTML Billboard/Surface (T09). */
@@ -879,7 +929,17 @@ export class ProxyRenderer {
     const lighting = this.scene.userData.lighting as SceneLighting | undefined;
     if (lighting) {
       const p = this.controller?.position;
-      lighting.follow(p ? new THREE.Vector3(p.x, p.y, p.z) : this.controls.target);
+      const focusMoved = lighting.follow(
+        p ? new THREE.Vector3(p.x, p.y, p.z) : this.controls.target);
+      if (focusMoved) this.shadowRefresh.invalidate('shadow-focus');
+      // Avatar bergerak di dalam satu texel pun bayangannya ikut.
+      if (p) {
+        const pos = new THREE.Vector3(p.x, p.y, p.z);
+        if (pos.distanceToSquared(this.lastAvatarPos) > 0.0004) {
+          this.lastAvatarPos.copy(pos);
+          this.shadowRefresh.invalidate('avatar');
+        }
+      }
     }
     // V5: animasi bidang air ringan (no-op bila bundle tanpa air).
     const terrainUpdate = this.scene.userData.terrainUpdate as ((t: number) => void) | undefined;
@@ -887,10 +947,16 @@ export class ProxyRenderer {
     // V6: rig NPC mengikuti delta posisi anchor-nya.
     const animDt = this.elapsed - this.lastAnimElapsed;
     this.lastAnimElapsed = this.elapsed;
-    if (animDt > 0) animateSceneCharacters(this.scene, Math.min(animDt, 0.25));
+    if (animDt > 0 && animateSceneCharacters(this.scene, Math.min(animDt, 0.25))) {
+      this.shadowRefresh.invalidate('npc');
+    }
     if (this.camera.position.distanceToSquared(this.lastCullCameraPos) > 25) {
       this.lastCullCameraPos.copy(this.camera.position);
-      this.distanceCulled = updateDistanceCulling(this.distanceCullHandles, this.camera.position);
+      const culled = updateDistanceCulling(this.distanceCullHandles, this.camera.position);
+      if (culled !== this.distanceCulled) {
+        this.distanceCulled = culled;
+        this.shadowRefresh.invalidate('distance-culling');
+      }
     }
     // Entri transparan global jauh->dekat ruang pandang sebelum
     // blend (no-op bila urutan sudah benar).
@@ -899,6 +965,9 @@ export class ProxyRenderer {
       this.camera.getWorldDirection(new THREE.Vector3()));
     this.decals?.update(this.camera);
     this.worldGui?.update(this.camera, this.viewportHeight);
+    if (this.renderer.shadowMap.enabled && this.shadowRefresh.consume()) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     this.renderer.render(this.scene, this.camera);
   }
 

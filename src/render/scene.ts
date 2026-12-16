@@ -11,7 +11,14 @@ import {
 import { cornerWedgeGeometry, geometryForShape, triangleCount, trussGeometry, wedgeGeometry, type ShapeKind } from './geometry';
 import { applyRuntimeColor, BRICK_COLORS, materialColorPolicy, materialForInstance, materialOpacity } from './materials';
 import { animateCharacter, buildAvatar, disposeAccessoryHolder, disposeAvatarTexture, rigOf, type CharacterRig, type AccessoryHandleSpec, type BodyColors, type LimbName } from '../character/avatar';
-import { createFog, createLighting, skyGradient } from './lighting';
+import { createFog, createLighting } from './lighting';
+import {
+  atmospherePropsFromInstance, SkyEnvironment,
+} from './sky';
+import {
+  shadowCasterAllowed, shadowCasterClass,
+  type QualityTier, type ShadowCasterClass,
+} from './quality';
 import { cframeToMatrix4, getBoolean, getBrickColorNumber, getCFrame, getColor3, getEnumName, getNumber, getString, getVector3 } from './typed';
 import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from './terrain';
 import type { DirtyEntry } from '../luau/DataModel';
@@ -101,6 +108,8 @@ export interface BuildOptions {
   /** Batas sumbu tekstur GPU; ProxyRenderer mengisi dari capabilities. */
   maxTextureSize?: number;
   shadowMapSize?: number;
+  /** Tier kualitas awal (filter caster + cap bintang, ADR-0043). */
+  qualityTier?: QualityTier;
 }
 
 /**
@@ -127,6 +136,8 @@ export interface MergedTransparentEntry {
   tilingBaseSize: THREE.Vector3;
   tilingMode: TilingMode;
   castShadow: boolean;
+  /** Kelas caster untuk promosi + filter tier (ADR-0043). */
+  casterClass: ShadowCasterClass;
   hidden: boolean;
 }
 
@@ -235,6 +246,7 @@ function fillMergedEntryAttributes(
   // merged hanya membaca batchTilingScale vec2 hasil hitung CPU
   // di bawah (Dot PR#64 P3; hemat 16 byte/vertex merged).
   const tilingScale = geometry.getAttribute('batchTilingScale') as THREE.BufferAttribute;
+  const envAttr = geometry.getAttribute('instanceBatchEnv') as THREE.BufferAttribute;
   const size = entry.tilingBaseSize.clone().multiply(entry.handle.scale);
   const packed = batch.attributes.tiling.getW(batchIndex);
   const spt = packed - TILING_MODE[entry.tilingMode] * 100;
@@ -254,6 +266,7 @@ function fillMergedEntryAttributes(
       batch.attributes.emissive.getY(batchIndex),
       batch.attributes.emissive.getZ(batchIndex),
       batch.attributes.emissive.getW(batchIndex));
+    envAttr.setX(at, batch.attributes.env.getX(batchIndex));
     pattern.setXYZW(at,
       batch.attributes.pattern.getX(batchIndex),
       batch.attributes.pattern.getY(batchIndex),
@@ -265,6 +278,7 @@ function fillMergedEntryAttributes(
   emissive.needsUpdate = true;
   pattern.needsUpdate = true;
   tilingScale.needsUpdate = true;
+  envAttr.needsUpdate = true;
 }
 
 export interface BuiltScene {
@@ -522,7 +536,7 @@ const NON_RENDERED_KNOWN = new Set([
 ]);
 const CUT_LIST_NON_RENDERED = new Set([
   'WeldConstraint', 'Weld', 'Motor6D', 'HingeConstraint', 'ParticleEmitter', 'Beam',
-  'Trail', 'Fire', 'Smoke', 'Sparkles', 'Atmosphere', 'Sky',
+  'Trail', 'Fire', 'Smoke', 'Sparkles',
 ]);
 
 /**
@@ -699,6 +713,8 @@ interface InstanceGroup {
   /** Truss saja: geometri lattice exact-Size (siluet utuh). */
   trussSize: THREE.Vector3 | null;
   castShadow: boolean;
+  /** Kelas caster grup (filter tier; ADR-0043). */
+  casterClass: ShadowCasterClass;
   transparent: boolean;
   entries: InstanceEntry[];
 }
@@ -1277,14 +1293,16 @@ export interface SceneCharacterRig {
  * (Torso): jalan saat bergerak, idle saat diam, pose lompat saat
  * jatuh/naik cepat. Dipanggil ProxyRenderer tiap frame.
  */
-export function animateSceneCharacters(scene: THREE.Scene, dt: number): void {
+export function animateSceneCharacters(scene: THREE.Scene, dt: number): boolean {
   const rigs = scene.userData.characterRigs as SceneCharacterRig[] | undefined;
-  if (!rigs || dt <= 0) return;
+  if (!rigs || dt <= 0) return false;
+  let moved = false;
   for (const entry of rigs) {
     const pos = entry.group.position;
     const vx = (pos.x - entry.prevPosition.x) / dt;
     const vy = (pos.y - entry.prevPosition.y) / dt;
     const vz = (pos.z - entry.prevPosition.z) / dt;
+    if (Math.abs(vx) > 0.01 || Math.abs(vy) > 0.01 || Math.abs(vz) > 0.01) moved = true;
     entry.prevPosition.copy(pos);
     animateCharacter(entry.group, dt, {
       speed: Math.hypot(vx, vz),
@@ -1292,6 +1310,7 @@ export function animateSceneCharacters(scene: THREE.Scene, dt: number): void {
       verticalSpeed: vy,
     });
   }
+  return moved;
 }
 
 export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): BuiltScene {
@@ -1580,23 +1599,31 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         shapeScale = safe.clone(); shapeName = 'Block'; break;
     }
     const r3 = (n: number) => Math.round(n * 1000) / 1000;
-    // V12: kunci grup hanya kind + castShadow + kelas transparan
+    // V12: kunci grup hanya kind + kelas caster + kelas transparan
     // (+ ukuran Truss persis). Parameter material lain per-instance.
+    // Kelas caster (ADR-0043) memisahkan tiny/small/large/nocast
+    // supaya filter tier low/standard bisa mematikan bayangan
+    // caster kecil/kaca tanpa memecah grup per part.
     const transparent = material.opacity < 1;
+    const diagonal = Math.hypot(safe.x, safe.y, safe.z);
+    const casterClass = shadowCasterClass(castShadow, material.opacity, diagonal);
     const trussKey = kind === 'Truss'
       ? `${r3(safe.x)},${r3(safe.y)},${r3(safe.z)}` : '-';
-    const key = [kind, trussKey, castShadow ? 'cast' : 'nocast',
+    const key = [kind, trussKey, casterClass,
       transparent ? 'transparent' : 'opaque'].join('|');
     let group = groups.get(key);
     if (!group) {
       group = {
         kind, trussSize: kind === 'Truss' ? safe.clone() : null,
-        castShadow, transparent, entries: [],
+        castShadow, casterClass, transparent, entries: [],
       };
       groups.set(key, group);
     }
     const handle = new THREE.Mesh(undefined, material);
     handle.castShadow = castShadow;
+    handle.userData.shadowCasterClass = casterClass;
+    handle.userData.shadowAuthored = castShadow;
+    handle.userData.shadowDiagonal = diagonal;
     handle.receiveShadow = true;
     placeObject(inst, handle, size);
     const tilingSize = kind === 'Truss' ? safe : shapeScale;
@@ -1613,6 +1640,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         map: material.map, bumpMap: material.bumpMap,
         bumpScale: material.bumpScale, emissiveMap: material.emissiveMap,
         tilingSize, tilingMode: TILING_MODE[tilingMode], studsPerTile: tiling?.studsPerTile ?? 0,
+        envMapIntensity: material.envMapIntensity,
       },
     });
     report.instancedParts++;
@@ -1624,8 +1652,33 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     }
   };
 
+  // Sky/Atmosphere terpilih: anak Lighting pertama masing-masing
+  // (ADR-0043). Duplikat / di luar Lighting = nonRendered+warning,
+  // sama seperti Roblox yang hanya memakai satu di Lighting.
+  const lightingInstEarly = bundle.instances.find((i) => i.className === 'Lighting');
+  const selectedSky = lightingInstEarly
+    ? bundle.instances.find((i) => i.className === 'Sky' && i.parentId === lightingInstEarly.id) ?? null
+    : null;
+  const selectedAtmosphere = lightingInstEarly
+    ? bundle.instances.find((i) => i.className === 'Atmosphere' && i.parentId === lightingInstEarly.id) ?? null
+    : null;
+
   for (const inst of bundle.instances) {
     if (avatarHandled.has(inst.id) || inst.className === 'Decal' || inst.className === 'Texture') continue;
+    if (inst.className === 'Sky' || inst.className === 'Atmosphere') {
+      const selected = inst.className === 'Sky' ? selectedSky : selectedAtmosphere;
+      if (inst !== selected) {
+        count(inst, 'nonRendered');
+        warn('sky-atmosphere-inactive', inst.id,
+          `${inst.className} '${inst.name}' bukan anak Lighting terpilih; tidak dipakai`);
+      } else if (inst.className === 'Atmosphere') {
+        // Aproksimasi fog/blend langit diterapkan di environment.
+        count(inst, 'rendered');
+      }
+      // Sky terpilih dihitung saat tekstur lokal settle (atau
+      // fallback gradien) di environment di bawah.
+      continue;
+    }
     const character = characters.get(inst.id);
     if (character) {
       // Anggota karakter R6 digambar satu rig V6 (72 tris) yang
@@ -1755,7 +1808,10 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
                   disposeScene(obj); // objek ditolak tidak ditahan
                   publishLatest();
                   const box = new THREE.Mesh(new THREE.BoxGeometry(size.x, size.y, size.z), material);
-                  box.castShadow = getBoolean(inst, 'CastShadow') ?? true;
+                  box.userData.shadowCasterClass = shadowCasterClass(
+                    getBoolean(inst, 'CastShadow') ?? true, material.opacity, size.length());
+                  box.castShadow = shadowCasterAllowed(
+                    box.userData.shadowCasterClass, options.qualityTier ?? 'standard');
                   box.receiveShadow = true;
                   holder.add(box);
                   count(inst, 'fallback');
@@ -1765,7 +1821,13 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
                 }
                 report.localMeshTriangles += tris;
                 publishLatest();
-                fitMeshToSize(obj, size, material, getBoolean(inst, 'CastShadow') ?? true);
+                const meshCaster = shadowCasterClass(
+                  getBoolean(inst, 'CastShadow') ?? true, material.opacity, size.length());
+                fitMeshToSize(obj, size, material, shadowCasterAllowed(
+                  meshCaster, options.qualityTier ?? 'standard'));
+                obj.traverse((child) => {
+                  child.userData.shadowCasterClass = meshCaster;
+                });
                 holder.add(obj);
                 count(inst, 'rendered');
                 if (!report.shapesUsed.includes('MeshPart(local)')) report.shapesUsed.push('MeshPart(local)');
@@ -1789,7 +1851,10 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
                 }
                 publishLatest();
                 const box = new THREE.Mesh(new THREE.BoxGeometry(size.x, size.y, size.z), material);
-                box.castShadow = getBoolean(inst, 'CastShadow') ?? true;
+                box.userData.shadowCasterClass = shadowCasterClass(
+                  getBoolean(inst, 'CastShadow') ?? true, material.opacity, size.length());
+                box.castShadow = shadowCasterAllowed(
+                  box.userData.shadowCasterClass, options.qualityTier ?? 'standard');
                 box.receiveShadow = true;
                 holder.add(box);
                 count(inst, 'fallback');
@@ -1904,9 +1969,12 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       geometry.setAttribute('instanceBatchEmissive', batch.attributes.emissive);
       geometry.setAttribute('instanceBatchPattern', batch.attributes.pattern);
       geometry.setAttribute('instanceBatchTiling', batch.attributes.tiling);
+      geometry.setAttribute('instanceBatchEnv', batch.attributes.env);
       const mesh = new THREE.InstancedMesh(geometry, batch.material, entries.length);
       mesh.name = `__instanced:${group.kind}`;
-      mesh.castShadow = group.castShadow;
+      mesh.userData.shadowCasterClass = group.casterClass;
+      mesh.castShadow = shadowCasterAllowed(
+        group.casterClass, options.qualityTier ?? 'standard');
       mesh.receiveShadow = true;
       mesh.frustumCulled = true;
       mesh.userData.instanceIds = entries.map(
@@ -1970,6 +2038,8 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       geometry.setAttribute(name,
         new THREE.BufferAttribute(new Float32Array(totalVertices * 4), 4));
     }
+    geometry.setAttribute('instanceBatchEnv',
+      new THREE.BufferAttribute(new Float32Array(totalVertices), 1));
     const index = new Uint32Array(totalVertices);
     for (let i = 0; i < totalVertices; i++) index[i] = i;
     geometry.setIndex(new THREE.BufferAttribute(index, 1));
@@ -2009,6 +2079,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         shapeScale: entry.shapeScale,
         tilingBaseSize: entry.batch.tilingSize, tilingMode: entry.tilingMode,
         castShadow: group.castShadow,
+        casterClass: group.casterClass,
         hidden: false,
       };
       state.entries.push(mergedEntry);
@@ -2058,8 +2129,8 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   scene.userData.sceneCenter = center.clone();
 
   // Pertahankan bayangan yang mengikuti avatar dan fog tanpa sambungan V2.
-  const lightingInst = bundle.instances.find((i) => i.className === 'Lighting');
-  const lighting = createLighting(center, {
+  const lightingInst = lightingInstEarly;
+  const lightingProps = {
     ambient: lightingInst ? getColor3(lightingInst, 'Ambient') ?? undefined : undefined,
     brightness: lightingInst ? getNumber(lightingInst, 'Brightness') ?? undefined : undefined,
     outdoorAmbient: lightingInst ? getColor3(lightingInst, 'OutdoorAmbient') ?? undefined : undefined,
@@ -2070,9 +2141,30 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     globalShadows: lightingInst ? getBoolean(lightingInst, 'GlobalShadows') ?? undefined : undefined,
     envDiffuseScale: lightingInst ? getNumber(lightingInst, 'EnvironmentDiffuseScale') ?? undefined : undefined,
     envSpecularScale: lightingInst ? getNumber(lightingInst, 'EnvironmentSpecularScale') ?? undefined : undefined,
-  }, { shadowMapSize: options.shadowMapSize });
+    shadowSoftness: lightingInst ? getNumber(lightingInst, 'ShadowSoftness') ?? undefined : undefined,
+    geographicLatitude: lightingInst ? getNumber(lightingInst, 'GeographicLatitude') ?? undefined : undefined,
+    atmosphere: atmospherePropsFromInstance(selectedAtmosphere),
+  };
+  const lighting = createLighting(center, lightingProps,
+    { shadowMapSize: options.shadowMapSize });
   scene.userData.lightingConfig = lighting.config;
-  scene.add(skyGradient(skyRadius, center, lighting.config.skyHorizon));
+  scene.userData.qualityTier = options.qualityTier ?? 'standard';
+  const skyEnvironment = new SkyEnvironment({
+    radius: skyRadius, center, lightingProps, sky: selectedSky,
+    assetsById,
+    resolveUrl: options.resolveAssetUrl,
+    loadImage: options.loadDecalImage ?? loadDecalImage,
+    qualityTier: options.qualityTier ?? 'standard',
+    warn,
+  }, scene, lighting);
+  scene.add(skyEnvironment.group);
+  scene.userData.skyEnvironment = skyEnvironment;
+  if (selectedSky) {
+    meshJobs.push(skyEnvironment.ready.then((result) => {
+      count(selectedSky, result === 'rendered' ? 'rendered' : 'fallback');
+      report.drawCallsApprox = countDrawCalls(scene);
+    }));
+  }
   scene.fog = createFog(lighting.config);
   scene.add(lighting.hemi);
   if (lighting.ambient) scene.add(lighting.ambient);
@@ -2251,6 +2343,7 @@ export function disposeScene(root: THREE.Object3D): void {
   for (const group of rigs) { rigOf(group)!.dispose(); group.removeFromParent(); }
   for (const texture of garmentTextures) disposeAvatarTexture(texture);
   (root.userData.decals as DecalPlanes | undefined)?.dispose();
+  (root.userData.skyEnvironment as SkyEnvironment | undefined)?.dispose();
   const batchContext = root.userData.batchContext as BatchContext | undefined;
   const ownedByContext = new Set(batchContext?.textures ?? []);
   const geometries = new Set<THREE.BufferGeometry>();
@@ -2259,6 +2352,10 @@ export function disposeScene(root: THREE.Object3D): void {
   root.traverse((obj) => {
     if (obj instanceof THREE.DirectionalLight) obj.dispose();
     if (obj instanceof THREE.InstancedMesh) obj.dispose(); // instance buffers
+    if (obj instanceof THREE.Points) {
+      geometries.add(obj.geometry);
+      materials.add(obj.material as THREE.Material);
+    }
     if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
       if (obj.geometry) geometries.add(obj.geometry);
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -2272,6 +2369,17 @@ export function disposeScene(root: THREE.Object3D): void {
             textures.add(value);
           }
         }
+        // Tekstur cakram matahari/bulan hidup di uniform shader.
+        if (m instanceof THREE.ShaderMaterial) {
+          for (const uniform of Object.values(m.uniforms)) {
+            const value = uniform?.value;
+            if (value instanceof THREE.Texture
+              && !value.userData.roplaySharedTexture
+              && !ownedByContext.has(value)) {
+              textures.add(value);
+            }
+          }
+        }
       }
     }
   });
@@ -2281,6 +2389,44 @@ export function disposeScene(root: THREE.Object3D): void {
   // Konteks tetap tercatat: dispose ulang tetap tahu tekstur
   // mana milik konteks (dispose-nya sendiri idempoten).
   batchContext?.dispose();
+}
+
+/**
+ * Terapkan filter caster tier kualitas ke scene yang sudah dibangun
+ * (ADR-0043): grup instanced + mesh individu dengan kelas caster
+ * tercatat mengikuti policy; mesh tanpa catatan (rig avatar,
+ * MeshPart lokal) dinilai dari diagonal geometri x skala dan
+ * opacity materialnya, dengan castShadow authored pertama kali
+ * dicatat supaya tier naik bisa mengembalikannya.
+ */
+export function applyShadowTier(scene: THREE.Scene, tier: QualityTier): void {
+  scene.userData.qualityTier = tier;
+  scene.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (obj.userData.transparentMerged || obj.userData.contactShadow) return;
+    if (obj.parent?.name === '__sky' || obj.parent?.name === '__decalPlanes'
+      || obj.parent?.name === '__worldGui' || obj.name.startsWith('__studio_')) return;
+    let casterClass = obj.userData.shadowCasterClass as ShadowCasterClass | undefined;
+    if (!casterClass) {
+      if (obj.userData.shadowAuthored === undefined) {
+        obj.userData.shadowAuthored = obj.castShadow;
+      }
+      const authored = obj.userData.shadowAuthored as boolean;
+      if (!authored) { obj.castShadow = false; return; }
+      if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+      const size = obj.geometry.boundingBox!.getSize(new THREE.Vector3());
+      const scale = obj.getWorldScale(new THREE.Vector3());
+      const diagonal = Math.hypot(
+        size.x * Math.abs(scale.x), size.y * Math.abs(scale.y),
+        size.z * Math.abs(scale.z));
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      const opacity = Math.min(...mats.map((m) => m?.opacity ?? 1));
+      casterClass = shadowCasterClass(authored, opacity, diagonal);
+      obj.userData.shadowCasterClass = casterClass;
+      obj.userData.shadowDiagonal = diagonal;
+    }
+    obj.castShadow = shadowCasterAllowed(casterClass, tier);
+  });
 }
 
 /**
@@ -2341,7 +2487,7 @@ export function sortTransparentInstances(
     seq++;
     if (!(obj instanceof THREE.Mesh) || obj instanceof THREE.InstancedMesh) return;
     if (obj.userData.transparentMerged) return;
-    if (obj.userData.contactShadow || obj.name.startsWith('__studio_') || obj.parent?.name === '__decalPlanes' || obj.parent?.name === '__worldGui') return;
+    if (obj.userData.contactShadow || obj.name.startsWith('__studio_') || obj.parent?.name === '__decalPlanes' || obj.parent?.name === '__worldGui' || obj.parent?.name === '__sky') return;
     // Overlay editor (gizmo renderOrder Infinity, highlight 999)
     // selalu di atas, bukan peserta urutan blend dunia.
     if (obj.renderOrder >= 999) return;
@@ -2395,7 +2541,7 @@ export function sortTransparentInstances(
     const geometry = new THREE.BufferGeometry();
     for (const name of ['position', 'normal', 'uv', 'color',
       'instanceBatchParams', 'instanceBatchEmissive',
-      'instanceBatchPattern', 'batchTilingScale']) {
+      'instanceBatchPattern', 'batchTilingScale', 'instanceBatchEnv']) {
       geometry.setAttribute(name,
         state.mesh.geometry.getAttribute(name));
     }
@@ -2583,7 +2729,13 @@ function promoteInstanced(
   mesh.quaternion.copy(handle.quaternion);
   mesh.scale.copy(handle.scale);
   refreshMeshTiling(mesh);
-  mesh.castShadow = ref.merged?.entry.castShadow ?? ref.mesh.castShadow;
+  mesh.userData.shadowCasterClass = ref.merged?.entry.casterClass
+    ?? handle.userData.shadowCasterClass ?? 'large';
+  mesh.userData.shadowDiagonal = handle.userData.shadowDiagonal;
+  mesh.userData.shadowAuthored = handle.userData.shadowAuthored;
+  mesh.castShadow = shadowCasterAllowed(
+    mesh.userData.shadowCasterClass as ShadowCasterClass,
+    (scene.userData.qualityTier as QualityTier | undefined) ?? 'standard');
   mesh.receiveShadow = true;
   mesh.name = handle.name;
   mesh.userData.instanceId = id;
@@ -2624,6 +2776,66 @@ export function applyDirtyToScene(
     let applied = 0;
     const decals = scene.userData.decals as DecalPlanes | undefined;
     for (const entry of entries) {
+      if (entry.className === 'Lighting' || entry.className === 'Sky'
+        || entry.className === 'Atmosphere') {
+        // Lingkungan hidup (ADR-0043): ClockTime/Fog/Atmosphere/Sky
+        // berubah runtime memperbarui fog, gradien, cahaya, cakram
+        // matahari/bulan di tempat. Hanya key yang berubah yang
+        // menimpa (merge per-property seperti jalur lain).
+        const env = scene.userData.skyEnvironment as SkyEnvironment | undefined;
+        if (!env || entry.destroyed) continue;
+        const changed = (key: string) =>
+          !entry.changed || entry.changed.includes(key);
+        const props = entry.props;
+        if (entry.className === 'Sky') {
+          env.updateSkyProps({
+            ...(changed('SunAngularSize') && props.SunAngularSize !== undefined
+              ? { sunAngularSize: props.SunAngularSize } : {}),
+            ...(changed('MoonAngularSize') && props.MoonAngularSize !== undefined
+              ? { moonAngularSize: props.MoonAngularSize } : {}),
+            ...(changed('CelestialBodiesShown') && props.CelestialBodiesShown !== undefined
+              ? { celestialBodiesShown: props.CelestialBodiesShown } : {}),
+            ...(changed('StarCount') && props.StarCount !== undefined
+              ? { starCount: props.StarCount } : {}),
+          });
+        } else if (entry.className === 'Atmosphere') {
+          const color = (v: [number, number, number] | undefined) => v
+            ? new THREE.Color().setRGB(v[0], v[1], v[2], THREE.SRGBColorSpace)
+            : undefined;
+          env.updateLighting({
+            atmosphere: {
+              ...(changed('Density') ? { density: props.Density } : {}),
+              ...(changed('Offset') ? { offset: props.Offset } : {}),
+              ...(changed('Haze') ? { haze: props.Haze } : {}),
+              ...(changed('Glare') ? { glare: props.Glare } : {}),
+              ...(changed('Color') && props.AtmosphereColor
+                ? { color: color(props.AtmosphereColor) } : {}),
+              ...(changed('Decay') && props.Decay
+                ? { decay: color(props.Decay) } : {}),
+            },
+          });
+        } else {
+          const color = (v: [number, number, number] | undefined) => v
+            ? new THREE.Color().setRGB(v[0], v[1], v[2], THREE.SRGBColorSpace)
+            : undefined;
+          env.updateLighting({
+            ...(changed('ClockTime') ? { clockTime: props.ClockTime } : {}),
+            ...(changed('Brightness') ? { brightness: props.Brightness } : {}),
+            ...(changed('FogStart') ? { fogStart: props.FogStart } : {}),
+            ...(changed('FogEnd') ? { fogEnd: props.FogEnd } : {}),
+            ...(changed('GlobalShadows') ? { globalShadows: props.GlobalShadows } : {}),
+            ...(changed('ShadowSoftness') ? { shadowSoftness: props.ShadowSoftness } : {}),
+            ...(changed('GeographicLatitude') ? { geographicLatitude: props.GeographicLatitude } : {}),
+            ...(changed('EnvironmentDiffuseScale') ? { envDiffuseScale: props.EnvironmentDiffuseScale } : {}),
+            ...(changed('EnvironmentSpecularScale') ? { envSpecularScale: props.EnvironmentSpecularScale } : {}),
+            ...(changed('Ambient') && props.Ambient ? { ambient: color(props.Ambient) } : {}),
+            ...(changed('OutdoorAmbient') && props.OutdoorAmbient ? { outdoorAmbient: color(props.OutdoorAmbient) } : {}),
+            ...(changed('FogColor') && props.FogColor ? { fogColor: color(props.FogColor) } : {}),
+          });
+        }
+        applied++;
+        continue;
+      }
       if (entry.className === 'Decal' || entry.className === 'Texture') {
         if (decals) { decals.dirty(entry); applied++; }
         continue;
@@ -3109,7 +3321,11 @@ export function applyDirtyToScene(
           geometryForShape(runtimeShape, new THREE.Vector3(size[0], size[1], size[2])).geometry,
           new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0 }),
         );
-        mesh.castShadow = true;
+        mesh.userData.shadowCasterClass = shadowCasterClass(
+          true, 1, Math.hypot(size[0], size[1], size[2]));
+        mesh.castShadow = shadowCasterAllowed(
+          mesh.userData.shadowCasterClass,
+          (scene.userData.qualityTier as QualityTier | undefined) ?? 'standard');
         mesh.receiveShadow = true;
         mesh.name = entry.name;
         mesh.userData.instanceId = entry.id;
@@ -3174,6 +3390,21 @@ export function applyDirtyToScene(
           handleMat.depthWrite = effectiveOpacity >= 1;
           obj = promoteInstanced(scene, objectsById, entry.id, obj);
         }
+      }
+      // Opacity menyeberang ambang kaca (0,85) mengubah kelas
+      // caster: kaca tidak boleh mulai/berhenti membayangi solid.
+      if (opacityChanged && obj instanceof THREE.Mesh
+        && !obj.userData.instancedRef) {
+        const authored = obj.userData.shadowAuthored as boolean | undefined
+          ?? obj.userData.shadowCasterClass !== 'nocast';
+        const diagonal = obj.userData.shadowDiagonal as number | undefined
+          ?? (obj.userData.baseSize as THREE.Vector3 | undefined)?.length()
+          ?? 2;
+        obj.userData.shadowCasterClass = shadowCasterClass(
+          authored, effectiveOpacity, diagonal);
+        obj.castShadow = shadowCasterAllowed(
+          obj.userData.shadowCasterClass as ShadowCasterClass,
+          (scene.userData.qualityTier as QualityTier | undefined) ?? 'standard');
       }
       const ref = obj.userData.instancedRef as InstancedRef | undefined;
       if (CFrame && applies('CFrame')) {
@@ -3264,9 +3495,11 @@ export function applyDirtyToScene(
               tilingSize: ref.tilingBaseSize.clone().multiply(obj.scale),
               tilingMode: TILING_MODE[ref.tilingMode],
               studsPerTile: materialTiling(handleMat)?.studsPerTile ?? 0,
+              envMapIntensity: handleMat.envMapIntensity,
             });
             ref.batch.attributes.params.needsUpdate = true;
             ref.batch.attributes.emissive.needsUpdate = true;
+            ref.batch.attributes.env.needsUpdate = true;
             ref.batch.attributes.pattern.needsUpdate = true;
             ref.batch.attributes.tiling.needsUpdate = true;
             if (ref.merged) {

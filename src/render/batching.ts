@@ -34,6 +34,8 @@ export interface BatchEntryMaterial {
   tilingSize: THREE.Vector3;
   studsPerTile: number;
   tilingMode: number;
+  /** Refleksi lingkungan per-instance (kaca 1,8; ADR-0043). */
+  envMapIntensity: number;
 }
 
 const TILE = 128;
@@ -87,6 +89,7 @@ export interface BatchMaterialSet {
     emissive: THREE.InstancedBufferAttribute;
     pattern: THREE.InstancedBufferAttribute;
     tiling: THREE.InstancedBufferAttribute;
+    env: THREE.InstancedBufferAttribute;
   };
   layerOf: (tex: THREE.Texture | null, kind: 'color' | 'bump') => number;
 }
@@ -169,11 +172,14 @@ function createBatchMaterial(
         varying vec2 vTilingScale;
         varying vec4 vBatchParams;
         varying vec4 vBatchEmissive;
-        varying vec4 vBatchPattern;`)
+        varying vec4 vBatchPattern;
+        attribute float instanceBatchEnv;
+        varying float vBatchEnv;`)
       .replace('#include <uv_vertex>', `#include <uv_vertex>
         vBatchParams = instanceBatchParams;
         vBatchEmissive = instanceBatchEmissive;
         vBatchPattern = instanceBatchPattern;
+        vBatchEnv = instanceBatchEnv;
         ${vertexColors ? 'vTilingScale = batchTilingScale;' : `
           float tilingMode = floor(instanceBatchTiling.w / 100.0);
           vTilingScale = roplayTilingScale(instanceBatchTiling.xyz, instanceBatchTiling.w - 100.0 * tilingMode, tilingMode, normal, ${TILING_FACE_ATTRIBUTE});`}`);
@@ -184,7 +190,8 @@ function createBatchMaterial(
         uniform sampler2DArray batchBumpAtlas;
         varying vec4 vBatchParams;
         varying vec4 vBatchEmissive;
-        varying vec4 vBatchPattern;`)
+        varying vec4 vBatchPattern;
+        varying float vBatchEnv;`)
       .replace('#include <map_fragment>', `
         if (vBatchPattern.x >= 0.0) {
           diffuseColor.rgb *= texture(batchColorAtlas,
@@ -205,6 +212,13 @@ function createBatchMaterial(
           normal = perturbNormalArb(-vViewPosition, normal,
             batchDxy, faceDirection);
         }`)
+      .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
+        #if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular )
+          radiance *= vBatchEnv;
+        #endif
+        #if defined( USE_ENVMAP ) && defined( RE_IndirectDiffuse )
+          iblIrradiance *= mix( 1.0, vBatchEnv, 0.5 );
+        #endif`)
       .replace('#include <emissivemap_fragment>', `
         totalEmissiveRadiance = vBatchEmissive.rgb * vBatchParams.w;
         if (vBatchEmissive.a >= 0.0) {
@@ -214,7 +228,7 @@ function createBatchMaterial(
         }`);
   };
   material.customProgramCacheKey = () =>
-    vertexColors ? 'roplay-batch-v12-merged' : 'roplay-batch-v12-tiling3';
+    vertexColors ? 'roplay-batch-v12-merged-env' : 'roplay-batch-v12-tiling3-env';
 
   return {
     material,
@@ -223,6 +237,7 @@ function createBatchMaterial(
       emissive: new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4),
       pattern: new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4),
       tiling: new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4),
+      env: new THREE.InstancedBufferAttribute(new Float32Array(count), 1),
     },
     layerOf: (tex, kind) => {
       if (!tex) return -1;
@@ -247,6 +262,7 @@ export function writeBatchSlot(
   set.attributes.emissive.setXYZW(
     index, entry.emissive.r, entry.emissive.g, entry.emissive.b,
     set.layerOf(entry.emissiveMap, 'color'));
+  set.attributes.env.setX(index, entry.envMapIntensity);
   set.attributes.pattern.setXYZW(
     index, set.layerOf(entry.map, 'color'),
     set.layerOf(entry.bumpMap, 'bump'), repeat, entry.bumpScale);

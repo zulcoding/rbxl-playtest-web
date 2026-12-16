@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { ProxyRenderer } from '../src/render/ProxyRenderer';
-import { acesFilmic, createFog, createLighting, resolveBundleLighting, shadowLightBasis, shadowTexelSize } from '../src/render/lighting';
+import { acesFilmic, celestialDirection, createFog, createLighting, resolveAtmosphere, resolveBundleLighting, shadowLightBasis, shadowTexelSize } from '../src/render/lighting';
 import { MATERIAL_PROXIES } from '../src/render/materials';
 import { PerfStats, validateMeasureFpsOptions } from '../src/render/perfStats';
 import { parseQualityParam, QUALITY_TIERS } from '../src/render/quality';
@@ -14,8 +14,13 @@ describe('Lighting bundle', () => {
     expect(baseline).toEqual({
       sunDirection: new THREE.Vector3(60, 90, 35).normalize(), sunIntensity: 2.6,
       hemiSky: new THREE.Color(0xd6ecff), hemiGround: 0x5d7a4a, hemiIntensity: 1.15,
-      skyHorizon: new THREE.Color(0x6fb3e8), fogNear: 220, fogFar: 950,
+      skyTop: new THREE.Color(0x1450a0), skyHorizon: new THREE.Color(0x6fb3e8),
+      skyBottom: new THREE.Color(0x8fa8bf), fogNear: 220, fogFar: 950,
       fogColor: acesFilmic(new THREE.Color(0x6fb3e8)), globalShadows: true, environmentIntensity: 0.35,
+      clockTime: 14.5, daylight: Math.sin(Math.PI * 8.5 / 12),
+      atmosphere: resolveAtmosphere(undefined, 0),
+      celestialSun: celestialDirection(14.5), celestialMoon: celestialDirection(2.5),
+      shadowSoftness: 0.5,
     });
     expect(resolveBundleLighting({
       clockTime: 14.5, fogColor: rgbGrey(0.75), fogStart: 0, fogEnd: 100000,
@@ -42,7 +47,9 @@ describe('Lighting bundle', () => {
     expect(noon.sunDirection.y).toBeGreaterThan(baseline.sunDirection.y);
     expect(noon.sunIntensity).toBe(2.6 * 1.15);
     const night = resolveBundleLighting({ clockTime: 0 });
-    expect(night.sunDirection.y).toBeCloseTo(Math.sin(Math.PI / 15), 12);
+    // ADR-0043: malam cahaya directional mengikuti bulan.
+    expect(night.sunDirection.y).toBeCloseTo(night.celestialMoon.y, 12);
+    expect(night.sunDirection.y).toBeGreaterThan(0.9);
     expect(night.sunIntensity).toBe(2.6 * 0.35);
     expect(night.hemiIntensity).toBe(1.15 * 0.55);
     expect(resolveBundleLighting({ clockTime: -24 })).toEqual(night);
@@ -180,8 +187,9 @@ it('membaca tier eksplisit tanpa menerima nilai salah atau ganda', () => {
     expect(() => parseQualityParam(new URLSearchParams(query))).toThrow('quality');
   }
   expect(QUALITY_TIERS).toEqual({
-    low: { pixelRatioCap: 1, shadowMapSize: 512 }, standard: { pixelRatioCap: 1.5, shadowMapSize: 1024 },
-    desktop: { pixelRatioCap: 2, shadowMapSize: 2048 },
+    low: { pixelRatioCap: 1, shadowMapSize: 512, shadowType: 'pcf', shadowCasterMinDiagonal: 1.5, starCap: 600 },
+    standard: { pixelRatioCap: 1.5, shadowMapSize: 1024, shadowType: 'pcf-soft', shadowCasterMinDiagonal: 0.5, starCap: 1800 },
+    desktop: { pixelRatioCap: 2, shadowMapSize: 2048, shadowType: 'pcf-soft', shadowCasterMinDiagonal: 0, starCap: 3000 },
   });
 });
 
