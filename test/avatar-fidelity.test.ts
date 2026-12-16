@@ -157,32 +157,30 @@ it('transfer Shirt A->B membatalkan load tertunda A dan memasang di B (Dot PR65)
   expect(standard(npc1.limb('LeftArm')).map).toBeNull();
   expect(standard(npc2.limb('LeftArm')).map).toBeNull();
   // Hasil terlambat load A dibuang + di-dispose, tidak tampil di mana pun.
+  // (`ready` tidak di-await di sini: snapshot-nya ikut menunggu job B.)
   const texA = new THREE.Texture(); const releaseA = vi.spyOn(texA, 'dispose');
   calls[0]!.resolve(texA);
-  await flush(); await built.ready;
+  await flush();
   expect(releaseA).toHaveBeenCalledTimes(1);
   expect(standard(npc1.limb('LeftArm')).map).toBeNull();
   expect(standard(npc2.limb('LeftArm')).map).toBeNull();
   // Load B yang menang tampil hanya di B.
   const texB = new THREE.Texture(); const releaseB = vi.spyOn(texB, 'dispose');
   calls[1]!.resolve(texB);
-  await flush();
+  await flush(); await built.ready;
   expect(standard(npc2.limb('LeftArm')).map).toBe(texB);
   expect(standard(npc1.limb('LeftArm')).map).toBeNull();
-  // Lepas ke non-rig: slot B kosong, tekstur di-dispose sekali.
+  // Lepas ke non-rig: slot B kosong, tekstur disimpan entri (loop2).
   patch(dirty('npc1shirt', 'Shirt', 'game/workspace', {}, false, ['Parent']));
   expect(standard(npc2.limb('LeftArm')).map).toBeNull();
-  expect(releaseB).toHaveBeenCalledTimes(1);
+  expect(releaseB).not.toHaveBeenCalled();
   expect(calls).toHaveLength(2);
-  // Pasang lagi ke A: load baru, tampil di A.
+  // Pasang lagi ke A: tekstur yang sama tampil lagi tanpa reload.
   patch(dirty('npc1shirt', 'Shirt', 'npc1', {}, false, ['Parent']));
-  expect(calls).toHaveLength(3);
-  const texC = new THREE.Texture(); const releaseC = vi.spyOn(texC, 'dispose');
-  calls[2]!.resolve(texC);
-  await flush();
-  expect(standard(npc1.limb('LeftArm')).map).toBe(texC);
+  expect(calls).toHaveLength(2);
+  expect(standard(npc1.limb('LeftArm')).map).toBe(texB);
   disposeScene(built.scene);
-  expect(releaseC).toHaveBeenCalledTimes(1);
+  expect(releaseB).toHaveBeenCalledTimes(1);
 });
 
 it('slot sejenis: pemenang deterministik walau load terbalik, destroy inaktif aman (Dot PR65)', async () => {
@@ -316,4 +314,251 @@ it('publish MeshPart umum tertunda memakai dirty terakhir; destroy saat tertunda
   expect(goneGeo).toHaveBeenCalledTimes(1);
   expect(goneMat).toHaveBeenCalledTimes(1);
   disposeScene(built.scene);
+});
+
+it('Shirt tampil A kalah dari B: destroy/pindah B mengembalikan A persis tanpa reload (Dot PR65 loop2)', async () => {
+  const loaded: { url: string; tex: THREE.Texture; release: ReturnType<typeof vi.spyOn> }[] = [];
+  const built = buildScene(bundle(), {
+    loadDecalImage: async (url) => {
+      const tex = new THREE.Texture();
+      loaded.push({ url, tex, release: vi.spyOn(tex, 'dispose') });
+      return tex;
+    },
+    loadMeshObject: async () => new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()),
+  });
+  await built.ready;
+  const npc1 = rigOf(built.objectsById.get('npc1Torso')!)!;
+  const npc2 = rigOf(built.objectsById.get('npc2Torso')!)!;
+  const patch = (...entries: DirtyEntry[]) => applyDirtyToScene(built.scene, built.objectsById, entries);
+  const map1 = () => standard(npc1.limb('LeftArm')).map;
+  const map2 = () => standard(npc2.limb('LeftArm')).map;
+  const texA = loaded.find((l) => l.url.includes('shirt-template'))!;
+  expect(map1()).toBe(texA.tex);
+  // B runtime menang atas A yang sedang tampil: A disimpan, tidak di-dispose.
+  patch(dirty('shirtB', 'Shirt', 'npc1', { ShirtTemplate: 'rbxassetid://fixture-pants' }));
+  await flush();
+  const texB = loaded.at(-1)!;
+  expect(map1()).toBe(texB.tex);
+  expect(texA.release).not.toHaveBeenCalled();
+  // Destroy B: A terpilih lagi persis, B dilepas tepat sekali.
+  patch(dirty('shirtB', 'Shirt', 'npc1', {}, true));
+  expect(map1()).toBe(texA.tex);
+  expect(texB.release).toHaveBeenCalledTimes(1);
+  expect(texA.release).not.toHaveBeenCalled();
+  // C menang, lalu pindah ke npc2: A kembali di npc1, C tampil di npc2.
+  patch(dirty('shirtC', 'Shirt', 'npc1', { ShirtTemplate: 'rbxassetid://fixture-shirt' }));
+  await flush();
+  const texC = loaded.at(-1)!;
+  expect(map1()).toBe(texC.tex);
+  patch(dirty('shirtC', 'Shirt', 'npc2', {}, false, ['Parent']));
+  expect(map1()).toBe(texA.tex);
+  expect(map2()).toBe(texC.tex);
+  expect(texA.release).not.toHaveBeenCalled();
+  expect(texC.release).not.toHaveBeenCalled();
+  // Detach C ke Workspace lalu pasang lagi: tekstur sama, tanpa reload.
+  const callsBefore = loaded.length;
+  patch(dirty('shirtC', 'Shirt', 'game/workspace', {}, false, ['Parent']));
+  expect(map2()).toBeNull();
+  expect(texC.release).not.toHaveBeenCalled();
+  patch(dirty('shirtC', 'Shirt', 'npc1', {}, false, ['Parent']));
+  expect(loaded).toHaveLength(callsBefore);
+  expect(map1()).toBe(texC.tex);
+  patch(dirty('shirtC', 'Shirt', 'npc1', {}, true));
+  expect(map1()).toBe(texA.tex);
+  expect(texC.release).toHaveBeenCalledTimes(1);
+  // Graphic memakai kepemilikan yang sama.
+  const graphicMap = () => (npc1.group.getObjectByName('ShirtGraphic') as THREE.Mesh).material as THREE.MeshStandardMaterial;
+  const texG = loaded.find((l) => l.url.includes('graphic'))!;
+  expect(graphicMap().map).toBe(texG.tex);
+  patch(dirty('graphicB', 'ShirtGraphic', 'npc1', { Graphic: 'rbxassetid://fixture-graphic' }));
+  await flush();
+  const texG2 = loaded.at(-1)!;
+  expect(graphicMap().map).toBe(texG2.tex);
+  expect(texG.release).not.toHaveBeenCalled();
+  patch(dirty('graphicB', 'ShirtGraphic', 'npc1', {}, true));
+  expect(graphicMap().map).toBe(texG.tex);
+  expect(texG2.release).toHaveBeenCalledTimes(1);
+  disposeScene(built.scene);
+  for (const l of loaded) expect(l.release).toHaveBeenCalledTimes(1);
+});
+
+it('Accessory Parent pindah/detach: pending terinvalidasi, attached di-rebind persis (Dot PR65 loop2)', async () => {
+  const built = buildScene(bundle(), {
+    loadDecalImage: async () => new THREE.Texture(),
+    loadMeshObject: async () => new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()),
+  });
+  await built.ready;
+  const npc1 = rigOf(built.objectsById.get('npc1Torso')!)!;
+  const npc2 = rigOf(built.objectsById.get('npc2Torso')!)!;
+  const patch = (...entries: DirtyEntry[]) => applyDirtyToScene(built.scene, built.objectsById, entries);
+  const handle = (id: string, parentId: string, props: DirtyEntry['props'] = {}) =>
+    ({ ...dirty(id, 'Part', parentId, props), name: 'Handle' });
+  // Attached authored: holder yang sama pindah npc1 -> npc2 -> Workspace -> npc1.
+  const hat = npc1.group.getObjectByName('AccessoryHandle:hat')!;
+  const hatGeo = vi.spyOn((hat.children[0] as THREE.Mesh).geometry, 'dispose');
+  patch(dirty('hat', 'Accessory', 'npc2', {}, false, ['Parent']));
+  expect(npc2.group.getObjectByName('AccessoryHandle:hat')).toBe(hat);
+  expect(npc1.group.getObjectByName('AccessoryHandle:hat')).toBeUndefined();
+  expect(hat.parent?.name).toBe('HeadPivot');
+  expect(hatGeo).not.toHaveBeenCalled();
+  patch(dirty('hat', 'Accessory', 'game/workspace', {}, false, ['Parent']));
+  expect(hat.parent).toBeNull();
+  expect(npc2.group.getObjectByName('AccessoryHandle:hat')).toBeUndefined();
+  expect(hatGeo).not.toHaveBeenCalled();
+  // Dirty Handle saat detach tetap tercatat dan ikut reattach.
+  patch(dirty('hat-handle', 'Part', 'hat', { Size: [2.9, 0.32, 1.35], Color: [0, 1, 0] }));
+  patch(dirty('hat', 'Accessory', 'npc1', {}, false, ['Parent']));
+  expect(npc1.group.getObjectByName('AccessoryHandle:hat')).toBe(hat);
+  expect(hat.scale.x).toBe(2);
+  expect(standard(hat.children[0] as THREE.Mesh).color.g).toBe(1);
+  // Pending runtime pindah sebelum Handle tiba: Handle menempel di rig tujuan.
+  patch(dirty('acc1', 'Accessory', 'npc1', { AccessoryType: 'Hat' }));
+  patch(dirty('acc1', 'Accessory', 'npc2', {}, false, ['Parent']));
+  patch(handle('acc1-handle', 'acc1', { Size: [1, 1, 1], Color: [1, 0, 0] }));
+  const acc1 = npc2.group.getObjectByName('AccessoryHandle:acc1')!;
+  expect(acc1).toBeDefined();
+  expect(npc1.group.getObjectByName('AccessoryHandle:acc1')).toBeUndefined();
+  patch(dirty('acc1', 'Accessory', 'game/workspace', {}, false, ['Parent']));
+  expect(acc1.parent).toBeNull();
+  patch(dirty('acc1', 'Accessory', 'npc1', {}, false, ['Parent']));
+  expect(npc1.group.getObjectByName('AccessoryHandle:acc1')).toBe(acc1);
+  // Pending detach sebelum Handle tiba: Handle tidak menempel di rig lama;
+  // reattach memasangnya dengan snapshot Handle terakhir.
+  patch(dirty('acc2', 'Accessory', 'npc1', { AccessoryType: 'Hat' }));
+  patch(dirty('acc2', 'Accessory', 'game/workspace', {}, false, ['Parent']));
+  patch(handle('acc2-handle', 'acc2', { Size: [2, 1, 1], Color: [1, 0, 0] }));
+  expect(npc1.group.getObjectByName('AccessoryHandle:acc2')).toBeUndefined();
+  expect(npc2.group.getObjectByName('AccessoryHandle:acc2')).toBeUndefined();
+  patch(handle('acc2-handle', 'acc2', { Color: [0, 1, 0] }));
+  patch(dirty('acc2', 'Accessory', 'npc2', {}, false, ['Parent']));
+  const acc2 = npc2.group.getObjectByName('AccessoryHandle:acc2')!;
+  expect(acc2).toBeDefined();
+  expect(standard(acc2.children[0] as THREE.Mesh).color.g).toBe(1);
+  expect((acc2.children[0] as THREE.Mesh).geometry).toBeInstanceOf(THREE.BoxGeometry);
+  // Destroy sesudah rebind melepas geometri tepat sekali.
+  patch(dirty('hat', 'Accessory', 'npc1', {}, true));
+  expect(hat.parent).toBeNull();
+  expect(hatGeo).toHaveBeenCalledTimes(1);
+  patch(dirty('acc1', 'Accessory', 'npc1', {}, true));
+  patch(dirty('acc2', 'Accessory', 'npc2', {}, true));
+  expect(acc1.parent).toBeNull();
+  expect(acc2.parent).toBeNull();
+  disposeScene(built.scene);
+  expect(hatGeo).toHaveBeenCalledTimes(1);
+});
+
+it('mesh aksesori tertunda mengikuti Parent: pindah B dan detach-reattach (Dot PR65 loop2)', async () => {
+  const build = () => {
+    let resolveMesh!: (obj: THREE.Object3D) => void;
+    const built = buildScene(bundle(), {
+      loadDecalImage: async () => new THREE.Texture(),
+      loadMeshObject: () => new Promise<THREE.Object3D>((resolve) => { resolveMesh = resolve; }),
+    });
+    return { built, resolveMesh: (obj: THREE.Object3D) => resolveMesh(obj) };
+  };
+  // Pindah A->B selama mesh dimuat: publish di B, bukan A.
+  {
+    const { built, resolveMesh } = build();
+    await flush();
+    const npc1 = rigOf(built.objectsById.get('npc1Torso')!)!;
+    const npc2 = rigOf(built.objectsById.get('npc2Torso')!)!;
+    applyDirtyToScene(built.scene, built.objectsById,
+      [dirty('backpack', 'Accessory', 'npc2', {}, false, ['Parent'])]);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.3, 0.5),
+      new THREE.MeshStandardMaterial());
+    resolveMesh(mesh);
+    await built.ready;
+    expect(npc2.group.getObjectByName('AccessoryHandle:backpack')!.children).toContain(mesh);
+    expect(npc1.group.getObjectByName('AccessoryHandle:backpack')).toBeUndefined();
+    disposeScene(built.scene);
+  }
+  // Detach selama mesh dimuat: mesh disimpan, reattach memasangnya
+  // dengan dirty terakhir persis.
+  {
+    const { built, resolveMesh } = build();
+    await flush();
+    const npc1 = rigOf(built.objectsById.get('npc1Torso')!)!;
+    const npc2 = rigOf(built.objectsById.get('npc2Torso')!)!;
+    const patch = (...entries: DirtyEntry[]) => applyDirtyToScene(built.scene, built.objectsById, entries);
+    patch(dirty('backpack', 'Accessory', 'game/workspace', {}, false, ['Parent']));
+    patch(dirty('back-handle', 'MeshPart', 'backpack',
+      { Color: [0.25, 0.5, 0.75], Transparency: 0.625, Size: [1.8, 0.65, 1.5] }));
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.3, 0.5),
+      new THREE.MeshStandardMaterial({ color: 0xffffff }));
+    const meshGeo = vi.spyOn(mesh.geometry, 'dispose');
+    resolveMesh(mesh);
+    await built.ready;
+    expect(npc1.group.getObjectByName('AccessoryHandle:backpack')).toBeUndefined();
+    expect(npc2.group.getObjectByName('AccessoryHandle:backpack')).toBeUndefined();
+    expect(mesh.parent).toBeNull();
+    patch(dirty('backpack', 'Accessory', 'npc2', {}, false, ['Parent']));
+    const holder = npc2.group.getObjectByName('AccessoryHandle:backpack')!;
+    expect(holder.children).toContain(mesh);
+    expect(holder.scale.x).toBeCloseTo(2, 12);
+    expect(holder.scale.y).toBeCloseTo(0.5, 12);
+    expect(holder.scale.z).toBeCloseTo(3, 12);
+    expect(standard(mesh).opacity).toBe(0.375);
+    const expected = new THREE.Color().setRGB(0.25, 0.5, 0.75, THREE.SRGBColorSpace);
+    expect(standard(mesh).color.r).toBeCloseTo(expected.r, 12);
+    expect(standard(mesh).color.g).toBeCloseTo(expected.g, 12);
+    expect(standard(mesh).color.b).toBeCloseTo(expected.b, 12);
+    patch(dirty('backpack', 'Accessory', 'npc2', {}, true));
+    expect(meshGeo).toHaveBeenCalledTimes(1);
+    disposeScene(built.scene);
+    expect(meshGeo).toHaveBeenCalledTimes(1);
+  }
+});
+
+it('ready mencakup job pengganti yang berjalan saat diakses; capture sesudahnya melihat hasil (Dot PR65 loop2)', async () => {
+  const calls: ((tex: THREE.Texture) => void)[] = [];
+  const built = buildScene(bundle(), {
+    loadDecalImage: (url) => url.includes('shirt-template')
+      ? new Promise<THREE.Texture>((resolve) => calls.push(resolve))
+      : Promise.resolve(new THREE.Texture()),
+    loadMeshObject: async () => new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()),
+  });
+  const npc = rigOf(built.objectsById.get('npc1Torso')!)!;
+  const map = () => standard(npc.limb('LeftArm')).map;
+  const texA = new THREE.Texture(); const releaseA = vi.spyOn(texA, 'dispose');
+  calls[0]!(texA);
+  await built.ready;
+  expect(map()).toBe(texA);
+  // Boundary: snapshot yang diakses SEBELUM job pengganti dimulai
+  // tidak ikut menunggunya.
+  const staleReady = built.ready;
+  applyDirtyToScene(built.scene, built.objectsById,
+    [dirty('npc1shirt', 'Shirt', 'npc1', { ShirtTemplate: 'rbxassetid://fixture-shirt' })]);
+  expect(calls).toHaveLength(2);
+  await staleReady;
+  expect(map()).toBe(texA);
+  // Akses sesudah dirty flush: ready menunggu job pengganti, dan
+  // capture sesudah await melihat tekstur baru.
+  let settled = false;
+  const freshReady = built.ready.then(() => { settled = true; });
+  await flush();
+  expect(settled).toBe(false);
+  expect(map()).toBe(texA);
+  const texB = new THREE.Texture(); const releaseB = vi.spyOn(texB, 'dispose');
+  calls[1]!(texB);
+  await freshReady;
+  expect(settled).toBe(true);
+  expect(map()).toBe(texB);
+  expect(releaseA).toHaveBeenCalledTimes(1);
+  // Job yang dibatalkan destroy tidak memblokir snapshot berikutnya;
+  // hasil terlambatnya tetap dibuang + di-dispose.
+  applyDirtyToScene(built.scene, built.objectsById,
+    [dirty('npc1shirt', 'Shirt', 'npc1', { ShirtTemplate: 'rbxassetid://fixture-shirt' })]);
+  expect(calls).toHaveLength(3);
+  applyDirtyToScene(built.scene, built.objectsById,
+    [dirty('npc1shirt', 'Shirt', 'npc1', {}, true)]);
+  await built.ready;
+  expect(map()).toBeNull();
+  expect(releaseB).toHaveBeenCalledTimes(1);
+  const texC = new THREE.Texture(); const releaseC = vi.spyOn(texC, 'dispose');
+  calls[2]!(texC);
+  await flush();
+  expect(releaseC).toHaveBeenCalledTimes(1);
+  expect(map()).toBeNull();
+  disposeScene(built.scene);
+  expect(releaseB).toHaveBeenCalledTimes(1);
 });

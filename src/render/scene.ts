@@ -10,7 +10,7 @@ import {
 } from '../bundle/validateBundle';
 import { cornerWedgeGeometry, geometryForShape, triangleCount, trussGeometry, wedgeGeometry, type ShapeKind } from './geometry';
 import { applyRuntimeColor, BRICK_COLORS, materialColorPolicy, materialForInstance, materialOpacity } from './materials';
-import { animateCharacter, buildAvatar, disposeAvatarTexture, rigOf, type CharacterRig, type AccessoryHandleSpec, type BodyColors, type LimbName } from '../character/avatar';
+import { animateCharacter, buildAvatar, disposeAccessoryHolder, disposeAvatarTexture, rigOf, type CharacterRig, type AccessoryHandleSpec, type BodyColors, type LimbName } from '../character/avatar';
 import { createFog, createLighting, skyGradient } from './lighting';
 import { cframeToMatrix4, getBoolean, getBrickColorNumber, getCFrame, getColor3, getEnumName, getNumber, getString, getVector3 } from './typed';
 import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from './terrain';
@@ -270,7 +270,14 @@ function fillMergedEntryAttributes(
 export interface BuiltScene {
   scene: THREE.Scene;
   report: RenderReport;
-  /** Resolves when async local meshes settled (loaded or warned). */
+  /**
+   * Snapshot job asinkron yang sedang berjalan SAAT properti ini
+   * diakses: job awal bundle plus job pengganti pakaian runtime
+   * (template berubah / reparent / entri baru) yang sudah dimulai
+   * sebelum akses. Job yang dimulai SESUDAH akses tidak ikut —
+   * capture yang benar: flush dirty dulu, akses `ready`, await,
+   * baru capture (Dot PR65 loop2).
+   */
   ready: Promise<void>;
   bounds: THREE.Box3;
   /**
@@ -804,10 +811,12 @@ type GarmentInfo = NonNullable<ReturnType<typeof garmentInfo>>;
  * Kepemilikan slot pakaian (Dot PR65): satu rig hanya menampilkan
  * satu Shirt/Pants/Graphic. Pemenang deterministik = seq terbesar
  * (urutan bundle, lalu runtime/reparent terakhir), BUKAN urutan
- * selesai load. Tekstur yang sedang tampil (`applied`) milik rig
- * (rig yang dispose saat diganti/dikosongkan); tekstur pemenang
- * yang belum tampil milik entri ini dan dilepas saat entri
- * dihancurkan, template-nya berubah, atau scene di-dispose.
+ * selesai load. Tekstur SELALU milik entri ini (rig hanya meminjam,
+ * `borrowed=true`): entri yang kalah slot, dipindah, atau detach
+ * menyimpan teksturnya persis dan tampil lagi tanpa reload saat
+ * terpilih kembali (loop2). Tekstur dilepas tepat sekali saat entri
+ * dihancurkan, template-nya terganti (pengganti settle), atau scene
+ * di-dispose.
  */
 interface GarmentEntry {
   id: string;
@@ -815,21 +824,39 @@ interface GarmentEntry {
   controller?: AbortController; parentId: string | null;
   seq: number; generation: number;
   texture: THREE.Texture | null; applied: boolean;
+  /** Job load berjalan milik entri; dibatalkan = keluar dari snapshot ready berikutnya. */
+  job: Promise<unknown> | null;
 }
 interface AccessoryEntry {
+  /** Rig terakhir/terkini; hanya berarti terpasang bila `attached`. */
   rig: CharacterRig; id: string; holder: THREE.Object3D; size: THREE.Vector3; handleId: string;
+  /** Parent Accessory terakhir (model rig bila terpasang, Workspace/lain bila detach). */
+  parentId: string | null; attached: boolean;
+  /** Spec attach authored/runtime; publish mesh + reattach memakainya. */
+  spec: AccessoryHandleSpec;
+  /** Mesh lokal yang settle saat detach; dipasang saat reattach berikutnya. */
+  loadedMesh: THREE.Object3D | null;
   /** Keadaan dirty terakhir Handle; publish mesh tertunda memakainya. */
   currentSize: THREE.Vector3;
   color: [number, number, number] | null; transparency: number;
 }
+/** Accessory runtime yang Handle-nya belum (atau sudah tapi detach) terpasang. */
+interface PendingAccessory {
+  rig: CharacterRig | null; type: string | undefined; parentId: string | null;
+  handle: { id: string; props: DirtyEntry['props'] } | null;
+}
 interface SceneAvatarAssets {
   urls: Map<string, string>; load: LoadDecalImage; rigs: Map<string, CharacterRig>;
   garments: Map<string, GarmentEntry>; faces: Map<string, CharacterRig>;
+  accessories: Map<string, AccessoryEntry>;
+  pendingAccessories: Map<string, PendingAccessory>;
+  /** Job load pakaian yang sedang berjalan; snapshot `ready` mengambilnya. */
+  pendingJobs: Set<Promise<unknown>>;
   nextGarmentSeq: number;
 }
 function applyGarmentTo(rig: CharacterRig, kind: GarmentInfo['kind'], texture: THREE.Texture | null) {
-  if (kind === 'graphic') rig.setGraphic(texture);
-  else rig.setClothing(kind, texture);
+  if (kind === 'graphic') rig.setGraphic(texture, true);
+  else rig.setClothing(kind, texture, true);
 }
 function garmentWinner(
   assets: SceneAvatarAssets, rig: CharacterRig, kind: GarmentInfo['kind'],
@@ -848,11 +875,10 @@ function isGarmentWinner(assets: SceneAvatarAssets, entry: GarmentEntry): boolea
 }
 /**
  * Tampilkan pemenang slot saat ini di rig. Entri applied lama yang
- * bukan pemenang kehilangan referensinya di sini; teksturnya
- * di-dispose rig saat slot diganti/dikosongkan di bawah ini.
- * Destroy/transfer entri applied menandai applied=false +
- * texture=null sebelum memanggil ini, jadi slot lama tetap
- * dibersihkan/diganti pemenang berikutnya.
+ * bukan pemenang hanya kehilangan status tampilnya; teksturnya
+ * tetap disimpan entri (rig meminjam, tidak men-dispose) supaya
+ * tampil lagi persis tanpa reload bila pemenang dihancurkan atau
+ * dipindah (Dot PR65 loop2).
  */
 function refreshGarmentSlot(
   assets: SceneAvatarAssets, rig: CharacterRig, kind: GarmentInfo['kind'],
@@ -862,7 +888,7 @@ function refreshGarmentSlot(
   for (const entry of assets.garments.values()) {
     if (entry.rig === rig && entry.info.kind === kind
       && entry.applied && entry !== winner) {
-      entry.applied = false; entry.texture = null;
+      entry.applied = false;
     }
   }
   if (winner?.texture) {
@@ -873,9 +899,13 @@ function refreshGarmentSlot(
     applyGarmentTo(rig, kind, null);
   }
 }
-function cancelGarmentLoad(entry: GarmentEntry) {
+function cancelGarmentLoad(assets: SceneAvatarAssets | undefined, entry: GarmentEntry) {
   entry.controller?.abort();
   entry.generation++;
+  // Hasil job ini akan dibuang; snapshot ready berikutnya tidak
+  // perlu menunggunya (loader bisa mengabaikan abort).
+  if (entry.job) assets?.pendingJobs.delete(entry.job);
+  entry.job = null;
 }
 async function loadGarment(assets: SceneAvatarAssets, entry: GarmentEntry): Promise<'ok' | 'missing' | 'failed' | 'cancelled'> {
   entry.controller?.abort();
@@ -885,34 +915,147 @@ async function loadGarment(assets: SceneAvatarAssets, entry: GarmentEntry): Prom
     || entry.generation !== generation
     || assets.garments.get(entry.id) !== entry
     || (entry.rig?.disposed ?? false);
+  // Tekstur lama milik entri: dilepas tepat sekali SETELAH slot
+  // diperbarui ke keadaan baru, apa pun status tampilnya.
+  const settleWithoutTexture = () => {
+    const old = entry.texture;
+    entry.texture = null; entry.applied = false;
+    if (entry.rig) refreshGarmentSlot(assets, entry.rig, entry.info.kind);
+    if (old) disposeAvatarTexture(old);
+  };
   const url = assets.urls.get(entry.assetId);
   if (!url || !entry.rig || entry.parentId !== entry.modelId) {
-    // Aset hilang: pemenang mengosongkan slot (tekstur lama
-    // di-dispose rig); entri inaktif melepas tekstur simpanannya.
-    if (entry.texture && !entry.applied) disposeAvatarTexture(entry.texture);
-    entry.texture = null;
-    if (entry.rig) refreshGarmentSlot(assets, entry.rig, entry.info.kind);
+    settleWithoutTexture();
     return 'missing';
   }
   try {
     const tex = await assets.load(url, controller.signal);
     if (stale()) { disposeAvatarTexture(tex); return 'cancelled'; }
     tex.colorSpace = THREE.SRGBColorSpace; tex.needsUpdate = true;
-    // Tekstur simpan lama (inaktif) diganti; tekstur applied lama
-    // di-dispose rig saat refresh memasang yang baru.
-    if (entry.texture && !entry.applied && entry.texture !== tex) {
-      disposeAvatarTexture(entry.texture);
-    }
+    const old = entry.texture;
     entry.texture = tex;
     if (entry.rig) refreshGarmentSlot(assets, entry.rig, entry.info.kind);
+    if (old && old !== tex) disposeAvatarTexture(old);
     return 'ok';
   } catch {
     if (stale()) return 'cancelled';
-    if (entry.texture && !entry.applied) disposeAvatarTexture(entry.texture);
-    entry.texture = null;
-    if (entry.rig) refreshGarmentSlot(assets, entry.rig, entry.info.kind);
+    settleWithoutTexture();
     return 'failed';
   }
+}
+/**
+ * Mulai load pakaian dan catat sebagai job berjalan, supaya
+ * snapshot `ready` yang diakses sesudahnya ikut menunggunya
+ * (job pengganti runtime, Dot PR65 loop2).
+ */
+function trackGarmentLoad(
+  assets: SceneAvatarAssets, entry: GarmentEntry,
+): Promise<'ok' | 'missing' | 'failed' | 'cancelled'> {
+  if (entry.job) assets.pendingJobs.delete(entry.job);
+  const job = loadGarment(assets, entry);
+  entry.job = job;
+  assets.pendingJobs.add(job);
+  const done = () => {
+    assets.pendingJobs.delete(job);
+    if (entry.job === job) entry.job = null;
+  };
+  void job.then(done, done);
+  return job;
+}
+/**
+ * Pasang mesh lokal aksesori yang sudah settle ke rig terkini
+ * entri, memakai dirty Color/Transparency/Size terakhir persis.
+ * Holder kotak lama di-dispose addAccessory rig tujuan.
+ */
+function installAccessoryMesh(
+  state: AccessoryEntry, mesh: THREE.Object3D,
+  objectsById: Map<string, THREE.Object3D>,
+): void {
+  if (state.color) mesh.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
+      if (mat instanceof THREE.MeshStandardMaterial) {
+        mat.color.setRGB(...state.color!, THREE.SRGBColorSpace);
+      }
+    }
+  });
+  state.holder = state.rig.addAccessory({ ...state.spec, meshObject: mesh,
+    ...(state.color
+      ? { color: new THREE.Color().setRGB(...state.color, THREE.SRGBColorSpace) }
+      : {}),
+    transparency: state.transparency });
+  state.holder.scale.set(
+    state.currentSize.x / Math.max(0.01, state.size.x),
+    state.currentSize.y / Math.max(0.01, state.size.y),
+    state.currentSize.z / Math.max(0.01, state.size.z));
+  state.loadedMesh = null;
+  for (const id of [state.id, state.handleId]) {
+    const dummy = objectsById.get(id);
+    if (dummy) dummy.userData.rigAccessoryMesh = state.holder;
+  }
+}
+/**
+ * Accessory Parent pindah (Dot PR65 loop2): holder yang sama
+ * di-rebind ke rig tujuan tanpa dispose; detach ke Workspace /
+ * non-rig melepas holder dari rig dan menyimpannya persis untuk
+ * reattach berikutnya (termasuk mesh simpanan yang settle saat
+ * detach, dipasang di sini).
+ */
+function rebindAccessory(
+  assets: SceneAvatarAssets, state: AccessoryEntry, parentId: string | null,
+  objectsById: Map<string, THREE.Object3D>,
+): void {
+  if (parentId === state.parentId) return;
+  if (state.attached) state.rig.detachAccessory(state.id);
+  state.parentId = parentId;
+  const rig = parentId ? assets.rigs.get(parentId) : undefined;
+  if (rig && !rig.disposed) {
+    state.rig = rig; state.attached = true;
+    rig.attachAccessory(state.id, state.spec.target, state.holder);
+    if (state.loadedMesh) installAccessoryMesh(state, state.loadedMesh, objectsById);
+  } else {
+    state.attached = false;
+  }
+}
+function destroyAccessory(
+  assets: SceneAvatarAssets, state: AccessoryEntry,
+  objectsById: Map<string, THREE.Object3D>,
+): void {
+  if (state.attached) state.rig.removeAccessory(state.id);
+  else disposeAccessoryHolder(state.holder);
+  if (state.loadedMesh) disposeAccessoryHolder(state.loadedMesh);
+  state.loadedMesh = null; state.attached = false;
+  assets.accessories.delete(state.id);
+  objectsById.delete(state.id); objectsById.delete(state.handleId);
+}
+/** Pasang pending accessory yang rig + Handle-nya sudah diketahui. */
+function attachPendingAccessory(
+  assets: SceneAvatarAssets, id: string, pending: PendingAccessory,
+  objectsById: Map<string, THREE.Object3D>,
+): boolean {
+  const { rig, handle } = pending;
+  if (!rig || rig.disposed || !handle) return false;
+  const size = new THREE.Vector3(...(handle.props.Size ?? [1, 1, 1]));
+  const target = /neck|shoulder|front|back|waist/i.test(pending.type ?? '') ? 'Torso' : 'Head';
+  const color = handle.props.Color
+    ? new THREE.Color().setRGB(...handle.props.Color, THREE.SRGBColorSpace)
+    : new THREE.Color(0xc4281c);
+  const spec: AccessoryHandleSpec = { id, target, size, color,
+    offset: target === 'Head' ? new THREE.Vector3(0, 1.05, 0) : new THREE.Vector3(0, 0, -0.65),
+    ...(handle.props.Transparency === undefined ? {} : { transparency: handle.props.Transparency }) };
+  const state: AccessoryEntry = { rig, id, holder: rig.addAccessory(spec), size,
+    handleId: handle.id, parentId: pending.parentId, attached: true, spec, loadedMesh: null,
+    currentSize: size.clone(),
+    color: handle.props.Color ? [...handle.props.Color] : null,
+    transparency: handle.props.Transparency ?? 0 };
+  assets.pendingAccessories.delete(id);
+  assets.accessories.set(id, state);
+  for (const key of [id, handle.id]) {
+    const dummy = new THREE.Object3D();
+    dummy.userData.clothingEntry = state; dummy.userData.rigAccessoryMesh = state.holder;
+    objectsById.set(key, dummy);
+  }
+  return true;
 }
 
 function accessorySpec(character: CharacterModel, entry: CharacterModel['accessories'][number]): AccessoryHandleSpec {
@@ -1017,7 +1160,9 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     else if (options.resolveAssetUrl) avatarUrls.set(id, options.resolveAssetUrl(path));
   }
   const avatarAssets: SceneAvatarAssets = { urls: avatarUrls, load: options.loadDecalImage ?? loadDecalImage,
-    rigs: new Map(), garments: new Map(), faces: new Map(), nextGarmentSeq: 0 };
+    rigs: new Map(), garments: new Map(), faces: new Map(),
+    accessories: new Map(), pendingAccessories: new Map(), pendingJobs: new Set(),
+    nextGarmentSeq: 0 };
   scene.userData.avatarAssets = avatarAssets;
   const avatarHandled = new Set<string>();
   const preloadedFaces = new Map<string, THREE.Texture[]>();
@@ -1051,10 +1196,10 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       const info = garmentInfo(inst.className)!;
       const entry: GarmentEntry = { id: inst.id, rig, info, modelId: character.modelId, parentId: character.modelId,
         assetId: getString(inst, info.property) ?? '',
-        seq: ++avatarAssets.nextGarmentSeq, generation: 0, texture: null, applied: false };
+        seq: ++avatarAssets.nextGarmentSeq, generation: 0, texture: null, applied: false, job: null };
       avatarAssets.garments.set(inst.id, entry);
       const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = entry; objectsById.set(inst.id, dummy);
-      meshJobs.push(loadGarment(avatarAssets, entry).then((result) => {
+      meshJobs.push(trackGarmentLoad(avatarAssets, entry).then((result) => {
         // Duplikat sejenis yang bukan pemenang slot tidak tampil:
         // nonRendered + warning, bukan rendered diam-diam.
         if (result !== 'cancelled' && !isGarmentWinner(avatarAssets, entry)) {
@@ -1074,7 +1219,9 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       const spec = accessorySpec(character, accessory);
       const material = materialForInstance(handle).material;
       const state: AccessoryEntry = { rig, id: inst.id, holder: rig.addAccessory({ ...spec, material }), size: spec.size, handleId: handle.id,
+        parentId: character.modelId, attached: true, spec, loadedMesh: null,
         currentSize: spec.size.clone(), color: null, transparency: spec.transparency ?? 0 };
+      avatarAssets.accessories.set(inst.id, state);
       for (const id of [inst.id, handle.id]) {
         const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = state;
         dummy.userData.rigAccessoryMesh = state.holder; objectsById.set(id, dummy);
@@ -1087,8 +1234,12 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         const url = asset && avatarUrls.get(asset.assetId);
         if (!asset || !url) { warn('accessory-placeholder', handle.id, 'Mesh lokal tidak tersedia; tidak mengambil aset cloud'); account(true); }
         else meshJobs.push(Promise.resolve().then(() => (options.loadMeshObject ?? defaultLoadMesh)(url, asset)).then((mesh) => {
-          if (rig.disposed || !state.holder.parent
-            || objectsById.get(inst.id)?.userData.clothingEntry !== state) {
+          // Publish mengikuti kepemilikan TERKINI (Dot PR65 loop2):
+          // pindah A->B selama load memasang mesh di B; detach ke
+          // Workspace menyimpan mesh untuk reattach; destroy/scene
+          // dispose membuangnya. Rig authored lama tidak dipakai lagi.
+          if (avatarAssets.accessories.get(inst.id) !== state
+            || state.rig.disposed || scene.userData.roplayDisposed) {
             disposeScene(mesh); account(true); return;
           }
           const tris = triangleCount(mesh);
@@ -1099,28 +1250,16 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
           const tint = materialForInstance(handle).material;
           if (state.color) tint.color.setRGB(...state.color, THREE.SRGBColorSpace);
           fitMeshToSize(mesh, spec.size, tint, true);
-          if (state.color) mesh.traverse((obj) => {
-            if (!(obj instanceof THREE.Mesh)) return;
-            for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
-              if (mat instanceof THREE.MeshStandardMaterial) {
-                mat.color.setRGB(...state.color!, THREE.SRGBColorSpace);
-              }
-            }
-          });
-          state.holder = rig.addAccessory({ ...spec, meshObject: mesh,
-            ...(state.color
-              ? { color: new THREE.Color().setRGB(...state.color, THREE.SRGBColorSpace) }
-              : {}),
-            transparency: state.transparency });
-          state.holder.scale.set(
-            state.currentSize.x / Math.max(0.01, state.size.x),
-            state.currentSize.y / Math.max(0.01, state.size.y),
-            state.currentSize.z / Math.max(0.01, state.size.z));
-          for (const id of [inst.id, handle.id]) {
-            const dummy = objectsById.get(id);
-            if (dummy) dummy.userData.rigAccessoryMesh = state.holder;
+          report.localMeshesLoaded++; report.localMeshTriangles += tris;
+          if (state.attached) {
+            installAccessoryMesh(state, mesh, objectsById);
+            account(false);
+          } else {
+            // Belum tampil saat settle: bucket authored fallback,
+            // mesh disimpan entri dan dipasang saat reattach.
+            state.loadedMesh = mesh;
+            account(true);
           }
-          report.localMeshesLoaded++; report.localMeshTriangles += tris; account(false);
         }).catch(() => { warn('accessory-load-failed', handle.id, 'Mesh aksesori lokal gagal dimuat; memakai kotak'); account(true); }));
       } else account(false);
     }
@@ -1807,6 +1946,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     warnDecal(warning);
   }
   report.drawCallsApprox = countDrawCalls(scene);
+  const initialReady = Promise.all(meshJobs);
 
   return {
     scene,
@@ -1814,7 +1954,15 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     bounds,
     objectsById,
     distanceCullHandles,
-    ready: Promise.all(meshJobs).then(() => { if (!scene.userData.roplayDisposed) report.drawCallsApprox = countDrawCalls(scene); }),
+    // Snapshot saat akses (lihat BuiltScene.ready): job awal +
+    // job pengganti pakaian yang sudah berjalan; job yang dimulai
+    // sesudah akses ini tidak ikut menunggu.
+    get ready(): Promise<void> {
+      const jobs = [...avatarAssets.pendingJobs];
+      return Promise.all([initialReady, ...jobs]).then(() => {
+        if (!scene.userData.roplayDisposed) report.drawCallsApprox = countDrawCalls(scene);
+      });
+    },
   };
 }
 
@@ -1831,17 +1979,28 @@ export function disposeScene(root: THREE.Object3D): void {
   root.userData.roplayDisposed = true;
   (root.userData.disposeAvatarImages as (() => void) | undefined)?.();
   const avatarAssets = root.userData.avatarAssets as SceneAvatarAssets | undefined;
+  // Tekstur pakaian milik entri (rig meminjam): kumpulkan semua —
+  // tampil, kalah slot, maupun detach — lepas tepat sekali di bawah
+  // sesudah rig melepas referensinya.
+  const garmentTextures = new Set<THREE.Texture>();
   for (const entry of avatarAssets?.garments.values() ?? []) {
-    cancelGarmentLoad(entry);
-    // Tekstur applied milik rig (di-dispose rig.dispose di bawah);
-    // tekstur simpanan entri inaktif milik entri, lepas di sini.
-    if (entry.texture && !entry.applied) disposeAvatarTexture(entry.texture);
+    cancelGarmentLoad(avatarAssets, entry);
+    if (entry.texture) garmentTextures.add(entry.texture);
     entry.texture = null; entry.applied = false;
   }
+  // Holder aksesori detach + mesh simpanan tidak terjangkau
+  // traversal scene; yang terpasang dilepas rig.dispose di bawah.
+  for (const state of avatarAssets?.accessories.values() ?? []) {
+    if (!state.attached) disposeAccessoryHolder(state.holder);
+    if (state.loadedMesh) disposeAccessoryHolder(state.loadedMesh);
+    state.loadedMesh = null;
+  }
+  avatarAssets?.pendingAccessories.clear();
   // Lepas rig lebih dulu; texture pakaian dapat dibagi antar anggota.
   const rigs: THREE.Object3D[] = [];
   root.traverse((obj) => { if (rigOf(obj)) rigs.push(obj); });
   for (const group of rigs) { rigOf(group)!.dispose(); group.removeFromParent(); }
+  for (const texture of garmentTextures) disposeAvatarTexture(texture);
   (root.userData.decals as DecalPlanes | undefined)?.dispose();
   const batchContext = root.userData.batchContext as BatchContext | undefined;
   const ownedByContext = new Set(batchContext?.textures ?? []);
@@ -2232,20 +2391,18 @@ export function applyDirtyToScene(
         let state = assets.garments.get(entry.id);
         if (entry.destroyed) {
           if (state) {
-            cancelGarmentLoad(state);
+            cancelGarmentLoad(assets, state);
             const oldRig = state.rig;
-            if (state.applied) {
-              // Tekstur tampil milik rig lama; refresh di bawah
-              // mengosongkan/menggantinya (rig yang dispose).
-              state.applied = false; state.texture = null;
-            } else if (state.texture) {
-              disposeAvatarTexture(state.texture); state.texture = null;
-            }
+            const texture = state.texture;
+            state.applied = false; state.texture = null;
             assets.garments.delete(entry.id);
             objectsById.delete(entry.id);
             // Destroy entri inaktif tidak menyentuh pemenang;
-            // destroy pemenang memunculkan pemenang berikutnya.
+            // destroy pemenang memunculkan pemenang berikutnya
+            // dari tekstur simpanannya, tanpa reload. Tekstur entri
+            // yang dihancurkan dilepas tepat sekali sesudah refresh.
             if (oldRig) refreshGarmentSlot(assets, oldRig, info.kind);
+            if (texture) disposeAvatarTexture(texture);
             applied++;
           }
           continue;
@@ -2261,10 +2418,10 @@ export function applyDirtyToScene(
           state = { id: entry.id, rig: rig ?? null,
             modelId: rig ? entry.parentId : null, info,
             assetId: entry.props[info.property] ?? '', parentId: entry.parentId,
-            seq: ++assets.nextGarmentSeq, generation: 0, texture: null, applied: false };
+            seq: ++assets.nextGarmentSeq, generation: 0, texture: null, applied: false, job: null };
           assets.garments.set(entry.id, state);
           const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = state; objectsById.set(entry.id, dummy);
-          if (state.rig) void loadGarment(assets, state);
+          if (state.rig) void trackGarmentLoad(assets, state);
           applied++;
           continue;
         }
@@ -2275,15 +2432,14 @@ export function applyDirtyToScene(
         if (transferred) {
           // Transfer kepemilikan A->B (Dot PR65): load tertunda
           // untuk A dibatalkan (hasil terlambatnya di-dispose,
-          // tidak pernah tampil di A maupun B), slot A
-          // dibersihkan/diganti pemenang berikutnya, dan entri
-          // menjadi pemenang terbaru di B.
-          cancelGarmentLoad(state);
+          // tidak pernah tampil di A maupun B), slot A diganti
+          // pemenang berikutnya dari simpanannya, dan entri menjadi
+          // pemenang terbaru di B. Tekstur yang sudah settle ikut
+          // pindah persis tanpa reload (loop2), termasuk detach ke
+          // non-rig: disimpan sampai dipasang lagi.
+          cancelGarmentLoad(assets, state);
           const oldRig = state.rig;
-          if (state.applied) { state.applied = false; state.texture = null; }
-          if (templateChanged && state.texture) {
-            disposeAvatarTexture(state.texture); state.texture = null;
-          }
+          state.applied = false;
           state.parentId = entry.parentId;
           const rig = entry.parentId ? assets.rigs.get(entry.parentId) : undefined;
           state.rig = rig && !rig.disposed ? rig : null;
@@ -2295,56 +2451,98 @@ export function applyDirtyToScene(
           if (state.rig) {
             if (state.texture && !templateChanged) {
               refreshGarmentSlot(assets, state.rig, info.kind);
-            } else void loadGarment(assets, state);
-          }
-        } else {
-          // Template berubah di parent yang sama: tekstur
-          // simpanan inaktif dilepas; tekstur tampil pemenang
-          // bertahan sampai penggantinya settle.
-          if (state.texture && !state.applied) {
+            } else void trackGarmentLoad(assets, state);
+          } else if (templateChanged && state.texture) {
+            // Detach + template baru: tekstur lama tidak berlaku
+            // lagi; load baru menunggu reattach.
             disposeAvatarTexture(state.texture); state.texture = null;
           }
-          if (state.rig) void loadGarment(assets, state);
-          else cancelGarmentLoad(state);
+        } else {
+          // Template berubah di parent yang sama: tekstur lama
+          // (tampil maupun simpanan) bertahan sampai penggantinya
+          // settle, lalu dilepas loadGarment tepat sekali. Detach:
+          // tidak ada load, tekstur lama dilepas sekarang.
+          if (state.rig) void trackGarmentLoad(assets, state);
+          else {
+            cancelGarmentLoad(assets, state);
+            if (state.texture) { disposeAvatarTexture(state.texture); state.texture = null; }
+          }
         }
         applied++;
         continue;
       }
-      // Accessory runtime baru menunggu Handle yang ditulis pada flush ini atau berikutnya.
-      if (entry.destroyed && objectsById.get(entry.id)?.userData.pendingAccessory) {
-        objectsById.delete(entry.id); applied++; continue;
-      }
-      if (assets && entry.className === 'Accessory' && !entry.characterPart && !objectsById.has(entry.id) && !entry.destroyed) {
-        const rig = entry.parentId ? assets.rigs.get(entry.parentId) : undefined;
-        if (rig && !rig.disposed) {
-          const dummy = new THREE.Object3D(); dummy.userData.pendingAccessory = { rig, type: entry.props.AccessoryType };
-          objectsById.set(entry.id, dummy); applied++; continue;
+      // Accessory (authored/runtime/pending): Parent pindah me-rebind
+      // holder ke rig tujuan atau detach ke Workspace/non-rig;
+      // pending yang detach terinvalidasi dari rig lama (Handle
+      // berikutnya tidak menempel di rig lama) tapi Handle-nya
+      // dicatat supaya reattach memasangnya (Dot PR65 loop2).
+      if (assets && entry.className === 'Accessory' && !entry.characterPart) {
+        const parentChanged = !entry.changed || entry.changed.includes('Parent');
+        if (parentChanged && !entry.destroyed) {
+          const registry = pointLightRegistry(scene);
+          const ancestryChanged = registry.parents.get(entry.id) !== entry.parentId;
+          registry.parents.set(entry.id, entry.parentId);
+          if (ancestryChanged && registry.lights.size > 0) syncPointLights(scene, objectsById);
         }
+        const state = assets.accessories.get(entry.id);
+        if (state) {
+          if (entry.destroyed) destroyAccessory(assets, state, objectsById);
+          else if (parentChanged) rebindAccessory(assets, state, entry.parentId, objectsById);
+          applied++; continue;
+        }
+        const existing = assets.pendingAccessories.get(entry.id);
+        if (entry.destroyed) {
+          if (existing) {
+            assets.pendingAccessories.delete(entry.id);
+            objectsById.delete(entry.id);
+            applied++;
+          }
+          continue;
+        }
+        const seeded = !existing;
+        const pending: PendingAccessory = existing ?? { rig: null,
+          type: entry.props.AccessoryType, parentId: entry.parentId, handle: null };
+        if (seeded) {
+          assets.pendingAccessories.set(entry.id, pending);
+          const dummy = new THREE.Object3D();
+          dummy.userData.pendingAccessory = pending;
+          objectsById.set(entry.id, dummy);
+        }
+        if (!entry.changed || entry.changed.includes('AccessoryType')) {
+          pending.type = entry.props.AccessoryType ?? pending.type;
+        }
+        if (parentChanged || seeded) {
+          pending.parentId = entry.parentId;
+          const rig = entry.parentId ? assets.rigs.get(entry.parentId) : undefined;
+          pending.rig = rig && !rig.disposed ? rig : null;
+        }
+        attachPendingAccessory(assets, entry.id, pending, objectsById);
+        applied++; continue;
       }
-      const pendingAccessory = entry.parentId ? objectsById.get(entry.parentId)?.userData.pendingAccessory as { rig: CharacterRig; type?: string } | undefined : undefined;
-      if (pendingAccessory && !entry.destroyed && !entry.characterPart && entry.name === 'Handle' && MESH_CLASSES.has(entry.className)) {
-        const { rig } = pendingAccessory;
-        const id = entry.parentId!;
-        const size = new THREE.Vector3(...(entry.props.Size ?? [1, 1, 1]));
-        const target = /neck|shoulder|front|back|waist/i.test(pendingAccessory.type ?? '') ? 'Torso' : 'Head';
-        const color = entry.props.Color ? new THREE.Color().setRGB(...entry.props.Color, THREE.SRGBColorSpace) : new THREE.Color(0xc4281c);
-        const holder = rig.addAccessory({ id, target, size, color, offset: target === 'Head' ? new THREE.Vector3(0, 1.05, 0) : new THREE.Vector3(0, 0, -0.65),
-          ...(entry.props.Transparency === undefined ? {} : { transparency: entry.props.Transparency }) });
-        const state: AccessoryEntry = { rig, id, holder, size, handleId: entry.id,
-          currentSize: size.clone(),
-          color: entry.props.Color ? [...entry.props.Color] : null,
-          transparency: entry.props.Transparency ?? 0 };
-        for (const key of [id, entry.id]) {
-          const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = state; dummy.userData.rigAccessoryMesh = holder;
-          objectsById.set(key, dummy);
+      const pendingAccessory = assets && entry.parentId
+        ? assets.pendingAccessories.get(entry.parentId) : undefined;
+      if (pendingAccessory && !entry.characterPart && entry.name === 'Handle'
+        && MESH_CLASSES.has(entry.className)) {
+        if (entry.destroyed) {
+          if (pendingAccessory.handle?.id === entry.id) pendingAccessory.handle = null;
+        } else if (!pendingAccessory.handle || pendingAccessory.handle.id === entry.id) {
+          // Snapshot Handle terakhir; dirty saat detach hanya
+          // menimpa key yang benar-benar berubah.
+          const props = pendingAccessory.handle?.props ?? {};
+          if (!entry.changed) Object.assign(props, entry.props);
+          else for (const key of entry.changed) {
+            if (key in entry.props) (props as Record<string, unknown>)[key] =
+              (entry.props as Record<string, unknown>)[key];
+          }
+          pendingAccessory.handle = { id: entry.id, props };
+          attachPendingAccessory(assets!, entry.parentId!, pendingAccessory, objectsById);
         }
         applied++; continue;
       }
       const accessory = objectsById.get(entry.id)?.userData.clothingEntry as AccessoryEntry | undefined;
       if (accessory?.holder) {
         if (entry.destroyed) {
-          accessory.rig.removeAccessory(accessory.id);
-          objectsById.delete(accessory.id); objectsById.delete(accessory.handleId);
+          destroyAccessory(assets!, accessory, objectsById);
         } else if (entry.id === accessory.handleId) {
           const changed = (key: string) => !entry.changed || entry.changed.includes(key);
           const { Size, Color, Transparency } = entry.props;

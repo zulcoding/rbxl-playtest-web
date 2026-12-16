@@ -16,7 +16,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tertunda pemilik lama dan memasang di pemilik baru, publish
   MeshPart tertunda memakai dirty Color/Transparency/Size terakhir
   persis, dan bundle avatar typed terverifikasi save-back dibuka lagi
-  lewat Rojo+Lune tanpa error inti (ADR-0042, Dot PR65).
+  lewat Rojo+Lune tanpa error inti (ADR-0042, Dot PR65). Pakaian yang
+  sedang tampil lalu kalah slot/dipindah/detach menyimpan teksturnya
+  dan tampil lagi persis tanpa reload saat pemenang dihancurkan atau
+  dipindah (pelepasan tepat sekali), Parent Accessory pindah/detach
+  me-rebind holder attached maupun pending tanpa menempel di rig
+  lama (mesh tertunda mengikuti rig tujuan atau tersimpan sampai
+  reattach), dan `ready` adalah snapshot saat diakses yang ikut
+  menunggu job pengganti pakaian yang sedang berjalan (Dot PR65
+  loop2).
 
 - Material prosedural mengulang pola per stud pada muka besar tanpa menambah
   draw call; decal mengikuti lighting, fog dan bayangan scene. Capture

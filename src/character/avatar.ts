@@ -135,6 +135,11 @@ export function disposeAvatarTexture(texture: THREE.Texture): void {
   (texture.image as { close?: () => void } | undefined)?.close?.();
 }
 
+/** Lepas holder aksesori yang sudah terlepas dari rig (destroy/dispose scene). */
+export function disposeAccessoryHolder(root: THREE.Object3D): void {
+  disposeMeshTree(root);
+}
+
 function disposeMeshTree(root: THREE.Object3D): void {
   const geometry = new Set<THREE.BufferGeometry>(), materials = new Set<THREE.Material>(), textures = new Set<THREE.Texture>();
   root.traverse((obj) => {
@@ -153,6 +158,8 @@ function disposeMeshTree(root: THREE.Object3D): void {
 export class CharacterRig {
   disposed = false;
   private readonly garments = new Map<ClothingKind, THREE.Texture>();
+  /** Tekstur pakaian/graphic pinjaman: pemiliknya entri scene, rig tidak men-dispose-nya. */
+  private readonly borrowedTextures = new WeakSet<THREE.Texture>();
   private readonly baseMaterials = new Map<LimbName, THREE.Material | THREE.Material[]>();
   private readonly body = new Map<LimbName, THREE.Color>();
   private readonly accessories = new Map<string, THREE.Object3D>();
@@ -232,12 +239,23 @@ export class CharacterRig {
     for (const spec of options.accessories ?? []) this.addAccessory(spec);
   }
 
-  setClothing(kind: ClothingKind, texture: THREE.Texture | null): void {
+  /**
+   * Pasang tekstur pakaian. `borrowed=true`: kepemilikan tetap di
+   * pemanggil (entri pakaian scene) — tekstur yang kalah slot,
+   * dipindah, atau dilepas dari rig TIDAK di-dispose rig, supaya
+   * bisa tampil lagi saat terpilih kembali (Dot PR65 loop2).
+   * Tanpa flag, rig pemiliknya dan men-dispose saat diganti/dikosongkan.
+   */
+  setClothing(kind: ClothingKind, texture: THREE.Texture | null, borrowed = false): void {
     const old = this.garments.get(kind);
+    if (texture) {
+      if (borrowed) this.borrowedTextures.add(texture); else this.borrowedTextures.delete(texture);
+    }
     if (texture === old || (!texture && !old)) return;
     if (texture) this.garments.set(kind, texture); else this.garments.delete(kind);
     for (const name of LIMB_NAMES) if (clothingRect(kind, name, 'front') && this.pivots.get(name)!.children[0]?.name === name) this.refreshClothing(name);
-    if (old && ![...this.garments.values()].includes(old) && this.graphic?.material.map !== old) disposeAvatarTexture(old);
+    if (old && !this.borrowedTextures.has(old)
+      && ![...this.garments.values()].includes(old) && this.graphic?.material.map !== old) disposeAvatarTexture(old);
   }
 
   private refreshClothing(name: LimbName): void {
@@ -260,13 +278,18 @@ export class CharacterRig {
     old.dispose(); mesh.geometry = geometry; mesh.material = material;
   }
 
-  setGraphic(texture: THREE.Texture | null): void {
+  /** Sama seperti setClothing: `borrowed=true` berarti rig tidak men-dispose teksturnya. */
+  setGraphic(texture: THREE.Texture | null, borrowed = false): void {
+    if (texture) {
+      if (borrowed) this.borrowedTextures.add(texture); else this.borrowedTextures.delete(texture);
+    }
     const old = this.graphic;
     if (old?.material.map === texture) return;
     if (old) {
       const map = old.material.map;
       old.removeFromParent(); old.geometry.dispose(); old.material.dispose();
-      if (map && ![...this.garments.values()].includes(map)) disposeAvatarTexture(map);
+      if (map && !this.borrowedTextures.has(map)
+        && ![...this.garments.values()].includes(map)) disposeAvatarTexture(map);
       this.graphic = null;
     }
     if (!texture) return;
@@ -318,6 +341,27 @@ export class CharacterRig {
     const obj = this.accessories.get(id);
     if (!obj) return;
     obj.removeFromParent(); disposeMeshTree(obj); this.accessories.delete(id);
+  }
+
+  /**
+   * Lepas holder dari rig TANPA dispose (Accessory pindah rig /
+   * detach ke Workspace, Dot PR65 loop2): geometri/material/mesh
+   * tetap milik entri aksesori dan bisa dipasang lagi persis.
+   */
+  detachAccessory(id: string): THREE.Object3D | undefined {
+    const obj = this.accessories.get(id);
+    if (!obj) return undefined;
+    obj.removeFromParent(); this.accessories.delete(id);
+    return obj;
+  }
+
+  /** Pasang holder yang sudah ada (hasil detachAccessory) ke pivot rig ini. */
+  attachAccessory(id: string, target: 'Head' | 'Torso', holder: THREE.Object3D): THREE.Object3D {
+    if (this.accessories.get(id) === holder) return holder;
+    this.removeAccessory(id);
+    holder.removeFromParent();
+    this.pivots.get(target)!.add(holder); this.accessories.set(id, holder);
+    return holder;
   }
 
   setContactShadowTier(tier: ContactShadowTier): void {
