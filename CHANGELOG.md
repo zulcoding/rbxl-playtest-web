@@ -198,6 +198,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Batch bug issue #67–#71: toggle visibilitas avatar kini
+  menginvalidasi shadow map statis (bayangan digambar ulang
+  antar-shot capture, #67); dirty Sky/Atmosphere ber-id sama
+  tetapi kelas lain ditolak registry seleksi hidup dan
+  destroy/recreate id sama kembali ke default class, melengkapi
+  destroy/parent-out/spare/promosi yang sudah masuk PR #73
+  (#68); fetch bundle-server MCP memakai AbortSignal + deadline
+  keras (health/download di dalam budget capture, body bundle
+  dibaca streaming dengan cap 64MiB dan slow-loris diputus
+  deadline, #69); dirty `Lighting.Ambient`/`Brightness` hidup
+  memperbarui AmbientLight di tempat, termasuk dibuat saat
+  build hitam dan dilepas saat kembali hitam (#70); cache
+  bundle server menyimpan fingerprint exporter (isi
+  `export.luau` + versi + biner Lune) dan rebuild sekali
+  sesudah upgrade exporter walau source sama, sedangkan pin
+  bundleId+source sesi Studio/save-back tetap melayani revisi
+  asalnya (#71).
 - G3 screenshot dilabeli bukti pendukung, gate-nya telemetry
   (Dot PR#57 loop3): judge tidak OCR piksel stamp, mismatch visual
   PNG tidak diklaim terverifikasi mesin.

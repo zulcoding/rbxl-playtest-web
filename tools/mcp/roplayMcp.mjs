@@ -1153,11 +1153,14 @@ export class CapturePool {
       }
     }
   }
-  async capture(place, bundleRecord, shot) {
+  async capture(place, bundleRecord, shot, deadline = null) {
     // Budget dimulai sebelum antre lock: antre + cold boot +
     // setCamera/wait/rAF/overlap/errors/screenshot berbagi satu
     // deadline captureTimeoutMs, bukan timeout penuh per langkah.
-    const deadline = Date.now() + this.options.captureTimeoutMs;
+    // Pemanggil boleh meneruskan deadline yang sudah mencakup
+    // loadPlace bundle-server (issue #69) supaya download bundle
+    // tidak berada di luar budget capture.
+    deadline ??= Date.now() + this.options.captureTimeoutMs;
     return this.withPlaceLock(place, async () => {
       const viewport = {
         width: shot.width, height: shot.height,
@@ -1216,8 +1219,8 @@ export class CapturePool {
       }
     }, deadline);
   }
-  async runtimeDiagnostics(place, bundleRecord) {
-    const deadline = Date.now() + this.options.captureTimeoutMs;
+  async runtimeDiagnostics(place, bundleRecord, deadline = null) {
+    deadline ??= Date.now() + this.options.captureTimeoutMs;
     return this.withPlaceLock(place, async () => {
       const page = await this.warmPage(
         place, bundleRecord, CAPTURE_DEFAULT, deadline);
@@ -1533,7 +1536,7 @@ export class RoPlayMcpService {
       this.options.serverToken,
     ]));
   }
-  async configuredPlaces() {
+  async configuredPlaces(deadline = null, options = {}) {
     const places = new Map();
     if (this.options.bundleFile) {
       const record = await this.loadBundleFile(
@@ -1561,30 +1564,233 @@ export class RoPlayMcpService {
         }
       }
     }
-    if (this.options.serverUrl) {
-      const health = await this.serverFetch('/api/health', false)
-        .then((r) => r.json()).catch(() => null);
-      for (const place of health?.places ?? []) {
-        if (PLACE_RE.test(place)) {
-          places.set(place, { place, source: 'bundle-server' });
+    const wantedLocal = options.wantedPlace
+      ? places.get(options.wantedPlace) : null;
+    const wantedUsableLocal = wantedLocal
+      && wantedLocal.source !== 'source-only';
+    if (this.options.serverUrl && !options.localOnly
+      && !wantedUsableLocal) {
+      // Place yang diminta sudah tersedia sebagai bundle
+      // lokal: discovery remote dilewati seluruhnya supaya
+      // health remote yang hang tidak menghabiskan deadline
+      // capture place lokal (Sol review loop2 P2). Bundle
+      // lokal eksplisit menang atas discovery server untuk
+      // nama yang sama; source-only tetap butuh server.
+      // Health hang tidak boleh me-wedge MCP: timeout bounded
+      // deadline pemanggil / captureTimeoutMs (issue #69).
+      // Kegagalan lain (server mati/HTTP) degradasi ke place
+      // lokal saja. Timeout diteruskan jujur HANYA bila place
+      // yang diminta tidak tersedia lokal — discovery remote
+      // yang hang tidak boleh menggagalkan place lokal yang
+      // sudah ditemukan (Sol review batch #67-#71 P2).
+      let discoveryAttempted = true;
+      const health = await this.serverFetchJson(
+        '/api/health', false, deadline).catch((error) => {
+        // Timeout selalu diteruskan di sini: bundle lokal
+        // usable sudah melewati discovery di atas, jadi yang
+        // tersisa hanya place remote/source-only yang memang
+        // butuh server — timeout tidak boleh tersamarkan
+        // menjadi error konfigurasi (Sol review loop3 P3).
+        if (error?.serverTimeout) throw error;
+        return null;
+      });
+      const remotePlaces = Array.isArray(health?.places)
+        ? health.places : [];
+      // Discovery selesai (health sukses): tandai semua entri
+      // lokal sudah dicek, supaya fallback lokal rusak tidak
+      // mengulang health yang hasilnya sudah diketahui
+      // negatif (Sol loop8 P2).
+      if (health || discoveryAttempted) {
+        for (const entry of places.values()) entry.remoteChecked = true;
+      }
+      for (const place of remotePlaces) {
+        if (typeof place !== 'string' || !PLACE_RE.test(place)) continue;
+        // Bundle lokal usable menang atas discovery remote
+        // untuk nama sama di SEMUA tool: get_context{} dan
+        // capture{place} tidak boleh membaca revisi berbeda
+        // (Sol loop5 P2). Remote hanya menggantikan
+        // source-only / mengisi place yang belum ada lokal.
+        const existing = places.get(place);
+        if (existing && existing.source !== 'source-only') {
+          // Ingat ketersediaan remote untuk fallback lokal
+          // rusak tanpa health kedua (Sol loop7 P2).
+          existing.remoteAvailable = true;
+          continue;
         }
+        places.set(place, { place, source: 'bundle-server' });
       }
     }
     return [...places.values()];
   }
-  async serverFetch(path, auth = true) {
+  serverTimeoutError(path) {
+    const error = new McpToolError(
+      `bundle server ${path.split('?')[0]} timeout `
+      + `(budget ${this.options.captureTimeoutMs}ms habis)`);
+    error.serverTimeout = true;
+    return error;
+  }
+  /**
+   * Fetch bundle server dengan deadline keras (issue #69):
+   * AbortSignal membatalkan koneksi nyata, dan race timeout
+   * memastikan promise settle walau implementasi fetch
+   * mengabaikan signal (server menerima koneksi lalu diam /
+   * slow-loris tidak lagi me-wedge MCP stdio serial).
+   * Deadline default = captureTimeoutMs dari sekarang;
+   * pemanggil capture meneruskan deadline budget-nya supaya
+   * health + download bundle berbagi budget yang sama.
+   */
+  async serverRequest(path, auth, deadline) {
+    const limit = deadline ?? Date.now() + this.options.captureTimeoutMs;
+    const remaining = limit - Date.now();
+    if (remaining <= 0) throw this.serverTimeoutError(path);
     const headers = {};
     if (auth && this.options.serverToken) {
       headers.authorization = `Bearer ${this.options.serverToken}`;
     }
-    const response = await fetch(`${this.options.serverUrl}${path}`, {
-      headers,
-    });
-    if (!response.ok) {
+    const controller = new AbortController();
+    let timer;
+    try {
+      const response = await Promise.race([
+        fetch(`${this.options.serverUrl}${path}`, {
+          headers, signal: controller.signal,
+        }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(this.serverTimeoutError(path));
+          }, remaining);
+        }),
+      ]);
+      if (!response.ok) {
+        controller.abort();
+        try { response.body?.cancel?.()?.catch?.(() => {}); } catch { /* abaikan */ }
+        throw new McpToolError(
+          `bundle server ${path.split('?')[0]} -> HTTP ${response.status}`);
+      }
+      return { response, controller, deadline: limit };
+    } catch (error) {
+      if (error instanceof McpToolError) throw error;
+      if (controller.signal.aborted) throw this.serverTimeoutError(path);
       throw new McpToolError(
-        `bundle server ${path.split('?')[0]} -> HTTP ${response.status}`);
+        `bundle server ${path.split('?')[0]} gagal: ${error?.message ?? error}`);
+    } finally {
+      clearTimeout(timer);
     }
-    return response;
+  }
+  /**
+   * Baca body respons streaming dengan cap + deadline yang
+   * sama (issue #69): content-length di atas cap ditolak
+   * sebelum dibaca, chunk yang melewati cap memutus stream,
+   * dan slow-loris diputus deadline — body raksasa tidak
+   * lagi dibuffer penuh sebelum cek 64MiB parseBundle.
+   */
+  async readServerBody(path, response, controller, deadline, cap) {
+    const capError = () => new McpToolError(
+      `bundle server ${path.split('?')[0]} melebihi `
+      + `${Math.round(cap / (1024 * 1024))}MiB`);
+    const declared = Number(response.headers?.get?.('content-length'));
+    if (Number.isFinite(declared) && declared > cap) {
+      controller.abort();
+      try { response.body?.cancel?.()?.catch?.(() => {}); } catch { /* abaikan */ }
+      throw capError();
+    }
+    const reader = response.body?.getReader?.();
+    if (!reader) {
+      // Fallback tanpa stream (stub lama): tetap race deadline
+      // + abort, cap dicek pada hasil.
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        controller.abort();
+        throw this.serverTimeoutError(path);
+      }
+      let timer;
+      try {
+        const bytes = Buffer.from(await Promise.race([
+          response.arrayBuffer(),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              controller.abort();
+              reject(this.serverTimeoutError(path));
+            }, remaining);
+          }),
+        ]));
+        if (bytes.length > cap) throw capError();
+        return bytes;
+      } catch (error) {
+        if (error instanceof McpToolError) throw error;
+        if (controller.signal.aborted) throw this.serverTimeoutError(path);
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          controller.abort();
+          try { reader.cancel()?.catch?.(() => {}); } catch { /* abaikan */ }
+          throw this.serverTimeoutError(path);
+        }
+        let timer;
+        let result;
+        let timedOut = false;
+        try {
+          result = await Promise.race([
+            reader.read(),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => {
+                timedOut = true;
+                controller.abort();
+                // Reject DULU baru cancel: cancel membuat
+                // read() pending resolve {done:true} dan bisa
+                // memenangkan race, mengembalikan body kosong
+                // seolah sukses (bukan timeout).
+                reject(this.serverTimeoutError(path));
+                try { reader.cancel()?.catch?.(() => {}); } catch { /* abaikan */ }
+              }, remaining);
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+        if (timedOut) throw this.serverTimeoutError(path);
+        if (result.done) break;
+        total += result.value.byteLength;
+        if (total > cap) {
+          controller.abort();
+          try { reader.cancel()?.catch?.(() => {}); } catch { /* abaikan */ }
+          throw capError();
+        }
+        chunks.push(Buffer.from(result.value));
+      }
+    } catch (error) {
+      if (error instanceof McpToolError) throw error;
+      if (controller.signal.aborted) throw this.serverTimeoutError(path);
+      throw new McpToolError(
+        `bundle server ${path.split('?')[0]} gagal baca body: `
+        + `${error?.message ?? error}`);
+    } finally {
+      try { reader.releaseLock(); } catch { /* read pending sesudah cancel */ }
+    }
+    return Buffer.concat(chunks, total);
+  }
+  async serverFetchJson(path, auth = true, deadline = null) {
+    const { response, controller, deadline: limit } =
+      await this.serverRequest(path, auth, deadline);
+    const bytes = await this.readServerBody(
+      path, response, controller, limit, 1024 * 1024);
+    return JSON.parse(bytes.toString('utf8'));
+  }
+  async serverFetchBytes(path, auth = true, deadline = null,
+    cap = MAX_BUNDLE_BYTES) {
+    const { response, controller, deadline: limit } =
+      await this.serverRequest(path, auth, deadline);
+    const bytes = await this.readServerBody(
+      path, response, controller, limit, cap);
+    return { bytes, headers: response.headers };
   }
   async loadBundleFile(place, file) {
     const info = await stat(file);
@@ -1617,46 +1823,103 @@ export class RoPlayMcpService {
     this.bundleCache.set(record.place, record);
     return record;
   }
-  async loadPlace(place) {
+  async loadServerPlace(place, deadline = null) {
+    const { bytes, headers } = await this.serverFetchBytes(
+      `/api/bundles/latest?place=${encodeURIComponent(place)}`,
+      true, deadline);
+    return this.parseBundle(place, bytes, 'bundle-server', {
+      bundleId: headers.get('x-bundle-id'),
+      sourceSha256: headers.get('x-source-sha256'),
+    });
+  }
+  async loadPlace(place, deadline = null, prefetchedPlaces = null) {
     if (typeof place !== 'string' || !PLACE_RE.test(place)
       || place.includes('..')) {
       throw new McpToolError('place tidak valid');
     }
-    const places = await this.configuredPlaces();
+    const places = prefetchedPlaces ?? await this.configuredPlaces(
+      deadline, { wantedPlace: place });
     const found = places.find((p) => p.place === place);
     if (!found) {
       throw new McpToolError(
         `place '${place}' tidak dikonfigurasi; tersedia: ${
           places.map((p) => p.place).join(', ') || '(kosong)'}`);
     }
-    if (found.source === 'bundle-file') {
-      return this.loadBundleFile(place, this.options.bundleFile);
-    }
-    if (found.source === 'bundle-dir') {
-      const root = await realpath(this.options.bundleDir);
-      const file = await realpath(join(root, `${place}.json`));
-      if (!file.startsWith(root + sep)) {
-        throw new McpToolError('bundle keluar sandbox bundleDir');
-      }
-      return this.loadBundleFile(place, file);
-    }
     if (found.source === 'bundle-server') {
-      const response = await this.serverFetch(
-        `/api/bundles/latest?place=${encodeURIComponent(place)}`);
-      const bytes = Buffer.from(await response.arrayBuffer());
-      return this.parseBundle(place, bytes, found.source, {
-        bundleId: response.headers.get('x-bundle-id'),
-        sourceSha256: response.headers.get('x-source-sha256'),
-      });
+      return this.loadServerPlace(place, deadline);
+    }
+    if (found.source === 'bundle-file' || found.source === 'bundle-dir') {
+      try {
+        if (found.source === 'bundle-file') {
+          return await this.loadBundleFile(place, this.options.bundleFile);
+        }
+        const root = await realpath(this.options.bundleDir);
+        const file = await realpath(join(root, `${place}.json`));
+        if (!file.startsWith(root + sep)) {
+          throw new McpToolError('bundle keluar sandbox bundleDir');
+        }
+        return await this.loadBundleFile(place, file);
+      } catch (localError) {
+        // Bundle lokal valid menang atas remote, tetapi lokal
+        // RUSAK tidak menutupi remote sehat dalam deadline
+        // yang sama (Sol loop6 P2). Tanpa server, error lokal
+        // diteruskan apa adanya.
+        if (!this.options.serverUrl) throw localError;
+        if (!found.remoteAvailable && found.remoteChecked) {
+          throw localError;
+        }
+        if (!found.remoteAvailable) {
+          const health = await this.serverFetchJson(
+            '/api/health', false, deadline).catch((error) => {
+            if (error?.serverTimeout) throw error;
+            return null;
+          });
+          const remotePlaces = Array.isArray(health?.places)
+            ? health.places : [];
+          if (!remotePlaces.includes(place)) throw localError;
+        }
+        try {
+          return await this.loadServerPlace(place, deadline);
+        } catch (remoteError) {
+          if (remoteError?.serverTimeout) throw remoteError;
+          throw new McpToolError(
+            `bundle lokal ${place} rusak (${localError.message}); `
+            + `bundle server juga gagal (${remoteError.message})`);
+        }
+      }
     }
     throw new McpToolError(
       `place '${place}' hanya source .rbxl; sediakan bundleDir `
       + 'atau bundle server supaya MCP read-only tidak menjalankan exporter');
   }
-  async defaultPlace(place) {
-    if (place) return place;
-    const places = await this.configuredPlaces();
-    if (places.length === 1) return places[0].place;
+  async defaultPlace(place, deadline = null) {
+    return (await this.resolveDefaultPlace(place, deadline)).place;
+  }
+  /**
+   * Seperti defaultPlace, tetapi hasil discovery diteruskan
+   * ke loadPlace supaya satu budget tidak membayar health
+   * discovery dua kali (Sol review loop2 P3).
+   */
+  async resolveDefaultPlace(place, deadline = null) {
+    if (place) return { place, places: null };
+    let places;
+    try {
+      places = await this.configuredPlaces(deadline);
+    } catch (error) {
+      if (!error?.serverTimeout) throw error;
+      // Discovery remote hang: satu place lokal tetap bisa
+      // dipakai tanpa menunggu remote.
+      const local = await this.configuredPlaces(
+        deadline, { localOnly: true });
+      // Hanya bundle lokal usable yang boleh menggantikan
+      // discovery remote; source-only tetap butuh server,
+      // jadi timeout aslinya yang diteruskan (Sol loop4 P3).
+      if (local.length === 1 && local[0].source !== 'source-only') {
+        return { place: local[0].place, places: local };
+      }
+      throw error;
+    }
+    if (places.length === 1) return { place: places[0].place, places };
     throw new McpToolError(
       'place wajib (lebih dari satu/kosong): '
       + (places.map((p) => p.place).join(', ') || '(kosong)'));
@@ -1829,7 +2092,9 @@ export class RoPlayMcpService {
     switch (name) {
       case 'health': {
         strictArgs(rawArgs, []);
-        const places = await this.configuredPlaces().catch(() => []);
+        const places = await this.configuredPlaces().catch(
+          () => this.configuredPlaces(null, { localOnly: true })
+            .catch(() => []));
         return this.result({
           ok: true, service: 'roplay-mcp', phase: 1, readOnly: true,
           phase2: 'HOLD — edit/export sandbox belum diekspos',
@@ -1908,8 +2173,10 @@ export class RoPlayMcpService {
       }
       case 'get_context': {
         const args = strictArgs(rawArgs, ['place']);
-        const place = await this.defaultPlace(args.place);
-        const record = await this.loadPlace(place);
+        const deadline = Date.now() + this.options.captureTimeoutMs;
+        const { place, places } = await this.resolveDefaultPlace(
+          args.place, deadline);
+        const record = await this.loadPlace(place, deadline, places);
         return this.result({
           place: record.place, requestedPlace: place,
           source: record.source, bundleId: record.bundleId,
@@ -2012,7 +2279,8 @@ export class RoPlayMcpService {
       }
       case 'diagnostics': {
         const args = strictArgs(rawArgs, ['place', 'runtime']);
-        const record = await this.loadPlace(args.place);
+        const deadline = Date.now() + this.options.captureTimeoutMs;
+        const record = await this.loadPlace(args.place, deadline);
         const summary = bundleSummary(record.bundle, record.hash);
         const out = {
           place: record.place, bundleHash: record.hash,
@@ -2028,7 +2296,7 @@ export class RoPlayMcpService {
         };
         if (args.runtime) {
           out.runtime = await this.pool.runtimeDiagnostics(
-            args.place, record);
+            args.place, record, deadline);
         }
         return this.result(out);
       }
@@ -2036,9 +2304,14 @@ export class RoPlayMcpService {
         const { place, hiRes, ...options } = strictArgs(rawArgs, [
           'place', 'hiRes', ...Object.keys(shotSchema.properties),
         ]);
-        const record = await this.loadPlace(place);
+        // Budget capture dimulai SEBELUM loadPlace: health +
+        // download bundle server berbagi deadline yang sama
+        // dengan cold boot + screenshot (issue #69).
+        const deadline = Date.now() + this.options.captureTimeoutMs;
+        const record = await this.loadPlace(place, deadline);
         const shot = this.normalizeShot(record.bundle, options, hiRes ?? false);
-        const captured = await this.pool.capture(place, record, shot);
+        const captured = await this.pool.capture(
+          place, record, shot, deadline);
         const artifact = await this.saveArtifact(place, shot.name, captured.bytes);
         const structured = {
           place: record.place, bundleHash: record.hash,
@@ -2087,7 +2360,8 @@ export class RoPlayMcpService {
           throw new McpToolError('shots harus 1..36');
         }
         const page = clampInt(args.page, 0, 3, 0);
-        const record = await this.loadPlace(args.place);
+        const deadline = Date.now() + this.options.captureTimeoutMs;
+        const record = await this.loadPlace(args.place, deadline);
         const all = args.shots.map((raw, i) => this.normalizeShot(
           record.bundle, raw, args.hiRes ?? false, i, defaults));
         const pageShots = all.slice(page * 9, page * 9 + 9);
@@ -2095,8 +2369,12 @@ export class RoPlayMcpService {
           throw new McpToolError(`page ${page} kosong`);
         }
         const captures = [];
-        for (const shot of pageShots) {
-          captures.push(await this.pool.capture(args.place, record, shot));
+        for (const [index, shot] of pageShots.entries()) {
+          // Shot pertama berbagi budget dengan loadPlace;
+          // shot berikutnya budget capture masing-masing
+          // (semantik per-shot yang sudah ada).
+          captures.push(await this.pool.capture(
+            args.place, record, shot, index === 0 ? deadline : null));
         }
         const sheet = await this.pool.contactSheet(
           captures.map((c) => c.bytes),

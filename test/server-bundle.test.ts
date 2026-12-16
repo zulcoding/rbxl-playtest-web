@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync,
+  utimesSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -47,7 +48,15 @@ function bundleJson(gameName: string): string {
 async function start(options: {
   token?: string;
   maxBundleBytes?: number;
-  exporter?: (input: string, out: string) => Promise<void>;
+  exporter?: (
+    input: string, out: string,
+    opts?: { exporterSnapshotPath: string | null },
+  ) => Promise<void>;
+  exporterVersion?: string;
+  exporterPath?: string;
+  lunePath?: string;
+  defaultExporter?: boolean;
+  exporterSnapshotDir?: string;
   watch?: boolean;
   /** Root lama untuk simulasi restart dengan cache yang sama. */
   root?: string;
@@ -72,11 +81,23 @@ async function start(options: {
     token: options.token ?? null,
     ...(options.maxBundleBytes ? { maxBundleBytes: options.maxBundleBytes } : {}),
     watchDebounceMs: 20,
-    exporter: async (input: string, out: string) => {
-      if (!options.exporter) return exporter(input, out);
-      buildCount += 1;
-      return exporter(input, out);
-    },
+    ...(options.exporterVersion
+      ? { exporterVersion: options.exporterVersion } : {}),
+    ...(options.exporterPath
+      ? { exporterPath: options.exporterPath } : {}),
+    ...(options.lunePath ? { lunePath: options.lunePath } : {}),
+    ...(options.exporterSnapshotDir
+      ? { exporterSnapshotDir: options.exporterSnapshotDir } : {}),
+    ...(options.defaultExporter ? {} : {
+      exporter: async (
+        input: string, out: string,
+        opts?: { exporterSnapshotPath: string | null },
+      ) => {
+        if (!options.exporter) return exporter(input, out, opts);
+        buildCount += 1;
+        return exporter(input, out, opts);
+      },
+    }),
   });
   const address = await app.listen(0, '127.0.0.1', {
     watchSource: options.watch ?? false,
@@ -611,5 +632,665 @@ describe('bundle server (issue #25)', () => {
     emit('hello', 'bbb');
     expect(seenNoCurrent).toEqual([]);
     close2();
+  });
+});
+
+describe('bundle cache invalidasi exporter (issue #71)', () => {
+  const skyBundle = (gameName: string, skyboxFt?: string) => JSON.stringify({
+    schemaVersion: 1,
+    meta: { gameName, exportedAt: '1970-01-01T00:00:00Z', exporterVersion: 'test' },
+    instances: skyboxFt ? [{
+      id: 'game/lighting/sky', className: 'Sky', name: 'Sky',
+      parentId: 'game/lighting', properties: { SkyboxFt: skyboxFt },
+    }] : [],
+    scripts: [], assets: [], warnings: [],
+  });
+  const sha = (text: string) => createHash('sha256')
+    .update(new TextEncoder().encode(text)).digest('hex');
+
+  it('cache lama tanpa fingerprint exporter: rebuild walau source sama', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+    const sourceDir = join(root, 'games');
+    const cachePlace = join(root, 'cache', 'Desa');
+    mkdirSync(sourceDir, { recursive: true });
+    mkdirSync(cachePlace, { recursive: true });
+    writeFileSync(join(sourceDir, 'Desa.rbxl'), 'v1');
+    // Cache ala exporter lama: Sky tanpa SkyboxFt, meta tanpa
+    // versi/fingerprint exporter, fingerprint source cocok.
+    const oldBundle = skyBundle('Desa-v1');
+    const oldId = sha(oldBundle);
+    writeFileSync(join(cachePlace, `${oldId}.json`), oldBundle);
+    writeFileSync(join(cachePlace, 'latest.json'), JSON.stringify({
+      place: 'Desa', bundleId: oldId, etag: `"${oldId}"`,
+      sourceFingerprint: sha('v1'), bytes: oldBundle.length,
+      gameName: 'Desa-v1', instances: 0, scripts: 0,
+      builtAt: '1970-01-01T00:00:00Z', sourceChangedAt: null,
+    }));
+    const h = await start({
+      root,
+      exporter: async (_input, out) => {
+        writeFileSync(out, skyBundle('Desa-v1', 'rbxassetid://sky-ft'));
+      },
+    });
+    const res = await fetch(`${h.base}/api/bundles/latest?place=Desa`);
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(h.builds()).toBe(1);
+    expect(body).toContain('SkyboxFt');
+    const meta = JSON.parse(new TextDecoder().decode(readFileSync(
+      join(h.cacheDir, 'Desa', 'latest.json'))));
+    expect(meta.exporterFingerprint).toMatch(/^[a-f0-9]{64}$/);
+    expect(meta.exporterVersion).toBe('test');
+    // Request berikutnya: cache baru sah, exporter tidak jalan lagi.
+    const again = await fetch(`${h.base}/api/bundles/latest?place=Desa`);
+    expect(again.status).toBe(200);
+    expect(h.builds()).toBe(1);
+  });
+
+  it('upgrade exporterVersion source sama: rebuild sekali, pin lama tetap dilayani', async () => {
+    const first = await start({
+      exporterVersion: 'exp-1',
+      exporter: async (_input, out) => {
+        writeFileSync(out, skyBundle('Desa-exp1'));
+      },
+    });
+    const v1 = await fetchLatestBundle(first.base, 'Desa');
+    expect(first.builds()).toBe(1);
+    await first.stop();
+
+    // Exporter upgrade, source tidak berubah: bundle lama
+    // tidak boleh terus dilayani sebagai latest.
+    const second = await start({
+      root: first.root,
+      exporterVersion: 'exp-2',
+      exporter: async (_input, out) => {
+        writeFileSync(out, skyBundle('Desa-exp2', 'rbxassetid://sky-ft'));
+      },
+    });
+    const v2 = await fetchLatestBundle(second.base, 'Desa');
+    expect(second.builds()).toBe(1);
+    expect(v2.bundle.meta.gameName).toBe('Desa-exp2');
+    expect(v2.bundleId).not.toBe(v1.bundleId);
+    // Sesi Studio terpaku bundle lama (pin bundleId+source,
+    // jalur save-back) tetap bisa membaca revisi asalnya.
+    const pinned = await fetch(
+      `${second.base}/api/bundles/${v1.bundleId}`
+      + `?place=Desa&source=${sha('v1')}`);
+    expect(pinned.status).toBe(200);
+    expect((await pinned.json()).meta.gameName).toBe('Desa-exp1');
+    await second.stop();
+
+    // Restart exporter sama: cache sah, nol rebuild.
+    const third = await start({
+      root: first.root,
+      exporterVersion: 'exp-2',
+      exporter: async (_input, out) => {
+        writeFileSync(out, skyBundle('Desa-exp2', 'rbxassetid://sky-ft'));
+      },
+    });
+    const cached = await fetchLatestBundle(third.base, 'Desa');
+    expect(cached.bundleId).toBe(v2.bundleId);
+    expect(third.builds()).toBe(0);
+  });
+
+  it('isi export.luau berubah: fingerprint berubah walau versi sama', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+    const exporterPath = join(root, 'export.luau');
+    writeFileSync(exporterPath, '-- exporter v1\n');
+    const first = await start({
+      root, exporterPath, exporterVersion: 'exp-1',
+      exporter: async (_input, out) => {
+        writeFileSync(out, skyBundle('Desa-a'));
+      },
+    });
+    await fetchLatestBundle(first.base, 'Desa');
+    expect(first.builds()).toBe(1);
+    await first.stop();
+
+    // Allowlist exporter berubah (isi file), versi string sama.
+    writeFileSync(exporterPath, '-- exporter v2 allowlist Sky\n');
+    const second = await start({
+      root, exporterPath, exporterVersion: 'exp-1',
+      exporter: async (_input, out) => {
+        writeFileSync(out, skyBundle('Desa-b', 'rbxassetid://sky-ft'));
+      },
+    });
+    const v2 = await fetchLatestBundle(second.base, 'Desa');
+    expect(second.builds()).toBe(1);
+    expect(v2.bundle.meta.gameName).toBe('Desa-b');
+  });
+});
+
+describe('bundle cache fingerprint Lune + race (Sol review #71)', () => {
+  const skyBundle = (gameName: string) => JSON.stringify({
+    schemaVersion: 1,
+    meta: { gameName, exportedAt: '1970-01-01T00:00:00Z', exporterVersion: 'test' },
+    instances: [], scripts: [], assets: [], warnings: [],
+  });
+
+  it('lune non-executable di PATH awal dilewati; isi biner executable di-hash', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+    const bin1 = join(root, 'bin1');
+    const bin2 = join(root, 'bin2');
+    mkdirSync(bin1, { recursive: true });
+    mkdirSync(bin2, { recursive: true });
+    // File lune non-executable lebih awal di PATH: spawn
+    // melewatinya, fingerprint harus mengukur bin2.
+    writeFileSync(join(bin1, 'lune'), 'bukan-executable');
+    chmodSync(join(bin1, 'lune'), 0o644);
+    writeFileSync(join(bin2, 'lune'), 'lune-AAAA');
+    chmodSync(join(bin2, 'lune'), 0o755);
+    const when = new Date('2026-01-01T00:00:00Z');
+    utimesSync(join(bin2, 'lune'), when, when);
+    const statA = statSync(join(bin2, 'lune'));
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin1}:${bin2}`;
+    try {
+      const first = await start({
+        root, lunePath: 'lune',
+        exporter: async (_input, out) => {
+          writeFileSync(out, skyBundle('Desa-lune-a'));
+        },
+      });
+      await fetchLatestBundle(first.base, 'Desa');
+      expect(first.builds()).toBe(1);
+      await first.stop();
+      // Upgrade biner executable: ukuran + mtime sama persis,
+      // isi beda. Hash isi wajib mendeteksi.
+      writeFileSync(join(bin2, 'lune'), 'lune-BBBB');
+      chmodSync(join(bin2, 'lune'), 0o755);
+      utimesSync(join(bin2, 'lune'), when, when);
+      const statB = statSync(join(bin2, 'lune'));
+      expect(statB.size).toBe(statA.size);
+      expect(statB.mtimeMs).toBe(statA.mtimeMs);
+      const second = await start({
+        root, lunePath: 'lune',
+        exporter: async (_input, out) => {
+          writeFileSync(out, skyBundle('Desa-lune-b'));
+        },
+      });
+      const v2 = await fetchLatestBundle(second.base, 'Desa');
+      expect(second.builds()).toBe(1);
+      expect(v2.bundle.meta.gameName).toBe('Desa-lune-b');
+    } finally {
+      process.env.PATH = oldPath;
+    }
+  });
+
+  it('exporter berubah di tengah build: snapshot immutable yang jalan', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+    const exporterPath = join(root, 'export.luau');
+    writeFileSync(exporterPath, '-- exporter A\n');
+    const h = await start({
+      root, exporterPath,
+      exporter: async (_input, out, opts) => {
+        // Deploy B di tengah build: artefak yang dijalankan
+        // adalah snapshot A, bukan file yang baru berubah.
+        writeFileSync(exporterPath, '-- exporter B\n');
+        const snapshot = new TextDecoder().decode(readFileSync(
+          (opts as { exporterSnapshotPath: string })
+            .exporterSnapshotPath));
+        writeFileSync(out, skyBundle(
+          snapshot.includes('exporter A')
+            ? 'Desa-dari-A' : 'Desa-dari-B'));
+        // Rollback ke A sebelum validasi latest berikutnya:
+        // output A + fingerprint A konsisten, tanpa rebuild.
+        writeFileSync(exporterPath, '-- exporter A\n');
+      },
+    });
+    const first = await fetchLatestBundle(h.base, 'Desa');
+    expect(first.bundle.meta.gameName).toBe('Desa-dari-A');
+    const second = await fetchLatestBundle(h.base, 'Desa');
+    expect(second.bundleId).toBe(first.bundleId);
+    expect(h.builds()).toBe(1);
+  });
+
+  it('dua latest paralel sesudah upgrade exporter: satu build, respons konsisten', async () => {
+    const first = await start({
+      exporterVersion: 'exp-1',
+      exporter: async (_input, out) => {
+        writeFileSync(out, skyBundle('Desa-par1'));
+      },
+    });
+    await fetchLatestBundle(first.base, 'Desa');
+    await first.stop();
+    const second = await start({
+      root: first.root, exporterVersion: 'exp-2',
+      exporter: async (_input, out) => {
+        await new Promise((r) => setTimeout(r, 50));
+        writeFileSync(out, skyBundle('Desa-par2'));
+      },
+    });
+    const [a, b] = await Promise.all([
+      fetchLatestBundle(second.base, 'Desa'),
+      fetchLatestBundle(second.base, 'Desa'),
+    ]);
+    expect(second.builds()).toBe(1);
+    expect(a.bundleId).toBe(b.bundleId);
+    expect(a.bundle.meta.gameName).toBe('Desa-par2');
+  });
+});
+
+describe('bundle cache PATH segmen kosong (Sol loop2 #71)', () => {
+  it('PATH=:/opt/bin mengukur ./lune dari direktori kerja', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+    const bin2 = join(root, 'bin2');
+    mkdirSync(bin2, { recursive: true });
+    writeFileSync(join(root, 'lune'), 'lune-AAAA');
+    chmodSync(join(root, 'lune'), 0o755);
+    writeFileSync(join(bin2, 'lune'), 'lune-XXXX');
+    chmodSync(join(bin2, 'lune'), 0o755);
+    const oldPath = process.env.PATH;
+    const oldCwd = process.cwd();
+    process.env.PATH = `:${bin2}`;
+    process.chdir(root);
+    try {
+      const skyBundle = (gameName: string) => JSON.stringify({
+        schemaVersion: 1,
+        meta: { gameName, exportedAt: '1970-01-01T00:00:00Z', exporterVersion: 'test' },
+        instances: [], scripts: [], assets: [], warnings: [],
+      });
+      const first = await start({
+        root, lunePath: 'lune',
+        exporter: async (_input, out) => {
+          writeFileSync(out, skyBundle('Desa-cwd-a'));
+        },
+      });
+      await fetchLatestBundle(first.base, 'Desa');
+      expect(first.builds()).toBe(1);
+      await first.stop();
+      // Upgrade ./lune (yang dipilih spawn): rebuild wajib.
+      writeFileSync(join(root, 'lune'), 'lune-BBBB');
+      chmodSync(join(root, 'lune'), 0o755);
+      const second = await start({
+        root, lunePath: 'lune',
+        exporter: async (_input, out) => {
+          writeFileSync(out, skyBundle('Desa-cwd-b'));
+        },
+      });
+      const v2 = await fetchLatestBundle(second.base, 'Desa');
+      expect(second.builds()).toBe(1);
+      expect(v2.bundle.meta.gameName).toBe('Desa-cwd-b');
+    } finally {
+      process.env.PATH = oldPath;
+      process.chdir(oldCwd);
+    }
+  });
+});
+
+describe('exporter default snapshot Lune (Sol loop3 #71)', () => {
+  const stubLune = (gameName: string) => [
+    '#!/bin/sh',
+    `cat > "$5" <<'JSON'`,
+    JSON.stringify({
+      schemaVersion: 1,
+      meta: { gameName, exportedAt: '1970-01-01T00:00:00Z', exporterVersion: 'stub' },
+      instances: [], scripts: [], assets: [], warnings: [],
+    }),
+    'JSON',
+    '',
+  ].join('\n');
+
+  it('symlink relatif Lune: snapshot copy tetap spawn biner yang benar', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+    mkdirSync(join(root, 'bin'), { recursive: true });
+    mkdirSync(join(root, 'lib'), { recursive: true });
+    writeFileSync(join(root, 'lib', 'lune'), stubLune('Desa-symlink'));
+    chmodSync(join(root, 'lib', 'lune'), 0o755);
+    symlinkSync('../lib/lune', join(root, 'bin', 'lune'));
+    const h = await start({
+      root, defaultExporter: true,
+      lunePath: join(root, 'bin', 'lune'),
+    });
+    const bundle = await fetchLatestBundle(h.base, 'Desa');
+    expect(bundle.bundle.meta.gameName).toBe('Desa-symlink');
+  });
+
+  it.skipIf(existsSync('/usr/bin/lune') || existsSync('/bin/lune'))(
+    'PATH unset tanpa Lune bawaan: build gagal, bukan spawn command hidup',
+    async () => {
+      const oldPath = process.env.PATH;
+      delete process.env.PATH;
+      try {
+        const h = await start({ defaultExporter: true, lunePath: 'lune' });
+        const res = await fetch(`${h.base}/api/bundles/latest?place=Desa`);
+        expect(res.status).toBe(502);
+        expect((await res.json()).error).toBe('exporter-snapshot-failed');
+      } finally {
+        process.env.PATH = oldPath;
+      }
+    });
+});
+
+describe('snapshot exporter tmp privat + file hilang (Sol loop4 #71)', () => {
+  it('export.luau hilang + exporter default: 502 sebelum spawn Lune', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+    const marker = join(root, 'lune-ran');
+    writeFileSync(join(root, 'lune'), [
+      '#!/bin/sh', `touch "${marker}"`, '',
+    ].join('\n'));
+    chmodSync(join(root, 'lune'), 0o755);
+    const h = await start({
+      root, defaultExporter: true,
+      lunePath: join(root, 'lune'),
+      exporterPath: join(root, 'tidak-ada.luau'),
+    });
+    const res = await fetch(`${h.base}/api/bundles/latest?place=Desa`);
+    expect(res.status).toBe(502);
+    expect((await res.json()).error).toBe('exporter-snapshot-failed');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('snapshot tidak tinggal di direktori cache (noexec-safe)', async () => {
+    let snapshotPath: string | null = null;
+    const h = await start({
+      exporter: async (_input, out, opts) => {
+        snapshotPath = opts?.exporterSnapshotPath ?? null;
+        writeFileSync(out, JSON.stringify({
+          schemaVersion: 1,
+          meta: { gameName: 'Desa', exportedAt: '1970-01-01T00:00:00Z', exporterVersion: 'test' },
+          instances: [], scripts: [], assets: [], warnings: [],
+        }));
+      },
+    });
+    await fetchLatestBundle(h.base, 'Desa');
+    expect(snapshotPath).not.toBeNull();
+    expect(snapshotPath!.startsWith(h.cacheDir)).toBe(false);
+  });
+});
+
+describe('exporter dua file + snapshot dir konfigurable (Sol loop5 #71)', () => {
+  it('require relatif helper ikut snapshot+fingerprint; helper berubah rebuild', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+    const exporterDir = join(root, 'exporter');
+    const snapshotBase = join(root, 'snapshots');
+    mkdirSync(exporterDir, { recursive: true });
+    mkdirSync(snapshotBase, { recursive: true });
+    writeFileSync(join(exporterDir, 'export.luau'),
+      'local helper = require("./helper")\nreturn helper\n');
+    writeFileSync(join(exporterDir, 'helper.luau'), '-- marker-A\n');
+    // Stub Lune membaca helper di sebelah snapshot script.
+    writeFileSync(join(root, 'lune'), [
+      '#!/bin/sh',
+      'helper="$(dirname "$2")/helper.luau"',
+      'if grep -q marker-A "$helper"; then name=Desa-helper-A; else name=Desa-helper-B; fi',
+      `cat > "$5" <<JSON`,
+      '{"schemaVersion":1,"meta":{"gameName":"$name","exportedAt":"1970-01-01T00:00:00Z","exporterVersion":"stub"},"instances":[],"scripts":[],"assets":[],"warnings":[]}',
+      'JSON',
+      '',
+    ].join('\n'));
+    chmodSync(join(root, 'lune'), 0o755);
+    const startDefault = () => start({
+      root, defaultExporter: true,
+      lunePath: join(root, 'lune'),
+      exporterPath: join(exporterDir, 'export.luau'),
+      exporterSnapshotDir: snapshotBase,
+    });
+    const first = await startDefault();
+    const v1 = await fetchLatestBundle(first.base, 'Desa');
+    expect(v1.bundle.meta.gameName).toBe('Desa-helper-A');
+    await first.stop();
+    // Helper berubah, entrypoint+source sama: cache invalid.
+    writeFileSync(join(exporterDir, 'helper.luau'), '-- marker-B\n');
+    const second = await startDefault();
+    const v2 = await fetchLatestBundle(second.base, 'Desa');
+    expect(v2.bundle.meta.gameName).toBe('Desa-helper-B');
+    expect(v2.bundleId).not.toBe(v1.bundleId);
+  });
+});
+
+describe('scanner require + wrapper Lune (Sol loop6 #71)', () => {
+  it('require ("./helper") dikenali, require di komentar diabaikan', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+    const exporterDir = join(root, 'exporter');
+    mkdirSync(exporterDir, { recursive: true });
+    writeFileSync(join(exporterDir, 'export.luau'), [
+      '-- require("./old-helper") sudah tidak dipakai',
+      '--[[ require("./block-helper") ]]',
+      'local helper = require ("./helper")',
+      'return helper',
+      '',
+    ].join('\n'));
+    writeFileSync(join(exporterDir, 'helper.luau'), '-- marker-A\n');
+    writeFileSync(join(root, 'lune'), [
+      '#!/bin/sh',
+      'helper="$(dirname "$2")/helper.luau"',
+      'grep -q marker-A "$helper" || exit 3',
+      `cat > "$5" <<'JSON'`,
+      JSON.stringify({
+        schemaVersion: 1,
+        meta: { gameName: 'Desa-helper', exportedAt: '1970-01-01T00:00:00Z', exporterVersion: 'stub' },
+        instances: [], scripts: [], assets: [], warnings: [],
+      }),
+      'JSON', '',
+    ].join('\n'));
+    chmodSync(join(root, 'lune'), 0o755);
+    const h = await start({
+      root, defaultExporter: true,
+      lunePath: join(root, 'lune'),
+      exporterPath: join(exporterDir, 'export.luau'),
+    });
+    const bundle = await fetchLatestBundle(h.base, 'Desa');
+    expect(bundle.bundle.meta.gameName).toBe('Desa-helper');
+  });
+
+  it('wrapper Lune + lune-real pendamping ikut snapshot', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+    const bin = join(root, 'bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, 'lune'), [
+      '#!/bin/sh',
+      'exec "$(dirname "$0")/lune-real" "$@"',
+      '',
+    ].join('\n'));
+    chmodSync(join(bin, 'lune'), 0o755);
+    writeFileSync(join(bin, 'lune-real'), [
+      '#!/bin/sh',
+      `cat > "$5" <<'JSON'`,
+      JSON.stringify({
+        schemaVersion: 1,
+        meta: { gameName: 'Desa-wrapper', exportedAt: '1970-01-01T00:00:00Z', exporterVersion: 'stub' },
+        instances: [], scripts: [], assets: [], warnings: [],
+      }),
+      'JSON', '',
+    ].join('\n'));
+    chmodSync(join(bin, 'lune-real'), 0o755);
+    const h = await start({
+      root, defaultExporter: true, lunePath: join(bin, 'lune'),
+    });
+    const bundle = await fetchLatestBundle(h.base, 'Desa');
+    expect(bundle.bundle.meta.gameName).toBe('Desa-wrapper');
+  });
+});
+
+describe('tokenizer require + wrapper cache self-invalidasi (Sol loop7)', () => {
+  it('string require bukan dependensi; komentar blok berlevel diabaikan', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+    const exporterDir = join(root, 'exporter');
+    mkdirSync(exporterDir, { recursive: true });
+    writeFileSync(join(exporterDir, 'export.luau'), [
+      '--[=[ require("./block-helper") ]=]',
+      `local example = 'require("./retired")'`,
+      'local helper = require ("./helper")',
+      'return helper',
+      '',
+    ].join('\n'));
+    writeFileSync(join(exporterDir, 'helper.luau'), '-- marker-A\n');
+    writeFileSync(join(root, 'lune'), [
+      '#!/bin/sh',
+      `cat > "$5" <<'JSON'`,
+      JSON.stringify({
+        schemaVersion: 1,
+        meta: { gameName: 'Desa-token', exportedAt: '1970-01-01T00:00:00Z', exporterVersion: 'stub' },
+        instances: [], scripts: [], assets: [], warnings: [],
+      }),
+      'JSON', '',
+    ].join('\n'));
+    chmodSync(join(root, 'lune'), 0o755);
+    const h = await start({
+      root, defaultExporter: true,
+      lunePath: join(root, 'lune'),
+      exporterPath: join(exporterDir, 'export.luau'),
+    });
+    const bundle = await fetchLatestBundle(h.base, 'Desa');
+    expect(bundle.bundle.meta.gameName).toBe('Desa-token');
+  });
+
+  it('cache di bawah direktori wrapper tidak menginvalidasi dirinya', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+    const counterDir = mkdtempSync(join(tmpdir(), 'roplay-counter-'));
+    const counter = join(counterDir, 'count');
+    writeFileSync(counter, '');
+    // Wrapper di root harness: cache (root/cache) dan source
+    // (root/games) berada di bawah direktori wrapper.
+    writeFileSync(join(root, 'lune'), [
+      '#!/bin/sh',
+      'exec "$(dirname "$0")/lune-real" "$@"',
+      '',
+    ].join('\n'));
+    chmodSync(join(root, 'lune'), 0o755);
+    const luneReal = (marker: string) => [
+      '#!/bin/sh',
+      `echo x >> "${counter}"`,
+      `cat > "$5" <<'JSON'`,
+      JSON.stringify({
+        schemaVersion: 1,
+        meta: { gameName: `Desa-${marker}`, exportedAt: '1970-01-01T00:00:00Z', exporterVersion: 'stub' },
+        instances: [], scripts: [], assets: [], warnings: [],
+      }),
+      'JSON', '',
+    ].join('\n');
+    writeFileSync(join(root, 'lune-real'), luneReal('A'));
+    chmodSync(join(root, 'lune-real'), 0o755);
+    const h = await start({
+      root, defaultExporter: true, lunePath: join(root, 'lune'),
+    });
+    const builds = () => new TextDecoder()
+      .decode(readFileSync(counter)).split('\n').filter(Boolean).length;
+    const first = await fetchLatestBundle(h.base, 'Desa');
+    expect(first.bundle.meta.gameName).toBe('Desa-A');
+    const second = await fetchLatestBundle(h.base, 'Desa');
+    expect(second.bundleId).toBe(first.bundleId);
+    expect(builds()).toBe(1);
+    writeFileSync(join(root, 'lune-real'), luneReal('B'));
+    chmodSync(join(root, 'lune-real'), 0o755);
+    const third = await fetchLatestBundle(h.base, 'Desa');
+    expect(third.bundle.meta.gameName).toBe('Desa-B');
+    expect(builds()).toBe(2);
+    rmSync(counterDir, { recursive: true, force: true });
+  });
+});
+
+describe('method require + wrapper di sourceDir (Sol loop8)', () => {
+  it('hooks.require bukan dependensi; wrapper di sourceDir tetap snapshot', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+    const exporterDir = join(root, 'exporter');
+    mkdirSync(exporterDir, { recursive: true });
+    writeFileSync(join(exporterDir, 'export.luau'), [
+      'local hooks = {}',
+      'hooks.require("./retired")',
+      'local helper = require("./helper")',
+      'return helper',
+      '',
+    ].join('\n'));
+    writeFileSync(join(exporterDir, 'helper.luau'), '-- marker-A\n');
+    // Wrapper + lune-real tinggal di sourceDir (root/games).
+    const games = join(root, 'games');
+    mkdirSync(games, { recursive: true });
+    writeFileSync(join(games, 'lune'), [
+      '#!/bin/sh', 'exec "$(dirname "$0")/lune-real" "$@"', '',
+    ].join('\n'));
+    chmodSync(join(games, 'lune'), 0o755);
+    writeFileSync(join(games, 'lune-real'), [
+      '#!/bin/sh',
+      'helper="$(dirname "$2")/helper.luau"',
+      'grep -q marker-A "$helper" || exit 3',
+      `cat > "$5" <<'JSON'`,
+      JSON.stringify({
+        schemaVersion: 1,
+        meta: { gameName: 'Desa-method', exportedAt: '1970-01-01T00:00:00Z', exporterVersion: 'stub' },
+        instances: [], scripts: [], assets: [], warnings: [],
+      }),
+      'JSON', '',
+    ].join('\n'));
+    chmodSync(join(games, 'lune-real'), 0o755);
+    const h = await start({
+      root, defaultExporter: true,
+      lunePath: join(games, 'lune'),
+      exporterPath: join(exporterDir, 'export.luau'),
+    });
+    const first = await fetchLatestBundle(h.base, 'Desa');
+    expect(first.bundle.meta.gameName).toBe('Desa-method');
+    const second = await fetchLatestBundle(h.base, 'Desa');
+    expect(second.bundleId).toBe(first.bundleId);
+  });
+});
+
+describe('snapshot di bawah wrapper + operator concat (Sol loop9)', () => {
+  it('snapshot-dir di bawah wrapper tidak menginvalidasi cache sendiri', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+    const counterDir = mkdtempSync(join(tmpdir(), 'roplay-counter-'));
+    const counter = join(counterDir, 'count');
+    writeFileSync(counter, '');
+    writeFileSync(join(root, 'lune'), [
+      '#!/bin/sh', 'exec "$(dirname "$0")/lune-real" "$@"', '',
+    ].join('\n'));
+    chmodSync(join(root, 'lune'), 0o755);
+    writeFileSync(join(root, 'lune-real'), [
+      '#!/bin/sh',
+      `echo x >> "${counter}"`,
+      `cat > "$5" <<'JSON'`,
+      JSON.stringify({
+        schemaVersion: 1,
+        meta: { gameName: 'Desa-snap', exportedAt: '1970-01-01T00:00:00Z', exporterVersion: 'stub' },
+        instances: [], scripts: [], assets: [], warnings: [],
+      }),
+      'JSON', '',
+    ].join('\n'));
+    chmodSync(join(root, 'lune-real'), 0o755);
+    const snapshotBase = join(root, 'snapshots');
+    mkdirSync(snapshotBase, { recursive: true });
+    const h = await start({
+      root, defaultExporter: true, lunePath: join(root, 'lune'),
+      exporterSnapshotDir: snapshotBase,
+    });
+    const builds = () => new TextDecoder()
+      .decode(readFileSync(counter)).split('\n').filter(Boolean).length;
+    const first = await fetchLatestBundle(h.base, 'Desa');
+    const second = await fetchLatestBundle(h.base, 'Desa');
+    expect(second.bundleId).toBe(first.bundleId);
+    expect(builds()).toBe(1);
+    rmSync(counterDir, { recursive: true, force: true });
+  });
+
+  it('"prefix" .. require("./helper") tetap dependensi nyata', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+    const exporterDir = join(root, 'exporter');
+    mkdirSync(exporterDir, { recursive: true });
+    writeFileSync(join(exporterDir, 'export.luau'), [
+      'local label = "prefix" .. require("./helper")',
+      'return label',
+      '',
+    ].join('\n'));
+    writeFileSync(join(exporterDir, 'helper.luau'), '-- marker-A\n');
+    writeFileSync(join(root, 'lune'), [
+      '#!/bin/sh',
+      'grep -q marker-A "$(dirname "$2")/helper.luau" || exit 3',
+      `cat > "$5" <<'JSON'`,
+      JSON.stringify({
+        schemaVersion: 1,
+        meta: { gameName: 'Desa-concat', exportedAt: '1970-01-01T00:00:00Z', exporterVersion: 'stub' },
+        instances: [], scripts: [], assets: [], warnings: [],
+      }),
+      'JSON', '',
+    ].join('\n'));
+    chmodSync(join(root, 'lune'), 0o755);
+    const h = await start({
+      root, defaultExporter: true,
+      lunePath: join(root, 'lune'),
+      exporterPath: join(exporterDir, 'export.luau'),
+    });
+    const bundle = await fetchLatestBundle(h.base, 'Desa');
+    expect(bundle.bundle.meta.gameName).toBe('Desa-concat');
   });
 });

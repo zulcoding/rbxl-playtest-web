@@ -5,6 +5,9 @@ export interface BundleMeta {
   etag: string;
   bytes: number;
   sourceFingerprint?: string;
+  exporterFingerprint?: string;
+  exporterVersion?: string | null;
+  exporterSnapshotDir?: string | null;
   gameName: string;
   instances: number;
   scripts: number;
@@ -19,7 +22,13 @@ export interface BundleServerOptions {
   maxBundleBytes?: number;
   buildTimeoutMs?: number;
   watchDebounceMs?: number;
-  exporter?: ((inputPath: string, tmpOutPath: string) => Promise<void>) | null;
+  exporter?: ((
+    inputPath: string, tmpOutPath: string,
+    opts?: {
+      exporterSnapshotPath: string | null;
+      luneSnapshotPath: string | null;
+    },
+  ) => Promise<void>) | null;
   lunePath?: string;
   rojoPath?: string;
   saveBackRunner?: ((
@@ -35,6 +44,8 @@ export interface BundleServerOptions {
   ) => Promise<{ bytes: Uint8Array; report: Record<string, unknown> }>) | null;
   maxSaveBackBodyBytes?: number;
   exporterPath?: string;
+  exporterVersion?: string | null;
+  exporterSnapshotDir?: string | null;
   logger?: (line: string) => void;
 }
 

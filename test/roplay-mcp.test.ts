@@ -1217,3 +1217,533 @@ describe('RoPlay MCP cold boot cleanup + CDP retry (Dot PR#50)', () => {
     }
   });
 });
+
+describe('RoPlay MCP bundle-server timeout + body cap (issue #69)', () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; });
+
+  function serverService(captureTimeoutMs = 60) {
+    const svc = new RoPlayMcpService({
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp', captureTimeoutMs,
+    });
+    services.push(svc);
+    return svc;
+  }
+  const healthOk = () => new Response(
+    JSON.stringify({ ok: true, places: ['Demo'] }),
+    { status: 200, headers: { 'content-type': 'application/json' } });
+  const bundleOk = () => new Response(JSON.stringify({
+    schemaVersion: 1,
+    meta: { gameName: 'Demo', exporterVersion: 'test' },
+    instances: [], scripts: [], assets: [], warnings: [],
+  }), {
+    status: 200,
+    headers: { 'x-bundle-id': 'abc', 'x-source-sha256': 'def' },
+  });
+
+  it('health server hang: timeout bounded, signal ter-abort', async () => {
+    let signal: AbortSignal | undefined;
+    globalThis.fetch = ((_url: string, init?: { signal?: AbortSignal }) => {
+      signal = init?.signal;
+      return new Promise(() => {}); // tidak pernah settle
+    }) as never;
+    const svc = serverService(300);
+    const started = Date.now();
+    const result = await svc.callTool('health', {});
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(result.structuredContent.places).toEqual([]);
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal!.aborted).toBe(true);
+  });
+
+  it('capture: download bundle hang di dalam budget capture', async () => {
+    let bundleSignal: AbortSignal | undefined;
+    globalThis.fetch = ((url: string, init?: { signal?: AbortSignal }) => {
+      if (url.includes('/api/health')) return Promise.resolve(healthOk());
+      bundleSignal = init?.signal;
+      return new Promise(() => {});
+    }) as never;
+    const svc = serverService(300);
+    const started = Date.now();
+    await expect(svc.callTool('capture', { place: 'Demo' }))
+      .rejects.toThrow(/timeout/);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(bundleSignal).toBeInstanceOf(AbortSignal);
+    expect(bundleSignal!.aborted).toBe(true);
+  });
+
+  it('body bundle slow-loris: deadline memutus stream', async () => {
+    let cancelled = false;
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) return Promise.resolve(healthOk());
+      const stream = new ReadableStream({
+        pull() { /* tidak pernah enqueue/close: slow-loris */ },
+        cancel() { cancelled = true; },
+      });
+      return Promise.resolve(new Response(stream, { status: 200 }));
+    }) as never;
+    const svc = serverService(300);
+    const started = Date.now();
+    await expect(svc.callTool('get_context', { place: 'Demo' }))
+      .rejects.toThrow(/timeout/);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(cancelled).toBe(true);
+  });
+
+  it('body bundle melebihi 64MiB: stream diputus di cap, bukan dibuffer penuh', async () => {
+    let pulls = 0;
+    let cancelled = false;
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) return Promise.resolve(healthOk());
+      const stream = new ReadableStream({
+        pull(controller) {
+          pulls++;
+          // 16MiB per chunk tanpa content-length: cap harus
+          // memutus sesudah chunk ke-5 (80MiB > 64MiB).
+          controller.enqueue(new Uint8Array(16 * 1024 * 1024));
+        },
+        cancel() { cancelled = true; },
+      });
+      return Promise.resolve(new Response(stream, { status: 200 }));
+    }) as never;
+    const svc = serverService(5_000);
+    await expect(svc.callTool('get_context', { place: 'Demo' }))
+      .rejects.toThrow(/64MiB/);
+    expect(cancelled).toBe(true);
+    expect(pulls).toBeLessThanOrEqual(6);
+  });
+
+  it('content-length melebihi cap ditolak sebelum body dibaca', async () => {
+    let pulls = 0;
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) return Promise.resolve(healthOk());
+      const stream = new ReadableStream({
+        pull(controller) {
+          pulls++;
+          controller.enqueue(new Uint8Array(1024));
+        },
+      });
+      return Promise.resolve(new Response(stream, {
+        status: 200,
+        headers: { 'content-length': String(65 * 1024 * 1024) },
+      }));
+    }) as never;
+    const svc = serverService(5_000);
+    await expect(svc.callTool('get_context', { place: 'Demo' }))
+      .rejects.toThrow(/64MiB/);
+    expect(pulls).toBeLessThanOrEqual(1);
+  });
+
+  it('bundle server sehat tetap jalan (signal terpasang)', async () => {
+    const signals: unknown[] = [];
+    globalThis.fetch = ((url: string, init?: { signal?: unknown }) => {
+      signals.push(init?.signal);
+      return Promise.resolve(
+        url.includes('/api/health') ? healthOk() : bundleOk());
+    }) as never;
+    const svc = serverService(5_000);
+    const result = await svc.callTool('get_context', { place: 'Demo' });
+    expect(result.structuredContent.place).toBe('Demo');
+    expect(result.structuredContent.bundleId).toBe('abc');
+    expect(signals.length).toBeGreaterThan(0);
+    expect(signals.every((s) => s instanceof AbortSignal)).toBe(true);
+  });
+});
+
+describe('RoPlay MCP budget gabungan + lokal/remote (Sol review #69)', () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; });
+  const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const healthOk = () => new Response(
+    JSON.stringify({ ok: true, places: ['Demo'] }),
+    { status: 200, headers: { 'content-type': 'application/json' } });
+  const bundleOk = () => new Response(JSON.stringify({
+    schemaVersion: 1,
+    meta: { gameName: 'Demo', exporterVersion: 'test' },
+    instances: [], scripts: [], assets: [], warnings: [],
+  }), { status: 200, headers: { 'x-bundle-id': 'abc' } });
+
+  it('health+download menghabiskan budget: pool menerima deadline awal', async () => {
+    globalThis.fetch = (async (url: string) => {
+      await delay(100);
+      return url.includes('/api/health') ? healthOk() : bundleOk();
+    }) as never;
+    const svc = new RoPlayMcpService({
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp', outputDir: '/tmp/roplay-mcp-test-out',
+      captureTimeoutMs: 300,
+    });
+    services.push(svc);
+    let poolDeadline: number | null = null;
+    let poolAt = 0;
+    (svc.pool as unknown as { capture: unknown }).capture =
+      async (_p: string, _r: unknown, _s: unknown, deadline: number) => {
+        poolDeadline = deadline;
+        poolAt = Date.now();
+        return {
+          bytes: NodeBuffer.from('webp', 'utf8'), camera: {}, overlap: {},
+          errors: {}, coldBootMs: 0, captureMs: 1,
+        };
+      };
+    const started = Date.now();
+    // normalizeShot butuh kamera eksplisit untuk bundle kosong.
+    await svc.callTool('capture', {
+      place: 'Demo', camera: [0, 5, 10], lookAt: [0, 0, 0],
+    }).catch(() => null);
+    expect(poolDeadline).not.toBeNull();
+    // Deadline pool = awal operasi + 300, bukan poolAt + 300:
+    // sisa budget saat pool dipanggil jauh di bawah 300.
+    expect(poolDeadline! - started).toBeLessThanOrEqual(320);
+    expect(poolDeadline! - poolAt).toBeLessThan(200);
+  });
+
+  it('health menghabiskan budget: download tidak dimulai', async () => {
+    let bundleFetches = 0;
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) return new Promise(() => {});
+      bundleFetches++;
+      return Promise.resolve(bundleOk());
+    }) as never;
+    const svc = new RoPlayMcpService({
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp', captureTimeoutMs: 300,
+    });
+    services.push(svc);
+    await expect(svc.callTool('capture', { place: 'Demo' }))
+      .rejects.toThrow(/timeout/);
+    expect(bundleFetches).toBe(0);
+  });
+
+  it('place lokal tetap jalan saat discovery remote hang; places malformed ditolak', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-mcp-local-'));
+    roots.push(root);
+    writeFileSync(join(root, 'Local.json'), JSON.stringify({
+      schemaVersion: 1,
+      meta: { gameName: 'Local', exporterVersion: 'test' },
+      instances: [], scripts: [], assets: [], warnings: [],
+    }));
+    globalThis.fetch = (() => new Promise(() => {})) as never;
+    const svc = new RoPlayMcpService({
+      bundleDir: root,
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp', captureTimeoutMs: 300,
+    });
+    services.push(svc);
+    const ctx = await svc.callTool('get_context', { place: 'Local' });
+    expect(ctx.structuredContent.place).toBe('Local');
+    const health = await svc.callTool('health', {});
+    expect(health.structuredContent.places).toContain('Local');
+
+    // places bukan array string: tidak diiterasi per karakter.
+    globalThis.fetch = (() => Promise.resolve(new Response(
+      JSON.stringify({ ok: true, places: 'Demo' }),
+      { status: 200 }))) as never;
+    const svc2 = new RoPlayMcpService({
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp', captureTimeoutMs: 300,
+    });
+    services.push(svc2);
+    const health2 = await svc2.callTool('health', {});
+    expect(health2.structuredContent.places).toEqual([]);
+  });
+});
+
+describe('RoPlay MCP capture lokal + discovery sekali (Sol loop2)', () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; });
+  const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('capture place lokal: remote hang tidak menghabiskan budget render', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-mcp-local-'));
+    roots.push(root);
+    writeFileSync(join(root, 'Local.json'), JSON.stringify({
+      schemaVersion: 1,
+      meta: { gameName: 'Local', exporterVersion: 'test' },
+      instances: [], scripts: [], assets: [], warnings: [],
+    }));
+    let healthFetches = 0;
+    globalThis.fetch = (() => {
+      healthFetches++;
+      return new Promise(() => {});
+    }) as never;
+    const svc = new RoPlayMcpService({
+      bundleDir: root,
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp', outputDir: '/tmp/roplay-mcp-test-out',
+      captureTimeoutMs: 300,
+    });
+    services.push(svc);
+    let poolDeadline: number | null = null;
+    let poolAt = 0;
+    (svc.pool as unknown as { capture: unknown }).capture =
+      async (_p: string, _r: unknown, _s: unknown, deadline: number) => {
+        poolDeadline = deadline;
+        poolAt = Date.now();
+        return {
+          bytes: NodeBuffer.from('webp', 'utf8'), camera: {},
+          overlap: {}, errors: {}, coldBootMs: 0, captureMs: 1,
+        };
+      };
+    await svc.callTool('capture', {
+      place: 'Local', camera: [0, 5, 10], lookAt: [0, 0, 0],
+    }).catch(() => null);
+    expect(healthFetches).toBe(0);
+    expect(poolDeadline).not.toBeNull();
+    expect(poolDeadline! - poolAt).toBeGreaterThan(200);
+  });
+
+  it('get_context tanpa place: satu health discovery dalam satu budget', async () => {
+    let healthFetches = 0;
+    globalThis.fetch = (async (url: string) => {
+      await delay(100);
+      if (url.includes('/api/health')) {
+        healthFetches++;
+        return new Response(
+          JSON.stringify({ ok: true, places: ['Demo'] }),
+          { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        schemaVersion: 1,
+        meta: { gameName: 'Demo', exporterVersion: 'test' },
+        instances: [], scripts: [], assets: [], warnings: [],
+      }), { status: 200, headers: { 'x-bundle-id': 'abc' } });
+    }) as never;
+    const svc = new RoPlayMcpService({
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp', captureTimeoutMs: 300,
+    });
+    services.push(svc);
+    const result = await svc.callTool('get_context', {});
+    expect(result.structuredContent.place).toBe('Demo');
+    expect(healthFetches).toBe(1);
+  });
+});
+
+describe('RoPlay MCP source-only timeout (Sol loop3 #69)', () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; });
+  it('capture source-only + health hang: error timeout, bukan konfigurasi', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-mcp-source-'));
+    roots.push(root);
+    writeFileSync(join(root, 'Demo.rbxl'), 'v1');
+    globalThis.fetch = (() => new Promise(() => {})) as never;
+    const svc = new RoPlayMcpService({
+      sourceDir: root,
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp', captureTimeoutMs: 300,
+    });
+    services.push(svc);
+    await expect(svc.callTool('capture', { place: 'Demo' }))
+      .rejects.toThrow(/timeout/);
+  });
+});
+
+describe('RoPlay MCP get_context source-only timeout (Sol loop4 #69)', () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; });
+  it('get_context tanpa place + source-only + health hang: timeout', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-mcp-source-'));
+    roots.push(root);
+    writeFileSync(join(root, 'Demo.rbxl'), 'v1');
+    globalThis.fetch = (() => new Promise(() => {})) as never;
+    const svc = new RoPlayMcpService({
+      sourceDir: root,
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp', captureTimeoutMs: 300,
+    });
+    services.push(svc);
+    await expect(svc.callTool('get_context', {}))
+      .rejects.toThrow(/timeout/);
+  });
+});
+
+describe('RoPlay MCP presedensi lokal vs remote (Sol loop5 #69)', () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; });
+  it('get_context{} dan capture membaca revisi lokal yang sama', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-mcp-local-'));
+    roots.push(root);
+    writeFileSync(join(root, 'Demo.json'), JSON.stringify({
+      schemaVersion: 1,
+      meta: { gameName: 'Demo', exporterVersion: 'local-A' },
+      instances: [], scripts: [], assets: [], warnings: [],
+    }));
+    globalThis.fetch = ((url: string) => Promise.resolve(
+      url.includes('/api/health')
+        ? new Response(JSON.stringify({ ok: true, places: ['Demo'] }),
+          { status: 200 })
+        : new Response(JSON.stringify({
+          schemaVersion: 1,
+          meta: { gameName: 'Demo', exporterVersion: 'remote-B' },
+          instances: [], scripts: [], assets: [], warnings: [],
+        }), { status: 200, headers: { 'x-bundle-id': 'remote-b' } }),
+    )) as never;
+    const svc = new RoPlayMcpService({
+      bundleDir: root,
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp', outputDir: '/tmp/roplay-mcp-test-out',
+      captureTimeoutMs: 5_000,
+    });
+    services.push(svc);
+    const ctx = await svc.callTool('get_context', {});
+    expect(ctx.structuredContent.source).not.toBe('bundle-server');
+    expect(ctx.structuredContent.bundleId).not.toBe('remote-b');
+    let captureHash: string | null = null;
+    (svc.pool as unknown as { capture: unknown }).capture =
+      async (_p: string, record: { hash: string }) => {
+        captureHash = record.hash;
+        return {
+          bytes: NodeBuffer.from('webp', 'utf8'), camera: {},
+          overlap: {}, errors: {}, coldBootMs: 0, captureMs: 1,
+        };
+      };
+    await svc.callTool('capture', {
+      place: 'Demo', camera: [0, 5, 10], lookAt: [0, 0, 0],
+    }).catch(() => null);
+    expect(captureHash).toBe(ctx.structuredContent.bundleId);
+  });
+});
+
+describe('RoPlay MCP lokal rusak fallback remote (Sol loop6 #69)', () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; });
+  it('get_context{} + capture memakai remote sehat saat lokal terpotong', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-mcp-local-'));
+    roots.push(root);
+    writeFileSync(join(root, 'Demo.json'), '{"schemaVersion":1,"inst');
+    globalThis.fetch = ((url: string) => Promise.resolve(
+      url.includes('/api/health')
+        ? new Response(JSON.stringify({ ok: true, places: ['Demo'] }),
+          { status: 200 })
+        : new Response(JSON.stringify({
+          schemaVersion: 1,
+          meta: { gameName: 'Demo', exporterVersion: 'remote-B' },
+          instances: [], scripts: [], assets: [], warnings: [],
+        }), { status: 200, headers: { 'x-bundle-id': 'remote-b' } }),
+    )) as never;
+    const svc = new RoPlayMcpService({
+      bundleDir: root,
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp', outputDir: '/tmp/roplay-mcp-test-out',
+      captureTimeoutMs: 5_000,
+    });
+    services.push(svc);
+    const ctx = await svc.callTool('get_context', {});
+    expect(ctx.structuredContent.source).toBe('bundle-server');
+    expect(ctx.structuredContent.bundleId).toBe('remote-b');
+    let captureId: string | null = null;
+    (svc.pool as unknown as { capture: unknown }).capture =
+      async (_p: string, record: { bundleId: string }) => {
+        captureId = record.bundleId;
+        return {
+          bytes: NodeBuffer.from('webp', 'utf8'), camera: {},
+          overlap: {}, errors: {}, coldBootMs: 0, captureMs: 1,
+        };
+      };
+    await svc.callTool('capture', {
+      place: 'Demo', camera: [0, 5, 10], lookAt: [0, 0, 0],
+    }).catch(() => null);
+    expect(captureId).toBe('remote-b');
+  });
+});
+
+describe('RoPlay MCP fallback tanpa health kedua (Sol loop7 #69)', () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; });
+  it('get_context{} lokal rusak: satu health, satu download', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-mcp-local-'));
+    roots.push(root);
+    writeFileSync(join(root, 'Demo.json'), '{"schemaVersion":1,"inst');
+    let healthFetches = 0;
+    let bundleFetches = 0;
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) {
+        healthFetches++;
+        if (healthFetches > 1) return new Promise(() => {});
+        return Promise.resolve(new Response(
+          JSON.stringify({ ok: true, places: ['Demo'] }),
+          { status: 200 }));
+      }
+      bundleFetches++;
+      return Promise.resolve(new Response(JSON.stringify({
+        schemaVersion: 1,
+        meta: { gameName: 'Demo', exporterVersion: 'remote-B' },
+        instances: [], scripts: [], assets: [], warnings: [],
+      }), { status: 200, headers: { 'x-bundle-id': 'remote-b' } }));
+    }) as never;
+    const svc = new RoPlayMcpService({
+      bundleDir: root,
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp', captureTimeoutMs: 5_000,
+    });
+    services.push(svc);
+    const ctx = await svc.callTool('get_context', {});
+    expect(ctx.structuredContent.bundleId).toBe('remote-b');
+    expect(healthFetches).toBe(1);
+    expect(bundleFetches).toBe(1);
+  });
+});
+
+describe('RoPlay MCP discovery negatif tidak diulang (Sol loop8)', () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; });
+  it('health places kosong + lokal rusak: satu health, error lokal', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-mcp-local-'));
+    roots.push(root);
+    writeFileSync(join(root, 'Demo.json'), '{"schemaVersion":1,"inst');
+    let healthFetches = 0;
+    let bundleFetches = 0;
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) {
+        healthFetches++;
+        if (healthFetches > 1) return new Promise(() => {});
+        return Promise.resolve(new Response(
+          JSON.stringify({ ok: true, places: [] }), { status: 200 }));
+      }
+      bundleFetches++;
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    }) as never;
+    const svc = new RoPlayMcpService({
+      bundleDir: root,
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp', captureTimeoutMs: 5_000,
+    });
+    services.push(svc);
+    await expect(svc.callTool('get_context', {}))
+      .rejects.toThrow(/bukan JSON valid/);
+    expect(healthFetches).toBe(1);
+    expect(bundleFetches).toBe(0);
+  });
+});
+
+describe('RoPlay MCP health 503 tidak diulang (Sol loop9)', () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; });
+  it('health pertama 503 + lokal rusak: satu health, error lokal', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-mcp-local-'));
+    roots.push(root);
+    writeFileSync(join(root, 'Demo.json'), '{"schemaVersion":1,"inst');
+    let healthFetches = 0;
+    let bundleFetches = 0;
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) {
+        healthFetches++;
+        if (healthFetches > 1) return new Promise(() => {});
+        return Promise.resolve(new Response('{}', { status: 503 }));
+      }
+      bundleFetches++;
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    }) as never;
+    const svc = new RoPlayMcpService({
+      bundleDir: root,
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp', captureTimeoutMs: 5_000,
+    });
+    services.push(svc);
+    await expect(svc.callTool('get_context', {}))
+      .rejects.toThrow(/bukan JSON valid/);
+    expect(healthFetches).toBe(1);
+    expect(bundleFetches).toBe(0);
+  });
+});

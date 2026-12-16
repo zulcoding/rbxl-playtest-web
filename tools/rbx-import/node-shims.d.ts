@@ -55,5 +55,6 @@ declare const process: {
   execPath: string;
   env: Record<string, string | undefined>;
   cwd(): string;
+  chdir(dir: string): void;
   exit(code: number): never;
 };

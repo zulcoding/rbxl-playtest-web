@@ -43,6 +43,13 @@ camera, viewport, renderMs, scriptErrorCount, buildSha (env
 `ROPLAY_BUILD_SHA`). Client wajib verifikasi sha256/byteSize
 terhadap bytes image content yang diterima.
 
+Mode `--server-url`: fetch health/bundle memakai deadline
+keras `captureTimeoutMs` (env `ROPLAY_MCP_CAPTURE_TIMEOUT_MS`,
+default 120 dtk) dengan AbortSignal — download bundle masuk
+budget capture dan body dibaca streaming cap 64MiB, jadi
+bundle server yang hang/slow-loris tidak me-wedge MCP
+(issue #69).
+
 Warm tab per place (TTL 15 menit), lock per place,
 deviceScaleFactor=1, shadow off default. Chromium dicari dari
 `ROPLAY_MCP_CHROMIUM`/`CHROME_BIN`/PATH/cache Playwright.
