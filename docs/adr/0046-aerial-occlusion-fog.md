@@ -1,0 +1,87 @@
+# ADR-0046: Occlusion Banten (OBB + ancestor) dan capture aerial fog
+
+**Status:** Diimplementasikan slice9; bukti unit + proof piksel
+SwiftShader (`npm run proof:aerial-occlusion`). Paritas Studio PC
+dan FPS GPU asli belum diverifikasi.
+
+## Konteks
+
+Dua kegagalan capture terbukti 2026-12-14:
+
+1. **Banten blank.** Dua papan gerbang bertumpuk
+   (`papanbanten`/`papangerbangbanten`, SurfaceGui,
+   `CanCollide=false`) tampil `visible=0` dari semua sisi padahal
+   papan masjid/Sulah Nyanda terbaca. Occlusion label DOM memakai
+   AABB collider: AABB papan rotated jauh lebih besar dari badan
+   papannya, sehingga sudut AABB kosong papan depan menutup sinar
+   kamera ke anchor papan utama. Exclude occlusion juga hanya
+   adornee sendiri — part struktur ancestor sign (beton gerbang)
+   ikut meng-occlude labelnya.
+2. **Aerial fog-blocked.** Single-shot full-map TMII dari kamera
+   di atas `fogFar=950` blank biru; workaround FOV lebar menurunkan
+   kamera. Label dari top-down 0/217 karena SurfaceGui backface +
+   `MaxDistance`, sehingga labeled aerial tidak punya nama.
+
+## Keputusan
+
+1. **Occlusion visual OBB.** Collider membawa kotak berorientasi
+   persis part (`oriented` center/size/rotation, bundle + runtime
+   bridge). `raycastObb` mentransformasi sinar ke ruang lokal
+   (`R^T * world`, konvensi rotasi row-major repo) lalu slab
+   terhadap `Size/2`; fallback AABB untuk collider lama tanpa
+   `oriented`. Grid spasial DDA tetap.
+2. **Eligibility occluder = visual, bukan CanCollide.**
+   `CanQuery=false` atau `Transparency > 0` tidak pernah
+   (selaras `depthWrite` renderer: hanya opacity penuh yang
+   menulis depth, kaca semi-transparan tidak menghalangi),
+   memblokir; selain itu part opaque memblokir walau
+   `CanCollide=false` (papan Banten), seperti depth buffer
+   Roblox. Ini perubahan semantik sadar dari V8 (dulu hanya
+   CanCollide): dinding tak terlihat tidak lagi menyembunyikan
+   label, papan dekorasi opaque kini menyembunyikan label di
+   belakangnya. Tes lama disesuaikan dan dicatat di CHANGELOG.
+3. **Ignore own ancestor.** Snapshot GUI Luau membawa
+   `adorneeAncestorIds` (rantai ancestor adornee saja,
+   cycle-safe, dedupe; parent GUI yang bukan ancestor adornee
+   eksplisit tetap menghalangi). Occlusion DOM meng-exclude
+   `{node.id, adorneeId, ...adorneeAncestorIds}`. Helper Luau di
+   dalam `guiSnapshotJson` karena chunk bootstrap dekat limit
+   200 local.
+4. **Sign 3D anti z-fight.** Material sign non-AlwaysOnTop memakai
+   `polygonOffset` -2/-2: sign di muka sendiri/papan bertumpuk
+   coplanar stabil, geometri yang benar-benar di depan tetap
+   menghalangi lewat depth test.
+5. **Capture fog per shot.** Opsi `fog=on|off|scale` (URL + MCP,
+   deterministik per shot, tidak bocor antar-shot). `on` = fog
+   bundle persis (gameplay tidak berubah); `off` = near/far
+   sangat jauh dengan objek Fog dipertahankan (tanpa recompile
+   material); `scale` = `near=max(baseNear, d*0.85)`,
+   `far=max(baseFar, d*2.2, near+1)` dengan `d` jarak kamera ke
+   lookAt freecam/pusat bounds. State melaporkan `fog` efektif +
+   `fogRange` detail.
+6. **Preset aerial + label overlay.** `aerial=1` (URL) /
+   `aerial:true` (MCP): hud/prompts/avatar off, billboards on,
+   fog scale, label overlay on; override eksplisit selalu menang.
+   Overlay adalah chip nama sign dunia (teks pertama
+   Billboard/SurfaceGui, fallback nama node) terproyeksi layar,
+   bypass MaxDistance/backface/occlusion, seleksi deterministik
+   (sort id, dedupe teks+posisi, declutter 48px, cap 64), teks
+   selalu `textContent`. State `aerialLabels`
+   {enabled,total,visible,labels}.
+
+## Konsekuensi dan batas
+
+- Overlay aerial adalah alat QA capture, bukan paritas Studio:
+  nama tampil walau sign authored tidak terbaca dari atas.
+- Fog scale aproksimasi capture saja; tidak mengubah fog
+  gameplay, Atmosphere, atau Lighting authored.
+- Counter `visible` worldGui/overlap tetap kandidat proyeksi
+  sebelum oklusi piksel (ADR-0039); proof Banten membuktikan
+  piksel papan+teks, bukan hanya counter.
+- Occlusion DOM menguji satu sinar ke anchor, bukan seluruh
+  rect label; papan yang menutup sebagian label tapi tidak
+  anchor tetap menampilkan label (sama seperti V8).
+- Regresi terkunci fixture `aerial-banten-bundle.json`:
+  AABB papan bertumpuk terbukti memblokir, OBB tidak, dan proof
+  screenshot DOM/3D + aerial fog on/off/scale+overlay dengan
+  benchmark SwiftShader (bukan GPU asli).

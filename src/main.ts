@@ -568,6 +568,8 @@ try {
   const applyLayers = ({ layers, target }: ReturnType<typeof resolveLayers>) => {
     renderer.setAvatarVisible(layers.avatar);
     renderer.setPostEnabled(layers.post);
+    renderer.setFogMode(layers.fog);
+    hud.setAerialLabelsEnabled(layers.labelOverlay);
     hud.setScreenVisible(layers.hud);
     hud.setWorldLabelsVisible(
       worldGuiMode === 'dom' && layers.billboards !== 'off', target?.ids, target?.guiAncestorIds);
@@ -591,6 +593,7 @@ try {
     hud.updateProjection(renderer.activeCamera, viewport, [
       ...screenRects, ...promptRects,
     ], controller.colliders);
+    hud.updateAerial(renderer.activeCamera, viewport);
   };
   let hudRefreshQueued: Promise<void> | null = null;
   let hudRefreshAgain = false;
@@ -613,6 +616,8 @@ try {
           const snapshot = await contexts.client.guiSnapshot();
           const world3d = worldGuiMode === '3d';
           if (world3d) renderer.syncWorldGui(snapshot.world, bridge.guiWorldOverrides);
+          // Overlay aerial butuh entries sign walau sign digambar 3D.
+          hud.setAerialEntries(snapshot.world, bridge.guiWorldOverrides);
           hud.update(world3d ? { screen: snapshot.screen, world: [] } : snapshot, {
             width: viewEl.clientWidth, height: viewEl.clientHeight,
           }, bridge.guiWorldOverrides);
@@ -1214,6 +1219,8 @@ try {
       qualityError: document.body.dataset.qualityError ?? null,
       state: renderer.playableState(),
       worldGui: { mode: worldGuiMode, ...renderer.worldGuiStats() },
+      fogRange: renderer.fogState,
+      aerialLabels: hud.aerialReport(),
       decal: renderer.decalStats(),
       avatarRig: renderer.avatarRigInfo(),
       playerRigType: renderer.avatarRigInfo()?.rigType ?? report.playerRigType,

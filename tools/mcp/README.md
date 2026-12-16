@@ -118,8 +118,17 @@ simulasi, geometri atau bundle.
 
 - URL: `?capture=1&freecam=1&cam=28,43,137&look=58,14,229&fov=52&mode=clean-labels&billboards=target&targetPath=AnjunganBali` (tambahkan sumber bundle). `hud`, `prompts`, `avatar` menerima `0`/`1`; `billboards` menerima `on`/`off`/`target`. Nilai salah atau ganda: cek `document.body.dataset.captureError` sebelum mengambil gambar.
 - MCP `capture` dan `capture_batch`: `hud`, `prompts`, `avatar` boolean JSON; `billboards` juga menerima boolean lama (`true` = `on`). Opsi di tingkat batch adalah default; tiap shot menimpa field yang sama. Sakelar eksplisit menang atas preset. Tiap shot dimulai ulang dari default, bukan shot sebelumnya.
+- Fog + aerial (ADR-0046): URL `fog=on|off|scale`, `aerial=0|1`,
+  `labelOverlay=0|1`; MCP `fog` enum, `aerial`/`labelOverlay`
+  boolean. `aerial` preset hud/prompts/avatar off, billboards on,
+  fog `scale` (near/far diskala jarak kamera, aerial full-map
+  tidak blank), label overlay nama sign on; override eksplisit
+  per shot menang dan tidak mewarisi shot sebelumnya. Contoh:
+  `{"name":"tmii-aerial","camera":[0,1150,180],"lookAt":[0,0,0],"fov":55,"aerial":true}`.
+  State capture melaporkan `fog`/`aerial`/`labelOverlay` efektif,
+  `fogRange` detail, dan `aerialLabels` {enabled,total,visible,labels}.
 - `target` menyaring BillboardGui **dan** SurfaceGui berdasarkan subtree instance atau Adornee. Gunakan `targetPath` ID bundle persis (menang atas nama) atau nama unik per shot — nama duplikat ditolak ambigu — juga bila kamera manual. `camera`+`lookAt` eksplisit tidak digeser framing dan target GUI tanpa bounds dunia (mis. ScreenGui) tetap sah sebagai filter; satu sisi kamera kosong diisi dari bounds subtree/Adornee/ancestor berposisi. `frameNode(id, options)` memakai ID yang dibingkai. URL `targetPath` memilih filter saja, bukan menggerakkan kamera. Sign 3D mengikuti jarak, depth test, arah muka, `Enabled` dan batas 32 sign. Fallback V8 tetap tersedia lewat URL player `?worldGui=dom`.
-- `window.__ROPLAY_CAPTURE__.getState()` melaporkan `mode` (null bila tanpa preset), `hud`, `prompts`, `avatar`, `billboards`, `targetPath` filter aktif dan `captureError`. `gameplay-hud` hanya mengaktifkan layer: prompt tetap harus dalam jangkauan avatar dan tidak memicu gameplay saat frozen.
+- `window.__ROPLAY_CAPTURE__.getState()` melaporkan `mode` (null bila tanpa preset), `hud`, `prompts`, `avatar`, `billboards`, `fog`, `aerial`, `labelOverlay`, `targetPath` filter aktif dan `captureError`. `gameplay-hud` hanya mengaktifkan layer: prompt tetap harus dalam jangkauan avatar dan tidak memicu gameplay saat frozen.
 
 ### Sampling FPS dan kualitas (ADR-0038)
 

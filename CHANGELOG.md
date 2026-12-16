@@ -7,6 +7,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Occlusion label Banten + capture aerial (ADR-0046): occlusion
+  Billboard/SurfaceGui DOM memakai OBB persis part (bukan AABB
+  papan rotated bertumpuk yang membuat papan gerbang Banten
+  `visible=0`), eligibility occluder visual (opaque
+  `CanCollide=false` memblokir seperti depth buffer;
+  transparan (Transparency>0)/`CanQuery=false` tidak — perubahan semantik sadar
+  dari V8), dan adornee + ancestor sendiri diabaikan
+  (`adorneeAncestorIds` dari snapshot Luau). Sign 3D memakai
+  polygonOffset anti z-fight papan bertumpuk. Capture per shot
+  deterministik (URL + MCP): `fog=on|off|scale` (scale diskala
+  jarak kamera, aerial full-map tidak blank di fogFar 950),
+  preset `aerial` (hud/prompts/avatar off, billboards on, fog
+  scale, overlay on; override eksplisit menang), dan label
+  overlay nama sign dunia (bypass MaxDistance/backface/
+  occlusion, declutter deterministik cap 64) dengan state
+  `fogRange`/`aerialLabels`. Fixture regresi
+  `aerial-banten-bundle.json` + bukti piksel/benchmark
+  SwiftShader `npm run proof:aerial-occlusion`.
+
 - Rig R15 prosedural 15 part bersendi (Waist/Neck/Shoulder/Elbow/
   Wrist/Hip/Knee/Ankle, 180 segitiga, tinggi 5 stud) dengan pose
   jalan/idle/lompat menekuk siku+lutut, dan pakaian klasik

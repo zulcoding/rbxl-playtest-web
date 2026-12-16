@@ -1,0 +1,396 @@
+import { describe, expect, it } from 'vitest';
+import {
+  collidersFromBundle, raycastAabb, raycastObb, raycastWedge, vec3,
+  type Collider,
+} from '../src/character/aabb';
+import {
+  captureLayers, parseCaptureOptions,
+} from '../src/character/captureModes';
+import {
+  OcclusionGrid, OcclusionGridCache, selectAerialLabels,
+} from '../src/gui/worldLabels';
+import {
+  captureCameraDistance, captureFogRange,
+} from '../src/render/lighting';
+import { PlaytestContexts } from '../src/luau/DataModel';
+import type { PlaytestBundle } from '../src/bundle/validateBundle';
+import { RoPlayMcpService } from '../tools/mcp/roplayMcp.mjs';
+import fixtureJson from './fixtures/aerial-banten-bundle.json';
+
+/**
+ * Slice9 (ADR-0046): regresi Banten papan bertumpuk rotated,
+ * occlusion visual + ancestor sendiri, capture fog off/scale,
+ * preset aerial + label overlay deterministik (player + MCP).
+ */
+
+const fixture = fixtureJson as unknown as PlaytestBundle;
+
+// Kamera proof Banten: sisi Back papan utama (yaw 35 derajat),
+// bergeser sepanjang sumbu papan seperti capture 2026-12-14.
+const BANTEN_CAMERA: [number, number, number] = [7.9, 16, 46.1];
+const BANTEN_ANCHOR: [number, number, number] = [0.17, 11, 0.25];
+const BANTEN_BOARD =
+  'game/workspace/anjunganbanten/papangerbangbanten';
+const BANTEN_STACKED = 'game/workspace/anjunganbanten/papanbanten';
+
+function collider(
+  id: string,
+  min: [number, number, number],
+  max: [number, number, number],
+  extra: Partial<Collider> = {},
+): Collider {
+  return {
+    instanceId: id, name: id, className: 'Part',
+    canCollide: true, canTouch: true, rotated: false,
+    box: {
+      min: { x: min[0], y: min[1], z: min[2] },
+      max: { x: max[0], y: max[1], z: max[2] },
+    },
+    ...extra,
+  };
+}
+
+describe('occlusion Banten (ADR-0046)', () => {
+  it('fixture: AABB papan bertumpuk memblokir, OBB tidak', () => {
+    const { colliders } = collidersFromBundle(fixture);
+    const stacked = colliders.find(
+      (c) => c.instanceId === BANTEN_STACKED)!;
+    expect(stacked.canCollide).toBe(false);
+    expect(stacked.oriented).toBeDefined();
+    const eye = vec3(...BANTEN_CAMERA);
+    const target = vec3(...BANTEN_ANCHOR);
+    const dist = Math.hypot(
+      target.x - eye.x, target.y - eye.y, target.z - eye.z);
+    const dir = vec3(
+      (target.x - eye.x) / dist,
+      (target.y - eye.y) / dist,
+      (target.z - eye.z) / dist);
+    // Perilaku lama: sudut AABB kosong papan depan menutup
+    // sinar ke anchor papan utama (visible=0 Banten).
+    const aabbHit = raycastAabb(eye, dir, stacked.box, dist);
+    expect(aabbHit).not.toBeNull();
+    expect(aabbHit!).toBeLessThan(dist - 0.5);
+    // OBB persis: badan papan depan tidak di jalur sinar.
+    const obbHit = raycastObb(eye, dir, stacked.oriented!, dist);
+    expect(obbHit === null || obbHit >= dist - 0.5).toBe(true);
+    // Grid penuh fixture: label Banten tidak ter-occlude.
+    const grid = new OcclusionGrid(colliders);
+    expect(grid.isOccluded(
+      BANTEN_CAMERA, BANTEN_ANCHOR, BANTEN_BOARD)).toBe(false);
+  });
+
+  it('papan opaque CanCollide=false tepat di depan tetap memblokir', () => {
+    const grid = new OcclusionGrid([
+      collider('front-board', [-8, 8, 4], [8, 14, 4.6],
+        { canCollide: false }),
+      collider('sign', [-1, 10, -1], [1, 12, -0.4],
+        { canCollide: false }),
+    ]);
+    expect(grid.isOccluded([0, 11, 30], [0, 11, -0.4], 'sign'))
+      .toBe(true);
+  });
+
+  it('transparan / CanQuery=false tidak memblokir, billboard anchor sama', () => {
+    const grid = new OcclusionGrid([
+      collider('glass', [-8, 0, 4], [8, 20, 5], { transparency: 0.5 }),
+      collider('noquery', [-8, 0, 8], [8, 20, 9], { canQuery: false }),
+      collider('invisible-wall', [-8, 0, 12], [8, 20, 13],
+        { transparency: 1 }),
+    ]);
+    // Anchor billboard di atas pad, jalur melewati ketiganya.
+    expect(grid.isOccluded([0, 7, 30], [0, 7, 0], 'pad')).toBe(false);
+  });
+
+  it('ancestor sendiri diabaikan, struktur tetangga tetap memblokir', () => {
+    const grid = new OcclusionGrid([
+      // Beton gerbang mengelilingi sign (ancestor adornee).
+      collider('gerbang-beton', [-10, 0, -3], [10, 16, 3]),
+      collider('sign', [-4, 9, -0.3], [4, 13, 0.3],
+        { canCollide: false }),
+    ]);
+    const exclude = new Set([
+      'sign/surfacegui', 'sign', 'gerbang-beton',
+      'game/workspace/anjunganbanten',
+    ]);
+    expect(grid.isOccluded([0, 11, 30], [0, 11, 0.3], exclude))
+      .toBe(false);
+    // Tanpa ancestor di exclude: beton yang sama memblokir.
+    expect(grid.isOccluded([0, 11, 30], [0, 11, 0.3], 'sign'))
+      .toBe(true);
+  });
+
+  it('raycastObb: papan rotated hanya kena di badannya', () => {
+    const yaw = Math.PI / 4;
+    const oriented = {
+      center: vec3(0, 0, 0), size: vec3(20, 4, 0.6),
+      rotation: [
+        Math.cos(yaw), 0, Math.sin(yaw),
+        0, 1, 0,
+        -Math.sin(yaw), 0, Math.cos(yaw),
+      ],
+    };
+    // Sinar sepanjang normal muka (+Z lokal) ke pusat: kena.
+    const normal = vec3(Math.sin(yaw), 0, Math.cos(yaw));
+    const eye = vec3(normal.x * 30, 0, normal.z * 30);
+    const dir = vec3(-normal.x, 0, -normal.z);
+    expect(raycastObb(eye, dir, oriented, 60)).toBeCloseTo(29.7, 5);
+    // Sinar sejajar normal tapi bergeser 15 stud sepanjang sumbu
+    // papan (di luar badan 20/2=10): lolos, walau AABB kena.
+    const axis = vec3(Math.cos(yaw), 0, -Math.sin(yaw));
+    const eye2 = vec3(
+      eye.x + axis.x * 15, 0, eye.z + axis.z * 15);
+    expect(raycastObb(eye2, dir, oriented, 60)).toBeNull();
+  });
+});
+
+describe('capture fog + aerial (ADR-0046)', () => {
+  it('captureFogRange on/off/scale deterministik', () => {
+    expect(captureFogRange(220, 950, 'on', 1200))
+      .toEqual({ near: 220, far: 950 });
+    const off = captureFogRange(220, 950, 'off', 1200);
+    expect(off.near).toBeGreaterThan(100_000);
+    expect(off.far).toBeGreaterThan(off.near);
+    const scaled = captureFogRange(220, 950, 'scale', 1200);
+    expect(scaled.near).toBeCloseTo(1020, 6);
+    expect(scaled.far).toBeCloseTo(2640, 6);
+    // Kamera dekat: scale tidak mengecilkan fog dasar.
+    expect(captureFogRange(220, 950, 'scale', 100))
+      .toEqual({ near: 220, far: 950 });
+    expect(captureFogRange(220, 950, 'scale', Number.NaN))
+      .toEqual({ near: 220, far: 950 });
+  });
+
+  it('preset aerial + override eksplisit menang, URL invalid ditolak', () => {
+    const layers = (q: string) => captureLayers(
+      parseCaptureOptions(new URLSearchParams(q)), true);
+    expect(layers('aerial=1')).toEqual({
+      mode: null, hud: false, prompts: false, avatar: false,
+      billboards: 'on', post: true, fog: 'scale', aerial: true,
+      labelOverlay: true,
+    });
+    expect(layers('aerial=1&fog=off&labelOverlay=0&hud=1')).toMatchObject({
+      hud: true, fog: 'off', aerial: true, labelOverlay: false,
+    });
+    expect(layers('fog=off')).toMatchObject({
+      fog: 'off', aerial: false, labelOverlay: false, hud: true,
+    });
+    expect(layers('labelOverlay=1&fog=scale')).toMatchObject({
+      fog: 'scale', aerial: false, labelOverlay: true,
+    });
+    for (const q of ['fog=0', 'fog=auto', 'aerial=2',
+      'labelOverlay=yes', 'fog=off&fog=on']) {
+      expect(() => layers(q)).toThrow(/capture:/);
+    }
+  });
+
+  it('selectAerialLabels deterministik, declutter, cap, dedupe', () => {
+    const viewport = { width: 1280, height: 720 };
+    const candidates = [
+      { id: 'b', text: 'BALI', x: 100, y: 100 },
+      { id: 'a', text: 'BANTEN', x: 110, y: 105 },
+      { id: 'c', text: 'RIAU', x: 400, y: 100 },
+      { id: 'd', text: 'RIAU', x: 400, y: 100 },
+      { id: 'e', text: '  ', x: 600, y: 100 },
+      { id: 'f', text: 'JAUH', x: 2000, y: 100 },
+    ];
+    const first = selectAerialLabels(candidates, viewport);
+    const second = selectAerialLabels(
+      [...candidates].reverse(), viewport);
+    expect(first).toEqual(second);
+    // a menang atas b (id stabil) walau b lebih dulu di input;
+    // b ter-declutter (<48px), d dedupe, e/f terfilter.
+    expect(first.map((l) => l.id)).toEqual(['a', 'c']);
+    const many = Array.from({ length: 200 }, (_, i) => ({
+      id: `id-${String(i).padStart(3, '0')}`, text: `Z${i}`,
+      x: (i % 20) * 60, y: Math.floor(i / 20) * 60,
+    }));
+    expect(selectAerialLabels(many, viewport)).toHaveLength(64);
+  });
+
+  it('MCP normalizeShot fog/aerial efektif + validasi', async () => {
+    const svc = new RoPlayMcpService({
+      bundleFile: new URL(
+        './fixtures/aerial-banten-bundle.json', import.meta.url).pathname,
+      staticDir: '/tmp', outputDir: '/tmp',
+    }) as unknown as {
+      normalizeShot: (
+        bundle: unknown, raw: unknown, hiRes: boolean,
+      ) => Record<string, unknown>;
+      close: () => Promise<void>;
+    };
+    try {
+      const aerial = svc.normalizeShot(fixture, {
+        camera: [0, 1100, 0], lookAt: [0, 0, 0], aerial: true,
+      }, false);
+      expect(aerial).toMatchObject({
+        hud: false, prompts: false, avatar: false,
+        billboards: true, fog: 'scale', aerial: true,
+        labelOverlay: true,
+      });
+      const explicit = svc.normalizeShot(fixture, {
+        camera: [0, 1100, 0], lookAt: [0, 0, 0],
+        aerial: true, fog: 'off', labelOverlay: false, hud: true,
+      }, false);
+      expect(explicit).toMatchObject({
+        hud: true, fog: 'off', aerial: true, labelOverlay: false,
+      });
+      const plain = svc.normalizeShot(fixture, {
+        camera: [0, 20, 60], lookAt: [0, 10, 0],
+      }, false);
+      expect(plain).toMatchObject({
+        fog: 'on', aerial: false, labelOverlay: false,
+      });
+      expect(() => svc.normalizeShot(fixture, {
+        camera: [0, 20, 60], lookAt: [0, 10, 0], fog: 'auto',
+      }, false)).toThrow(/fog/);
+      expect(() => svc.normalizeShot(fixture, {
+        camera: [0, 20, 60], lookAt: [0, 10, 0], aerial: 'yes',
+      }, false)).toThrow(/aerial/);
+    } finally {
+      await svc.close();
+    }
+  });
+});
+
+describe('regresi review Sol slice9', () => {
+  it('transparansi sekecil apa pun tidak meng-occlude', () => {
+    const grid = new OcclusionGrid([
+      collider('panel', [-8, 0, 4], [8, 20, 5],
+        { transparency: 0.0005 }),
+    ]);
+    expect(grid.isOccluded([0, 7, 30], [0, 7, 0], 'pad')).toBe(false);
+  });
+
+  it('wedge: sinar di atas slope lolos, menembus solid kena', () => {
+    const wedge = {
+      center: vec3(0, 0, 0), size: vec3(8, 8, 8),
+      rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+    };
+    // Di atas slope (y=3 di z=-3: permukaan slope y=-3): lolos
+    // walau OBB wedge kena.
+    expect(raycastWedge(
+      vec3(-10, 3, -3), vec3(1, 0, 0), wedge, 30)).toBeNull();
+    // Menembus badan wedge di z=3 (slope y=3, sinar y=0): kena.
+    expect(raycastWedge(
+      vec3(-10, 0, 3), vec3(1, 0, 0), wedge, 30)).toBeCloseTo(6, 6);
+    const grid = new OcclusionGrid([
+      collider('wedge', [-4, -4, -4], [4, 4, 4],
+        { canCollide: false, wedge, oriented: wedge }),
+    ]);
+    expect(grid.isOccluded([-10, 3, -3], [10, 3, -3], 'sign'))
+      .toBe(false);
+    expect(grid.isOccluded([-10, 0, 3], [10, 0, 3], 'sign'))
+      .toBe(true);
+  });
+
+  it('cache: flip CanQuery dan yaw +theta ke -theta terdeteksi', () => {
+    const yaw = Math.PI / 6;
+    const oriented = (sign: number) => ({
+      center: vec3(0, 5, 0), size: vec3(20, 4, 0.6),
+      rotation: [
+        Math.cos(yaw), 0, sign * Math.sin(yaw), 0, 1, 0,
+        -sign * Math.sin(yaw), 0, Math.cos(yaw),
+      ],
+    });
+    // AABB sama persis untuk yaw +/-; OBB beda.
+    const box = {
+      min: { x: -9, y: 3, z: -5.3 }, max: { x: 9, y: 7, z: 5.3 },
+    };
+    const colliders: Collider[] = [{
+      ...collider('board', [-9, 3, -5.3], [9, 7, 5.3],
+        { canCollide: false }),
+      box, oriented: oriented(1),
+    }];
+    const cache = new OcclusionGridCache();
+    const cam: [number, number, number] = [0, 5, 30];
+    const target: [number, number, number] = [0, 5, -10];
+    expect(cache.get(colliders).isOccluded(cam, target, 'sign'))
+      .toBe(true);
+    // Flip CanQuery saja (box sama): bebas.
+    colliders[0] = { ...colliders[0]!, canQuery: false };
+    expect(cache.get(colliders).isOccluded(cam, target, 'sign'))
+      .toBe(false);
+    // Yaw dibalik (AABB sama): grid harus upsert, tetap memblokir
+    // di jalur pusat dan signature tidak basi.
+    colliders[0] = {
+      ...colliders[0]!, canQuery: true, oriented: oriented(-1),
+    };
+    expect(cache.get(colliders).isOccluded(cam, target, 'sign'))
+      .toBe(true);
+  });
+
+  it('fog scale: lookAt dekat kamera tidak mengecilkan jarak', () => {
+    const d = captureCameraDistance(
+      [0, 1500, 0], [0, 1400, 0], [0, 0, 0]);
+    expect(d).toBe(1500);
+    const range = captureFogRange(220, 950, 'scale', d);
+    expect(range.far).toBeGreaterThan(1500);
+    expect(captureCameraDistance([0, 10, 30], [0, 10, 0], [0, 0, 0]))
+      .toBeCloseTo(Math.hypot(10, 30), 6);
+  });
+
+  it('ancestor: parent GUI bukan ancestor Adornee eksplisit tidak ter-exclude', async () => {
+    const part = (
+      id: string, name: string, pos: [number, number, number],
+    ) => ({
+      id, className: 'Part', name,
+      parentId: 'game/workspace',
+      properties: {
+        CFrame: {
+          $type: 'CFrame',
+          value: { position: pos, rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+        },
+        Size: { $type: 'Vector3', value: [8, 8, 1] },
+        Anchored: true,
+      },
+    });
+    const ctx = await PlaytestContexts.create({
+      schemaVersion: 1,
+      meta: {
+        gameName: 'AncestorFixture',
+        exportedAt: '2026-12-17T00:00:00Z', exporterVersion: 'fixture',
+      },
+      instances: [
+        { id: 'game', className: 'DataModel', name: 'game', parentId: null },
+        {
+          id: 'game/workspace', className: 'Workspace',
+          name: 'Workspace', parentId: 'game',
+        },
+        part('game/workspace/wall', 'Wall', [0, 5, 10]),
+        part('game/workspace/signpart', 'SignPart', [0, 5, 0]),
+        {
+          id: 'game/workspace/wall/billboardgui',
+          className: 'BillboardGui', name: 'BillboardGui',
+          parentId: 'game/workspace/wall',
+          properties: {
+            Adornee: {
+              $type: 'Ref', value: 'game/workspace/signpart',
+            },
+            Size: { $type: 'UDim2', value: [4, 0, 1, 0] },
+          },
+        },
+        {
+          id: 'game/workspace/wall/billboardgui/textlabel',
+          className: 'TextLabel', name: 'TextLabel',
+          parentId: 'game/workspace/wall/billboardgui',
+          properties: {
+            Text: 'DI BALIK DINDING',
+            Size: { $type: 'UDim2', value: [1, 0, 1, 0] },
+          },
+        },
+      ],
+      scripts: [], assets: [],
+    } as never);
+    try {
+      const snapshot = await ctx.client.guiSnapshot();
+      expect(snapshot.world).toHaveLength(1);
+      const node = snapshot.world[0]!;
+      expect(node.adorneeId).toBe('game/workspace/signpart');
+      expect(node.adorneeAncestorIds).toContain('game/workspace');
+      expect(node.adorneeAncestorIds)
+        .not.toContain('game/workspace/wall');
+    } finally {
+      ctx.destroy();
+    }
+  });
+});

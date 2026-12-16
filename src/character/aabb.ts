@@ -44,6 +44,10 @@ export interface Collider {
   transparency?: number;
   /** True when the CFrame rotation is not axis-aligned (over-bounded). */
   rotated: boolean;
+  /** Kotak berorientasi persis part (ADR-0046): occlusion label
+   *  memakai ini, bukan AABB yang over-bounds papan rotated
+   *  bertumpuk (Banten). Absen di konstruksi tes lama = AABB. */
+  oriented?: { center: Vec3; size: Vec3; rotation: readonly number[] };
   /** P1: WedgePart / Part Shape=Wedge slope surface (yaw-only
    *  rotation); absent = plain AABB. Slope rises toward local +Z,
    *  matching the renderer wedge geometry. */
@@ -168,6 +172,7 @@ export function collidersFromBundle(bundle: PlaytestBundle): ColliderBuild {
       canQuery: getBoolean(inst, 'CanQuery') ?? true,
       transparency: getNumber(inst, 'Transparency') ?? 0,
       rotated,
+      oriented: { center: position, size, rotation },
       ...(isWedge ? { wedge: { center: position, size, rotation } } : {}),
     });
   }
@@ -221,6 +226,108 @@ export function raycastAabb(origin: Vec3, dir: Vec3, box: Aabb, maxDist: number)
     if (tMin > tMax) return null;
   }
   return tMin;
+}
+
+/**
+ * Ray vs kotak berorientasi (OBB, ADR-0046): transformasi sinar ke
+ * ruang lokal part (local = R^T * world, konvensi rotasi row-major
+ * repo — sama dengan faceNormalWorld/wedgeSurfaceY), lalu slab
+ * terhadap half-extents Size/2. Rotasi ortonormal sehingga jarak t
+ * tidak berubah. Origin di dalam box = 0 seperti raycastAabb.
+ * Papan tipis rotated hanya memblokir di tempat papannya benar-benar
+ * berada, bukan di sudut AABB kosongnya (Banten bertumpuk).
+ */
+export function raycastObb(
+  origin: Vec3,
+  dir: Vec3,
+  oriented: NonNullable<Collider['oriented']>,
+  maxDist: number,
+): number | null {
+  const { o, d, half } = toOrientedLocal(origin, dir, oriented);
+  return raycastAabb(o, d, {
+    min: vec3(-half.x, -half.y, -half.z),
+    max: half,
+  }, maxDist);
+}
+
+function toOrientedLocal(
+  origin: Vec3,
+  dir: Vec3,
+  oriented: NonNullable<Collider['oriented']>,
+): { o: Vec3; d: Vec3; half: Vec3 } {
+  const r = oriented.rotation;
+  const rel = vec3(
+    origin.x - oriented.center.x,
+    origin.y - oriented.center.y,
+    origin.z - oriented.center.z,
+  );
+  // local_i = kolom i dari R dot v (R^T * v).
+  const toLocal = (v: Vec3): Vec3 => vec3(
+    (r[0] ?? 0) * v.x + (r[3] ?? 0) * v.y + (r[6] ?? 0) * v.z,
+    (r[1] ?? 0) * v.x + (r[4] ?? 0) * v.y + (r[7] ?? 0) * v.z,
+    (r[2] ?? 0) * v.x + (r[5] ?? 0) * v.y + (r[8] ?? 0) * v.z,
+  );
+  return {
+    o: toLocal(rel),
+    d: toLocal(dir),
+    half: vec3(
+      Math.abs(oriented.size.x) / 2,
+      Math.abs(oriented.size.y) / 2,
+      Math.abs(oriented.size.z) / 2,
+    ),
+  };
+}
+
+/**
+ * Ray vs prisma wedge persis (ADR-0046, review Sol): OBB wedge
+ * mencakup volume kosong di atas slope; sinar yang lewat di atas
+ * slope tidak boleh meng-occlude label. Solid lokal: di dalam
+ * OBB dan y <= hy * (z / hz) (slope naik ke +Z lokal, sama
+ * dengan wedgeSurfaceY/renderer). Interval OBB di-clip bidang
+ * slope; origin di dalam solid = 0.
+ */
+export function raycastWedge(
+  origin: Vec3,
+  dir: Vec3,
+  wedge: NonNullable<Collider['wedge']>,
+  maxDist: number,
+): number | null {
+  const { o, d, half } = toOrientedLocal(origin, dir, wedge);
+  if (half.z <= 0 || half.y <= 0) {
+    return raycastAabb(o, d, {
+      min: vec3(-half.x, -half.y, -half.z), max: half,
+    }, maxDist);
+  }
+  // Interval slab OBB tanpa clamp awal (enter bisa negatif).
+  let enter = -Infinity;
+  let exit = Infinity;
+  const axes = ['x', 'y', 'z'] as const;
+  for (const axis of axes) {
+    if (Math.abs(d[axis]) < 1e-9) {
+      if (o[axis] < -half[axis] || o[axis] > half[axis]) return null;
+      continue;
+    }
+    let t1 = (-half[axis] - o[axis]) / d[axis];
+    let t2 = (half[axis] - o[axis]) / d[axis];
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    enter = Math.max(enter, t1);
+    exit = Math.min(exit, t2);
+    if (enter > exit) return null;
+  }
+  // Bidang slope: y - (hy/hz) z <= 0.
+  const slope = half.y / half.z;
+  const f0 = o.y - slope * o.z;
+  const fd = d.y - slope * d.z;
+  if (Math.abs(fd) < 1e-12) {
+    if (f0 > 0) return null;
+  } else {
+    const t = -f0 / fd;
+    if (fd > 0) exit = Math.min(exit, t);
+    else enter = Math.max(enter, t);
+    if (enter > exit) return null;
+  }
+  if (exit < 0 || enter > maxDist) return null;
+  return Math.max(0, enter);
 }
 
 export function colliderBounds(colliders: readonly Collider[]): Aabb | null {

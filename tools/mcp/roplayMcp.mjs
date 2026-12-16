@@ -1380,6 +1380,7 @@ const vec3Schema = {
   minItems: 3, maxItems: 3,
 };
 const labelModes = ['on', 'off', 'target'];
+const fogModes = ['on', 'off', 'scale'];
 const layerSchema = {
   mode: { type: 'string', enum: ['clean-geometry', 'clean-labels', 'gameplay-hud'] },
   hud: { type: 'boolean' }, prompts: { type: 'boolean' }, avatar: { type: 'boolean' },
@@ -1387,12 +1388,24 @@ const layerSchema = {
     anyOf: [{ type: 'boolean' }, { type: 'string', enum: labelModes }],
     description: 'BillboardGui + SurfaceGui; target perlu targetPath per shot.',
   },
+  fog: {
+    type: 'string', enum: fogModes,
+    description: 'Fog capture per shot: on=bundle, off=tanpa fog, scale=diskala jarak kamera (aerial).',
+  },
+  aerial: {
+    type: 'boolean',
+    description: 'Preset aerial: hud/prompts/avatar off, billboards on, fog scale, labelOverlay on; override eksplisit menang.',
+  },
+  labelOverlay: {
+    type: 'boolean',
+    description: 'Chip nama sign dunia (bypass MaxDistance/backface/occlusion) untuk labeled aerial.',
+  },
 };
-function shotLayers({ mode, hud, prompts, avatar, billboards }) {
-  return { mode, hud, prompts, avatar, billboards };
+function shotLayers({ mode, hud, prompts, avatar, billboards, fog, aerial, labelOverlay }) {
+  return { mode, hud, prompts, avatar, billboards, fog, aerial, labelOverlay };
 }
 function validateLayers(options) {
-  for (const key of ['hud', 'prompts', 'avatar']) {
+  for (const key of ['hud', 'prompts', 'avatar', 'aerial', 'labelOverlay']) {
     if (options[key] !== undefined && typeof options[key] !== 'boolean') {
       throw new McpToolError(`${key} harus boolean`);
     }
@@ -1403,6 +1416,9 @@ function validateLayers(options) {
   const b = options.billboards;
   if (b !== undefined && typeof b !== 'boolean' && !labelModes.includes(b)) {
     throw new McpToolError('billboards harus boolean/on/off/target');
+  }
+  if (options.fog !== undefined && !fogModes.includes(options.fog)) {
+    throw new McpToolError('fog harus on/off/scale');
   }
 }
 const fpsFields = {
@@ -2465,13 +2481,20 @@ export class RoPlayMcpService {
     }
     const dims = hiRes ? CAPTURE_HI_RES : CAPTURE_DEFAULT;
     const clean = shot.mode === 'clean-geometry' || shot.mode === 'clean-labels';
-    const labels = shot.billboards ?? (shot.mode !== 'clean-geometry');
+    const aerial = shot.aerial ?? false;
+    const labels = shot.billboards ??
+      (aerial ? true : shot.mode !== 'clean-geometry');
     return {
       name: slug(shot.name ?? target?.name ?? `shot-${index + 1}`),
       camera, lookAt, fov, target, mode: shot.mode,
-      hud: shot.hud ?? !clean, avatar: shot.avatar ?? !clean,
-      prompts: shot.prompts ?? (shot.mode === 'gameplay-hud'),
+      hud: shot.hud ?? (aerial ? false : !clean),
+      avatar: shot.avatar ?? (aerial ? false : !clean),
+      prompts: shot.prompts ??
+        (aerial ? false : shot.mode === 'gameplay-hud'),
       billboards: labels === 'target' ? labels : labels === true || labels === 'on',
+      fog: shot.fog ?? (aerial ? 'scale' : 'on'),
+      aerial,
+      labelOverlay: shot.labelOverlay ?? aerial,
       shadows: shot.shadows ?? false,
       waitMs: clampInt(shot.waitMs, 0, 5000, 0),
       ...(shot.fps === undefined ? {} : { fps: shot.fps }),
