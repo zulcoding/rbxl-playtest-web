@@ -1873,37 +1873,40 @@ local function setPropertyValue(record, key, value)
 		firePropertyChanged(record, "Position", record.properties.Position)
 		return
 	end
+	-- ScreenGui coupling ditulis SEBELUM sinyal apa pun:
+	-- listener selalu melihat pasangan konsisten.
+	local coupledKey, coupledValue = nil, nil
+	if record.className == "ScreenGui"
+		and (key == "IgnoreGuiInset" or key == "ScreenInsets") then
+		local insets = key == "ScreenInsets" and value
+			or getPropertyValue(record, "ScreenInsets")
+		local insetsData = type(insets) == "table" and typedData[insets] or nil
+		if insetsData ~= nil and insetsData.name ~= "None" then
+			if key == "IgnoreGuiInset" then
+				local want = value and "DeviceSafeInsets" or "CoreUISafeInsets"
+				if insetsData.name ~= want then
+				coupledKey = "ScreenInsets"
+				coupledValue = enumItem("ScreenInsets", want)
+			end
+		else
+			local wantIgnore = insetsData.name == "DeviceSafeInsets"
+			if getPropertyValue(record, "IgnoreGuiInset") ~= wantIgnore then
+				coupledKey, coupledValue = "IgnoreGuiInset", wantIgnore
+			end
+		end
+		end
+	end
 	record.properties[key] = value
 	markDirty(record, key)
 	replicationState.mark(record, "prop", key)
+	if coupledKey ~= nil then
+		record.properties[coupledKey] = coupledValue
+		markDirty(record, coupledKey)
+		replicationState.mark(record, "prop", coupledKey)
+	end
 	firePropertyChanged(record, key, value)
-	-- ScreenGui: IgnoreGuiInset <-> ScreenInsets terikat
-	-- (semantik Roblox): true=DeviceSafeInsets,
-	-- false=CoreUISafeInsets; None tidak disentuh.
-	if record.className == "ScreenGui"
-		and (key == "IgnoreGuiInset" or key == "ScreenInsets") then
-		local insets = getPropertyValue(record, "ScreenInsets")
-		local insetsData = type(insets) == "table" and typedData[insets] or nil
-		if key == "IgnoreGuiInset" and insetsData ~= nil
-			and insetsData.name ~= "None" then
-			local want = value and "DeviceSafeInsets" or "CoreUISafeInsets"
-			if insetsData.name ~= want then
-				local enumValue = enumItem("ScreenInsets", want)
-				record.properties.ScreenInsets = enumValue
-				markDirty(record, "ScreenInsets")
-				replicationState.mark(record, "prop", "ScreenInsets")
-				firePropertyChanged(record, "ScreenInsets", enumValue)
-			end
-		elseif key == "ScreenInsets" and insetsData ~= nil
-			and insetsData.name ~= "None" then
-			local wantIgnore = insetsData.name == "DeviceSafeInsets"
-			if getPropertyValue(record, "IgnoreGuiInset") ~= wantIgnore then
-				record.properties.IgnoreGuiInset = wantIgnore
-				markDirty(record, "IgnoreGuiInset")
-				replicationState.mark(record, "prop", "IgnoreGuiInset")
-				firePropertyChanged(record, "IgnoreGuiInset", wantIgnore)
-			end
-		end
+	if coupledKey ~= nil then
+		firePropertyChanged(record, coupledKey, coupledValue)
 	end
 	if (key == "Size" or key == "Position" or key == "AnchorPoint")
 		and isGuiClass(record.className) then
@@ -4137,7 +4140,7 @@ function METHODS.GetPropertyChangedSignal(self, name)
 		and name ~= "Name" and name ~= "Parent"
 		and name ~= "AbsoluteSize" and name ~= "AbsolutePosition"
 		and name ~= "WorldPivot" and name ~= "WorldPosition"
-		and name ~= "ViewportSize"
+		and not (name == "ViewportSize" and record.className == "Camera")
 	then
 		failTier3(
 			`GetPropertyChangedSignal("{name}")`,
