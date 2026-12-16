@@ -59,9 +59,18 @@ anggota terpisah.
    `Color`/`Transparency` dan penghapusan anggota diterapkan ke mesh
    rig; `Destroy` anggota aktif melepas mesh itu, `Destroy` Model
    melepas rig dan state turunannya. Anchor `Torso`/`UpperTorso`
-   mengikuti `CFrame`/`Size` pada flush yang sama. Animasi prosedural
-   jalan/idle menggunakan pergerakan anchor; aturan `MoveTo` garis
-   lurus ADR-0010 tidak berubah.
+   mengikuti `CFrame`/`Size` pada flush yang sama. Anchor yang
+   di-`Destroy` hanya menjadi lubang mesh, bukan membekukan rig
+   (Dot PR#78, 89/100, P2): transform rig relatif tiap proxy
+   anggota/HumanoidRootPart hidup direkam tiap sinkron visual, dan
+   pose diteruskan proxy hidup pertama (HumanoidRootPart, lalu
+   Head/LowerTorso/anggota lain) dengan offset+rotasi terekam dan
+   skala terakhir, termasuk gerak `MoveTo` pada batch `Destroy`
+   yang sama. HumanoidRootPart hancur/pindah/diganti hanya
+   mengganti binding proxy pengikut; anchor pengganti mengambil
+   alih pose lagi. Animasi prosedural jalan/idle menggunakan
+   pergerakan pose rig; aturan `MoveTo` garis lurus ADR-0010
+   tidak berubah.
 
 ## Bukti
 
@@ -75,6 +84,12 @@ anggota terpisah.
   R6 dengan `Instance.new` dan R15 dengan `Clone`; masing-masing
   mencapai tiga waypoint, `MoveToFinished(true)` tepat enam kali,
   posisi akhir tepat, pose berjalan berubah lalu kembali idle.
+  Regresi anchor hancur: unit R15 membuktikan rig mengikuti
+  offset+rotasi HumanoidRootPart (batch `Destroy` yang sama),
+  fallback Head, HumanoidRootPart pengganti, snapshot basi, dan
+  anchor pengganti; end-to-end R6 menghancurkan Torso di tengah
+  rute dan memeriksa mesh rig = HRP + offset terotasi yaw tiap
+  frame, pose jalan berlanjut, dan `MoveToFinished(true)` kedua.
 - `test/studio.test.ts` dan `test/save-back.test.ts`: pembuatan/edit
   lampu terarah serta round-trip properti non-default. Exporter
   Lune `tools/exporter/test-exporter.luau` kasus F menguji kedua

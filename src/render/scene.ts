@@ -1823,10 +1823,18 @@ interface RuntimeNpc {
   rig: CharacterRig;
   animation: SceneCharacterRig;
   anchorId: string;
+  /** HumanoidRootPart, proxy pengikut utama bila anchor hancur. */
+  rootId: string | undefined;
   humanoidId: string;
   limbs: Map<string, LimbName | undefined>;
   /** Anggota yang dihancurkan setelah rig terbentuk tidak muncul kembali. */
   missing: Map<LimbName, BundleInstance>;
+  /** Transform rig relatif tiap proxy anggota/HRP hidup, terekam
+   * tiap sinkron visual. Anchor (Torso/UpperTorso) yang di-Destroy
+   * tidak membekukan rig: pose diteruskan dari proxy hidup pertama
+   * (HRP, lalu anggota lain) dengan offset+rotasi terekam ini,
+   * termasuk gerak MoveTo pada batch Destroy yang sama. */
+  follow: Map<string, { offset: THREE.Vector3; rotation: THREE.Quaternion }>;
 }
 
 /** Topologi + snapshot properti NPC terpisah dari objek Three. Dirty
@@ -1974,7 +1982,11 @@ class RuntimeNpcRegistry {
         if (wasVisible !== isVisible) affect(id);
         const npc = parentId ? this.active.get(parentId) : undefined;
         if (npc && parentId) {
-          if (id === npc.anchorId && (applies('CFrame') || applies('Size'))) visual.add(parentId);
+          // CFrame anggota/HRP mana pun memicu sinkron visual:
+          // anchor hidup menentukan pose, anchor hancur diteruskan
+          // proxy hidup; rekaman offset ikut segar tiap flush.
+          if (npc.limbs.has(id) && (applies('CFrame')
+            || (id === npc.anchorId && applies('Size')))) visual.add(parentId);
           if ((id === npc.anchorId && applies('Size')) || (npc.limbs.has(id)
             && (applies('Color') || applies('Transparency') || applies('LocalTransparencyModifier')))) appearance.add(parentId);
         }
@@ -2092,6 +2104,13 @@ function syncRuntimeNpcs(
   // Lepas seluruh binding lama sebelum memasang pasangan baru:
   // reparent anggota antar-NPC dalam satu batch tidak bergantung urutan.
   const install: CharacterModel[] = [];
+  // Rebuild (pengganti anggota/HRP pindah) saat anchor sudah
+  // hancur: pose + rekaman offset rig lama diteruskan ke rig baru,
+  // kalau tidak rig baru lahir tanpa sumber transform dan beku.
+  const carry = new Map<string, {
+    position: THREE.Vector3; quaternion: THREE.Quaternion;
+    scale: number; follow: RuntimeNpc['follow'];
+  }>();
   for (const id of structural) {
     const old = registry.active.get(id);
     const character = registry.isModel(id) && registry.inWorkspace(id)
@@ -2102,12 +2121,28 @@ function syncRuntimeNpcs(
       continue;
     }
     // Anggota hancur tetap diwakili sebagai lubang di rig aktif.
-    // Pengganti/rename/set rig baru membangun ulang binding bila perlu.
-    const ids = [...character.limbs.entries()].filter(([key]) => !key.startsWith('Accessory:')).map(([, part]) => part.id);
+    // Pengganti/rename/set rig baru membangun ulang binding bila
+    // perlu. HRP bukan anggota kanonis: HRP hancur/pindah/diganti
+    // hanya mengganti binding proxy pengikut, bukan membongkar rig
+    // (pakaian/warna/pose dan lubang anchor tetap utuh).
+    const limbIds = [...character.canonicalById.keys()];
+    const oldLimbIds = old ? [...old.limbs].filter(([, name]) => name).map(([partId]) => partId) : [];
     const unchanged = old && old.rig.rigType === character.rigType && old.anchorId === anchorId
-      && ids.length === old.limbs.size && ids.every((partId) => old.limbs.has(partId)
-        && old.limbs.get(partId) === character.canonicalById.get(partId));
+      && limbIds.length === oldLimbIds.length && limbIds.every((partId) =>
+        old.limbs.get(partId) === character.canonicalById.get(partId));
     if (unchanged) {
+      const nextLimbs = new Map<string, LimbName | undefined>();
+      for (const [key, inst] of character.limbs) {
+        if (!key.startsWith('Accessory:')) nextLimbs.set(inst.id, character.canonicalById.get(inst.id));
+      }
+      for (const partId of old.limbs.keys()) {
+        if (nextLimbs.has(partId)) continue;
+        const part = objects.get(partId);
+        if (part) toggleNpcProxy(part, false);
+        old.follow.delete(partId);
+      }
+      old.limbs = nextLimbs;
+      old.rootId = character.limbs.get('HumanoidRootPart')?.id;
       if (old.humanoidId !== character.humanoidId) {
         assets.humanoidOwners.delete(old.humanoidId);
         old.humanoidId = character.humanoidId!;
@@ -2122,7 +2157,14 @@ function syncRuntimeNpcs(
       visual.add(id);
       appearance.add(id);
     } else {
-      if (old) release(id, old);
+      if (old) {
+        carry.set(id, {
+          position: old.rig.group.position.clone(),
+          quaternion: old.rig.group.quaternion.clone(),
+          scale: old.rig.group.scale.y, follow: old.follow,
+        });
+        release(id, old);
+      }
       install.push(character);
     }
   }
@@ -2145,8 +2187,17 @@ function syncRuntimeNpcs(
     group.userData.characterRig = true;
     group.userData.runtimeNpc = id;
     const animation = { group, prevPosition: new THREE.Vector3() };
-    const npc = { rig, animation, anchorId: character.limbs.get(rig.anchorLimbName)!.id,
-      humanoidId: character.humanoidId!, limbs, missing: new Map<LimbName, BundleInstance>() };
+    const npc: RuntimeNpc = { rig, animation, anchorId: character.limbs.get(rig.anchorLimbName)!.id,
+      rootId: character.limbs.get('HumanoidRootPart')?.id,
+      humanoidId: character.humanoidId!, limbs, missing: new Map<LimbName, BundleInstance>(),
+      follow: new Map() };
+    const carried = carry.get(id);
+    if (carried) {
+      group.position.copy(carried.position);
+      group.quaternion.copy(carried.quaternion);
+      group.scale.setScalar(carried.scale);
+      npc.follow = carried.follow;
+    }
     for (const inst of character.limbs.values()) {
       const canonical = character.canonicalById.get(inst.id);
       if (canonical && !objects.has(inst.id)) {
@@ -2190,6 +2241,36 @@ function syncRuntimeNpcs(
       rig.group.quaternion.copy(anchor.quaternion);
       rig.group.position.copy(anchor.position).sub(new THREE.Vector3(0, rig.anchorOffsetY * scale, 0)
         .applyQuaternion(anchor.quaternion));
+    } else {
+      // Anchor di-Destroy: mesh anchor jadi lubang, tetapi rig
+      // tetap mengikuti proxy hidup (HRP lebih dulu, lalu Head/
+      // LowerTorso/anggota lain) memakai offset+rotasi relatif
+      // terekam; skala terakhir dipertahankan. Tanpa proxy hidup
+      // tersisa rig memang tidak punya sumber gerak lagi.
+      const byName = (name: LimbName) => [...npc.limbs]
+        .find(([, limb]) => limb === name)?.[0];
+      const followId = [npc.rootId, byName('Head'), byName('LowerTorso'),
+        ...npc.limbs.keys()].find((partId) => partId !== undefined
+        && partId !== npc.anchorId && objects.has(partId) && npc.follow.has(partId));
+      const proxy = followId ? objects.get(followId) : undefined;
+      const rel = followId ? npc.follow.get(followId) : undefined;
+      if (proxy && rel) {
+        rig.group.quaternion.copy(proxy.quaternion).multiply(rel.rotation);
+        rig.group.position.copy(rel.offset).applyQuaternion(proxy.quaternion)
+          .add(proxy.position);
+      }
+    }
+    // Rekam ulang offset relatif semua proxy hidup dari pose final
+    // flush ini (proxy sudah ter-update sebelum syncRuntimeNpcs),
+    // dan buang rekaman proxy yang sudah tidak ada.
+    for (const partId of npc.limbs.keys()) {
+      const part = objects.get(partId);
+      if (!part) { npc.follow.delete(partId); continue; }
+      const inv = part.quaternion.clone().invert();
+      npc.follow.set(partId, {
+        offset: rig.group.position.clone().sub(part.position).applyQuaternion(inv),
+        rotation: inv.multiply(rig.group.quaternion),
+      });
     }
     if (!animations.includes(npc.animation)) {
       npc.animation.prevPosition.copy(rig.group.position);

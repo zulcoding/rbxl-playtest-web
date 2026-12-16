@@ -209,8 +209,11 @@ wajib ada di body PR.
   bayangan lewat kontrol piksel pada fixture malam.
 - **NPC runtime**: tes membuat R6 dengan `Instance.new` dan R15
   lewat `Clone`; masing-masing menuntaskan tiga waypoint `MoveTo`,
-  tanpa proxy anggota dobel dan dengan pose jalan lalu idle. NPC
-  di fixture piksel adalah authored; coverage runtime berasal
+  tanpa proxy anggota dobel dan dengan pose jalan lalu idle.
+  Anchor Torso/UpperTorso yang di-Destroy menjadi lubang mesh dan
+  rig mengikuti offset+rotasi proxy hidup (HRP/anggota lain),
+  terbukti unit R15 dan end-to-end Torso hancur di tengah rute.
+  NPC di fixture piksel adalah authored; coverage runtime berasal
   dari tes Luau → WorldBridge → scene. Accessory baru masih proxy.
 - **Belum diverifikasi**: paritas Studio PC dan FPS GPU asli.
   Benchmark proof menggunakan SwiftShader.

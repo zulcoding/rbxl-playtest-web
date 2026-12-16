@@ -192,6 +192,78 @@ describe('NPC runtime: binding dan lifecycle', () => {
     expect(w.objectsById.has('N/LeftLeg')).toBe(false);
   });
 
+  it('anchor Destroy: rig mengikuti offset+rotasi proxy hidup (HRP, lalu Head), bukan beku', () => {
+    const w = world();
+    w.apply(...npc('N', 'R15'));
+    const rig = w.rig('N')!;
+    const center = new THREE.Vector3(2, 6, -4);
+    w.apply(dirty('N/UpperTorso', 'Part', 'N',
+      { CFrame: cframe(center.toArray(), X90), Size: [4, rig.anchorHeight * 2, 3] }, ['CFrame', 'Size']),
+      dirty('N/HumanoidRootPart', 'Part', 'N', { CFrame: cframe([0, 5, -4]) }, ['CFrame']));
+    const pose = rig.group.position.clone();
+    const poseQuat = rig.group.quaternion.clone();
+    const hrpOffset = pose.clone().sub(new THREE.Vector3(0, 5, -4));
+    // Destroy anchor + HRP bergerak/berputar dalam batch yang sama:
+    // offset yang terekam saat anchor hidup harus dipakai, skala tetap.
+    const Y90 = [0, 0, 1, 0, 1, 0, -1, 0, 0];
+    const qY90 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);
+    w.apply(death('N/UpperTorso', 'Part'),
+      dirty('N/HumanoidRootPart', 'Part', 'N', { CFrame: cframe([10, 5, -4], Y90) }, ['CFrame']));
+    expect(w.rig('N')).toBe(rig);
+    expect(rig.limbMesh('UpperTorso')).toBeUndefined();
+    expect(rig.limbMesh('RightUpperArm')?.parent).toBeTruthy();
+    expect(rig.group.scale.y).toBe(2);
+    positionIs(rig.group.position,
+      new THREE.Vector3(10, 5, -4).add(hrpOffset.clone().applyQuaternion(qY90)));
+    expect(rig.group.quaternion.angleTo(qY90.clone().multiply(poseQuat))).toBeCloseTo(0, 6);
+    // HRP ikut Destroy: fallback ke proxy anggota hidup berikutnya
+    // (Head) dengan offset terekam terakhir, tetap bergerak.
+    const headBefore = w.obj('N/Head').position.clone();
+    const headOffset = rig.group.position.clone().sub(headBefore);
+    const headQuatBefore = rig.group.quaternion.clone();
+    w.apply(death('N/HumanoidRootPart', 'Part'),
+      dirty('N/Head', 'MeshPart', 'N', { CFrame: cframe([20, 6, -4], Y90) }, ['CFrame']));
+    expect(w.rig('N')).toBe(rig);
+    positionIs(rig.group.position,
+      new THREE.Vector3(20, 6, -4).add(headOffset.clone().applyQuaternion(qY90)));
+    expect(rig.group.quaternion.angleTo(qY90.clone().multiply(headQuatBefore))).toBeCloseTo(0, 6);
+    // HRP pengganti (id baru) terikat sebagai pengikut utama tanpa
+    // membongkar rig; proxy-nya disembunyikan seperti HRP lama.
+    const poseBeforeRoot = rig.group.position.clone();
+    w.apply(dirty('N/root2', 'Part', 'N',
+      { CFrame: cframe([20, 5, -4]), Size: [2, 2, 1], Transparency: 1 }, ['Parent'], 'HumanoidRootPart'));
+    expect(w.rig('N')).toBe(rig);
+    positionIs(rig.group.position, poseBeforeRoot);
+    expect(w.obj('N/root2').visible).toBe(false);
+    const rootOffset = rig.group.position.clone().sub(new THREE.Vector3(20, 5, -4));
+    w.apply(dirty('N/root2', 'Part', 'N', { CFrame: cframe([24, 5, -8]) }, ['CFrame'], 'HumanoidRootPart'));
+    positionIs(rig.group.position, new THREE.Vector3(24, 5, -8).add(rootOffset));
+    // Snapshot basi (CFrame lama, hanya Color berubah) tidak
+    // menggerakkan rig pengikut.
+    const followed = rig.group.position.clone();
+    w.apply(dirty('N/root2', 'Part', 'N',
+      { CFrame: cframe([99, 0, 0]), Color: [0, 0, 1] }, ['Color'], 'HumanoidRootPart'));
+    positionIs(rig.group.position, followed);
+    // Anchor pengganti mengambil alih pose lagi (rig dibangun
+    // ulang dengan mesh anchor utuh), lalu Destroy berikutnya
+    // kembali mengikuti HRP tanpa lompatan.
+    w.apply(dirty('N/UpperTorso2', 'Part', 'N',
+      { CFrame: cframe([30, 6, -4]), Size: [2, rig.anchorHeight, 1], Color: [0, 1, 0], Transparency: 0 },
+      ['Parent'], 'UpperTorso'));
+    const rebuilt = w.rig('N')!;
+    expect(rebuilt).not.toBe(rig);
+    expect(rebuilt.limbMesh('UpperTorso')?.parent).toBeTruthy();
+    positionIs(rebuilt.group.position,
+      new THREE.Vector3(30, 6 - rebuilt.anchorOffsetY, -4));
+    const rootOffset2 = rebuilt.group.position.clone()
+      .sub(w.obj('N/root2').position.clone());
+    w.apply(death('N/UpperTorso2', 'Part'),
+      dirty('N/root2', 'Part', 'N', { CFrame: cframe([34, 5, -4]) }, ['CFrame'], 'HumanoidRootPart'));
+    expect(w.rig('N')).toBe(rebuilt);
+    expect(rebuilt.limbMesh('UpperTorso')).toBeUndefined();
+    positionIs(rebuilt.group.position, new THREE.Vector3(34, 5, -4).add(rootOffset2));
+  });
+
   it.each(['duplikat', 'campuran'] as const)('anggota %s menolak rig sampai kondisi bersih', (kind) => {
     const w = world();
     const extra = { ...member('N', kind === 'duplikat' ? 'LeftArm' : 'LeftHand', {}, true), id: 'N/extra' };
@@ -360,6 +432,87 @@ it('Luau: R6 Instance.new dan R15 Clone berjalan tiga waypoint, CFrame anchor da
     await bridge.frame(dt, IDLE_INPUT);
     expect(w.rig(r15Id)).toBeUndefined();
     expect(w.rigs()).toHaveLength(1);
+    expect(errors).toEqual([]);
+  } finally { contexts.destroy(); }
+}, 20_000);
+
+it('Luau: Torso Destroy di tengah rute, rig tetap mengikuti HRP sampai MoveToFinished', async () => {
+  const w = world(bundle({ ...node('floor', 'Part', WS), properties: {
+    CFrame: { $type: 'CFrame', value: cframe([0, -0.5, 0]) }, Size: { $type: 'Vector3', value: [64, 1, 64] },
+  } }));
+  const errors: string[] = [];
+  const records: unknown[][] = [];
+  const contexts = await PlaytestContexts.create(w.input, {
+    hostFunctions: { record: (...args: unknown[]) => { records.push(args); } },
+    onOutput: (entry) => { if (entry.level === 'error') errors.push(entry.message); },
+  });
+  const sink = { applyWorldDirty: (entries: readonly DirtyEntry[]) => w.apply(...entries) };
+  const bridge = new WorldBridge(contexts, sink as WorldBridge['renderer'], new CharacterController(w.input));
+  try {
+    await bridge.syncInitial();
+    await contexts.server.run(`
+      local model = Instance.new('Model', workspace)
+      model.Name = 'NpcAnchorGone'
+      local h = Instance.new('Humanoid', model)
+      h.RigType = Enum.HumanoidRigType.R6
+      h.WalkSpeed = 8
+      for _, name in {${[...R6_LIMB_NAMES, 'HumanoidRootPart'].map((n) => `'${n}'`).join(',')}} do
+        local p = Instance.new('Part', model)
+        p.Name = name
+        p.Size = Vector3.new(2, 2, 1)
+        -- Anggota bergeser (1, 0.5, 0) dari HRP: offset horizontal
+        -- membuktikan rotasi yaw ikut terbawa, bukan hanya translasi.
+        p.CFrame = CFrame.new(if name == 'HumanoidRootPart' then 0 else 1,
+          if name == 'HumanoidRootPart' then 2.5 else 3, 0)
+        p.CanCollide = false
+        if name == 'HumanoidRootPart' then p.Transparency = 1 end
+      end
+      model.PrimaryPart = model.HumanoidRootPart
+      task.spawn(function()
+        model.Humanoid:MoveTo(Vector3.new(4, 2.5, 0))
+        record('first', model.Humanoid.MoveToFinished:Wait())
+        model.Torso:Destroy()
+        model.Humanoid:MoveTo(Vector3.new(4, 2.5, -4))
+        record('second', model.Humanoid.MoveToFinished:Wait(),
+          model.HumanoidRootPart.Position.X, model.HumanoidRootPart.Position.Z)
+      end)
+    `, 'npc-anchor-destroyed-moveto');
+    const dt = 1 / 60;
+    const offset = new THREE.Vector3(1, 0.5, 0);
+    let walkSamplesAfterDestroy = 0;
+    let frames = 0;
+    while (records.length < 2 && frames < 300) {
+      await bridge.frame(dt, IDLE_INPUT);
+      frames++;
+      animateSceneCharacters(w.scene, dt);
+      expect(w.rigs()).toHaveLength(1);
+      const rig = rigOf(w.rigs()[0]!.group)!;
+      const group = rig.group;
+      const hrp = [...w.objectsById.values()].find((obj) => obj.name === 'HumanoidRootPart'
+        && w.scene.userData.runtimeNpcs.parentOf(obj.userData.instanceId) === group.userData.runtimeNpc)!;
+      // Setiap frame (sebelum dan sesudah Torso Destroy) mesh rig
+      // berada di HRP + offset terotasi yaw HRP, orientasi sama.
+      positionIs(group.position,
+        hrp.position.clone().add(offset.clone().applyQuaternion(hrp.quaternion)));
+      expect(group.quaternion.angleTo(hrp.quaternion)).toBeCloseTo(0, 6);
+      expect(hrp.visible).toBe(false);
+      if (!rig.limbMesh('Torso') && bridge.activeMoveCount > 0 && rig.pose === 'walk') {
+        walkSamplesAfterDestroy++;
+      }
+    }
+    expect(frames).toBeLessThan(300);
+    const rig = rigOf(w.rigs()[0]!.group)!;
+    expect(records.map((row) => row.slice(0, 2))).toEqual([['first', true], ['second', true]]);
+    expect(records[1]![2]).toBeCloseTo(4, 5);
+    expect(records[1]![3]).toBeCloseTo(-4, 5);
+    expect(bridge.stats.moveFinishedTrue).toBe(2);
+    expect(bridge.stats.moveFinishedFalse).toBe(0);
+    expect(bridge.activeMoveCount).toBe(0);
+    expect(rig.limbMesh('Torso')).toBeUndefined();
+    expect(rig.limbMesh('RightArm')?.parent).toBeTruthy();
+    expect(walkSamplesAfterDestroy).toBeGreaterThan(5);
+    // Yaw akhir kembali 0 (jalan ke -Z): offset pulih ke (1, .5, 0).
+    positionIs(rig.group.position, new THREE.Vector3(5, 3, -4));
     expect(errors).toEqual([]);
   } finally { contexts.destroy(); }
 }, 20_000);
