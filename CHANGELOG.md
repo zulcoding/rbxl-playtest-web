@@ -7,6 +7,55 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Post-processing ringan anak `Lighting`: `ColorCorrectionEffect`,
+  `BloomEffect`, `BlurEffect`, `DepthOfFieldEffect`,
+  `SunRaysEffect`, dan `Lighting.ExposureCompensation` diekspor,
+  hidup di DataModel (dirty prop/Parent/Enabled/Destroy, merge
+  per-property), dan save-back typed terverifikasi Rojo+Lune.
+  Renderer bertier: low post off total (render langsung satu
+  pass, nol render target), standard satu composite HDR
+  (exposure+ACES+color correction+blur+FXAA 5-tap), desktop
+  tambah selective bloom neon (bright-pass kanal maksimum,
+  blur separabel seperempat resolusi), DepthOfField depth
+  texture, dan SunRays radial; target bloom/depth hanya
+  dialokasikan bila aktif dan dilepas saat turun tier/dispose.
+  Seleksi per kelas deterministik (anak Lighting pertama yang
+  Enabled; duplikat/luar Lighting warning, di bawah tier
+  minimum fallback+warning). Capture post default on semua mode
+  (`post=0` eksplisit per shot, tidak bocor antar-shot),
+  `renderStats.post` melaporkan passes/targets/efek (ADR-0044).
+  Seleksi memakai Lighting service kanonik DataModel
+  (`GetService`): tanpa Lighting authored, efek runtime anak
+  service sintetis terpilih, sedangkan efek unparented/root,
+  anak Lighting liar di luar DataModel, dan parent arbitrer
+  tidak terpilih (E2E dirty registry teruji; `parentId` nil
+  dirty dinormalisasi ke `null`). Id service sintetis bebas
+  tabrakan dengan id authored (`service:Lighting`, atau
+  `service:Lighting#synthetic-N` pertama yang bebas;
+  deterministik sama di Luau server/client + renderer),
+  sehingga anak Folder/Lighting liar authored ber-id
+  `service:Lighting` — termasuk dirty prop-only — bukan anak
+  service dan dirty-nya bukan dirty service (E2E Luau tukar
+  parent Folder vs `GetService` teruji). Sky/Atmosphere hidup
+  memakai registry seleksi yang sama: hanya anak Lighting
+  kanonik terpilih yang menggerakkan environment, duplikat/di
+  luar Lighting dilacak untuk promosi saat pemenang
+  destroy/reparent keluar (tanpa pengganti: Sky default,
+  Atmosphere netral, kubus muka Sky build disembunyikan).
+  Fix Dot PR73 loop4: visual tekstur cakram matahari/bulan Sky
+  build ikut lepas ke prosedural selama Sky build tidak
+  terpilih (termasuk duplikat promosi) — tidak basi tampil;
+  load cakram yang settle saat seleksi pergi disimpan detach
+  dan tampil lagi persis tanpa reload saat Sky build kembali,
+  hasil sesudah timeout tetap dibuang, dan visual detach
+  dilepas tepat sekali saat teardown.
+  Proof
+  piksel menambah varian terisolasi DOF-only dan SunRays-only
+  (ClockTime 17,5 menghadap matahari) vs baseline semua-off
+  dengan label asersi + hitungan lulus/total di laporan.
+
+### Added (sky/glass/shadow)
+
 - Langit bundle: skybox 6 muka `Sky` lokal (cloud/placeholder tetap
   gradien prosedural + warning, tidak pernah fetch cloud), cakram
   matahari/bulan dari `SunAngularSize`/`MoonAngularSize` dan

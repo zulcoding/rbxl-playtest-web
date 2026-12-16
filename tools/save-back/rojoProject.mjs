@@ -648,6 +648,22 @@ const CLASS_DEFAULTS = {
     Decay: dColor(0.3607843220233917, 0.23529411852359772, 0.054901961237192154),
     Glare: 0, Haze: 0,
   },
+  // Default PostEffect terverifikasi Lune Instance.new (ADR-0044).
+  ColorCorrectionEffect: {
+    Enabled: true, Brightness: 0, Contrast: 0, Saturation: 0,
+    TintColor: WHITE,
+  },
+  BloomEffect: {
+    Enabled: true, Intensity: 0.4000000059604645, Size: 24,
+    Threshold: 0.949999988079071,
+  },
+  BlurEffect: { Enabled: true, Size: 24 },
+  DepthOfFieldEffect: {
+    Enabled: true, FarIntensity: 0.75,
+    FocusDistance: 0.05000000074505806, InFocusRadius: 10,
+    NearIntensity: 0.75,
+  },
+  SunRaysEffect: { Enabled: true, Intensity: 0.25, Spread: 1 },
   Model: { PrimaryPart: dRefNull() },
   Humanoid: {
     MaxHealth: 100, WalkSpeed: 16, JumpHeight: 7.2, JumpPower: 50,

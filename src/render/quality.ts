@@ -9,19 +9,24 @@
  * menggambar bayangan solid di tier mana pun: bayangan gelap penuh
  * dari kaca bening lebih salah daripada tidak ada bayangan, dan
  * shadow map Three tidak membawa alpha per-caster.
+ *
+ * Post-processing (ADR-0044): low = off total (render langsung,
+ * tanpa render target/multi-pass), standard = color correction +
+ * exposure + FXAA satu composite, desktop = standard + selective
+ * bloom neon + DepthOfField + SunRays.
  */
 export const QUALITY_TIERS = {
   low: {
     pixelRatioCap: 1, shadowMapSize: 512, shadowType: 'pcf',
-    shadowCasterMinDiagonal: 1.5, starCap: 600,
+    shadowCasterMinDiagonal: 1.5, starCap: 600, post: 'off',
   },
   standard: {
     pixelRatioCap: 1.5, shadowMapSize: 1024, shadowType: 'pcf-soft',
-    shadowCasterMinDiagonal: 0.5, starCap: 1800,
+    shadowCasterMinDiagonal: 0.5, starCap: 1800, post: 'color-fxaa',
   },
   desktop: {
     pixelRatioCap: 2, shadowMapSize: 2048, shadowType: 'pcf-soft',
-    shadowCasterMinDiagonal: 0, starCap: 3000,
+    shadowCasterMinDiagonal: 0, starCap: 3000, post: 'full',
   },
 } as const;
 

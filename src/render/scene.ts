@@ -13,12 +13,16 @@ import { applyRuntimeColor, BRICK_COLORS, materialColorPolicy, materialForInstan
 import { animateCharacter, buildAvatar, disposeAccessoryHolder, disposeAvatarTexture, rigOf, type CharacterRig, type AccessoryHandleSpec, type BodyColors, type LimbName } from '../character/avatar';
 import { createFog, createLighting } from './lighting';
 import {
-  atmospherePropsFromInstance, SkyEnvironment,
+  SkyAtmosphereSelection, SkyEnvironment,
 } from './sky';
 import {
   shadowCasterAllowed, shadowCasterClass,
   type QualityTier, type ShadowCasterClass,
 } from './quality';
+import {
+  canonicalLightingInstance, isPostEffectClass,
+  postEffectAppliedAtTier, PostEffects,
+} from './post';
 import { cframeToMatrix4, getBoolean, getBrickColorNumber, getCFrame, getColor3, getEnumName, getNumber, getString, getVector3 } from './typed';
 import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from './terrain';
 import type { DirtyEntry } from '../luau/DataModel';
@@ -1652,16 +1656,34 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     }
   };
 
-  // Sky/Atmosphere terpilih: anak Lighting pertama masing-masing
-  // (ADR-0043). Duplikat / di luar Lighting = nonRendered+warning,
-  // sama seperti Roblox yang hanya memakai satu di Lighting.
-  const lightingInstEarly = bundle.instances.find((i) => i.className === 'Lighting');
-  const selectedSky = lightingInstEarly
-    ? bundle.instances.find((i) => i.className === 'Sky' && i.parentId === lightingInstEarly.id) ?? null
-    : null;
-  const selectedAtmosphere = lightingInstEarly
-    ? bundle.instances.find((i) => i.className === 'Atmosphere' && i.parentId === lightingInstEarly.id) ?? null
-    : null;
+  // Sky/Atmosphere terpilih: anak Lighting service kanonik
+  // DataModel pertama masing-masing (ADR-0043/0044), dilacak
+  // registry hidup SkyAtmosphereSelection (Dot PR73 loop3 P3)
+  // supaya dirty duplikat/di luar Lighting kanonik tidak
+  // menggerakkan environment dan destroy/reparent pemenang
+  // mempromosikan pengganti. Lighting liar di luar DataModel
+  // bukan service GetService: props dan anaknya tidak dipakai.
+  // Duplikat / di luar Lighting = nonRendered+warning, sama
+  // seperti Roblox yang hanya memakai satu di Lighting.
+  const lightingInstEarly = canonicalLightingInstance(bundle.instances);
+  const skyAtmosphere = new SkyAtmosphereSelection(bundle.instances);
+  scene.userData.skyAtmosphereSelection = skyAtmosphere;
+  const selectedSky = bundle.instances.find(
+    (i) => i.id === skyAtmosphere.selectedId('Sky')) ?? null;
+  const selectedAtmosphere = bundle.instances.find(
+    (i) => i.id === skyAtmosphere.selectedId('Atmosphere')) ?? null;
+  // Id Sky build pemilik kubus muka + tekstur cakram: seleksi
+  // hidup yang pindah dari id ini menyembunyikan kubus (gradien
+  // tampil) dan melepas cakram ke prosedural (loop4 P2).
+  scene.userData.buildSkyId = selectedSky?.id ?? null;
+  // PostEffect anak Lighting (ADR-0044): registry hidup untuk
+  // dirty runtime; seleksi per kelas deterministik (pertama yang
+  // Enabled). Accounting report mengikuti tier build: efek
+  // terpilih di bawah tier minimumnya = fallback + warning,
+  // bukan rendered diam-diam.
+  const postEffects = new PostEffects(bundle.instances);
+  scene.userData.postEffects = postEffects;
+  const buildTier = options.qualityTier ?? 'standard';
 
   for (const inst of bundle.instances) {
     if (avatarHandled.has(inst.id) || inst.className === 'Decal' || inst.className === 'Texture') continue;
@@ -1677,6 +1699,27 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       }
       // Sky terpilih dihitung saat tekstur lokal settle (atau
       // fallback gradien) di environment di bawah.
+      continue;
+    }
+    if (isPostEffectClass(inst.className)) {
+      const status = postEffects.statusOf(inst.id);
+      if (status === 'selected') {
+        if (postEffectAppliedAtTier(inst.className, buildTier)) {
+          count(inst, 'rendered');
+        } else {
+          count(inst, 'fallback');
+          warn('post-effect-tier', inst.id,
+            `${inst.className} '${inst.name}' tidak diterapkan di tier ${buildTier} (performance guard ADR-0044)`);
+        }
+      } else {
+        count(inst, 'nonRendered');
+        if (status !== 'disabled') {
+          warn('post-effect-inactive', inst.id,
+            `${inst.className} '${inst.name}' ${status === 'duplicate'
+              ? 'duplikat kelas yang sama di Lighting'
+              : 'bukan anak Lighting'}; tidak dipakai`);
+        }
+      }
       continue;
     }
     const character = characters.get(inst.id);
@@ -2143,7 +2186,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     envSpecularScale: lightingInst ? getNumber(lightingInst, 'EnvironmentSpecularScale') ?? undefined : undefined,
     shadowSoftness: lightingInst ? getNumber(lightingInst, 'ShadowSoftness') ?? undefined : undefined,
     geographicLatitude: lightingInst ? getNumber(lightingInst, 'GeographicLatitude') ?? undefined : undefined,
-    atmosphere: atmospherePropsFromInstance(selectedAtmosphere),
+    atmosphere: skyAtmosphere.resolve().atmosphere,
   };
   const lighting = createLighting(center, lightingProps,
     { shadowMapSize: options.shadowMapSize });
@@ -2776,10 +2819,62 @@ export function applyDirtyToScene(
     let applied = 0;
     const decals = scene.userData.decals as DecalPlanes | undefined;
     for (const entry of entries) {
-      if (entry.className === 'Lighting' || entry.className === 'Sky'
-        || entry.className === 'Atmosphere') {
-        // Lingkungan hidup (ADR-0043): ClockTime/Fog/Atmosphere/Sky
-        // berubah runtime memperbarui fog, gradien, cahaya, cakram
+      if (isPostEffectClass(entry.className)) {
+        // PostEffect hidup (ADR-0044): prop/Parent/Enabled/Destroy
+        // memperbarui registry seleksi; pipeline membaca resolve()
+        // berikutnya. Entry basi per-property tidak menimpa.
+        const post = scene.userData.postEffects as PostEffects | undefined;
+        if (post?.applyDirty(entry)) applied++;
+        continue;
+      }
+      if (entry.className === 'Sky' || entry.className === 'Atmosphere') {
+        // Seleksi hidup (Dot PR73 loop3 P3): hanya Sky/Atmosphere
+        // anak Lighting kanonik terpilih yang menggerakkan
+        // environment. Duplikat/di luar Lighting/unparented/anak
+        // instance authored ber-id `service:Lighting` dilacak
+        // registry untuk promosi, tapi dirty-nya tidak diterapkan
+        // dan tidak dihitung applied. Destroy/reparent pemenang
+        // mempromosikan pengganti atau reset default/netral.
+        const selection = scene.userData.skyAtmosphereSelection as
+          SkyAtmosphereSelection | undefined;
+        if (!selection?.applyDirty(entry)) continue;
+        const env = scene.userData.skyEnvironment as
+          SkyEnvironment | undefined;
+        const resolved = selection.resolve();
+        if (env && entry.className === 'Sky') {
+          env.updateSkyProps(resolved.sky);
+          // Visual milik Sky build (kubus muka + tekstur cakram
+          // matahari/bulan, loop4 P2): seleksi yang pindah
+          // menyembunyikan kubus (gradien) dan melepas cakram ke
+          // prosedural, kembali menampilkannya persis.
+          env.setBuildSkySelected(
+            resolved.skyId !== null
+            && resolved.skyId === scene.userData.buildSkyId);
+        } else if (env) {
+          env.setAtmosphere(resolved.atmosphere);
+        }
+        applied++;
+        continue;
+      }
+      if (entry.className === 'Lighting') {
+        // Hanya Lighting service kanonik (authored anak DataModel
+        // atau sintetis bebas-tabrakan dari GetService) yang
+        // menggerakkan exposure + lingkungan; Lighting liar
+        // arbitrer — termasuk yang ber-id `service:Lighting`
+        // saat service sintetis memakai id fallback — diabaikan,
+        // bukan menimpa service.
+        if (entry.id !== (scene.userData.postEffects as
+            PostEffects | undefined)?.lightingId) {
+          continue;
+        }
+        if (!entry.destroyed) {
+          // ExposureCompensation hidup di registry post, bukan
+          // config langit; terapkan walau environment tidak ada.
+          (scene.userData.postEffects as PostEffects | undefined)
+            ?.applyDirty(entry);
+        }
+        // Lingkungan hidup (ADR-0043): ClockTime/Fog berubah
+        // runtime memperbarui fog, gradien, cahaya, cakram
         // matahari/bulan di tempat. Hanya key yang berubah yang
         // menimpa (merge per-property seperti jalur lain).
         const env = scene.userData.skyEnvironment as SkyEnvironment | undefined;
@@ -2787,52 +2882,23 @@ export function applyDirtyToScene(
         const changed = (key: string) =>
           !entry.changed || entry.changed.includes(key);
         const props = entry.props;
-        if (entry.className === 'Sky') {
-          env.updateSkyProps({
-            ...(changed('SunAngularSize') && props.SunAngularSize !== undefined
-              ? { sunAngularSize: props.SunAngularSize } : {}),
-            ...(changed('MoonAngularSize') && props.MoonAngularSize !== undefined
-              ? { moonAngularSize: props.MoonAngularSize } : {}),
-            ...(changed('CelestialBodiesShown') && props.CelestialBodiesShown !== undefined
-              ? { celestialBodiesShown: props.CelestialBodiesShown } : {}),
-            ...(changed('StarCount') && props.StarCount !== undefined
-              ? { starCount: props.StarCount } : {}),
-          });
-        } else if (entry.className === 'Atmosphere') {
-          const color = (v: [number, number, number] | undefined) => v
-            ? new THREE.Color().setRGB(v[0], v[1], v[2], THREE.SRGBColorSpace)
-            : undefined;
-          env.updateLighting({
-            atmosphere: {
-              ...(changed('Density') ? { density: props.Density } : {}),
-              ...(changed('Offset') ? { offset: props.Offset } : {}),
-              ...(changed('Haze') ? { haze: props.Haze } : {}),
-              ...(changed('Glare') ? { glare: props.Glare } : {}),
-              ...(changed('Color') && props.AtmosphereColor
-                ? { color: color(props.AtmosphereColor) } : {}),
-              ...(changed('Decay') && props.Decay
-                ? { decay: color(props.Decay) } : {}),
-            },
-          });
-        } else {
-          const color = (v: [number, number, number] | undefined) => v
-            ? new THREE.Color().setRGB(v[0], v[1], v[2], THREE.SRGBColorSpace)
-            : undefined;
-          env.updateLighting({
-            ...(changed('ClockTime') ? { clockTime: props.ClockTime } : {}),
-            ...(changed('Brightness') ? { brightness: props.Brightness } : {}),
-            ...(changed('FogStart') ? { fogStart: props.FogStart } : {}),
-            ...(changed('FogEnd') ? { fogEnd: props.FogEnd } : {}),
-            ...(changed('GlobalShadows') ? { globalShadows: props.GlobalShadows } : {}),
-            ...(changed('ShadowSoftness') ? { shadowSoftness: props.ShadowSoftness } : {}),
-            ...(changed('GeographicLatitude') ? { geographicLatitude: props.GeographicLatitude } : {}),
-            ...(changed('EnvironmentDiffuseScale') ? { envDiffuseScale: props.EnvironmentDiffuseScale } : {}),
-            ...(changed('EnvironmentSpecularScale') ? { envSpecularScale: props.EnvironmentSpecularScale } : {}),
-            ...(changed('Ambient') && props.Ambient ? { ambient: color(props.Ambient) } : {}),
-            ...(changed('OutdoorAmbient') && props.OutdoorAmbient ? { outdoorAmbient: color(props.OutdoorAmbient) } : {}),
-            ...(changed('FogColor') && props.FogColor ? { fogColor: color(props.FogColor) } : {}),
-          });
-        }
+        const color = (v: [number, number, number] | undefined) => v
+          ? new THREE.Color().setRGB(v[0], v[1], v[2], THREE.SRGBColorSpace)
+          : undefined;
+        env.updateLighting({
+          ...(changed('ClockTime') ? { clockTime: props.ClockTime } : {}),
+          ...(changed('Brightness') ? { brightness: props.Brightness } : {}),
+          ...(changed('FogStart') ? { fogStart: props.FogStart } : {}),
+          ...(changed('FogEnd') ? { fogEnd: props.FogEnd } : {}),
+          ...(changed('GlobalShadows') ? { globalShadows: props.GlobalShadows } : {}),
+          ...(changed('ShadowSoftness') ? { shadowSoftness: props.ShadowSoftness } : {}),
+          ...(changed('GeographicLatitude') ? { geographicLatitude: props.GeographicLatitude } : {}),
+          ...(changed('EnvironmentDiffuseScale') ? { envDiffuseScale: props.EnvironmentDiffuseScale } : {}),
+          ...(changed('EnvironmentSpecularScale') ? { envSpecularScale: props.EnvironmentSpecularScale } : {}),
+          ...(changed('Ambient') && props.Ambient ? { ambient: color(props.Ambient) } : {}),
+          ...(changed('OutdoorAmbient') && props.OutdoorAmbient ? { outdoorAmbient: color(props.OutdoorAmbient) } : {}),
+          ...(changed('FogColor') && props.FogColor ? { fogColor: color(props.FogColor) } : {}),
+        });
         applied++;
         continue;
       }

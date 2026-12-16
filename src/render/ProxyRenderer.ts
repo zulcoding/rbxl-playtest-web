@@ -18,6 +18,7 @@ import {
 } from './environment';
 import { PerfStats, validateMeasureFpsOptions, type PerfSnapshot, type MeasureFpsOptions } from './perfStats';
 import { QUALITY_TIERS, type QualityTier } from './quality';
+import { PostPipeline, type PostEffects } from './post';
 import { isFormTarget } from '../gui/keyboardRouting';
 import {
   matrixToQuaternion, quaternionToMatrix,
@@ -127,10 +128,18 @@ export class ProxyRenderer {
   private readonly environmentTarget = new PmremTargetHolder();
   /** Refresh shadow statis (ADR-0043): hanya invalidasi nyata. */
   private shadowRefresh = new ShadowRefreshPolicy();
+  /** Post-processing bertier (ADR-0044): low langsung tanpa target. */
+  private postPipeline: PostPipeline;
+  /** Capture post=0: render langsung walau tier standard/desktop. */
+  private postEnabled = true;
   private lastAvatarPos = new THREE.Vector3(Infinity, Infinity, Infinity);
 
   constructor(private container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    // Post multi-pass (ADR-0044): info tidak boleh ter-reset tiap
+    // render() pass; renderOnce me-reset sekali per frame supaya
+    // drawCalls/triangles mencakup scene + shadow + composite.
+    this.renderer.info.autoReset = false;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     // Shadow map statis: digambar ulang hanya saat policy
@@ -143,6 +152,13 @@ export class ProxyRenderer {
     // same value (lighting.ts createFog), they must not drift.
     this.renderer.toneMappingExposure = LIGHTING.toneExposure;
     container.appendChild(this.renderer.domElement);
+    // RT HalfFloat butuh EXT_color_buffer_float di WebGL2; tanpa
+    // itu composite tetap jalan di RT byte (HDR ter-clip, bloom
+    // threshold >1 tidak tercapai) daripada framebuffer hitam.
+    this.postPipeline = new PostPipeline({
+      hdr: this.renderer.extensions.has('EXT_color_buffer_float')
+        || this.renderer.extensions.has('EXT_color_buffer_half_float'),
+    });
 
     this.camera = new THREE.PerspectiveCamera(50, 1, 0.1, 2000);
     this.camera.position.set(34, 26, 44);
@@ -164,12 +180,17 @@ export class ProxyRenderer {
       ? 1 : Math.min(window.devicePixelRatio || 1, QUALITY_TIERS[this.quality].pixelRatioCap));
     this.viewportHeight = h;
     this.renderer.setSize(w, h);
+    const buffer = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    this.postPipeline.setSize(buffer.x, buffer.y);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   };
 
   setQuality(tier: QualityTier, explicit = true): void {
     this.quality = tier;
+    // Lepas target post di atas tier sekarang juga (low = nol
+    // target), bukan menunggu frame berikutnya.
+    this.postPipeline.setTier(this.postEnabled ? tier : 'low');
     this.renderer.shadowMap.type = QUALITY_TIERS[tier].shadowType === 'pcf'
       ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     if (this.scene) applyShadowTier(this.scene, tier);
@@ -599,6 +620,15 @@ export class ProxyRenderer {
     this.renderOnce();
   }
 
+  /** Capture deterministik (ADR-0044): post eksplisit per shot. */
+  setPostEnabled(enabled: boolean): void {
+    this.postEnabled = enabled;
+    if (!enabled) this.postPipeline.setTier('low');
+    else this.postPipeline.setTier(this.quality);
+  }
+
+  get postIsEnabled(): boolean { return this.postEnabled; }
+
   get shadowsEnabled(): boolean {
     return this.renderer.shadowMap.enabled;
   }
@@ -826,6 +856,7 @@ export class ProxyRenderer {
       shadowMapSize: sun?.shadow.mapSize.x ?? QUALITY_TIERS[this.quality].shadowMapSize,
       shadowsEnabled: this.renderer.shadowMap.enabled && (sun?.castShadow ?? false),
       shadowRefresh: this.shadowRefreshStats(),
+      post: this.postPipeline.stats(),
     };
   }
 
@@ -916,6 +947,7 @@ export class ProxyRenderer {
 
   renderOnce(): void {
     if (!this.scene) return;
+    this.renderer.info.reset();
     // V1 distance culling hanya bila kamera bergerak >5 stud dari
     // cek terakhir — iterasi kandidat kecil saja, bukan semua part.
     // V2: shadow frustum follows the avatar (orbit target when not
@@ -962,7 +994,28 @@ export class ProxyRenderer {
     if (this.renderer.shadowMap.enabled && this.shadowRefresh.consume()) {
       this.renderer.shadowMap.needsUpdate = true;
     }
-    this.renderer.render(this.scene, this.camera);
+    // Post bertier (ADR-0044): low render langsung; standard/
+    // desktop lewat composite HDR. Fog mengikuti jalur: langsung
+    // memakai warna pra-ACES (seam langit V2), composite memakai
+    // horizon linear mentah karena ACES terjadi di composite.
+    const post = this.scene.userData.postEffects as PostEffects | undefined;
+    const config = lighting?.config;
+    if (this.scene.fog && config) {
+      (this.scene.fog as THREE.Fog).color.copy(
+        this.quality === 'low' || !this.postEnabled
+          ? config.fogColor : config.skyHorizon);
+    }
+    this.postPipeline.render(
+      this.renderer, this.scene, this.camera,
+      this.postEnabled ? this.quality : 'low',
+      post?.resolve() ?? {
+        exposureCompensation: 0, colorCorrection: null, bloom: null,
+        blur: null, depthOfField: null, sunRays: null, selectedIds: {},
+      },
+      post?.version ?? 0,
+      config && config.daylight > 0 ? config.celestialSun : null);
+    // info.autoReset=false + reset di awal renderOnce: drawCalls
+    // mencakup semua pass frame ini, post.passes jumlah pass-nya.
   }
 
   /** PNG canvas sesudah render sinkron (bukti visual headless T11;
@@ -1044,6 +1097,7 @@ export class ProxyRenderer {
       this.gizmoProxy = null;
     }
     this.controls.dispose();
+    this.postPipeline.dispose();
     this.disposeEnvironment();
     this.disposeWorldGui();
     if (this.scene) disposeScene(this.scene);

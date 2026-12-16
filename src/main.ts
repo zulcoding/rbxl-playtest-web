@@ -567,6 +567,7 @@ try {
   let playerAttributesClient: Record<string, string | number | boolean> = {};
   const applyLayers = ({ layers, target }: ReturnType<typeof resolveLayers>) => {
     renderer.setAvatarVisible(layers.avatar);
+    renderer.setPostEnabled(layers.post);
     hud.setScreenVisible(layers.hud);
     hud.setWorldLabelsVisible(
       worldGuiMode === 'dom' && layers.billboards !== 'off', target?.ids, target?.guiAncestorIds);

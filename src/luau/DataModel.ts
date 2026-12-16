@@ -157,6 +157,20 @@ export interface DirtyEntry {
     Haze?: number;
     AtmosphereColor?: [number, number, number];
     Decay?: [number, number, number];
+    /** PostEffect anak Lighting + exposure (ADR-0044). Size efek
+     *  dikirim EffectSize; props.Size berarti Vector3 part. */
+    ExposureCompensation?: number;
+    Contrast?: number;
+    Saturation?: number;
+    TintColor?: [number, number, number];
+    Intensity?: number;
+    EffectSize?: number;
+    Threshold?: number;
+    FarIntensity?: number;
+    FocusDistance?: number;
+    InFocusRadius?: number;
+    NearIntensity?: number;
+    Spread?: number;
     ShirtTemplate?: string;
     PantsTemplate?: string;
     Graphic?: string;
@@ -604,7 +618,13 @@ export class DataModelContext {
   /** Drain dirty queue mutasi Luau (coalesce per instance). */
   async drainDirty(): Promise<DirtyEntry[]> {
     const [json] = await this.#dispatch('drainDirty');
-    return JSON.parse(String(json)) as DirtyEntry[];
+    const entries = JSON.parse(String(json)) as DirtyEntry[];
+    // JSON Luau menghilangkan field nil: instance unparented
+    // datang tanpa parentId. Kontrak DirtyEntry adalah
+    // string | null, jadi normalisasi di batas ini (konsumen
+    // registry tidak boleh membedakan undefined vs null).
+    for (const entry of entries) entry.parentId ??= null;
+    return entries;
   }
 
   /**
