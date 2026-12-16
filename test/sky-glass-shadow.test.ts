@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { PlaytestBundle } from '../src/bundle/validateBundle';
 import {
   celestialDirection, resolveAtmosphere, resolveBundleLighting,
@@ -12,6 +12,9 @@ import {
   celestialDiscDiameter, resolveSkyFaces, SKY_FACE_PROPS,
   type SkyEnvironment,
 } from '../src/render/sky';
+import {
+  createEnvironmentScene, PmremTargetHolder, releaseEnvironmentScene,
+} from '../src/render/environment';
 import { materialForInstance, materialOpacity } from '../src/render/materials';
 import { createBatchContext, writeBatchSlot } from '../src/render/batching';
 import {
@@ -35,6 +38,51 @@ const stubLoader = async (url: string) => {
   const texture = new THREE.Texture();
   texture.name = url;
   return texture;
+};
+
+/** Tekstur dengan hitungan dispose untuk tes kepemilikan (Dot PR66). */
+const countedTexture = (name: string) => {
+  const texture = new THREE.Texture();
+  texture.name = name;
+  const dispose = vi.spyOn(texture, 'dispose');
+  return { texture, dispose };
+};
+
+const deferred = <T>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+};
+
+const flush = async () => {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+};
+
+/** Bundle fixture + aset lokal matahari/bulan. */
+const celestialBundle = (): PlaytestBundle => {
+  const b = bundle();
+  const sky = b.instances.find((i) => i.className === 'Sky')!;
+  sky.properties!.SunTextureId = 'rbxassetid://fixture-sun';
+  sky.properties!.MoonTextureId = 'rbxassetid://fixture-moon';
+  b.assets.push(
+    {
+      assetId: 'rbxassetid://fixture-sun', kind: 'image',
+      placeholder: false, localPath: '/test/fixtures/assets-local/sun.png',
+    },
+    {
+      assetId: 'rbxassetid://fixture-moon', kind: 'image',
+      placeholder: false, localPath: '/test/fixtures/assets-local/moon.png',
+    });
+  return b;
+};
+
+const discTextureName = (scene: THREE.Scene, name: string) => {
+  const disc = scene.getObjectByName(name) as
+    THREE.Mesh<THREE.CircleGeometry, THREE.ShaderMaterial>;
+  return (disc.material.uniforms.map?.value as THREE.Texture | undefined)?.name;
 };
 
 describe('Skybox 6 muka lokal', () => {
@@ -140,6 +188,169 @@ describe('Skybox 6 muka lokal', () => {
     expect(built.report.warnings.some(
       (w) => w.code === 'sky-load-failed')).toBe(true);
     disposeScene(built.scene);
+  });
+
+  it('satu muka gagal: sibling dibatalkan, tekstur job dilepas sekali (awal+terlambat)', async () => {
+    // rt resolve awal (milik job), lf gagal, sisanya tertunda dan
+    // loader mengabaikan abort lalu resolve terlambat.
+    const early = countedTexture('rt');
+    const late = ['up', 'dn', 'bk', 'ft'].map((n) => ({
+      ...countedTexture(n), gate: deferred<THREE.Texture>(),
+    }));
+    const signals = new Map<string, AbortSignal>();
+    const built = buildScene(bundle(), {
+      loadDecalImage: (url, signal) => {
+        signals.set(url, signal);
+        if (url.endsWith('sky-rt.png')) return Promise.resolve(early.texture);
+        if (url.endsWith('sky-lf.png')) return Promise.reject(new Error('503'));
+        return late.find((l) => url.includes(`sky-${l.texture.name}.png`))!.gate.promise;
+      },
+    });
+    await built.ready;
+    expect(built.report.byClass.Sky?.fallback).toBe(1);
+    // Sibling tertunda menerima abort job; yang awal sudah dilepas.
+    for (const [url, signal] of signals) {
+      if (!url.endsWith('sky-rt.png')) expect(signal.aborted).toBe(true);
+    }
+    expect(early.dispose).toHaveBeenCalledTimes(1);
+    // Resolve terlambat sesudah kegagalan: dilepas handler-nya.
+    for (const l of late) l.gate.resolve(l.texture);
+    await flush();
+    for (const l of late) expect(l.dispose).toHaveBeenCalledTimes(1);
+    disposeScene(built.scene);
+    expect(early.dispose).toHaveBeenCalledTimes(1);
+    for (const l of late) expect(l.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('dispose awal: ready settle, muka awal+terlambat dilepas tepat sekali', async () => {
+    const early = countedTexture('rt');
+    const late = ['lf', 'up', 'dn', 'bk', 'ft'].map((n) => ({
+      ...countedTexture(n), gate: deferred<THREE.Texture>(),
+    }));
+    const built = buildScene(bundle(), {
+      loadDecalImage: (url) => (url.endsWith('sky-rt.png')
+        ? Promise.resolve(early.texture)
+        : late.find((l) => url.includes(`sky-${l.texture.name}.png`))!.gate.promise),
+    });
+    await flush(); // rt terdaftar milik job, sibling masih tertunda
+    disposeScene(built.scene);
+    await built.ready; // tidak menunggu loader yang mengabaikan abort
+    expect(early.dispose).toHaveBeenCalledTimes(1);
+    for (const l of late) l.gate.resolve(l.texture);
+    await flush();
+    for (const l of late) expect(l.dispose).toHaveBeenCalledTimes(1);
+    disposeScene(built.scene); // idempoten
+    expect(early.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('PMREM: scene sementara meminjam tekstur muka, teardown hanya geometri/material', () => {
+    const faces = ['rt', 'lf', 'up', 'dn', 'bk', 'ft']
+      .map((n) => countedTexture(n));
+    const colors = {
+      top: new THREE.Color(0x1450a0), horizon: new THREE.Color(0x6fb3e8),
+      bottom: new THREE.Color(0x2a3a4a),
+    };
+    const envScene = createEnvironmentScene(
+      faces.map((f) => f.texture), colors);
+    const cube = envScene.children[0] as
+      THREE.Mesh<THREE.BoxGeometry, THREE.MeshBasicMaterial[]>;
+    const geometryDispose = vi.spyOn(cube.geometry, 'dispose');
+    const materialDisposes = cube.material.map(
+      (m) => vi.spyOn(m, 'dispose'));
+    releaseEnvironmentScene(envScene);
+    expect(geometryDispose).toHaveBeenCalledTimes(1);
+    for (const d of materialDisposes) expect(d).toHaveBeenCalledTimes(1);
+    for (const f of faces) expect(f.dispose).not.toHaveBeenCalled();
+    // Jalur gradien: geometri/material sementara dilepas sekali.
+    const gradientScene = createEnvironmentScene(null, colors);
+    const gradient = gradientScene.children[0] as
+      THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
+    const gDispose = vi.spyOn(gradient.geometry, 'dispose');
+    const mDispose = vi.spyOn(gradient.material, 'dispose');
+    releaseEnvironmentScene(gradientScene);
+    expect(gDispose).toHaveBeenCalledTimes(1);
+    expect(mDispose).toHaveBeenCalledTimes(1);
+    for (const f of faces) f.texture.dispose();
+  });
+
+  it('PMREM target: ganti/dispose berulang melepas tepat sekali', () => {
+    const holder = new PmremTargetHolder();
+    const first = new THREE.WebGLRenderTarget(4, 4);
+    const second = new THREE.WebGLRenderTarget(4, 4);
+    const firstDispose = vi.spyOn(first, 'dispose');
+    const secondDispose = vi.spyOn(second, 'dispose');
+    holder.replace(first);
+    expect(holder.texture).toBe(first.texture);
+    holder.replace(first); // sama: tidak dilepas
+    expect(firstDispose).not.toHaveBeenCalled();
+    holder.replace(second);
+    expect(firstDispose).toHaveBeenCalledTimes(1);
+    expect(holder.texture).toBe(second.texture);
+    holder.dispose();
+    holder.dispose();
+    expect(secondDispose).toHaveBeenCalledTimes(1);
+    expect(holder.texture).toBeNull();
+  });
+
+  it('matahari/bulan lokal independen: skybox cloud tetap memuat cakram', async () => {
+    const b = celestialBundle();
+    // Keenam muka cloud, sun/moon tetap lokal.
+    for (const asset of b.assets) {
+      if (asset.assetId.includes('fixture-sky-')) {
+        asset.placeholder = true;
+        delete asset.localPath;
+      }
+    }
+    const built = buildScene(b, { loadDecalImage: stubLoader });
+    await built.ready;
+    const env = built.scene.userData.skyEnvironment as SkyEnvironment;
+    expect(env.skyboxVisible).toBe(false);
+    expect(built.report.byClass.Sky?.fallback).toBe(1);
+    expect(discTextureName(built.scene, '__sunDisc'))
+      .toBe('/test/fixtures/assets-local/sun.png');
+    expect(discTextureName(built.scene, '__moonDisc'))
+      .toBe('/test/fixtures/assets-local/moon.png');
+    disposeScene(built.scene);
+  });
+
+  it('satu cakram gagal = prosedural, cakram lain tetap tekstur lokal', async () => {
+    const built = buildScene(celestialBundle(), {
+      loadDecalImage: async (url) => {
+        if (url.endsWith('sun.png')) throw new Error('503');
+        return stubLoader(url);
+      },
+    });
+    await built.ready;
+    expect(built.report.byClass.Sky?.rendered).toBe(1);
+    expect(discTextureName(built.scene, '__sunDisc')).toBeUndefined();
+    expect(discTextureName(built.scene, '__moonDisc'))
+      .toBe('/test/fixtures/assets-local/moon.png');
+    disposeScene(built.scene);
+  });
+
+  it('readiness menunggu cakram tertunda: capture sesudah ready bertekstur', async () => {
+    const moon = countedTexture('moon');
+    const gate = deferred<THREE.Texture>();
+    const built = buildScene(celestialBundle(), {
+      loadDecalImage: (url) => (url.endsWith('moon.png')
+        ? gate.promise : stubLoader(url)),
+    });
+    let settled = false;
+    const ready = built.ready.then(() => { settled = true; });
+    await flush();
+    // Muka + matahari selesai, bulan tertunda: ready belum settle
+    // dan cakram bulan masih prosedural.
+    expect(settled).toBe(false);
+    expect(discTextureName(built.scene, '__moonDisc')).toBeUndefined();
+    expect(discTextureName(built.scene, '__sunDisc'))
+      .toBe('/test/fixtures/assets-local/sun.png');
+    gate.resolve(moon.texture);
+    await ready;
+    expect(settled).toBe(true);
+    expect(discTextureName(built.scene, '__moonDisc')).toBe('moon');
+    expect(moon.dispose).not.toHaveBeenCalled();
+    disposeScene(built.scene);
+    expect(moon.dispose).toHaveBeenCalledTimes(1);
   });
 });
 

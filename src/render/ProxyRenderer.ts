@@ -11,8 +11,11 @@ import { CharacterController, type CharacterInput } from '../character/controlle
 import { ThirdPersonCamera } from '../character/camera';
 import type { FreeCamSpec } from '../character/freecam';
 import { animateCharacter, buildAvatar, rigOf } from '../character/avatar';
-import { LIGHTING, ShadowRefreshPolicy, skyGradient, type SceneLighting } from './lighting';
+import { LIGHTING, ShadowRefreshPolicy, type SceneLighting } from './lighting';
 import type { SkyEnvironment } from './sky';
+import {
+  createEnvironmentScene, PmremTargetHolder, releaseEnvironmentScene,
+} from './environment';
 import { PerfStats, validateMeasureFpsOptions, type PerfSnapshot, type MeasureFpsOptions } from './perfStats';
 import { QUALITY_TIERS, type QualityTier } from './quality';
 import { isFormTarget } from '../gui/keyboardRouting';
@@ -121,7 +124,7 @@ export class ProxyRenderer {
   private quality: QualityTier = 'standard';
   private explicitQuality = false;
   private measuring = false;
-  private environmentTarget: THREE.WebGLRenderTarget | null = null;
+  private readonly environmentTarget = new PmremTargetHolder();
   /** Refresh shadow statis (ADR-0043): hanya invalidasi nyata. */
   private shadowRefresh = new ShadowRefreshPolicy();
   private lastAvatarPos = new THREE.Vector3(Infinity, Infinity, Infinity);
@@ -191,41 +194,32 @@ export class ProxyRenderer {
 
   private disposeEnvironment(): void {
     if (this.scene) this.scene.environment = null;
-    this.environmentTarget?.dispose();
-    this.environmentTarget = null;
+    this.environmentTarget.dispose();
   }
 
   private buildEnvironment(): void {
     const scene = this.scene;
     const config = this.lighting?.config;
     if (!scene || !config) return;
-    const envScene = new THREE.Scene();
     // Refleksi kaca (ADR-0043): PMREM dari muka skybox lokal bila
-    // tampil, selain itu gradien atmosfer waktu-terkini.
+    // tampil, selain itu gradien atmosfer waktu-terkini. Scene
+    // sementara meminjam tekstur muka; teardown hanya melepas
+    // geometri/material sementara (Dot PR66), bukan teksturnya.
     const skyEnv = scene.userData.skyEnvironment as SkyEnvironment | undefined;
-    if (skyEnv?.skyboxVisible && skyEnv.faceTextures) {
-      const cube = new THREE.Mesh(
-        new THREE.BoxGeometry(16, 16, 16),
-        skyEnv.faceTextures.map((map) => new THREE.MeshBasicMaterial({
-          map, side: THREE.BackSide, toneMapped: false,
-        })));
-      envScene.add(cube);
-    } else {
-      const sky = skyGradient(10, new THREE.Vector3(), {
+    const envScene = createEnvironmentScene(
+      skyEnv?.skyboxVisible ? skyEnv.faceTextures : null,
+      {
         top: config.skyTop, horizon: config.skyHorizon,
         bottom: config.skyBottom,
       });
-      sky.material.toneMapped = false; // PMREM harus menyimpan warna linear, bukan hasil ACES.
-      envScene.add(sky);
-    }
     const generator = new THREE.PMREMGenerator(this.renderer);
     try {
-      this.environmentTarget = generator.fromScene(envScene);
+      this.environmentTarget.replace(generator.fromScene(envScene));
       scene.environment = this.environmentTarget.texture;
       scene.environmentIntensity = config.environmentIntensity;
     } finally {
       generator.dispose();
-      disposeScene(envScene);
+      releaseEnvironmentScene(envScene);
     }
   }
 

@@ -24,10 +24,22 @@ pernah di-fetch (aturan repo).
    sebagian/cloud/gagal load = gradien prosedural existing tetap
    tampil + warning `sky-placeholder`/`sky-load-failed`, Sky
    ter-account `fallback` (sukses `rendered`) saat job async
-   settle. Kubus unlit digelapkan mengikuti daylight supaya malam
-   tidak tetap biru siang; jangkar 14,5 = warna tekstur persis.
+   settle. Load muka job-owned (fix Dot PR66): satu muka gagal
+   membatalkan sibling lewat AbortController job, tekstur yang
+   sudah resolve tapi belum terpasang dilepas tepat sekali, dan
+   tekstur yang resolve terlambat sesudah gagal/dispose (loader
+   mengabaikan abort) dilepas handler-nya; dispose menyelesaikan
+   `ready` tanpa menunggu loader macet. Kubus unlit digelapkan
+   mengikuti daylight supaya malam tidak tetap biru siang;
+   jangkar 14,5 = warna tekstur persis.
 2. **Matahari/bulan/bintang.** Cakram prosedural radial (core+halo)
-   atau tekstur `SunTextureId`/`MoonTextureId` lokal bila ada;
+   atau tekstur `SunTextureId`/`MoonTextureId` lokal bila ada.
+   Load cakram lokal independen (fix Dot PR66): mulai paralel sejak
+   konstruksi, tidak digerbangi keberhasilan/kelengkapan muka
+   skybox, dan kegagalan satu cakram hanya mengembalikan cakram itu
+   ke prosedural. `ready` menunggu muka + kedua cakram settle
+   supaya capture sesudah ready tidak memotret cakram prosedural
+   yang tekstur lokalnya masih tertunda;
    diameter dari `SunAngularSize`/`MoonAngularSize` (clamp 0–60,
    default Lune 21/11), skala matahari dikali glare Atmosphere.
    Arah dari ClockTime: jangkar 14,5 = arah cahaya V2 persis,
@@ -58,6 +70,11 @@ pernah di-fetch (aturan repo).
    jalur batch membawa atribut `instanceBatchEnv` yang mengskala
    radiance/IBL di shader. PMREM dibangun dari 6 muka skybox lokal
    bila tampil, selain itu gradien top/horizon/bottom terkini.
+   Scene sementara PMREM meminjam tekstur muka (fix Dot PR66):
+   teardown hanya melepas geometri/material sementara tepat
+   sekali, tidak pernah tekstur pinjaman yang masih tampil di
+   skybox; target PMREM dimiliki holder yang melepas target lama
+   saat diganti dan tidak melepas dua kali saat dispose berulang.
 5. **Bayangan bertier + refresh statis.** Tier: low 512/PCF,
    standard 1024/PCFSoft, desktop 2048/PCFSoft. Kelas caster dari
    CastShadow authored + opacity + diagonal: opacity <0,85 =

@@ -20,7 +20,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   atas), `ShadowSoftness`, dan shadow map refresh statis hanya saat
   invalidasi. Exporter/DataModel/save-back mengenali props
   Lighting/Sky/Atmosphere (default Lune; bundle fixture typed
-  terverifikasi Rojo+Lune tanpa error inti) (ADR-0043).
+  terverifikasi Rojo+Lune tanpa error inti) (ADR-0043). Fix Dot
+  PR66: load muka skybox job-owned (satu muka gagal membatalkan
+  sibling, tekstur awal/terlambat dilepas tepat sekali, dispose
+  tidak menunggu loader macet), scene sementara PMREM meminjam
+  tekstur muka sehingga teardown hanya melepas geometri/material
+  sementara dan target PMREM dilepas tepat sekali, serta tekstur
+  matahari/bulan lokal dimuat independen dari skybox (fallback
+  prosedural per cakram) dan `ready` menunggunya settle sebelum
+  capture.
 
 ### Added (sebelumnya)
 

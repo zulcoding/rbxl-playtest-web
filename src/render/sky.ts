@@ -223,6 +223,20 @@ export class SkyEnvironment {
   private lightingProps: BundleLightingProps;
   private readonly abort = new AbortController();
   private disposed = false;
+  /**
+   * Job muka skybox (Dot PR66): controller job membatalkan sibling
+   * saat satu muka gagal/dispose; tekstur yang sudah resolve tapi
+   * belum terpasang milik job dan dilepas tepat sekali. Tekstur
+   * yang resolve sesudah abort dilepas wrapper load-nya sendiri.
+   */
+  private faceJobAbort: AbortController | null = null;
+  private readonly faceJobOwned = new Set<THREE.Texture>();
+  /** Hasil muka yang sudah diketahui (untuk ready saat dispose). */
+  private faceResult: 'rendered' | 'fallback' | 'none' | null = null;
+  private resolveDisposed!: () => void;
+  private readonly disposedPromise = new Promise<void>((resolve) => {
+    this.resolveDisposed = resolve;
+  });
   /** Tekstur muka yang tampil (untuk PMREM refleksi kaca). */
   faceTextures: THREE.Texture[] | null = null;
   skyboxVisible = false;
@@ -258,7 +272,34 @@ export class SkyEnvironment {
     }
     void discDistance;
     this.refreshCelestial();
-    this.ready = this.loadSkybox();
+    // Matahari/bulan lokal independen dari skybox (Dot PR66): mulai
+    // paralel sejak konstruksi — muka cloud/gagal tidak menghalangi
+    // tekstur cakram lokal, dan kegagalan satu cakram tidak
+    // membatalkan cakram lain (fallback prosedural per cakram).
+    // `ready` menunggu ketiganya settle supaya capture sesudah
+    // ready tidak memotret cakram prosedural yang belum terganti;
+    // dispose menyelesaikan ready tanpa menunggu loader yang
+    // mengabaikan abort (hasil terlambat dilepas handler-nya).
+    const faceReady = this.loadSkybox().then((result) => {
+      this.faceResult = result;
+      return result;
+    });
+    const celestialReady = options.sky
+      ? Promise.all([
+        this.loadCelestialTexture('sun'),
+        this.loadCelestialTexture('moon'),
+      ])
+      : Promise.resolve([]);
+    this.ready = Promise.race([
+      Promise.all([faceReady, celestialReady]).then(([result]) => result),
+      this.disposedPromise.then(() => this.faceResult ?? 'fallback' as const),
+    ]);
+  }
+
+  /** Lepas tekstur muka milik job yang belum terpasang, sekali. */
+  private releaseFaceJobTextures(): void {
+    for (const texture of this.faceJobOwned) texture.dispose();
+    this.faceJobOwned.clear();
   }
 
   private async loadSkybox(): Promise<'rendered' | 'fallback' | 'none'> {
@@ -271,9 +312,23 @@ export class SkyEnvironment {
         + 'gradien prosedural dipakai, aset cloud tidak diambil');
       return 'fallback';
     }
+    // Job-owned (Dot PR66): satu muka gagal membatalkan sibling;
+    // sibling yang sudah resolve dilepas dari set job, yang resolve
+    // sesudah abort (loader mengabaikan signal) dilepas wrapper-nya.
+    const job = new AbortController();
+    this.faceJobAbort = job;
+    const onEnvAbort = () => job.abort();
+    if (this.abort.signal.aborted) job.abort();
+    else this.abort.signal.addEventListener('abort', onEnvAbort, { once: true });
+    let textures: THREE.Texture[];
     try {
-      const textures = await Promise.all(resolve.urls.map(async (url) => {
-        const texture = await this.options.loadImage(url!, this.abort.signal);
+      textures = await Promise.all(resolve.urls.map(async (url) => {
+        const texture = await this.options.loadImage(url!, job.signal);
+        if (job.signal.aborted || this.disposed) {
+          texture.dispose();
+          throw new Error('sky face load aborted');
+        }
+        this.faceJobOwned.add(texture);
         texture.colorSpace = THREE.SRGBColorSpace;
         // BoxGeometry BackSide mencerminkan muka secara horizontal
         // dari dalam; flip U supaya gambar tampil seperti authored.
@@ -282,10 +337,23 @@ export class SkyEnvironment {
         texture.needsUpdate = true;
         return texture;
       }));
-      if (this.disposed || this.abort.signal.aborted) {
-        for (const t of textures) t.dispose();
-        return 'fallback';
+    } catch {
+      job.abort();
+      this.releaseFaceJobTextures();
+      if (!this.disposed) {
+        warn('sky-load-failed', sky.id,
+          'Tekstur skybox lokal gagal dimuat; gradien prosedural dipakai');
       }
+      return 'fallback';
+    } finally {
+      this.abort.signal.removeEventListener('abort', onEnvAbort);
+      if (this.faceJobAbort === job) this.faceJobAbort = null;
+    }
+    if (this.disposed || job.signal.aborted) {
+      this.releaseFaceJobTextures();
+      return 'fallback';
+    }
+    try {
       const { radius, center } = this.options;
       const materials = textures.map((map) => new THREE.MeshBasicMaterial({
         map, side: THREE.BackSide, depthWrite: false, fog: false,
@@ -298,17 +366,16 @@ export class SkyEnvironment {
       this.cube.frustumCulled = false;
       this.cube.renderOrder = -999;
       this.faceTextures = textures;
+      // Kepemilikan berpindah ke kubus scene (disposeScene melepas
+      // lewat material); job tidak lagi melepasnya.
+      this.faceJobOwned.clear();
       this.skyboxVisible = true;
       this.tintSkybox();
       this.gradient.visible = false;
       this.group.add(this.cube);
-      // Matahari/bulan lokal opsional: tekstur mengganti warna
-      // prosedural hanya bila lokal; kegagalan tidak membatalkan
-      // skybox yang sudah tampil.
-      void this.loadCelestialTexture('sun');
-      void this.loadCelestialTexture('moon');
       return 'rendered';
     } catch {
+      this.releaseFaceJobTextures();
       if (!this.disposed) {
         warn('sky-load-failed', sky.id,
           'Tekstur skybox lokal gagal dimuat; gradien prosedural dipakai');
@@ -452,7 +519,13 @@ export class SkyEnvironment {
   }
 
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
     this.abort.abort();
+    // Batalkan sibling muka + lepas yang sudah resolve sekarang;
+    // yang resolve terlambat dilepas wrapper load-nya (sekali).
+    this.faceJobAbort?.abort();
+    this.releaseFaceJobTextures();
+    this.resolveDisposed();
   }
 }
