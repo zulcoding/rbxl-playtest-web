@@ -670,3 +670,31 @@ describe('T11 regresi E2E Desa', () => {
     ]);
   });
 });
+
+describe('Gate71 Desa HUD di RoPlay', () => {
+  it('GuiService:GetGuiInset + ScreenInsets + ViewportSize signal', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local gs = game:GetService("GuiService")
+      local tl, br = gs:GetGuiInset()
+      record("inset", tl.X, tl.Y, br.X, br.Y)
+      local gui = Instance.new("ScreenGui")
+      record("insets-default", gui.ScreenInsets == Enum.ScreenInsets.CoreUISafeInsets)
+      gui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+      record("insets-set", gui.ScreenInsets == Enum.ScreenInsets.DeviceSafeInsets)
+      local cam = workspace.CurrentCamera
+      local fired = 0
+      cam:GetPropertyChangedSignal("ViewportSize"):Connect(function() fired += 1 end)
+      record("vp-signal", type(cam.ViewportSize.X), fired)
+      `,
+      'gate71-hud',
+    );
+    expect(records).toEqual([
+      ['inset', 0, 0, 0, 0],
+      ['insets-default', true],
+      ['insets-set', true],
+      ['vp-signal', 'number', 0],
+    ]);
+  });
+});
