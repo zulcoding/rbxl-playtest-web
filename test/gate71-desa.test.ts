@@ -26,6 +26,8 @@ describe('Gate71 Desa Tugas pill di RoPlay', () => {
       expect(root.props.Visible).toBe(true);
       expect(pill.props.Visible).toBe(true);
       expect(String(pill.props.Text)).toContain('Tugas >');
+      expect(find(snap.screen, 'DH_G71_Kecilkan')!.props.Visible).toBe(false);
+      expect(find(snap.screen, 'HudCard')!.props.BackgroundTransparency).toBe(1);
       await ctx.client.fireGuiClick(pill.id);
       for (let i = 0; i < 30; i++) await ctx.step(1 / 60);
       snap = await ctx.client.guiSnapshot();

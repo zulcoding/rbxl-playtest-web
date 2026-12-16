@@ -3344,6 +3344,29 @@ local function setPropertyValue(record, key, value)
 	-- (renderer akan menerapkan representasi penulis luar
 	-- atas nilai akhir callback).
 	record._computedOldValue = record.properties[key]
+	-- ScreenGui coupling ditulis SEBELUM sinyal apa pun:
+	-- listener selalu melihat pasangan konsisten.
+	local coupledKey, coupledValue = nil, nil
+	if record.className == "ScreenGui"
+		and (key == "IgnoreGuiInset" or key == "ScreenInsets") then
+		local insets = key == "ScreenInsets" and value
+			or getPropertyValue(record, "ScreenInsets")
+		local insetsData = type(insets) == "table" and typedData[insets] or nil
+		if insetsData ~= nil and insetsData.name ~= "None" then
+			if key == "IgnoreGuiInset" then
+				local want = value and "DeviceSafeInsets" or "CoreUISafeInsets"
+				if insetsData.name ~= want then
+					coupledKey = "ScreenInsets"
+					coupledValue = enumItem("ScreenInsets", want)
+				end
+			else
+			local wantIgnore = insetsData.name == "DeviceSafeInsets"
+			if getPropertyValue(record, "IgnoreGuiInset") ~= wantIgnore then
+				coupledKey, coupledValue = "IgnoreGuiInset", wantIgnore
+			end
+		end
+		end
+	end
 	record.properties[key] = value
 	if pathApi.noteWorldChange ~= nil
 		and (key == "Size" or key == "CanCollide"
@@ -3357,37 +3380,17 @@ local function setPropertyValue(record, key, value)
 	end
 	markDirty(record, key)
 	replicationState.mark(record, "prop", key)
+	if coupledKey ~= nil then
+		record.properties[coupledKey] = coupledValue
+		markDirty(record, coupledKey)
+		replicationState.mark(record, "prop", coupledKey)
+	end
 	if aliasKey ~= nil and aliasChanged then
 		firePropertyChanged(record, aliasKey, aliasValue)
 	end
 	firePropertyChanged(record, key, value)
-	-- ScreenGui: IgnoreGuiInset <-> ScreenInsets terikat
-	-- (semantik Roblox): true=DeviceSafeInsets,
-	-- false=CoreUISafeInsets; None tidak disentuh.
-	if record.className == "ScreenGui"
-		and (key == "IgnoreGuiInset" or key == "ScreenInsets") then
-		local insets = getPropertyValue(record, "ScreenInsets")
-		local insetsData = type(insets) == "table" and typedData[insets] or nil
-		if key == "IgnoreGuiInset" and insetsData ~= nil
-			and insetsData.name ~= "None" then
-			local want = value and "DeviceSafeInsets" or "CoreUISafeInsets"
-			if insetsData.name ~= want then
-				local enumValue = enumItem("ScreenInsets", want)
-				record.properties.ScreenInsets = enumValue
-				markDirty(record, "ScreenInsets")
-				replicationState.mark(record, "prop", "ScreenInsets")
-				firePropertyChanged(record, "ScreenInsets", enumValue)
-			end
-		elseif key == "ScreenInsets" and insetsData ~= nil
-			and insetsData.name ~= "None" then
-			local wantIgnore = insetsData.name == "DeviceSafeInsets"
-			if getPropertyValue(record, "IgnoreGuiInset") ~= wantIgnore then
-				record.properties.IgnoreGuiInset = wantIgnore
-				markDirty(record, "IgnoreGuiInset")
-				replicationState.mark(record, "prop", "IgnoreGuiInset")
-				firePropertyChanged(record, "IgnoreGuiInset", wantIgnore)
-			end
-		end
+	if coupledKey ~= nil then
+		firePropertyChanged(record, coupledKey, coupledValue)
 	end
 	if (key == "Size" or key == "Position" or key == "AnchorPoint")
 		and isGuiClass(record.className) then
@@ -9953,7 +9956,7 @@ function METHODS.GetPropertyChangedSignal(self, name)
 		and name ~= "AbsoluteWindowSize"
 		and name ~= "TextBounds" and name ~= "TextFits"
 		and name ~= "WorldPivot" and name ~= "WorldPosition"
-		and name ~= "ViewportSize"
+		and not (name == "ViewportSize" and record.className == "Camera")
 	then
 		failTier3(
 			`GetPropertyChangedSignal("{name}")`,
@@ -11999,8 +12002,8 @@ do
 			action.position = value
 			if action.button ~= nil then
 				setPropertyValue(action.button, "Position", value)
-			end
-		else
+				end
+			else
 			if type(value) ~= "string" then
 				error(`ContextActionService:Set{field}: `
 					.. "nilai harus string", 3)
@@ -13834,8 +13837,8 @@ local function drainDirtyJson()
 			if record._emitQueue ~= nil and record._emitQueue > 0 then
 				fx.emitCount = record._emitQueue
 				record._emitQueue = 0
-			end
-		else
+				end
+			else
 			for _, pair in { { "Attachment0", "attachment0Id" },
 				{ "Attachment1", "attachment1Id" } } do
 				local ref = getPropertyValue(record, pair[1])
