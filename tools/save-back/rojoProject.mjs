@@ -625,6 +625,28 @@ const CLASS_DEFAULTS = {
     FogColor: dColor(0.75, 0.75, 0.75), FogStart: 0, FogEnd: 100000,
     GlobalShadows: false, EnvironmentDiffuseScale: 0,
     EnvironmentSpecularScale: 0, GeographicLatitude: 41.733299255371094,
+    ShadowSoftness: 0.5, ExposureCompensation: 0,
+  },
+  // Default Sky/Atmosphere terverifikasi Lune Instance.new
+  // (ADR-0043); ClockTime Lighting tidak terbaca refleksi Lune
+  // sehingga tetap di luar tabel (hilang = error, bukan warning).
+  Sky: {
+    SkyboxBk: 'rbxasset://textures/sky/sky512_bk.tex',
+    SkyboxDn: 'rbxasset://textures/sky/sky512_dn.tex',
+    SkyboxFt: 'rbxasset://textures/sky/sky512_ft.tex',
+    SkyboxLf: 'rbxasset://textures/sky/sky512_lf.tex',
+    SkyboxRt: 'rbxasset://textures/sky/sky512_rt.tex',
+    SkyboxUp: 'rbxasset://textures/sky/sky512_up.tex',
+    SunTextureId: 'rbxasset://sky/sun.jpg',
+    MoonTextureId: 'rbxasset://sky/moon.jpg',
+    SunAngularSize: 21, MoonAngularSize: 11,
+    CelestialBodiesShown: true, StarCount: 3000,
+  },
+  Atmosphere: {
+    Density: 0.39500001072883606, Offset: 0,
+    Color: dColor(0.7843137383460999, 0.6666666865348816, 0.42352941632270813),
+    Decay: dColor(0.3607843220233917, 0.23529411852359772, 0.054901961237192154),
+    Glare: 0, Haze: 0,
   },
   Model: { PrimaryPart: dRefNull() },
   Humanoid: {

@@ -7,6 +7,45 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Langit bundle: skybox 6 muka `Sky` lokal (cloud/placeholder tetap
+  gradien prosedural + warning, tidak pernah fetch cloud), cakram
+  matahari/bulan dari `SunAngularSize`/`MoonAngularSize` dan
+  ClockTime, bintang malam per tier, `Atmosphere`
+  density/haze/glare/color/decay sebagai aproksimasi fog + blend
+  horizon, dan moonlight malam. Kaca: depthWrite hanya opaque,
+  sorting transparan far-ke-near, refleksi lingkungan per material
+  (Glass/Ice/logam) termasuk jalur batch, PMREM dari skybox lokal
+  atau gradien. Bayangan: filter caster per tier kualitas
+  (kaca/transparan tidak membayangi solid, caster kecil hanya tier
+  atas), `ShadowSoftness`, dan shadow map refresh statis hanya saat
+  invalidasi. Exporter/DataModel/save-back mengenali props
+  Lighting/Sky/Atmosphere (default Lune; bundle fixture typed
+  terverifikasi Rojo+Lune tanpa error inti) (ADR-0043). Fix Dot
+  PR66: load muka skybox job-owned (satu muka gagal membatalkan
+  sibling, tekstur awal/terlambat dilepas tepat sekali, dispose
+  tidak menunggu loader macet), scene sementara PMREM meminjam
+  tekstur muka sehingga teardown hanya melepas geometri/material
+  sementara dan target PMREM dilepas tepat sekali, serta tekstur
+  matahari/bulan lokal dimuat independen dari skybox (fallback
+  prosedural per cakram) dan `ready` menunggunya settle sebelum
+  capture. Fix Dot PR66 loop2: tunggu tiap cakram dibatasi
+  5 detik — loader yang tidak pernah settle tidak memblokir
+  `ready`/kubus sehat, cakram tetap prosedural + warning
+  `sky-celestial-timeout`, load dibatalkan per cakram, dan
+  tekstur terlambat dibuang + di-dispose sekali (tidak dipasang
+  sesudah ready); settle 1 ms sebelum batas tetap terpasang.
+  Fix Dot PR66 loop3: seluruh job muka skybox dibatasi satu
+  deadline 5 detik (bukan per muka) — satu muka macet tidak
+  memblokir `ready` walau lima muka + kedua cakram sehat; lewat
+  batas hanya job kubus dibatalkan (cakram sehat tetap
+  bertekstur, tidak ikut batal/di-dispose), gradien prosedural
+  tetap tampil + warning `sky-face-timeout`, muka terkumpul
+  dilepas tepat sekali, dan muka terlambat dibuang + di-dispose
+  sekali (tidak dipasang sesudah ready); muka terakhir settle
+  1 ms sebelum batas tetap memasang kubus.
+
+### Added (sebelumnya)
+
 - Rig R6 NPC memakai pakaian klasik, graphic, wajah dan Handle aksesori
   dari bundle lokal; avatar player dan NPC mendapat contact shadow
   sesuai tier kualitas. Kepemilikan slot pakaian per rig deterministik

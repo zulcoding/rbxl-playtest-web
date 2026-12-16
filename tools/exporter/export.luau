@@ -323,7 +323,9 @@ local ALLOWLIST: { [string]: { string } } = {
 	Decal = { "Texture", "Transparency", "Color3", "Face", "ZIndex", "Rotation" },
 	Texture = { "Texture", "Transparency", "Color3", "Face", "ZIndex", "Rotation", "StudsPerTileU", "StudsPerTileV", "OffsetStudsU", "OffsetStudsV" },
 	Workspace = { "Gravity" },
-	Lighting = { "ClockTime", "Brightness", "Ambient", "OutdoorAmbient", "FogColor", "FogStart", "FogEnd", "GlobalShadows", "EnvironmentDiffuseScale", "EnvironmentSpecularScale", "GeographicLatitude" },
+	Lighting = { "ClockTime", "Brightness", "Ambient", "OutdoorAmbient", "FogColor", "FogStart", "FogEnd", "GlobalShadows", "EnvironmentDiffuseScale", "EnvironmentSpecularScale", "GeographicLatitude", "ShadowSoftness", "ExposureCompensation" },
+	Sky = { "SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp", "SunTextureId", "MoonTextureId", "SunAngularSize", "MoonAngularSize", "CelestialBodiesShown", "StarCount" },
+	Atmosphere = { "Density", "Offset", "Color", "Decay", "Glare", "Haze" },
 	Model = { "PrimaryPart" },
 	Humanoid = { "Health", "MaxHealth", "WalkSpeed", "JumpHeight", "JumpPower", "UseJumpPower", "DisplayName", "HipHeight" },
 	ProximityPrompt = { "ActionText", "ObjectText", "MaxActivationDistance", "HoldDuration", "RequiresLineOfSight", "Enabled", "KeyboardKeyCode", "Style" },
@@ -411,8 +413,6 @@ local CUT_LIST = {
 	Fire = "fire effect is cut in v1; not rendered",
 	Smoke = "smoke effect is cut in v1; not rendered",
 	Sparkles = "sparkles effect is cut in v1; not rendered",
-	Atmosphere = "atmosphere/lighting fidelity is cut in v1; ignored by proxy",
-	Sky = "skybox is cut in v1; proxy uses gradient sky",
 	MeshPart = "mesh renders as box proxy in v1 unless a local mesh asset is provided",
 }
 
@@ -428,6 +428,7 @@ local ASSET_PROPS: { [string]: string } = {
 	SoundId = "sound",
 	SkyboxBk = "image", SkyboxDn = "image", SkyboxFt = "image",
 	SkyboxLf = "image", SkyboxRt = "image", SkyboxUp = "image",
+	SunTextureId = "image", MoonTextureId = "image",
 }
 
 -- ------------------------------------------------------------- reading

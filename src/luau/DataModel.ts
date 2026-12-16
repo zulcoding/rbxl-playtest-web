@@ -135,6 +135,28 @@ export interface DirtyEntry {
     StudsPerTileV?: number;
     OffsetStudsU?: number;
     OffsetStudsV?: number;
+    /** Lighting/Sky/Atmosphere runtime (ADR-0043). */
+    ClockTime?: number;
+    FogStart?: number;
+    FogEnd?: number;
+    GlobalShadows?: boolean;
+    ShadowSoftness?: number;
+    GeographicLatitude?: number;
+    EnvironmentDiffuseScale?: number;
+    EnvironmentSpecularScale?: number;
+    Ambient?: [number, number, number];
+    OutdoorAmbient?: [number, number, number];
+    FogColor?: [number, number, number];
+    SunAngularSize?: number;
+    MoonAngularSize?: number;
+    CelestialBodiesShown?: boolean;
+    StarCount?: number;
+    Density?: number;
+    Offset?: number;
+    Glare?: number;
+    Haze?: number;
+    AtmosphereColor?: [number, number, number];
+    Decay?: [number, number, number];
     ShirtTemplate?: string;
     PantsTemplate?: string;
     Graphic?: string;

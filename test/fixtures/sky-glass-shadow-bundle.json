@@ -1,0 +1,665 @@
+{
+ "schemaVersion": 1,
+ "meta": {
+  "gameName": "SkyGlassShadowFixture",
+  "exportedAt": "2026-12-16T00:00:00Z",
+  "exporterVersion": "fixture"
+ },
+ "instances": [
+  {
+   "id": "game",
+   "className": "DataModel",
+   "name": "DataModel",
+   "parentId": null
+  },
+  {
+   "id": "game/workspace",
+   "className": "Workspace",
+   "name": "Workspace",
+   "parentId": "game"
+  },
+  {
+   "id": "game/lighting",
+   "className": "Lighting",
+   "name": "Lighting",
+   "parentId": "game",
+   "properties": {
+    "ClockTime": 14.5,
+    "Brightness": 3,
+    "GlobalShadows": true,
+    "ShadowSoftness": 0.5,
+    "EnvironmentDiffuseScale": 1,
+    "EnvironmentSpecularScale": 1
+   }
+  },
+  {
+   "id": "game/lighting/sky",
+   "className": "Sky",
+   "name": "Sky",
+   "parentId": "game/lighting",
+   "properties": {
+    "SkyboxFt": "rbxassetid://fixture-sky-ft",
+    "SkyboxBk": "rbxassetid://fixture-sky-bk",
+    "SkyboxLf": "rbxassetid://fixture-sky-lf",
+    "SkyboxRt": "rbxassetid://fixture-sky-rt",
+    "SkyboxUp": "rbxassetid://fixture-sky-up",
+    "SkyboxDn": "rbxassetid://fixture-sky-dn",
+    "SunAngularSize": 21,
+    "MoonAngularSize": 11,
+    "CelestialBodiesShown": true,
+    "StarCount": 3000
+   }
+  },
+  {
+   "id": "game/lighting/atmosphere",
+   "className": "Atmosphere",
+   "name": "Atmosphere",
+   "parentId": "game/lighting",
+   "properties": {
+    "Density": 0.35,
+    "Offset": 0,
+    "Haze": 1.2,
+    "Glare": 1.5,
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.7803921568627451,
+      0.6705882352941176,
+      0.4196078431372549
+     ]
+    },
+    "Decay": {
+     "$type": "Color3",
+     "value": [
+      0.3607843137254902,
+      0.23921568627450981,
+      0.050980392156862744
+     ]
+    }
+   }
+  },
+  {
+   "id": "game/workspace/ground",
+   "className": "Part",
+   "name": "Ground",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       0,
+       -1,
+       0
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      90,
+      2,
+      90
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.45098039215686275,
+      0.6196078431372549,
+      0.34901960784313724
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "Grass"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false
+   }
+  },
+  {
+   "id": "game/workspace/tower",
+   "className": "Part",
+   "name": "Tower",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       -12,
+       7,
+       -6
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      6,
+      14,
+      6
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.8509803921568627,
+      0.45098039215686275,
+      0.25098039215686274
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "Brick"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": true
+   }
+  },
+  {
+   "id": "game/workspace/red",
+   "className": "Part",
+   "name": "RedBlock",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       2,
+       4,
+       -14
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      10,
+      8,
+      2
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.8509803921568627,
+      0.14901960784313725,
+      0.12156862745098039
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": true
+   }
+  },
+  {
+   "id": "game/workspace/blue",
+   "className": "Part",
+   "name": "BlueBlock",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       16,
+       4,
+       -14
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      8,
+      8,
+      2
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.12156862745098039,
+      0.2980392156862745,
+      0.8509803921568627
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": true
+   }
+  },
+  {
+   "id": "game/workspace/glass-far",
+   "className": "Part",
+   "name": "GlassFar",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       5,
+       5,
+       -9
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      10,
+      10,
+      0.4
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.7490196078431373,
+      0.9019607843137255,
+      1.0
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "Glass"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": true,
+    "Transparency": 0.45
+   }
+  },
+  {
+   "id": "game/workspace/glass-near",
+   "className": "Part",
+   "name": "GlassNear",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       5,
+       5,
+       -3
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      10,
+      10,
+      0.4
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.6509803921568628,
+      0.8509803921568627,
+      1.0
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "Glass"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": true,
+    "Transparency": 0.6
+   }
+  },
+  {
+   "id": "game/workspace/glass-box",
+   "className": "Part",
+   "name": "GlassBox",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       16,
+       3,
+       -4
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      6,
+      6,
+      6
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.8,
+      0.9215686274509803,
+      1.0
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "Glass"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": true
+   }
+  },
+  {
+   "id": "game/workspace/ice",
+   "className": "Part",
+   "name": "IceBlock",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       24,
+       2.5,
+       -8
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      5,
+      5,
+      5
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.6980392156862745,
+      0.8784313725490196,
+      0.9686274509803922
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "Ice"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": true,
+    "Transparency": 0.25
+   }
+  },
+  {
+   "id": "game/workspace/pebble",
+   "className": "Part",
+   "name": "Pebble",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       -4,
+       0.2,
+       6
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      0.3,
+      0.3,
+      0.3
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.5019607843137255,
+      0.5019607843137255,
+      0.5019607843137255
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": true
+   }
+  },
+  {
+   "id": "game/workspace/crate",
+   "className": "Part",
+   "name": "Crate",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       -20,
+       1.5,
+       4
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      3,
+      3,
+      3
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.6,
+      0.4196078431372549,
+      0.25098039215686274
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "Wood"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": true
+   }
+  }
+ ],
+ "scripts": [],
+ "assets": [
+  {
+   "assetId": "rbxassetid://fixture-sky-ft",
+   "kind": "image",
+   "placeholder": false,
+   "localPath": "/test/fixtures/assets-local/sky-ft.png"
+  },
+  {
+   "assetId": "rbxassetid://fixture-sky-bk",
+   "kind": "image",
+   "placeholder": false,
+   "localPath": "/test/fixtures/assets-local/sky-bk.png"
+  },
+  {
+   "assetId": "rbxassetid://fixture-sky-lf",
+   "kind": "image",
+   "placeholder": false,
+   "localPath": "/test/fixtures/assets-local/sky-lf.png"
+  },
+  {
+   "assetId": "rbxassetid://fixture-sky-rt",
+   "kind": "image",
+   "placeholder": false,
+   "localPath": "/test/fixtures/assets-local/sky-rt.png"
+  },
+  {
+   "assetId": "rbxassetid://fixture-sky-up",
+   "kind": "image",
+   "placeholder": false,
+   "localPath": "/test/fixtures/assets-local/sky-up.png"
+  },
+  {
+   "assetId": "rbxassetid://fixture-sky-dn",
+   "kind": "image",
+   "placeholder": false,
+   "localPath": "/test/fixtures/assets-local/sky-dn.png"
+  }
+ ],
+ "warnings": []
+}
