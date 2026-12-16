@@ -18,13 +18,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Attachment/efek, dan save-back sequence Rojo. Texture bawaan
   memakai sprite prosedural, texture kustom tanpa aset lokal dan
   flipbook menjadi fallback ber-warning; Fire/Smoke/Sparkles tetap
-  tidak dirender. Bukti: 14 tes baru termasuk end-to-end Luau,
+  tidak dirender. Bukti: 15 tes baru termasuk end-to-end Luau,
   exporter Lune kasus G, round-trip Rojo+Lune, dan
   `npm run proof:particles-beams` 7/7 assertion piksel
   (SwiftShader, bukan GPU asli).
 
 ### Fixed
 
+- Jangkar `PrimaryPart` di luar Workspace tetap ter-resolve
+  (Dot PR #79 loop3, 89/100, P2, ADR-0049): resolver efek kini
+  memvalidasi part akhir jangkar benar-benar descendant
+  Workspace, bukan hanya rantai parent efek/attachment — lompatan
+  Model → `PrimaryPart` ke part di storage (handle scene tetap
+  ada) tidak lagi menjadi jangkar ParticleEmitter maupun
+  Attachment Beam/Trail. Selama `PrimaryPart` di storage emitter
+  tidak spawn dan `Emit` batch yang sama ditolak, Beam/Trail
+  sembunyi, accounting authored `nonRendered` +
+  `effect-no-anchor`/`effect-no-attachment`; `PrimaryPart` yang
+  sama kembali ke Workspace menghidupkan lagi dengan sampel
+  `VelocityInheritance` ter-reset (binding terputus selama di
+  storage), jadi kecepatan lama dan lompatan keluar/masuk tidak
+  diwarisi. Regresi: 1 tes baru di
+  `test/particles-beams.test.ts` (15 tes; authored storage +
+  runtime keluar/kembali part yang sama), full suite 43 file /
+  895 tes PASS, build produksi PASS.
 - Sampel `VelocityInheritance` basi sesudah reattach jangkar
   (Dot PR #79 loop2, 89/100, P2, ADR-0049): sampel kecepatan
   jangkar kini terikat identitas binding (rantai parent menuju

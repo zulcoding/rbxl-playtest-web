@@ -808,8 +808,17 @@ export class Effects {
     return false;
   }
 
-  /** Pose part dari handle scene (rig anchor memakai pusat authored). */
+  /**
+   * Pose part akhir jangkar dari handle scene (rig anchor memakai
+   * pusat authored). Part akhir wajib descendant Workspace yang
+   * sebenarnya: rantai parent efek/attachment di Workspace tidak
+   * cukup, karena lompatan Model -> PrimaryPart bisa menunjuk part
+   * di storage (handle scene-nya tetap ada) — part seperti itu
+   * bukan jangkar, jadi emitter tidak spawn/Emit dan Beam/Trail
+   * tidak ter-resolve sampai part yang sama kembali ke Workspace.
+   */
   private partPose(partId: string, binding: string): AnchorPose | null {
+    if (!this.inWorkspace(partId)) return null;
     const handle = this.objectsById.get(partId) as THREE.Mesh | undefined;
     if (!handle) return null;
     const rig = handle.userData.rigAnchor as

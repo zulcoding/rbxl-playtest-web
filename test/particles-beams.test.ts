@@ -594,6 +594,112 @@ describe('ParticleEmitter/Beam/Trail bundle (ADR-0049)', () => {
     expect(particlePos(model.scene)).toEqual([100, 0, 0]);
   });
 
+  it('PrimaryPart luar Workspace: emitter/Beam/Trail tanpa jangkar, Emit storage ditolak, kembali reset kecepatan', () => {
+    const inheritProps = () => emitterProps({
+      Rate: 0,
+      Lifetime: { $type: 'NumberRange', value: { min: 10, max: 10 } },
+      Speed: { $type: 'NumberRange', value: { min: 0, max: 0 } },
+      VelocityInheritance: 1,
+    });
+    // Authored: Model + attachment + emitter di Workspace, tetapi
+    // PrimaryPart yang sama tinggal di ServerStorage. Part akhir
+    // jangkar wajib descendant Workspace, jadi accounting
+    // nonRendered + warning, dan Emit tidak spawn apa pun.
+    const stored = build(bundle(
+      part('a', 'storage', [0, 0, 0], [0, 0, 0]),
+      part('b', WS, [100, 0, 0], [0, 0, 0]),
+      node('model', 'Model', WS, { PrimaryPart: ref('a') }),
+      attachment('aa', 'model', [0, 2, 0]),
+      attachment('ab', 'b', [0, 2, 0]),
+      node('e', 'ParticleEmitter', 'aa', inheritProps()),
+      node('beam', 'Beam', WS, {
+        Enabled: true, Attachment0: ref('aa'), Attachment1: ref('ab'),
+      }),
+      node('trail', 'Trail', 'model', {
+        Enabled: true, Attachment0: ref('aa'), Attachment1: ref('ab'),
+        Lifetime: 10, MinLength: 0.5,
+      }),
+    ));
+    expect(stored.report.byClass.ParticleEmitter)
+      .toEqual({ rendered: 0, fallback: 0, nonRendered: 1 });
+    expect(stored.report.byClass.Beam)
+      .toEqual({ rendered: 0, fallback: 0, nonRendered: 1 });
+    expect(stored.report.byClass.Trail)
+      .toEqual({ rendered: 0, fallback: 0, nonRendered: 1 });
+    const storedCodes = stored.report.warnings.map((w) => w.code);
+    expect(storedCodes).toContain('effect-no-anchor');
+    expect(storedCodes).toContain('effect-no-attachment');
+    stored.apply(dirty('e', 'ParticleEmitter', 'aa',
+      { Effect: { emitCount: 3 } }, ['Emit']));
+    stored.effects.update(1 / 60);
+    expect(stored.effects.stats().particlesAlive).toBe(0);
+    expect(stored.effects.stats().activeRibbons).toBe(0);
+    expect(effectMesh(stored.scene, 'beam')?.visible ?? false).toBe(false);
+    expect(effectMesh(stored.scene, 'trail')?.visible ?? false).toBe(false);
+
+    // Runtime: PrimaryPart yang sama keluar Workspace lalu kembali.
+    // Binding rantai+part akhir identik sebelum/sesudah, jadi reset
+    // kecepatan hanya terjadi bila masa di storage benar-benar
+    // memutus binding (jangkar tidak ter-resolve), bukan sekadar
+    // ganti identitas.
+    const built = build(bundle(
+      part('a', WS, [0, 0, 0], [0, 0, 0]),
+      part('b', WS, [100, 0, 0], [0, 0, 0]),
+      node('model', 'Model', WS, { PrimaryPart: ref('a') }),
+      attachment('aa', 'model', [0, 2, 0]),
+      attachment('ab', 'b', [0, 2, 0]),
+      node('e', 'ParticleEmitter', 'model', inheritProps()),
+      node('beam', 'Beam', WS, {
+        Enabled: true, Attachment0: ref('aa'), Attachment1: ref('ab'),
+      }),
+      node('trail', 'Trail', 'model', {
+        Enabled: true, Attachment0: ref('aa'), Attachment1: ref('ab'),
+        Lifetime: 10, MinLength: 0.5,
+      }),
+    ));
+    const particlePos = () => {
+      const attr = effectMesh(built.scene, 'e')!.geometry.getAttribute('iPos');
+      return [attr.getX(0), attr.getY(0), attr.getZ(0)];
+    };
+    // Sampel kecepatan jangkar: bergerak 1 stud per langkah 1/60
+    // (anchorVelocity 60 stud/detik) dan Trail membangun riwayat.
+    built.effects.update(1 / 60);
+    built.apply(dirty('a', 'Part', WS,
+      { CFrame: cf([1, 0, 0]) }, ['CFrame']));
+    built.effects.update(1 / 60);
+    expect(effectMesh(built.scene, 'beam')!.visible).toBe(true);
+    expect(effectMesh(built.scene, 'trail')!.visible).toBe(true);
+
+    // PrimaryPart sama pindah ke storage + Emit batch yang sama:
+    // tidak ada spawn di storage, Beam/Trail sembunyi.
+    built.apply(
+      dirty('a', 'Part', 'storage', {}, ['Parent']),
+      dirty('e', 'ParticleEmitter', 'model',
+        { Effect: { emitCount: 1 } }, ['Emit']),
+    );
+    expect(built.effects.stats().particlesAlive).toBe(0);
+    expect(effectMesh(built.scene, 'beam')!.visible).toBe(false);
+    expect(effectMesh(built.scene, 'trail')!.visible).toBe(false);
+    built.effects.update(1 / 60);
+    expect(built.effects.stats().particlesAlive).toBe(0);
+
+    // PrimaryPart sama kembali ke Workspace di posisi diam jauh +
+    // Emit batch yang sama: partikel lahir di jangkar dan tidak
+    // mewarisi kecepatan lama maupun lompatan posisi keluar/masuk.
+    built.apply(
+      dirty('a', 'Part', WS, { CFrame: cf([50, 0, 0]) },
+        ['Parent', 'CFrame']),
+      dirty('e', 'ParticleEmitter', 'model',
+        { Effect: { emitCount: 1 } }, ['Emit']),
+    );
+    expect(built.effects.stats().particlesAlive).toBe(1);
+    expect(particlePos()).toEqual([50, 0, 0]);
+    expect(effectMesh(built.scene, 'beam')!.visible).toBe(true);
+    built.effects.update(1 / 60);
+    built.effects.update(1 / 60);
+    expect(particlePos()).toEqual([50, 0, 0]);
+  });
+
   it('Trail: rotasi di tempat 90 derajat tersampling endpoint, lalu kedaluwarsa', () => {
     const built = build(bundle(
       part('mover', WS, [0, 5, 0], [1, 1, 1]),

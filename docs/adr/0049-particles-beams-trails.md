@@ -24,10 +24,19 @@ kosong).
 2. **Jangkar**: ParticleEmitter mengikuti parent BasePart,
    Attachment (rantai transform lokal), atau Model `PrimaryPart`.
    Beam/Trail mengikuti Ref `Attachment0`/`Attachment1`. Efek dan
-   jangkar harus descendant Workspace. Attachment/Ref hilang atau
-   reparent keluar Workspace menyembunyikan efek tanpa crash;
-   kembali masuk menghidupkan lagi. Destroy ancestor membuang
-   subtree; pindah keluar pada batch yang sama menyelamatkan.
+   jangkar harus descendant Workspace: yang divalidasi adalah part
+   akhir hasil resolusi rantai (termasuk lompatan Model →
+   `PrimaryPart`), bukan hanya rantai parent efek/attachment —
+   `PrimaryPart` di storage bukan jangkar walau Model, attachment,
+   dan emitter di Workspace dan handle scene part itu masih ada,
+   jadi emitter tidak spawn/`Emit` dan Beam/Trail tidak
+   ter-resolve selama part akhir di luar. Attachment/Ref hilang
+   atau reparent keluar Workspace menyembunyikan efek tanpa crash;
+   kembali masuk menghidupkan lagi, dan untuk emitter masa di luar
+   Workspace memutus binding sampel kecepatan (keputusan 5)
+   walau `PrimaryPart` yang kembali adalah part yang sama.
+   Destroy ancestor membuang subtree; pindah keluar pada batch
+   yang sama menyelamatkan.
 3. **Simulasi partikel deterministik**: fixed-step 1/60 dengan
    accumulator, RNG mulberry32 seed hash id instance. Reload bundle
    yang sama menghasilkan pola yang sama. Capture beku maju sekali
@@ -120,7 +129,7 @@ kosong).
 
 ## Bukti
 
-- `test/particles-beams.test.ts` (14 tes): accounting fixture dan
+- `test/particles-beams.test.ts` (15 tes): accounting fixture dan
   fallback, determinisme posisi antar build, cap tier dan
   naik/turun tier, Enabled/Emit, geometri Beam, riwayat Trail,
   dirty lifecycle lengkap, dispose, Studio create, regresi Dot
@@ -131,7 +140,11 @@ kosong).
   `VelocityInheritance` saat reattach langsung, jangkar hilang
   lalu reattach, attachment pindah part, dan ganti `PrimaryPart`
   — `Emit` batch sama di jangkar diam jauh, posisi partikel tetap
-  di jangkar baru), dan end-to-end
+  di jangkar baru; loop3 89/100, 1 P2: `PrimaryPart` di storage
+  bukan jangkar emitter/Beam/Trail — accounting authored
+  `nonRendered`, `Emit` selama di storage ditolak, part yang sama
+  kembali ke Workspace jauh + `Emit` batch sama tetap diam karena
+  sampel kecepatan ter-reset), dan end-to-end
   Luau `Instance.new`/`Clone`/`Emit`/gerak Trail → WorldBridge →
   renderer (Emit server tepat sekali, client Emit lokal, destroy
   ancestor).
@@ -146,7 +159,7 @@ kosong).
   2,0 FPS, 12 sampel, 8 draw call — bukan GPU asli dan bukan
   biaya CPU simulasi. Proof dari working tree dengan symlink
   `node_modules`: mode `build-working-tree-unverified`.
-- Full suite: 43 file, 894 tes PASS. Build produksi PASS.
+- Full suite: 43 file, 895 tes PASS. Build produksi PASS.
 
 ## Batasan
 
