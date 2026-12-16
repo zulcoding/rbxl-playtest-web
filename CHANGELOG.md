@@ -24,7 +24,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   lama (mesh tertunda mengikuti rig tujuan atau tersimpan sampai
   reattach), dan `ready` adalah snapshot saat diakses yang ikut
   menunggu job pengganti pakaian yang sedang berjalan (Dot PR65
-  loop2).
+  loop2). Tag template yang assetId-nya sama dengan tekstur yang
+  sudah settle tidak reload, pindah Parent saja sesudah load
+  pengganti dibatalkan tetap memuat template yang diinginkan
+  (tekstur lama tampil sementara, dilepas tepat sekali saat
+  penggantinya settle), seed pertama Handle pending memakai
+  snapshot penuh walau hanya Parent yang berubah lalu partial
+  berikutnya merge per-key, dan loader awal yang dibatalkan dan
+  mengabaikan AbortSignal tidak memblokir `ready` (hasil
+  terlambatnya tetap di-dispose) (Dot PR65 loop3).
 
 - Material prosedural mengulang pola per stud pada muka besar tanpa menambah
   draw call; decal mengikuti lighting, fog dan bayangan scene. Capture

@@ -816,16 +816,24 @@ type GarmentInfo = NonNullable<ReturnType<typeof garmentInfo>>;
  * menyimpan teksturnya persis dan tampil lagi tanpa reload saat
  * terpilih kembali (loop2). Tekstur dilepas tepat sekali saat entri
  * dihancurkan, template-nya terganti (pengganti settle), atau scene
- * di-dispose.
+ * di-dispose. `assetId` adalah template yang diinginkan,
+ * `textureAssetId` template tekstur yang sudah settle (loop3):
+ * tag template yang sama dengan yang settle tidak reload, dan
+ * pindah Parent saja sesudah load pengganti dibatalkan tetap
+ * memuat template yang diinginkan bila berbeda dari yang settle.
  */
 interface GarmentEntry {
   id: string;
   rig: CharacterRig | null; modelId: string | null; info: GarmentInfo; assetId: string;
   controller?: AbortController; parentId: string | null;
   seq: number; generation: number;
-  texture: THREE.Texture | null; applied: boolean;
+  texture: THREE.Texture | null; textureAssetId: string | null; applied: boolean;
   /** Job load berjalan milik entri; dibatalkan = keluar dari snapshot ready berikutnya. */
   job: Promise<unknown> | null;
+  /** assetId job yang sedang berjalan; tag duplikat tidak restart load yang sama. */
+  loadingAssetId: string | null;
+  /** Selesaikan job yang terlihat `ready` saat dibatalkan, walau loader mengabaikan abort. */
+  cancelJob?: (() => void) | undefined;
 }
 interface AccessoryEntry {
   /** Rig terakhir/terkini; hanya berarti terpasang bila `attached`. */
@@ -903,29 +911,38 @@ function cancelGarmentLoad(assets: SceneAvatarAssets | undefined, entry: Garment
   entry.controller?.abort();
   entry.generation++;
   // Hasil job ini akan dibuang; snapshot ready berikutnya tidak
-  // perlu menunggunya (loader bisa mengabaikan abort).
+  // perlu menunggunya (loader bisa mengabaikan abort). Job awal
+  // juga ikut meshJobs/initialReady, jadi race-nya diselesaikan
+  // sekarang (loop3); loader terlambat tetap men-dispose hasilnya
+  // lewat jalur stale loadGarment.
   if (entry.job) assets?.pendingJobs.delete(entry.job);
-  entry.job = null;
+  entry.job = null; entry.loadingAssetId = null;
+  entry.cancelJob?.(); entry.cancelJob = undefined;
 }
 async function loadGarment(assets: SceneAvatarAssets, entry: GarmentEntry): Promise<'ok' | 'missing' | 'failed' | 'cancelled'> {
   entry.controller?.abort();
   const controller = new AbortController(); entry.controller = controller;
   const generation = ++entry.generation;
+  const assetId = entry.assetId;
+  entry.loadingAssetId = assetId;
   const stale = () => controller.signal.aborted
     || entry.generation !== generation
     || assets.garments.get(entry.id) !== entry
     || (entry.rig?.disposed ?? false);
+  const finish = () => {
+    if (entry.generation === generation) entry.loadingAssetId = null;
+  };
   // Tekstur lama milik entri: dilepas tepat sekali SETELAH slot
   // diperbarui ke keadaan baru, apa pun status tampilnya.
   const settleWithoutTexture = () => {
     const old = entry.texture;
-    entry.texture = null; entry.applied = false;
+    entry.texture = null; entry.textureAssetId = null; entry.applied = false;
     if (entry.rig) refreshGarmentSlot(assets, entry.rig, entry.info.kind);
     if (old) disposeAvatarTexture(old);
   };
-  const url = assets.urls.get(entry.assetId);
+  const url = assets.urls.get(assetId);
   if (!url || !entry.rig || entry.parentId !== entry.modelId) {
-    settleWithoutTexture();
+    settleWithoutTexture(); finish();
     return 'missing';
   }
   try {
@@ -933,13 +950,14 @@ async function loadGarment(assets: SceneAvatarAssets, entry: GarmentEntry): Prom
     if (stale()) { disposeAvatarTexture(tex); return 'cancelled'; }
     tex.colorSpace = THREE.SRGBColorSpace; tex.needsUpdate = true;
     const old = entry.texture;
-    entry.texture = tex;
+    entry.texture = tex; entry.textureAssetId = assetId;
     if (entry.rig) refreshGarmentSlot(assets, entry.rig, entry.info.kind);
     if (old && old !== tex) disposeAvatarTexture(old);
+    finish();
     return 'ok';
   } catch {
     if (stale()) return 'cancelled';
-    settleWithoutTexture();
+    settleWithoutTexture(); finish();
     return 'failed';
   }
 }
@@ -952,12 +970,18 @@ function trackGarmentLoad(
   assets: SceneAvatarAssets, entry: GarmentEntry,
 ): Promise<'ok' | 'missing' | 'failed' | 'cancelled'> {
   if (entry.job) assets.pendingJobs.delete(entry.job);
-  const job = loadGarment(assets, entry);
+  // Job sebelumnya yang digantikan tidak memblokir ready snapshot
+  // yang sudah mengambilnya, walau loader-nya mengabaikan abort.
+  entry.cancelJob?.();
+  let cancel!: () => void;
+  const cancelled = new Promise<'cancelled'>((resolve) => { cancel = () => resolve('cancelled'); });
+  entry.cancelJob = cancel;
+  const job = Promise.race([loadGarment(assets, entry), cancelled]);
   entry.job = job;
   assets.pendingJobs.add(job);
   const done = () => {
     assets.pendingJobs.delete(job);
-    if (entry.job === job) entry.job = null;
+    if (entry.job === job) { entry.job = null; entry.cancelJob = undefined; }
   };
   void job.then(done, done);
   return job;
@@ -1181,14 +1205,20 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         avatarAssets.faces.set(character.face.id, rig);
         const url = avatarUrls.get(image)!;
         const face = character.face;
-        meshJobs.push(Promise.resolve().then(() => avatarAssets.load(url, faceLoad.signal)).then((texture) => {
+        // Race terhadap abort (loop3): loader awal yang mengabaikan
+        // AbortSignal tidak memblokir `ready` sesudah dispose;
+        // handler load-nya sendiri tetap men-dispose hasil terlambat.
+        const faceJob = Promise.resolve().then(() => avatarAssets.load(url, faceLoad.signal)).then((texture) => {
           if (faceLoad.signal.aborted || rig.disposed) { disposeAvatarTexture(texture); return; }
           const available = preloadedFaces.get(url) ?? [];
           available.push(texture); preloadedFaces.set(url, available);
           rig.setFaceDecalPresent(true);
         }).catch(() => {
           if (!faceLoad.signal.aborted) warn('face-load-failed', face.id, 'Wajah lokal gagal dimuat; memakai wajah prosedural');
-        }));
+        });
+        meshJobs.push(Promise.race([faceJob, new Promise<void>((resolve) => {
+          faceLoad.signal.addEventListener('abort', () => resolve(), { once: true });
+        })]));
       } else warn('face-placeholder', character.face.id, 'Wajah lokal tidak tersedia; tidak mengambil aset cloud');
     }
     for (const inst of character.garments) {
@@ -1196,7 +1226,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       const info = garmentInfo(inst.className)!;
       const entry: GarmentEntry = { id: inst.id, rig, info, modelId: character.modelId, parentId: character.modelId,
         assetId: getString(inst, info.property) ?? '',
-        seq: ++avatarAssets.nextGarmentSeq, generation: 0, texture: null, applied: false, job: null };
+        seq: ++avatarAssets.nextGarmentSeq, generation: 0, texture: null, textureAssetId: null, applied: false, job: null, loadingAssetId: null };
       avatarAssets.garments.set(inst.id, entry);
       const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = entry; objectsById.set(inst.id, dummy);
       meshJobs.push(trackGarmentLoad(avatarAssets, entry).then((result) => {
@@ -1986,7 +2016,7 @@ export function disposeScene(root: THREE.Object3D): void {
   for (const entry of avatarAssets?.garments.values() ?? []) {
     cancelGarmentLoad(avatarAssets, entry);
     if (entry.texture) garmentTextures.add(entry.texture);
-    entry.texture = null; entry.applied = false;
+    entry.texture = null; entry.textureAssetId = null; entry.applied = false;
   }
   // Holder aksesori detach + mesh simpanan tidak terjangkau
   // traversal scene; yang terpasang dilepas rig.dispose di bawah.
@@ -2394,7 +2424,7 @@ export function applyDirtyToScene(
             cancelGarmentLoad(assets, state);
             const oldRig = state.rig;
             const texture = state.texture;
-            state.applied = false; state.texture = null;
+            state.applied = false; state.texture = null; state.textureAssetId = null;
             assets.garments.delete(entry.id);
             objectsById.delete(entry.id);
             // Destroy entri inaktif tidak menyentuh pemenang;
@@ -2418,7 +2448,7 @@ export function applyDirtyToScene(
           state = { id: entry.id, rig: rig ?? null,
             modelId: rig ? entry.parentId : null, info,
             assetId: entry.props[info.property] ?? '', parentId: entry.parentId,
-            seq: ++assets.nextGarmentSeq, generation: 0, texture: null, applied: false, job: null };
+            seq: ++assets.nextGarmentSeq, generation: 0, texture: null, textureAssetId: null, applied: false, job: null, loadingAssetId: null };
           assets.garments.set(entry.id, state);
           const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = state; objectsById.set(entry.id, dummy);
           if (state.rig) void trackGarmentLoad(assets, state);
@@ -2428,7 +2458,21 @@ export function applyDirtyToScene(
         if (!parentChanged && !templateChanged) continue;
         const transferred = parentChanged && entry.parentId !== state.parentId;
         if (!transferred && !templateChanged) continue;
-        if (templateChanged) state.assetId = entry.props[info.property] ?? '';
+        // Loop3: bandingkan template yang diinginkan dengan yang
+        // sudah settle, bukan sekadar tag `changed`. Tag template
+        // yang assetId-nya sama dengan tekstur settle tidak reload
+        // (dan membatalkan load pengganti yang sedang berjalan
+        // menuju assetId lain); sebaliknya pindah Parent saja
+        // sesudah load pengganti dibatalkan tetap memuat template
+        // yang diinginkan bila berbeda dari yang settle, dengan
+        // tekstur lama tampil sementara dan dilepas tepat sekali
+        // saat penggantinya settle.
+        const desiredAssetId = templateChanged
+          ? entry.props[info.property] ?? '' : state.assetId;
+        const assetChanged = desiredAssetId !== state.assetId;
+        state.assetId = desiredAssetId;
+        const settled = state.texture !== null
+          && state.textureAssetId === state.assetId;
         if (transferred) {
           // Transfer kepemilikan A->B (Dot PR65): load tertunda
           // untuk A dibatalkan (hasil terlambatnya di-dispose,
@@ -2436,7 +2480,9 @@ export function applyDirtyToScene(
           // pemenang berikutnya dari simpanannya, dan entri menjadi
           // pemenang terbaru di B. Tekstur yang sudah settle ikut
           // pindah persis tanpa reload (loop2), termasuk detach ke
-          // non-rig: disimpan sampai dipasang lagi.
+          // non-rig: disimpan sampai dipasang lagi. Bila template
+          // yang diinginkan belum settle (load-nya baru saja
+          // dibatalkan transfer ini), load dimulai lagi di B.
           cancelGarmentLoad(assets, state);
           const oldRig = state.rig;
           state.applied = false;
@@ -2449,23 +2495,35 @@ export function applyDirtyToScene(
             refreshGarmentSlot(assets, oldRig, info.kind);
           }
           if (state.rig) {
-            if (state.texture && !templateChanged) {
-              refreshGarmentSlot(assets, state.rig, info.kind);
-            } else void trackGarmentLoad(assets, state);
-          } else if (templateChanged && state.texture) {
+            refreshGarmentSlot(assets, state.rig, info.kind);
+            if (!settled) void trackGarmentLoad(assets, state);
+          } else if (assetChanged && state.texture) {
             // Detach + template baru: tekstur lama tidak berlaku
             // lagi; load baru menunggu reattach.
-            disposeAvatarTexture(state.texture); state.texture = null;
+            disposeAvatarTexture(state.texture);
+            state.texture = null; state.textureAssetId = null;
+          }
+        } else if (state.rig) {
+          // Template di parent yang sama: tekstur lama (tampil
+          // maupun simpanan) bertahan sampai penggantinya settle,
+          // lalu dilepas loadGarment tepat sekali. Sudah settle
+          // untuk assetId ini: batalkan pengganti yang berjalan,
+          // tampilkan lagi yang settle, tanpa reload. Load menuju
+          // assetId yang sama yang sudah berjalan tidak di-restart.
+          if (settled) {
+            cancelGarmentLoad(assets, state);
+            refreshGarmentSlot(assets, state.rig, info.kind);
+          } else if (!(state.job && state.loadingAssetId === state.assetId)) {
+            void trackGarmentLoad(assets, state);
           }
         } else {
-          // Template berubah di parent yang sama: tekstur lama
-          // (tampil maupun simpanan) bertahan sampai penggantinya
-          // settle, lalu dilepas loadGarment tepat sekali. Detach:
-          // tidak ada load, tekstur lama dilepas sekarang.
-          if (state.rig) void trackGarmentLoad(assets, state);
-          else {
-            cancelGarmentLoad(assets, state);
-            if (state.texture) { disposeAvatarTexture(state.texture); state.texture = null; }
+          // Detach: tidak ada load. Template yang benar-benar baru
+          // melepas tekstur lama sekarang; tag yang sama dengan
+          // yang diinginkan/settle menyimpannya untuk reattach.
+          cancelGarmentLoad(assets, state);
+          if (assetChanged && state.texture) {
+            disposeAvatarTexture(state.texture);
+            state.texture = null; state.textureAssetId = null;
           }
         }
         applied++;
@@ -2526,10 +2584,14 @@ export function applyDirtyToScene(
         if (entry.destroyed) {
           if (pendingAccessory.handle?.id === entry.id) pendingAccessory.handle = null;
         } else if (!pendingAccessory.handle || pendingAccessory.handle.id === entry.id) {
-          // Snapshot Handle terakhir; dirty saat detach hanya
-          // menimpa key yang benar-benar berubah.
+          // Seed pertama Handle dari snapshot penuh (loop3), walau
+          // `changed` hanya Parent: Size/Color/Transparency
+          // nondefault di snapshot tidak boleh hilang jadi default.
+          // Entry berikutnya hanya menimpa key yang benar-benar
+          // berubah, snapshot basi key lain diabaikan.
+          const seeded = !pendingAccessory.handle;
           const props = pendingAccessory.handle?.props ?? {};
-          if (!entry.changed) Object.assign(props, entry.props);
+          if (seeded || !entry.changed) Object.assign(props, entry.props);
           else for (const key of entry.changed) {
             if (key in entry.props) (props as Record<string, unknown>)[key] =
               (entry.props as Record<string, unknown>)[key];
