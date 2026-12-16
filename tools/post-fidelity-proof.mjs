@@ -10,7 +10,19 @@
  *   2. standard lebih terang/jenuh dari low di blok normal
  *      (ColorCorrection + ExposureCompensation);
  *   3. low passes=1 targets=0 (tanpa multi-pass), standard
- *      passes=2 targets=1, desktop passes=5 targets=3.
+ *      passes=2 targets=1, desktop passes=5 targets=3;
+ *   4. DOF terisolasi (varian turunan fixture: hanya
+ *      DepthOfFieldEffect enabled, fokus diperkuat) vs baseline
+ *      desktop semua efek off, kamera sama: stddev luminance di
+ *      tepi tower turun (blur piksel nyata, bukan label stats);
+ *   5. SunRays terisolasi (hanya SunRaysEffect enabled,
+ *      ClockTime 17,5 + kamera menghadap matahari — di fixture
+ *      14,5 matahari di belakang kamera sehingga rays memang
+ *      mati) vs baseline semua-off ClockTime/kamera sama:
+ *      probe di jalur radial lebih terang.
+ * Tiap asersi berlabel; laporan + konsol mencetak hitungan
+ * lulus/total (assertionCounts) supaya klaim "N/N" terikat
+ * daftar labelnya, bukan angka lepas.
  * Benchmark measureFps per tier (SwiftShader, bukan GPU asli).
  * Laporan mengikat hasil ke git HEAD + digest seperti proof sky;
  * --skip-build/tree dirty = unverified.
@@ -87,7 +99,42 @@ if (!verifiedAgainstHead) {
   console.log(`  sourceDigest=${sourceDigest} distDigest=${distDigest}`);
 }
 const fixture = await readFile(join(root, 'test/fixtures/post-fidelity-bundle.json'));
+// Varian terisolasi turunan fixture (Dot PR73 P3): semua
+// PostEffect dimatikan kecuali `only`, prop/clock ditimpa
+// eksplisit dan tercatat di laporan; geometri/kamera baseline
+// sama persis dengan varian efeknya.
+const POST_CLASSES = ['ColorCorrectionEffect', 'BloomEffect', 'BlurEffect',
+  'DepthOfFieldEffect', 'SunRaysEffect'];
+function variantBundle({ only = null, clockTime = null, props = {} }) {
+  const bundle = JSON.parse(fixture.toString('utf8'));
+  for (const inst of bundle.instances) {
+    inst.properties ??= {};
+    if (POST_CLASSES.includes(inst.className)) {
+      inst.properties.Enabled = inst.className === only;
+      if (inst.className === only) Object.assign(inst.properties, props);
+    }
+    if (inst.className === 'Lighting' && clockTime !== null) {
+      inst.properties.ClockTime = clockTime;
+    }
+  }
+  return Buffer.from(JSON.stringify(bundle));
+}
+const isolatedVariants = {
+  baseline: { only: null },
+  dof: {
+    only: 'DepthOfFieldEffect',
+    props: { FocusDistance: 20, InFocusRadius: 5, FarIntensity: 1, NearIntensity: 1 },
+  },
+  raysBaseline: { only: null, clockTime: 17.5 },
+  rays: {
+    only: 'SunRaysEffect', clockTime: 17.5,
+    props: { Intensity: 1, Spread: 2 },
+  },
+};
 const bundles = { '/post-bundle.json': fixture };
+for (const [name, spec] of Object.entries(isolatedVariants)) {
+  bundles[`/post-${name}.json`] = variantBundle(spec);
+}
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
   '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png' };
 const server = createServer(async (req, res) => {
@@ -143,15 +190,21 @@ const ANALYZE = `(async (dataUrl, probes) => {
   ctx.drawImage(img, 0, 0);
   const px = ctx.getImageData(0, 0, img.width, img.height).data;
   const disc = ([cx, cy], r) => {
-    const sums = [0, 0, 0]; let n = 0;
+    const sums = [0, 0, 0]; let n = 0; let lumSum = 0; let lumSq = 0;
     for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) {
       if ((x - cx) ** 2 + (y - cy) ** 2 > r * r) continue;
       if (x < 0 || y < 0 || x >= img.width || y >= img.height) continue;
       const i = (y * img.width + x) * 4;
       sums[0] += px[i]; sums[1] += px[i + 1]; sums[2] += px[i + 2]; n++;
+      const lum = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+      lumSum += lum; lumSq += lum * lum;
     }
     const rgb = sums.map((s) => s / n);
-    return { rgb, mean: 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] };
+    const mean = lumSum / n;
+    // stddev luminance: tepi tajam tinggi, blur DOF menurunkannya
+    // walau mean disc hampir tetap (blur mengawetkan mean).
+    const std = Math.sqrt(Math.max(lumSq / n - mean * mean, 0));
+    return { rgb, mean, std, n };
   };
   const out = {};
   for (const [name, probe] of Object.entries(probes)) out[name] = disc(probe.a, probe.r);
@@ -178,9 +231,11 @@ try {
   await cdp.send('Emulation.setDeviceMetricsOverride',
     { width: W, height: H, deviceScaleFactor: 1, mobile: false });
 
-  const shot = async (bundlePath, label, probes, quality) => {
+  const shot = async (bundlePath, label, probes, quality, view = {}) => {
+    const cam = view.cam ?? CAM;
+    const look = view.look ?? LOOK;
     const url = `${base}/?bundle=${encodeURIComponent(bundlePath)}&capture=1&freecam=1`
-      + `&cam=${CAM.join(',')}&look=${LOOK.join(',')}&fov=${FOV}&quality=${quality}`;
+      + `&cam=${cam.join(',')}&look=${look.join(',')}&fov=${FOV}&quality=${quality}`;
     await cdp.send('Page.navigate', { url });
     const deadline = Date.now() + 120_000;
     for (;;) {
@@ -192,7 +247,7 @@ try {
       await new Promise((r) => { setTimeout(r, 400); });
     }
     await cdp.evaluate(`window.__ROPLAY_CAPTURE__.setCamera({
-      position: ${JSON.stringify(CAM)}, lookAt: ${JSON.stringify(LOOK)},
+      position: ${JSON.stringify(cam)}, lookAt: ${JSON.stringify(look)},
       fov: ${FOV}, shadows: true })`);
     await new Promise((r) => { setTimeout(r, 1000); });
     const { data } = await cdp.send('Page.captureScreenshot',
@@ -212,6 +267,9 @@ try {
     normalBlock: { a: project([-13, 4, -12]), r: 10 },
     sky: { a: project([-16, 16, -30]), r: 12 },
     ground: { a: project([10, 0, 4]), r: 10 },
+    // Tepi kanan tower (muka depan z=-22) melawan langit: disc
+    // straddle tepi tajam untuk stddev DOF terisolasi.
+    towerEdge: { a: project([4, 12, -22]), r: 8 },
   };
   const shots = {};
   for (const quality of ['low', 'standard', 'desktop']) {
@@ -223,7 +281,33 @@ try {
     shots[quality].post = state.renderStats.post;
     shots[quality].renderStats = state.renderStats;
   }
+  // Varian terisolasi desktop (P3): baseline semua-off vs
+  // DOF-only kamera utama; baseline senja vs SunRays-only
+  // kamera menghadap matahari ClockTime 17,5 (arah celestial
+  // ~[0,96;0,15;-0,25], look = CAM + arah*28).
+  const raysView = { cam: CAM, look: [26.9, 11.2, 11] };
+  const raysProbes = {
+    sunCenter: { a: [480, 320], r: 10 },
+    rayPath: { a: [380, 400], r: 12 },
+    skyAbove: { a: [480, 180], r: 12 },
+  };
+  const isolated = {};
+  for (const [name, view, probeSet] of [
+    ['baseline', {}, probes],
+    ['dof', {}, probes],
+    ['raysBaseline', raysView, raysProbes],
+    ['rays', raysView, raysProbes],
+  ]) {
+    isolated[name] = await shot(
+      `/post-${name}.json`, `post-isolated-${name}`, probeSet, 'desktop', view);
+    const state = await cdp.evaluate('window.__ROPLAY_CAPTURE__.getState()');
+    isolated[name].post = state.renderStats.post;
+    isolated[name].variant = isolatedVariants[name];
+    isolated[name].view = { cam: view.cam ?? CAM, look: view.look ?? LOOK };
+  }
   const lo = shots.low.probes, st = shots.standard.probes, de = shots.desktop.probes;
+  const baseShot = isolated.baseline, dofShot = isolated.dof;
+  const raysBase = isolated.raysBaseline, raysShot = isolated.rays;
   const assertions = [
     ['halo bloom magenta desktop di tepi batang neon',
       (de.halo.rgb[0] + de.halo.rgb[2]) / 2
@@ -251,21 +335,56 @@ try {
     ['desktop bloom chain + depth',
       shots.desktop.post.passes === 5 && shots.desktop.post.targets === 3
         && shots.desktop.post.bloom === true && shots.desktop.post.depth === true
-        && shots.desktop.post.effects.includes('BloomEffect'),
+        && shots.desktop.post.effects.includes('BloomEffect')
+        && shots.desktop.post.effects.includes('DepthOfFieldEffect'),
       JSON.stringify(shots.desktop.post)],
+    ['DOF terisolasi: label efek tepat satu + FXAA, depth tanpa bloom',
+      JSON.stringify(dofShot.post.effects)
+        === JSON.stringify(['DepthOfFieldEffect', 'FXAA'])
+        && dofShot.post.passes === 2 && dofShot.post.targets === 1
+        && dofShot.post.depth === true && dofShot.post.bloom === false
+        && JSON.stringify(baseShot.post.effects) === JSON.stringify(['FXAA']),
+      `dof=${JSON.stringify(dofShot.post)} baseline=${JSON.stringify(baseShot.post)}`],
+    ['DOF terisolasi: piksel tepi tower ter-blur vs baseline semua-off',
+      dofShot.probes.towerEdge.std < baseShot.probes.towerEdge.std * 0.75,
+      `std dof=${dofShot.probes.towerEdge.std.toFixed(1)} baseline=${baseShot.probes.towerEdge.std.toFixed(1)} n=${dofShot.probes.towerEdge.n}/${baseShot.probes.towerEdge.n}`],
+    ['SunRays terisolasi: label efek tepat satu + FXAA, tanpa bloom/depth',
+      JSON.stringify(raysShot.post.effects)
+        === JSON.stringify(['SunRaysEffect', 'FXAA'])
+        && raysShot.post.passes === 2 && raysShot.post.targets === 1
+        && raysShot.post.bloom === false && raysShot.post.depth === false
+        && JSON.stringify(raysBase.post.effects) === JSON.stringify(['FXAA']),
+      `rays=${JSON.stringify(raysShot.post)} baseline=${JSON.stringify(raysBase.post)}`],
+    ['SunRays terisolasi: piksel jalur radial lebih terang vs baseline senja',
+      // Probe langit di atas matahari (tidak jenuh seperti pusat
+      // cakram): tap radial menuju matahari mengangkat mean jauh
+      // di atas baseline; ambang +20 jauh di bawah margin teramati.
+      raysShot.probes.skyAbove.mean > raysBase.probes.skyAbove.mean + 20,
+      `skyAbove mean rays=${raysShot.probes.skyAbove.mean.toFixed(1)} baseline=${raysBase.probes.skyAbove.mean.toFixed(1)} n=${raysShot.probes.skyAbove.n}/${raysBase.probes.skyAbove.n}`],
   ];
+  const assertionCounts = {
+    passed: assertions.filter(([, pass]) => pass).length,
+    total: assertions.length,
+  };
   const report = {
     gitHead, gitTrackedDirty, proofMode, verifiedAgainstHead,
     unverifiedReason, sourceDigest, distDigest,
     bundleSha256: sha256(fixture),
+    variantBundleSha256: Object.fromEntries(
+      Object.entries(isolatedVariants).map(([name]) => [
+        name, sha256(bundles[`/post-${name}.json`])])),
     camera: { cam: CAM, look: LOOK, fov: FOV, viewport: [W, H] },
     shots,
-    assertions: assertions.map(([name, pass, detail]) => ({ name, pass, detail })),
+    isolated,
+    assertionCounts,
+    assertions: assertions.map(
+      ([label, pass, detail]) => ({ label, pass, detail })),
   };
   await writeFile(join(out, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
-  for (const [name, pass, detail] of assertions) {
-    console.log(`${pass ? 'PASS' : 'FAIL'} ${name}: ${detail}`);
+  for (const [label, pass, detail] of assertions) {
+    console.log(`${pass ? 'PASS' : 'FAIL'} ${label}: ${detail}`);
   }
+  console.log(`assertions ${assertionCounts.passed}/${assertionCounts.total} PASS`);
   for (const quality of ['low', 'standard', 'desktop']) {
     console.log(`bench SwiftShader ${quality}: ${JSON.stringify(shots[quality].bench)}`);
   }

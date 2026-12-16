@@ -198,6 +198,71 @@ describe('Seleksi + accounting report per tier', () => {
   });
 });
 
+describe('Root PostEffect tanpa Lighting (Dot PR73 P2)', () => {
+  it('parentId null bukan anak Lighting: tidak terpilih sebelum/sesudah dirty', async () => {
+    // Bundle tanpa instance Lighting sama sekali; kelima efek di
+    // root DataModel (parentId null). Null === null tidak boleh
+    // dianggap "anak Lighting" oleh seleksi/status accounting.
+    const b = bundle();
+    b.instances = b.instances.filter((i) => i.className !== 'Lighting');
+    for (const inst of b.instances) {
+      if (inst.parentId === 'game/lighting') inst.parentId = null;
+    }
+    const post = new PostEffects(b.instances);
+    const rootIds = b.instances
+      .filter((i) => i.parentId === null && i.className.endsWith('Effect'))
+      .map((i) => i.id);
+    expect(rootIds).toHaveLength(5);
+    for (const id of rootIds) {
+      expect(post.statusOf(id)).toBe('outside-lighting');
+    }
+    let resolved = post.resolve();
+    expect(resolved.selectedIds).toEqual({});
+    expect(resolved.colorCorrection).toBeNull();
+    expect(resolved.bloom).toBeNull();
+    expect(resolved.blur).toBeNull();
+    expect(resolved.depthOfField).toBeNull();
+    expect(resolved.sunRays).toBeNull();
+    expect(resolved.exposureCompensation).toBe(0);
+
+    // Accounting report: semua nonRendered + warning inactive,
+    // tidak ada yang rendered/fallback seolah terpilih.
+    const built = buildScene(b, { qualityTier: 'desktop' });
+    await built.ready;
+    for (const cls of ['ColorCorrectionEffect', 'BloomEffect',
+      'BlurEffect', 'DepthOfFieldEffect', 'SunRaysEffect']) {
+      expect(built.report.byClass[cls]).toEqual(
+        { rendered: 0, fallback: 0, nonRendered: 1 });
+    }
+    expect(built.report.warnings.filter(
+      (w) => w.code === 'post-effect-inactive')).toHaveLength(5);
+    disposeScene(built.scene);
+
+    // Sesudah dirty: efek runtime baru di root, ubah prop/Enabled,
+    // dan Parent keluar-masuk root tetap tidak terpilih.
+    post.applyDirty(dirty({
+      id: 'runtime-root-rays', className: 'SunRaysEffect',
+      name: 'SunRays', parentId: null, changed: ['Parent'],
+      props: { Enabled: true, Intensity: 1, Spread: 2 },
+    }));
+    post.applyDirty(dirty({
+      id: 'game/lighting/bloom', parentId: null,
+      changed: ['Parent', 'Intensity'],
+      props: { Intensity: 2 },
+    }));
+    post.applyDirty(dirty({
+      id: 'game/lighting/blur', parentId: null,
+      changed: ['Enabled'], props: { Enabled: true },
+    }));
+    resolved = post.resolve();
+    expect(resolved.selectedIds).toEqual({});
+    expect(resolved.bloom).toBeNull();
+    expect(resolved.blur).toBeNull();
+    expect(resolved.sunRays).toBeNull();
+    expect(post.statusOf('runtime-root-rays')).toBe('outside-lighting');
+  });
+});
+
 describe('Dirty runtime registry', () => {
   it('merge per-property: snapshot basi tidak menimpa nilai baru', () => {
     const post = new PostEffects(bundle().instances);

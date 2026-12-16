@@ -22,6 +22,10 @@ membayar multi-pass, dan capture MCP harus deterministik.
    runtime) yang `Enabled` terpilih; duplikat/di luar Lighting
    = `nonRendered` + warning `post-effect-inactive`, `Enabled`
    false = `nonRendered` tanpa warning (maksud authored).
+   Tanpa instance `Lighting`, efek root (`parentId` null) bukan
+   anak Lighting dan tidak terpilih — `null === null` bukan
+   keanggotaan (Dot PR73 P2, regresi teruji sebelum/sesudah
+   dirty runtime).
    Registry hidup (`PostEffects`) menerima dirty Luau
    prop/`Parent`/`Enabled`/`Destroy` dengan merge per-property:
    snapshot basi tidak menimpa nilai terbaru, entri runtime baru
@@ -104,4 +108,12 @@ membayar multi-pass, dan capture MCP harus deterministik.
 - Fixture `test/fixtures/post-fidelity-bundle.json` (neon
   cyan/magenta/amber siang, kelima efek, exposure +0,3 stop);
   bukti piksel + benchmark per tier `npm run proof:post`
-  (SwiftShader, bukan GPU asli).
+  (SwiftShader, bukan GPU asli). Di fixture ClockTime 14,5
+  matahari di belakang kamera, jadi SunRays desktop terpilih
+  tapi rays mati; proof menambah varian turunan terisolasi
+  (Dot PR73 P3): DOF-only vs baseline semua-off (stddev tepi
+  tower turun) dan SunRays-only ClockTime 17,5 kamera
+  menghadap matahari vs baseline senja yang sama (probe jalur
+  radial lebih terang), masing-masing label efek tepat satu
+  + FXAA. Laporan proof mencetak label tiap asersi +
+  `assertionCounts` lulus/total.

@@ -30,6 +30,7 @@ import type { QualityTier } from './quality';
  *
  * Seleksi efek deterministik: per kelas, anak Lighting pertama
  * (urutan bundle, lalu urutan runtime) yang Enabled terpilih.
+ * Tanpa Lighting, efek root (parentId null) bukan anak Lighting.
  * Duplikat/di luar Lighting/disabled tidak diterapkan dan
  * ter-account di report buildScene. Registry hidup menerima
  * dirty Luau (prop/Parent/Enabled/Destroy) dengan merge
@@ -278,10 +279,20 @@ export class PostEffects {
     }
   }
 
+  /**
+   * Anak Lighting terpilih saja. Tanpa instance Lighting
+   * (lightingId null), efek root parentId null BUKAN anak
+   * Lighting — null === null tidak boleh lolos seleksi
+   * (Dot PR73 P2).
+   */
+  private isLightingChild(entry: PostEntry): boolean {
+    return this.lightingId !== null && entry.parentId === this.lightingId;
+  }
+
   /** Status seleksi satu instance bundle (accounting report). */
   statusOf(id: string): PostSelectionStatus {
     const entry = this.entries.get(id);
-    if (!entry || entry.parentId !== this.lightingId) return 'outside-lighting';
+    if (!entry || !this.isLightingChild(entry)) return 'outside-lighting';
     if (!entry.enabled) return 'disabled';
     const selected = this.selectedEntry(entry.className);
     return selected?.id === id ? 'selected' : 'duplicate';
@@ -291,7 +302,7 @@ export class PostEffects {
     let best: PostEntry | null = null;
     for (const entry of this.entries.values()) {
       if (entry.className !== className || !entry.enabled
-        || entry.parentId !== this.lightingId) continue;
+        || !this.isLightingChild(entry)) continue;
       if (!best || entry.order < best.order) best = entry;
     }
     return best;
