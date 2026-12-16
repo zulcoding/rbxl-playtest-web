@@ -1010,10 +1010,15 @@ local PROPERTY_SCHEMA = {
 		Texture = P("string", ""),
 		Transparency = P("number", 0),
 		Color3 = P("Color3", TV("Color3", { 1, 1, 1 })),
+		Face = P("Enum", TV("Enum", { enum = "NormalId", name = "Front" })),
+		ZIndex = P("number", 1),
+		Rotation = P("number", 0),
 	},
 	Texture = {
 		StudsPerTileU = P("number", 2),
 		StudsPerTileV = P("number", 2),
+		OffsetStudsU = P("number", 0),
+		OffsetStudsV = P("number", 0),
 	},
 	BaseScript = {
 		Disabled = P("boolean", false),
@@ -1723,6 +1728,12 @@ local function markDirty(record, key)
 		or record.className == "Attachment"
 		or record.className == "PointLight" then
 		if key ~= nil and not DIRTY_KEYS[key] then return end
+	elseif isAClass(record.className, "Decal") then
+		if key ~= nil and key ~= "Parent" and key ~= "Destroyed"
+			and key ~= "Texture" and key ~= "Transparency" and key ~= "Color3"
+			and key ~= "Face" and key ~= "Rotation" and key ~= "ZIndex"
+			and key ~= "StudsPerTileU" and key ~= "StudsPerTileV"
+			and key ~= "OffsetStudsU" and key ~= "OffsetStudsV" then return end
 	elseif key == "Parent" or key == "Destroyed" then
 		-- Ancestry semua kelas (Dot PR49 loop2): Folder/Model yang
 		-- pindah keluar Workspace harus sampai ke host, kalau tidak
@@ -5588,6 +5599,15 @@ local function drainDirtyJson()
 				props.Brightness = getPropertyValue(record, "Brightness")
 				props.Range = getPropertyValue(record, "Range")
 				props.Enabled = getPropertyValue(record, "Enabled")
+			elseif isAClass(record.className, "Decal") then
+				local color = typedData[getPropertyValue(record, "Color3")]
+				local face = typedData[getPropertyValue(record, "Face")]
+				props.Color3 = jsonArray({ color.r, color.g, color.b })
+				props.Face = face.name
+				for _, key in { "Texture", "Transparency", "ZIndex", "Rotation",
+					"StudsPerTileU", "StudsPerTileV", "OffsetStudsU", "OffsetStudsV" } do
+					props[key] = getPropertyValue(record, key)
+				end
 			elseif record.className == "Model" then
 				-- PrimaryPart nil = field absen; host membacanya
 				-- bersama `changed` (PrimaryPart berubah + absen

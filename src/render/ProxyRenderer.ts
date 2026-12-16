@@ -5,6 +5,7 @@ import type { PlaytestBundle } from '../bundle/validateBundle';
 import { animateSceneCharacters, applyDirtyToScene, buildScene, disposeScene, sortTransparentInstances, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
 import type { DirtyEntry, GuiNode, GuiWorldOverride } from '../luau/DataModel';
 import { authoredWorldGuiOptions, localImagePaths, WorldGui } from './worldGui';
+import type { DecalLayers, DecalPlanes } from './decal';
 import { collidersFromBundle } from '../character/aabb';
 import { CharacterController, type CharacterInput } from '../character/controller';
 import { ThirdPersonCamera } from '../character/camera';
@@ -54,6 +55,8 @@ export class ProxyRenderer {
   private controls: OrbitControls;
   private scene: THREE.Scene | null = null;
   private worldGui: WorldGui | null = null;
+  private decalLayers: DecalLayers = { enabled: true };
+  private get decals(): DecalPlanes | undefined { return this.scene?.userData.decals as DecalPlanes | undefined; }
   private worldGuiImages = new Map<string, string>();
   private worldGuiAuthored: ReturnType<typeof authoredWorldGuiOptions> = new Map();
   private worldGuiLayers: Parameters<WorldGui['setLayers']>[0] = { enabled: true };
@@ -203,9 +206,11 @@ export class ProxyRenderer {
     const built = buildScene(bundle, {
       ...options,
       shadowMapSize: QUALITY_TIERS[this.quality].shadowMapSize,
+      decalAnisotropy: Math.max(1, Math.min(4, this.renderer.capabilities.getMaxAnisotropy())),
       maxTextureSize: options.maxTextureSize ?? this.renderer.capabilities.maxTextureSize,
     });
     this.scene = built.scene;
+    this.decals?.setLayers(this.decalLayers);
     this.lastRenderedAt = null;
     this.objectsById = built.objectsById;
     this.distanceCullHandles = built.distanceCullHandles;
@@ -248,7 +253,16 @@ export class ProxyRenderer {
     this.worldGui?.setLayers(layers);
   }
 
-  async whenWorldGuiReady(): Promise<void> { await this.worldGui?.ready(); }
+  setDecalLayers(layers: DecalLayers): void {
+    this.decalLayers = layers;
+    this.decals?.setLayers(layers);
+  }
+
+  async whenDecalReady(signal?: AbortSignal): Promise<void> { await this.decals?.ready(this.camera, signal); }
+
+  decalStats() { return this.decals?.stats() ?? { total: 0, visible: 0, textures: 0, warnings: 0, cachedTextures: 0, cachedBytes: 0 }; }
+
+  async whenWorldGuiReady(signal?: AbortSignal): Promise<void> { await this.worldGui?.ready(signal); }
 
   worldGuiStats() { return this.worldGui?.stats() ?? { total: 0, visible: 0, textures: 0 }; }
 
@@ -877,6 +891,7 @@ export class ProxyRenderer {
     sortTransparentInstances(
       this.scene, this.objectsById, this.camera.position,
       this.camera.getWorldDirection(new THREE.Vector3()));
+    this.decals?.update(this.camera);
     this.worldGui?.update(this.camera, this.viewportHeight);
     this.renderer.render(this.scene, this.camera);
   }

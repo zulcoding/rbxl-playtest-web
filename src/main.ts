@@ -1,6 +1,7 @@
 import { ProxyRenderer, type PlayableState } from './render/ProxyRenderer';
 import { parseQualityParam } from './render/quality';
 import { parseWorldGuiParam } from './render/worldGui';
+import { createCaptureEntrypoints, type CameraSpec, type FrameOptions } from './character/captureShot';
 import type { PlaytestBundle } from './bundle/validateBundle';
 import {
   dispatchPromptPhase,
@@ -46,7 +47,7 @@ import { readPartTransform, type GizmoMode } from './studio/gizmo';
 import { parseCapture, parseFreeCam } from './character/freecam';
 import {
   captureLayers, captureSubtree, mergeCaptureOptions, parseCaptureOptions,
-  resolveCaptureTarget, type CaptureOptions,
+  type CaptureOptions,
 } from './character/captureModes';
 import {
   requestSaveBack, type SaveBackFormat, type SaveBackMode,
@@ -151,15 +152,8 @@ window.addEventListener('keydown', (event) => {
 export interface RoPlayCaptureApi {
   measureFps: ProxyRenderer['measureFps'];
   whenReady: () => Promise<Record<string, unknown>>;
-  setCamera: (spec: CaptureOptions & {
-    position: [number, number, number];
-    lookAt: [number, number, number];
-    fov?: number; shadows?: boolean;
-  }) => Promise<Record<string, unknown>>;
-  frameNode: (instanceId: string, options?: CaptureOptions & {
-    azimuthDeg?: number; elevationDeg?: number; margin?: number;
-    fov?: number; shadows?: boolean;
-  }) => Promise<Record<string, unknown>>;
+  setCamera: (spec: CameraSpec) => Promise<Record<string, unknown>>;
+  frameNode: (instanceId: string, options?: FrameOptions) => Promise<Record<string, unknown>>;
   getOverlapReport: () => unknown;
   getErrors: () => Record<string, unknown>;
   getState: () => Record<string, unknown>;
@@ -367,6 +361,8 @@ try {
   renderer.setAvatarVisible(visibility.layers.avatar);
   // Pilihan kualitas grafis untuk browser software; tidak mengubah simulasi.
   if (params.get('shadows') === '0') renderer.setShadowsEnabled(false);
+  // Capture menunggu kamera final sebelum memilih kandidat gambar.
+  renderer.setDecalLayers({ enabled: !captureMode && visibility.layers.billboards !== 'off', subtree: visibility.target?.ids });
   const report = await renderer.loadBundle(bundle);
   panelEl.textContent = 'bundle siap, membuat konteks Luau…';
   let controller = renderer.enablePlayable(bundle);
@@ -574,6 +570,7 @@ try {
     hud.setScreenVisible(layers.hud);
     hud.setWorldLabelsVisible(
       worldGuiMode === 'dom' && layers.billboards !== 'off', target?.ids, target?.guiAncestorIds);
+    renderer.setDecalLayers({ enabled: layers.billboards !== 'off', subtree: target?.ids });
     renderer.setWorldGuiLayers({
       enabled: worldGuiMode === '3d' && layers.billboards !== 'off',
       subtree: target?.ids, guiAncestors: target?.guiAncestorIds,
@@ -618,8 +615,9 @@ try {
           hud.update(world3d ? { screen: snapshot.screen, world: [] } : snapshot, {
             width: viewEl.clientWidth, height: viewEl.clientHeight,
           }, bridge.guiWorldOverrides);
-          if (world3d && captureMode) {
-            await renderer.whenWorldGuiReady();
+          if (captureMode) {
+            renderer.renderOnce();
+            await Promise.all([renderer.whenWorldGuiReady(), renderer.whenDecalReady()]);
             renderer.renderOnce();
           }
           const [serverPrompts, clientPrompts, serverAttrs, clientAttrs] =
@@ -1215,6 +1213,7 @@ try {
       qualityError: document.body.dataset.qualityError ?? null,
       state: renderer.playableState(),
       worldGui: { mode: worldGuiMode, ...renderer.worldGuiStats() },
+      decal: renderer.decalStats(),
     };
   };
   window.__ROPLAY_CAPTURE__ = {
@@ -1227,140 +1226,24 @@ try {
       });
       return captureState();
     },
-    setCamera: async (spec) => {
-      visibility = resolveLayers(mergeCaptureOptions(urlOptions, spec));
-      applyLayers(visibility);
-      renderer.setFreeCam({
-        position: spec.position, lookAt: spec.lookAt,
-        fov: spec.fov ?? 70,
-      });
-      renderer.setShadowsEnabled(spec.shadows ?? false);
-      document.body.dataset.freecam = JSON.stringify(renderer.freeCamSpec);
-      // Warm tab ganti layer off/target A -> target B (Dot PR62):
-      // tunggu texture eligible shot ini (deadline MCP membungkus
-      // evaluate ini), lalu render ulang dengan texture settled —
-      // loop normal frozen di capture mode.
-      if (worldGuiMode === '3d') {
-        await renderer.whenWorldGuiReady();
-        renderer.renderOnce();
-      }
-      projectOverlays(0);
-      return captureState();
-    },
-    frameNode: async (instanceId, options = {}) => {
-      const byId = new Map(bundle.instances.map((i) => [i.id, i]));
-      const root = resolveCaptureTarget(bundle.instances, instanceId);
-      const children = new Map<string | null, typeof bundle.instances>();
-      for (const inst of bundle.instances) {
-        const list = children.get(inst.parentId) ?? [];
-        list.push(inst);
-        children.set(inst.parentId, list);
-      }
-      const stack = [root];
-      const seen = new Set<string>();
-      const min = [Infinity, Infinity, Infinity];
-      const max = [-Infinity, -Infinity, -Infinity];
-      while (stack.length && seen.size < 5000) {
-        const inst = stack.pop()!;
-        if (seen.has(inst.id)) continue;
-        seen.add(inst.id);
-        const pos = (inst.properties?.CFrame as {
-          value?: { position?: number[] };
-        } | undefined)?.value?.position;
-        const size = (inst.properties?.Size as {
-          value?: number[];
-        } | undefined)?.value ?? [0, 0, 0];
-        const rotation = (inst.properties?.CFrame as {
-          value?: { rotation?: number[] };
-        } | undefined)?.value?.rotation
-          ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
-        if (pos) {
-          for (let a = 0; a < 3; a++) {
-            const extent = (
-              Math.abs(rotation[a * 3] ?? 0) * Math.abs(size[0] ?? 0)
-              + Math.abs(rotation[a * 3 + 1] ?? 0) * Math.abs(size[1] ?? 0)
-              + Math.abs(rotation[a * 3 + 2] ?? 0) * Math.abs(size[2] ?? 0)
-            ) / 2;
-            min[a] = Math.min(min[a]!, pos[a]! - extent);
-            max[a] = Math.max(max[a]!, pos[a]! + extent);
-          }
-        }
-        stack.push(...(children.get(inst.id) ?? []));
-      }
-      if (!Number.isFinite(min[0])) {
-        // GUI tanpa CFrame: bounds dari Adornee Ref subtree, lalu
-        // ancestor berposisi terdekat (Billboard di bawah Part).
-        const extra: typeof bundle.instances = [];
-        for (const id of seen) {
-          const ref = (byId.get(id)?.properties?.Adornee as {
-            value?: string | null;
-          } | undefined)?.value;
-          const adornee = ref ? byId.get(ref) : undefined;
-          if (adornee) extra.push(adornee);
-        }
-        let cursor = root.parentId ? byId.get(root.parentId) : undefined;
-        while (cursor && !extra.length) {
-          const pos = (cursor.properties?.CFrame as {
-            value?: { position?: number[] };
-          } | undefined)?.value?.position;
-          if (pos) extra.push(cursor);
-          cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
-        }
-        const extraStack = [...extra];
-        const extraSeen = new Set<string>();
-        while (extraStack.length && extraSeen.size < 5000) {
-          const inst = extraStack.pop()!;
-          if (extraSeen.has(inst.id)) continue;
-          extraSeen.add(inst.id);
-          const pos = (inst.properties?.CFrame as {
-            value?: { position?: number[] };
-          } | undefined)?.value?.position;
-          const size = (inst.properties?.Size as {
-            value?: number[];
-          } | undefined)?.value ?? [0, 0, 0];
-          const rotation = (inst.properties?.CFrame as {
-            value?: { rotation?: number[] };
-          } | undefined)?.value?.rotation
-            ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
-          if (pos) {
-            for (let a = 0; a < 3; a++) {
-              const extent = (
-                Math.abs(rotation[a * 3] ?? 0) * Math.abs(size[0] ?? 0)
-                + Math.abs(rotation[a * 3 + 1] ?? 0) * Math.abs(size[1] ?? 0)
-                + Math.abs(rotation[a * 3 + 2] ?? 0) * Math.abs(size[2] ?? 0)
-              ) / 2;
-              min[a] = Math.min(min[a]!, pos[a]! - extent);
-              max[a] = Math.max(max[a]!, pos[a]! + extent);
-            }
-          }
-          extraStack.push(...(children.get(inst.id) ?? []));
-        }
-      }
-      if (!Number.isFinite(min[0])) {
-        throw new Error(`frameNode tanpa posisi: ${instanceId}`);
-      }
-      const center = min.map((v, a) => (v + max[a]!) / 2) as
-        [number, number, number];
-      const span = Math.max(
-        max[0]! - min[0]!, max[1]! - min[1]!, max[2]! - min[2]!, 8);
-      const azimuth = (options.azimuthDeg ?? 0) * Math.PI / 180;
-      const elevation = (options.elevationDeg ?? 28) * Math.PI / 180;
-      const distance = span * (options.margin ?? 1.7);
-      const position: [number, number, number] = [
-        center[0] + Math.sin(azimuth) * Math.cos(elevation) * distance,
-        center[1] + Math.sin(elevation) * distance,
-        center[2] + Math.cos(azimuth) * Math.cos(elevation) * distance,
-      ];
-      return {
-        ...await window.__ROPLAY_CAPTURE__!.setCamera({
-          ...options, position, lookAt: center, targetPath: root.id,
-        }),
-        framed: {
-          id: root.id, name: root.name, className: root.className,
-          descendantCount: seen.size, bounds: { min, max },
-        },
-      };
-    },
+    ...createCaptureEntrypoints({
+      instances: bundle.instances,
+      applySpec: (spec) => {
+        visibility = resolveLayers(mergeCaptureOptions(urlOptions, spec));
+        applyLayers(visibility);
+        renderer.setFreeCam({
+          position: spec.position, lookAt: spec.lookAt,
+          fov: spec.fov ?? 70,
+        });
+        renderer.setShadowsEnabled(spec.shadows ?? false);
+        document.body.dataset.freecam = JSON.stringify(renderer.freeCamSpec);
+      },
+      waitReady: async (signal) => {
+        await Promise.all([renderer.whenWorldGuiReady(signal), renderer.whenDecalReady(signal)]);
+      },
+      render: () => { renderer.renderOnce(); projectOverlays(0); },
+      captureState,
+    }),
     getOverlapReport: () => worldGuiMode === '3d' ? renderer.worldGuiOverlapReport() : hud.overlapReport(),
     getErrors: () => ({
       scriptErrors: contexts.scriptErrors(),

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { waitForShot } from '../character/shotQueue';
 import type { BundleAsset, BundleInstance } from '../bundle/validateBundle';
 import { getEnumName, getVector3 } from './typed';
 import type { GuiNode, GuiValue, GuiWorldOverride } from '../luau/DataModel';
@@ -146,8 +147,16 @@ function linesFor(ctx: CanvasRenderingContext2D, text: string, wrapped: boolean,
   });
 }
 
+// Hasil raster tiga keadaan, jangan dicampur:
+// - ready reject: raster gagal/dibatalkan (abort) — entry terminal,
+//   diinvalidasi, retry meraster ulang.
+// - ready resolve true: degraded — sebagian ImageLabel gagal fetch/decode
+//   (mis. 503 sementara) dan digambar transparan untuk shot ini, tetapi
+//   entry tidak dicache sebagai sukses permanen; ready() berikutnya
+//   meraster ulang (retry transien eksplisit, bukan per frame update()).
+// - ready resolve false/void: sukses penuh, boleh dicache.
 type Rasterize = (width: number, height: number, ops: readonly Paint[]) => {
-  texture: THREE.Texture; close?: () => void; ready?: Promise<void>;
+  texture: THREE.Texture; close?: () => void; ready?: Promise<boolean | void>;
 };
 const rasterize: Rasterize = (width, height, ops) => {
   const canvas = document.createElement('canvas');
@@ -204,6 +213,7 @@ const rasterize: Rasterize = (width, height, ops) => {
   };
   paint();
   const paths = new Set(ops.flatMap((op) => op.image ? [op.image] : []));
+  let degraded = false;
   const ready = Promise.all([...paths].map((path) => {
     // Tolak redirect: asset yang tercantum di bundle tidak boleh beralih ke cloud.
     return fetch(new URL(path, location.href), { mode: 'same-origin', redirect: 'error', signal: abort.signal })
@@ -212,8 +222,18 @@ const rasterize: Rasterize = (width, height, ops) => {
       .then((bitmap) => {
         if (abort.signal.aborted) { bitmap.close(); return; }
         images.set(path, bitmap);
-      }).catch(() => { /* Tetap transparan bila aset tidak dapat didekode. */ });
-  })).then(() => { if (!abort.signal.aborted && images.size) paint(); });
+      }).catch((error: unknown) => {
+        // Abort bukan fallback sukses: teruskan agar entry diinvalidasi
+        // dan tidak dicache sebagai transparan permanen. Kegagalan
+        // fetch/decode lain (mis. 503 sementara) tetap transparan untuk
+        // shot ini, tetapi ditandai degraded agar ready() berikutnya retry.
+        if (abort.signal.aborted) throw error;
+        degraded = true;
+      });
+  })).then(() => {
+    if (!abort.signal.aborted && images.size) paint();
+    return degraded;
+  });
   return { texture, ready, close: () => { abort.abort(); for (const bitmap of images.values()) bitmap.close(); images.clear(); } };
 };
 
@@ -228,10 +248,18 @@ interface Sign {
 }
 const nearest = (a: Sign, b: Sign) => a.distance - b.distance || a.node.id.localeCompare(b.node.id);
 
+// Entry raster bersama per key layout. `waiters` menghitung ready() aktif
+// yang menunggu entry ini: entry pending hanya dibatalkan bila waiter
+// terakhirnya berakhir (abort/gagal), tidak selama shot lain masih menunggu.
+interface TextureEntry {
+  texture: THREE.Texture; close?: () => void; ready?: Promise<boolean | void>;
+  settled: boolean; failed: boolean; degraded: boolean; waiters: number;
+}
+
 export class WorldGui {
   readonly group = new THREE.Group();
   private readonly geometry = new THREE.PlaneGeometry(1, 1);
-  private readonly textures = new Map<string, ReturnType<Rasterize>>();
+  private readonly textures = new Map<string, TextureEntry>();
   private readonly signs = new Map<string, Sign>();
   private readonly candidates: Sign[] = [];
   private readonly eye = new THREE.Vector3();
@@ -256,6 +284,8 @@ export class WorldGui {
     private readonly authored: ReturnType<typeof authoredWorldGuiOptions> = new Map(),
   ) {
     this.group.name = '__worldGui';
+    // Sign digambar setelah blend dunia dan decal yang menempel muka.
+    this.group.renderOrder = 2;
   }
 
   setLayers(layers: Layers): void { this.layers = layers; }
@@ -365,27 +395,81 @@ export class WorldGui {
     }
   }
 
-  private ensureTexture(sign: Sign): void {
+  private ensureTexture(sign: Sign, retryDegraded = false): TextureEntry {
     let entry = this.textures.get(sign.key);
+    // Entry yang sudah gagal (mis. dibuat update() tanpa waiter) tidak
+    // diwariskan: raster ulang sekarang, bukan gagalkan ready() berikutnya.
+    // Entry degraded (fallback transparan karena fetch/decode gagal,
+    // mis. 503 sementara) hanya diraster ulang oleh ready() capture,
+    // bukan update() per frame, agar server yang sedang gagal tidak
+    // dihujani fetch; fallback tetap tampil sampai retry itu.
+    if (entry?.failed || (retryDegraded && entry?.degraded && entry.waiters === 0)) {
+      this.invalidateTexture(sign.key, entry);
+      entry = undefined;
+    }
     if (!entry) {
-      entry = this.raster(sign.width, sign.height, sign.ops);
+      const rastered = this.raster(sign.width, sign.height, sign.ops);
+      entry = { ...rastered, settled: !rastered.ready, failed: false, degraded: false, waiters: 0 };
       entry.texture.colorSpace = THREE.SRGBColorSpace;
       entry.texture.anisotropy = this.anisotropy;
       this.textures.set(sign.key, entry);
+      // Tandai settle/gagal/degraded sejak awal agar ready() tahu entry
+      // ini terminal walau tidak ada waiter saat promise-nya selesai.
+      const tracked = entry;
+      rastered.ready?.then(
+        (degraded) => { tracked.settled = true; tracked.degraded = degraded === true; },
+        () => { tracked.settled = true; tracked.failed = true; },
+      );
     }
     if (sign.mesh.material.map !== entry.texture) {
       sign.mesh.material.map = entry.texture;
       sign.mesh.material.needsUpdate = true;
     }
+    return entry;
+  }
+
+  // Buang entry pending/gagal dari cache dan lepas dari semua mesh, supaya
+  // retry key yang sama meraster ulang dan raster lama yang akhirnya
+  // selesai tidak bisa repaint ke scene.
+  private invalidateTexture(key: string, entry: TextureEntry): void {
+    if (this.textures.get(key) !== entry) return;
+    this.textures.delete(key);
+    for (const sign of this.signs.values()) {
+      if (sign.mesh.material.map === entry.texture) {
+        sign.mesh.material.map = null;
+        sign.mesh.material.needsUpdate = true;
+      }
+    }
+    entry.close?.();
+    entry.texture.dispose();
   }
 
   /** Hanya sign eligible layer saat ini yang diraster/ditunggu. */
-  async ready(): Promise<void> {
+  async ready(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     const eligible = [...this.signs.values()]
       .filter((sign) => signInLayer(sign.node, this.layers) && sign.node.props.Enabled !== false);
-    for (const sign of eligible) this.ensureTexture(sign);
-    const keys = new Set(eligible.map((sign) => sign.key));
-    await Promise.all([...keys].map((key) => this.textures.get(key)?.ready));
+    // Tangkap objek entry (generasi) yang ditunggu call ini; entry pengganti
+    // yang dibuat retry berikutnya tidak ikut dibatalkan cleanup call ini.
+    const awaited = new Map<string, TextureEntry>();
+    for (const sign of eligible) awaited.set(sign.key, this.ensureTexture(sign, true));
+    for (const entry of awaited.values()) entry.waiters++;
+    try {
+      await waitForShot(Promise.all([...awaited.values()].map((entry) => entry.ready)), signal);
+    } finally {
+      for (const [key, entry] of awaited) {
+        entry.waiters--;
+        // Abort/gagal dengan waiter terakhir: jangan wariskan pekerjaan
+        // stalled ke retry berikutnya di warm tab. Entry bersama yang
+        // masih ditunggu shot aktif lain (waiters > 0) tetap hidup; entry
+        // gagal bersifat terminal dan selalu dibuang. Entry degraded
+        // sengaja dipertahankan sebagai fallback tampil; ready()
+        // berikutnya yang meraster ulang (lihat ensureTexture).
+        if (entry.failed || (!entry.settled && entry.waiters === 0)) {
+          this.invalidateTexture(key, entry);
+        }
+      }
+    }
   }
 
   stats() { return { total: this.signs.size, visible: this.visible, textures: this.textures.size }; }

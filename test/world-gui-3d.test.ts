@@ -196,6 +196,197 @@ describe('World GUI 3D', () => {
     gui.dispose();
   });
 
+  it('raster stalled yang waiter terakhirnya abort diinvalidasi; retry key sama meraster ulang (Dot PR63)', async () => {
+    let releaseStale!: () => void;
+    const stale = new Promise<void>((resolve) => { releaseStale = resolve; });
+    const closes = [vi.fn(), vi.fn()];
+    const textures = [new THREE.Texture(), new THREE.Texture()];
+    const disposed = vi.fn();
+    textures[0]!.addEventListener('dispose', disposed);
+    let call = 0;
+    const raster = vi.fn(() => {
+      const index = call++;
+      return { texture: textures[index]!, close: closes[index]!, ready: index === 0 ? stale : Promise.resolve() };
+    });
+    const gui = new WorldGui(noImages, 1, raster);
+    gui.sync([sign()], noOverrides);
+    const controller = new AbortController();
+    const first = gui.ready(controller.signal);
+    const failure = expect(first).rejects.toThrow('Timeout shot capture');
+    expect(raster).toHaveBeenCalledTimes(1);
+    expect(mesh(gui).material.map).toBe(textures[0]);
+    controller.abort(new Error('Timeout shot capture'));
+    await failure;
+    // Entry stalled tidak diwariskan: ditutup, dibuang, dilepas dari mesh.
+    expect(closes[0]).toHaveBeenCalledTimes(1);
+    expect(disposed).toHaveBeenCalledTimes(1);
+    expect(mesh(gui).material.map).toBeNull();
+    expect(gui.stats().textures).toBe(0);
+    // Retry sign yang sama di warm tab meraster ulang dan berhasil.
+    await gui.ready();
+    expect(raster).toHaveBeenCalledTimes(2);
+    expect(mesh(gui).material.map).toBe(textures[1]);
+    expect(gui.stats().textures).toBe(1);
+    // Raster lama yang akhirnya selesai tidak repaint/mengganti entry baru.
+    releaseStale();
+    await Promise.resolve(); await Promise.resolve();
+    expect(mesh(gui).material.map).toBe(textures[1]);
+    expect(closes[1]).not.toHaveBeenCalled();
+    gui.dispose();
+  });
+
+  it('entry bersama tidak dibatalkan selama waiter lain masih aktif (Dot PR63)', async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const close = vi.fn();
+    const raster = vi.fn(() => ({ texture: new THREE.Texture(), close, ready: pending }));
+    const gui = new WorldGui(noImages, 1, raster);
+    gui.sync([sign('a'), sign('b')], noOverrides); // layout sama, satu key bersama
+    const first = new AbortController();
+    const readyFirst = gui.ready(first.signal);
+    const readySecond = gui.ready(new AbortController().signal);
+    const failFirst = expect(readyFirst).rejects.toThrow('shot pertama timeout');
+    expect(raster).toHaveBeenCalledTimes(1);
+    first.abort(new Error('shot pertama timeout'));
+    await failFirst;
+    // Shot kedua masih menunggu entry yang sama: jangan batalkan pekerjaannya.
+    expect(close).not.toHaveBeenCalled();
+    expect(gui.stats().textures).toBe(1);
+    expect(mesh(gui).material.map).not.toBeNull();
+    release();
+    await readySecond;
+    expect(raster).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+    expect(gui.stats().textures).toBe(1);
+    expect(mesh(gui, 1).material.map).toBe(mesh(gui).material.map);
+    gui.dispose();
+  });
+
+  it('raster yang gagal tidak diwariskan ke retry berikutnya', async () => {
+    const close = vi.fn();
+    let call = 0;
+    const raster = vi.fn(() => ({
+      texture: new THREE.Texture(), close,
+      ready: call++ === 0 ? Promise.reject(new Error('decode gagal')) : Promise.resolve(),
+    }));
+    const gui = new WorldGui(noImages, 1, raster);
+    gui.sync([sign()], noOverrides);
+    await expect(gui.ready()).rejects.toThrow('decode gagal');
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(gui.stats().textures).toBe(0);
+    await gui.ready();
+    expect(raster).toHaveBeenCalledTimes(2);
+    expect(gui.stats().textures).toBe(1);
+    gui.dispose();
+  });
+
+  it('entry gagal tanpa waiter dari update diraster ulang oleh ready berikutnya', async () => {
+    const close = vi.fn();
+    let call = 0;
+    const raster = vi.fn(() => ({
+      texture: new THREE.Texture(), close,
+      ready: call++ === 0 ? Promise.reject(new Error('decode gagal')) : Promise.resolve(),
+    }));
+    const gui = new WorldGui(noImages, 1, raster);
+    gui.sync([sign()], noOverrides);
+    gui.update(camera(), 450); // raster dimulai tanpa waiter shot
+    await Promise.resolve(); await Promise.resolve();
+    await gui.ready(); // tidak mewarisi kegagalan lama
+    expect(raster).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(gui.stats().textures).toBe(1);
+    gui.dispose();
+  });
+
+  // Raster produksi (tanpa injeksi): stub hanya permukaan browser
+  // canvas/fetch/decode, logika WorldGui + rasterize asli yang berjalan.
+  function productionImageGui(fetchImpl: unknown) {
+    const drawImage = vi.fn();
+    const ctx = {
+      scale: vi.fn(), clearRect: vi.fn(), save: vi.fn(), beginPath: vi.fn(),
+      rect: vi.fn(), clip: vi.fn(), fillRect: vi.fn(), drawImage,
+      restore: vi.fn(), measureText: () => ({ width: 0 }), fillText: vi.fn(),
+      fillStyle: '', font: '', textAlign: '', textBaseline: '', globalAlpha: 1,
+    };
+    vi.stubGlobal('document', {
+      createElement: () => ({ width: 0, height: 0, getContext: () => ctx }),
+    });
+    vi.stubGlobal('location', { href: 'http://localhost/' });
+    vi.stubGlobal('fetch', fetchImpl);
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ close: vi.fn() })));
+    const node = sign();
+    node.children[0]!.className = 'ImageLabel';
+    node.children[0]!.props.Image = 'rbxassetid://1';
+    const gui = new WorldGui(new Map([['rbxassetid://1', 'local/a.png']]));
+    gui.sync([node], noOverrides);
+    return { gui, drawImage };
+  }
+
+  it('503 sementara: fallback transparan sukses untuk shot ini, ready berikutnya retry (Dot PR63)', async () => {
+    let call = 0;
+    const fetchImpl = vi.fn(async () => (call++ === 0
+      ? { ok: false, status: 503, blob: async () => new Blob() }
+      : { ok: true, status: 200, blob: async () => new Blob(['png']) }));
+    const { gui, drawImage } = productionImageGui(fetchImpl);
+    try {
+      // Bukan reject: sign tetap tampil transparan, shot tidak gagal.
+      await gui.ready();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(drawImage).not.toHaveBeenCalled();
+      expect(gui.stats().textures).toBe(1);
+      const fallback = mesh(gui).material.map;
+      expect(fallback).not.toBeNull();
+      // update() per frame tidak menghujani fetch ulang.
+      gui.update(camera(), 450);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      // Ready capture berikutnya retry eksplisit dan kini berhasil.
+      await gui.ready();
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(drawImage).toHaveBeenCalledTimes(1);
+      expect(mesh(gui).material.map).not.toBe(fallback);
+      expect(gui.stats().textures).toBe(1);
+      // Sukses penuh dicache: tidak fetch lagi.
+      await gui.ready();
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      gui.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('abort raster produksi bukan fallback sukses: entry diinvalidasi dan retry berhasil (Dot PR63)', async () => {
+    let call = 0;
+    const fetchImpl = vi.fn((_url: unknown, opts: { signal: AbortSignal }) => {
+      if (call++ > 0) {
+        return Promise.resolve({ ok: true, status: 200, blob: async () => new Blob(['png']) });
+      }
+      return new Promise((_resolve, reject) => {
+        opts.signal.addEventListener('abort', () => {
+          reject(new DOMException('aborted', 'AbortError'));
+        }, { once: true });
+      });
+    });
+    const { gui, drawImage } = productionImageGui(fetchImpl);
+    try {
+      const controller = new AbortController();
+      const first = gui.ready(controller.signal);
+      const failure = expect(first).rejects.toThrow('Timeout shot capture');
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      controller.abort(new Error('Timeout shot capture'));
+      await failure;
+      await Promise.resolve(); await Promise.resolve();
+      expect(gui.stats().textures).toBe(0);
+      expect(mesh(gui).material.map).toBeNull();
+      await gui.ready();
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(drawImage).toHaveBeenCalledTimes(1);
+      expect(gui.stats().textures).toBe(1);
+    } finally {
+      gui.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('fallback DOM hanya diaktifkan oleh parameter eksplisit tunggal', () => {
     for (const query of ['', 'worldGui=3d', 'worldGui=bad', 'worldGui=dom&worldGui=3d']) {
       expect(parseWorldGuiParam(new URLSearchParams(query))).toBe('3d');
