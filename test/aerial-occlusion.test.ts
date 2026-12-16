@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-  collidersFromBundle, raycastAabb, raycastObb, raycastWedge, vec3,
-  type Collider,
+  collidersFromBundle, effectiveTransparency, raycastAabb,
+  raycastObb, raycastWedge, vec3, type Collider,
 } from '../src/character/aabb';
+import { isCameraOccluder } from '../src/character/camera';
+import { CharacterController } from '../src/character/controller';
+import { WorldBridge } from '../src/luau/WorldBridge';
 import {
   captureLayers, parseCaptureOptions,
 } from '../src/character/captureModes';
@@ -392,5 +395,235 @@ describe('regresi review Sol slice9', () => {
     } finally {
       ctx.destroy();
     }
+  });
+});
+
+describe('Dot PR76 P2: CanQuery dirty + LTM occlusion', () => {
+  const WALL_ID = 'game/workspace/wall';
+  const CAM: [number, number, number] = [0, 7, 30];
+  const ANCHOR: [number, number, number] = [0, 7, 0];
+
+  function wallBundle(
+    wallProps: Record<string, unknown> = {},
+  ): PlaytestBundle {
+    const part = (
+      id: string, name: string,
+      pos: [number, number, number],
+      size: [number, number, number],
+      extra: Record<string, unknown> = {},
+    ) => ({
+      id, className: 'Part', name, parentId: 'game/workspace',
+      properties: {
+        CFrame: {
+          $type: 'CFrame',
+          value: { position: pos, rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+        },
+        Size: { $type: 'Vector3', value: size },
+        Anchored: true, ...extra,
+      },
+    });
+    return {
+      schemaVersion: 1,
+      meta: {
+        gameName: 'DotPr76Fixture',
+        exportedAt: '2026-12-17T00:00:00Z',
+        exporterVersion: 'fixture',
+      },
+      instances: [
+        { id: 'game', className: 'DataModel', name: 'game', parentId: null },
+        {
+          id: 'game/workspace', className: 'Workspace',
+          name: 'Workspace', parentId: 'game',
+        },
+        part(WALL_ID, 'Wall', [0, 7, 5], [16, 20, 1], wallProps),
+        part('game/workspace/sign', 'Sign', [0, 7, 0], [4, 4, 1],
+          { CanCollide: false }),
+      ],
+      scripts: [], assets: [],
+    } as unknown as PlaytestBundle;
+  }
+
+  async function makeBridge() {
+    const bundle = wallBundle();
+    const contexts = await PlaytestContexts.create(bundle);
+    const controller = new CharacterController(bundle);
+    const bridge = new WorldBridge(contexts, null, controller);
+    await bridge.syncInitial();
+    const cache = new OcclusionGridCache();
+    const occluded = () =>
+      cache.get(controller.colliders).isOccluded(
+        CAM, ANCHOR, 'game/workspace/sign');
+    const wall = () => controller.colliders.find(
+      (c) => c.instanceId === WALL_ID)!;
+    return { contexts, controller, bridge, occluded, wall };
+  }
+
+  it('Luau bridge: toggle CanQuery saja (tanpa CFrame) mengubah grid', async () => {
+    const { contexts, bridge, occluded, wall } = await makeBridge();
+    try {
+      expect(wall().canQuery).toBe(true);
+      expect(occluded()).toBe(true);
+      const boxBefore = structuredClone(wall().box);
+
+      // Server toggle CanQuery saja: sebelum fix key ini
+      // terfilter DIRTY_KEYS, entry tidak pernah sampai bridge
+      // dan grid basi selamanya.
+      await contexts.server.run(
+        'workspace.Wall.CanQuery = false', 'canquery-off');
+      await bridge.flushDirty();
+      expect(bridge.stats.lastFlushEntries).toBeGreaterThan(0);
+      expect(wall().canQuery).toBe(false);
+      expect(wall().box).toEqual(boxBefore);
+      expect(occluded()).toBe(false);
+
+      await contexts.server.run(
+        'workspace.Wall.CanQuery = true', 'canquery-on');
+      await bridge.flushDirty();
+      expect(wall().canQuery).toBe(true);
+      expect(occluded()).toBe(true);
+
+      // Toggle lokal client juga eligibility visual lokal.
+      await contexts.client.run(
+        'workspace.Wall.CanQuery = false', 'canquery-client-off');
+      await bridge.flushDirty();
+      expect(occluded()).toBe(false);
+      // Gerak server (CFrame saja, props CanQuery server=true
+      // ikut terbawa) tidak boleh menghidupkan occlusion lokal.
+      await contexts.server.run(
+        'workspace.Wall.Position = Vector3.new(0, 7, 6)',
+        'canquery-server-move');
+      await bridge.flushDirty();
+      expect(wall().box.min.z).toBeCloseTo(5.5);
+      expect(wall().canQuery).toBe(false);
+      expect(occluded()).toBe(false);
+      await contexts.client.run(
+        'workspace.Wall.CanQuery = true', 'canquery-client-on');
+      await bridge.flushDirty();
+      expect(occluded()).toBe(true);
+    } finally {
+      contexts.destroy();
+    }
+  });
+
+  it('LTM: label normal bebas, collider fisik tidak berubah', async () => {
+    const {
+      contexts, controller, bridge, occluded, wall,
+    } = await makeBridge();
+    try {
+      expect(occluded()).toBe(true);
+      const countBefore = controller.colliders.length;
+      const boxBefore = structuredClone(wall().box);
+
+      // Fade lokal client (LocalTransparencyModifier): opacity
+      // renderer <1 + depthWrite mati, jadi label normal
+      // (non-AlwaysOnTop) di belakangnya tidak ter-occlude.
+      await contexts.client.run(
+        'workspace.Wall.LocalTransparencyModifier = 0.5',
+        'ltm-client-half');
+      await bridge.flushDirty();
+      expect(occluded()).toBe(false);
+      // Fisika collider persis sama: tetap ada, solid, box sama.
+      expect(controller.colliders).toHaveLength(countBefore);
+      expect(wall().canCollide).toBe(true);
+      expect(wall().canTouch).toBe(true);
+      expect(wall().canQuery).toBe(true);
+      expect(wall().transparency).toBe(0);
+      expect(wall().localTransparencyModifier).toBe(0.5);
+      expect(wall().box).toEqual(boxBefore);
+
+      await contexts.client.run(
+        'workspace.Wall.LocalTransparencyModifier = 0',
+        'ltm-client-off');
+      await bridge.flushDirty();
+      expect(occluded()).toBe(true);
+
+      // Fade penuh lokal + gerak server CFrame saja: props LTM
+      // server (0) yang ikut terbawa tidak boleh menimpa fade
+      // lokal; box tetap mengikuti server.
+      await contexts.client.run(
+        'workspace.Wall.LocalTransparencyModifier = 1',
+        'ltm-client-full');
+      await bridge.flushDirty();
+      expect(occluded()).toBe(false);
+      await contexts.server.run(
+        'workspace.Wall.Position = Vector3.new(0, 7, 6)',
+        'ltm-server-move');
+      await bridge.flushDirty();
+      expect(wall().box.min.z).toBeCloseTo(5.5);
+      expect(wall().localTransparencyModifier).toBe(1);
+      expect(wall().canCollide).toBe(true);
+      expect(occluded()).toBe(false);
+      await contexts.client.run(
+        'workspace.Wall.LocalTransparencyModifier = 0',
+        'ltm-client-restore');
+      await bridge.flushDirty();
+      expect(occluded()).toBe(true);
+
+      // LTM dari server juga sampai ke collider lewat dirty.
+      await contexts.server.run(
+        'workspace.Wall.LocalTransparencyModifier = 1',
+        'ltm-server-on');
+      await bridge.flushDirty();
+      expect(wall().localTransparencyModifier).toBe(1);
+      expect(occluded()).toBe(false);
+      await contexts.server.run(
+        'workspace.Wall.LocalTransparencyModifier = 0',
+        'ltm-server-off');
+      await bridge.flushDirty();
+      expect(occluded()).toBe(true);
+    } finally {
+      contexts.destroy();
+    }
+  });
+
+  it('effectiveTransparency + bundle LTM + cache flip + kamera', () => {
+    expect(effectiveTransparency(
+      { transparency: 0, localTransparencyModifier: 0 })).toBe(0);
+    expect(effectiveTransparency(
+      { transparency: 0.5, localTransparencyModifier: 0.5 }))
+      .toBeCloseTo(0.75);
+    expect(effectiveTransparency(
+      { transparency: 0, localTransparencyModifier: 2 })).toBe(1);
+    expect(effectiveTransparency(
+      { transparency: -1, localTransparencyModifier: Number.NaN }))
+      .toBe(0);
+
+    // LTM authored di bundle terbaca collider sejak load.
+    const { colliders } = collidersFromBundle(
+      wallBundle({ LocalTransparencyModifier: 1 }));
+    const authored = colliders.find((c) => c.instanceId === WALL_ID)!;
+    expect(authored.localTransparencyModifier).toBe(1);
+    expect(authored.canCollide).toBe(true);
+    expect(new OcclusionGrid(colliders).isOccluded(
+      CAM, ANCHOR, 'game/workspace/sign')).toBe(false);
+
+    // Cache grid: flip LTM sekecil apa pun tanpa box berubah
+    // terdeteksi signature transparansi efektif.
+    const live: Collider[] = [
+      collider('panel', [-8, 0, 4], [8, 20, 5]),
+    ];
+    const cache = new OcclusionGridCache();
+    expect(cache.get(live).isOccluded(CAM, ANCHOR, 'sign'))
+      .toBe(true);
+    live[0] = { ...live[0]!, localTransparencyModifier: 0.0005 };
+    expect(cache.get(live).isOccluded(CAM, ANCHOR, 'sign'))
+      .toBe(false);
+    live[0] = { ...live[0]!, localTransparencyModifier: 0 };
+    expect(cache.get(live).isOccluded(CAM, ANCHOR, 'sign'))
+      .toBe(true);
+
+    // Kamera: atap CanCollide=false yang di-fade lokal penuh
+    // tidak menarik kamera; tanpa fade tetap occluder.
+    const roof = collider('roof', [-8, 10, -8], [8, 11.2, 8],
+      { canCollide: false });
+    expect(isCameraOccluder(roof)).toBe(true);
+    expect(isCameraOccluder(
+      { ...roof, localTransparencyModifier: 0.95 })).toBe(false);
+    // Dinding solid yang di-fade tetap occluder kamera
+    // (CanCollide + CanQuery), fisika/query tidak berubah.
+    expect(isCameraOccluder({
+      ...collider('wall', [-8, 0, 4], [8, 20, 5]),
+      localTransparencyModifier: 1,
+    })).toBe(true);
   });
 });

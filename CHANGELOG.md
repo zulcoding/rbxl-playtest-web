@@ -5,6 +5,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Occlusion label: `CanQuery` masuk dirty queue Luau (toggle
+  `CanQuery` saja tanpa CFrame kini sampai ke bridge/grid;
+  sebelumnya terfilter `DIRTY_KEYS` dan eligibility occlusion
+  basi selamanya), dan eligibility occluder memakai
+  transparansi efektif `Transparency` +
+  `LocalTransparencyModifier` — dinding yang di-fade lokal
+  client tidak lagi meng-occlude label normal
+  (non-AlwaysOnTop) dan atap `CanCollide=false` yang di-fade
+  tidak menarik kamera, tanpa mengubah collider fisik
+  (box/CanCollide/CanTouch tetap otoritas server; merge bridge
+  per-property supaya gerak CFrame server tidak menimpa
+  fade/CanQuery lokal). Fix Dot PR76 (88/100, 2 P2, ADR-0046).
+
 ### Added
 
 - Occlusion label Banten + capture aerial (ADR-0046): occlusion
@@ -12,7 +27,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   papan rotated bertumpuk yang membuat papan gerbang Banten
   `visible=0`), eligibility occluder visual (opaque
   `CanCollide=false` memblokir seperti depth buffer;
-  transparan (Transparency>0)/`CanQuery=false` tidak — perubahan semantik sadar
+  transparan efektif >0/`CanQuery=false` tidak — perubahan semantik sadar
   dari V8), dan adornee + ancestor sendiri diabaikan
   (`adorneeAncestorIds` dari snapshot Luau). Sign 3D memakai
   polygonOffset anti z-fight papan bertumpuk. Capture per shot

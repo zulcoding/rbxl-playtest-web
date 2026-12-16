@@ -1,4 +1,7 @@
-import { raycastAabb, raycastObb, raycastWedge, vec3, type Collider } from '../character/aabb';
+import {
+  effectiveTransparency, raycastAabb, raycastObb, raycastWedge,
+  vec3, type Collider,
+} from '../character/aabb';
 
 /**
  * worldLabels (V8, ADR-0027) — matematika murni paritas
@@ -20,8 +23,9 @@ import { raycastAabb, raycastObb, raycastWedge, vec3, type Collider } from '../c
  * - AlwaysOnTop=true tembus dinding (paritas Roblox);
  *   false ter-occlude geometri visual (ADR-0046: OBB persis
  *   part, opaque CanCollide=false ikut memblokir, transparan
- *   (Transparency>0, selaras depthWrite renderer)/
- *   CanQuery=false tidak; adornee + ancestor sendiri diabaikan)
+ *   efektif >0 (Transparency atau LocalTransparencyModifier,
+ *   selaras depthWrite renderer)/CanQuery=false tidak;
+ *   adornee + ancestor sendiri diabaikan)
  *   lewat grid spasial, bukan scan 8.870 collider x label.
  * - SurfaceGui menempel muka part: ukuran fisik muka (stud)
  *   diproyeksikan perspektif, CanvasSize/PixelsPerStud jadi
@@ -321,9 +325,12 @@ export class OcclusionGrid {
     // tidak pernah memblokir.
     if (collider.canQuery === false) return;
     // Selaras depthWrite renderer (opacity>=1 saja): part
-    // transparan berapa pun tidak menulis depth, jadi tidak
-    // meng-occlude sign di belakangnya.
-    if ((collider.transparency ?? 0) > 0) return;
+    // transparan efektif berapa pun — Transparency authored
+    // ATAU LocalTransparencyModifier fade lokal client
+    // (Dot PR76 P2) — tidak menulis depth, jadi tidak
+    // meng-occlude label normal di belakangnya. Collider
+    // fisiknya tetap ada; yang berubah hanya eligibility ini.
+    if (effectiveTransparency(collider) > 0) return;
     const cs = this.cellSize;
     const { min, max } = collider.box;
     const x0 = Math.floor(min.x / cs), x1 = Math.floor(max.x / cs);
@@ -517,7 +524,9 @@ export class OcclusionGridCache {
   ): boolean {
     // Signature ADR-0046: box + eligibility visual + OBB persis.
     // Rotasi berubah tanpa box berubah (papan yaw di tempat)
-    // tetap harus meng-upsert grid.
+    // tetap harus meng-upsert grid. Slot transparansi menyimpan
+    // nilai EFEKTIF (Transparency+LTM): flip LTM saja tanpa
+    // CFrame/box berubah tetap terdeteksi (Dot PR76 P2).
     const { min, max } = c.box;
     const o = c.oriented;
     const rot = o?.rotation;
@@ -526,7 +535,7 @@ export class OcclusionGridCache {
       prev[3] === max.x && prev[4] === max.y && prev[5] === max.z &&
       prev[6] === (c.canCollide ? 1 : 0) &&
       prev[7] === (c.canQuery === false ? 0 : 1) &&
-      prev[8] === (c.transparency ?? 0) &&
+      prev[8] === effectiveTransparency(c) &&
       prev[9] === (o ? 1 : 0) &&
       prev[10] === (o?.center.x ?? 0) &&
       prev[11] === (o?.center.y ?? 0) &&
@@ -548,7 +557,7 @@ export class OcclusionGridCache {
       min.x, min.y, min.z, max.x, max.y, max.z,
       c.canCollide ? 1 : 0,
       c.canQuery === false ? 0 : 1,
-      c.transparency ?? 0,
+      effectiveTransparency(c),
       o ? 1 : 0,
       o?.center.x ?? 0, o?.center.y ?? 0, o?.center.z ?? 0,
       o?.size.x ?? 0, o?.size.y ?? 0, o?.size.z ?? 0,

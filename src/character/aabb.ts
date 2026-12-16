@@ -42,6 +42,12 @@ export interface Collider {
    *  untuk membedakan atap solid CanCollide=false (menghalangi)
    *  dari dekorasi transparan (tidak). */
   transparency?: number;
+  /** LocalTransparencyModifier 0..1 (default 0, Dot PR76 P2):
+   *  fade visual lokal client. Hanya eligibility occlusion
+   *  label/kamera yang membacanya (lewat effectiveTransparency);
+   *  fisika collider (box/CanCollide/CanTouch) tidak berubah —
+   *  dinding yang di-fade lokal tetap solid untuk avatar. */
+  localTransparencyModifier?: number;
   /** True when the CFrame rotation is not axis-aligned (over-bounded). */
   rotated: boolean;
   /** Kotak berorientasi persis part (ADR-0046): occlusion label
@@ -52,6 +58,27 @@ export interface Collider {
    *  rotation); absent = plain AABB. Slope rises toward local +Z,
    *  matching the renderer wedge geometry. */
   wedge?: { center: Vec3; size: Vec3; rotation: readonly number[] };
+}
+
+/**
+ * Transparansi visual efektif collider: opacity renderer =
+ * (1-Transparency) * (1-LocalTransparencyModifier), jadi
+ * transparansi efektif = 1 - hasil kali itu. Nilai di luar
+ * 0..1 di-clamp seperti materialOpacity; NaN terbaca 0
+ * (opaque) supaya eligibility occlusion tidak diam-diam
+ * berubah oleh nilai rusak. Dipakai grid occlusion label
+ * (ADR-0046: >0 = tidak menulis depth = tidak memblokir)
+ * dan kamera (atap CanCollide=false yang di-fade lokal
+ * tidak menarik kamera).
+ */
+export function effectiveTransparency(
+  collider: Pick<Collider, 'transparency' | 'localTransparencyModifier'>,
+): number {
+  const clamp01 = (v: number): number =>
+    Number.isNaN(v) ? 0 : Math.min(1, Math.max(0, v));
+  const transparency = clamp01(collider.transparency ?? 0);
+  const modifier = clamp01(collider.localTransparencyModifier ?? 0);
+  return 1 - (1 - transparency) * (1 - modifier);
 }
 
 /** Slope steeper than this is a wall, not walkable ground (P1).
@@ -171,6 +198,8 @@ export function collidersFromBundle(bundle: PlaytestBundle): ColliderBuild {
       canTouch: getBoolean(inst, 'CanTouch') ?? true,
       canQuery: getBoolean(inst, 'CanQuery') ?? true,
       transparency: getNumber(inst, 'Transparency') ?? 0,
+      localTransparencyModifier:
+        getNumber(inst, 'LocalTransparencyModifier') ?? 0,
       rotated,
       oriented: { center: position, size, rotation },
       ...(isWedge ? { wedge: { center: position, size, rotation } } : {}),

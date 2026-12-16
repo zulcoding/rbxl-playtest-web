@@ -1880,7 +1880,12 @@ local runLocalScriptsIn -- forward T09, diisi runner script
 local DIRTY_KEYS = {
 	CFrame = true, Position = true, Size = true, Color = true,
 	Transparency = true, LocalTransparencyModifier = true,
-	CanCollide = true, CanTouch = true,
+	-- CanQuery ikut dirty (Dot PR76 P2): toggle CanQuery saja
+	-- tanpa CFrame harus sampai ke bridge, kalau tidak grid
+	-- occlusion label + kamera memakai nilai basi selamanya
+	-- (props drain sudah membawa CanQuery, tapi markDirty
+	-- memfilternya di sini).
+	CanCollide = true, CanTouch = true, CanQuery = true,
 	WalkSpeed = true, JumpHeight = true, Health = true, RigType = true,
 	-- PointLight runtime (V11 fix Dot PR49): host registry lampu
 	-- mengikuti create/update/reparent/destroy dari dirty queue.

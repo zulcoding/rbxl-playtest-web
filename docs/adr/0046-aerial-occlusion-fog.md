@@ -31,7 +31,7 @@ Dua kegagalan capture terbukti 2026-12-14:
    terhadap `Size/2`; fallback AABB untuk collider lama tanpa
    `oriented`. Grid spasial DDA tetap.
 2. **Eligibility occluder = visual, bukan CanCollide.**
-   `CanQuery=false` atau `Transparency > 0` tidak pernah
+   `CanQuery=false` atau transparansi efektif > 0 tidak pernah
    (selaras `depthWrite` renderer: hanya opacity penuh yang
    menulis depth, kaca semi-transparan tidak menghalangi),
    memblokir; selain itu part opaque memblokir walau
@@ -40,6 +40,19 @@ Dua kegagalan capture terbukti 2026-12-14:
    CanCollide): dinding tak terlihat tidak lagi menyembunyikan
    label, papan dekorasi opaque kini menyembunyikan label di
    belakangnya. Tes lama disesuaikan dan dicatat di CHANGELOG.
+   Transparansi efektif = `1-(1-Transparency)*(1-
+   LocalTransparencyModifier)` (`effectiveTransparency`):
+   dinding yang di-fade lokal client (LTM > 0) tidak
+   meng-occlude label normal dan atap `CanCollide=false` yang
+   di-fade tidak menarik kamera, tapi collider fisiknya
+   (box/CanCollide/CanTouch) tidak berubah. LTM terbaca dari
+   bundle, dirty server, dan dirty client (properti lokal);
+   merge bridge per-property dari `changed`, jadi gerak
+   CFrame server saja tidak menimpa fade/CanQuery lokal
+   dengan props server yang basi. `CanQuery` masuk
+   `DIRTY_KEYS` Luau: toggle CanQuery saja tanpa CFrame
+   sampai ke bridge/grid (sebelumnya terfilter dan grid basi
+   selamanya) — dua-duanya fix Dot PR76 (88/100, 2 P2).
 3. **Ignore own ancestor.** Snapshot GUI Luau membawa
    `adorneeAncestorIds` (rantai ancestor adornee saja,
    cycle-safe, dedupe; parent GUI yang bukan ancestor adornee

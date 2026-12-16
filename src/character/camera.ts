@@ -1,4 +1,7 @@
-import { expand, vec3, type Aabb, type Collider, type Vec3 } from './aabb';
+import {
+  effectiveTransparency, expand, vec3,
+  type Aabb, type Collider, type Vec3,
+} from './aabb';
 
 /**
  * Third-person orbit camera (T05, V10 ADR-0029): drag orbit
@@ -31,7 +34,8 @@ export const CAMERA_RADIUS = 0.35;
 /**
  * Part yang menghalangi kamera (V10): CanQuery=false tidak
  * pernah (paritas raycast Roblox). Sisanya menghalangi bila
- * CanCollide ATAU solid visual (Transparency < 0.9) — atap
+ * CanCollide ATAU solid visual (transparansi efektif < 0.9,
+ * termasuk LocalTransparencyModifier fade lokal) — atap
  * warung Mancing CanCollide=false tapi solid, dulu kamera
  * masuk atap karena hanya CanCollide yang dicek. Dekorasi
  * transparan CanCollide=false tidak menarik kamera.
@@ -39,7 +43,7 @@ export const CAMERA_RADIUS = 0.35;
 export function isCameraOccluder(collider: Collider): boolean {
   if (collider.canQuery === false) return false;
   if (collider.canCollide) return true;
-  if ((collider.transparency ?? 0) >= 0.9) return false;
+  if (effectiveTransparency(collider) >= 0.9) return false;
   // Dekorasi tipis non-CanCollide (umbul-umbul 0.16 stud di
   // warung Mancing) tidak menarik kamera ke <1 stud; atap
   // 1.2 stud tetap menghalangi. Dinding tipis CanCollide

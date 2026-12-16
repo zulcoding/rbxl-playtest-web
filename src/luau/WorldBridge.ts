@@ -35,7 +35,13 @@ import type {
  *                             event Touched basi dibuang
  *
  * Server = otoritas world (Three + AABB). Dirty client diterapkan
- * ke visual saja sesudah server (efek lokal), tidak mengubah AABB.
+ * ke visual saja sesudah server (efek lokal), tidak mengubah
+ * AABB/fisika; pengecualian sempit (Dot PR76 P2): eligibility
+ * occlusion visual collider (CanQuery/Transparency/
+ * LocalTransparencyModifier) mengikuti dirty client per-property,
+ * karena label normal + kamera adalah visual lokal — dinding
+ * yang di-fade lokal (LTM) tidak boleh tetap meng-occlude label,
+ * tapi box/CanCollide/CanTouch-nya tetap otoritas server.
  */
 export interface BridgeStats {
   frames: number;
@@ -103,6 +109,18 @@ export class WorldBridge {
    * inWorkspace terbaru ditimpakan host saat refresh HUD.
    */
   readonly guiWorldOverrides = new Map<string, GuiWorldOverride>();
+  /**
+   * Key eligibility occlusion (CanQuery/Transparency/
+   * LocalTransparencyModifier) per part yang terakhir ditulis
+   * dirty client (Dot PR76 P2): entry server berikutnya yang
+   * tidak menulis key itu (mis. gerak CFrame saja) tidak boleh
+   * menimpa nilai lokal dengan props server yang basi; entry
+   * server yang benar-benar menulis key itu menang dan
+   * menghapus override-nya. Tanpa override client, props
+   * server selalu otoritatif apa adanya.
+   */
+  private readonly clientVisualOverrides =
+    new Map<string, Set<string>>();
   avatar: AvatarState | null = null;
   private lastRespawnCount: number;
 
@@ -198,13 +216,15 @@ export class WorldBridge {
     // collider awal sudah terfilter ancestry di collidersFromBundle,
     // dan mutasi sebelum syncInitial (mis. part ReplicatedStorage
     // dipindah ke Workspace) tetap konsisten. Dirty client visual
-    // dibuang supaya flush pertama bersih.
+    // dibuang supaya flush pertama bersih, kecuali eligibility
+    // occlusion visualnya (applyClientVisualOcclusion).
     const initialServer = await this.contexts.server.drainDirty();
     for (const entry of initialServer) {
       this.applyCollider(entry);
     }
     const initialClient = await this.contexts.client.drainDirty();
     this.recordGuiWorldOverrides(initialServer);
+    this.applyClientVisualOcclusion(initialClient);
     this.recordGuiWorldOverrides(initialClient);
     if (
       WorldBridge.needsGuiRefresh(initialServer) ||
@@ -223,7 +243,10 @@ export class WorldBridge {
     if (entry.destroyed || !entry.inWorkspace) {
       // Keluar Workspace (atau destroy): collider dicabut, part
       // unparented/ReplicatedStorage bukan dinding tak terlihat.
+      // Override visual lokal ikut dibuang: salinan client part
+      // ini hilang/terbuat ulang dari server saat masuk lagi.
       if (index >= 0) colliders.splice(index, 1);
+      this.clientVisualOverrides.delete(entry.id);
       return;
     }
     if (entry.characterPart || entry.className === 'Humanoid') return;
@@ -235,6 +258,26 @@ export class WorldBridge {
       vec3(size[0], size[1], size[2]),
       cf.rotation,
     );
+    // Props server otoritatif apa adanya, kecuali key
+    // eligibility yang sedang di-override visual lokal client
+    // dan tidak ditulis entry ini (Dot PR76 P2): entry gerak
+    // CFrame saja tidak boleh menghidupkan lagi occlusion
+    // dinding yang client fade lokal (LocalTransparencyModifier)
+    // / matikan CanQuery-nya, karena props server untuk key itu
+    // basi terhadap visual lokal. Key yang benar-benar ditulis
+    // server menang dan override lokalnya dihapus (replikasi
+    // server memang menimpa salinan client).
+    const existing = index >= 0 ? colliders[index] : undefined;
+    const changed = entry.changed ? new Set(entry.changed) : null;
+    const overrides = this.clientVisualOverrides.get(entry.id);
+    const preserveLocal = (key: string): boolean => {
+      if (!existing || !overrides?.has(key)) return false;
+      if (changed === null || changed.has(key)) {
+        overrides.delete(key);
+        return false;
+      }
+      return true;
+    };
     const collider: Collider = {
       instanceId: entry.id,
       name: entry.name,
@@ -242,8 +285,16 @@ export class WorldBridge {
       box,
       canCollide: entry.props.CanCollide ?? true,
       canTouch: entry.props.CanTouch ?? true,
-      canQuery: entry.props.CanQuery ?? true,
-      transparency: entry.props.Transparency ?? 0,
+      canQuery: preserveLocal('CanQuery')
+        ? existing!.canQuery ?? true
+        : entry.props.CanQuery ?? true,
+      transparency: preserveLocal('Transparency')
+        ? existing!.transparency ?? 0
+        : entry.props.Transparency ?? 0,
+      localTransparencyModifier:
+        preserveLocal('LocalTransparencyModifier')
+          ? existing!.localTransparencyModifier ?? 0
+          : entry.props.LocalTransparencyModifier ?? 0,
       rotated,
       oriented: {
         center: vec3(cf.position[0], cf.position[1], cf.position[2]),
@@ -263,6 +314,66 @@ export class WorldBridge {
     };
     if (index >= 0) colliders[index] = collider;
     else colliders.push(collider);
+  }
+
+  /**
+   * Eligibility occlusion visual dari dirty client (Dot PR76
+   * P2): LocalTransparencyModifier memang properti lokal client
+   * (fade quest), dan CanQuery/Transparency yang diubah script
+   * lokal mengubah apa yang client lihat/query — label normal
+   * dan kamera harus mengikuti, walau fisika collider (box/
+   * CanCollide/CanTouch) tetap otoritas server dan tidak
+   * disentuh di sini. Merge per-property dari `changed`:
+   * entry Color/CFrame client saja membawa props basi dan tidak
+   * boleh menimpa eligibility server. Part yang baru masuk
+   * Workspace di client (Parent berubah) menerapkan nilai
+   * visual lokal terkininya sekaligus, karena toggle yang
+   * terjadi saat part di storage client tidak pernah sampai
+   * ke sini. Collider yang belum ada (part client-only) tidak
+   * dibuat: itu akan mengubah fisika avatar.
+   */
+  private applyClientVisualOcclusion(entries: DirtyEntry[]): void {
+    const colliders = this.controller.colliders;
+    for (const entry of entries) {
+      if (entry.destroyed || !entry.inWorkspace ||
+        entry.characterPart) continue;
+      const index = colliders.findIndex(
+        (c) => c.instanceId === entry.id);
+      if (index < 0) continue;
+      const changed = entry.changed ? new Set(entry.changed) : null;
+      const reentered = changed?.has('Parent') ?? false;
+      const applies = (key: string): boolean =>
+        changed === null || changed.has(key) || reentered;
+      const { CanQuery, Transparency, LocalTransparencyModifier } =
+        entry.props;
+      const next: Collider = { ...colliders[index]! };
+      const touchedKeys: string[] = [];
+      if (CanQuery !== undefined && applies('CanQuery')) {
+        next.canQuery = CanQuery;
+        touchedKeys.push('CanQuery');
+      }
+      if (Transparency !== undefined && applies('Transparency')) {
+        next.transparency = Transparency;
+        touchedKeys.push('Transparency');
+      }
+      if (LocalTransparencyModifier !== undefined &&
+        applies('LocalTransparencyModifier')) {
+        next.localTransparencyModifier = LocalTransparencyModifier;
+        touchedKeys.push('LocalTransparencyModifier');
+      }
+      if (touchedKeys.length > 0) {
+        colliders[index] = next;
+        // Catat override lokal: entry server berikutnya yang
+        // tidak menulis key ini tidak boleh menimpanya dengan
+        // props server basi (lihat applyCollider).
+        let overrides = this.clientVisualOverrides.get(entry.id);
+        if (!overrides) {
+          overrides = new Set();
+          this.clientVisualOverrides.set(entry.id, overrides);
+        }
+        for (const key of touchedKeys) overrides.add(key);
+      }
+    }
   }
 
   /**
@@ -332,6 +443,10 @@ export class WorldBridge {
       ).length;
     }
     this.stats.entriesApplied += applied;
+    // Eligibility occlusion visual client sesudah server:
+    // toggle lokal frame ini menang atas nilai server lama,
+    // fisika collider tidak berubah (Dot PR76 P2).
+    this.applyClientVisualOcclusion(liveClientEntries);
     this.recordGuiWorldOverrides(liveClientEntries);
     if (
       WorldBridge.needsGuiRefresh(serverEntries) ||
