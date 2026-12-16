@@ -7,7 +7,7 @@ import { type DirtyEntry } from '../src/luau/DataModel';
 import { MATERIAL_PROXIES } from '../src/render/materials';
 import { applyDirtyToScene, buildScene, disposeScene, type InstancedRef } from '../src/render/scene';
 import { cornerWedgeGeometry, wedgeGeometry } from '../src/render/geometry';
-import { attachMaterialTiling, materialTiling, MATERIAL_STUDS_PER_TILE, setMaterialTilingSize, tilingModeForShape, tilingUvScale, type TilingMode } from '../src/render/tiling';
+import { attachMaterialTiling, materialTiling, MATERIAL_STUDS_PER_TILE, setMaterialTilingSize, TILING_FACE, TILING_FACE_ATTRIBUTE, tilingModeForShape, tilingUvScale, type TilingMode } from '../src/render/tiling';
 
 const bundle = () => structuredClone(fixture) as PlaytestBundle;
 const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -111,6 +111,10 @@ it('shader batch memakai skala UV pada ketiga atlas tanpa fract dan khusus merge
     const shader = { vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader, uniforms: {} };
     mat.onBeforeCompile(shader as Parameters<typeof mat.onBeforeCompile>[0], {} as THREE.WebGLRenderer);
     expect(shader.vertexShader).toContain(merged ? 'vTilingScale = batchTilingScale;' : 'vTilingScale = roplayTilingScale(');
+    if (!merged) {
+      expect(shader.vertexShader).toContain(`attribute float ${TILING_FACE_ATTRIBUTE};`);
+      expect(shader.vertexShader).toContain(`, normal, ${TILING_FACE_ATTRIBUTE});`);
+    }
     for (const uv of ['vMapUv', 'vBumpMapUv', 'vEmissiveMapUv']) expect(shader.fragmentShader).toContain(`${uv} * vBatchPattern.z * vTilingScale`);
     expect(shader.fragmentShader).not.toContain('fract(');
   }
@@ -127,6 +131,8 @@ it('uniform individu membaca ukuran terbaru sebelum dan sesudah compile', () => 
   setMaterialTilingSize(mat, v(24, 4, 4));
   expect(shader.uniforms).toMatchObject({ tilingSize: { value: v(24, 4, 4) } });
   for (const uv of ['vMapUv', 'vBumpMapUv', 'vEmissiveMapUv']) expect(shader.fragmentShader).toContain(`${uv} * vTilingScale`);
+  expect(shader.vertexShader).toContain(`attribute float ${TILING_FACE_ATTRIBUTE};`);
+  expect(shader.vertexShader).toContain(`, normal, ${TILING_FACE_ATTRIBUTE});`);
   mat.dispose();
 });
 
@@ -141,7 +147,7 @@ it('mesh lokal mempertahankan UV authored tanpa skala tiling tambahan', async ()
   await built.ready;
   expect(mesh.geometry.getAttribute('uv').array).toEqual(uv);
   expect(materialTiling(mesh.material)).toMatchObject({ studsPerTile: 0, size: v(32, 8, 1) });
-  expect(mesh.material.customProgramCacheKey()).toBe('roplay-tiling-v2');
+  expect(mesh.material.customProgramCacheKey()).toBe('roplay-tiling-v3');
   expect(mesh.material.map).not.toBeNull();
   disposeScene(built.scene);
 });
@@ -194,10 +200,12 @@ it('UV face-local wedge/corner isometrik: panjang tepi UV x ekstensi = panjang t
     const pos = geo.getAttribute('position');
     const nor = geo.getAttribute('normal');
     const uv = geo.getAttribute('uv');
+    const face = geo.getAttribute(TILING_FACE_ATTRIBUTE);
+    expect(face).toBeDefined();
     const faces = new Map<string, { u: [number, number]; v: [number, number] }>();
     for (let t = 0; t < pos.count; t += 3) {
       const normal = v(nor.getX(t), nor.getY(t), nor.getZ(t));
-      const [eu, ev] = tilingUvScale(size, 1, normal, mode);
+      const [eu, ev] = tilingUvScale(size, 1, normal, mode, face.getX(t));
       const key = normal.toArray().map((n) => n.toFixed(3)).join(',');
       const range = faces.get(key) ?? { u: [1, 0], v: [1, 0] };
       for (let a = 0; a < 3; a++) {
@@ -277,5 +285,102 @@ it('wedge tinggi utuh di jalur opaque, merged transparan, dan promosi; merged ta
     .filter((i) => nor.getZ(i) > 0.9).map((i) => uv.getY(i));
   expect(Math.min(...backVs)).toBe(0);
   expect(Math.max(...backVs)).toBe(1);
+  disposeScene(built.scene);
+});
+
+it('CornerWedge pipih aspek ekstrem: promosi exact-Size tidak menukar sumbu lereng (Dot PR#64 loop2 P2)', () => {
+  // 1024x0.05x8: normal lereng XY exact-Size |nx|~0.000049, di
+  // bawah epsilon 0.0001 lama -> jatuh ke pemetaan dominan Y
+  // [1024, 8] (sumbu tertukar) terhadap jalur unit [8, ~1024].
+  const size = v(1024, 0.05, 8);
+  const geo = cornerWedgeGeometry(size);
+  const nor = geo.getAttribute('normal');
+  const face = geo.getAttribute(TILING_FACE_ATTRIBUTE);
+  const slopeXY = Array.from({ length: nor.count }, (_, i) => i)
+    .find((i) => face.getX(i) === TILING_FACE.zHypXy)!;
+  const n = v(nor.getX(slopeXY), nor.getY(slopeXY), nor.getZ(slopeXY));
+  expect(n.x).toBeLessThan(0);
+  expect(Math.abs(n.x)).toBeLessThan(0.0001); // pemicu regresi lama
+  expect(Math.abs(n.x)).toBeCloseTo(0.05 / Math.hypot(1024, 0.05), 8);
+  const expected: [number, number] = [8 / 4, Math.hypot(1024, 0.05) / 4];
+  // Metadata topologi eksplisit dan fallback tanda sama-sama benar.
+  expect(tilingUvScale(size, 4, n, 'cornerWedge', face.getX(slopeXY))).toEqual(expected);
+  expect(tilingUvScale(size, 4, n, 'cornerWedge')).toEqual(expected);
+  expect(expected[0]).toBeLessThan(expected[1]); // bukan tertukar
+  // Lereng YZ aspek ekstrem sebaliknya + lereng wedge pipih.
+  const sizeYZ = v(8, 0.05, 1024);
+  const geoYZ = cornerWedgeGeometry(sizeYZ);
+  const norYZ = geoYZ.getAttribute('normal');
+  const faceYZ = geoYZ.getAttribute(TILING_FACE_ATTRIBUTE);
+  const slopeYZ = Array.from({ length: norYZ.count }, (_, i) => i)
+    .find((i) => faceYZ.getX(i) === TILING_FACE.xHypYz)!;
+  const nYZ = v(norYZ.getX(slopeYZ), norYZ.getY(slopeYZ), norYZ.getZ(slopeYZ));
+  expect(Math.abs(nYZ.z)).toBeLessThan(0.0001);
+  expect(tilingUvScale(sizeYZ, 4, nYZ, 'cornerWedge', faceYZ.getX(slopeYZ)))
+    .toEqual([2, Math.hypot(0.05, 1024) / 4]);
+  const wedgeGeo = wedgeGeometry(sizeYZ);
+  const wNor = wedgeGeo.getAttribute('normal');
+  const wFace = wedgeGeo.getAttribute(TILING_FACE_ATTRIBUTE);
+  const wSlope = Array.from({ length: wNor.count }, (_, i) => i)
+    .find((i) => wFace.getX(i) === TILING_FACE.xHypYz)!;
+  const wn = v(wNor.getX(wSlope), wNor.getY(wSlope), wNor.getZ(wSlope));
+  expect(Math.abs(wn.z)).toBeLessThan(0.0001);
+  expect(tilingUvScale(sizeYZ, 4, wn, 'wedge', wFace.getX(wSlope)))
+    .toEqual([2, Math.hypot(0.05, 1024) / 4]);
+  geo.dispose(); geoYZ.dispose(); wedgeGeo.dispose();
+
+  // Jalur nyata: opaque instanced (unit) -> promosi exact-Size,
+  // dan merged transparan, semuanya membawa kode muka yang sama.
+  const b = bundle();
+  const corner = (id: string, transparency?: number) => ({
+    id, name: id, className: 'Part', parentId: 'game/workspace',
+    properties: {
+      Shape: { $type: 'Enum', value: { enum: 'PartType', name: 'CornerWedge' } },
+      Size: { $type: 'Vector3', value: [1024, 0.05, 8] },
+      Material: { $type: 'Enum', value: { enum: 'Material', name: 'Brick' } },
+      CFrame: { $type: 'CFrame', value: { position: [0, 1, 60], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+      Anchored: true,
+      ...(transparency === undefined ? {} : { Transparency: transparency }),
+    },
+  });
+  b.instances.push(corner('flat-corner') as never, corner('flat-corner-glass', 0.5) as never);
+  const built = buildScene(b);
+  const opaque = refOf(built, 'flat-corner');
+  expect(opaque.tilingMode).toBe('cornerWedge');
+  expect(Math.floor(slot(opaque)[3]! / 100)).toBe(2);
+  const instFaces = (opaque.mesh as THREE.InstancedMesh).geometry
+    .getAttribute(TILING_FACE_ATTRIBUTE);
+  expect(instFaces).toBeDefined();
+  expect(Array.from(instFaces.array)).toContain(TILING_FACE.zHypXy);
+  // Merged transparan: skala CPU per-vertex lereng XY tidak tertukar.
+  const merged = refOf(built, 'flat-corner-glass');
+  const { entry, state } = merged.merged!;
+  const scaleAttr = state.mesh.geometry.getAttribute('batchTilingScale');
+  const spt = slot(merged)[3]! - 200;
+  const mi = Array.from({ length: entry.vertexCount }, (_, i) => i)
+    .find((i) => entry.templateFaces[i] === TILING_FACE.zHypXy)!;
+  expect(scaleAttr.getX(entry.vertexStart + mi)).toBeCloseTo(Math.max(1, 8 / spt), 6);
+  expect(scaleAttr.getY(entry.vertexStart + mi))
+    .toBeCloseTo(Math.hypot(1024, 0.05) / spt, 4);
+  // Promosi nyata lewat dirty Transparency -> geometri exact-Size.
+  applyDirtyToScene(built.scene, built.objectsById, [dirty('flat-corner', { Transparency: 0.5 })]);
+  const promoted = built.objectsById.get('flat-corner') as THREE.Mesh;
+  expect(promoted.userData.instancedRef).toBeUndefined();
+  const tiling = materialTiling(promoted.material as THREE.Material)!;
+  expect(tiling.mode).toBe('cornerWedge');
+  expect(tiling.size.x).toBeCloseTo(1024, 4);
+  expect(tiling.size.y).toBeCloseTo(0.05, 6);
+  expect(tiling.size.z).toBeCloseTo(8, 6);
+  const pNor = promoted.geometry.getAttribute('normal');
+  const pFace = promoted.geometry.getAttribute(TILING_FACE_ATTRIBUTE);
+  expect(pFace).toBeDefined();
+  const pi = Array.from({ length: pNor.count }, (_, i) => i)
+    .find((i) => pFace.getX(i) === TILING_FACE.zHypXy)!;
+  const pn = v(pNor.getX(pi), pNor.getY(pi), pNor.getZ(pi));
+  expect(Math.abs(pn.x)).toBeLessThan(0.0001);
+  const [pu, pv] = tilingUvScale(tiling.size, tiling.studsPerTile, pn, tiling.mode, pFace.getX(pi));
+  expect(pu).toBeCloseTo(Math.max(1, 8 / tiling.studsPerTile), 6);
+  expect(pv).toBeCloseTo(Math.hypot(1024, 0.05) / tiling.studsPerTile, 4);
+  expect(pu).toBeLessThan(pv);
   disposeScene(built.scene);
 });

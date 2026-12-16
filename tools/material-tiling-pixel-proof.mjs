@@ -10,19 +10,28 @@
  *   2. bayangan wedge jatuh di tanah (region bayangan jauh lebih
  *      gelap dari tanah terang);
  *   3. fog authored menenggelamkan wedge jauh ke warna horizon
- *      (kontras pola hilang), wedge dekat tetap berpola.
- * Laporan mengikat hasil ke git HEAD + SHA-256 bundle/screenshot.
+ *      (kontras pola hilang), wedge dekat tetap berpola;
+ *   4. decal lit: ROI decal checker + ROI panel kontrol identik
+ *      tanpa decal (orientasi/lighting sama) siang vs malam —
+ *      keduanya harus menggelap sebanding; decal unlit akan
+ *      tetap terang di malam dan gagal (Dot PR#64 loop2 P3).
+ * Laporan mengikat hasil ke git HEAD + SHA-256 bundle/screenshot
+ * + digest sumber dan dist.
  *
  * Pakai: npm run proof:tiling-pixel [-- --out <dir>] [--skip-build]
  * Tanpa --skip-build, dist dibangun ulang dulu supaya piksel
- * berasal dari HEAD yang dilaporkan.
+ * berasal dari HEAD yang dilaporkan. --skip-build (atau tree
+ * tracked dirty) TIDAK membuktikan HEAD: laporan ditandai
+ * proofMode *-unverified + verifiedAgainstHead=false dan hanya
+ * mengikat piksel ke digest sumber/dist yang benar-benar ada,
+ * karena dist bisa basi dari commit lain (Dot PR#64 loop2 P3).
  */
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { extname, join, resolve } from 'node:path';
+import { extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
@@ -39,15 +48,75 @@ const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8'
 if (!values['skip-build']) {
   execFileSync('npm', ['run', 'build'], { cwd: root, stdio: 'inherit' });
 }
+// Ikatan bukti: digest isi sumber yang memengaruhi piksel dan
+// digest dist yang benar-benar disajikan. --skip-build tidak
+// pernah mengklaim HEAD (dist bisa basi); tree dirty yang
+// dibangun pun pikselnya dari working tree, bukan HEAD.
+const gitHead = git('rev-parse', 'HEAD');
+const gitTrackedDirty = git('status', '--porcelain', '--untracked-files=no') !== '';
+const verifiedAgainstHead = !values['skip-build'] && !gitTrackedDirty;
+const proofMode = values['skip-build'] ? 'skip-build-unverified'
+  : gitTrackedDirty ? 'build-working-tree-unverified' : 'build-verified-head';
+const unverifiedReason = verifiedAgainstHead ? null
+  : values['skip-build']
+    ? '--skip-build: dist yang ada bisa basi, tidak terbukti berasal dari HEAD'
+    : 'working tree tracked dirty: dist dibangun dari working tree, bukan HEAD';
+async function digestFiles(entries) {
+  const hash = createHash('sha256');
+  for (const [label, path] of entries) {
+    hash.update(label); hash.update('\0');
+    hash.update(await readFile(path)); hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+const sourcePaths = ['src', 'index.html', 'package.json', 'vite.config.ts',
+  'tsconfig.json', 'tools/material-tiling-pixel-proof.mjs',
+  'test/fixtures/material-tiling-pixel-bundle.json',
+  'test/fixtures/assets-local/decal-checker.png'];
+const sourceFiles = [...new Set([
+  ...git('ls-files', '-z', '--', ...sourcePaths).split('\0'),
+  ...git('ls-files', '-z', '--others', '--exclude-standard', '--', ...sourcePaths).split('\0'),
+].filter(Boolean))].sort();
+const sourceDigest = await digestFiles(
+  sourceFiles.map((f) => [f, join(root, f)]));
+async function listDist(dir) {
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => null);
+  if (!entries) return [];
+  const files = [];
+  for (const e of entries) {
+    const path = join(dir, e.name);
+    if (e.isDirectory()) files.push(...await listDist(path));
+    else if (e.isFile()) files.push(path);
+  }
+  return files;
+}
+const distFiles = (await listDist(join(root, 'dist'))).sort();
+if (distFiles.length === 0) {
+  throw new Error('dist kosong/tidak ada; jalankan tanpa --skip-build dulu');
+}
+const distDigest = await digestFiles(
+  distFiles.map((f) => [relative(join(root, 'dist'), f), f]));
+if (!verifiedAgainstHead) {
+  console.log(`UNVERIFIED (${proofMode}): ${unverifiedReason}`);
+  console.log(`  sourceDigest=${sourceDigest} distDigest=${distDigest}`);
+}
 const fixture = await readFile(join(root, 'test/fixtures/material-tiling-pixel-bundle.json'));
 const fogBundle = JSON.parse(fixture);
 const lighting = fogBundle.instances.find((i) => i.className === 'Lighting');
 Object.assign(lighting.properties, {
   FogStart: 45, FogEnd: 130, FogColor: { $type: 'Color3', value: [0.435, 0.702, 0.91] },
 });
+const nightBundle = JSON.parse(fixture);
+nightBundle.instances.find((i) => i.className === 'Lighting')
+  .properties.ClockTime = 0;
+const decalAsset = await readFile(
+  join(root, 'test/fixtures/assets-local/decal-checker.png'));
 const bundles = {
   '/pixel-bundle.json': fixture,
   '/pixel-fog-bundle.json': Buffer.from(JSON.stringify(fogBundle)),
+  '/pixel-night-bundle.json': Buffer.from(JSON.stringify(nightBundle)),
+  // localPath aset decal fixture, disajikan apa adanya.
+  '/test/fixtures/assets-local/decal-checker.png': decalAsset,
 };
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
   '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png' };
@@ -55,7 +124,7 @@ const server = createServer(async (req, res) => {
   try {
     const path = new URL(req.url, 'http://localhost').pathname;
     if (bundles[path]) {
-      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+      res.writeHead(200, { 'Content-Type': types[extname(path)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' })
         .end(bundles[path]);
       return;
     }
@@ -205,6 +274,13 @@ try {
     sideScan: { kind: 'scan', a: project([4.01, 28, 1.6]), b: project([4.01, 4, 1.6]) },
     shadowGround: { kind: 'disc', a: project([-16, 0, -7]), r: 12 },
     litGround: { kind: 'disc', a: project([16, 0, 16]), r: 12 },
+    // ROI decal lit + panel kontrol identik tanpa decal.
+    decalRoi: { kind: 'disc', a: project([-26, 7, 12.51]), r: 18 },
+    controlRoi: { kind: 'disc', a: project([-13, 7, 12.51]), r: 18 },
+  });
+  const night = await shot('/pixel-night-bundle.json', 'lit-decal-night', {
+    decalRoi: { kind: 'disc', a: project([-26, 7, 12.51]), r: 18 },
+    controlRoi: { kind: 'disc', a: project([-13, 7, 12.51]), r: 18 },
   });
   const fog = await shot('/pixel-fog-bundle.json', 'tall-wedge-fog', {
     nearWedge: { kind: 'disc', a: project([0, 16, 2.01]), r: 14 },
@@ -212,7 +288,10 @@ try {
     skyAboveFar: { kind: 'disc', a: project([-75, 38, -95]), r: 10 },
   });
 
-  const p = clear.probes, f = fog.probes;
+  const p = clear.probes, f = fog.probes, n = night.probes;
+  const decalDayNight = n.decalRoi.mean / p.decalRoi.mean;
+  const controlDayNight = n.controlRoi.mean / p.controlRoi.mean;
+  const ratioDrift = Math.abs(decalDayNight / controlDayNight - 1);
   const farSkyDiff = Math.hypot(...f.farWedge.rgb.map((v, i) => v - f.skyAboveFar.rgb[i]));
   const assertions = [
     ['repeat muka belakang wedge tinggi', p.backScan.transitions >= 10 && p.backScan.std >= 6,
@@ -223,21 +302,35 @@ try {
       `shadow=${p.shadowGround.mean.toFixed(1)} lit=${p.litGround.mean.toFixed(1)}`],
     ['fog menenggelamkan wedge jauh', farSkyDiff < 45 && f.farWedge.std < 4 && f.nearWedge.std > f.farWedge.std + 2,
       `farSkyDiff=${farSkyDiff.toFixed(1)} farStd=${f.farWedge.std.toFixed(1)} nearStd=${f.nearWedge.std.toFixed(1)}`],
+    ['pola decal hadir di ROI siang', p.decalRoi.std > p.controlRoi.std + 10,
+      `decalStd=${p.decalRoi.std.toFixed(1)} controlStd=${p.controlRoi.std.toFixed(1)}`],
+    // Lit decal: ROI decal menggelap malam sebanding kontrol
+    // berpasangan; unlit akan tetap ~1.0 dan ratioDrift besar.
+    ['decal lit menggelap sebanding kontrol malam',
+      decalDayNight < 0.85 && controlDayNight < 0.85 && ratioDrift < 0.25,
+      `decalNight/Day=${decalDayNight.toFixed(3)} controlNight/Day=${controlDayNight.toFixed(3)} ratioDrift=${ratioDrift.toFixed(3)} decalDay=${p.decalRoi.mean.toFixed(1)} decalNight=${n.decalRoi.mean.toFixed(1)} controlDay=${p.controlRoi.mean.toFixed(1)} controlNight=${n.controlRoi.mean.toFixed(1)}`],
   ];
   const report = {
-    gitHead: git('rev-parse', 'HEAD'),
-    gitTrackedDirty: git('status', '--porcelain', '--untracked-files=no') !== '',
+    gitHead,
+    gitTrackedDirty,
+    proofMode,
+    verifiedAgainstHead,
+    unverifiedReason,
+    sourceDigest,
+    distDigest,
     bundleSha256: sha256(fixture),
     fogBundleSha256: sha256(bundles['/pixel-fog-bundle.json']),
+    nightBundleSha256: sha256(bundles['/pixel-night-bundle.json']),
+    decalAssetSha256: sha256(decalAsset),
     camera: { cam: CAM, look: LOOK, fov: FOV, viewport: [W, H] },
-    clear, fog,
+    clear, fog, night,
     assertions: assertions.map(([name, pass, detail]) => ({ name, pass, detail })),
   };
   await writeFile(join(out, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
   for (const [name, pass, detail] of assertions) {
     console.log(`${pass ? 'PASS' : 'FAIL'} ${name}: ${detail}`);
   }
-  console.log(`HEAD ${report.gitHead}${report.gitTrackedDirty ? ' (dirty)' : ''} artefak: ${out}`);
+  console.log(`HEAD ${report.gitHead}${report.gitTrackedDirty ? ' (dirty)' : ''} mode=${proofMode}${verifiedAgainstHead ? '' : ' UNVERIFIED'} artefak: ${out}`);
   if (assertions.some(([, pass]) => !pass)) process.exitCode = 1;
 } finally {
   cdp?.close();

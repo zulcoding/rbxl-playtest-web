@@ -17,7 +17,7 @@ import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from
 import type { DirtyEntry } from '../luau/DataModel';
 import { DecalPlanes, MAX_DECAL_PLANES, type LoadDecalImage } from './decal';
 import { localImagePaths } from './worldGui';
-import { attachMaterialTiling, materialTiling, refreshMeshTiling, TILING_MODE, tilingModeForShape, tilingUvScale, type TilingMode } from './tiling';
+import { attachMaterialTiling, materialTiling, refreshMeshTiling, TILING_FACE_ATTRIBUTE, TILING_MODE, tilingModeForShape, tilingUvScale, type TilingMode } from './tiling';
 import { createBatchContext, writeBatchSlot, type BatchContext, type BatchEntryMaterial, type BatchMaterialSet } from './batching';
 
 /**
@@ -119,6 +119,9 @@ export interface MergedTransparentEntry {
   /** Posisi/normal template unit (non-indexed) untuk dirty move. */
   templatePositions: Float32Array;
   templateNormals: Float32Array;
+  /** Kode topologi tilingFace template (0 = tanpa metadata);
+   *  diskriminator muka stabil aspek ekstrem (Dot PR#64 loop2). */
+  templateFaces: Float32Array;
   shapeScale: THREE.Vector3;
   tilingBaseSize: THREE.Vector3;
   tilingMode: TilingMode;
@@ -239,7 +242,7 @@ function fillMergedEntryAttributes(
     const at = entry.vertexStart + i;
     colorAttr.setXYZ(at, color.r, color.g, color.b);
     normal.fromArray(entry.templateNormals, i * 3);
-    tilingScale.setXY(at, ...tilingUvScale(size, spt, normal, entry.tilingMode));
+    tilingScale.setXY(at, ...tilingUvScale(size, spt, normal, entry.tilingMode, entry.templateFaces[i]));
     params.setXYZW(at,
       batch.attributes.params.getX(batchIndex),
       batch.attributes.params.getY(batchIndex),
@@ -1329,6 +1332,10 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
           template.getAttribute('position').array as Float32Array),
         templateNormals: Float32Array.from(
           template.getAttribute('normal').array as Float32Array),
+        templateFaces: template.getAttribute(TILING_FACE_ATTRIBUTE)
+          ? Float32Array.from(
+            template.getAttribute(TILING_FACE_ATTRIBUTE).array as Float32Array)
+          : new Float32Array(vertexCount),
         shapeScale: entry.shapeScale,
         tilingBaseSize: entry.batch.tilingSize, tilingMode: entry.tilingMode,
         castShadow: group.castShadow,

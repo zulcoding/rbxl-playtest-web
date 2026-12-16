@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { TILING_GLSL } from './tiling';
+import { TILING_FACE_ATTRIBUTE, TILING_GLSL } from './tiling';
 
 /**
  * V12 (issue #45): batching draw call <=150, bentuk tetap.
@@ -165,7 +165,7 @@ function createBatchMaterial(
         attribute vec4 instanceBatchParams;
         attribute vec4 instanceBatchEmissive;
         attribute vec4 instanceBatchPattern;
-        ${vertexColors ? 'attribute vec2 batchTilingScale;' : `attribute vec4 instanceBatchTiling; ${TILING_GLSL}`}
+        ${vertexColors ? 'attribute vec2 batchTilingScale;' : `attribute vec4 instanceBatchTiling; attribute float ${TILING_FACE_ATTRIBUTE}; ${TILING_GLSL}`}
         varying vec2 vTilingScale;
         varying vec4 vBatchParams;
         varying vec4 vBatchEmissive;
@@ -176,7 +176,7 @@ function createBatchMaterial(
         vBatchPattern = instanceBatchPattern;
         ${vertexColors ? 'vTilingScale = batchTilingScale;' : `
           float tilingMode = floor(instanceBatchTiling.w / 100.0);
-          vTilingScale = roplayTilingScale(instanceBatchTiling.xyz, instanceBatchTiling.w - 100.0 * tilingMode, tilingMode, normal);`}`);
+          vTilingScale = roplayTilingScale(instanceBatchTiling.xyz, instanceBatchTiling.w - 100.0 * tilingMode, tilingMode, normal, ${TILING_FACE_ATTRIBUTE});`}`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec2 vTilingScale;
@@ -214,7 +214,7 @@ function createBatchMaterial(
         }`);
   };
   material.customProgramCacheKey = () =>
-    vertexColors ? 'roplay-batch-v12-merged' : 'roplay-batch-v12-tiling2';
+    vertexColors ? 'roplay-batch-v12-merged' : 'roplay-batch-v12-tiling3';
 
   return {
     material,

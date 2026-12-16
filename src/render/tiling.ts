@@ -18,11 +18,25 @@ export function tilingModeForShape(shape: string): TilingMode {
 }
 
 type XYZ = { x: number; y: number; z: number };
-// Komponen normal muka datar persis 0; muka lereng wedge selalu
-// bertanda campuran. Epsilon kecil membedakan keduanya tanpa
-// bergantung aspek rasio (normal template unit maupun geometri
-// exact-Size hasil promosi memakai tanda yang sama).
-const FACE_EPS = 0.0001;
+
+/**
+ * Diskriminator topologi eksplisit per-vertex (atribut
+ * `tilingFace`, ditulis geometry.ts untuk wedge/corner wedge):
+ * pasangan sumbu UV face-local muka itu sendiri. Klasifikasi
+ * dari normal TIDAK stabil di aspek ekstrem — CornerWedge
+ * promosi exact-Size 1024x0.05x8 punya lereng XY dengan
+ * |nx|~0.000049, di bawah epsilon normal mana pun yang wajar,
+ * sehingga jatuh ke pemetaan dominan Y dan sumbu UV tertukar
+ * terhadap jalur unit (Dot PR#64 loop2 P2). Kode muka tidak
+ * bergantung aspek rasio sama sekali. Geometri tanpa atribut
+ * (box/ball/cylinder/truss/mesh authored) membaca 0 di WebGL
+ * = dominant, persis perilaku sebelumnya.
+ */
+export const TILING_FACE_ATTRIBUTE = 'tilingFace';
+export const TILING_FACE = {
+  dominant: 0, xz: 1, xy: 2, zy: 3, xHypYz: 4, zHypXy: 5,
+} as const;
+export type TilingFace = typeof TILING_FACE[keyof typeof TILING_FACE];
 
 /**
  * Ekstensi metrik (stud) dua sumbu UV face-local satu muka.
@@ -30,23 +44,32 @@ const FACE_EPS = 0.0001;
  * dan sisi vertikal memakai tinggi Y, lereng memakai panjang
  * hipotenusanya, sesuai UV face-local di geometry.ts
  * (Dot PR#64 P2: wedge tinggi sebelumnya meregang vertikal).
+ * `face` (metadata topologi) menang atas normal; fallback
+ * tanpa metadata memakai TANDA normal saja (tanpa epsilon):
+ * tanda lereng unik di antara muka wedge/corner wedge pada
+ * aspek berapa pun, jadi fallback pun tidak menukar sumbu.
  */
-export function tilingUvScale(size: XYZ, studsPerTile: number, normal: XYZ, mode: TilingMode): [number, number] {
+export function tilingUvScale(
+  size: XYZ, studsPerTile: number, normal: XYZ, mode: TilingMode,
+  face: number = TILING_FACE.dominant,
+): [number, number] {
   if (studsPerTile <= 0) return [1, 1];
   const x = Math.abs(size.x), y = Math.abs(size.y), z = Math.abs(size.z);
   const { x: nx, y: ny, z: nz } = normal;
   const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
   const dominant: [number, number] =
     ax >= ay && ax >= az ? [z, y] : ay >= az ? [x, z] : [x, y];
-  const [u, v] =
-    mode === 'wedge'
-      ? ny > FACE_EPS && nz < -FACE_EPS && ax < FACE_EPS
-        ? [x, Math.hypot(y, z)] : dominant
+  const [u, v]: [number, number] =
+    face === TILING_FACE.xz ? [x, z]
+    : face === TILING_FACE.xy ? [x, y]
+    : face === TILING_FACE.zy ? [z, y]
+    : face === TILING_FACE.xHypYz ? [x, Math.hypot(y, z)]
+    : face === TILING_FACE.zHypXy ? [z, Math.hypot(x, y)]
+    : mode === 'wedge'
+      ? ny > 0 && nz < 0 ? [x, Math.hypot(y, z)] : dominant
     : mode === 'cornerWedge'
-      ? nx < -FACE_EPS && ny > FACE_EPS && az < FACE_EPS
-        ? [z, Math.hypot(x, y)]
-        : ny > FACE_EPS && nz > FACE_EPS && ax < FACE_EPS
-          ? [x, Math.hypot(y, z)] : dominant
+      ? nx < 0 && ny > 0 ? [z, Math.hypot(x, y)]
+        : ny > 0 && nz > 0 ? [x, Math.hypot(y, z)] : dominant
     : mode === 'cylinder'
       ? ax > 0.9 ? [y, z] : [Math.PI * Math.min(y, z), x]
     : dominant;
@@ -54,21 +77,28 @@ export function tilingUvScale(size: XYZ, studsPerTile: number, normal: XYZ, mode
 }
 
 export const TILING_GLSL = `
-vec2 roplayTilingScale(vec3 size, float spt, float mode, vec3 n) {
+vec2 roplayTilingScale(vec3 size, float spt, float mode, vec3 n, float face) {
   if (spt <= 0.0) return vec2(1.0);
   size = abs(size);
   vec3 a = abs(n);
   vec2 dims = a.x >= a.y && a.x >= a.z ? size.zy
     : a.y >= a.z ? size.xz : size.xy;
-  if (mode == 1.0) {
-    // Wedge slope: normal +Y/-Z, v sepanjang hipotenusa YZ.
-    if (n.y > 0.0001 && n.z < -0.0001 && a.x < 0.0001)
+  // Metadata topologi tilingFace menang: stabil di aspek
+  // ekstrem tempat komponen normal lereng di bawah epsilon
+  // (CornerWedge 1024x0.05x8, |nx|~0.000049; Dot PR#64 loop2).
+  if (face > 0.5 && face < 1.5) dims = size.xz;
+  else if (face > 1.5 && face < 2.5) dims = size.xy;
+  else if (face > 2.5 && face < 3.5) dims = size.zy;
+  else if (face > 3.5 && face < 4.5) dims = vec2(size.x, length(size.yz));
+  else if (face > 4.5 && face < 5.5) dims = vec2(size.z, length(size.xy));
+  else if (mode == 1.0) {
+    // Fallback tanpa metadata: tanda normal saja, tanpa epsilon.
+    if (n.y > 0.0 && n.z < 0.0)
       dims = vec2(size.x, length(size.yz));
   } else if (mode == 2.0) {
-    // CornerWedge slopes: -X/+Y (hipotenusa XY) dan +Y/+Z (YZ).
-    if (n.x < -0.0001 && n.y > 0.0001 && a.z < 0.0001)
+    if (n.x < 0.0 && n.y > 0.0)
       dims = vec2(size.z, length(size.xy));
-    else if (n.y > 0.0001 && n.z > 0.0001 && a.x < 0.0001)
+    else if (n.y > 0.0 && n.z > 0.0)
       dims = vec2(size.x, length(size.yz));
   } else if (mode == 3.0) {
     dims = a.x > 0.9 ? size.yz
@@ -89,7 +119,7 @@ export function setMaterialTilingSize(material: THREE.Material, size: THREE.Vect
 
 export function attachMaterialTiling(material: THREE.Material, config: TilingState): void {
   material.userData.tiling = { ...config, size: config.size.clone() };
-  material.customProgramCacheKey = () => 'roplay-tiling-v2';
+  material.customProgramCacheKey = () => 'roplay-tiling-v3';
   material.onBeforeCompile = (shader) => {
     const state = materialTiling(material)!;
     shader.uniforms.tilingSize = { value: state.size };
@@ -100,10 +130,11 @@ export function attachMaterialTiling(material: THREE.Material, config: TilingSta
         uniform vec3 tilingSize;
         uniform float tilingSpt;
         uniform float tilingMode;
+        attribute float ${TILING_FACE_ATTRIBUTE};
         varying vec2 vTilingScale;
         ${TILING_GLSL}`)
       .replace('#include <uv_vertex>', `#include <uv_vertex>
-        vTilingScale = roplayTilingScale(tilingSize, tilingSpt, tilingMode, normal);`);
+        vTilingScale = roplayTilingScale(tilingSize, tilingSpt, tilingMode, normal, ${TILING_FACE_ATTRIBUTE});`);
     shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vTilingScale;');
     const chunks = [['map_fragment', 'vMapUv'], ['bumpmap_pars_fragment', 'vBumpMapUv'], ['emissivemap_fragment', 'vEmissiveMapUv']] as const;
     for (const [chunk, uv] of chunks) {

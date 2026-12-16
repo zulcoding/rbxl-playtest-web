@@ -231,6 +231,132 @@
       }
     },
     {
+      "id": "decal-panel",
+      "name": "decal-panel",
+      "className": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            12,
+            14,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Plastic"
+          }
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -26,
+              7,
+              12
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true,
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.82,
+            0.84,
+            0.86
+          ]
+        },
+        "CastShadow": false
+      }
+    },
+    {
+      "id": "control-panel",
+      "name": "control-panel",
+      "className": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            12,
+            14,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Plastic"
+          }
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -13,
+              7,
+              12
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true,
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.82,
+            0.84,
+            0.86
+          ]
+        },
+        "CastShadow": false
+      }
+    },
+    {
+      "id": "lit-decal",
+      "name": "lit-decal",
+      "className": "Decal",
+      "parentId": "decal-panel",
+      "properties": {
+        "Texture": "rbxassetid://424242",
+        "Face": {
+          "$type": "Enum",
+          "value": {
+            "enum": "NormalId",
+            "name": "Back"
+          }
+        },
+        "Transparency": 0,
+        "ZIndex": 7
+      }
+    },
+    {
       "id": "lighting",
       "name": "Lighting",
       "className": "Lighting",
@@ -242,5 +368,12 @@
     }
   ],
   "scripts": [],
-  "assets": []
+  "assets": [
+    {
+      "assetId": "rbxassetid://424242",
+      "kind": "image",
+      "placeholder": false,
+      "localPath": "/test/fixtures/assets-local/decal-checker.png"
+    }
+  ]
 }

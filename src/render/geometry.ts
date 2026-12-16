@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { TILING_FACE, TILING_FACE_ATTRIBUTE, type TilingFace } from './tiling';
 
 /**
  * Roblox primitive geometry in part-local space (Size = full extents).
@@ -50,21 +51,31 @@ type UvTri = [number, number][];
  * dan tiling.ts memasangkan ekstensi metrik muka yang sama
  * (termasuk panjang lereng hipotenusa), jadi pola isometrik
  * pada jalur opaque instanced, merged transparan, dan promosi.
+ * Tiap segitiga juga membawa kode topologi eksplisit
+ * `tilingFace` (pasangan sumbu UV mukanya): diskriminator
+ * stabil untuk tiling.ts, karena normal lereng exact-Size
+ * aspek ekstrem bisa di bawah epsilon mana pun dan dulu
+ * menukar sumbu UV promosi CornerWedge pipih (Dot PR#64
+ * loop2 P2). Kode konstan per segitiga (non-indexed).
  */
 function faceUvGeometry(
   v: Record<string, number[]>,
   tris: string[][],
   uvTris: UvTri[],
+  faceTris: TilingFace[],
 ): THREE.BufferGeometry {
   const positions: number[] = [];
   const uvs: number[] = [];
+  const faces: number[] = [];
   tris.forEach((tri, t) => {
     for (const key of tri) positions.push(...v[key]!);
     for (const uv of uvTris[t]!) uvs.push(...uv);
+    faces.push(faceTris[t]!, faceTris[t]!, faceTris[t]!);
   });
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute(TILING_FACE_ATTRIBUTE, new THREE.Float32BufferAttribute(faces, 1));
   geo.computeVertexNormals(); // non-indexed => flat face normals
   return geo;
 }
@@ -93,6 +104,12 @@ export function wedgeGeometry(size: THREE.Vector3): THREE.BufferGeometry {
     [[0, 0], [0, 1], [1, 1]], [[0, 0], [1, 1], [1, 0]],
     [[0, 0], [1, 0], [1, 1]],
     [[0, 0], [1, 1], [1, 0]],
+  ], [
+    TILING_FACE.xz, TILING_FACE.xz,
+    TILING_FACE.xy, TILING_FACE.xy,
+    TILING_FACE.xHypYz, TILING_FACE.xHypYz,
+    TILING_FACE.zy,
+    TILING_FACE.zy,
   ]);
 }
 
@@ -113,6 +130,12 @@ export function cornerWedgeGeometry(size: THREE.Vector3): THREE.BufferGeometry {
     [[0, 0], [0, 1], [1, 0]],
     [[0, 0], [1, 0], [0, 1]],
     [[0, 0], [1, 0], [1, 1]],
+  ], [
+    TILING_FACE.xz, TILING_FACE.xz,
+    TILING_FACE.xy,
+    TILING_FACE.zy,
+    TILING_FACE.zHypXy,
+    TILING_FACE.xHypYz,
   ]);
 }
 
