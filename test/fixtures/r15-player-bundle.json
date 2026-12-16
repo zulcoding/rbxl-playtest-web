@@ -1,0 +1,2173 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "R15 Player Fixture",
+    "exportedAt": "2026-12-16T00:00:00Z",
+    "exporterVersion": "fixture"
+  },
+  "instances": [
+    {
+      "id": "game",
+      "className": "DataModel",
+      "name": "DataModel",
+      "parentId": null,
+      "properties": {}
+    },
+    {
+      "id": "game/workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": "game",
+      "properties": {}
+    },
+    {
+      "id": "game/starterplayer",
+      "className": "StarterPlayer",
+      "name": "StarterPlayer",
+      "parentId": "game",
+      "properties": {}
+    },
+    {
+      "id": "lighting",
+      "className": "Lighting",
+      "name": "Lighting",
+      "parentId": "game",
+      "properties": {
+        "ClockTime": 12
+      }
+    },
+    {
+      "id": "ground",
+      "className": "Part",
+      "name": "Ground",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            60,
+            1,
+            60
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              -0.5,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true,
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35,
+            0.6,
+            0.35
+          ]
+        }
+      }
+    },
+    {
+      "id": "spawn",
+      "className": "SpawnLocation",
+      "name": "SpawnLocation",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            1,
+            6
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0.5,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true,
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.5,
+            0.5,
+            0.55
+          ]
+        }
+      }
+    },
+    {
+      "id": "starter-character",
+      "className": "Model",
+      "name": "StarterCharacter",
+      "parentId": "game/starterplayer",
+      "properties": {}
+    },
+    {
+      "id": "starter-character-humanoid",
+      "className": "Humanoid",
+      "name": "Humanoid",
+      "parentId": "starter-character",
+      "properties": {
+        "RigType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "HumanoidRigType",
+            "name": "R15"
+          }
+        }
+      }
+    },
+    {
+      "id": "starter-character-hrp",
+      "className": "Part",
+      "name": "HumanoidRootPart",
+      "parentId": "starter-character",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            1
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              2.5,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true,
+        "Transparency": 1
+      }
+    },
+    {
+      "id": "starter-character-LowerTorso",
+      "className": "Part",
+      "name": "LowerTorso",
+      "parentId": "starter-character",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.2,
+            0.5,
+            0.85
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              2.15,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "starter-character-UpperTorso",
+      "className": "MeshPart",
+      "name": "UpperTorso",
+      "parentId": "starter-character",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.35,
+            1.25,
+            0.9
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              3.025,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "starter-character-Head",
+      "className": "Part",
+      "name": "Head",
+      "parentId": "starter-character",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.2,
+            1.2,
+            1.1
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              4.4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "starter-character-LeftUpperArm",
+      "className": "MeshPart",
+      "name": "LeftUpperArm",
+      "parentId": "starter-character",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.38,
+            0.7,
+            0.85
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -0.865,
+              3.2,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "starter-character-LeftLowerArm",
+      "className": "Part",
+      "name": "LeftLowerArm",
+      "parentId": "starter-character",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.36,
+            0.65,
+            0.8
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -0.865,
+              2.525,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "starter-character-LeftHand",
+      "className": "Part",
+      "name": "LeftHand",
+      "parentId": "starter-character",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.36,
+            0.45,
+            0.8
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -0.865,
+              1.975,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "starter-character-RightUpperArm",
+      "className": "Part",
+      "name": "RightUpperArm",
+      "parentId": "starter-character",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.38,
+            0.7,
+            0.85
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0.865,
+              3.2,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "starter-character-RightLowerArm",
+      "className": "Part",
+      "name": "RightLowerArm",
+      "parentId": "starter-character",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.36,
+            0.65,
+            0.8
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0.865,
+              2.525,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "starter-character-RightHand",
+      "className": "Part",
+      "name": "RightHand",
+      "parentId": "starter-character",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.36,
+            0.45,
+            0.8
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0.865,
+              1.975,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "starter-character-LeftUpperLeg",
+      "className": "Part",
+      "name": "LeftUpperLeg",
+      "parentId": "starter-character",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.55,
+            0.75,
+            0.85
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -0.32,
+              1.525,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "starter-character-LeftLowerLeg",
+      "className": "Part",
+      "name": "LeftLowerLeg",
+      "parentId": "starter-character",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.5,
+            0.75,
+            0.8
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -0.32,
+              0.7749999999999999,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "starter-character-LeftFoot",
+      "className": "Part",
+      "name": "LeftFoot",
+      "parentId": "starter-character",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.52,
+            0.4,
+            0.95
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -0.32,
+              0.20000000000000018,
+              -0.08
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "starter-character-RightUpperLeg",
+      "className": "Part",
+      "name": "RightUpperLeg",
+      "parentId": "starter-character",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.55,
+            0.75,
+            0.85
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0.32,
+              1.525,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "starter-character-RightLowerLeg",
+      "className": "Part",
+      "name": "RightLowerLeg",
+      "parentId": "starter-character",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.5,
+            0.75,
+            0.8
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0.32,
+              0.7749999999999999,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "starter-character-RightFoot",
+      "className": "Part",
+      "name": "RightFoot",
+      "parentId": "starter-character",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.52,
+            0.4,
+            0.95
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0.32,
+              0.20000000000000018,
+              -0.08
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "starter-character-colors",
+      "className": "BodyColors",
+      "name": "BodyColors",
+      "parentId": "starter-character",
+      "properties": {
+        "HeadColor3": {
+          "$type": "Color3",
+          "value": [
+            0.96,
+            0.8,
+            0.19
+          ]
+        },
+        "TorsoColor3": {
+          "$type": "Color3",
+          "value": [
+            0.05,
+            0.41,
+            0.67
+          ]
+        },
+        "LeftArmColor3": {
+          "$type": "Color3",
+          "value": [
+            0.96,
+            0.8,
+            0.19
+          ]
+        },
+        "RightArmColor3": {
+          "$type": "Color3",
+          "value": [
+            0.96,
+            0.8,
+            0.19
+          ]
+        },
+        "LeftLegColor3": {
+          "$type": "Color3",
+          "value": [
+            0.64,
+            0.74,
+            0.28
+          ]
+        },
+        "RightLegColor3": {
+          "$type": "Color3",
+          "value": [
+            0.64,
+            0.74,
+            0.28
+          ]
+        }
+      }
+    },
+    {
+      "id": "starter-character-shirt",
+      "className": "Shirt",
+      "name": "Shirt",
+      "parentId": "starter-character",
+      "properties": {
+        "ShirtTemplate": "rbxassetid://fixture-shirt"
+      }
+    },
+    {
+      "id": "starter-character-pants",
+      "className": "Pants",
+      "name": "Pants",
+      "parentId": "starter-character",
+      "properties": {
+        "PantsTemplate": "rbxassetid://fixture-pants"
+      }
+    },
+    {
+      "id": "starter-character-graphic",
+      "className": "ShirtGraphic",
+      "name": "ShirtGraphic",
+      "parentId": "starter-character",
+      "properties": {
+        "Graphic": "rbxassetid://fixture-graphic"
+      }
+    },
+    {
+      "id": "starter-character-face",
+      "className": "Decal",
+      "name": "Face",
+      "parentId": "starter-character-Head",
+      "properties": {
+        "Texture": "rbxassetid://fixture-face",
+        "Face": {
+          "$type": "Enum",
+          "value": {
+            "enum": "NormalId",
+            "name": "Front"
+          }
+        }
+      }
+    },
+    {
+      "id": "starter-character-hat",
+      "className": "Accessory",
+      "name": "Hat",
+      "parentId": "starter-character",
+      "properties": {
+        "AccessoryType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "AccessoryType",
+            "name": "Hat"
+          }
+        }
+      }
+    },
+    {
+      "id": "starter-character-hat-handle",
+      "className": "Part",
+      "name": "Handle",
+      "parentId": "starter-character-hat",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.4,
+            0.35,
+            1.4
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              5.15,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.8,
+            0.1,
+            0.1
+          ]
+        }
+      }
+    },
+    {
+      "id": "starter-character-backpack",
+      "className": "Accessory",
+      "name": "Backpack",
+      "parentId": "starter-character",
+      "properties": {
+        "AccessoryType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "AccessoryType",
+            "name": "Back"
+          }
+        }
+      }
+    },
+    {
+      "id": "starter-character-back-handle",
+      "className": "MeshPart",
+      "name": "Handle",
+      "parentId": "starter-character-backpack",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            1.2,
+            0.5
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              3.1,
+              0.75
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "MeshId": "rbxassetid://fixture-mesh",
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.9,
+            0.6,
+            0.1
+          ]
+        }
+      }
+    },
+    {
+      "id": "npc-r15",
+      "className": "Model",
+      "name": "npc-r15",
+      "parentId": "game/workspace",
+      "properties": {}
+    },
+    {
+      "id": "npc-r15-humanoid",
+      "className": "Humanoid",
+      "name": "Humanoid",
+      "parentId": "npc-r15",
+      "properties": {
+        "RigType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "HumanoidRigType",
+            "name": "R15"
+          }
+        }
+      }
+    },
+    {
+      "id": "npc-r15-hrp",
+      "className": "Part",
+      "name": "HumanoidRootPart",
+      "parentId": "npc-r15",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            1
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -4,
+              2.5,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true,
+        "Transparency": 1
+      }
+    },
+    {
+      "id": "npc-r15-LowerTorso",
+      "className": "Part",
+      "name": "LowerTorso",
+      "parentId": "npc-r15",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.2,
+            0.5,
+            0.85
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -4,
+              2.15,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r15-UpperTorso",
+      "className": "MeshPart",
+      "name": "UpperTorso",
+      "parentId": "npc-r15",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.35,
+            1.25,
+            0.9
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -4,
+              3.025,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r15-Head",
+      "className": "Part",
+      "name": "Head",
+      "parentId": "npc-r15",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.2,
+            1.2,
+            1.1
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -4,
+              4.4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r15-LeftUpperArm",
+      "className": "MeshPart",
+      "name": "LeftUpperArm",
+      "parentId": "npc-r15",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.38,
+            0.7,
+            0.85
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -4.865,
+              3.2,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r15-LeftLowerArm",
+      "className": "Part",
+      "name": "LeftLowerArm",
+      "parentId": "npc-r15",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.36,
+            0.65,
+            0.8
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -4.865,
+              2.525,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r15-LeftHand",
+      "className": "Part",
+      "name": "LeftHand",
+      "parentId": "npc-r15",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.36,
+            0.45,
+            0.8
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -4.865,
+              1.975,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r15-RightUpperArm",
+      "className": "Part",
+      "name": "RightUpperArm",
+      "parentId": "npc-r15",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.38,
+            0.7,
+            0.85
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -3.135,
+              3.2,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r15-RightLowerArm",
+      "className": "Part",
+      "name": "RightLowerArm",
+      "parentId": "npc-r15",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.36,
+            0.65,
+            0.8
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -3.135,
+              2.525,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r15-RightHand",
+      "className": "Part",
+      "name": "RightHand",
+      "parentId": "npc-r15",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.36,
+            0.45,
+            0.8
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -3.135,
+              1.975,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r15-LeftUpperLeg",
+      "className": "Part",
+      "name": "LeftUpperLeg",
+      "parentId": "npc-r15",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.55,
+            0.75,
+            0.85
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -4.32,
+              1.525,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r15-LeftLowerLeg",
+      "className": "Part",
+      "name": "LeftLowerLeg",
+      "parentId": "npc-r15",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.5,
+            0.75,
+            0.8
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -4.32,
+              0.7749999999999999,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r15-LeftFoot",
+      "className": "Part",
+      "name": "LeftFoot",
+      "parentId": "npc-r15",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.52,
+            0.4,
+            0.95
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -4.32,
+              0.20000000000000018,
+              -0.08
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r15-RightUpperLeg",
+      "className": "Part",
+      "name": "RightUpperLeg",
+      "parentId": "npc-r15",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.55,
+            0.75,
+            0.85
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -3.68,
+              1.525,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r15-RightLowerLeg",
+      "className": "Part",
+      "name": "RightLowerLeg",
+      "parentId": "npc-r15",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.5,
+            0.75,
+            0.8
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -3.68,
+              0.7749999999999999,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r15-RightFoot",
+      "className": "Part",
+      "name": "RightFoot",
+      "parentId": "npc-r15",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.52,
+            0.4,
+            0.95
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -3.68,
+              0.20000000000000018,
+              -0.08
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r15-colors",
+      "className": "BodyColors",
+      "name": "BodyColors",
+      "parentId": "npc-r15",
+      "properties": {
+        "HeadColor3": {
+          "$type": "Color3",
+          "value": [
+            0.9,
+            0.6,
+            0.4
+          ]
+        },
+        "TorsoColor3": {
+          "$type": "Color3",
+          "value": [
+            0.2,
+            0.7,
+            0.3
+          ]
+        },
+        "LeftArmColor3": {
+          "$type": "Color3",
+          "value": [
+            0.9,
+            0.6,
+            0.4
+          ]
+        },
+        "RightArmColor3": {
+          "$type": "Color3",
+          "value": [
+            0.9,
+            0.6,
+            0.4
+          ]
+        },
+        "LeftLegColor3": {
+          "$type": "Color3",
+          "value": [
+            0.2,
+            0.3,
+            0.8
+          ]
+        },
+        "RightLegColor3": {
+          "$type": "Color3",
+          "value": [
+            0.2,
+            0.3,
+            0.8
+          ]
+        }
+      }
+    },
+    {
+      "id": "npc-r15-shirt",
+      "className": "Shirt",
+      "name": "Shirt",
+      "parentId": "npc-r15",
+      "properties": {
+        "ShirtTemplate": "rbxassetid://fixture-shirt"
+      }
+    },
+    {
+      "id": "npc-r15-pants",
+      "className": "Pants",
+      "name": "Pants",
+      "parentId": "npc-r15",
+      "properties": {
+        "PantsTemplate": "rbxassetid://fixture-pants"
+      }
+    },
+    {
+      "id": "npc-r15-graphic",
+      "className": "ShirtGraphic",
+      "name": "ShirtGraphic",
+      "parentId": "npc-r15",
+      "properties": {
+        "Graphic": "rbxassetid://fixture-graphic"
+      }
+    },
+    {
+      "id": "npc-r15-face",
+      "className": "Decal",
+      "name": "Face",
+      "parentId": "npc-r15-Head",
+      "properties": {
+        "Texture": "rbxassetid://fixture-face",
+        "Face": {
+          "$type": "Enum",
+          "value": {
+            "enum": "NormalId",
+            "name": "Front"
+          }
+        }
+      }
+    },
+    {
+      "id": "npc-r15-hat",
+      "className": "Accessory",
+      "name": "Hat",
+      "parentId": "npc-r15",
+      "properties": {
+        "AccessoryType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "AccessoryType",
+            "name": "Hat"
+          }
+        }
+      }
+    },
+    {
+      "id": "npc-r15-hat-handle",
+      "className": "Part",
+      "name": "Handle",
+      "parentId": "npc-r15-hat",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.4,
+            0.35,
+            1.4
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -4,
+              5.15,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.8,
+            0.1,
+            0.1
+          ]
+        }
+      }
+    },
+    {
+      "id": "npc-r6",
+      "className": "Model",
+      "name": "npc-r6",
+      "parentId": "game/workspace",
+      "properties": {}
+    },
+    {
+      "id": "npc-r6-humanoid",
+      "className": "Humanoid",
+      "name": "Humanoid",
+      "parentId": "npc-r6",
+      "properties": {
+        "RigType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "HumanoidRigType",
+            "name": "R6"
+          }
+        }
+      }
+    },
+    {
+      "id": "npc-r6-hrp",
+      "className": "Part",
+      "name": "HumanoidRootPart",
+      "parentId": "npc-r6",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            1
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              4,
+              2.5,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true,
+        "Transparency": 1
+      }
+    },
+    {
+      "id": "npc-r6-Torso",
+      "className": "Part",
+      "name": "Torso",
+      "parentId": "npc-r6",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.2,
+            2,
+            0.9
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              4,
+              2.5,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r6-Head",
+      "className": "Part",
+      "name": "Head",
+      "parentId": "npc-r6",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.2,
+            1.5,
+            1.1
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              4,
+              4.25,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r6-LeftArm",
+      "className": "Part",
+      "name": "LeftArm",
+      "parentId": "npc-r6",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.4,
+            2,
+            0.9
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              3.2,
+              2.5,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r6-RightArm",
+      "className": "Part",
+      "name": "RightArm",
+      "parentId": "npc-r6",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.4,
+            2,
+            0.9
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              4.8,
+              2.5,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r6-LeftLeg",
+      "className": "Part",
+      "name": "LeftLeg",
+      "parentId": "npc-r6",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.55,
+            1.5,
+            0.9
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              3.7,
+              0.75,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r6-RightLeg",
+      "className": "Part",
+      "name": "RightLeg",
+      "parentId": "npc-r6",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.55,
+            1.5,
+            0.9
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              4.3,
+              0.75,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "npc-r6-colors",
+      "className": "BodyColors",
+      "name": "BodyColors",
+      "parentId": "npc-r6",
+      "properties": {
+        "HeadColor3": {
+          "$type": "Color3",
+          "value": [
+            0.96,
+            0.8,
+            0.19
+          ]
+        },
+        "TorsoColor3": {
+          "$type": "Color3",
+          "value": [
+            0.7,
+            0.2,
+            0.2
+          ]
+        },
+        "LeftArmColor3": {
+          "$type": "Color3",
+          "value": [
+            0.96,
+            0.8,
+            0.19
+          ]
+        },
+        "RightArmColor3": {
+          "$type": "Color3",
+          "value": [
+            0.96,
+            0.8,
+            0.19
+          ]
+        },
+        "LeftLegColor3": {
+          "$type": "Color3",
+          "value": [
+            0.3,
+            0.6,
+            0.3
+          ]
+        },
+        "RightLegColor3": {
+          "$type": "Color3",
+          "value": [
+            0.3,
+            0.6,
+            0.3
+          ]
+        }
+      }
+    },
+    {
+      "id": "npc-r6-shirt",
+      "className": "Shirt",
+      "name": "Shirt",
+      "parentId": "npc-r6",
+      "properties": {
+        "ShirtTemplate": "rbxassetid://fixture-shirt"
+      }
+    },
+    {
+      "id": "npc-r6-pants",
+      "className": "Pants",
+      "name": "Pants",
+      "parentId": "npc-r6",
+      "properties": {
+        "PantsTemplate": "rbxassetid://fixture-pants"
+      }
+    },
+    {
+      "id": "npc-r6-graphic",
+      "className": "ShirtGraphic",
+      "name": "ShirtGraphic",
+      "parentId": "npc-r6",
+      "properties": {
+        "Graphic": "rbxassetid://fixture-graphic"
+      }
+    }
+  ],
+  "scripts": [],
+  "assets": [
+    {
+      "assetId": "rbxassetid://fixture-shirt",
+      "placeholder": false,
+      "localPath": "/test/fixtures/assets-local/shirt-template.png"
+    },
+    {
+      "assetId": "rbxassetid://fixture-pants",
+      "placeholder": false,
+      "localPath": "/test/fixtures/assets-local/pants-template.png"
+    },
+    {
+      "assetId": "rbxassetid://fixture-face",
+      "placeholder": false,
+      "localPath": "/test/fixtures/assets-local/face-decal.png"
+    },
+    {
+      "assetId": "rbxassetid://fixture-graphic",
+      "placeholder": false,
+      "localPath": "/test/fixtures/assets-local/graphic.png"
+    },
+    {
+      "assetId": "rbxassetid://fixture-mesh",
+      "placeholder": false,
+      "localPath": "/test/fixtures/assets-local/star.obj"
+    }
+  ]
+}

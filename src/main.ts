@@ -1215,6 +1215,8 @@ try {
       state: renderer.playableState(),
       worldGui: { mode: worldGuiMode, ...renderer.worldGuiStats() },
       decal: renderer.decalStats(),
+      avatarRig: renderer.avatarRigInfo(),
+      playerRigType: renderer.avatarRigInfo()?.rigType ?? report.playerRigType,
     };
   };
   window.__ROPLAY_CAPTURE__ = {

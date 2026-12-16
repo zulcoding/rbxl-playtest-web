@@ -1767,7 +1767,7 @@ local DIRTY_KEYS = {
 	CFrame = true, Position = true, Size = true, Color = true,
 	Transparency = true, LocalTransparencyModifier = true,
 	CanCollide = true, CanTouch = true,
-	WalkSpeed = true, JumpHeight = true, Health = true,
+	WalkSpeed = true, JumpHeight = true, Health = true, RigType = true,
 	-- PointLight runtime (V11 fix Dot PR49): host registry lampu
 	-- mengikuti create/update/reparent/destroy dari dirty queue.
 	Brightness = true, Range = true, Enabled = true,
@@ -1817,6 +1817,17 @@ local function markDirty(record, key)
 		or record.className == "ShirtGraphic" or record.className == "Accessory" then
 		if key ~= nil and key ~= "Parent" and key ~= "Destroyed" and key ~= "ShirtTemplate"
 			and key ~= "PantsTemplate" and key ~= "Graphic" and key ~= "AccessoryType" then return end
+	elseif record.className == "BodyColors" then
+		-- Warna grup hidup (ADR-0045): host menerapkan ke rig pemilik.
+		local allowed = {
+			Parent = true, Destroyed = true,
+			HeadColor = true, HeadColor3 = true, TorsoColor = true,
+			TorsoColor3 = true, LeftArmColor = true, LeftArmColor3 = true,
+			RightArmColor = true, RightArmColor3 = true,
+			LeftLegColor = true, LeftLegColor3 = true,
+			RightLegColor = true, RightLegColor3 = true,
+		}
+		if key ~= nil and not allowed[key] then return end
 	elseif isAClass(record.className, "Decal") then
 		if key ~= nil and key ~= "Parent" and key ~= "Destroyed"
 			and key ~= "Texture" and key ~= "Transparency" and key ~= "Color3"
@@ -4836,6 +4847,69 @@ end
 local function createCharacter(x, y, z)
 	local model = newRecord("character:local", "Model", "Player")
 	local humanoid = newRecord("character:local/humanoid", "Humanoid", "Humanoid")
+	-- RigType player awal dari StarterPlayer.StarterCharacter
+	-- Humanoid bundle (ADR-0045); respawn mempertahankan RigType
+	-- Character terakhir (disimpan di record StarterPlayer supaya
+	-- tidak menambah local chunk) bila tidak ada StarterCharacter.
+	-- StarterCharacter (eksplisit/inferensi) menang atas RigType
+	-- Character terakhir; preserved hanya bila tidak ada
+	-- StarterCharacter yang menentukan.
+	local rigType = nil
+	local starterFound = false
+	for _, child in serviceRecords.StarterPlayer.children do
+		if child.className == "Model" and child.name == "StarterCharacter" then
+			starterFound = true
+			-- Bundle lama tanpa RigType eksplisit: set 15 anggota
+			-- Part/MeshPart lengkap (termasuk Head) = R15, sama
+			-- seperti resolusi renderer.
+			local r15Parts = 0
+			local r15Seen = {}
+			local humanoidSeen = false
+			for _, grandchild in child.children do
+				if grandchild.className == "Humanoid" and not humanoidSeen then
+					humanoidSeen = true
+					if grandchild.properties.RigType ~= nil then
+						rigType = grandchild.properties.RigType
+					end
+				elseif (grandchild.className == "Part"
+					or grandchild.className == "MeshPart")
+					and ((string.gsub(grandchild.name, " ", "")) == "Head"
+					or (string.gsub(grandchild.name, " ", "")) == "UpperTorso"
+					or (string.gsub(grandchild.name, " ", "")) == "LowerTorso"
+					or (string.gsub(grandchild.name, " ", "")) == "LeftUpperArm"
+					or (string.gsub(grandchild.name, " ", "")) == "LeftLowerArm"
+					or (string.gsub(grandchild.name, " ", "")) == "LeftHand"
+					or (string.gsub(grandchild.name, " ", "")) == "RightUpperArm"
+					or (string.gsub(grandchild.name, " ", "")) == "RightLowerArm"
+					or (string.gsub(grandchild.name, " ", "")) == "RightHand"
+					or (string.gsub(grandchild.name, " ", "")) == "LeftUpperLeg"
+					or (string.gsub(grandchild.name, " ", "")) == "LeftLowerLeg"
+					or (string.gsub(grandchild.name, " ", "")) == "LeftFoot"
+					or (string.gsub(grandchild.name, " ", "")) == "RightUpperLeg"
+					or (string.gsub(grandchild.name, " ", "")) == "RightLowerLeg"
+					or (string.gsub(grandchild.name, " ", "")) == "RightFoot")
+					and not r15Seen[string.gsub(grandchild.name, " ", "")] then
+					r15Seen[string.gsub(grandchild.name, " ", "")] = true
+					r15Parts += 1
+				end
+			end
+			if rigType == nil and r15Parts >= 15 then
+				rigType = enumItem("HumanoidRigType", "R15")
+			end
+			break
+		end
+	end
+	if rigType == nil and starterFound then
+		-- StarterCharacter parsial tanpa enum = R6 (renderer sama),
+		-- menang atas preserved saat respawn.
+		rigType = enumItem("HumanoidRigType", "R6")
+	end
+	if rigType == nil then
+		rigType = serviceRecords.StarterPlayer._preservedRigType
+	end
+	if rigType ~= nil then
+		humanoid.properties.RigType = rigType
+	end
 	local hrp = newRecord("character:local/hrp", "Part", "HumanoidRootPart")
 	local head = newRecord("character:local/head", "Part", "Head")
 	hrp.properties.Size = makeTyped("Vector3", { x = 2, y = 2, z = 1 })
@@ -4854,11 +4928,21 @@ local function createCharacter(x, y, z)
 	table.insert(model.children, head)
 	model.properties.PrimaryPart = hrp.proxy
 	characterRecord, humanoidRecord, hrpRecord = model, humanoid, hrp
+	-- Renderer mengganti rig lewat dirty RigType: spawn/respawn
+	-- harus mengumumkannya, bukan hanya mengisi record.
+	-- Selalu umumkan RigType efektif, termasuk default R6:
+	-- renderer bisa masih memegang rig spawn sebelumnya.
+	markDirty(humanoid, "Parent")
+	markDirty(humanoid, "RigType")
 	return model
 end
 
 respawnCharacter = function(x, y, z)
 	local old = characterRecord
+	if humanoidRecord ~= nil and not humanoidRecord.destroyed then
+		serviceRecords.StarterPlayer._preservedRigType =
+			getPropertyValue(humanoidRecord, "RigType")
+	end
 	if old ~= nil and not old.destroyed then
 		fireSignal(playerRecord, "CharacterRemoving", old.proxy)
 		destroyRecord(old)
@@ -5717,6 +5801,19 @@ local function drainDirtyJson()
 				props.WalkSpeed = getPropertyValue(record, "WalkSpeed")
 				props.JumpHeight = getPropertyValue(record, "JumpHeight")
 				props.Health = getPropertyValue(record, "Health")
+				props.RigType = typedData[getPropertyValue(record, "RigType")].name
+			elseif record.className == "BodyColors" then
+				local colors, bricks = {}, {}
+				for _, key in { "Head", "Torso", "LeftArm", "RightArm",
+					"LeftLeg", "RightLeg" } do
+					local c = typedData[getPropertyValue(record, key .. "Color3")]
+					local group = string.lower(string.sub(key, 1, 1))
+						.. string.sub(key, 2)
+					colors[group] = jsonArray({ c.r, c.g, c.b })
+					bricks[group] = typedData[getPropertyValue(record, key .. "Color")].number
+				end
+				props.BodyColors = colors
+				props.BodyColorsBrick = bricks
 			elseif record.className == "Attachment" then
 				-- CFrame lokal terhadap parent part; host
 				-- mengomposisikannya dengan CFrame part untuk
@@ -6811,7 +6908,8 @@ return function(action, ...)
 			hrpRecord and hrpRecord.id or "",
 			characterRecord and characterRecord.id or "",
 			humanoidRecord and humanoidRecord.id or "",
-			cf.x, cf.y, cf.z
+			cf.x, cf.y, cf.z,
+			typedData[getPropertyValue(humanoidRecord, "RigType")].name
 	elseif action == "respawnCharacter" then
 		local x, y, z = ...
 		respawnCharacter(x, y, z)

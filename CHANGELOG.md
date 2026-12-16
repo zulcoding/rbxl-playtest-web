@@ -7,6 +7,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Rig R15 prosedural 15 part bersendi (Waist/Neck/Shoulder/Elbow/
+  Wrist/Hip/Knee/Ankle, 180 segitiga, tinggi 5 stud) dengan pose
+  jalan/idle/lompat menekuk siku+lutut, dan pakaian klasik
+  Shirt/Pants teriris kontinu ke segmen R15 (ShirtGraphic di dada
+  UpperTorso). NPC R15 authored (Part/MeshPart) ter-rig berjangkar
+  UpperTorso; `Humanoid.RigType` diekspor, save-back, dan hidup
+  lewat dirty (ganti rig mempertahankan pakaian/aksesori/wajah/
+  warna/pose), kontradiksi RigType vs set anggota dan R15 tidak
+  lengkap dilaporkan sebagai warning. Player bundle dari
+  `StarterPlayer.StarterCharacter`: RigType, BodyColors, Shirt/
+  Pants/ShirtGraphic, Accessory, dan wajah Head dari aset lokal
+  tampil di avatar player (tanpa StarterCharacter default R6);
+  pakaian/aksesori/wajah/BodyColors runtime ber-parent Character
+  lokal hidup lewat dirty lifecycle yang sama dengan NPC.
+  Capture avatar modes dipertahankan (clean off, gameplay on,
+  override `avatar=0/1` per shot) + state `avatarRig`/
+  `playerRigType`. Fixture `r15-player-bundle.json` dan bukti
+  piksel+benchmark SwiftShader `npm run proof:r15-player`
+  (ADR-0045).
+
 - Post-processing ringan anak `Lighting`: `ColorCorrectionEffect`,
   `BloomEffect`, `BlurEffect`, `DepthOfFieldEffect`,
   `SunRaysEffect`, dan `Lighting.ExposureCompensation` diekspor,

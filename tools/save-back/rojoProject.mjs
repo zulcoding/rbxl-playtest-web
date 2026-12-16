@@ -668,6 +668,7 @@ const CLASS_DEFAULTS = {
   Humanoid: {
     MaxHealth: 100, WalkSpeed: 16, JumpHeight: 7.2, JumpPower: 50,
     UseJumpPower: true, DisplayName: '', HipHeight: 0,
+    RigType: dEnum('HumanoidRigType', 'R6'),
   },
   ProximityPrompt: {
     ActionText: 'Interact', ObjectText: '',

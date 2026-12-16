@@ -175,6 +175,11 @@ export interface DirtyEntry {
     PantsTemplate?: string;
     Graphic?: string;
     AccessoryType?: string;
+    /** Humanoid.RigType hidup (ADR-0045): 'R6' | 'R15'. */
+    RigType?: string;
+    /** BodyColors hidup per grup warna (Color3 sRGB + BrickColor). */
+    BodyColors?: Partial<Record<string, [number, number, number]>>;
+    BodyColorsBrick?: Partial<Record<string, number>>;
   };
 }
 
@@ -347,6 +352,7 @@ export interface MoveRequest {
 }
 
 export interface AvatarState {
+  rigType: string;
   walkSpeed: number;
   jumpHeight: number;
   health: number;
@@ -675,9 +681,10 @@ export class DataModelContext {
   }
 
   async getAvatarState(): Promise<AvatarState> {
-    const [walkSpeed, jumpHeight, health, hrpId, characterId, humanoidId, x, y, z] =
+    const [walkSpeed, jumpHeight, health, hrpId, characterId, humanoidId, x, y, z, rigType] =
       await this.#dispatch('getAvatarState');
     return {
+      rigType: (rigType as string | undefined) ?? 'R6',
       walkSpeed: walkSpeed as number,
       jumpHeight: jumpHeight as number,
       health: health as number,

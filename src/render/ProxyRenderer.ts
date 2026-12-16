@@ -659,7 +659,21 @@ export class ProxyRenderer {
     // Start looking across the spawn area (fixture: baseplate west).
     this.thirdPerson.yaw = 0.55;
     this.thirdPerson.pitch = 0.32;
-    this.avatar = buildAvatar({ contactShadow: this.quality === 'low' ? 'off' : this.quality });
+    // Avatar player dari bundle (ADR-0045): rig StarterCharacter
+    // yang sudah dibangun + terikat registry pakaian/aksesori/
+    // wajah scene diadopsi apa adanya; tanpa bundle player rig
+    // default R6 scene yang sama dipakai. buildAvatar hanya
+    // fallback bila scene tidak membawa rig player.
+    const playerGroup = this.scene.userData.playerAvatarGroup as
+      THREE.Group | undefined;
+    this.avatar = playerGroup && !rigOf(playerGroup)?.disposed
+      ? playerGroup
+      : buildAvatar({
+        contactShadow: this.quality === 'low' ? 'off' : this.quality,
+      });
+    rigOf(this.avatar)?.setContactShadowTier(
+      this.quality === 'low' ? 'off' : this.quality);
+    this.avatar.visible = this.avatarEnabled;
     this.avatarOpacity = -1;
     this.scene.add(this.avatar);
     this.controls.enabled = false;
@@ -822,6 +836,20 @@ export class ProxyRenderer {
 
   private avatarEnabled = true;
   private avatarOpacity = -1;
+
+  /** Info rig player untuk capture/proof (ADR-0045). */
+  avatarRigInfo(): {
+    rigType: string; parts: string[]; visible: boolean;
+  } | null {
+    if (!this.avatar) return null;
+    const rig = rigOf(this.avatar);
+    if (!rig) return null;
+    return {
+      rigType: rig.rigType,
+      parts: rig.partNames().filter((name) => rig.limbMesh(name)),
+      visible: this.avatar.visible && this.avatarEnabled,
+    };
+  }
 
   /** Mask lokal, tidak memindahkan controller atau menyembunyikan NPC. */
   setAvatarVisible(visible: boolean): void {
