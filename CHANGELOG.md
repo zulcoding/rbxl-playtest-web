@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Material prosedural mengulang pola per stud pada muka besar tanpa menambah
+  draw call; decal mengikuti lighting, fog dan bayangan scene. Capture
+  melaporkan jumlah sign worldGui terpilih yang degraded (ADR-0041).
+
 - Decal dan Texture aset lokal dirender pada muka part dengan stretch atau
   tiling, mengikuti perubahan runtime dan layer capture. Shot capture diantrekan
   FIFO dengan deadline eksekusi 30 detik dan deadline absolut 90 detik sejak

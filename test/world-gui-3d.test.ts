@@ -125,7 +125,7 @@ describe('World GUI 3D', () => {
     expect(geometryDisposed).toHaveBeenCalledTimes(1);
     expect(materialDisposed).toHaveBeenCalledTimes(1);
     expect(textureDisposed).toHaveBeenCalledTimes(2);
-    expect(gui.stats()).toEqual({ visible: 0, total: 0, textures: 0 });
+    expect(gui.stats()).toEqual({ visible: 0, total: 0, textures: 0, degraded: 0 });
   });
 
   it('hanya menerima ImageLabel dengan aset lokal yang terdaftar', () => {
@@ -153,7 +153,7 @@ describe('World GUI 3D', () => {
     gui.sync(nodes, noOverrides);
     const cam = camera();
     gui.update(cam, 450);
-    expect(gui.stats()).toEqual({ total: 35, visible: 32, textures: 1 });
+    expect(gui.stats()).toEqual({ total: 35, visible: 32, textures: 1, degraded: 0 });
     expect(mesh(gui, 0).visible).toBe(false);
     expect(mesh(gui, 1).visible).toBe(true);
     expect(mesh(gui, 33).visible).toBe(false);
@@ -339,12 +339,14 @@ describe('World GUI 3D', () => {
       // update() per frame tidak menghujani fetch ulang.
       gui.update(camera(), 450);
       expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(gui.stats()).toMatchObject({ visible: 1, degraded: 1 });
       // Ready capture berikutnya retry eksplisit dan kini berhasil.
       await gui.ready();
       expect(fetchImpl).toHaveBeenCalledTimes(2);
       expect(drawImage).toHaveBeenCalledTimes(1);
       expect(mesh(gui).material.map).not.toBe(fallback);
       expect(gui.stats().textures).toBe(1);
+      expect(gui.stats()).toMatchObject({ visible: 1, degraded: 0 });
       // Sukses penuh dicache: tidak fetch lagi.
       await gui.ready();
       expect(fetchImpl).toHaveBeenCalledTimes(2);

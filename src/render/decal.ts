@@ -37,7 +37,7 @@ interface Base { controller: AbortController; promise: Promise<THREE.Texture>; t
 interface Variant { key: string; url: string; base: Base; promise: Promise<void>; texture?: THREE.Texture; refs: number }
 interface State {
   id: string; parentId: string | null | undefined; tiled: boolean; props: Props;
-  mesh?: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  mesh?: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
   variant?: Variant; failedUrl?: string; distance: number; url?: string;
   authored?: (warning: string | null) => void;
   warning: string | null;
@@ -157,10 +157,14 @@ export class DecalPlanes {
       : !parent || parent.userData.decalOutsideWorkspace ? 'decal-no-part-parent'
       : state.failedUrl === url ? 'decal-image-load-failed' : null;
     if (warning) { this.removeMesh(state); return warning; }
-    const mesh = state.mesh ?? new THREE.Mesh(this.geometry, new THREE.MeshBasicMaterial({
-      transparent: true, depthWrite: false, alphaTest: 0.005, toneMapped: false, fog: false,
+    const mesh = state.mesh ?? new THREE.Mesh(this.geometry, new THREE.MeshStandardMaterial({
+      transparent: true, depthWrite: false, alphaTest: 0.005, roughness: 1, metalness: 0, fog: true,
     }));
-    if (!state.mesh) { state.mesh = mesh; mesh.visible = false; this.group.add(mesh); }
+    if (!state.mesh) {
+      state.mesh = mesh; mesh.visible = false;
+      mesh.receiveShadow = true; mesh.castShadow = false;
+      this.group.add(mesh);
+    }
     const [r = 1, g = 1, b = 1] = state.props.Color3 ?? [];
     mesh.material.color.setRGB(r, g, b, THREE.SRGBColorSpace);
     mesh.material.opacity = 1 - THREE.MathUtils.clamp(finite(state.props.Transparency), 0, 1);

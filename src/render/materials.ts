@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { BundleInstance } from '../bundle/validateBundle';
-import { getBrickColorNumber, getColor3, getEnumName, getNumber } from './typed';
+import { getBrickColorNumber, getColor3, getEnumName, getNumber, getVector3 } from './typed';
+import { attachMaterialTiling, MATERIAL_STUDS_PER_TILE } from './tiling';
 import {
   cracksGlowTexture,
   proceduralTextures,
@@ -344,5 +345,11 @@ export function materialForInstance(inst: BundleInstance): ResolvedMaterial {
       : 'none',
     fixedEmissive: isLava ? new THREE.Color(0xff6a22) : null,
   } satisfies MaterialColorPolicy;
+  if (textures) attachMaterialTiling(material, {
+    size: getVector3(inst, 'Size') ?? new THREE.Vector3(2, 2, 2),
+    // Repeat pola adalah jumlah sub-tile; ambang UV harus mencakup semuanya.
+    studsPerTile: (MATERIAL_STUDS_PER_TILE[materialName] ?? 0) * textures.map.repeat.x,
+    mode: 'box',
+  });
   return { material, materialName, warnings };
 }
