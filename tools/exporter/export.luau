@@ -369,6 +369,10 @@ local ALLOWLIST: { [string]: { string } } = {
 	PointLight = { "Brightness", "Range", "Color", "Shadows", "Enabled" },
 	SpotLight = { "Brightness", "Range", "Color", "Shadows", "Angle", "Face", "Enabled" },
 	SurfaceLight = { "Brightness", "Range", "Color", "Shadows", "Angle", "Face", "Enabled" },
+	-- Efek visual (ADR-0049): semua prop yang dirender host.
+	ParticleEmitter = { "Enabled", "Rate", "Lifetime", "Speed", "SpreadAngle", "Acceleration", "Drag", "LockedToPart", "VelocityInheritance", "EmissionDirection", "Shape", "ShapeStyle", "ShapeInOut", "ShapePartial", "Texture", "Color", "Size", "Squash", "Transparency", "Rotation", "RotSpeed", "LightEmission", "LightInfluence", "ZOffset", "TimeScale", "FlipbookLayout", "FlipbookMode", "FlipbookStartRandom", "WindAffectsDrag" },
+	Beam = { "Enabled", "Attachment0", "Attachment1", "Width0", "Width1", "CurveSize0", "CurveSize1", "Segments", "Texture", "TextureLength", "TextureSpeed", "TextureMode", "Color", "Transparency", "FaceCamera", "LightEmission", "LightInfluence", "ZOffset", "Brightness" },
+	Trail = { "Enabled", "Attachment0", "Attachment1", "Lifetime", "MinLength", "MaxLength", "Texture", "TextureLength", "TextureMode", "Color", "Transparency", "WidthScale", "FaceCamera", "LightEmission", "LightInfluence", "Brightness" },
 	BillboardGui = { "Size", "StudsOffset", "MaxDistance", "AlwaysOnTop", "Enabled", "LightInfluence", "ZIndexBehavior", "Active", "Adornee" },
 	SurfaceGui = { "Face", "CanvasSize", "AlwaysOnTop", "Enabled", "LightInfluence", "PixelsPerStud", "MaxDistance", "ZIndexBehavior", "Active", "Adornee" },
 	WeldConstraint = { "Part0", "Part1" },
@@ -422,9 +426,7 @@ local CUT_LIST = {
 	-- Terrain tidak lagi cut (ADR-0047): voxel SmoothGrid didecode
 	-- jadi terrainProxy heightfield + air di bawah; aproksimasinya
 	-- di-warning per Terrain, bukan diam-diam.
-	ParticleEmitter = "particles are cut in v1; not rendered",
-	Beam = "beams are cut in v1; not rendered",
-	Trail = "trails are cut in v1; not rendered",
+	-- ParticleEmitter/Beam/Trail dirender sejak ADR-0049.
 	Fire = "fire effect is cut in v1; not rendered",
 	Smoke = "smoke effect is cut in v1; not rendered",
 	Sparkles = "sparkles effect is cut in v1; not rendered",
@@ -636,7 +638,7 @@ for _, entry in ordered do
 		-- unset) still matter for Ref-typed props: encodeValue(nil)
 		-- returns nil, so store explicit Ref null for known Ref props.
 		if encoded == nil and value == nil then
-			if prop == "Value" and className == "ObjectValue" or prop == "PrimaryPart" or prop == "Part0" or prop == "Part1" then
+			if prop == "Value" and className == "ObjectValue" or prop == "PrimaryPart" or prop == "Part0" or prop == "Part1" or prop == "Attachment0" or prop == "Attachment1" then
 				properties[prop] = { ["$type"] = "Ref", value = NULL }
 				hasProperties = true
 			end

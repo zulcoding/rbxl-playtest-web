@@ -27,6 +27,7 @@ import { cframeToMatrix4, getBoolean, getBrickColorNumber, getCFrame, getColor3,
 import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from './terrain';
 import type { DirtyEntry } from '../luau/DataModel';
 import { DecalPlanes, MAX_DECAL_PLANES, loadDecalImage, type LoadDecalImage } from './decal';
+import { EFFECT_CLASSES, Effects } from './effects';
 import { setClothingBodyColor } from '../character/clothing';
 import { localImagePaths, surfaceFaceAxes } from './worldGui';
 import { attachMaterialTiling, materialTiling, refreshMeshTiling, TILING_FACE_ATTRIBUTE, TILING_MODE, tilingModeForShape, tilingUvScale, type TilingMode } from './tiling';
@@ -688,10 +689,11 @@ const NON_RENDERED_KNOWN = new Set([
   'SpecialMesh', 'BlockMesh', 'CylinderMesh', 'BillboardGui', 'SurfaceGui', 'ClickDetector',
   'BodyColors', 'Shirt', 'Pants', 'ShirtGraphic', 'CharacterMesh',
   'PointLight', 'SpotLight', 'SurfaceLight',
+  'ParticleEmitter', 'Beam', 'Trail',
 ]);
 const CUT_LIST_NON_RENDERED = new Set([
-  'WeldConstraint', 'Weld', 'Motor6D', 'HingeConstraint', 'ParticleEmitter', 'Beam',
-  'Trail', 'Fire', 'Smoke', 'Sparkles',
+  'WeldConstraint', 'Weld', 'Motor6D', 'HingeConstraint',
+  'Fire', 'Smoke', 'Sparkles',
 ]);
 
 /**
@@ -3226,6 +3228,9 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       continue;
     }
 
+    // Efek (ADR-0049) dihitung registry Effects sesudah objects
+    // lengkap (jangkar/attachment harus ter-resolve dulu).
+    if (EFFECT_CLASSES.has(inst.className)) continue;
     // Everything else: counted, never silent.
     count(inst, 'nonRendered');
     if (CUT_LIST_NON_RENDERED.has(inst.className)) {
@@ -3615,6 +3620,33 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     if (warning) avatarAssets.faces.get(inst.id)?.setFaceDecalPresent(false);
     warnDecal(warning);
   }
+  // Efek visual (ADR-0049): registry terpisah, bucket build-time;
+  // texture lokal yang gagal dimuat menurunkan rendered->fallback.
+  const effectBuckets = new Map<string, 'rendered' | 'fallback' | 'nonRendered'>();
+  const effects = new Effects(
+    objectsById, urls,
+    (url) => (options.loadDecalImage ?? loadDecalImage)(
+      url, new AbortController().signal),
+    options.qualityTier ?? 'standard',
+    (id, bucket, warning) => {
+      const inst = bundle.instances.find((i) => i.id === id);
+      const previous = effectBuckets.get(id);
+      if (!inst || !previous || previous === bucket) return;
+      report[previous]--;
+      report.byClass[inst.className]![previous]--;
+      count(inst, bucket);
+      effectBuckets.set(id, bucket);
+      warn(warning.code, id, warning.message);
+      report.drawCallsApprox = countDrawCalls(scene);
+    });
+  scene.userData.effects = effects;
+  scene.add(effects.group);
+  for (const [id, result] of effects.seedAll(bundle.instances)) {
+    const inst = bundle.instances.find((i) => i.id === id)!;
+    effectBuckets.set(id, result.bucket);
+    count(inst, result.bucket);
+    if (result.warning) warn(result.warning.code, id, result.warning.message);
+  }
   report.drawCallsApprox = countDrawCalls(scene);
   const initialReady = Promise.all(meshJobs);
 
@@ -3699,6 +3731,7 @@ export function disposeScene(root: THREE.Object3D): void {
   for (const group of rigs) { rigOf(group)!.dispose(); group.removeFromParent(); }
   for (const texture of garmentTextures) disposeAvatarTexture(texture);
   (root.userData.decals as DecalPlanes | undefined)?.dispose();
+  (root.userData.effects as Effects | undefined)?.dispose();
   (root.userData.skyEnvironment as SkyEnvironment | undefined)?.dispose();
   delete root.userData.runtimeNpcs;
   const batchContext = root.userData.batchContext as BatchContext | undefined;
@@ -3762,6 +3795,7 @@ export function applyShadowTier(scene: THREE.Scene, tier: QualityTier): void {
     if (!(obj instanceof THREE.Mesh)) return;
     if (obj.userData.transparentMerged || obj.userData.contactShadow) return;
     if (obj.parent?.name === '__sky' || obj.parent?.name === '__decalPlanes'
+      || obj.parent?.name === '__effects'
       || obj.parent?.name === '__worldGui' || obj.name.startsWith('__studio_')) return;
     let casterClass = obj.userData.shadowCasterClass as ShadowCasterClass | undefined;
     if (!casterClass) {
@@ -3785,6 +3819,7 @@ export function applyShadowTier(scene: THREE.Scene, tier: QualityTier): void {
     obj.castShadow = shadowCasterAllowed(casterClass, tier);
   });
   syncLocalLightShadows(scene);
+  (scene.userData.effects as Effects | undefined)?.setTier(tier);
 }
 
 /**
@@ -5080,8 +5115,10 @@ export function applyDirtyToScene(
           }
         }
       }
-      // Attachment/lampu hanya punya state registry, tidak punya mesh.
-      if (entry.className === 'Attachment' || localLightKind(entry.className)) {
+      // Attachment/lampu/efek hanya punya state registry, tidak
+      // punya mesh generik (efek diterapkan registry di akhir batch).
+      if (entry.className === 'Attachment' || localLightKind(entry.className)
+        || EFFECT_CLASSES.has(entry.className)) {
         applied++;
         continue;
       }
@@ -5814,5 +5851,7 @@ export function applyDirtyToScene(
       if (applied === 0) applied++;
     } else if (syncShadows) syncLocalLightShadows(scene);
     decals?.syncValidity();
+    // Efek sesudah transform part final batch ini (ADR-0049).
+    (scene.userData.effects as Effects | undefined)?.applyDirty(entries);
     return applied;
   }

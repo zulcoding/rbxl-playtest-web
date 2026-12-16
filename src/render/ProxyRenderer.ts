@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import type { PlaytestBundle } from '../bundle/validateBundle';
+import type { Effects, EffectsStats } from './effects';
 import { animateSceneCharacters, applyDirtyToScene, applyShadowTier, buildScene, disposeScene, sortTransparentInstances, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
 import type { DirtyEntry, GuiNode, GuiWorldOverride } from '../luau/DataModel';
 import { authoredWorldGuiOptions, localImagePaths, WorldGui } from './worldGui';
@@ -118,6 +119,7 @@ export class ProxyRenderer {
   private lastTime = 0;
   private lastRenderedAt: number | null = null;
   private lastAnimElapsed = 0;
+  private lastEffectsElapsed = 0;
   private frames = 0;
   private elapsed = 0;
   private fpsEma = 0;
@@ -990,6 +992,12 @@ export class ProxyRenderer {
     return applied;
   }
 
+  /** Statistik efek visual untuk capture/proof (ADR-0049). */
+  effectsStats(): EffectsStats | null {
+    const effects = this.scene?.userData.effects as Effects | undefined;
+    return effects ? effects.stats() : null;
+  }
+
   /** Statistik refresh shadow statis (bukti/benchmark ADR-0043). */
   shadowRefreshStats(): { refreshes: number; skips: number; pending: boolean; reason: string } {
     return {
@@ -1036,6 +1044,22 @@ export class ProxyRenderer {
     if (animDt > 0 && animateSceneCharacters(this.scene, Math.min(animDt, 0.25))) {
       this.shadowRefresh.invalidate('npc');
     }
+    // Efek visual (ADR-0049): capture beku maju sekali deterministik;
+    // pengukuran FPS hanya render (dt 0); gameplay fixed-step.
+    const effects = this.scene.userData.effects as Effects | undefined;
+    if (effects) {
+      const daylight = lighting?.config.daylight;
+      effects.daylightScale = daylight === undefined
+        ? 1 : Math.min(1, Math.max(0.15, daylight));
+      if (this.captureFrozen || this.proofFrozen) {
+        effects.advanceCapture(this.camera);
+      } else if (this.measuring) {
+        effects.update(0, this.camera);
+      } else {
+        effects.update(this.elapsed - this.lastEffectsElapsed, this.camera);
+      }
+    }
+    this.lastEffectsElapsed = this.elapsed;
     if (this.camera.position.distanceToSquared(this.lastCullCameraPos) > 25) {
       this.lastCullCameraPos.copy(this.camera.position);
       const culled = updateDistanceCulling(this.distanceCullHandles, this.camera.position);

@@ -27,6 +27,7 @@ export const CREATABLE_CLASSES = [
   'Folder', 'SpawnLocation', 'ProximityPrompt', 'Script',
   'LocalScript', 'ModuleScript', 'RemoteEvent', 'TextLabel',
   'TextButton', 'Frame', 'PointLight', 'SpotLight', 'SurfaceLight', 'Humanoid',
+  'Attachment', 'ParticleEmitter', 'Beam', 'Trail',
 ] as const;
 
 const clone = <T>(value: T): T => structuredClone(value);
@@ -77,6 +78,89 @@ function defaultProperties(className: string): Record<string, unknown> {
       };
     case 'Humanoid':
       return { WalkSpeed: 16, JumpHeight: 7.2, Health: 100, MaxHealth: 100 };
+    case 'Attachment':
+      return {
+        CFrame: {
+          $type: 'CFrame',
+          value: { position: [0, 0, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+        },
+      };
+    // Efek (ADR-0049): default terlihat; Beam/Trail butuh
+    // Attachment0/Attachment1 diisi sebelum tampil.
+    case 'ParticleEmitter':
+      return {
+        Enabled: true, Rate: 20,
+        Lifetime: { $type: 'NumberRange', value: { min: 1, max: 2 } },
+        Speed: { $type: 'NumberRange', value: { min: 3, max: 5 } },
+        SpreadAngle: { $type: 'Vector2', value: [30, 30] },
+        Texture: 'rbxasset://textures/particles/sparkles_main.dds',
+        Color: {
+          $type: 'ColorSequence',
+          value: [
+            [0, [1, 0.85, 0.3]],
+            [1, [1, 0.4, 0.1]],
+          ],
+        },
+        Size: {
+          $type: 'NumberSequence',
+          value: [
+            [0, 0.6, 0],
+            [1, 0.1, 0],
+          ],
+        },
+        Transparency: {
+          $type: 'NumberSequence',
+          value: [
+            [0, 0.1, 0],
+            [1, 1, 0],
+          ],
+        },
+      };
+    case 'Beam':
+      return {
+        Enabled: true, Attachment0: null, Attachment1: null,
+        Width0: 0.5, Width1: 0.5, FaceCamera: true,
+        Color: {
+          $type: 'ColorSequence',
+          value: [
+            [0, [0.3, 0.8, 1]],
+            [1, [0.6, 0.4, 1]],
+          ],
+        },
+        Transparency: {
+          $type: 'NumberSequence',
+          value: [
+            [0, 0.25, 0],
+            [1, 0.25, 0],
+          ],
+        },
+      };
+    case 'Trail':
+      return {
+        Enabled: true, Attachment0: null, Attachment1: null,
+        Lifetime: 1, MinLength: 0.1, FaceCamera: false,
+        Color: {
+          $type: 'ColorSequence',
+          value: [
+            [0, [1, 0.6, 0.2]],
+            [1, [1, 0.2, 0.2]],
+          ],
+        },
+        Transparency: {
+          $type: 'NumberSequence',
+          value: [
+            [0, 0.2, 0],
+            [1, 1, 0],
+          ],
+        },
+        WidthScale: {
+          $type: 'NumberSequence',
+          value: [
+            [0, 1, 0],
+            [1, 0, 0],
+          ],
+        },
+      };
     default:
       return {};
   }

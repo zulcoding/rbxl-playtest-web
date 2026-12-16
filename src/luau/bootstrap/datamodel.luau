@@ -93,6 +93,7 @@ local CLASS_PARENT = {
 	BindableFunction = "Instance",
 	Beam = "Instance",
 	ParticleEmitter = "Instance",
+	Trail = "Instance",
 	ProximityPrompt = "Instance",
 	ValueBase = "Instance",
 	IntValue = "ValueBase",
@@ -198,7 +199,7 @@ for _, name in {
 	"Camera", "Attachment", "Decal", "Texture",
 	"Shirt", "Pants", "ShirtGraphic", "BodyColors", "Accessory", "Script", "LocalScript",
 	"ModuleScript", "RemoteEvent", "RemoteFunction", "ProximityPrompt",
-	"BindableEvent", "BindableFunction", "Beam", "ParticleEmitter",
+	"BindableEvent", "BindableFunction", "Beam", "ParticleEmitter", "Trail",
 	"CanvasGroup", "UIGradient", "UIScale",
 	"IntValue", "NumberValue", "StringValue", "BoolValue", "ObjectValue",
 	"Color3Value", "Vector3Value", "CFrameValue", "BrickColorValue",
@@ -309,6 +310,15 @@ local ENUM_SUBSET = {
 	StartCorner = { TopLeft = 0, TopRight = 1, BottomLeft = 2, BottomRight = 3 },
 	ProximityPromptExclusivity = { OnePerButton = 0, OneGlobally = 1, AlwaysShow = 2 },
 	ProximityPromptStyle = { Default = 0, Custom = 1 },
+	-- Enum efek (ADR-0049; nilai terverifikasi Lune Instance.new).
+	ParticleEmitterShape = { Box = 0, Sphere = 1, Cylinder = 2, Disc = 3 },
+	ParticleEmitterShapeStyle = { Volume = 0, Surface = 1 },
+	ParticleEmitterShapeInOut = { Outward = 0, Inward = 1, InAndOut = 2 },
+	TextureMode = { Stretch = 0, Wrap = 1, Static = 2 },
+	ParticleFlipbookLayout = { None = 0, Grid2x2 = 1, Grid4x4 = 2,
+		Grid8x8 = 3, Custom = 4 },
+	ParticleFlipbookMode = { Loop = 0, OneShot = 1, PingPong = 2,
+		Random = 3 },
 	HumanoidStateType = { FallingDown = 0, Ragdoll = 1, GettingUp = 2,
 		Jumping = 3, Swimming = 4, Freefall = 5, Flying = 6, Landed = 7,
 		Running = 8, RunningNoPhysics = 10, StrafingNoPhysics = 11,
@@ -1390,28 +1400,53 @@ local PROPERTY_SCHEMA = {
 		TeamColor = P("BrickColor", TV("BrickColor", 194)),
 		AutoAssignable = P("boolean", true),
 	},
-	-- T11: class kosmetik audit Desa. Color/Transparency/Size
-	-- sequence bertipe "any" toleran (ColorSequence/NumberSequence/
-	-- Color3) — snapshot GUI meng-encode ketiganya, DomHud render
-	-- gradient; Beam/ParticleEmitter visual Tier 2 (tidak dirender).
+	-- Efek visual (ADR-0049, slice12): dirender host dari dirty
+	-- per properti. Default terverifikasi Lune Instance.new
+	-- (LightInfluence 0, Transparency Beam/Trail 0,5, Texture
+	-- partikel sparkles bawaan). Sequence bertipe "any" toleran.
 	Beam = {
 		Attachment0 = P("Ref", nil),
 		Attachment1 = P("Ref", nil),
 		Width0 = P("number", 1),
 		Width1 = P("number", 1),
 		Color = P("any", WHITE_COLOR_SEQUENCE),
-		Transparency = P("any", ZERO_NUMBER_SEQUENCE),
+		Transparency = P("any", TV("NumberSequence",
+			{ { 0, 0.5, 0 }, { 1, 0.5, 0 } })),
 		FaceCamera = P("boolean", false),
 		Enabled = P("boolean", true),
 		Texture = P("string", ""),
 		TextureLength = P("number", 1),
 		TextureSpeed = P("number", 1),
+		TextureMode = P("Enum",
+			TV("Enum", { enum = "TextureMode", name = "Stretch" })),
 		Segments = P("number", 10),
 		CurveSize0 = P("number", 0),
 		CurveSize1 = P("number", 0),
 		LightEmission = P("number", 0),
-		LightInfluence = P("number", 1),
+		LightInfluence = P("number", 0),
 		ZOffset = P("number", 0),
+		Brightness = P("number", 1),
+	},
+	Trail = {
+		Attachment0 = P("Ref", nil),
+		Attachment1 = P("Ref", nil),
+		Lifetime = P("number", 2),
+		MinLength = P("number", 0.1),
+		MaxLength = P("number", 0),
+		Color = P("any", WHITE_COLOR_SEQUENCE),
+		Transparency = P("any", TV("NumberSequence",
+			{ { 0, 0.5, 0 }, { 1, 0.5, 0 } })),
+		WidthScale = P("any", TV("NumberSequence",
+			{ { 0, 1, 0 }, { 1, 1, 0 } })),
+		FaceCamera = P("boolean", false),
+		Enabled = P("boolean", true),
+		Texture = P("string", ""),
+		TextureLength = P("number", 1),
+		TextureMode = P("Enum",
+			TV("Enum", { enum = "TextureMode", name = "Stretch" })),
+		LightEmission = P("number", 0),
+		LightInfluence = P("number", 0),
+		Brightness = P("number", 1),
 	},
 	ParticleEmitter = {
 		Rate = P("number", 20),
@@ -1420,10 +1455,12 @@ local PROPERTY_SCHEMA = {
 		Speed = P("NumberRange", TV("NumberRange", { min = 5, max = 5 })),
 		SpreadAngle = P("Vector2", TV("Vector2", { 0, 0 })),
 		Enabled = P("boolean", true),
-		Texture = P("string", ""),
+		Texture = P("string",
+			"rbxasset://textures/particles/sparkles_main.dds"),
 		Color = P("any", WHITE_COLOR_SEQUENCE),
 		Size = P("any", TV("NumberSequence",
 			{ { 0, 1, 0 }, { 1, 1, 0 } })),
+		Squash = P("any", ZERO_NUMBER_SEQUENCE),
 		Transparency = P("any", ZERO_NUMBER_SEQUENCE),
 		Rotation = P("NumberRange",
 			TV("NumberRange", { min = 0, max = 0 })),
@@ -1433,11 +1470,25 @@ local PROPERTY_SCHEMA = {
 		Drag = P("number", 0),
 		LockedToPart = P("boolean", false),
 		LightEmission = P("number", 0),
-		LightInfluence = P("number", 1),
+		LightInfluence = P("number", 0),
 		ZOffset = P("number", 0),
 		VelocityInheritance = P("number", 0),
 		EmissionDirection = P("Enum",
 			TV("Enum", { enum = "NormalId", name = "Top" })),
+		Shape = P("Enum", TV("Enum",
+			{ enum = "ParticleEmitterShape", name = "Box" })),
+		ShapeStyle = P("Enum", TV("Enum",
+			{ enum = "ParticleEmitterShapeStyle", name = "Volume" })),
+		ShapeInOut = P("Enum", TV("Enum",
+			{ enum = "ParticleEmitterShapeInOut", name = "Outward" })),
+		ShapePartial = P("number", 1),
+		TimeScale = P("number", 1),
+		FlipbookLayout = P("Enum", TV("Enum",
+			{ enum = "ParticleFlipbookLayout", name = "None" })),
+		FlipbookMode = P("Enum", TV("Enum",
+			{ enum = "ParticleFlipbookMode", name = "Loop" })),
+		FlipbookStartRandom = P("boolean", false),
+		WindAffectsDrag = P("boolean", false),
 	},
 	UIGradient = {
 		Color = P("any", WHITE_COLOR_SEQUENCE),
@@ -1896,6 +1947,22 @@ local DIRTY_KEYS = {
 	-- per-property dari daftar `changed`, jadi Parent/Destroyed
 	-- harus tercatat sebagai key, bukan entry tanpa key.
 	Parent = true, Destroyed = true, Name = true,
+	-- Efek visual (ADR-0049): key hanya ada di skema efek, jadi
+	-- aman berbagi tabel dengan part/lampu (set di kelas lain
+	-- ditolak skema sebelum markDirty).
+	Texture = true, LightEmission = true, LightInfluence = true,
+	ZOffset = true, Rate = true, Lifetime = true, Speed = true,
+	SpreadAngle = true, Acceleration = true, Drag = true,
+	LockedToPart = true, VelocityInheritance = true,
+	EmissionDirection = true, Shape = true, ShapeStyle = true,
+	ShapeInOut = true, ShapePartial = true, Squash = true,
+	Rotation = true, RotSpeed = true, TimeScale = true,
+	FlipbookLayout = true, Attachment0 = true, Attachment1 = true,
+	Width0 = true, Width1 = true, CurveSize0 = true,
+	CurveSize1 = true, Segments = true, TextureLength = true,
+	TextureSpeed = true, TextureMode = true, FaceCamera = true,
+	MinLength = true, MaxLength = true, WidthScale = true,
+	Emit = true,
 }
 -- key opsional: Position/CFrame menandai positionChanged eksplisit
 -- pada entry ter-coalesce (Dot PR#8 B1) — mutasi visual saja
@@ -1959,6 +2026,10 @@ local function markDirty(record, key)
 		-- pindah keluar Workspace harus sampai ke host, kalau tidak
 		-- registry lampu memakai ancestry basi dan lampu di
 		-- subtree-nya tetap menyala di storage.
+	elseif record.className == "ParticleEmitter"
+		or record.className == "Beam" or record.className == "Trail" then
+		-- Efek hidup host (ADR-0049): semua prop visual + Emit.
+		if key ~= nil and not DIRTY_KEYS[key] then return end
 	elseif record.className == "Lighting" or record.className == "Sky"
 		or record.className == "Atmosphere" then
 		-- Lingkungan hidup host (ADR-0043): hanya prop visual yang
@@ -2110,13 +2181,17 @@ local function setPropertyValue(record, key, value)
 			"property di luar kontrak Tier 1 (API-CONTRACT)"
 		)
 	end
-	-- Nilai lampu non-finite tidak boleh merusak satu flush JSON
-	-- (dirty maupun replikasi). Sudut finite dibatasi di renderer.
-	if (key == "Angle" or key == "Brightness" or key == "Range")
-		and (record.className == "PointLight" or record.className == "SpotLight"
-			or record.className == "SurfaceLight")
-		and type(value) == "number"
-		and (value ~= value or value == math.huge or value == -math.huge) then
+	-- Nilai lampu/efek non-finite tidak boleh merusak satu flush
+	-- JSON (dirty maupun replikasi). Nilai finite dibatasi renderer.
+	if type(value) == "number"
+		and (value ~= value or value == math.huge or value == -math.huge)
+		and ((key == "Angle" or key == "Brightness" or key == "Range")
+			and (record.className == "PointLight"
+				or record.className == "SpotLight"
+				or record.className == "SurfaceLight")
+			or (record.className == "ParticleEmitter"
+				or record.className == "Beam"
+				or record.className == "Trail")) then
 		error(`{record.className}.{key}: angka harus finite`, 3)
 	end
 	local old = getPropertyValue(record, key)
@@ -3947,11 +4022,24 @@ local CLASS_METHODS = {
 		end,
 	},
 	ParticleEmitter = {
-		Emit = function(self, _count)
+		-- Emit nyata (ADR-0049): burst diantrekan ke dirty host;
+		-- beberapa Emit satu frame terakumulasi, cap renderer.
+		Emit = function(self, count)
 			local record = assertRecord(self, "ParticleEmitter:Emit")
-			logTier2Once(`ParticleEmitter:Emit:{record.id}`,
-				"ParticleEmitter:Emit",
-				"stub Tier 2, partikel tidak dirender")
+			if record.destroyed then
+				error("ParticleEmitter:Emit: instance is destroyed", 2)
+			end
+			local n = count == nil and 1 or count
+			if type(n) ~= "number" or n ~= n or n == math.huge
+				or n == -math.huge then
+				error("ParticleEmitter:Emit: count harus angka finite", 2)
+			end
+			n = math.clamp(math.floor(n), 0, 10000)
+			if n > 0 then
+				record._emitQueue = math.min(
+					(record._emitQueue or 0) + n, 10000)
+				markDirty(record, "Emit")
+			end
 		end,
 	},
 	Tool = {
@@ -6129,6 +6217,122 @@ local function isInWorkspace(record)
 end
 
 local function drainDirtyJson()
+	-- Spesifikasi efek datar untuk dirty host (ADR-0049).
+	-- Di dalam drain: main chunk bootstrap di batas 200 local
+	-- Luau, local top-level baru membuat chunk gagal compile.
+	local function encodeEffectProps(record)
+		-- Efek hidup host (ADR-0049): spesifikasi datar;
+		-- renderer merge per key dari `changed`.
+		local function colorSeq(key)
+			local value = getPropertyValue(record, key)
+			local data = type(value) == "table"
+				and typedData[value] or nil
+			if data ~= nil and data.kind == "Color3" then
+				return jsonArray({ jsonArray(
+					{ 0, data.r, data.g, data.b }) })
+			end
+			local out = {}
+			if data ~= nil and data.kind == "ColorSequence" then
+				for _, keypoint in data.keypoints do
+					local kp = typedData[keypoint]
+					local c = typedData[kp.value]
+					table.insert(out, jsonArray(
+						{ kp.time, c.r, c.g, c.b }))
+				end
+			end
+			return jsonArray(out)
+		end
+		local function numberSeq(key)
+			local value = getPropertyValue(record, key)
+			if type(value) == "number" then
+				return jsonArray({ jsonArray({ 0, value, 0 }) })
+			end
+			local data = type(value) == "table"
+				and typedData[value] or nil
+			local out = {}
+			if data ~= nil and data.kind == "NumberSequence" then
+				for _, keypoint in data.keypoints do
+					local kp = typedData[keypoint]
+					table.insert(out, jsonArray(
+						{ kp.time, kp.value, kp.envelope or 0 }))
+				end
+			end
+			return jsonArray(out)
+		end
+		local function rangeOf(key)
+			local data = typedData[getPropertyValue(record, key)]
+			return jsonArray({ data.min, data.max })
+		end
+		local function enumName(key)
+			return typedData[getPropertyValue(record, key)].name
+		end
+		local fx = {
+			enabled = getPropertyValue(record, "Enabled"),
+			texture = getPropertyValue(record, "Texture"),
+			colorSeq = colorSeq("Color"),
+			transparencySeq = numberSeq("Transparency"),
+			lightEmission = getPropertyValue(record, "LightEmission"),
+			lightInfluence = getPropertyValue(record, "LightInfluence"),
+		}
+		if record.className == "ParticleEmitter" then
+			local spread = typedData[
+				getPropertyValue(record, "SpreadAngle")]
+			local accel = typedData[
+				getPropertyValue(record, "Acceleration")]
+			fx.rate = getPropertyValue(record, "Rate")
+			fx.lifetime = rangeOf("Lifetime")
+			fx.speed = rangeOf("Speed")
+			fx.spreadAngle = jsonArray({ spread.x, spread.y })
+			fx.acceleration = jsonArray({ accel.x, accel.y, accel.z })
+			fx.drag = getPropertyValue(record, "Drag")
+			fx.lockedToPart = getPropertyValue(record, "LockedToPart")
+			fx.velocityInheritance = getPropertyValue(
+				record, "VelocityInheritance")
+			fx.emissionDirection = enumName("EmissionDirection")
+			fx.shape = enumName("Shape")
+			fx.shapeStyle = enumName("ShapeStyle")
+			fx.shapeInOut = enumName("ShapeInOut")
+			fx.shapePartial = getPropertyValue(record, "ShapePartial")
+			fx.sizeSeq = numberSeq("Size")
+			fx.squashSeq = numberSeq("Squash")
+			fx.rotation = rangeOf("Rotation")
+			fx.rotSpeed = rangeOf("RotSpeed")
+			fx.zOffset = getPropertyValue(record, "ZOffset")
+			fx.timeScale = getPropertyValue(record, "TimeScale")
+			fx.flipbookLayout = enumName("FlipbookLayout")
+			if record._emitQueue ~= nil and record._emitQueue > 0 then
+				fx.emitCount = record._emitQueue
+				record._emitQueue = 0
+			end
+		else
+			for _, pair in { { "Attachment0", "attachment0Id" },
+				{ "Attachment1", "attachment1Id" } } do
+				local ref = getPropertyValue(record, pair[1])
+				local target = type(ref) == "table"
+					and proxyToRecord[ref] or nil
+				if target ~= nil then fx[pair[2]] = target.id end
+			end
+			fx.textureLength = getPropertyValue(record, "TextureLength")
+			fx.textureMode = enumName("TextureMode")
+			fx.faceCamera = getPropertyValue(record, "FaceCamera")
+			fx.brightness = getPropertyValue(record, "Brightness")
+			if record.className == "Beam" then
+				fx.width0 = getPropertyValue(record, "Width0")
+				fx.width1 = getPropertyValue(record, "Width1")
+				fx.curveSize0 = getPropertyValue(record, "CurveSize0")
+				fx.curveSize1 = getPropertyValue(record, "CurveSize1")
+				fx.segments = getPropertyValue(record, "Segments")
+				fx.textureSpeed = getPropertyValue(record, "TextureSpeed")
+				fx.zOffset = getPropertyValue(record, "ZOffset")
+			else
+				fx.trailLifetime = getPropertyValue(record, "Lifetime")
+				fx.minLength = getPropertyValue(record, "MinLength")
+				fx.maxLength = getPropertyValue(record, "MaxLength")
+				fx.widthScaleSeq = numberSeq("WidthScale")
+			end
+		end
+		return fx
+	end
 	local entries = {}
 	for _, record in dirtyOrder do
 		local props = {}
@@ -6204,6 +6408,10 @@ local function drainDirtyJson()
 					"StudsPerTileU", "StudsPerTileV", "OffsetStudsU", "OffsetStudsV" } do
 					props[key] = getPropertyValue(record, key)
 				end
+			elseif record.className == "ParticleEmitter"
+				or record.className == "Beam"
+				or record.className == "Trail" then
+				props.Effect = encodeEffectProps(record)
 			elseif record.className == "Lighting" then
 				-- Lingkungan hidup host (ADR-0043).
 				for _, key in { "ClockTime", "Brightness", "FogStart",

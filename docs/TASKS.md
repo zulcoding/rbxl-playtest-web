@@ -200,6 +200,23 @@ wajib ada di body PR.
 
 ## Lanjutan fidelitas
 
+### Slice12 — ParticleEmitter/Beam/Trail (ADR-0049)
+
+- **Efek visual**: registry renderer dengan jangkar
+  part/attachment/PrimaryPart, simulasi partikel fixed-step RNG
+  deterministik, capture maju sekali 1,5 detik, Beam Bezier,
+  riwayat Trail dari gerak dirty/simulasi, cap per tier, dan
+  dirty lifecycle per properti. `Emit()` nyata dan tidak dobel
+  replikasi.
+- **Bukti**: 10 tes `particles-beams` termasuk end-to-end Luau,
+  exporter Lune kasus G, round-trip save-back Rojo+Lune, dan
+  `npm run proof:particles-beams` 7/7 assertion piksel dengan
+  kontrol Enabled=false per efek. Benchmark SwiftShader median
+  2,0 FPS (render saja, bukan GPU asli).
+- **Belum diverifikasi**: paritas Studio PC, FPS GPU asli,
+  flipbook, texture cloud, efek attachment karakter player.
+  Fire/Smoke/Sparkles tetap cut-list.
+
 ### Slice11 — SpotLight/SurfaceLight dan rig NPC runtime (ADR-0048)
 
 - **Lampu lokal**: tes Luau/renderer mencakup dirty per properti,

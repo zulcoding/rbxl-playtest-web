@@ -78,6 +78,61 @@ export interface RemoteMessage {
   invokeId: string;
 }
 
+/**
+ * Spesifikasi efek runtime (ADR-0049): ParticleEmitter/Beam/Trail
+ * ter-encode datar dari Luau. Sequence warna = [time,r,g,b][];
+ * sequence angka = [time,value,envelope][]. Field absen pada entry
+ * yang `changed`-nya memuat key Ref berarti Ref di-set nil.
+ */
+export interface EffectDirtyProps {
+  enabled?: boolean;
+  texture?: string;
+  colorSeq?: [number, number, number, number][];
+  transparencySeq?: [number, number, number][];
+  lightEmission?: number;
+  lightInfluence?: number;
+  zOffset?: number;
+  brightness?: number;
+  // ParticleEmitter
+  rate?: number;
+  lifetime?: [number, number];
+  speed?: [number, number];
+  spreadAngle?: [number, number];
+  acceleration?: [number, number, number];
+  drag?: number;
+  lockedToPart?: boolean;
+  velocityInheritance?: number;
+  emissionDirection?: string;
+  shape?: string;
+  shapeStyle?: string;
+  shapeInOut?: string;
+  shapePartial?: number;
+  sizeSeq?: [number, number, number][];
+  squashSeq?: [number, number, number][];
+  rotation?: [number, number];
+  rotSpeed?: [number, number];
+  timeScale?: number;
+  flipbookLayout?: string;
+  /** Jumlah Emit() terakumulasi sejak drain terakhir (bukan properti). */
+  emitCount?: number;
+  // Beam / Trail
+  attachment0Id?: string;
+  attachment1Id?: string;
+  width0?: number;
+  width1?: number;
+  curveSize0?: number;
+  curveSize1?: number;
+  segments?: number;
+  textureLength?: number;
+  textureSpeed?: number;
+  textureMode?: string;
+  faceCamera?: boolean;
+  trailLifetime?: number;
+  minLength?: number;
+  maxLength?: number;
+  widthScaleSeq?: [number, number, number][];
+}
+
 /** Satu entri dirty queue world bridge (mutasi Luau ter-coalesce). */
 export interface DirtyEntry {
   id: string;
@@ -176,6 +231,8 @@ export interface DirtyEntry {
     InFocusRadius?: number;
     NearIntensity?: number;
     Spread?: number;
+    /** ParticleEmitter/Beam/Trail runtime (ADR-0049). */
+    Effect?: EffectDirtyProps;
     ShirtTemplate?: string;
     PantsTemplate?: string;
     Graphic?: string;

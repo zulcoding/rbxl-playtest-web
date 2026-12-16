@@ -5,8 +5,89 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- ParticleEmitter, Beam, dan Trail runtime (slice12, ADR-0049):
+  exporter membawa properti penuh tiga kelas (keluar cut-list),
+  datamodel Luau menambah Trail + skema/enum efek dengan default
+  terverifikasi Lune dan `Emit()` nyata, renderer registry efek
+  dengan jangkar part/attachment/PrimaryPart, simulasi partikel
+  fixed-step RNG deterministik per emitter, capture maju sekali
+  1,5 detik, ribbon Beam Bezier dan riwayat Trail, cap per tier
+  kualitas, dirty lifecycle per properti, Studio create
+  Attachment/efek, dan save-back sequence Rojo. Texture bawaan
+  memakai sprite prosedural, texture kustom tanpa aset lokal dan
+  flipbook menjadi fallback ber-warning; Fire/Smoke/Sparkles tetap
+  tidak dirender. Bukti: 16 tes baru termasuk end-to-end Luau,
+  exporter Lune kasus G, round-trip Rojo+Lune, dan
+  `npm run proof:particles-beams` 7/7 assertion piksel
+  (SwiftShader, bukan GPU asli).
+
 ### Fixed
 
+- Riwayat Trail menyambung gap jangkar invalid (Dot PR #79
+  loop4, 89/100, P2, ADR-0049): strip Trail kini terikat
+  identitas binding kedua endpoint (rantai parent Attachment0/1
+  menuju part akhir + part akhir/`PrimaryPart`). Binding hilang
+  — Ref nil/hilang, endpoint atau Trail keluar Workspace,
+  `PrimaryPart` di storage, `Enabled=false` — atau berubah —
+  ganti Ref, attachment pindah part, ganti `PrimaryPart` —
+  mereset riwayat dan mengosongkan `drawRange`, jadi reattach
+  jauh (termasuk binding identik yang kembali) memulai strip
+  segar dari satu titik dan gerak berikutnya hanya menggambar
+  vertex di lokasi baru, tanpa segmen jembatan ke lokasi lama.
+  Teleport sah dengan binding yang sama tidak pernah invalid
+  tetap mempertahankan riwayat sebagai segmen panjang; kalah
+  cap ribbon juga bukan gap binding. Rekonsiliasi berjalan di
+  dirty sync dan langkah simulasi. Regresi: 1 tes baru di
+  `test/particles-beams.test.ts` (16 tes; vertex + `drawRange`
+  sesudah reattach/gerak baru untuk Ref hilang, ganti endpoint,
+  disable, Trail keluar Workspace, attachment pindah part,
+  `PrimaryPart` storage, dan ganti `PrimaryPart`, plus teleport
+  binding sama), full suite 43 file / 896 tes
+  PASS, build produksi PASS.
+- Jangkar `PrimaryPart` di luar Workspace tetap ter-resolve
+  (Dot PR #79 loop3, 89/100, P2, ADR-0049): resolver efek kini
+  memvalidasi part akhir jangkar benar-benar descendant
+  Workspace, bukan hanya rantai parent efek/attachment — lompatan
+  Model → `PrimaryPart` ke part di storage (handle scene tetap
+  ada) tidak lagi menjadi jangkar ParticleEmitter maupun
+  Attachment Beam/Trail. Selama `PrimaryPart` di storage emitter
+  tidak spawn dan `Emit` batch yang sama ditolak, Beam/Trail
+  sembunyi, accounting authored `nonRendered` +
+  `effect-no-anchor`/`effect-no-attachment`; `PrimaryPart` yang
+  sama kembali ke Workspace menghidupkan lagi dengan sampel
+  `VelocityInheritance` ter-reset (binding terputus selama di
+  storage), jadi kecepatan lama dan lompatan keluar/masuk tidak
+  diwarisi. Regresi: 1 tes baru di
+  `test/particles-beams.test.ts` (15 tes; authored storage +
+  runtime keluar/kembali part yang sama), full suite 43 file /
+  895 tes PASS, build produksi PASS.
+- Sampel `VelocityInheritance` basi sesudah reattach jangkar
+  (Dot PR #79 loop2, 89/100, P2, ADR-0049): sampel kecepatan
+  jangkar kini terikat identitas binding (rantai parent menuju
+  part akhir + part akhir/`PrimaryPart`); binding hilang atau
+  berubah — pindah langsung antar attachment/part, jangkar hilang
+  lalu reattach, attachment pindah part, ganti `PrimaryPart` —
+  mereset kecepatan warisan ke nol dan menjadikan posisi jangkar
+  baru baseline sampel sebelum burst `Emit` batch yang sama,
+  sehingga partikel di jangkar diam tidak lagi mewarisi kecepatan
+  jangkar lama atau lompatan posisi reattach. Regresi: 1 tes baru
+  di `test/particles-beams.test.ts` (14 tes; empat jalur reattach,
+  posisi partikel `Emit` tetap di jangkar diam), full suite 43
+  file / 894 tes PASS, build produksi PASS.
+- Tiga P2 efek visual (Dot PR #79, 82/100, ADR-0049): texture
+  async kini berguard generasi per efek — hasil basi (diganti, id
+  sama diminta ulang, atau tiba sesudah Destroy) dibuang saat
+  tiba, texture terpasang yang terganti dibuang tepat sekali, dan
+  kegagalan basi tidak menurunkan bucket; toggle `LockedToPart`
+  mengonversi posisi+kecepatan partikel hidup antara ruang dunia
+  dan lokal jangkar dua arah tanpa lompatan di jangkar terotasi;
+  sampling Trail memakai displacement endpoint terbesar, bukan
+  midpoint, sehingga rotasi di tempat 90 derajat tersampling dan
+  tetap kedaluwarsa menurut `Lifetime`. Regresi: 3 tes baru di
+  `test/particles-beams.test.ts` (13 tes), full suite 43 file /
+  893 tes PASS, build produksi PASS.
 - Rig NPC runtime beku setelah anchor di-Destroy (Dot PR#78,
   89/100, P2, ADR-0048): `Torso`/`UpperTorso` yang hancur dulu
   hanya melepas mesh anchor, tetapi pose rig tidak lagi punya
