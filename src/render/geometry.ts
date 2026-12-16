@@ -39,6 +39,36 @@ function safeSize(size: THREE.Vector3): THREE.Vector3 {
   );
 }
 
+type UvTri = [number, number][];
+
+/**
+ * Segitiga non-indexed dengan UV face-local 0..1 per muka.
+ * UV lama proyeksi XZ runtuh pada muka vertikal wedge: muka
+ * belakang (+Z) v konstan dan sisi (±X) u konstan, sehingga
+ * pola material meregang vertikal/horizontal tanpa repeat
+ * (Dot PR#64 P2). Sumbu UV tiap muka dipilih searah tepi muka
+ * dan tiling.ts memasangkan ekstensi metrik muka yang sama
+ * (termasuk panjang lereng hipotenusa), jadi pola isometrik
+ * pada jalur opaque instanced, merged transparan, dan promosi.
+ */
+function faceUvGeometry(
+  v: Record<string, number[]>,
+  tris: string[][],
+  uvTris: UvTri[],
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  tris.forEach((tri, t) => {
+    for (const key of tri) positions.push(...v[key]!);
+    for (const uv of uvTris[t]!) uvs.push(...uv);
+  });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.computeVertexNormals(); // non-indexed => flat face normals
+  return geo;
+}
+
 export function wedgeGeometry(size: THREE.Vector3): THREE.BufferGeometry {
   const s = safeSize(size);
   const x = s.x / 2, y = s.y / 2, z = s.z / 2;
@@ -47,66 +77,42 @@ export function wedgeGeometry(size: THREE.Vector3): THREE.BufferGeometry {
     bfl: [-x, -y, -z], bfr: [x, -y, -z], // bottom front (-Z) left/right
     bbl: [-x, -y, z], bbr: [x, -y, z],   // bottom back (+Z)
     tbl: [-x, y, z], tbr: [x, y, z],     // top back edge
-  } as const;
+  };
   // Non-indexed triangles with explicit winding (CCW from outside).
-  const tris: (keyof typeof v)[][] = [
-    // bottom, normal -Y
-    ['bfl', 'bfr', 'bbr'], ['bfl', 'bbr', 'bbl'],
-    // back, normal +Z
-    ['bbl', 'bbr', 'tbr'], ['bbl', 'tbr', 'tbl'],
-    // slope: from front-bottom edge up to top-back edge, normal -Z/+Y
-    ['bfl', 'tbl', 'tbr'], ['bfl', 'tbr', 'bfr'],
-    // left side (-X) triangle
-    ['bfl', 'bbl', 'tbl'],
-    // right side (+X) triangle
-    ['bfr', 'tbr', 'bbr'],
-  ];
-  const positions: number[] = [];
-  for (const tri of tris) {
-    for (const key of tri) positions.push(...v[key]);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  // UV planar XZ 0..1 (V12 atlas pola per-instance).
-  const uvs: number[] = [];
-  for (let i = 0; i < positions.length; i += 3) {
-    uvs.push(positions[i]! / s.x + 0.5, positions[i + 2]! / s.z + 0.5);
-  }
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.computeVertexNormals(); // non-indexed => flat face normals
-  return geo;
-}
-
-
-function trisGeometry(v: Record<string, number[]>, tris: string[][]): THREE.BufferGeometry {
-  const positions: number[] = [];
-  for (const tri of tris) for (const k of tri) positions.push(...v[k]!);
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  const xs = positions.filter((_, i) => i % 3 === 0);
-  const zs = positions.filter((_, i) => i % 3 === 2);
-  const minX = Math.min(...xs), maxX = Math.max(...xs);
-  const minZ = Math.min(...zs), maxZ = Math.max(...zs);
-  const uvs: number[] = [];
-  for (let i = 0; i < positions.length; i += 3) {
-    uvs.push(
-      (positions[i]! - minX) / Math.max(maxX - minX, EPS),
-      (positions[i + 2]! - minZ) / Math.max(maxZ - minZ, EPS));
-  }
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.computeVertexNormals();
-  return geo;
+  // UV face-local: bawah (x,z), belakang (x,y), lereng (x, sepanjang
+  // lereng), sisi (z,y).
+  return faceUvGeometry(v, [
+    ['bfl', 'bfr', 'bbr'], ['bfl', 'bbr', 'bbl'], // bottom, -Y
+    ['bbl', 'bbr', 'tbr'], ['bbl', 'tbr', 'tbl'], // back, +Z
+    ['bfl', 'tbl', 'tbr'], ['bfl', 'tbr', 'bfr'], // slope, -Z/+Y
+    ['bfl', 'bbl', 'tbl'],                        // left side, -X
+    ['bfr', 'tbr', 'bbr'],                        // right side, +X
+  ], [
+    [[0, 0], [1, 0], [1, 1]], [[0, 0], [1, 1], [0, 1]],
+    [[0, 0], [1, 0], [1, 1]], [[0, 0], [1, 1], [0, 1]],
+    [[0, 0], [0, 1], [1, 1]], [[0, 0], [1, 1], [1, 0]],
+    [[0, 0], [1, 0], [1, 1]],
+    [[0, 0], [1, 1], [1, 0]],
+  ]);
 }
 
 export function cornerWedgeGeometry(size: THREE.Vector3): THREE.BufferGeometry {
-  const s = safeSize(size); const x=s.x/2,y=s.y/2,z=s.z/2;
-  const v={bfl:[-x,-y,-z],bfr:[x,-y,-z],bbl:[-x,-y,z],bbr:[x,-y,z],apex:[x,y,-z]};
-  return trisGeometry(v,[
-    ['bfl','bfr','bbr'],['bfl','bbr','bbl'],       // bottom -Y
-    ['bfl','apex','bfr'],                           // front -Z vertical
-    ['bfr','apex','bbr'],                           // right +X vertical
-    ['bfl','bbl','apex'],                           // slope to -X
-    ['bbl','bbr','apex'],                           // slope to +Z
+  const s = safeSize(size); const x = s.x / 2, y = s.y / 2, z = s.z / 2;
+  const v = { bfl: [-x, -y, -z], bfr: [x, -y, -z], bbl: [-x, -y, z], bbr: [x, -y, z], apex: [x, y, -z] };
+  // UV face-local: bawah (x,z), depan (x,y), kanan (z,y),
+  // lereng -X (z, hipotenusa XY), lereng +Z (x, hipotenusa YZ).
+  return faceUvGeometry(v, [
+    ['bfl', 'bfr', 'bbr'], ['bfl', 'bbr', 'bbl'], // bottom -Y
+    ['bfl', 'apex', 'bfr'],                       // front -Z vertical
+    ['bfr', 'apex', 'bbr'],                       // right +X vertical
+    ['bfl', 'bbl', 'apex'],                       // slope to -X
+    ['bbl', 'bbr', 'apex'],                       // slope to +Z
+  ], [
+    [[0, 0], [1, 0], [1, 1]], [[0, 0], [1, 1], [0, 1]],
+    [[0, 0], [1, 1], [1, 0]],
+    [[0, 0], [0, 1], [1, 0]],
+    [[0, 0], [1, 0], [0, 1]],
+    [[0, 0], [1, 0], [1, 1]],
   ]);
 }
 

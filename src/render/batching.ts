@@ -214,7 +214,7 @@ function createBatchMaterial(
         }`);
   };
   material.customProgramCacheKey = () =>
-    vertexColors ? 'roplay-batch-v12-merged' : 'roplay-batch-v12';
+    vertexColors ? 'roplay-batch-v12-merged' : 'roplay-batch-v12-tiling2';
 
   return {
     material,

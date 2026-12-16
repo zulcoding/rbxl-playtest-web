@@ -9,20 +9,47 @@ export const MATERIAL_STUDS_PER_TILE: Record<string, number> = {
   CeramicTiles: 4, ClayRoofTiles: 4, RoofShingles: 4, Leather: 4, Plaster: 8, Rubber: 4,
 };
 
-export type TilingMode = 'box' | 'planarXZ' | 'cylinder';
-export const TILING_MODE = { box: 0, planarXZ: 1, cylinder: 2 } as const;
+export type TilingMode = 'box' | 'wedge' | 'cornerWedge' | 'cylinder';
+export const TILING_MODE = { box: 0, wedge: 1, cornerWedge: 2, cylinder: 3 } as const;
 export function tilingModeForShape(shape: string): TilingMode {
-  return shape === 'Wedge' || shape === 'CornerWedge' ? 'planarXZ' : shape === 'Cylinder' ? 'cylinder' : 'box';
+  return shape === 'Wedge' ? 'wedge'
+    : shape === 'CornerWedge' ? 'cornerWedge'
+    : shape === 'Cylinder' ? 'cylinder' : 'box';
 }
 
 type XYZ = { x: number; y: number; z: number };
+// Komponen normal muka datar persis 0; muka lereng wedge selalu
+// bertanda campuran. Epsilon kecil membedakan keduanya tanpa
+// bergantung aspek rasio (normal template unit maupun geometri
+// exact-Size hasil promosi memakai tanda yang sama).
+const FACE_EPS = 0.0001;
+
+/**
+ * Ekstensi metrik (stud) dua sumbu UV face-local satu muka.
+ * Wedge/corner wedge TIDAK memakai proyeksi XZ: muka belakang
+ * dan sisi vertikal memakai tinggi Y, lereng memakai panjang
+ * hipotenusanya, sesuai UV face-local di geometry.ts
+ * (Dot PR#64 P2: wedge tinggi sebelumnya meregang vertikal).
+ */
 export function tilingUvScale(size: XYZ, studsPerTile: number, normal: XYZ, mode: TilingMode): [number, number] {
   if (studsPerTile <= 0) return [1, 1];
   const x = Math.abs(size.x), y = Math.abs(size.y), z = Math.abs(size.z);
-  const nx = Math.abs(normal.x), ny = Math.abs(normal.y), nz = Math.abs(normal.z);
-  const [u, v] = mode === 'planarXZ' ? [x, z]
-    : mode === 'cylinder' ? (nx > 0.9 ? [y, z] : [Math.PI * Math.min(y, z), x])
-    : nx >= ny && nx >= nz ? [z, y] : ny >= nz ? [x, z] : [x, y];
+  const { x: nx, y: ny, z: nz } = normal;
+  const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
+  const dominant: [number, number] =
+    ax >= ay && ax >= az ? [z, y] : ay >= az ? [x, z] : [x, y];
+  const [u, v] =
+    mode === 'wedge'
+      ? ny > FACE_EPS && nz < -FACE_EPS && ax < FACE_EPS
+        ? [x, Math.hypot(y, z)] : dominant
+    : mode === 'cornerWedge'
+      ? nx < -FACE_EPS && ny > FACE_EPS && az < FACE_EPS
+        ? [z, Math.hypot(x, y)]
+        : ny > FACE_EPS && nz > FACE_EPS && ax < FACE_EPS
+          ? [x, Math.hypot(y, z)] : dominant
+    : mode === 'cylinder'
+      ? ax > 0.9 ? [y, z] : [Math.PI * Math.min(y, z), x]
+    : dominant;
   return [Math.max(1, u / studsPerTile), Math.max(1, v / studsPerTile)];
 }
 
@@ -30,13 +57,23 @@ export const TILING_GLSL = `
 vec2 roplayTilingScale(vec3 size, float spt, float mode, vec3 n) {
   if (spt <= 0.0) return vec2(1.0);
   size = abs(size);
-  n = abs(n);
-  vec2 dims;
-  if (mode == 1.0) dims = size.xz;
-  else if (mode == 2.0) dims = n.x > 0.9 ? size.yz : vec2(PI * min(size.y, size.z), size.x);
-  else if (n.x >= n.y && n.x >= n.z) dims = size.zy;
-  else if (n.y >= n.z) dims = size.xz;
-  else dims = size.xy;
+  vec3 a = abs(n);
+  vec2 dims = a.x >= a.y && a.x >= a.z ? size.zy
+    : a.y >= a.z ? size.xz : size.xy;
+  if (mode == 1.0) {
+    // Wedge slope: normal +Y/-Z, v sepanjang hipotenusa YZ.
+    if (n.y > 0.0001 && n.z < -0.0001 && a.x < 0.0001)
+      dims = vec2(size.x, length(size.yz));
+  } else if (mode == 2.0) {
+    // CornerWedge slopes: -X/+Y (hipotenusa XY) dan +Y/+Z (YZ).
+    if (n.x < -0.0001 && n.y > 0.0001 && a.z < 0.0001)
+      dims = vec2(size.z, length(size.xy));
+    else if (n.y > 0.0001 && n.z > 0.0001 && a.x < 0.0001)
+      dims = vec2(size.x, length(size.yz));
+  } else if (mode == 3.0) {
+    dims = a.x > 0.9 ? size.yz
+      : vec2(PI * min(size.y, size.z), size.x);
+  }
   return max(vec2(1.0), dims / spt);
 }`;
 
@@ -52,7 +89,7 @@ export function setMaterialTilingSize(material: THREE.Material, size: THREE.Vect
 
 export function attachMaterialTiling(material: THREE.Material, config: TilingState): void {
   material.userData.tiling = { ...config, size: config.size.clone() };
-  material.customProgramCacheKey = () => 'roplay-tiling-v1';
+  material.customProgramCacheKey = () => 'roplay-tiling-v2';
   material.onBeforeCompile = (shader) => {
     const state = materialTiling(material)!;
     shader.uniforms.tilingSize = { value: state.size };

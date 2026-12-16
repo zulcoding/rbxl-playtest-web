@@ -227,7 +227,9 @@ function fillMergedEntryAttributes(
   const params = geometry.getAttribute('instanceBatchParams') as THREE.BufferAttribute;
   const emissive = geometry.getAttribute('instanceBatchEmissive') as THREE.BufferAttribute;
   const pattern = geometry.getAttribute('instanceBatchPattern') as THREE.BufferAttribute;
-  const tiling = geometry.getAttribute('instanceBatchTiling') as THREE.BufferAttribute;
+  // Tanpa atribut vec4 instanceBatchTiling per-vertex: shader
+  // merged hanya membaca batchTilingScale vec2 hasil hitung CPU
+  // di bawah (Dot PR#64 P3; hemat 16 byte/vertex merged).
   const tilingScale = geometry.getAttribute('batchTilingScale') as THREE.BufferAttribute;
   const size = entry.tilingBaseSize.clone().multiply(entry.handle.scale);
   const packed = batch.attributes.tiling.getW(batchIndex);
@@ -236,7 +238,6 @@ function fillMergedEntryAttributes(
   for (let i = 0; i < entry.vertexCount; i++) {
     const at = entry.vertexStart + i;
     colorAttr.setXYZ(at, color.r, color.g, color.b);
-    tiling.setXYZW(at, size.x, size.y, size.z, packed);
     normal.fromArray(entry.templateNormals, i * 3);
     tilingScale.setXY(at, ...tilingUvScale(size, spt, normal, entry.tilingMode));
     params.setXYZW(at,
@@ -259,7 +260,6 @@ function fillMergedEntryAttributes(
   params.needsUpdate = true;
   emissive.needsUpdate = true;
   pattern.needsUpdate = true;
-  tiling.needsUpdate = true;
   tilingScale.needsUpdate = true;
 }
 
@@ -1293,7 +1293,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       new THREE.BufferAttribute(new Float32Array(totalVertices * 3), 3));
     geometry.setAttribute('batchTilingScale', new THREE.BufferAttribute(new Float32Array(totalVertices * 2), 2));
     for (const name of ['instanceBatchParams', 'instanceBatchEmissive',
-      'instanceBatchPattern', 'instanceBatchTiling']) {
+      'instanceBatchPattern']) {
       geometry.setAttribute(name,
         new THREE.BufferAttribute(new Float32Array(totalVertices * 4), 4));
     }
@@ -1667,7 +1667,7 @@ export function sortTransparentInstances(
     const geometry = new THREE.BufferGeometry();
     for (const name of ['position', 'normal', 'uv', 'color',
       'instanceBatchParams', 'instanceBatchEmissive',
-      'instanceBatchPattern', 'instanceBatchTiling', 'batchTilingScale']) {
+      'instanceBatchPattern', 'batchTilingScale']) {
       geometry.setAttribute(name,
         state.mesh.geometry.getAttribute(name));
     }
