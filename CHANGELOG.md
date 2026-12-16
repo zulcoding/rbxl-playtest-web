@@ -232,7 +232,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `list_places`; resolusi eksplisit nama persis menang,
   alias hanya menyelesaikan ke place kanonik bila tidak ada
   entri berbeda bernama itu, dan `get_context` kedua
-  identitas mengembalikan `bundleId` yang sama.
+  identitas mengembalikan `bundleId` yang sama. Fix Dot
+  PR74 loop3: discovery alias pada jalur render
+  (`capture`/`capture_batch`/diagnostics runtime) memakai
+  sub-deadline 25% sisa budget capture dengan 75% sisanya
+  direservasi render dalam deadline total yang sama —
+  health lambat/hang tidak lagi menghabiskan budget sampai
+  render shot pertama/contact sheet kelaparan; entri remote
+  bernama persis alias tetap menang bila health menjawab
+  dalam sub-deadline, jalur non-render tetap deadline penuh.
 - G3 screenshot dilabeli bukti pendukung, gate-nya telemetry
   (Dot PR#57 loop3): judge tidak OCR piksel stamp, mismatch visual
   PNG tidak diklaim terverifikasi mesin.

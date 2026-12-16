@@ -2053,4 +2053,156 @@ describe('RoPlay MCP discovery vs validasi lokal (Dot PR74 P2)', () => {
     expect(ctx.structuredContent.requestedPlace).toBe('City');
     expect(ctx.structuredContent.bundleId).toMatch(/^[a-f0-9]{64}$/);
   });
+
+  // Dot PR74 loop3 P2: discovery alias (cek entri remote
+  // bernama persis) tidak boleh menghabiskan deadline capture
+  // sampai render kelaparan. Sub-deadline discovery menyisakan
+  // mayoritas budget total untuk render; entri remote persis
+  // hanya menang bila health menjawab dalam sub-deadline itu.
+  function stubAliasRender(
+    svc: RoPlayMcpService, renderMs: number,
+    seen: Array<Record<string, unknown>>,
+  ) {
+    Object.assign(svc.pool, {
+      async capture(
+        place: string, record: Record<string, unknown>,
+        _shot: unknown, deadline: number | null,
+      ) {
+        seen.push({
+          place, recordPlace: record.place, bundleId: record.bundleId,
+          remainingMs: deadline === null ? null : deadline - Date.now(),
+        });
+        // Shot pertama render penuh; shot batch berikutnya
+        // cepat (budget-nya memang segar, bukan yang diuji).
+        const ms = seen.length === 1 ? renderMs : 10;
+        await new Promise((r) => { setTimeout(r, ms); });
+        if (deadline !== null && Date.now() >= deadline) {
+          throw new Error('render melewati deadline capture');
+        }
+        return {
+          bytes: WEBP_800x450, coldBootMs: 1, captureMs: ms,
+          overlap: {}, errors: {},
+        };
+      },
+      async contactSheet() { return WEBP_1200x247; },
+    });
+  }
+  const aliasShot = { camera: [0, 5, 30], lookAt: [0, 5, 0] };
+
+  it('capture alias: health lambat tidak menelan budget render', async () => {
+    let bundleFetches = 0;
+    let healthSignal: { aborted: boolean } | undefined;
+    globalThis.fetch = ((url: string, init?: { signal?: never }) => {
+      if (url.includes('/api/health')) {
+        healthSignal = init?.signal;
+        // Menjawab 900ms: di dalam total 1200ms tetapi jauh
+        // melewati sub-deadline discovery alias.
+        return new Promise((resolvePromise) => {
+          setTimeout(() => resolvePromise(new Response(
+            JSON.stringify({ ok: true, places: ['City'] }),
+            { status: 200 })), 900);
+        });
+      }
+      bundleFetches++;
+      return Promise.resolve(new Response(
+        namedJson('City', 'remote-city'), {
+          status: 200, headers: { 'x-bundle-id': 'remote-city' },
+        }));
+    }) as never;
+    const { svc } = aliasService({
+      serverUrl: 'http://bundle-server.invalid',
+      captureTimeoutMs: 1_200,
+    });
+    const seen: Array<Record<string, unknown>> = [];
+    stubAliasRender(svc, 400, seen);
+    const started = Date.now();
+    const result = await svc.callTool('capture', {
+      place: 'City', ...aliasShot,
+    });
+    const elapsed = Date.now() - started;
+    // Alias lokal Harbor yang dirender, gambar benar-benar ada,
+    // dan total tidak diperpanjang melewati budget capture.
+    expect(result.structuredContent.place).toBe('Harbor');
+    const image = result.content.find((c) => c.type === 'image')!;
+    expect(NodeBuffer.from(String(image.data), 'base64').length)
+      .toBe(WEBP_800x450.length);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.recordPlace).toBe('Harbor');
+    // Render mulai dengan mayoritas budget masih tersisa
+    // (reserve), bukan sisa receh sesudah health lambat.
+    expect(seen[0]!.remainingMs as number).toBeGreaterThan(650);
+    expect(elapsed).toBeLessThan(1_200);
+    expect(healthSignal?.aborted).toBe(true);
+    expect(bundleFetches).toBe(0);
+  });
+
+  it('capture alias: remote persis menang bila health menjawab cepat', async () => {
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) {
+        return new Promise((resolvePromise) => {
+          setTimeout(() => resolvePromise(new Response(
+            JSON.stringify({ ok: true, places: ['City'] }),
+            { status: 200 })), 80);
+        });
+      }
+      return Promise.resolve(new Response(
+        namedJson('City', 'remote-city'), {
+          status: 200, headers: { 'x-bundle-id': 'remote-city' },
+        }));
+    }) as never;
+    const { svc } = aliasService({
+      serverUrl: 'http://bundle-server.invalid',
+      captureTimeoutMs: 2_000,
+    });
+    const seen: Array<Record<string, unknown>> = [];
+    stubAliasRender(svc, 50, seen);
+    const result = await svc.callTool('capture', {
+      place: 'City', ...aliasShot,
+    });
+    expect(result.structuredContent.place).toBe('City');
+    expect(seen[0]!.recordPlace).toBe('City');
+    expect(seen[0]!.bundleId).toBe('remote-city');
+    expect(result.content.some((c) => c.type === 'image')).toBe(true);
+  });
+
+  it('capture_batch alias: shot pertama/contact sheet tidak kelaparan', async () => {
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) {
+        return new Promise((resolvePromise) => {
+          setTimeout(() => resolvePromise(new Response(
+            JSON.stringify({ ok: true, places: ['City'] }),
+            { status: 200 })), 900);
+        });
+      }
+      return Promise.resolve(new Response(
+        namedJson('City', 'remote-city'), {
+          status: 200, headers: { 'x-bundle-id': 'remote-city' },
+        }));
+    }) as never;
+    const { svc } = aliasService({
+      serverUrl: 'http://bundle-server.invalid',
+      captureTimeoutMs: 1_200,
+    });
+    const seen: Array<Record<string, unknown>> = [];
+    stubAliasRender(svc, 400, seen);
+    const started = Date.now();
+    const result = await svc.callTool('capture_batch', {
+      place: 'City', shots: [aliasShot, aliasShot],
+    });
+    const elapsed = Date.now() - started;
+    expect(result.structuredContent.place).toBe('Harbor');
+    expect(result.structuredContent.image).toMatchObject({
+      mode: 'contact-sheet', place: 'Harbor',
+    });
+    const image = result.content.find((c) => c.type === 'image')!;
+    expect(NodeBuffer.from(String(image.data), 'base64').length)
+      .toBe(WEBP_1200x247.length);
+    // Shot pertama berbagi budget dengan discovery: reserve
+    // render harus sudah berlaku di shot pertama, bukan hanya
+    // shot berikutnya yang budget-nya segar (deadline null).
+    expect(seen).toHaveLength(2);
+    expect(seen[0]!.remainingMs as number).toBeGreaterThan(650);
+    expect(seen[1]!.remainingMs).toBeNull();
+    expect(elapsed).toBeLessThan(1_200);
+  });
 });

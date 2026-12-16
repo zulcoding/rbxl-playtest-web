@@ -38,6 +38,11 @@ export const IMAGE_CONTRACT_VERSION = 1;
 const IMAGE_MIME_TYPES = ['image/png', 'image/webp', 'image/jpeg'];
 const PLACE_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$/;
 const MAX_BUNDLE_BYTES = 64 * 1024 * 1024;
+// Porsi maksimum sisa budget capture untuk discovery alias
+// (cek entri remote bernama persis alias): sisanya direservasi
+// render supaya health lambat tidak menelan deadline total
+// (Dot PR74 loop3 P2).
+const ALIAS_DISCOVERY_BUDGET_FRACTION = 0.25;
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -1629,6 +1634,38 @@ export class RoPlayMcpService {
     const wantedUsableLocal = wantedLocal
       && wantedLocal.source !== 'source-only'
       && (!wantedLocal.localInvalid || wantedLocal.dirFallbackPlace);
+    // Alias basename usable tanpa entri lokal bernama persis:
+    // discovery remote di sini hanya cek apakah ada entri
+    // berbeda bernama persis alias itu (nama persis menang
+    // atas alias). Untuk jalur render (capture/batch/
+    // diagnostics runtime) cek itu dibatasi sub-deadline
+    // ALIAS_DISCOVERY_BUDGET_FRACTION dari sisa budget total,
+    // sisanya direservasi render — health lambat/hang tidak
+    // lagi menghabiskan deadline capture sampai render
+    // kelaparan, dan total tidak diperpanjang (Dot PR74
+    // loop3 P2). Entri remote persis hanya menang bila health
+    // menjawab dalam sub-deadline; lewat itu alias lokal
+    // dilayani (fallback loadPlace). Jalur non-render tetap
+    // deadline penuh: identitas persis tidak dikorbankan
+    // demi reserve yang tidak dipakai.
+    const wantedAlias = !wantedLocal && options.wantedPlace
+      ? [...places.values()].find(
+        (p) => p.aliases?.includes(options.wantedPlace))
+      : null;
+    const wantedAliasUsable = wantedAlias
+      && wantedAlias.source !== 'source-only'
+      && (!wantedAlias.localInvalid || wantedAlias.dirFallbackPlace);
+    let discoveryDeadline = deadline;
+    if (options.reserveRender && wantedAliasUsable) {
+      const now = Date.now();
+      const totalDeadline = deadline
+        ?? now + this.options.captureTimeoutMs;
+      const remainingMs = totalDeadline - now;
+      discoveryDeadline = remainingMs <= 0
+        ? totalDeadline
+        : now + Math.max(1, Math.floor(
+          remainingMs * ALIAS_DISCOVERY_BUDGET_FRACTION));
+    }
     if (this.options.serverUrl && !options.localOnly
       && !wantedUsableLocal) {
       // Place yang diminta sudah tersedia sebagai bundle
@@ -1646,12 +1683,15 @@ export class RoPlayMcpService {
       // sudah ditemukan (Sol review batch #67-#71 P2).
       let discoveryAttempted = true;
       const health = await this.serverFetchJson(
-        '/api/health', false, deadline).catch((error) => {
+        '/api/health', false, discoveryDeadline).catch((error) => {
         // Timeout selalu diteruskan di sini: bundle lokal
-        // usable sudah melewati discovery di atas, jadi yang
-        // tersisa hanya place remote/source-only yang memang
-        // butuh server — timeout tidak boleh tersamarkan
-        // menjadi error konfigurasi (Sol review loop3 P3).
+        // bernama persis usable sudah melewati discovery di
+        // atas, jadi yang tersisa place remote/source-only
+        // yang memang butuh server (timeout tidak boleh
+        // tersamarkan menjadi error konfigurasi, Sol loop3
+        // P3) dan alias usable yang sub-deadline-nya habis —
+        // loadPlace melayani alias lokal itu dengan reserve
+        // render yang masih utuh (Dot PR74 loop3 P2).
         if (error?.serverTimeout) throw error;
         return null;
       });
@@ -1925,7 +1965,9 @@ export class RoPlayMcpService {
       }
     }
   }
-  async loadPlace(place, deadline = null, prefetchedPlaces = null) {
+  async loadPlace(
+    place, deadline = null, prefetchedPlaces = null, options = {},
+  ) {
     if (typeof place !== 'string' || !PLACE_RE.test(place)
       || place.includes('..')) {
       throw new McpToolError('place tidak valid');
@@ -1933,8 +1975,12 @@ export class RoPlayMcpService {
     let places = prefetchedPlaces;
     if (!places) {
       try {
-        places = await this.configuredPlaces(
-          deadline, { wantedPlace: place });
+        places = await this.configuredPlaces(deadline, {
+          wantedPlace: place,
+          // Jalur render: discovery alias sub-deadline,
+          // reserve render dalam total yang sama.
+          reserveRender: options.reserveRender === true,
+        });
       } catch (error) {
         // Discovery remote hang: identitas lokal persis/alias
         // yang usable tetap dilayani dari enumerasi lokal
@@ -2417,7 +2463,9 @@ export class RoPlayMcpService {
       case 'diagnostics': {
         const args = strictArgs(rawArgs, ['place', 'runtime']);
         const deadline = Date.now() + this.options.captureTimeoutMs;
-        const record = await this.loadPlace(args.place, deadline);
+        const record = await this.loadPlace(
+          args.place, deadline, null,
+          { reserveRender: args.runtime === true });
         const summary = bundleSummary(record.bundle, record.hash);
         const out = {
           place: record.place, bundleHash: record.hash,
@@ -2444,8 +2492,11 @@ export class RoPlayMcpService {
         // Budget capture dimulai SEBELUM loadPlace: health +
         // download bundle server berbagi deadline yang sama
         // dengan cold boot + screenshot (issue #69).
+        // reserveRender: discovery alias sub-deadline supaya
+        // health lambat tidak menelan reserve render.
         const deadline = Date.now() + this.options.captureTimeoutMs;
-        const record = await this.loadPlace(place, deadline);
+        const record = await this.loadPlace(
+          place, deadline, null, { reserveRender: true });
         const shot = this.normalizeShot(record.bundle, options, hiRes ?? false);
         const captured = await this.pool.capture(
           place, record, shot, deadline);
@@ -2498,7 +2549,10 @@ export class RoPlayMcpService {
         }
         const page = clampInt(args.page, 0, 3, 0);
         const deadline = Date.now() + this.options.captureTimeoutMs;
-        const record = await this.loadPlace(args.place, deadline);
+        // reserveRender melindungi shot pertama (yang berbagi
+        // budget ini) + contact sheet sesudahnya.
+        const record = await this.loadPlace(
+          args.place, deadline, null, { reserveRender: true });
         const all = args.shots.map((raw, i) => this.normalizeShot(
           record.bundle, raw, args.hiRes ?? false, i, defaults));
         const pageShots = all.slice(page * 9, page * 9 + 9);

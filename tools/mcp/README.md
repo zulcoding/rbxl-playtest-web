@@ -59,7 +59,14 @@ Basename file eksplisit adalah alias place kanonik
 `list_places`): `get_context` menerima kedua identitas,
 tetapi entri berbeda bernama persis alias itu di
 `--bundle-dir`/bundle server dipertahankan sebagai place
-sendiri dan nama persis menang atas alias.
+sendiri dan nama persis menang atas alias. Pada jalur render
+(`capture`/`capture_batch`/diagnostics runtime), cek
+discovery alias ke bundle server dibatasi sub-deadline 25%
+sisa budget capture dan 75% sisanya direservasi render dalam
+deadline total yang sama: entri remote bernama persis hanya
+menang bila health menjawab dalam sub-deadline itu, health
+lambat/hang melayani alias lokal tanpa menelan budget render
+shot pertama/contact sheet.
 
 Warm tab per place (TTL 15 menit), lock per place,
 deviceScaleFactor=1, shadow off default. Chromium dicari dari
