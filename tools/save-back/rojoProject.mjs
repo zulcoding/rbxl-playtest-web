@@ -112,6 +112,43 @@ export function encodeRojoProperty(value, where) {
         ],
       };
     }
+    case 'ColorSequence': {
+      // Bundle: [{time,color:[r,g,b]}]; default lama: [[time,[r,g,b]]].
+      if (!Array.isArray(value.value) || value.value.length === 0) {
+        fail(`${where} ColorSequence tanpa keypoint`);
+      }
+      return {
+        ColorSequence: {
+          keypoints: value.value.map((kp, i) => {
+            const time = Array.isArray(kp) ? kp[0] : kp?.time;
+            const color = Array.isArray(kp) ? kp[1] : kp?.color;
+            const [t] = finiteNumbers([time], 1, `${where}[${i}].time`);
+            return {
+              time: t,
+              color: finiteNumbers(color, 3, `${where}[${i}].color`),
+            };
+          }),
+        },
+      };
+    }
+    case 'NumberSequence': {
+      // Bundle: [{time,value,envelope}]; default lama: [[t,v,e]].
+      if (!Array.isArray(value.value) || value.value.length === 0) {
+        fail(`${where} NumberSequence tanpa keypoint`);
+      }
+      return {
+        NumberSequence: {
+          keypoints: value.value.map((kp, i) => {
+            const time = Array.isArray(kp) ? kp[0] : kp?.time;
+            const val = Array.isArray(kp) ? kp[1] : kp?.value;
+            const envelope = Array.isArray(kp) ? kp[2] ?? 0 : kp?.envelope ?? 0;
+            const [t, v, e] = finiteNumbers(
+              [time, val, envelope], 3, `${where}[${i}]`);
+            return { time: t, value: v, envelope: e };
+          }),
+        },
+      };
+    }
     default:
       fail(`${where} $type '${value.$type}' tidak didukung save-back`);
   }
@@ -554,6 +591,15 @@ const dCFrameIdentity = () => ({
 const GREY = dColor(0.6392157, 0.63529414, 0.64705884);
 const DARK = dColor(0.105882354, 0.16470589, 0.20784314);
 const WHITE = dColor(1, 1, 1);
+const dColorSeqWhite = () => ({
+  $type: 'ColorSequence',
+  value: [[0, [1, 1, 1]], [1, [1, 1, 1]]],
+});
+const dNumberSeq = (v) => ({
+  $type: 'NumberSequence',
+  value: [[0, v, 0], [1, v, 0]],
+});
+const dRange = (min, max) => ({ $type: 'NumberRange', value: { min, max } });
 
 const BASE_PART_DEFAULTS = {
   Color: GREY, Material: dEnum('Material', 'Plastic'),
@@ -780,6 +826,44 @@ const CLASS_DEFAULTS = {
   },
   SurfaceLight: {
     Enabled: true, Range: 16, Angle: 90, Face: dEnum('NormalId', 'Front'),
+  },
+  // Default efek terverifikasi Lune Instance.new (ADR-0049).
+  ParticleEmitter: {
+    Enabled: true, Rate: 20, Lifetime: dRange(5, 10),
+    Speed: dRange(5, 5), SpreadAngle: dV2(0, 0),
+    Acceleration: dV3(0, 0, 0), Drag: 0, LockedToPart: false,
+    VelocityInheritance: 0,
+    EmissionDirection: dEnum('NormalId', 'Top'),
+    Shape: dEnum('ParticleEmitterShape', 'Box'),
+    ShapeStyle: dEnum('ParticleEmitterShapeStyle', 'Volume'),
+    ShapeInOut: dEnum('ParticleEmitterShapeInOut', 'Outward'),
+    ShapePartial: 1,
+    Texture: 'rbxasset://textures/particles/sparkles_main.dds',
+    Color: dColorSeqWhite(), Size: dNumberSeq(1),
+    Squash: dNumberSeq(0), Transparency: dNumberSeq(0),
+    Rotation: dRange(0, 0), RotSpeed: dRange(0, 0),
+    LightEmission: 0, LightInfluence: 0, ZOffset: 0, TimeScale: 1,
+    FlipbookLayout: dEnum('ParticleFlipbookLayout', 'None'),
+    FlipbookMode: dEnum('ParticleFlipbookMode', 'Loop'),
+    FlipbookStartRandom: false, WindAffectsDrag: false,
+  },
+  Beam: {
+    Enabled: true, Attachment0: dRefNull(), Attachment1: dRefNull(),
+    Width0: 1, Width1: 1, CurveSize0: 0, CurveSize1: 0,
+    Segments: 10, Texture: '', TextureLength: 1, TextureSpeed: 1,
+    TextureMode: dEnum('TextureMode', 'Stretch'),
+    Color: dColorSeqWhite(), Transparency: dNumberSeq(0.5),
+    FaceCamera: false, LightEmission: 0, LightInfluence: 0,
+    ZOffset: 0, Brightness: 1,
+  },
+  Trail: {
+    Enabled: true, Attachment0: dRefNull(), Attachment1: dRefNull(),
+    Lifetime: 2, MinLength: 0.10000000149011612, MaxLength: 0,
+    Texture: '', TextureLength: 1,
+    TextureMode: dEnum('TextureMode', 'Stretch'),
+    Color: dColorSeqWhite(), Transparency: dNumberSeq(0.5),
+    WidthScale: dNumberSeq(1), FaceCamera: false,
+    LightEmission: 0, LightInfluence: 0, Brightness: 1,
   },
   BillboardGui: {
     StudsOffset: dV3(0, 0, 0),

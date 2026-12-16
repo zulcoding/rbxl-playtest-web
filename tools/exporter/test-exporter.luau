@@ -514,6 +514,120 @@ do
 	end
 end
 
+
+-- ------------------------------------------------------------ case G
+-- Efek visual (ADR-0049): properti non-default ParticleEmitter/
+-- Beam/Trail ikut ekspor, Ref Attachment0/1, sequence/range/enum,
+-- dan tidak ada warning cut-list untuk tiga kelas ini.
+do
+	local game, workspace = newPlace()
+	local part = addPart(workspace, "FxPart", "fx-parent")
+	local att0 = roblox.Instance.new("Attachment")
+	att0.Name = "A0"
+	att0.Position = roblox.Vector3.new(0, 2, 0)
+	att0.Parent = part
+	local att1 = roblox.Instance.new("Attachment")
+	att1.Name = "A1"
+	att1.Position = roblox.Vector3.new(6, 2, 0)
+	att1.Parent = part
+	local emitter = roblox.Instance.new("ParticleEmitter")
+	emitter.Name = "Sparks"
+	emitter.Rate = 42
+	emitter.Lifetime = roblox.NumberRange.new(1, 2)
+	emitter.Speed = roblox.NumberRange.new(3, 9)
+	emitter.SpreadAngle = roblox.Vector2.new(30, 45)
+	emitter.Shape = roblox.Enum.ParticleEmitterShape.Sphere
+	emitter.Color = roblox.ColorSequence.new({
+		roblox.ColorSequenceKeypoint.new(0, roblox.Color3.new(1, 0.5, 0)),
+		roblox.ColorSequenceKeypoint.new(1, roblox.Color3.new(1, 0, 0)),
+	})
+	emitter.Size = roblox.NumberSequence.new({
+		roblox.NumberSequenceKeypoint.new(0, 0.8, 0.1),
+		roblox.NumberSequenceKeypoint.new(1, 0.2, 0),
+	})
+	emitter.LightEmission = 1
+	emitter.Parent = att0
+	local beam = roblox.Instance.new("Beam")
+	beam.Name = "FxBeam"
+	beam.Attachment0 = att0
+	beam.Attachment1 = att1
+	beam.Width0 = 0.8
+	beam.Width1 = 0.3
+	beam.CurveSize0 = 4
+	beam.FaceCamera = true
+	beam.TextureMode = roblox.Enum.TextureMode.Wrap
+	beam.Parent = workspace
+	local trail = roblox.Instance.new("Trail")
+	trail.Name = "FxTrail"
+	trail.Attachment0 = att0
+	trail.Attachment1 = att1
+	trail.Lifetime = 3
+	trail.MinLength = 0.5
+	trail.WidthScale = roblox.NumberSequence.new({
+		roblox.NumberSequenceKeypoint.new(0, 1, 0),
+		roblox.NumberSequenceKeypoint.new(1, 0, 0),
+	})
+	trail.Parent = part
+	local orphan = roblox.Instance.new("Beam")
+	orphan.Name = "OrphanBeam"
+	orphan.Parent = workspace
+	local ok, bundle, _, err = exportPlace(game, "effects")
+	check(ok, "G: efek diekspor" .. (if ok then "" else " (stderr: " .. tostring(err) .. ")"))
+	if ok then
+		local map = byId(bundle)
+		local sparks = map["game/workspace/fxpart/a0/sparks"]
+		local sp = (sparks and sparks.properties) or {}
+		check(sparks ~= nil and sparks.className == "ParticleEmitter",
+			"G: kelas + parent ParticleEmitter")
+		check(sp.Rate == 42 and sp.LightEmission == 1, "G: scalar emitter")
+		check(sp.Lifetime ~= nil and sp.Lifetime["$type"] == "NumberRange"
+			and sp.Lifetime.value.min == 1 and sp.Lifetime.value.max == 2,
+			"G: Lifetime NumberRange")
+		check(sp.Shape ~= nil and sp.Shape.value.enum == "ParticleEmitterShape"
+			and sp.Shape.value.name == "Sphere", "G: Shape enum")
+		check(sp.Color ~= nil and sp.Color["$type"] == "ColorSequence"
+			and sp.Color.value[1][1] == 0 and sp.Color.value[1][2][2] == 0.5,
+			"G: Color sequence tuple")
+		check(sp.Size ~= nil and sp.Size["$type"] == "NumberSequence"
+			and math.abs(sp.Size.value[1][2] - 0.8) < 0.001
+			and math.abs(sp.Size.value[1][3] - 0.1) < 0.001,
+			"G: Size sequence + envelope")
+		local fxBeam = map["game/workspace/fxbeam"]
+		local bp = (fxBeam and fxBeam.properties) or {}
+		check(bp.Attachment0 ~= nil and bp.Attachment0["$type"] == "Ref"
+			and bp.Attachment0.value == "game/workspace/fxpart/a0",
+			"G: Beam Attachment0 Ref")
+		check(bp.Attachment1 ~= nil
+			and bp.Attachment1.value == "game/workspace/fxpart/a1",
+			"G: Beam Attachment1 Ref")
+		check(math.abs(bp.Width0 - 0.8) < 0.001 and bp.FaceCamera == true
+			and bp.TextureMode.value.name == "Wrap", "G: scalar/enum beam")
+		local fxTrail = map["game/workspace/fxpart/fxtrail"]
+		local tp = (fxTrail and fxTrail.properties) or {}
+		check(tp.Lifetime == 3 and tp.MinLength == 0.5
+			and tp.WidthScale.value[2][2] == 0, "G: Trail scalar + WidthScale")
+		check(tp.Attachment0 ~= nil
+			and tp.Attachment0.value == "game/workspace/fxpart/a0",
+			"G: Trail Attachment0 Ref")
+		local orphanBeam = map["game/workspace/orphanbeam"]
+		local op = (orphanBeam and orphanBeam.properties) or {}
+		-- Ref nil = default: exporter non-default-only menghilangkannya
+		-- (renderer/save-back memakai default nil).
+		check(op.Attachment0 == nil,
+			"G: Attachment0 nil default dihilangkan")
+		local cutWarned = false
+		for _, warning in bundle.warnings or {} do
+			if warning.code == "unsupported-class"
+				and (string.find(warning.message, "ParticleEmitter")
+					or string.find(warning.message, "Beam")
+					or string.find(warning.message, "Trail")) then
+				cutWarned = true
+			end
+		end
+		check(not cutWarned, "G: tanpa warning cut-list efek")
+	end
+end
+
 -- Combined fixture for CI shape coverage: id collision + marker
 -- attributes in one bundle (schema + TS validator run in CI).
 if fixturePath ~= nil then

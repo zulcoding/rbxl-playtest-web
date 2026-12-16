@@ -164,6 +164,29 @@ local function decodeValue(value, where: string)
 		return roblox.NumberRange.new(v.min, v.max)
 	elseif kind == "Rect" then
 		return roblox.Rect.new(v.min[1], v.min[2], v.max[1], v.max[2])
+	elseif kind == "ColorSequence" then
+		local keypoints = {}
+		for _, kp in v do
+			-- Format bundle kanonis tuple [time, [r, g, b]].
+			local time = if type(kp[1]) == "number" then kp[1] else kp.time
+			local color = kp[2] or kp.color
+			table.insert(keypoints, roblox.ColorSequenceKeypoint.new(
+				time, roblox.Color3.new(color[1], color[2], color[3])))
+		end
+		return roblox.ColorSequence.new(keypoints)
+	elseif kind == "NumberSequence" then
+		local keypoints = {}
+		for _, kp in v do
+			-- Format bundle kanonis tuple [time, value, envelope].
+			if type(kp[1]) == "number" then
+				table.insert(keypoints, roblox.NumberSequenceKeypoint.new(
+					kp[1], kp[2], kp[3] or 0))
+			else
+				table.insert(keypoints, roblox.NumberSequenceKeypoint.new(
+					kp.time, kp.value, kp.envelope or 0))
+			end
+		end
+		return roblox.NumberSequence.new(keypoints)
 	elseif kind == "Ref" then
 		if v == nil then
 			return nil

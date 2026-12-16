@@ -1222,6 +1222,7 @@ try {
       fogRange: renderer.fogState,
       aerialLabels: hud.aerialReport(),
       decal: renderer.decalStats(),
+      effects: renderer.effectsStats(),
       avatarRig: renderer.avatarRigInfo(),
       playerRigType: renderer.avatarRigInfo()?.rigType ?? report.playerRigType,
     };

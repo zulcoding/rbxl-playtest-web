@@ -535,10 +535,12 @@ describe('T11 stub kosmetik + class baru', () => {
     expect(telemetry.filter((e) => e.tier === 3)).toEqual([]);
     expect(telemetry.map((e) => e.api)).toEqual(
       expect.arrayContaining([
-        'Sound:Play', 'Sound:Stop', 'ParticleEmitter:Emit',
-        'Humanoid:UnequipTools',
+        'Sound:Play', 'Sound:Stop', 'Humanoid:UnequipTools',
       ]),
     );
+    // Emit nyata sejak ADR-0049: bukan lagi stub Tier 2.
+    expect(telemetry.map((e) => e.api))
+      .not.toContain('ParticleEmitter:Emit');
     // LocalTransparencyModifier masuk dirty queue untuk renderer host.
     const dirty = await ctx.drainDirty();
     const partEntry = dirty.find((e) => e.changed.includes('LocalTransparencyModifier'));

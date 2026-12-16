@@ -23,7 +23,7 @@ Telemetry selama E2E Desa hanya:
 | Gap | Dampak | Catatan |
 |---|---|---|
 | Smooth Terrain voxel tidak dirender, tidak jadi collider, Raycast mengecualikan Terrain | Tanah/bukit terrain asli tidak terlihat; ground Desa dari Part tetap ada | Cut list v1; proxy hanya bila bundle membawa heights |
-| ParticleEmitter/Beam/Trail/Fire/Smoke tidak dirender (schema + Emit stub tier2) | Efek visual hilang | Script tidak error |
+| Fire/Smoke tidak dirender (ParticleEmitter/Beam/Trail dirender sejak slice12, ADR-0049) | Sebagian efek visual hilang | Script tidak error |
 | Sound tidak bunyi (Play stub tier2, IsLoaded=false) | Audio hilang | `safePlay` Desa memang mengecek IsLoaded |
 | Lighting/Atmosphere/Sky/PointLight proxy kasar | Nuansa cahaya beda | Sky gradient + fog + 1 sun shadow |
 | Material proxy flat per Material enum, tanpa tekstur | Permukaan polos | Aset cloud tidak di-fetch (cut list) |

@@ -402,7 +402,7 @@ describe('buildScene counting + warnings (fixture)', () => {
     expect(r.rendered + r.fallback + r.nonRendered).toBe(r.total);
     expect(r.total).toBe(bundle.instances.length);
     expect(r.localMeshesLoaded).toBe(1);
-    expect([r.rendered, r.fallback, r.nonRendered]).toEqual([14, 1, 11]); // V3 CornerWedge rendered
+    expect([r.rendered, r.fallback, r.nonRendered]).toEqual([15, 1, 10]); // V3 CornerWedge + ParticleEmitter rendered (ADR-0049)
     expect(r.byClass.MeshPart).toEqual({ rendered: 1, fallback: 1, nonRendered: 0 });
     expect(r.shapesUsed).toContain('MeshPart(local)');
     expect(r.materialsUsed.length).toBeGreaterThanOrEqual(5);
@@ -413,7 +413,7 @@ describe('buildScene counting + warnings (fixture)', () => {
     expect(codes).not.toContain('cornerwedge-fallback');
     expect(codes).toContain('mesh-placeholder');
     expect(codes).toContain('terrain-proxy');
-    expect(codes).toContain('unsupported-class'); // WeldConstraint + ParticleEmitter
+    expect(codes).toContain('unsupported-class'); // WeldConstraint (ParticleEmitter dirender ADR-0049)
     // Explicit CFrames: parts are NOT stacked at origin. Instanced
     // parts live in objectsById as handles (not scene children, T11).
     const names = new Map<string, THREE.Vector3>();
@@ -432,7 +432,7 @@ describe('buildScene counting + warnings (fixture)', () => {
     await built.ready;
     const r = built.report;
     expect(r.total).toBe(26);
-    expect([r.rendered, r.fallback, r.nonRendered]).toEqual([13, 2, 11]);
+    expect([r.rendered, r.fallback, r.nonRendered]).toEqual([14, 2, 10]);
     expect(r.localMeshesLoaded).toBe(0);
     expect(r.byClass.MeshPart).toEqual({ rendered: 0, fallback: 2, nonRendered: 0 });
     expect(r.shapesUsed).not.toContain('MeshPart(local)');

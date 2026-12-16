@@ -5,6 +5,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- ParticleEmitter, Beam, dan Trail runtime (slice12, ADR-0049):
+  exporter membawa properti penuh tiga kelas (keluar cut-list),
+  datamodel Luau menambah Trail + skema/enum efek dengan default
+  terverifikasi Lune dan `Emit()` nyata, renderer registry efek
+  dengan jangkar part/attachment/PrimaryPart, simulasi partikel
+  fixed-step RNG deterministik per emitter, capture maju sekali
+  1,5 detik, ribbon Beam Bezier dan riwayat Trail, cap per tier
+  kualitas, dirty lifecycle per properti, Studio create
+  Attachment/efek, dan save-back sequence Rojo. Texture bawaan
+  memakai sprite prosedural, texture kustom tanpa aset lokal dan
+  flipbook menjadi fallback ber-warning; Fire/Smoke/Sparkles tetap
+  tidak dirender. Bukti: 10 tes baru termasuk end-to-end Luau,
+  exporter Lune kasus G, round-trip Rojo+Lune, dan
+  `npm run proof:particles-beams` 7/7 assertion piksel
+  (SwiftShader, bukan GPU asli).
+
 ### Fixed
 
 - Rig NPC runtime beku setelah anchor di-Destroy (Dot PR#78,
