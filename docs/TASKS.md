@@ -197,3 +197,20 @@ wajib ada di body PR.
 - **Gate**: edit-build-lihat < 15 detik terukur; skenario T11 yang
   sama lolos di Studio PC tanpa modifikasi manual; reset tidak
   menyisakan state bocor antar-run.
+
+## Lanjutan fidelitas
+
+### Slice11 — SpotLight/SurfaceLight dan rig NPC runtime (ADR-0048)
+
+- **Lampu lokal**: tes Luau/renderer mencakup dirty per properti,
+  arah Face/Angle, cap bersama PointLight dan shadow bertier.
+  Exporter Lune dan round-trip Rojo/Lune menguji properti lampu
+  terarah. `npm run proof:lights-npc` memeriksa pencahayaan dan
+  bayangan lewat kontrol piksel pada fixture malam.
+- **NPC runtime**: tes membuat R6 dengan `Instance.new` dan R15
+  lewat `Clone`; masing-masing menuntaskan tiga waypoint `MoveTo`,
+  tanpa proxy anggota dobel dan dengan pose jalan lalu idle. NPC
+  di fixture piksel adalah authored; coverage runtime berasal
+  dari tes Luau → WorldBridge → scene. Accessory baru masih proxy.
+- **Belum diverifikasi**: paritas Studio PC dan FPS GPU asli.
+  Benchmark proof menggunakan SwiftShader.

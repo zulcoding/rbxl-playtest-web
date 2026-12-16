@@ -86,6 +86,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Lampu terarah dan rig NPC runtime (ADR-0048, slice11):
+  `SpotLight`/`SurfaceLight` authored dan runtime hidup lewat dirty
+  per properti, dengan arah `Face`, `Angle`, serta cap 12 aktif
+  lintas jenis bersama `PointLight`. `Shadows` pada ketiga kelas
+  mengikuti cap low/standard/desktop 0/2/4 dan `GlobalShadows`.
+  SurfaceLight adalah kerucut lebar, bukan emitor area. Studio lokal
+  bisa membuat/mengedit kedua lampu terarah; round-trip Rojo/Lune
+  teruji. NPC `Instance.new`/`Clone` dengan set R6/R15 lengkap
+  mendapat rig jalan/idle tanpa proxy anggota dobel, termasuk saat
+  `MoveTo` (tetap garis lurus). Accessory baru pada NPC runtime
+  belum menempel. Bukti: tes lifecycle dan waypoint, exporter Lune,
+  serta `npm run proof:lights-npc` (piksel termasuk bayangan dan
+  benchmark SwiftShader; bukan paritas Studio PC atau FPS GPU asli).
 - Terrain voxel heights + water (ADR-0047, slice10): exporter
   Lune kini men-decode SmoothGrid Terrain (RLE chunk 32^3,
   occupancy + shoreline water) menjadi `terrainProxy`

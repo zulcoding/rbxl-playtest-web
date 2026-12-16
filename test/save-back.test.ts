@@ -383,6 +383,43 @@ describe('S4 bundle avatar typed (Dot PR65)', () => {
   );
 });
 
+const lightParent = 'game/workspace/coinpad';
+const normalFace = (name: string) => ({ $type: 'Enum', value: { enum: 'NormalId', name } });
+const lightClasses = ['SpotLight', 'SurfaceLight'] as const;
+
+describe('S4 round-trip lampu terarah', () => {
+  it.each(lightClasses)('%s: default boleh tidak diekspor, non-default wajib utuh', (className) => {
+    const expected = spike();
+    const defaults = { Range: 16, Angle: 90, Face: normalFace('Front'), Shadows: false,
+      Enabled: true, Brightness: 1, Color: { $type: 'Color3', value: [1, 1, 1] } };
+    expected.instances.push({ id: `${lightParent}/lamp`, name: 'Lamp', className, parentId: lightParent, properties: defaults });
+    const omitted = structuredClone(expected);
+    delete omitted.instances.at(-1)!.properties;
+    const defaultResult = compareBundles(expected, omitted);
+    expect(defaultResult.errors).toEqual([]);
+    for (const key of Object.keys(defaults)) expect(defaultResult.warnings.join()).toContain(`${key} hilang`);
+    expected.instances.at(-1)!.properties = { Range: 8, Angle: 35, Face: normalFace('Bottom'), Shadows: true, Enabled: false };
+    const nonDefaultResult = compareBundles(expected, omitted);
+    for (const key of ['Range', 'Angle', 'Face', 'Shadows', 'Enabled']) {
+      expect(nonDefaultResult.errors.join()).toContain(`${key} hilang`);
+    }
+  });
+
+  it.skipIf(!hasTools)('Rojo + Lune menjaga properti non-default SpotLight dan SurfaceLight', async () => {
+    const bundle = spike();
+    for (const [i, className] of lightClasses.entries()) {
+      bundle.instances.push({
+        id: `${lightParent}/${className.toLowerCase()}`, name: className, className, parentId: lightParent,
+        properties: { Range: i + 21, Angle: i + 34, Face: normalFace(i === 0 ? 'Right' : 'Bottom'), Shadows: true,
+          Enabled: false, Brightness: 2.5, Color: { $type: 'Color3', value: [0.25, 0.5, 0.75] } },
+      });
+    }
+    const { report } = await exportBundle(bundle, { format: 'rbxl', rojoPath, lunePath });
+    expect(report.errors).toEqual([]);
+    expect(report.instances).toBe(bundle.instances.length);
+  }, 60_000);
+});
+
 describe('S4 pipeline Rojo+Lune asli', () => {
   it.skipIf(!hasTools)(
     'edit -> export .rbxl -> reimpor terverifikasi, Rojo_* bersih',

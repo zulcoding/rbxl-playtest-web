@@ -65,6 +65,21 @@ describe('S1 studio edit model (issue #21)', () => {
     expect(() => model.createInstance('DataStoreService')).toThrow();
   });
 
+  it.each(['SpotLight', 'SurfaceLight'])('Explorer membuat %s dengan properti yang bisa diedit', (className) => {
+    const model = new StudioEditModel(bundle());
+    const id = model.createInstance(className, COIN);
+    const defaults = model.byId(id)?.properties;
+    expect(defaults).toMatchObject({ Angle: 90, Range: 16, Shadows: false, Enabled: true, Brightness: 1,
+      Color: { $type: 'Color3', value: [1, 1, 1] }, Face: { $type: 'Enum', value: { enum: 'NormalId', name: 'Front' } } });
+    expect(model.setProperty(id, 'Face', parsePropertyInput(defaults?.Face, 'Bottom'))).toBe(true);
+    expect(model.setProperty(id, 'Angle', parsePropertyInput(defaults?.Angle, '45'))).toBe(true);
+    expect(model.setProperty(id, 'Shadows', parsePropertyInput(defaults?.Shadows, 'true'))).toBe(true);
+    expect(model.playBundle().instances.find((inst) => inst.id === id)?.properties).toMatchObject({
+      Angle: 45, Shadows: true, Face: { $type: 'Enum', value: { enum: 'NormalId', name: 'Bottom' } },
+    });
+    expect(validateBundleSemantics(model.bundle)).toEqual([]);
+  });
+
   it('duplikat: id unik, Ref internal remap, Ref luar tetap asli', () => {
     const model = new StudioEditModel(bundle());
     const copyId = model.duplicateInstance(SIGN)!;

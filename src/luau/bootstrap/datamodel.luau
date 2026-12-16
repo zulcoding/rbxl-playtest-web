@@ -1260,7 +1260,7 @@ local PROPERTY_SCHEMA = {
 	SpotLight = {
 		Color = P("Color3", TV("Color3", { 1, 1, 1 })),
 		Brightness = P("number", 1),
-		Range = P("number", 8),
+		Range = P("number", 16),
 		Enabled = P("boolean", true),
 		Shadows = P("boolean", false),
 		Angle = P("number", 90),
@@ -1269,7 +1269,7 @@ local PROPERTY_SCHEMA = {
 	SurfaceLight = {
 		Color = P("Color3", TV("Color3", { 1, 1, 1 })),
 		Brightness = P("number", 1),
-		Range = P("number", 8),
+		Range = P("number", 16),
 		Enabled = P("boolean", true),
 		Shadows = P("boolean", false),
 		Angle = P("number", 90),
@@ -1887,10 +1887,10 @@ local DIRTY_KEYS = {
 	-- memfilternya di sini).
 	CanCollide = true, CanTouch = true, CanQuery = true,
 	WalkSpeed = true, JumpHeight = true, Health = true, RigType = true,
-	-- PointLight runtime (V11 fix Dot PR49): host registry lampu
-	-- mengikuti create/update/reparent/destroy dari dirty queue.
+	-- Registry lampu mengikuti create/update/reparent/destroy.
 	Brightness = true, Range = true, Enabled = true,
-	-- Model.PrimaryPart: jangkar PointLight di bawah Model.
+	Angle = true, Face = true, Shadows = true,
+	-- Model.PrimaryPart: jangkar lampu di bawah Model.
 	PrimaryPart = true,
 	-- Ancestry/destroy eksplisit (Dot PR#9 loop 2): host merge
 	-- per-property dari daftar `changed`, jadi Parent/Destroyed
@@ -1930,7 +1930,8 @@ local function markDirty(record, key)
 	elseif isAClass(record.className, "BasePart")
 		or record.className == "Humanoid"
 		or record.className == "Attachment"
-		or record.className == "PointLight" then
+		or record.className == "PointLight" or record.className == "SpotLight"
+		or record.className == "SurfaceLight" then
 		if key ~= nil and not DIRTY_KEYS[key] then return end
 	elseif record.className == "Shirt" or record.className == "Pants"
 		or record.className == "ShirtGraphic" or record.className == "Accessory" then
@@ -1956,7 +1957,7 @@ local function markDirty(record, key)
 	elseif key == "Parent" or key == "Destroyed" then
 		-- Ancestry semua kelas (Dot PR49 loop2): Folder/Model yang
 		-- pindah keluar Workspace harus sampai ke host, kalau tidak
-		-- registry PointLight memakai ancestry basi dan lampu di
+		-- registry lampu memakai ancestry basi dan lampu di
 		-- subtree-nya tetap menyala di storage.
 	elseif record.className == "Lighting" or record.className == "Sky"
 		or record.className == "Atmosphere" then
@@ -1987,7 +1988,7 @@ local function markDirty(record, key)
 		}
 		if key ~= nil and not allowed[key] then return end
 	elseif record.className == "Model" and key == "PrimaryPart" then
-		-- Jangkar PointLight Model berubah.
+		-- Jangkar lampu Model berubah.
 	else
 		return
 	end
@@ -2108,6 +2109,15 @@ local function setPropertyValue(record, key, value)
 			`{record.className}.{key}`,
 			"property di luar kontrak Tier 1 (API-CONTRACT)"
 		)
+	end
+	-- Nilai lampu non-finite tidak boleh merusak satu flush JSON
+	-- (dirty maupun replikasi). Sudut finite dibatasi di renderer.
+	if (key == "Angle" or key == "Brightness" or key == "Range")
+		and (record.className == "PointLight" or record.className == "SpotLight"
+			or record.className == "SurfaceLight")
+		and type(value) == "number"
+		and (value ~= value or value == math.huge or value == -math.huge) then
+		error(`{record.className}.{key}: angka harus finite`, 3)
 	end
 	local old = getPropertyValue(record, key)
 	-- Alias BodyColors (Dot PR75 P2 loop2): nilai kanonis
@@ -2342,14 +2352,14 @@ local function removeTag(record, tag)
 end
 
 local cancelTweensFor = function() end -- diisi blok Tween T08
-destroyRecord = function(record)
+destroyRecord = function(record, replicaRemoved)
 	if record.destroyed then
 		return
 	end
 	-- Anak dulu (rekursif), lalu lepas dari parent.
 	local children = table.clone(record.children)
 	for _, child in children do
-		destroyRecord(child)
+		destroyRecord(child, replicaRemoved)
 	end
 	record.children = {}
 	-- Waiter WaitForChild pada instance ini: resume nil + warn,
@@ -2394,6 +2404,7 @@ destroyRecord = function(record)
 		end
 	end
 	record.destroyed = true
+	record.replicaRemoved = replicaRemoved
 	replicationState.mark(record, "destroy")
 	promptRecords[record] = nil
 	worldGuiRecords[record] = nil
@@ -6084,7 +6095,9 @@ function replicationState.apply(json)
 			end
 			local record = recordsById[entry.id]
 			if record ~= nil and not record.destroyed then
-				destroyRecord(record)
+				-- Server juga mengirim dirty otoritatif. Remove replica
+				-- bisa hanya keluar scope, jadi bukan Destroy visual kedua.
+				destroyRecord(record, true)
 			end
 		end
 		applied += 1
@@ -6156,18 +6169,24 @@ local function drainDirtyJson()
 			elseif record.className == "Attachment" then
 				-- CFrame lokal terhadap parent part; host
 				-- mengomposisikannya dengan CFrame part untuk
-				-- posisi dunia PointLight di bawahnya.
+				-- posisi dan arah dunia lampu di bawahnya.
 				local cf = typedData[getPropertyValue(record, "CFrame")]
 				props.CFrame = {
 					position = jsonArray({ cf.x, cf.y, cf.z }),
 					rotation = jsonArray(table.clone(cf.r)),
 				}
-			elseif record.className == "PointLight" then
+			elseif record.className == "PointLight" or record.className == "SpotLight"
+				or record.className == "SurfaceLight" then
 				local color = typedData[getPropertyValue(record, "Color")]
 				props.Color = jsonArray({ color.r, color.g, color.b })
 				props.Brightness = getPropertyValue(record, "Brightness")
 				props.Range = getPropertyValue(record, "Range")
 				props.Enabled = getPropertyValue(record, "Enabled")
+				props.Shadows = getPropertyValue(record, "Shadows")
+				if record.className ~= "PointLight" then
+					props.Angle = getPropertyValue(record, "Angle")
+					props.Face = typedData[getPropertyValue(record, "Face")].name
+				end
 			elseif record.className == "Shirt" then
 				props.ShirtTemplate = getPropertyValue(record, "ShirtTemplate")
 			elseif record.className == "Pants" then
@@ -6246,7 +6265,7 @@ local function drainDirtyJson()
 		table.insert(entries, {
 			id = record.id, className = record.className, name = record.name,
 			parentId = record.parent and record.parent.id or nil,
-			destroyed = record.destroyed,
+			destroyed = record.destroyed, replicaRemoved = record.replicaRemoved,
 			characterPart = isCharacterPart(record),
 			inWorkspace = isInWorkspace(record),
 			positionChanged = flags ~= nil and flags.positionChanged or false,
