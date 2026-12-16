@@ -710,6 +710,7 @@ describe('Gate71 Desa HUD di RoPlay', () => {
       ['insets-direct-notify', true, true],
       ['insets-set', true, true],
       ['ignore-direct-notify', false, true],
+      ['insets-direct-notify', false, false],
       ['insets-coupled', true],
       ['scrolldir', 1, 2, 4],
       ['vp-signal', 'number'],
