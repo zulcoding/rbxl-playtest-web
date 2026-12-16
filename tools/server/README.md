@@ -18,9 +18,16 @@ Opsi: `--cache <dir>` (default `.roplay-cache`), `--port`,
 `--host` (default `127.0.0.1`), `--static <dir>|--no-static`,
 `--lune/--rojo <path>` (save-back S4), `--build <place>`
 (build awal), `--snapshot-dir <dir>` (direktori snapshot
-immutable exporter/Lune per build; default tmpdir sistem —
+immutable source/exporter/Lune per build; default tmpdir sistem —
 arahkan ke mount yang mendukung eksekusi bila TMPDIR
 `noexec`, env `ROPLAY_EXPORTER_SNAPSHOT_DIR`), `--no-watch`.
+
+Tiap build membaca byte source sekali, meng-hash byte persis
+itu sebagai fingerprint, dan exporter hanya menerima snapshot
+immutable byte yang sama (basename dipertahankan) — source
+hidup berubah di tengah build tidak menghasilkan bundle yang
+fingerprint-nya menunjuk revisi lain. Gagal snapshot = build
+gagal, bukan fallback ke source hidup.
 
 Cache latest hanya sah untuk source DAN exporter yang sama:
 meta menyimpan fingerprint exporter (isi `export.luau` + versi

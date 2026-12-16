@@ -652,10 +652,16 @@ export function createBundleServer(options) {
     await mkdir(dir, { recursive: true });
     const tmpOut = join(dir, `.build-${process.pid}-${Date.now()}.json`);
     try {
-      // Fingerprint SEBELUM exporter: source berubah di tengah
-      // build membuat meta tercatat basi, jadi latest berikutnya
-      // rebuild — bukan mengklaim bundle lama sebagai versi baru.
-      const fingerprint = sha256Hex(await readFile(sourcePath));
+      // Boundary source immutable (Dot PR74 P2): byte source
+      // dibaca SEKALI, fingerprint = hash byte persis itu, dan
+      // exporter hanya menerima snapshot byte yang sama (di
+      // bawah) — bukan path hidup. Source hidup berubah
+      // sesudah boundary (termasuk A->B->A di tengah build)
+      // tidak lagi menghasilkan bundle B yang tercatat dengan
+      // fingerprint A; perubahan itu membuat meta basi untuk
+      // latest berikutnya / build susulan watcher.
+      let sourceBytes = await readFile(sourcePath);
+      const fingerprint = sha256Hex(sourceBytes);
       // Snapshot export.luau SEKALI: fingerprint dihitung dari
       // byte yang sama dengan artefak immutable yang dijalankan
       // exporter default, jadi deploy/rollback exporter di
@@ -683,21 +689,39 @@ export function createBundleServer(options) {
           + collectedExporter.missing.join(', '));
       }
       let snapshotDir = null;
+      let sourceSnapshotPath = null;
       let exporterSnapshotPath = null;
       let luneSnapshotPath = null;
       let luneSnapshotFiles = null;
       let buildExporterFp = null;
       try {
+        // Snapshot wajib untuk SEMUA exporter (default maupun
+        // kustom): tanpa snapshot source, fingerprint dan
+        // byte yang diekspor bisa beda. Gagal = build gagal,
+        // tidak pernah fallback ke source/script hidup.
         snapshotDir = await mkdtemp(join(
           exporterSnapshotDir ?? tmpdir(), 'roplay-exporter-'))
           .catch((error) => {
-            if (!exporter) {
-              throw new BundleServerError(
-                502, 'exporter-snapshot-failed',
-                `direktori snapshot exporter gagal: ${error.message}`);
-            }
-            return null;
+            throw new BundleServerError(
+              502, 'exporter-snapshot-failed',
+              `direktori snapshot build gagal: ${error.message}`);
           });
+        // Snapshot source: basename dipertahankan persis
+        // karena exporter menurunkan gameName/sourceRbxl dari
+        // nama file input. Byte yang ditulis adalah byte yang
+        // di-hash di atas; sesudah tertulis buffer dilepas.
+        sourceSnapshotPath = join(
+          snapshotDir, 'source', basename(sourcePath));
+        try {
+          await mkdir(dirname(sourceSnapshotPath), { recursive: true });
+          await writeFile(sourceSnapshotPath, sourceBytes);
+        } catch (error) {
+          throw new BundleServerError(
+            502, 'source-snapshot-failed',
+            `snapshot source gagal: ${error.message}; `
+            + 'build tidak mengekspor source hidup tanpa snapshot');
+        }
+        sourceBytes = null;
         if (exporterBytes && snapshotDir) {
           // Layout snapshot mencerminkan path absolut asal
           // (snapshotDir/root/<abs>) supaya require relatif
@@ -755,8 +779,8 @@ export function createBundleServer(options) {
         const exporterFp = await exporterFingerprint(
           exporterBytes, luneSnapshotFiles ?? undefined,
           collectedExporter, [snapshotDir]);
-        await runExporter(sourcePath, tmpOut, {
-          exporterSnapshotPath, luneSnapshotPath,
+        await runExporter(sourceSnapshotPath, tmpOut, {
+          exporterSnapshotPath, luneSnapshotPath, sourceSnapshotPath,
         });
         // Fingerprint sesudah build dicek di bawah memakai
         // exporterFp dari snapshot yang sama.

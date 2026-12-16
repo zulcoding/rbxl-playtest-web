@@ -48,7 +48,12 @@ keras `captureTimeoutMs` (env `ROPLAY_MCP_CAPTURE_TIMEOUT_MS`,
 default 120 dtk) dengan AbortSignal — download bundle masuk
 budget capture dan body dibaca streaming cap 64MiB, jadi
 bundle server yang hang/slow-loris tidak me-wedge MCP
-(issue #69).
+(issue #69). Discovery place terpisah dari validasi bundle:
+`--bundle-file` eksplisit yang rusak/hilang tidak menutupi
+bundle server sehat — load mencoba lokal dulu (file eksplisit
+menang atas `--bundle-dir` place sama, dir jadi fallback),
+lalu fallback remote dalam deadline yang sama; bundle lokal
+valid tetap menang atas remote tanpa health discovery.
 
 Warm tab per place (TTL 15 menit), lock per place,
 deviceScaleFactor=1, shadow off default. Chromium dicari dari

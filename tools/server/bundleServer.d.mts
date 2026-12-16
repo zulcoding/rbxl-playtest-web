@@ -27,6 +27,8 @@ export interface BundleServerOptions {
     opts?: {
       exporterSnapshotPath: string | null;
       luneSnapshotPath: string | null;
+      /** Snapshot immutable source; inputPath menunjuk ke sini. */
+      sourceSnapshotPath: string;
     },
   ) => Promise<void>) | null;
   lunePath?: string;

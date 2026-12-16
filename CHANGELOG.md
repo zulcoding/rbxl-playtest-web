@@ -214,7 +214,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `export.luau` + versi + biner Lune) dan rebuild sekali
   sesudah upgrade exporter walau source sama, sedangkan pin
   bundleId+source sesi Studio/save-back tetap melayani revisi
-  asalnya (#71).
+  asalnya (#71). Fix Dot PR74: discovery MCP terpisah dari
+  validasi bundle — `--bundle-file` eksplisit rusak/hilang
+  tidak lagi menutupi bundle server sehat saat enumerasi
+  (file eksplisit menang atas `--bundle-dir` place sama
+  dengan dir sebagai fallback, lalu remote dalam deadline
+  yang sama; lokal valid tetap menang tanpa health), dan
+  build bundle server mengekspor snapshot immutable source
+  yang byte-nya persis di-hash sebagai fingerprint, jadi
+  source hidup berubah di tengah build (termasuk A->B->A)
+  tidak menghasilkan bundle berfingerprint revisi lain.
 - G3 screenshot dilabeli bukti pendukung, gate-nya telemetry
   (Dot PR#57 loop3): judge tidak OCR piksel stamp, mismatch visual
   PNG tidak diklaim terverifikasi mesin.

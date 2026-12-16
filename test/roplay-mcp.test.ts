@@ -7,7 +7,7 @@ const NodeBuffer = (globalThis as unknown as {
   };
 }).Buffer;
 import {
-  mkdtempSync, readFileSync, rmSync, writeFileSync,
+  mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1745,5 +1745,183 @@ describe('RoPlay MCP health 503 tidak diulang (Sol loop9)', () => {
       .rejects.toThrow(/bukan JSON valid/);
     expect(healthFetches).toBe(1);
     expect(bundleFetches).toBe(0);
+  });
+});
+
+describe('RoPlay MCP discovery vs validasi lokal (Dot PR74 P2)', () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; });
+  const bundleJson = (exporterVersion: string) => JSON.stringify({
+    schemaVersion: 1,
+    meta: { gameName: 'Demo', exporterVersion },
+    instances: [], scripts: [], assets: [], warnings: [],
+  });
+  const BROKEN = '{"schemaVersion":1,"inst';
+  type Kind = 'bundle-file' | 'bundle-dir';
+  // Parameterized: sumber lokal eksplisit file DAN bundle-dir
+  // harus berperilaku sama untuk rusak/valid/fallback.
+  function makeService(
+    kind: Kind,
+    localContent: string | null,
+    options: { captureTimeoutMs?: number; withDirFallback?: string } = {},
+  ) {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-mcp-discovery-'));
+    roots.push(root);
+    const dir = join(root, 'bundles');
+    const svcOptions: Record<string, unknown> = {
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp',
+      outputDir: '/tmp/roplay-mcp-test-out',
+      captureTimeoutMs: options.captureTimeoutMs ?? 5_000,
+    };
+    if (kind === 'bundle-file') {
+      if (localContent !== null) {
+        writeFileSync(join(root, 'Demo.json'), localContent);
+      }
+      svcOptions.bundleFile = join(root, 'Demo.json');
+      if (options.withDirFallback !== undefined) {
+        // bundle-dir terpisah berisi Demo.json untuk fallback.
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'Demo.json'), options.withDirFallback);
+        svcOptions.bundleDir = dir;
+      }
+    } else {
+      mkdirSync(dir, { recursive: true });
+      if (localContent !== null) {
+        writeFileSync(join(dir, 'Demo.json'), localContent);
+      }
+      svcOptions.bundleDir = dir;
+    }
+    const svc = new RoPlayMcpService(svcOptions as never);
+    services.push(svc);
+    return svc;
+  }
+  function remoteFetch(places: string[] = ['Demo']) {
+    const counters = { health: 0, bundle: 0 };
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) {
+        counters.health++;
+        return Promise.resolve(new Response(
+          JSON.stringify({ ok: true, places }), { status: 200 }));
+      }
+      counters.bundle++;
+      return Promise.resolve(new Response(bundleJson('remote-B'), {
+        status: 200, headers: { 'x-bundle-id': 'remote-b' },
+      }));
+    }) as never;
+    return counters;
+  }
+
+  for (const kind of ['bundle-file', 'bundle-dir'] as Kind[]) {
+    it(`${kind} rusak: enumerasi tidak menutupi server sehat`, async () => {
+      const counters = remoteFetch();
+      const svc = makeService(kind, BROKEN);
+      // Enumerasi (health/list) tidak throw parse lokal.
+      const health = await svc.callTool('health', {});
+      expect(health.structuredContent.places).toContain('Demo');
+      const listed = await svc.callTool('list_places', {});
+      const entry = (listed.structuredContent.places as Array<
+        Record<string, unknown>>).find((p) => p.place === 'Demo')!;
+      expect(entry.error).toBeNull();
+      expect(entry.bundleHash).toMatch(/^[a-f0-9]{64}$/);
+      // get_context tanpa place + eksplisit: fallback remote.
+      const ctx = await svc.callTool('get_context', {});
+      expect(ctx.structuredContent.source).toBe('bundle-server');
+      expect(ctx.structuredContent.bundleId).toBe('remote-b');
+      const ctxPlace = await svc.callTool(
+        'get_context', { place: 'Demo' });
+      expect(ctxPlace.structuredContent.bundleId).toBe('remote-b');
+      expect(counters.bundle).toBeGreaterThanOrEqual(3);
+    });
+
+    it(`${kind} valid: kontrol presedensi lokal atas remote`, async () => {
+      const counters = remoteFetch();
+      const svc = makeService(kind, bundleJson('local-A'));
+      // Place eksplisit valid: discovery remote dilewati total.
+      const ctxPlace = await svc.callTool(
+        'get_context', { place: 'Demo' });
+      expect(ctxPlace.structuredContent.source).not.toBe('bundle-server');
+      expect(ctxPlace.structuredContent.bundleId).not.toBe('remote-b');
+      expect(counters.health).toBe(0);
+      expect(counters.bundle).toBe(0);
+      // Tanpa place: discovery boleh jalan, lokal tetap menang
+      // dan bundle remote tidak diunduh.
+      const ctx = await svc.callTool('get_context', {});
+      expect(ctx.structuredContent.bundleId)
+        .toBe(ctxPlace.structuredContent.bundleId);
+      expect(counters.bundle).toBe(0);
+    });
+
+    it(`${kind} rusak + remote tanpa place: error lokal, satu health`, async () => {
+      const counters = remoteFetch([]);
+      const svc = makeService(kind, BROKEN);
+      await expect(svc.callTool('get_context', { place: 'Demo' }))
+        .rejects.toThrow(/bukan JSON valid/);
+      expect(counters.health).toBe(1);
+      expect(counters.bundle).toBe(0);
+    });
+
+    it(`${kind} rusak: fallback remote bounded deadline sama`, async () => {
+      let health = 0;
+      let bundle = 0;
+      globalThis.fetch = ((url: string) => {
+        if (url.includes('/api/health')) {
+          health++;
+          return new Promise((resolvePromise) => {
+            setTimeout(() => resolvePromise(new Response(
+              JSON.stringify({ ok: true, places: ['Demo'] }),
+              { status: 200 })), 100);
+          });
+        }
+        bundle++;
+        return new Promise(() => {}); // download hang
+      }) as never;
+      const svc = makeService(kind, BROKEN, { captureTimeoutMs: 300 });
+      const started = Date.now();
+      await expect(svc.callTool('get_context', { place: 'Demo' }))
+        .rejects.toThrow(/timeout/);
+      // Health 100ms + download hang berbagi budget 300ms,
+      // bukan 100 + 300 budget baru untuk download.
+      expect(Date.now() - started).toBeLessThan(550);
+      expect(health).toBe(1);
+      expect(bundle).toBe(1);
+    });
+  }
+
+  it('bundle-file hilang: fallback remote, bukan error enumerasi', async () => {
+    const counters = remoteFetch();
+    const svc = makeService('bundle-file', null);
+    const ctx = await svc.callTool('get_context', { place: 'Demo' });
+    expect(ctx.structuredContent.bundleId).toBe('remote-b');
+    expect(counters.health).toBe(1);
+    expect(counters.bundle).toBe(1);
+  });
+
+  it('file eksplisit menang atas bundle-dir; rusak fallback ke dir', async () => {
+    const counters = remoteFetch();
+    const valid = makeService('bundle-file', bundleJson('file-A'), {
+      withDirFallback: bundleJson('dir-B'),
+    });
+    const ctxValid = await valid.callTool(
+      'get_context', { place: 'Demo' });
+    expect(ctxValid.structuredContent.source).not.toBe('bundle-server');
+    expect(counters.health).toBe(0);
+    // Hash file-A, bukan dir-B: bandingkan dengan svc dir saja.
+    const dirOnly = makeService('bundle-dir', bundleJson('dir-B'));
+    const ctxDir = await dirOnly.callTool(
+      'get_context', { place: 'Demo' });
+    expect(ctxValid.structuredContent.bundleId)
+      .not.toBe(ctxDir.structuredContent.bundleId);
+
+    const broken = makeService('bundle-file', BROKEN, {
+      withDirFallback: bundleJson('dir-B'),
+    });
+    const ctxBroken = await broken.callTool(
+      'get_context', { place: 'Demo' });
+    // Fallback dir valid menang sebelum remote; tanpa health.
+    expect(ctxBroken.structuredContent.bundleId)
+      .toBe(ctxDir.structuredContent.bundleId);
+    expect(counters.health).toBe(0);
+    expect(counters.bundle).toBe(0);
   });
 });

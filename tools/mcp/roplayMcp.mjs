@@ -1538,24 +1538,72 @@ export class RoPlayMcpService {
   }
   async configuredPlaces(deadline = null, options = {}) {
     const places = new Map();
+    // Discovery terpisah dari validasi (Dot PR74 P2): parse
+    // --bundle-file eksplisit saat enumerasi hanya untuk tahu
+    // nama place (meta.gameName); file rusak/hilang TIDAK
+    // boleh throw di sini dan menutupi bundle server sehat
+    // (bundle-dir memang hanya dienumerasi namanya, validasi
+    // di loadPlace). File rusak dicatat localInvalid dengan
+    // nama file sebagai place, discovery remote tetap jalan,
+    // dan loadPlace mencoba lokal dulu lalu fallback remote
+    // dalam deadline yang sama. Tanpa server, error lokal
+    // asli tetap diteruskan loadPlace.
+    let bundleFileAlias = null;
+    let bundleFileEntry = null;
     if (this.options.bundleFile) {
-      const record = await this.loadBundleFile(
-        basename(this.options.bundleFile, extname(this.options.bundleFile)),
-        this.options.bundleFile);
-      places.set(record.place, { place: record.place, source: 'bundle-file' });
+      bundleFileAlias = basename(
+        this.options.bundleFile, extname(this.options.bundleFile));
+      try {
+        const record = await this.loadBundleFile(
+          bundleFileAlias, this.options.bundleFile);
+        bundleFileEntry = { place: record.place, source: 'bundle-file' };
+      } catch {
+        if (PLACE_RE.test(bundleFileAlias)) {
+          bundleFileEntry = {
+            place: bundleFileAlias,
+            source: 'bundle-file',
+            localInvalid: true,
+          };
+        }
+      }
+      if (bundleFileEntry) {
+        bundleFileEntry.fileAlias = bundleFileAlias;
+        places.set(bundleFileEntry.place, bundleFileEntry);
+      }
     }
     if (this.options.bundleDir && existsSync(this.options.bundleDir)) {
-      for (const name of (await readdir(this.options.bundleDir)).sort()) {
+      // Enumerasi dir gagal (race hapus/izin) tidak menutupi
+      // discovery remote; validasi per place di loadPlace.
+      const names = await readdir(this.options.bundleDir)
+        .catch(() => []);
+      for (const name of names.sort()) {
         if (extname(name).toLowerCase() === '.json') {
           const place = basename(name, extname(name));
-          if (PLACE_RE.test(place)) {
-            places.set(place, { place, source: 'bundle-dir' });
+          if (!PLACE_RE.test(place)) continue;
+          const existing = places.get(place);
+          if (existing) {
+            // --bundle-file eksplisit menang atas bundle-dir
+            // untuk place sama; dir hanya fallback bila file
+            // eksplisit rusak saat load.
+            if (existing.source === 'bundle-file') {
+              existing.dirFallbackPlace = place;
+            }
+            continue;
           }
+          if (bundleFileEntry && place === bundleFileAlias) {
+            // Nama file eksplisit adalah alias place kanoniknya
+            // (gameName bisa beda): jangan buat place duplikat.
+            bundleFileEntry.dirFallbackPlace = place;
+            continue;
+          }
+          places.set(place, { place, source: 'bundle-dir' });
         }
       }
     }
     if (this.options.sourceDir && existsSync(this.options.sourceDir)) {
-      for (const name of (await readdir(this.options.sourceDir)).sort()) {
+      const names = await readdir(this.options.sourceDir)
+        .catch(() => []);
+      for (const name of names.sort()) {
         if (['.rbxl', '.rbxlx'].includes(extname(name).toLowerCase())) {
           const place = basename(name, extname(name));
           if (PLACE_RE.test(place) && !places.has(place)) {
@@ -1566,8 +1614,13 @@ export class RoPlayMcpService {
     }
     const wantedLocal = options.wantedPlace
       ? places.get(options.wantedPlace) : null;
+    // Bundle-file yang sudah terbukti rusak saat discovery
+    // bukan usable lokal: discovery remote wajib jalan supaya
+    // fallback server diketahui tanpa health kedua. Fallback
+    // bundle-dir (belum divalidasi) tetap dianggap usable.
     const wantedUsableLocal = wantedLocal
-      && wantedLocal.source !== 'source-only';
+      && wantedLocal.source !== 'source-only'
+      && (!wantedLocal.localInvalid || wantedLocal.dirFallbackPlace);
     if (this.options.serverUrl && !options.localOnly
       && !wantedUsableLocal) {
       // Place yang diminta sudah tersedia sebagai bundle
@@ -1610,11 +1663,16 @@ export class RoPlayMcpService {
         // capture{place} tidak boleh membaca revisi berbeda
         // (Sol loop5 P2). Remote hanya menggantikan
         // source-only / mengisi place yang belum ada lokal.
-        const existing = places.get(place);
+        const existing = places.get(place)
+          ?? [...places.values()].find(
+            (entry) => entry.fileAlias === place);
         if (existing && existing.source !== 'source-only') {
           // Ingat ketersediaan remote untuk fallback lokal
-          // rusak tanpa health kedua (Sol loop7 P2).
+          // rusak tanpa health kedua (Sol loop7 P2). Remote
+          // bisa terdaftar atas nama file eksplisit (alias)
+          // walau place kanonik lokal adalah gameName.
           existing.remoteAvailable = true;
+          existing.remotePlace = place;
           continue;
         }
         places.set(place, { place, source: 'bundle-server' });
@@ -1832,6 +1890,32 @@ export class RoPlayMcpService {
       sourceSha256: headers.get('x-source-sha256'),
     });
   }
+  async loadBundleDirPlace(place) {
+    const root = await realpath(this.options.bundleDir);
+    const file = await realpath(join(root, `${place}.json`));
+    if (!file.startsWith(root + sep)) {
+      throw new McpToolError('bundle keluar sandbox bundleDir');
+    }
+    return this.loadBundleFile(place, file);
+  }
+  /** Validasi+load lokal: file eksplisit, lalu fallback dir. */
+  async loadLocalPlace(found, place) {
+    if (found.source === 'bundle-dir') {
+      return this.loadBundleDirPlace(place);
+    }
+    try {
+      return await this.loadBundleFile(place, this.options.bundleFile);
+    } catch (fileError) {
+      if (!found.dirFallbackPlace) throw fileError;
+      try {
+        return await this.loadBundleDirPlace(found.dirFallbackPlace);
+      } catch (dirError) {
+        throw new McpToolError(
+          `bundle lokal ${place} rusak (${fileError.message}; `
+          + `fallback bundle-dir: ${dirError.message})`);
+      }
+    }
+  }
   async loadPlace(place, deadline = null, prefetchedPlaces = null) {
     if (typeof place !== 'string' || !PLACE_RE.test(place)
       || place.includes('..')) {
@@ -1850,15 +1934,7 @@ export class RoPlayMcpService {
     }
     if (found.source === 'bundle-file' || found.source === 'bundle-dir') {
       try {
-        if (found.source === 'bundle-file') {
-          return await this.loadBundleFile(place, this.options.bundleFile);
-        }
-        const root = await realpath(this.options.bundleDir);
-        const file = await realpath(join(root, `${place}.json`));
-        if (!file.startsWith(root + sep)) {
-          throw new McpToolError('bundle keluar sandbox bundleDir');
-        }
-        return await this.loadBundleFile(place, file);
+        return await this.loadLocalPlace(found, place);
       } catch (localError) {
         // Bundle lokal valid menang atas remote, tetapi lokal
         // RUSAK tidak menutupi remote sehat dalam deadline
@@ -1876,10 +1952,18 @@ export class RoPlayMcpService {
           });
           const remotePlaces = Array.isArray(health?.places)
             ? health.places : [];
-          if (!remotePlaces.includes(place)) throw localError;
+          // Remote bisa terdaftar atas alias nama file
+          // eksplisit, bukan place kanonik gameName lokal.
+          const remotePlace = remotePlaces.includes(place)
+            ? place
+            : (found.fileAlias && remotePlaces.includes(found.fileAlias)
+              ? found.fileAlias : null);
+          if (!remotePlace) throw localError;
+          found.remotePlace = remotePlace;
         }
         try {
-          return await this.loadServerPlace(place, deadline);
+          return await this.loadServerPlace(
+            found.remotePlace ?? place, deadline);
         } catch (remoteError) {
           if (remoteError?.serverTimeout) throw remoteError;
           throw new McpToolError(
@@ -2145,7 +2229,20 @@ export class RoPlayMcpService {
       }
       case 'list_places': {
         const args = strictArgs(rawArgs, ['includePresets']);
-        const places = await this.configuredPlaces();
+        // Discovery sekali, bounded: server hang tidak
+        // menutupi place lokal; hasil discovery diteruskan
+        // ke loadPlace supaya fallback lokal rusak memakai
+        // remoteAvailable yang sama tanpa health per place,
+        // dan tiap load fallback bounded captureTimeoutMs.
+        let places;
+        try {
+          places = await this.configuredPlaces(
+            Date.now() + this.options.captureTimeoutMs);
+        } catch (error) {
+          if (!error?.serverTimeout) throw error;
+          places = await this.configuredPlaces(
+            null, { localOnly: true });
+        }
         const warm = new Map(this.pool.warmPlaces().map((w) => [w.place, w]));
         const out = [];
         for (const entry of places) {
@@ -2153,7 +2250,10 @@ export class RoPlayMcpService {
           let presets = [];
           let error = null;
           try {
-            const record = await this.loadPlace(entry.place);
+            const record = await this.loadPlace(
+              entry.place,
+              Date.now() + this.options.captureTimeoutMs,
+              places);
             summary = bundleSummary(record.bundle, record.hash);
             if (args.includePresets !== false) {
               presets = cameraPresets(record.bundle).slice(0, 12);

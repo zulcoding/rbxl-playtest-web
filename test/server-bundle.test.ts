@@ -1294,3 +1294,77 @@ describe('snapshot di bawah wrapper + operator concat (Sol loop9)', () => {
     expect(bundle.bundle.meta.gameName).toBe('Desa-concat');
   });
 });
+
+describe('snapshot source immutable (Dot PR74 P2)', () => {
+  it('source hidup berubah sesudah boundary: ekspor + digest sepakat', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-server-test-'));
+    const games = join(root, 'games');
+    mkdirSync(games, { recursive: true });
+    const livePath = join(games, 'Desa.rbxl');
+    writeFileSync(livePath, 'v1');
+    const sha = (text: string) => createHash('sha256')
+      .update(text).digest('hex');
+    let mode: 'aba' | 'to-v3' | 'plain' = 'aba';
+    let inputPath = '';
+    const h = await start({
+      root,
+      exporter: async (input, out, opts) => {
+        inputPath = input;
+        // Exporter hanya menerima snapshot immutable dengan
+        // basename asli, bukan path source hidup.
+        expect(input).not.toBe(livePath);
+        expect(input.endsWith(join('source', 'Desa.rbxl'))).toBe(true);
+        expect(
+          (opts as { sourceSnapshotPath?: string } | undefined)
+            ?.sourceSnapshotPath,
+        ).toBe(input);
+        if (mode === 'aba') {
+          // A->B sesudah boundary, sebelum exporter membaca;
+          // rollback B->A sesudah membaca. Bundle lama: B
+          // tercatat fingerprint A dan lolos validasi latest.
+          writeFileSync(livePath, 'v2');
+          const source = new TextDecoder().decode(readFileSync(input));
+          writeFileSync(livePath, 'v1');
+          writeFileSync(out, bundleJson(`Desa-${source}`));
+          return;
+        }
+        if (mode === 'to-v3') {
+          writeFileSync(livePath, 'v3');
+        }
+        const source = new TextDecoder().decode(readFileSync(input));
+        writeFileSync(out, bundleJson(`Desa-${source}`));
+      },
+    });
+
+    const first = await fetchLatestBundle(h.base, 'Desa');
+    expect(first.bundle.meta.gameName).toBe('Desa-v1');
+    expect(first.sourceSha256).toBe(sha('v1'));
+    // Snapshot dibersihkan sesudah build.
+    expect(existsSync(inputPath)).toBe(false);
+    const second = await fetchLatestBundle(h.base, 'Desa');
+    expect(second.bundleId).toBe(first.bundleId);
+    expect(second.sourceSha256).toBe(sha('v1'));
+    expect(h.builds()).toBe(1);
+
+    // Trigger mengembalikan meta build langsung (tanpa loop
+    // validasi latest): live pindah v2->v3 di tengah build,
+    // yang diekspor + fingerprint harus sama-sama v2.
+    writeFileSync(livePath, 'v2');
+    mode = 'to-v3';
+    const trigger = await fetch(`${h.base}/api/build/trigger`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ place: 'Desa' }),
+    });
+    expect(trigger.status).toBe(200);
+    const meta = await trigger.json();
+    expect(meta.sourceFingerprint).toBe(sha('v2'));
+    // Latest berikutnya melihat live v3 != meta v2: rebuild
+    // dan kini ekspor + digest sama-sama v3.
+    mode = 'plain';
+    const third = await fetchLatestBundle(h.base, 'Desa');
+    expect(third.bundle.meta.gameName).toBe('Desa-v3');
+    expect(third.sourceSha256).toBe(sha('v3'));
+    expect(h.builds()).toBe(3);
+  });
+});
