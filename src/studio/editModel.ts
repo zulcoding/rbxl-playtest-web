@@ -26,7 +26,7 @@ export const CREATABLE_CLASSES = [
   'Part', 'WedgePart', 'CornerWedgePart', 'TrussPart', 'Model',
   'Folder', 'SpawnLocation', 'ProximityPrompt', 'Script',
   'LocalScript', 'ModuleScript', 'RemoteEvent', 'TextLabel',
-  'TextButton', 'Frame', 'PointLight', 'Humanoid',
+  'TextButton', 'Frame', 'PointLight', 'SpotLight', 'SurfaceLight', 'Humanoid',
 ] as const;
 
 const clone = <T>(value: T): T => structuredClone(value);
@@ -66,8 +66,15 @@ function defaultProperties(className: string): Record<string, unknown> {
         Size: { $type: 'UDim2', value: [0, 200, 0, 120] },
         Position: { $type: 'UDim2', value: [0, 16, 0, 16] },
       };
-    case 'PointLight':
-      return { Brightness: 1, Range: 12 };
+    case 'PointLight': case 'SpotLight': case 'SurfaceLight':
+      return {
+        Brightness: 1, Enabled: true, Shadows: false,
+        Color: { $type: 'Color3', value: [1, 1, 1] },
+        // Pertahankan Range template Studio untuk PointLight lama.
+        ...(className === 'PointLight' ? { Range: 12 } : {
+          Range: 16, Angle: 90, Face: { $type: 'Enum', value: { enum: 'NormalId', name: 'Front' } },
+        }),
+      };
     case 'Humanoid':
       return { WalkSpeed: 16, JumpHeight: 7.2, Health: 100, MaxHealth: 100 };
     default:

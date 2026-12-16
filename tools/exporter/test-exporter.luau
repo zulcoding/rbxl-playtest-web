@@ -478,6 +478,42 @@ do
 		"E: agregasi blok campuran heights=solid tertinggi, support utuh")
 end
 
+-- ------------------------------------------------------------ case F
+-- Properti lampu terarah harus ikut ekspor, termasuk enum Face.
+do
+	local game, workspace = newPlace()
+	local part = addPart(workspace, "Emitter", "light-parent")
+	for i, class in { "SpotLight", "SurfaceLight" } do
+		local light = roblox.Instance.new(class)
+		light.Name = class
+		light.Brightness = i + 1
+		light.Range = 20 + i
+		light.Color = roblox.Color3.new(0.25, 0.5, 0.75)
+		light.Shadows = true
+		light.Enabled = false
+		light.Angle = 35 * i
+		light.Face = if i == 1 then roblox.Enum.NormalId.Right else roblox.Enum.NormalId.Bottom
+		light.Parent = part
+	end
+	local ok, bundle, _, err = exportPlace(game, "directional-lights")
+	check(ok, "F: lampu terarah diekspor" .. (if ok then "" else " (stderr: " .. tostring(err) .. ")"))
+	if ok then
+		local map = byId(bundle)
+		for i, class in { "SpotLight", "SurfaceLight" } do
+			local inst = map["game/workspace/emitter/" .. string.lower(class)]
+			local p = (inst and inst.properties) or {}
+			check(inst ~= nil and inst.className == class and inst.parentId == "game/workspace/emitter",
+				"F: kelas + parent " .. class)
+			check(p.Brightness == i + 1 and p.Range == 20 + i and p.Shadows == true
+				and p.Enabled == false and p.Angle == 35 * i, "F: scalar " .. class)
+			check(p.Color ~= nil and p.Color["$type"] == "Color3" and p.Color.value[1] == 0.25
+				and p.Color.value[2] == 0.5 and p.Color.value[3] == 0.75, "F: Color " .. class)
+			check(p.Face ~= nil and p.Face["$type"] == "Enum" and p.Face.value.enum == "NormalId"
+				and p.Face.value.name == (if i == 1 then "Right" else "Bottom"), "F: Face " .. class)
+		end
+	end
+end
+
 -- Combined fixture for CI shape coverage: id collision + marker
 -- attributes in one bundle (schema + TS validator run in CI).
 if fixturePath ~= nil then

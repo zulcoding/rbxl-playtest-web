@@ -1,0 +1,1822 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "LightsNpcFixture",
+    "exportedAt": "1970-01-01T00:00:00Z",
+    "exporterVersion": "fixture-generator-1",
+    "sourceRbxl": "synthetic (tools/fixtures/make-lights-npc-fixture.mjs)"
+  },
+  "instances": [
+    {
+      "id": "game",
+      "className": "DataModel",
+      "name": "DataModel",
+      "parentId": null
+    },
+    {
+      "id": "game/workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": "game"
+    },
+    {
+      "id": "game/lighting",
+      "className": "Lighting",
+      "name": "Lighting",
+      "parentId": "game",
+      "properties": {
+        "ClockTime": 0,
+        "Brightness": 1,
+        "Ambient": {
+          "$type": "Color3",
+          "value": [
+            0.025,
+            0.025,
+            0.025
+          ]
+        },
+        "OutdoorAmbient": {
+          "$type": "Color3",
+          "value": [
+            0.025,
+            0.025,
+            0.025
+          ]
+        },
+        "EnvironmentDiffuseScale": 0,
+        "EnvironmentSpecularScale": 0,
+        "GlobalShadows": true
+      }
+    },
+    {
+      "id": "game/workspace/floor",
+      "className": "Part",
+      "name": "Lantai",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              -0.4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            28,
+            0.8,
+            24
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.48,
+            0.48,
+            0.48
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/back",
+      "className": "Part",
+      "name": "Dinding Belakang",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              3.6,
+              -11.8
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            28,
+            7.2,
+            0.4
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.48,
+            0.48,
+            0.48
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/west",
+      "className": "Part",
+      "name": "Dinding Kiri",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -13.8,
+              3.6,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.4,
+            7.2,
+            24
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.48,
+            0.48,
+            0.48
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/ceiling",
+      "className": "Part",
+      "name": "Panel Langit-langit",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -5,
+              10,
+              -1
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4,
+            0.4,
+            3
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.48,
+            0.48,
+            0.48
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        },
+        "CastShadow": false
+      }
+    },
+    {
+      "id": "game/workspace/ceiling/Spot",
+      "className": "SpotLight",
+      "name": "Spot",
+      "parentId": "game/workspace/ceiling",
+      "properties": {
+        "Enabled": true,
+        "Brightness": 4.5,
+        "Range": 18,
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.89,
+            0.72
+          ]
+        },
+        "Shadows": true,
+        "Angle": 70,
+        "Face": {
+          "$type": "Enum",
+          "value": {
+            "enum": "NormalId",
+            "name": "Bottom"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/tabletop",
+      "className": "Part",
+      "name": "Daun Meja",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -6.2,
+              2.5,
+              -2.6
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2.2,
+            0.28,
+            1.8
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.32,
+            0.32,
+            0.32
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/pedestal",
+      "className": "Part",
+      "name": "Kaki Meja",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -6.2,
+              1.18,
+              -2.6
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.45,
+            2.36,
+            0.45
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.48,
+            0.48,
+            0.48
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/surface-wall",
+      "className": "Part",
+      "name": "Dinding Pemancar",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              6,
+              3,
+              -5
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4,
+            6,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.48,
+            0.48,
+            0.48
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/surface-wall/Surface",
+      "className": "SurfaceLight",
+      "name": "Surface",
+      "parentId": "game/workspace/surface-wall",
+      "properties": {
+        "Enabled": true,
+        "Brightness": 3.8,
+        "Range": 13,
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.55,
+            0.88,
+            1
+          ]
+        },
+        "Shadows": false,
+        "Angle": 100,
+        "Face": {
+          "$type": "Enum",
+          "value": {
+            "enum": "NormalId",
+            "name": "Back"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/point-mount",
+      "className": "Part",
+      "name": "Lampu Pembanding",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              11,
+              2.6,
+              3
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.65,
+            0.65,
+            0.65
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.67,
+            0.28,
+            0.88
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Neon"
+          }
+        },
+        "CastShadow": false
+      }
+    },
+    {
+      "id": "game/workspace/point-mount/Point",
+      "className": "PointLight",
+      "name": "Point",
+      "parentId": "game/workspace/point-mount",
+      "properties": {
+        "Enabled": true,
+        "Brightness": 2,
+        "Range": 6,
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.75,
+            0.35,
+            1
+          ]
+        },
+        "Shadows": false
+      }
+    },
+    {
+      "id": "game/workspace/r6",
+      "className": "Model",
+      "name": "NPC R6",
+      "parentId": "game/workspace"
+    },
+    {
+      "id": "game/workspace/r6/humanoid",
+      "className": "Humanoid",
+      "name": "Humanoid",
+      "parentId": "game/workspace/r6",
+      "properties": {
+        "RigType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "HumanoidRigType",
+            "name": "R6"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r6/HumanoidRootPart",
+      "className": "Part",
+      "name": "HumanoidRootPart",
+      "parentId": "game/workspace/r6",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -3.1,
+              2.5,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.19,
+            0.91,
+            0.35
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        },
+        "Transparency": 1,
+        "CanCollide": false
+      }
+    },
+    {
+      "id": "game/workspace/r6/Head",
+      "className": "Part",
+      "name": "Head",
+      "parentId": "game/workspace/r6",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -3.1,
+              4.4,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.2,
+            1.2,
+            1.1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.94,
+            0.76,
+            0.44
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r6/Torso",
+      "className": "Part",
+      "name": "Torso",
+      "parentId": "game/workspace/r6",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -3.1,
+              2.5,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.19,
+            0.91,
+            0.35
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r6/LeftArm",
+      "className": "Part",
+      "name": "LeftArm",
+      "parentId": "game/workspace/r6",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -1.6500000000000001,
+              2.5,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.9,
+            2,
+            0.9
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.94,
+            0.76,
+            0.44
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r6/LeftLeg",
+      "className": "Part",
+      "name": "LeftLeg",
+      "parentId": "game/workspace/r6",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -2.6,
+              0.95,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.95,
+            1.9,
+            0.9
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.16,
+            0.32,
+            0.47
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r6/RightArm",
+      "className": "Part",
+      "name": "RightArm",
+      "parentId": "game/workspace/r6",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -4.55,
+              2.5,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.9,
+            2,
+            0.9
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.94,
+            0.76,
+            0.44
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r6/RightLeg",
+      "className": "Part",
+      "name": "RightLeg",
+      "parentId": "game/workspace/r6",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -3.6,
+              0.95,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.95,
+            1.9,
+            0.9
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.16,
+            0.32,
+            0.47
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r15",
+      "className": "Model",
+      "name": "NPC R15",
+      "parentId": "game/workspace"
+    },
+    {
+      "id": "game/workspace/r15/humanoid",
+      "className": "Humanoid",
+      "name": "Humanoid",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "RigType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "HumanoidRigType",
+            "name": "R15"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r15/HumanoidRootPart",
+      "className": "Part",
+      "name": "HumanoidRootPart",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              5.6,
+              2.5,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.23,
+            0.46,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        },
+        "Transparency": 1,
+        "CanCollide": false
+      }
+    },
+    {
+      "id": "game/workspace/r15/Head",
+      "className": "Part",
+      "name": "Head",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              5.6,
+              4.4,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.2,
+            1.2,
+            1.1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.94,
+            0.76,
+            0.44
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r15/UpperTorso",
+      "className": "Part",
+      "name": "UpperTorso",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              5.6,
+              3.025,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.35,
+            1.25,
+            0.9
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.23,
+            0.46,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r15/LowerTorso",
+      "className": "Part",
+      "name": "LowerTorso",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              5.6,
+              1.9,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.2,
+            0.5,
+            0.85
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.28,
+            0.31,
+            0.52
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r15/LeftUpperArm",
+      "className": "Part",
+      "name": "LeftUpperArm",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              6.47,
+              3.13,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.38,
+            0.7,
+            0.85
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.23,
+            0.46,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r15/LeftLowerArm",
+      "className": "Part",
+      "name": "LeftLowerArm",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              6.47,
+              2.46,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.36,
+            0.65,
+            0.8
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.94,
+            0.76,
+            0.44
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r15/LeftHand",
+      "className": "Part",
+      "name": "LeftHand",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              6.47,
+              1.91,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.36,
+            0.45,
+            0.8
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.94,
+            0.76,
+            0.44
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r15/LeftUpperLeg",
+      "className": "Part",
+      "name": "LeftUpperLeg",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              5.93,
+              1.52,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.55,
+            0.75,
+            0.85
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.28,
+            0.31,
+            0.52
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r15/LeftLowerLeg",
+      "className": "Part",
+      "name": "LeftLowerLeg",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              5.93,
+              0.77,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.5,
+            0.75,
+            0.8
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.28,
+            0.31,
+            0.52
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r15/LeftFoot",
+      "className": "Part",
+      "name": "LeftFoot",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              5.93,
+              0.2,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.52,
+            0.4,
+            0.95
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.28,
+            0.31,
+            0.52
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r15/RightUpperArm",
+      "className": "Part",
+      "name": "RightUpperArm",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              4.7299999999999995,
+              3.13,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.38,
+            0.7,
+            0.85
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.23,
+            0.46,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r15/RightLowerArm",
+      "className": "Part",
+      "name": "RightLowerArm",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              4.7299999999999995,
+              2.46,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.36,
+            0.65,
+            0.8
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.94,
+            0.76,
+            0.44
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r15/RightHand",
+      "className": "Part",
+      "name": "RightHand",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              4.7299999999999995,
+              1.91,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.36,
+            0.45,
+            0.8
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.94,
+            0.76,
+            0.44
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r15/RightUpperLeg",
+      "className": "Part",
+      "name": "RightUpperLeg",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              5.27,
+              1.52,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.55,
+            0.75,
+            0.85
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.28,
+            0.31,
+            0.52
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r15/RightLowerLeg",
+      "className": "Part",
+      "name": "RightLowerLeg",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              5.27,
+              0.77,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.5,
+            0.75,
+            0.8
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.28,
+            0.31,
+            0.52
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/r15/RightFoot",
+      "className": "Part",
+      "name": "RightFoot",
+      "parentId": "game/workspace/r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              5.27,
+              0.2,
+              0.6
+            ],
+            "rotation": [
+              -1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              -1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.52,
+            0.4,
+            0.95
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.28,
+            0.31,
+            0.52
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    }
+  ],
+  "scripts": [],
+  "assets": [],
+  "warnings": []
+}

@@ -7,6 +7,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Rig NPC runtime beku setelah anchor di-Destroy (Dot PR#78,
+  89/100, P2, ADR-0048): `Torso`/`UpperTorso` yang hancur dulu
+  hanya melepas mesh anchor, tetapi pose rig tidak lagi punya
+  sumber transform sehingga NPC tampak diam sementara
+  HumanoidRootPart dan `MoveTo` terus berjalan sampai
+  `MoveToFinished`. Transform rig relatif tiap proxy
+  anggota/HumanoidRootPart hidup kini direkam tiap sinkron
+  visual; anchor hancur diteruskan proxy hidup pertama
+  (HumanoidRootPart, lalu Head/LowerTorso/anggota lain) dengan
+  offset+rotasi terekam dan skala terakhir, termasuk gerak pada
+  batch Destroy yang sama. HumanoidRootPart hancur/diganti hanya
+  mengganti binding pengikut tanpa membongkar rig, dan anchor
+  pengganti mengambil alih pose lagi. Regresi: unit R15
+  (offset+rotasi, fallback Head, HRP/anchor pengganti, snapshot
+  basi) dan end-to-end Luau → WorldBridge → scene R6 yang
+  menghancurkan Torso di tengah rute — mesh rig mengikuti HRP
+  tiap frame, pose jalan berlanjut, `MoveToFinished(true)`.
+
 - Sampel terrain ragged di atas cap tanpa support (Dot PR#77
   loop2, 89/100, P2, ADR-0047): jalur grid ter-sample dulu
   mengubah sel `heights` hilang (baris pendek ragged) menjadi
@@ -86,6 +104,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Lampu terarah dan rig NPC runtime (ADR-0048, slice11):
+  `SpotLight`/`SurfaceLight` authored dan runtime hidup lewat dirty
+  per properti, dengan arah `Face`, `Angle`, serta cap 12 aktif
+  lintas jenis bersama `PointLight`. `Shadows` pada ketiga kelas
+  mengikuti cap low/standard/desktop 0/2/4 dan `GlobalShadows`.
+  SurfaceLight adalah kerucut lebar, bukan emitor area. Studio lokal
+  bisa membuat/mengedit kedua lampu terarah; round-trip Rojo/Lune
+  teruji. NPC `Instance.new`/`Clone` dengan set R6/R15 lengkap
+  mendapat rig jalan/idle tanpa proxy anggota dobel, termasuk saat
+  `MoveTo` (tetap garis lurus). Accessory baru pada NPC runtime
+  belum menempel. Bukti: tes lifecycle dan waypoint, exporter Lune,
+  serta `npm run proof:lights-npc` (piksel termasuk bayangan dan
+  benchmark SwiftShader; bukan paritas Studio PC atau FPS GPU asli).
 - Terrain voxel heights + water (ADR-0047, slice10): exporter
   Lune kini men-decode SmoothGrid Terrain (RLE chunk 32^3,
   occupancy + shoreline water) menjadi `terrainProxy`

@@ -17,8 +17,12 @@ const faces: Record<string, [axis: number, sign: number, yaw: number, pitch: num
   Top: [1, 1, 0, -Math.PI / 2], Bottom: [1, -1, 0, Math.PI / 2],
 };
 
+export function surfaceFaceAxes(face: string) {
+  return (Object.hasOwn(faces, face) ? faces[face] : faces.Front)!;
+}
+
 export function surfaceFace(face: string, size: readonly number[]) {
-  const [axis, sign, yaw, pitch] = (Object.hasOwn(faces, face) ? faces[face] : faces.Front)!;
+  const [axis, sign, yaw, pitch] = surfaceFaceAxes(face);
   const width = size[axis === 0 ? 2 : 0] ?? 0;
   const height = size[axis === 1 ? 2 : 1] ?? 0;
   const offset = new THREE.Vector3().setComponent(axis, sign * ((size[axis] ?? 0) / 2 + 0.002));

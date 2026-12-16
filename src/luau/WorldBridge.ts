@@ -263,7 +263,7 @@ export class WorldBridge {
     for (const entry of initialServer) {
       this.applyCollider(entry);
     }
-    const initialClient = await this.contexts.client.drainDirty();
+    const initialClient = (await this.contexts.client.drainDirty()).filter((entry) => !entry.replicaRemoved);
     this.recordGuiWorldOverrides(initialServer);
     this.applyClientVisualState(initialClient);
     this.recordGuiWorldOverrides(initialClient);
@@ -493,7 +493,10 @@ export class WorldBridge {
    */
   async flushDirty(): Promise<number> {
     const serverEntries = await this.contexts.server.drainDirty();
-    const clientEntries = await this.contexts.client.drainDirty();
+    // Remove replikasi hanya menghapus replica di VM client. Dirty
+    // server membawa Parent/Destroy asli; jangan batalkan MoveTo,
+    // override visibilitas, atau buang rig karena remove yang sama.
+    const clientEntries = (await this.contexts.client.drainDirty()).filter((entry) => !entry.replicaRemoved);
     this.stats.flushes++;
     this.stats.lastFlushEntries = serverEntries.length + clientEntries.length;
 

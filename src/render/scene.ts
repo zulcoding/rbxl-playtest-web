@@ -28,7 +28,7 @@ import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from
 import type { DirtyEntry } from '../luau/DataModel';
 import { DecalPlanes, MAX_DECAL_PLANES, loadDecalImage, type LoadDecalImage } from './decal';
 import { setClothingBodyColor } from '../character/clothing';
-import { localImagePaths } from './worldGui';
+import { localImagePaths, surfaceFaceAxes } from './worldGui';
 import { attachMaterialTiling, materialTiling, refreshMeshTiling, TILING_FACE_ATTRIBUTE, TILING_MODE, tilingModeForShape, tilingUvScale, type TilingMode } from './tiling';
 import { createBatchContext, writeBatchSlot, type BatchContext, type BatchEntryMaterial, type BatchMaterialSet } from './batching';
 
@@ -320,48 +320,68 @@ export interface BuiltScene {
 }
 
 /**
- * Registry PointLight dinamis (V11 fix Dot PR49). Lampu bundle
- * maupun runtime Luau disimpan sebagai spesifikasi + ancestry,
- * bukan THREE.PointLight statis: posisi dunia dihitung ulang
- * dari parent BasePart / Attachment (CFrame lokal di atas part
- * berotasi) / Model PrimaryPart setiap dirty move, dan destroy
- * parent/Attachment/lampu mencabutnya. Cap shader tetap 12
- * terkuat; spesifikasi di luar cap tetap dilacak supaya bisa
- * naik saat lampu yang lebih kuat mati/destroy.
+ * Registry lampu lokal bundle + runtime (melanjutkan PointLight V11).
+ * Cap cahaya dan shadow dipilih lintas jenis; spesifikasi yang
+ * tidak aktif tetap dilacak supaya bisa naik saat slot kosong.
  */
 interface AttachmentState {
-  parentId: string | null;
   localPosition: THREE.Vector3;
   localQuaternion: THREE.Quaternion;
 }
-interface PointLightState {
+type LocalLightKind = 'point' | 'spot' | 'surface';
+type LocalLight = THREE.PointLight | THREE.SpotLight;
+
+function localLightKind(className: string): LocalLightKind | null {
+  switch (className) {
+    case 'PointLight': return 'point';
+    case 'SpotLight': return 'spot';
+    case 'SurfaceLight': return 'surface';
+    default: return null;
+  }
+}
+
+const localLightDefaultRange = (kind: LocalLightKind) => kind === 'point' ? 8 : 16;
+// PointLight mempertahankan clamp lama; lampu terarah dengan Range=0 mati.
+const localLightRange = (kind: LocalLightKind, range: number) =>
+  Math.max(kind === 'point' ? 1 : 0, range);
+
+interface LocalLightState {
   id: string;
+  kind: LocalLightKind;
   name: string;
-  parentId: string | null;
   brightness: number;
   range: number;
   color: THREE.Color;
   enabled: boolean;
-  light: THREE.PointLight | null;
+  shadows: boolean;
+  angle: number;
+  face: string;
+  light: LocalLight | null;
 }
-interface PointLightRegistry {
+interface LocalLightRegistry {
   parents: Map<string, string | null>;
   attachments: Map<string, AttachmentState>;
-  lights: Map<string, PointLightState>;
+  lights: Map<string, LocalLightState>;
   modelPrimaryParts: Map<string, string>;
   workspaceId: string | null;
 }
-const POINT_LIGHT_CAP = 12;
+const LOCAL_LIGHT_CAP = 12;
+const LOCAL_SHADOWS = {
+  low: { cap: 0, mapSize: 0 },
+  standard: { cap: 2, mapSize: 512 },
+  desktop: { cap: 4, mapSize: 1024 },
+} satisfies Record<QualityTier, { cap: number; mapSize: number }>;
 
-function pointLightRegistry(scene: THREE.Scene): PointLightRegistry {
-  const existing = scene.userData.pointLightRegistry as PointLightRegistry | undefined;
+function localLightRegistry(scene: THREE.Scene): LocalLightRegistry {
+  const existing = scene.userData.localLightRegistry as LocalLightRegistry | undefined;
   if (existing) return existing;
-  const registry: PointLightRegistry = {
+  const registry: LocalLightRegistry = {
     parents: new Map(), attachments: new Map(), lights: new Map(),
     modelPrimaryParts: new Map(), workspaceId: null,
   };
-  scene.userData.pointLightRegistry = registry;
+  scene.userData.localLightRegistry = registry;
   scene.userData.pointLightCount = 0;
+  scene.userData.localLightCount = 0;
   return registry;
 }
 
@@ -372,10 +392,9 @@ function attachmentStateFromInstance(inst: BundleInstance): AttachmentState {
     const position = new THREE.Vector3();
     const quaternion = new THREE.Quaternion();
     matrix.decompose(position, quaternion, new THREE.Vector3());
-    return { parentId: inst.parentId, localPosition: position, localQuaternion: quaternion };
+    return { localPosition: position, localQuaternion: quaternion };
   }
   return {
-    parentId: inst.parentId,
     localPosition: getVector3(inst, 'Position') ?? new THREE.Vector3(),
     localQuaternion: new THREE.Quaternion(),
   };
@@ -391,7 +410,7 @@ function refTargetId(inst: BundleInstance, name: string): string | null {
 /** True bila ancestry mencapai Workspace; bundle fixture tanpa
  * Workspace diperlakukan sebagai dunia playable. */
 function registryInWorkspace(
-  registry: PointLightRegistry, id: string | null,
+  registry: LocalLightRegistry, id: string | null,
 ): boolean {
   if (!registry.workspaceId) return true;
   const seen = new Set<string>();
@@ -404,114 +423,244 @@ function registryInWorkspace(
   return false;
 }
 
-/**
- * Posisi dunia lampu: komposisi transform Attachment lokal di
- * atas handle part jangkar. Skala handle (rasio Size) sengaja
- * tidak ikut — offset Attachment dalam stud, bukan fraksi Size.
- */
-function resolvePointLightPosition(
-  registry: PointLightRegistry,
+/** Transform part x rantai Attachment. Skala handle tidak ikut:
+ * offset Attachment dalam stud, bukan fraksi Size. */
+function resolveLocalLightPose(
+  registry: LocalLightRegistry,
   objectsById: Map<string, THREE.Object3D>,
-  state: PointLightState,
-): THREE.Vector3 | null {
-  const localMatrices: THREE.Matrix4[] = [];
+  state: LocalLightState,
+): { position: THREE.Vector3; direction?: THREE.Vector3 } | null {
+  const attachments: AttachmentState[] = [];
   const seen = new Set<string>();
-  let cursor = state.parentId;
+  let cursor = registry.parents.get(state.id) ?? null;
   while (cursor && !seen.has(cursor)) {
     seen.add(cursor);
     const attachment = registry.attachments.get(cursor);
     if (attachment) {
-      localMatrices.push(new THREE.Matrix4().compose(
-        attachment.localPosition, attachment.localQuaternion,
-        new THREE.Vector3(1, 1, 1)));
-      cursor = attachment.parentId;
+      attachments.push(attachment);
+      cursor = registry.parents.get(cursor) ?? null;
       continue;
     }
-    const anchorId = registry.modelPrimaryParts.get(cursor) ?? cursor;
+    const primary = registry.modelPrimaryParts.get(cursor);
+    const anchorId = primary ?? cursor;
     const anchor = objectsById.get(anchorId);
-    if (!anchor) return null;
-    const matrix = new THREE.Matrix4().compose(
-      anchor.position, anchor.quaternion, new THREE.Vector3(1, 1, 1));
-    for (const local of localMatrices) matrix.multiply(local);
-    return new THREE.Vector3().setFromMatrixPosition(matrix);
+    if (!anchor || (primary && !registryInWorkspace(registry, primary))) return null;
+    const base = anchor.userData.baseSize as THREE.Vector3 | undefined;
+    if (state.kind !== 'point' && !base) return null;
+    // Jangkar rig NPC authored punya origin visual yang digeser
+    // dari pusat BasePart. Untuk lampu terarah pakai pusat authored.
+    const rigAnchor = state.kind === 'point' ? undefined : anchor.userData.rigAnchor as
+      { center?: THREE.Vector3; authoredSize?: THREE.Vector3 } | undefined;
+    const position = (rigAnchor?.center ?? anchor.position).clone();
+    const rotation = anchor.quaternion.clone();
+    for (let i = attachments.length - 1; i >= 0; i--) {
+      const { localPosition, localQuaternion } = attachments[i]!;
+      position.add(localPosition.clone().applyQuaternion(rotation));
+      rotation.multiply(localQuaternion);
+    }
+    if (state.kind === 'point') return { position };
+    const [axis, sign] = surfaceFaceAxes(state.face);
+    const direction = new THREE.Vector3().setComponent(axis, sign).applyQuaternion(rotation);
+    // Attachment/Model tidak punya permukaan sendiri. Hanya
+    // parent part langsung memberi offset setengah Size efektif.
+    if (state.kind === 'surface' && base && !primary && attachments.length === 0) {
+      const extent = rigAnchor
+        ? (rigAnchor.authoredSize ?? base).getComponent(axis)
+        : base.getComponent(axis) * anchor.scale.getComponent(axis);
+      const halfSize = Math.abs(extent) / 2;
+      position.addScaledVector(direction, halfSize);
+    }
+    return { position, direction };
   }
   return null;
 }
 
-/** Rekonsiliasi THREE.PointLight aktif dengan spesifikasi registry. */
-function syncPointLights(
-  scene: THREE.Scene,
-  objectsById: Map<string, THREE.Object3D>,
-): void {
-  const registry = pointLightRegistry(scene);
+function releaseLocalShadow(light: LocalLight): void {
+  light.shadow.dispose();
+  light.shadow.map = null;
+  light.shadow.mapPass = null;
+}
+
+function detachLocalLight(state: LocalLightState): void {
+  const light = state.light;
+  if (!light) return;
+  if (light instanceof THREE.SpotLight) light.target.removeFromParent();
+  light.removeFromParent();
+  light.castShadow = false;
+  releaseLocalShadow(light);
+  state.light = null;
+}
+
+function configureLocalShadow(light: LocalLight, mapSize: number): void {
+  if (mapSize === 0) {
+    if (light.shadow.map || light.shadow.mapPass) releaseLocalShadow(light);
+    light.castShadow = false;
+    return;
+  }
+  const { shadow } = light;
+  if (shadow.mapSize.x !== mapSize || shadow.mapSize.y !== mapSize) {
+    releaseLocalShadow(light);
+    shadow.mapSize.set(mapSize, mapSize);
+  }
+  light.castShadow = true;
+  shadow.camera.near = Math.min(0.1, light.distance * 0.1);
+  shadow.camera.far = light.distance;
+  if (light instanceof THREE.SpotLight) shadow.camera.fov = THREE.MathUtils.radToDeg(2 * light.angle);
+  shadow.camera.updateProjectionMatrix();
+  shadow.needsUpdate = true;
+}
+
+/** Rekonsiliasi shadow setelah seleksi cap cahaya (urutan skor sama). */
+function syncLocalLightShadows(scene: THREE.Scene): void {
+  const registry = scene.userData.localLightRegistry as LocalLightRegistry | undefined;
+  if (!registry) return;
+  const { cap, mapSize } = LOCAL_SHADOWS[(scene.userData.qualityTier as QualityTier | undefined) ?? 'standard'];
+  const active = [...registry.lights.values()].filter((state) => state.light !== null);
+  const eligible = scene.userData.lightingConfig?.globalShadows === false ? []
+    : active.filter((state) => state.shadows).sort(compareLocalLightScore).slice(0, cap);
+  const casting = new Set(eligible);
+  for (const state of active) configureLocalShadow(state.light!, casting.has(state) ? mapSize : 0);
+}
+
+function compareLocalLightScore(a: LocalLightState, b: LocalLightState): number {
+  return (b.brightness * b.range) - (a.brightness * a.range) || a.id.localeCompare(b.id);
+}
+
+function syncLocalLights(scene: THREE.Scene, objectsById: Map<string, THREE.Object3D>): void {
+  const registry = localLightRegistry(scene);
   const candidates = [...registry.lights.values()]
     .filter((state) => state.enabled && state.brightness > 0 && state.range > 0
       && registryInWorkspace(registry, state.id))
-    .map((state) => ({
-      state,
-      position: resolvePointLightPosition(registry, objectsById, state),
-      score: state.brightness * state.range,
-    }))
-    .filter((entry) => entry.position !== null)
-    .sort((a, b) => b.score - a.score || a.state.id.localeCompare(b.state.id))
-    .slice(0, POINT_LIGHT_CAP);
-  const active = new Set(candidates.map((entry) => entry.state.id));
-  for (const state of registry.lights.values()) {
-    if (!active.has(state.id) && state.light) {
-      state.light.removeFromParent();
-      state.light = null;
-    }
-  }
-  for (const { state, position } of candidates) {
+    .sort(compareLocalLightScore);
+  const active = new Set<LocalLightState>();
+  let pointCount = 0;
+  for (const state of candidates) {
+    if (active.size >= LOCAL_LIGHT_CAP) break;
+    const pose = resolveLocalLightPose(registry, objectsById, state);
+    if (!pose) continue;
+    active.add(state);
+    if (state.kind === 'point') pointCount++;
     if (!state.light) {
-      state.light = new THREE.PointLight(0xffffff, 1, state.range, 1.5);
+      state.light = state.kind === 'point' ? new THREE.PointLight() : new THREE.SpotLight();
       scene.add(state.light);
+      if (state.light instanceof THREE.SpotLight) scene.add(state.light.target);
     }
-    state.light.name = `__pointLight:${state.name}`;
-    state.light.color.copy(state.color);
-    state.light.intensity = state.brightness * state.range * 1.5;
-    state.light.distance = state.range;
-    state.light.decay = 1.5;
-    state.light.position.copy(position!);
+    const light = state.light;
+    light.name = `__${state.kind}Light:${state.name}`;
+    light.color.copy(state.color);
+    light.intensity = state.brightness * state.range * 1.5;
+    light.distance = state.range;
+    light.decay = 1.5;
+    light.position.copy(pose.position);
+    if (light instanceof THREE.SpotLight && pose.direction) {
+      light.target.position.copy(pose.position).addScaledVector(pose.direction, state.range);
+      // Roblox Angle = sudut penuh dalam derajat; Three memakai separuh
+      // dalam radian. Jaga proyeksi shadow + penumbra dari FOV 0/180.
+      let fullAngle = THREE.MathUtils.clamp(Number.isFinite(state.angle) ? state.angle : 90, 0, 180);
+      if (state.kind === 'surface') fullAngle += Math.min(fullAngle, 180 - fullAngle) / 3;
+      light.angle = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(fullAngle, 1, 179) / 2);
+      // Surface bukan area emitter: pakai cone lebih lebar/lembut
+      // supaya masih mendukung shadow WebGL tanpa uniforms RectAreaLight.
+      light.penumbra = state.kind === 'surface' ? 0.7 : 0.35;
+    }
   }
-  scene.userData.pointLightCount = candidates.length;
+  for (const state of registry.lights.values()) {
+    if (!active.has(state)) detachLocalLight(state);
+  }
+  scene.userData.pointLightCount = pointCount;
+  scene.userData.localLightCount = active.size;
+  syncLocalLightShadows(scene);
 }
 
-/**
- * Cabut lampu/Attachment pada subtree yang di-destroy. Mengembalikan
- * true bila ada spesifikasi yang benar-benar dicabut (entry destroy
- * anak yang menyusul sesudah parent jadi no-op).
- */
-function removePointLightSubtree(
-  scene: THREE.Scene,
-  objectsById: Map<string, THREE.Object3D>,
-  rootId: string,
-): boolean {
-  const registry = pointLightRegistry(scene);
-  const inSubtree = (id: string) => {
-    const seen = new Set<string>();
+/** Merge dirty per-key; hanya spesifikasi baru di-seed dari snapshot penuh.
+ * Ancestry semua kelas dicatat agar Folder/Model yang pindah juga
+ * memindahkan lampu turunannya. Baca Parent akhir sebelum prune destroy. */
+function updateLocalLightRegistry(registry: LocalLightRegistry, entries: readonly DirtyEntry[]) {
+  const updated = new Set<string>();
+  const destroyed = new Set<string>();
+  for (const entry of entries) {
+    const { id, className, parentId, name, props, changed } = entry;
+    if (entry.destroyed) {
+      destroyed.add(id);
+      continue;
+    }
+    const known = registry.parents.has(id);
+    const applies = (key: string) => !known || !changed || changed.includes(key);
+    if (applies('Parent') && registry.parents.get(id) !== parentId) {
+      registry.parents.set(id, parentId);
+      updated.add(id);
+    }
+    if (className === 'Workspace' && !registry.workspaceId) {
+      registry.workspaceId = id;
+      updated.add(id);
+    }
+    if (className === 'Model' && applies('PrimaryPart')) {
+      if (props.PrimaryPartId && registry.modelPrimaryParts.get(id) !== props.PrimaryPartId) {
+        registry.modelPrimaryParts.set(id, props.PrimaryPartId);
+        updated.add(id);
+      } else if (!props.PrimaryPartId && registry.modelPrimaryParts.delete(id)) updated.add(id);
+    }
+    if (className === 'Attachment') {
+      const state = registry.attachments.get(id) ?? {
+        localPosition: new THREE.Vector3(), localQuaternion: new THREE.Quaternion(),
+      };
+      if (props.CFrame && (applies('CFrame') || applies('Position'))) {
+        cframeToMatrix4(props.CFrame).decompose(state.localPosition, state.localQuaternion, new THREE.Vector3());
+      }
+      registry.attachments.set(id, state);
+      updated.add(id);
+    }
+    const kind = localLightKind(className);
+    if (kind) {
+      const state: LocalLightState = registry.lights.get(id) ?? {
+        id, kind, name, brightness: 1, range: localLightDefaultRange(kind),
+        color: new THREE.Color(0xffffff), enabled: true, shadows: false,
+        angle: 90, face: 'Front', light: null,
+      };
+      if (applies('Name')) state.name = name;
+      if (props.Brightness !== undefined && applies('Brightness')) state.brightness = Math.max(0, props.Brightness);
+      if (props.Range !== undefined && applies('Range')) state.range = localLightRange(kind, props.Range);
+      if (props.Color && applies('Color')) state.color.setRGB(...props.Color, THREE.SRGBColorSpace);
+      if (props.Enabled !== undefined && applies('Enabled')) state.enabled = props.Enabled;
+      if (props.Shadows !== undefined && applies('Shadows')) state.shadows = props.Shadows;
+      if (props.Angle !== undefined && applies('Angle')) state.angle = props.Angle;
+      if (props.Face !== undefined && applies('Face')) state.face = props.Face;
+      registry.lights.set(id, state);
+      updated.add(id);
+    }
+  }
+  const removed = pruneLocalLightRegistry(registry, destroyed);
+  return { updated, removed };
+}
+
+/** Cabut spesifikasi subtree hancur, setelah Parent final satu batch diketahui. */
+function pruneLocalLightRegistry(registry: LocalLightRegistry, roots: ReadonlySet<string>): boolean {
+  if (roots.size === 0) return false;
+  const memo = new Map([...roots].map((id) => [id, true]));
+  const destroyed = (id: string) => {
+    const path = new Set<string>();
     let cursor: string | null = id;
-    while (cursor && !seen.has(cursor)) {
-      if (cursor === rootId) return true;
-      seen.add(cursor);
+    while (cursor !== null && !memo.has(cursor) && !path.has(cursor)) {
+      path.add(cursor);
       cursor = registry.parents.get(cursor) ?? null;
     }
-    return false;
+    const removed = cursor !== null && memo.get(cursor) === true;
+    for (const visited of path) memo.set(visited, removed);
+    return removed;
   };
-  let removed = false;
-  for (const [id, state] of [...registry.lights]) {
-    if (!inSubtree(id)) continue;
-    state.light?.removeFromParent();
+  // Jangan hapus ancestry sebelum semua descendant telah dinilai.
+  const ids = [...registry.parents.keys()].filter(destroyed);
+  for (const [id, primary] of registry.modelPrimaryParts) {
+    if (destroyed(id) || destroyed(primary)) registry.modelPrimaryParts.delete(id);
+  }
+  for (const id of ids) {
+    const light = registry.lights.get(id);
+    if (light) detachLocalLight(light);
     registry.lights.delete(id);
-    removed = true;
-  }
-  for (const id of [...registry.attachments.keys()]) {
-    if (!inSubtree(id)) continue;
     registry.attachments.delete(id);
-    removed = true;
+    registry.parents.delete(id);
   }
-  if (removed) syncPointLights(scene, objectsById);
-  return removed;
+  return ids.length > 0;
 }
 
 const PART_CLASSES = new Set(['Part', 'WedgePart', 'CornerWedgePart', 'TrussPart', 'SpawnLocation', 'Seat', 'VehicleSeat']);
@@ -802,6 +951,12 @@ function childrenMap(bundle: PlaytestBundle): Map<string, BundleInstance[]> {
 
 const LIMB_CLASSES = new Set(['Part', 'MeshPart']);
 
+function canonicalLimbName(inst: BundleInstance): LimbName | undefined {
+  const name = inst.name.replace(/ /g, '');
+  return LIMB_CLASSES.has(inst.className) && Object.hasOwn(LIMB_ALIASES, name)
+    ? LIMB_ALIASES[name] : undefined;
+}
+
 /**
  * Analisis satu Model karakter: anggota, pakaian, aksesori, wajah,
  * warna. `requireComplete` (NPC): hanya Model ber-Humanoid dengan
@@ -828,17 +983,16 @@ function analyzeCharacterModel(
   const accessories: CharacterModel['accessories'] = [];
   const customParts: BundleInstance[] = [];
   for (const kid of kids) {
-    const normalized = kid.name.replace(/ /g, '');
-    const canonical = Object.hasOwn(LIMB_ALIASES, normalized)
-      ? LIMB_ALIASES[normalized] : undefined;
-    if (canonical && LIMB_CLASSES.has(kid.className)) {
+    const canonical = canonicalLimbName(kid);
+    if (canonical) {
       // Duplikat nama anggota: yang pertama menang, sisanya kustom
       // (NPC tidak di-rig; player part duplikat tidak digambar).
       if (limbs.has(canonical)) { customParts.push(kid); continue; }
       limbs.set(canonical, kid);
       canonicalById.set(kid.id, canonical);
     } else if (kid.name === 'HumanoidRootPart' && LIMB_CLASSES.has(kid.className)) {
-      limbs.set(kid.name, kid);
+      if (limbs.has(kid.name)) customParts.push(kid);
+      else limbs.set(kid.name, kid);
     } else if (kid.className === 'Accessory') {
       const handle = (children.get(kid.id) ?? []).find((h) => h.name === 'Handle' && MESH_CLASSES.has(h.className));
       if (handle) {
@@ -1458,7 +1612,7 @@ function rebindAccessory(
   if (state.attached) state.rig.detachAccessory(state.id);
   state.parentId = parentId;
   const rig = parentId ? assets.rigs.get(parentId) : undefined;
-  if (rig && !rig.disposed) {
+  if (rig && !rig.disposed && !rig.group.userData.runtimeNpc) {
     state.rig = rig; state.attached = true;
     rig.attachAccessory(state.id, state.spec.target, state.holder);
     if (state.loadedMesh) installAccessoryMesh(state, state.loadedMesh, objectsById);
@@ -1589,7 +1743,7 @@ function attachPendingAccessory(
   objectsById: Map<string, THREE.Object3D>,
 ): boolean {
   const { rig, handle } = pending;
-  if (!rig || rig.disposed || !handle) return false;
+  if (!rig || rig.disposed || rig.group.userData.runtimeNpc || !handle) return false;
   const size = new THREE.Vector3(...(handle.props.Size ?? [1, 1, 1]));
   // Spec yang dipertahankan (Handle sebelumnya pergi) menang atas
   // tebakan AccessoryType; Size/Color/Transparency tetap dari
@@ -1623,6 +1777,17 @@ function attachPendingAccessory(
   return true;
 }
 
+function refreshBodyColors(assets: SceneAvatarAssets, rig: CharacterRig | null | undefined, groups?: Set<BodyColorKey>): void {
+  if (!rig || rig.disposed) return;
+  rig.resetBodyColorsToBase(groups);
+  const attached = [...assets.bodyColors.values()].filter((st) => st.rig === rig).sort((a, b) => a.seq - b.seq);
+  for (const st of attached) {
+    for (const [group, color] of Object.entries(st.colors)) {
+      if (color && (!groups || groups.has(group as BodyColorKey))) rig.setBodyColorGroup(group as BodyColorKey, color);
+    }
+  }
+}
+
 function accessorySpec(character: CharacterModel, entry: CharacterModel['accessories'][number]): AccessoryHandleSpec {
   const { inst, handle, attachments } = entry;
   const attachment = attachments.find((i) => i.className === 'Attachment' && /hat|hair|face|waist|back|front|neck|shoulder/i.test(i.name));
@@ -1644,6 +1809,513 @@ function accessorySpec(character: CharacterModel, entry: CharacterModel['accesso
   }
   return { id: inst.id, target, offset, rotation, size: getVector3(handle, 'Size') ?? new THREE.Vector3(1, 1, 1),
     color: partColor(handle) ?? 0xc4281c, transparency: getNumber(handle, 'Transparency') ?? 0 };
+}
+
+interface RuntimeNpcChanges {
+  entries: DirtyEntry[];
+  structural: Set<string>;
+  visual: Set<string>;
+  appearance: Set<string>;
+  destroyed: Set<string>;
+}
+
+interface RuntimeNpc {
+  rig: CharacterRig;
+  animation: SceneCharacterRig;
+  anchorId: string;
+  /** HumanoidRootPart, proxy pengikut utama bila anchor hancur. */
+  rootId: string | undefined;
+  humanoidId: string;
+  limbs: Map<string, LimbName | undefined>;
+  /** Anggota yang dihancurkan setelah rig terbentuk tidak muncul kembali. */
+  missing: Map<LimbName, BundleInstance>;
+  /** Transform rig relatif tiap proxy anggota/HRP hidup, terekam
+   * tiap sinkron visual. Anchor (Torso/UpperTorso) yang di-Destroy
+   * tidak membekukan rig: pose diteruskan dari proxy hidup pertama
+   * (HRP, lalu anggota lain) dengan offset+rotasi terekam ini,
+   * termasuk gerak MoveTo pada batch Destroy yang sama. */
+  follow: Map<string, { offset: THREE.Vector3; rotation: THREE.Quaternion }>;
+}
+
+/** Topologi + snapshot properti NPC terpisah dari objek Three. Dirty
+ * CFrame/Color saja tidak memicu scan subtree atau rebuild rig. */
+class RuntimeNpcRegistry {
+  readonly active = new Map<string, RuntimeNpc>();
+  private readonly nodes = new Map<string, BundleInstance>();
+  private readonly children = new Map<string, Set<string>>();
+  private readonly authored = new Set<string>();
+  private readonly destroyed = new Set<string>();
+  private readonly syntheticWorkspaceId: string;
+
+  constructor(instances: BundleInstance[]) {
+    for (const inst of instances) {
+      this.authored.add(inst.id);
+      this.store(inst);
+    }
+    const base = 'service:Workspace';
+    let id = base;
+    for (let suffix = 1; this.authored.has(id); suffix++) id = `${base}#synthetic-${suffix}`;
+    this.syntheticWorkspaceId = id;
+  }
+
+  parentOf(id: string): string | null {
+    return this.nodes.get(id)?.parentId ?? null;
+  }
+
+  isModel(id: string | null): id is string {
+    return id !== null && !this.authored.has(id) && this.nodes.get(id)?.className === 'Model';
+  }
+
+  /** Parent akhir valid di Luau, tetapi jika dua node bertukar
+   * posisi, urutan entry bisa membentuk siklus sementara. */
+  private *ancestors(id: string): Iterable<string> {
+    const seen = new Set<string>();
+    for (let cursor: string | null = id; cursor !== null && !seen.has(cursor); cursor = this.parentOf(cursor)) {
+      seen.add(cursor);
+      yield cursor;
+    }
+  }
+
+  private inNpc(id: string): boolean {
+    for (const cursor of this.ancestors(id)) if (this.isModel(cursor)) return true;
+    return false;
+  }
+
+  inWorkspace(id: string): boolean {
+    for (const cursor of this.ancestors(id)) {
+      if (cursor === this.syntheticWorkspaceId || this.nodes.get(cursor)?.className === 'Workspace') return true;
+    }
+    return false;
+  }
+
+  private store(inst: BundleInstance): void {
+    const old = this.nodes.get(inst.id);
+    this.nodes.set(inst.id, inst);
+    if (old && old.parentId === inst.parentId) return;
+    if (old?.parentId != null) this.unlink(old.parentId, inst.id);
+    if (inst.parentId === null) return;
+    const siblings = this.children.get(inst.parentId) ?? new Set<string>();
+    siblings.add(inst.id);
+    this.children.set(inst.parentId, siblings);
+  }
+
+  private unlink(parentId: string, childId: string): void {
+    const siblings = this.children.get(parentId);
+    if (siblings?.delete(childId) && siblings.size === 0) this.children.delete(parentId);
+  }
+
+  private *subtree(root: string): Iterable<string> {
+    const stack = [root];
+    const seen = new Set<string>();
+    while (stack.length > 0) {
+      const id = stack.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      yield id;
+      for (const child of this.children.get(id) ?? []) stack.push(child);
+    }
+  }
+
+  /** Tombstone hanya melengkapi anggota yang sudah pernah tampil.
+   * Anggota baru dengan nama yang sama menggantikan tombstone; part
+   * yang sekadar pindah/rename tidak mendapat pengecualian ini. */
+  analyze(id: string, missing: Map<LimbName, BundleInstance>): CharacterModel | null {
+    const children = new Map<string, BundleInstance[]>();
+    for (const parent of this.subtree(id)) {
+      const kids = [...(this.children.get(parent) ?? [])].map((child) => this.nodes.get(child)!);
+      if (parent === id) {
+        const present = new Set(kids.map(canonicalLimbName));
+        for (const [name, removed] of missing) {
+          if (present.has(name)) missing.delete(name);
+          else kids.push(removed);
+        }
+      }
+      if (kids.length > 0) children.set(parent, kids);
+    }
+    return analyzeCharacterModel(this.nodes.get(id)!, children, { requireComplete: true, isPlayer: false });
+  }
+
+  update(batch: readonly DirtyEntry[]): RuntimeNpcChanges {
+    const entries: DirtyEntry[] = [];
+    const structural = new Set<string>();
+    const visual = new Set<string>();
+    const appearance = new Set<string>();
+    const dead = new Map<string, DirtyEntry | undefined>();
+    const moved = new Set<string>();
+    const affect = (id: string) => {
+      for (const cursor of this.ancestors(id)) if (this.isModel(cursor)) structural.add(cursor);
+    };
+    for (const entry of batch) {
+      const { id, className, props, changed } = entry;
+      // ID karakter lokal dipakai ulang saat respawn. Remove
+      // replika storage bukan Destroy server dan ID bisa kembali.
+      if (entry.replicaRemoved) continue;
+      if (entry.characterPart || id === 'character:local' || id.startsWith('character:local/')) {
+        entries.push(entry); continue;
+      }
+      if (this.destroyed.has(id)) continue;
+      const old = this.nodes.get(id);
+      if (entry.destroyed) { dead.set(id, entry); continue; }
+      if (!old && this.destroyed.has(entry.parentId ?? '')) continue;
+      const wasInNpc = this.inNpc(id);
+      const applies = (key: string) => !old || !changed || changed.includes(key);
+      const parentId = !old || applies('Parent') ? entry.parentId : old.parentId;
+      const name = !old || applies('Name') ? entry.name : old.name;
+      const topology = !old || parentId !== old.parentId || name !== old.name;
+      if (topology) affect(id);
+      if (topology || (MESH_CLASSES.has(className) && props.Transparency !== undefined && applies('Transparency'))) {
+        const properties = { ...old?.properties };
+        if (MESH_CLASSES.has(className) && props.Transparency !== undefined && applies('Transparency')) {
+          properties.Transparency = props.Transparency;
+        }
+        this.store({ id, className, name, parentId, properties });
+      }
+      const inNpc = this.inNpc(id);
+      if (topology) {
+        affect(id);
+        if ((old && parentId !== old.parentId) || (!old && inNpc)) moved.add(id);
+      } else if (MESH_CLASSES.has(className) && old) {
+        // Batas terlihat part kustom mengikuti Transparency server,
+        // bukan LTM client yang hanya menyembunyikan objek per pemain.
+        const wasVisible = (getNumber(old, 'Transparency') ?? 0) < 1;
+        const isVisible = (getNumber(this.nodes.get(id)!, 'Transparency') ?? 0) < 1;
+        if (wasVisible !== isVisible) affect(id);
+        const npc = parentId ? this.active.get(parentId) : undefined;
+        if (npc && parentId) {
+          // CFrame anggota/HRP mana pun memicu sinkron visual:
+          // anchor hidup menentukan pose, anchor hancur diteruskan
+          // proxy hidup; rekaman offset ikut segar tiap flush.
+          if (npc.limbs.has(id) && (applies('CFrame')
+            || (id === npc.anchorId && applies('Size')))) visual.add(parentId);
+          if ((id === npc.anchorId && applies('Size')) || (npc.limbs.has(id)
+            && (applies('Color') || applies('Transparency') || applies('LocalTransparencyModifier')))) appearance.add(parentId);
+        }
+      }
+      entries.push(wasInNpc || inNpc ? { ...entry, parentId, name } : entry);
+    }
+    // Parent final menang: anak yang benar-benar pindah sebelum
+    // Model dihancurkan tidak ikut tersapu bersama subtree lama.
+    const explicitlyDead = [...dead.keys()];
+    const npcDead = new Set<string>();
+    for (const root of explicitlyDead) {
+      affect(root);
+      for (const id of this.subtree(root)) {
+        if (!this.inNpc(id)) continue;
+        if (!dead.has(id)) dead.set(id, undefined);
+        npcDead.add(id);
+      }
+    }
+    const deadNodes = new Map<string, BundleInstance>();
+    for (const id of dead.keys()) {
+      const node = this.nodes.get(id);
+      if (node) deadNodes.set(id, node);
+      const parent = node?.parentId;
+      const npc = parent ? this.active.get(parent) : undefined;
+      const limb = npc?.limbs.get(id);
+      if (npc && limb && node && parent && !dead.has(parent)) npc.missing.set(limb, node);
+      if (parent) this.unlink(parent, id);
+      this.children.delete(id);
+      this.nodes.delete(id);
+      if (npcDead.has(id) && node?.className === 'Model') this.destroyed.add(id);
+    }
+    // Luau normalnya mengirim dirty semua descendant saat pindah.
+    // Lengkapi batch parsial supaya proxy part, termasuk calon rig
+    // belum lengkap, ikut hilang/muncul lewat ancestry yang sama.
+    const ancestry = new Set<string>();
+    for (const root of moved) {
+      if (dead.has(root)) continue;
+      for (const id of this.subtree(root)) {
+        if (ancestry.has(id) || !this.inNpc(id)) continue;
+        ancestry.add(id);
+        if (this.isModel(id)) structural.add(id);
+      }
+    }
+    const entryIds = new Set(entries.map((entry) => entry.id));
+    const stub = (id: string, node: BundleInstance | undefined, destroyed: boolean): DirtyEntry => ({
+      id, className: node?.className ?? '', name: node?.name ?? '', parentId: node?.parentId ?? null,
+      destroyed, inWorkspace: !destroyed && this.inWorkspace(id), changed: [destroyed ? 'Destroyed' : 'Parent'],
+      characterPart: false, gui: false, positionChanged: false, props: {},
+    });
+    // Simpan kelas entri destroy asli dan lengkapi descendant yang
+    // tak disebut (cleanup BodyColors/pakaian/aksesori juga memakai kelas).
+    for (const [id, entry] of dead) entries.push(entry ?? stub(id, deadNodes.get(id), true));
+    for (const id of ancestry) {
+      const node = this.nodes.get(id)!;
+      if (!entryIds.has(id) && !this.authored.has(id) && MESH_CLASSES.has(node.className)) {
+        entries.push(stub(id, node, false));
+      }
+    }
+    return {
+      structural, visual, appearance, destroyed: new Set(dead.keys()),
+      entries: entries.filter((entry) => entry.destroyed || !dead.has(entry.id)).map((entry) => {
+        if (entry.destroyed || entry.characterPart || !ancestry.has(entry.id)) return entry;
+        // Entry props + pindah ancestor dalam batch yang sama:
+        // flag Parent harus ikut walau snapshot awal props-saja.
+        const changed = !entry.changed || entry.changed.includes('Parent') ? entry.changed : [...entry.changed, 'Parent'];
+        return { ...entry, changed, parentId: this.parentOf(entry.id), inWorkspace: this.inWorkspace(entry.id) };
+      }),
+    };
+  }
+}
+
+function toggleNpcProxy(obj: THREE.Object3D, hidden: boolean, limb?: THREE.Mesh): void {
+  if (hidden) obj.userData.runtimeNpcProxy = true;
+  else delete obj.userData.runtimeNpcProxy;
+  if (limb) obj.userData.rigLimbMesh = limb;
+  else delete obj.userData.rigLimbMesh;
+  const ref = obj.userData.instancedRef as InstancedRef | undefined;
+  if (ref) writeInstanceMatrix(ref, obj);
+  else obj.visible = !hidden && !obj.userData.outsideWorkspace;
+}
+
+/** Proxy part tetap sumber transform Roblox (lampu/collider juga
+ * memakainya), tetapi tak ikut render selama mesh rig mewakilinya.
+ * Update ini selesai dalam flush yang sama dengan setNpcState. */
+function syncRuntimeNpcs(
+  scene: THREE.Scene, objects: Map<string, THREE.Object3D>, registry: RuntimeNpcRegistry,
+  { structural, visual, appearance, destroyed }: RuntimeNpcChanges,
+): number {
+  const assets = scene.userData.avatarAssets as SceneAvatarAssets;
+  const animations = scene.userData.characterRigs as SceneCharacterRig[];
+  const runtimeReport = scene.userData.renderReport as RenderReport;
+  let applied = 0;
+  const release = (id: string, npc: RuntimeNpc) => {
+    const { rig } = npc;
+    registry.active.delete(id);
+    assets.rigs.delete(id);
+    assets.humanoidOwners.delete(npc.humanoidId);
+    const animationIndex = animations.indexOf(npc.animation);
+    if (animationIndex >= 0) animations.splice(animationIndex, 1);
+    for (const partId of npc.limbs.keys()) {
+      const part = objects.get(partId);
+      if (part) toggleNpcProxy(part, false);
+    }
+    for (const state of assets.bodyColors.values()) if (state.rig === rig) state.rig = null;
+    for (const state of assets.garments.values()) {
+      if (state.rig !== rig) continue;
+      cancelGarmentLoad(assets, state);
+      state.rig = null; state.modelId = null; state.applied = false;
+    }
+    rig.group.removeFromParent();
+    rig.dispose();
+    runtimeReport.characterRigs--;
+    applied++;
+  };
+  // Lepas seluruh binding lama sebelum memasang pasangan baru:
+  // reparent anggota antar-NPC dalam satu batch tidak bergantung urutan.
+  const install: CharacterModel[] = [];
+  // Rebuild (pengganti anggota/HRP pindah) saat anchor sudah
+  // hancur: pose + rekaman offset rig lama diteruskan ke rig baru,
+  // kalau tidak rig baru lahir tanpa sumber transform dan beku.
+  const carry = new Map<string, {
+    position: THREE.Vector3; quaternion: THREE.Quaternion;
+    scale: number; follow: RuntimeNpc['follow'];
+  }>();
+  for (const id of structural) {
+    const old = registry.active.get(id);
+    const character = registry.isModel(id) && registry.inWorkspace(id)
+      ? registry.analyze(id, old?.missing ?? new Map()) : null;
+    const anchorId = character?.limbs.get(character.rigType === 'R15' ? 'UpperTorso' : 'Torso')?.id;
+    if (!character || !anchorId || (!objects.has(anchorId) && old?.anchorId !== anchorId)) {
+      if (old) release(id, old);
+      continue;
+    }
+    // Anggota hancur tetap diwakili sebagai lubang di rig aktif.
+    // Pengganti/rename/set rig baru membangun ulang binding bila
+    // perlu. HRP bukan anggota kanonis: HRP hancur/pindah/diganti
+    // hanya mengganti binding proxy pengikut, bukan membongkar rig
+    // (pakaian/warna/pose dan lubang anchor tetap utuh).
+    const limbIds = [...character.canonicalById.keys()];
+    const oldLimbIds = old ? [...old.limbs].filter(([, name]) => name).map(([partId]) => partId) : [];
+    const unchanged = old && old.rig.rigType === character.rigType && old.anchorId === anchorId
+      && limbIds.length === oldLimbIds.length && limbIds.every((partId) =>
+        old.limbs.get(partId) === character.canonicalById.get(partId));
+    if (unchanged) {
+      const nextLimbs = new Map<string, LimbName | undefined>();
+      for (const [key, inst] of character.limbs) {
+        if (!key.startsWith('Accessory:')) nextLimbs.set(inst.id, character.canonicalById.get(inst.id));
+      }
+      for (const partId of old.limbs.keys()) {
+        if (nextLimbs.has(partId)) continue;
+        const part = objects.get(partId);
+        if (part) toggleNpcProxy(part, false);
+        old.follow.delete(partId);
+      }
+      old.limbs = nextLimbs;
+      old.rootId = character.limbs.get('HumanoidRootPart')?.id;
+      if (old.humanoidId !== character.humanoidId) {
+        assets.humanoidOwners.delete(old.humanoidId);
+        old.humanoidId = character.humanoidId!;
+        assets.humanoidOwners.set(old.humanoidId, { rig: old.rig, parentId: id });
+      }
+      for (const [name, removed] of old.missing) {
+        if (destroyed.has(removed.id)) {
+          old.rig.removeLimb(name);
+          applied++;
+        }
+      }
+      visual.add(id);
+      appearance.add(id);
+    } else {
+      if (old) {
+        carry.set(id, {
+          position: old.rig.group.position.clone(),
+          quaternion: old.rig.group.quaternion.clone(),
+          scale: old.rig.group.scale.y, follow: old.follow,
+        });
+        release(id, old);
+      }
+      install.push(character);
+    }
+  }
+  for (const character of install) {
+    const limbs = new Map<string, LimbName | undefined>();
+    const partColors: Partial<Record<LimbName, THREE.Color>> = {};
+    for (const [key, inst] of character.limbs) {
+      if (key.startsWith('Accessory:')) continue;
+      const name = character.canonicalById.get(inst.id);
+      limbs.set(inst.id, name);
+      const obj = objects.get(inst.id);
+      if (name && obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
+        partColors[name] = obj.material.color.clone();
+      }
+    }
+    const group = buildAvatar({ rigType: character.rigType, partColors, basePartColors: partColors, contactShadow: 'standard' });
+    const rig = rigOf(group)!;
+    const id = character.modelId;
+    group.name = character.limbs.get(rig.anchorLimbName)!.name;
+    group.userData.characterRig = true;
+    group.userData.runtimeNpc = id;
+    const animation = { group, prevPosition: new THREE.Vector3() };
+    const npc: RuntimeNpc = { rig, animation, anchorId: character.limbs.get(rig.anchorLimbName)!.id,
+      rootId: character.limbs.get('HumanoidRootPart')?.id,
+      humanoidId: character.humanoidId!, limbs, missing: new Map<LimbName, BundleInstance>(),
+      follow: new Map() };
+    const carried = carry.get(id);
+    if (carried) {
+      group.position.copy(carried.position);
+      group.quaternion.copy(carried.quaternion);
+      group.scale.setScalar(carried.scale);
+      npc.follow = carried.follow;
+    }
+    for (const inst of character.limbs.values()) {
+      const canonical = character.canonicalById.get(inst.id);
+      if (canonical && !objects.has(inst.id)) {
+        npc.missing.set(canonical, inst);
+        rig.removeLimb(canonical);
+      }
+    }
+    registry.active.set(id, npc);
+    assets.rigs.set(id, rig);
+    assets.humanoidOwners.set(npc.humanoidId, { rig, parentId: id });
+    scene.add(group);
+    const bodyGroups = new Set<BodyColorKey>();
+    for (const state of assets.bodyColors.values()) {
+      if (state.parentId !== id) continue;
+      state.rig = rig;
+      for (const key of Object.keys(state.colors) as BodyColorKey[]) bodyGroups.add(key);
+    }
+    if (bodyGroups.size > 0) refreshBodyColors(assets, rig, bodyGroups);
+    for (const state of assets.garments.values()) {
+      if (state.parentId !== id) continue;
+      state.rig = rig; state.modelId = id;
+      if (!state.texture || state.textureAssetId !== state.assetId) void trackGarmentLoad(assets, state);
+    }
+    for (const kind of ['shirt', 'pants', 'graphic'] as const) refreshGarmentSlot(assets, rig, kind);
+    visual.add(id);
+    appearance.add(id);
+    runtimeReport.characterRigs++;
+    const label = `CharacterRig(${rig.rigType})`;
+    if (!runtimeReport.shapesUsed.includes(label)) runtimeReport.shapesUsed.push(label);
+    applied++;
+  }
+  for (const id of visual) {
+    const npc = registry.active.get(id);
+    if (!npc) continue;
+    const { rig } = npc;
+    const anchor = objects.get(npc.anchorId);
+    if (anchor) {
+      const height = (anchor.userData.baseSize as THREE.Vector3).y * anchor.scale.y;
+      const scale = THREE.MathUtils.clamp(height / rig.anchorHeight, 0.25, 4);
+      rig.group.scale.setScalar(scale);
+      rig.group.quaternion.copy(anchor.quaternion);
+      rig.group.position.copy(anchor.position).sub(new THREE.Vector3(0, rig.anchorOffsetY * scale, 0)
+        .applyQuaternion(anchor.quaternion));
+    } else {
+      // Anchor di-Destroy: mesh anchor jadi lubang, tetapi rig
+      // tetap mengikuti proxy hidup (HRP lebih dulu, lalu Head/
+      // LowerTorso/anggota lain) memakai offset+rotasi relatif
+      // terekam; skala terakhir dipertahankan. Tanpa proxy hidup
+      // tersisa rig memang tidak punya sumber gerak lagi.
+      const byName = (name: LimbName) => [...npc.limbs]
+        .find(([, limb]) => limb === name)?.[0];
+      const followId = [npc.rootId, byName('Head'), byName('LowerTorso'),
+        ...npc.limbs.keys()].find((partId) => partId !== undefined
+        && partId !== npc.anchorId && objects.has(partId) && npc.follow.has(partId));
+      const proxy = followId ? objects.get(followId) : undefined;
+      const rel = followId ? npc.follow.get(followId) : undefined;
+      if (proxy && rel) {
+        rig.group.quaternion.copy(proxy.quaternion).multiply(rel.rotation);
+        rig.group.position.copy(rel.offset).applyQuaternion(proxy.quaternion)
+          .add(proxy.position);
+      }
+    }
+    // Rekam ulang offset relatif semua proxy hidup dari pose final
+    // flush ini (proxy sudah ter-update sebelum syncRuntimeNpcs),
+    // dan buang rekaman proxy yang sudah tidak ada.
+    for (const partId of npc.limbs.keys()) {
+      const part = objects.get(partId);
+      if (!part) { npc.follow.delete(partId); continue; }
+      const inv = part.quaternion.clone().invert();
+      npc.follow.set(partId, {
+        offset: rig.group.position.clone().sub(part.position).applyQuaternion(inv),
+        rotation: inv.multiply(rig.group.quaternion),
+      });
+    }
+    if (!animations.includes(npc.animation)) {
+      npc.animation.prevPosition.copy(rig.group.position);
+      animations.push(npc.animation);
+    }
+  }
+  for (const id of appearance) {
+    const npc = registry.active.get(id);
+    if (!npc) continue;
+    const { rig } = npc;
+    const colorGroups = new Set<BodyColorKey>();
+    for (const [partId, name] of npc.limbs) {
+      const obj = objects.get(partId);
+      if (!obj) continue;
+      const mesh = name ? rig.limbMesh(name) : undefined;
+      if (!obj.userData.runtimeNpcProxy || obj.userData.rigLimbMesh !== mesh) toggleNpcProxy(obj, true, mesh);
+      if (!name || !mesh) continue;
+      const opacity = (1 - (obj.userData.transparency ?? 0)) * (1 - (obj.userData.localTransparencyModifier ?? 0));
+      const color = obj.userData.dirtyColor as [number, number, number] | undefined;
+      const previous = mesh.userData.npcColor as typeof color;
+      if (color && (!previous || color.some((v, i) => v !== previous[i]))) {
+        mesh.userData.npcColor = color;
+        rig.setBodyColor(name, new THREE.Color().setRGB(...color, THREE.SRGBColorSpace));
+        colorGroups.add(PART_COLOR_KEY[name]);
+      }
+      if (name === 'Head') rig.setHeadOpacity(opacity);
+      if (name === rig.anchorLimbName) rig.setTorsoOpacity(opacity);
+      for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        if (mat.transparent !== (opacity < 1)) mat.needsUpdate = true;
+        mat.opacity = opacity; mat.transparent = opacity < 1; mat.depthWrite = opacity >= 1;
+      }
+      mesh.visible = opacity > 0;
+      if (mesh.userData.shadowAuthored === undefined) mesh.userData.shadowAuthored = mesh.castShadow;
+      const box = (mesh.geometry as THREE.BoxGeometry).parameters;
+      const diagonal = Math.hypot(box.width, box.height, box.depth) * rig.group.scale.y;
+      mesh.userData.shadowCasterClass = shadowCasterClass(mesh.userData.shadowAuthored, opacity, diagonal);
+      mesh.castShadow = shadowCasterAllowed(mesh.userData.shadowCasterClass, scene.userData.qualityTier ?? 'standard');
+    }
+    if (colorGroups.size > 0 && [...assets.bodyColors.values()].some((state) => state.rig === rig)) {
+      refreshBodyColors(assets, rig, colorGroups);
+    }
+  }
+  for (const id of destroyed) assets.handleParents.delete(id);
+  if (applied > 0) runtimeReport.drawCallsApprox = countDrawCalls(scene);
+  return applied;
 }
 
 export interface SceneCharacterRig {
@@ -1683,6 +2355,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   }
 
   const scene = new THREE.Scene();
+  scene.userData.runtimeNpcs = new RuntimeNpcRegistry(bundle.instances);
 
   const report: RenderReport = {
     total: bundle.instances.length,
@@ -1693,6 +2366,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     drawCallsApprox: 0, instancedGroups: 0, instancedParts: 0, distanceCullCandidates: 0, characterRigs: 0,
     playerRigType: 'R6',
   };
+  scene.userData.renderReport = report;
   const warn = (code: string, instanceId: string | null, detail: string) =>
     report.warnings.push({ code, instanceId, detail });
   const count = (inst: BundleInstance, bucket: 'rendered' | 'fallback' | 'nonRendered') => {
@@ -2339,7 +3013,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         group.userData.rigAnchor = {
           offsetY: rig.anchorOffsetY, rigHeight: rig.anchorHeight,
           authoredHeight: size.y, authoredAnchorHeight: rig.anchorHeight,
-          authoredOffsetY: rig.anchorOffsetY,
+          authoredSize: size.clone(), authoredOffsetY: rig.anchorOffsetY,
         };
         // Transparansi awal anggota jangkar hanya ke mesh itu; grup
         // tetap jangkar transformasi saja (Dot PR#33 loop2: cabang
@@ -2835,16 +3509,8 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   scene.add(lighting.sun.target);
   scene.userData.lighting = lighting;
 
-  // V11: PointLight bundle sebagai cahaya nyata (interior warung
-  // + NPC terbaca; sebelumnya 62 PointLight Desa tidak digambar
-  // sama sekali). Registry dinamis (fix Dot PR49): parent boleh
-  // BasePart langsung atau Attachment (posisi dunia = CFrame part
-  // x CFrame lokal Attachment), lampu mengikuti dirty move parent
-  // dan hilang saat parent/Attachment/lampu di-destroy. Cap 12
-  // terkuat (Brightness x Range) demi performa shader; tanpa
-  // shadow. SpotLight/SurfaceLight belum (arah Face belum
-  // dimodelkan).
-  const registry = pointLightRegistry(scene);
+  // Seed ancestry dan spesifikasi sebelum memilih lampu aktif.
+  const registry = localLightRegistry(scene);
   for (const inst of bundle.instances) {
     registry.parents.set(inst.id, inst.parentId);
     // Handle authored di luar rig karakter (part Workspace biasa)
@@ -2859,20 +3525,23 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     } else if (inst.className === 'Model') {
       const primary = refTargetId(inst, 'PrimaryPart');
       if (primary) registry.modelPrimaryParts.set(inst.id, primary);
-    } else if (inst.className === 'PointLight') {
+    }
+    const kind = localLightKind(inst.className);
+    if (kind) {
       registry.lights.set(inst.id, {
-        id: inst.id,
-        name: inst.name,
-        parentId: inst.parentId,
+        id: inst.id, kind, name: inst.name,
         brightness: Math.max(0, getNumber(inst, 'Brightness') ?? 1),
-        range: Math.max(1, getNumber(inst, 'Range') ?? 8),
+        range: localLightRange(kind, getNumber(inst, 'Range') ?? localLightDefaultRange(kind)),
         color: getColor3(inst, 'Color') ?? new THREE.Color(0xffffff),
         enabled: getBoolean(inst, 'Enabled') !== false,
+        shadows: getBoolean(inst, 'Shadows') === true,
+        angle: getNumber(inst, 'Angle') ?? 90,
+        face: getEnumName(inst, 'Face') ?? 'Front',
         light: null,
       });
     }
   }
-  syncPointLights(scene, objectsById);
+  syncLocalLights(scene, objectsById);
 
   // --- Terrain proxy V5 (terrain.ts: vertex color material + air) --
   const terrainData = (bundle.terrainProxy ?? null) as TerrainProxyData | null;
@@ -2978,6 +3647,13 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
 export function disposeScene(root: THREE.Object3D): void {
   if (root.userData.roplayDisposed) return;
   root.userData.roplayDisposed = true;
+  const localLights = root.userData.localLightRegistry as LocalLightRegistry | undefined;
+  if (localLights) {
+    for (const state of localLights.lights.values()) detachLocalLight(state);
+    delete root.userData.localLightRegistry;
+    root.userData.localLightCount = 0;
+    root.userData.pointLightCount = 0;
+  }
   (root.userData.disposeAvatarImages as (() => void) | undefined)?.();
   const avatarAssets = root.userData.avatarAssets as SceneAvatarAssets | undefined;
   // Tekstur pakaian milik entri (rig meminjam): kumpulkan semua —
@@ -3024,6 +3700,7 @@ export function disposeScene(root: THREE.Object3D): void {
   for (const texture of garmentTextures) disposeAvatarTexture(texture);
   (root.userData.decals as DecalPlanes | undefined)?.dispose();
   (root.userData.skyEnvironment as SkyEnvironment | undefined)?.dispose();
+  delete root.userData.runtimeNpcs;
   const batchContext = root.userData.batchContext as BatchContext | undefined;
   const ownedByContext = new Set(batchContext?.textures ?? []);
   const geometries = new Set<THREE.BufferGeometry>();
@@ -3107,6 +3784,7 @@ export function applyShadowTier(scene: THREE.Scene, tier: QualityTier): void {
     }
     obj.castShadow = shadowCasterAllowed(casterClass, tier);
   });
+  syncLocalLightShadows(scene);
 }
 
 /**
@@ -3284,7 +3962,7 @@ export function sortTransparentInstances(
 
 /** Write a handle's transform into its instance slot / merged entry. */
 function writeInstanceMatrix(ref: InstancedRef, handle: THREE.Object3D): void {
-  if (handle.userData.outsideWorkspace) {
+  if (handle.userData.outsideWorkspace || handle.userData.runtimeNpcProxy) {
     // Parent keluar Workspace (loop2 P2): gerak CFrame /
     // distance-culling tidak boleh menghidupkan slot part
     // yang visualnya sudah keluar Workspace.
@@ -3444,6 +4122,10 @@ function promoteInstanced(
     mesh.userData.outsideWorkspace = handle.userData.outsideWorkspace;
     mesh.visible = !handle.userData.outsideWorkspace;
   }
+  if (handle.userData.runtimeNpcProxy) {
+    mesh.userData.runtimeNpcProxy = true;
+    mesh.visible = false;
+  }
   if (handle.userData.localTransparencyModifier !== undefined) {
     mesh.userData.localTransparencyModifier = handle.userData.localTransparencyModifier;
   }
@@ -3456,7 +4138,8 @@ function promoteInstanced(
  * Terapkan dirty entries Luau ke proxy Three (T08): CFrame ->
  * position/quaternion, Size -> scale relatif baseSize, Color/
  * Transparency -> material, Destroy -> hapus object, part runtime
- * baru -> box proxy. Character part dilewati (avatar mesh T05).
+ * baru -> proxy; rekonsiliasi NPC lengkap sebelum flush selesai.
+ * Part Character lokal dilewati (avatar mesh T05).
  * Part instanced (T11) ditulis ke slot InstancedMesh-nya; perubahan
  * Transparency / Color emissive mempromosikannya jadi Mesh individu.
  * Mengembalikan jumlah entry yang benar-benar diterapkan.
@@ -3466,7 +4149,16 @@ export function applyDirtyToScene(
   objectsById: Map<string, THREE.Object3D>,
   entries: readonly DirtyEntry[],
 ): number {
+    if (scene.userData.roplayDisposed || entries.length === 0) return 0;
     let applied = 0;
+    const npcs = scene.userData.runtimeNpcs as RuntimeNpcRegistry | undefined;
+    const npcChanges = npcs?.update(entries);
+    if (npcChanges) entries = npcChanges.entries;
+    const registry = localLightRegistry(scene);
+    const hadLights = registry.lights.size > 0;
+    const { updated: lightUpdates, removed } = updateLocalLightRegistry(registry, entries);
+    let syncLights = lightUpdates.size > 0 || removed;
+    let syncShadows = false;
     const decals = scene.userData.decals as DecalPlanes | undefined;
     // Lepas slot Humanoid dulu: urutan batch tidak menentukan
     // apakah pengganti bisa terdaftar.
@@ -3516,7 +4208,7 @@ export function applyDirtyToScene(
           if ([...assets0.humanoidOwners.values()]
             .some((o) => o.parentId === candidate.parentId)) continue;
           const rig = assets0.rigs.get(candidate.parentId);
-          if (!rig) continue;
+          if (!rig || rig.group.userData.runtimeNpc) continue;
           assets0.humanoidOwners.set(id, {
             rig, parentId: candidate.parentId,
             pendingRigType: candidate.rigType,
@@ -3647,10 +4339,19 @@ export function applyDirtyToScene(
           ...(changed('OutdoorAmbient') && props.OutdoorAmbient ? { outdoorAmbient: color(props.OutdoorAmbient) } : {}),
           ...(changed('FogColor') && props.FogColor ? { fogColor: color(props.FogColor) } : {}),
         });
+        if (changed('GlobalShadows')) syncShadows = true;
         applied++;
         continue;
       }
       const assets = scene.userData.avatarAssets as SceneAvatarAssets | undefined;
+      // Untuk NPC runtime, set anggota yang lengkap menang atas enum
+      // RigType (seperti deteksi authored). Jangan memaksa rebuild yang
+      // akan menggambar anggota fiktif atau menyembunyikan part asli.
+      if (entry.className === 'Humanoid' && npcs?.isModel(npcs.parentOf(entry.id))) {
+        assets?.humanoidCandidates.delete(entry.id);
+        assets?.formerHumanoidOwners.delete(entry.id);
+        continue;
+      }
       // Humanoid.RigType hidup (ADR-0045): rig pemilik parent
       // Humanoid (model NPC / StarterCharacter / Character lokal)
       // dibangun ulang R6<->R15 di grup yang sama; pakaian,
@@ -3742,7 +4443,7 @@ export function applyDirtyToScene(
             rigTypeToApply;
           delete owner.pendingRigType;
         }
-        if (rig && !rig.disposed
+        if (rig && !rig.disposed && !rig.group.userData.runtimeNpc
           && (entry.props.RigType === 'R6' || entry.props.RigType === 'R15')) {
           rig.setRigType(rigTypeToApply as 'R6' | 'R15');
           const anchor = rig.group.userData.rigAnchor as
@@ -3804,31 +4505,12 @@ export function applyDirtyToScene(
       // segmen rig pemilik; pindah parent me-revert rig lama ke
       // warna dasar authored-nya; Destroy revert juga.
       if (assets && entry.className === 'BodyColors') {
-        const refresh = (
-          rig: CharacterRig | null | undefined,
-          groups?: Set<BodyColorKey>,
-        ) => {
-          if (!rig || rig.disposed) return;
-          rig.resetBodyColorsToBase(groups);
-          const attached = [...assets.bodyColors.values()]
-            .filter((st) => st.rig === rig)
-            .sort((a, b) => a.seq - b.seq);
-          for (const st of attached) {
-            for (const [group, color] of Object.entries(st.colors)) {
-              if (color && (!groups
-                || groups.has(group as BodyColorKey))) {
-                rig.setBodyColorGroup(group as BodyColorKey, color);
-              }
-            }
-          }
-        };
         const state = assets.bodyColors.get(entry.id);
         if (entry.destroyed) {
           if (state) {
             const oldRig = state.rig;
             assets.bodyColors.delete(entry.id);
-            refresh(oldRig,
-              new Set(Object.keys(state.colors) as BodyColorKey[]));
+            refreshBodyColors(assets, oldRig, new Set(Object.keys(state.colors) as BodyColorKey[]));
             applied++;
           }
           continue;
@@ -3900,8 +4582,8 @@ export function applyDirtyToScene(
             }
           }
         }
-        if (oldRig && oldRig !== nextRig) refresh(oldRig, affected);
-        refresh(nextRig, affected);
+        if (oldRig && oldRig !== nextRig) refreshBodyColors(assets, oldRig, affected);
+        refreshBodyColors(assets, nextRig, affected);
         applied++;
         continue;
       }
@@ -4204,13 +4886,12 @@ export function applyDirtyToScene(
       // berikutnya tidak menempel di rig lama) tapi Handle-nya
       // dicatat supaya reattach memasangnya (Dot PR65 loop2).
       if (assets && entry.className === 'Accessory') {
+        // NPC runtime belum memasang Handle prosedural: Handle baru
+        // tetap proxy BasePart di posisi Luau, juga saat rig bubar.
+        // Aksesori milik player/NPC authored tetap lewat jalur lama.
+        if (npcs?.isModel(npcs.parentOf(entry.id))
+          && !assets.accessories.has(entry.id) && !assets.pendingAccessories.has(entry.id)) continue;
         const parentChanged = !entry.changed || entry.changed.includes('Parent');
-        if (parentChanged && !entry.destroyed) {
-          const registry = pointLightRegistry(scene);
-          const ancestryChanged = registry.parents.get(entry.id) !== entry.parentId;
-          registry.parents.set(entry.id, entry.parentId);
-          if (ancestryChanged && registry.lights.size > 0) syncPointLights(scene, objectsById);
-        }
         const state = assets.accessories.get(entry.id);
         if (state) {
           if (entry.destroyed) destroyAccessory(assets, state, objectsById);
@@ -4248,7 +4929,7 @@ export function applyDirtyToScene(
         if (parentChanged || seeded) {
           pending.parentId = entry.parentId;
           const rig = entry.parentId ? assets.rigs.get(entry.parentId) : undefined;
-          pending.rig = rig && !rig.disposed ? rig : null;
+          pending.rig = rig && !rig.disposed && !rig.group.userData.runtimeNpc ? rig : null;
         }
         for (const [handleId, orphan] of assets.orphanHandles) {
           if (orphan.parentId !== entry.id) continue;
@@ -4302,10 +4983,6 @@ export function applyDirtyToScene(
           // Handle belum terlihat memakai parent snapshot-nya.
           // Entry props saja Handle dikenal tidak menulis apa pun.
           assets.handleParents.set(entry.id, entry.parentId);
-          const registry = pointLightRegistry(scene);
-          const ancestryChanged = registry.parents.get(entry.id) !== entry.parentId;
-          registry.parents.set(entry.id, entry.parentId);
-          if (ancestryChanged && registry.lights.size > 0) syncPointLights(scene, objectsById);
         } else if (!seenHandle) {
           // Destroy pertama: catat sebagai dikenal supaya entry
           // props saja susulan tidak menghidupkannya lagi.
@@ -4403,48 +5080,19 @@ export function applyDirtyToScene(
           }
         }
       }
-      const changed = entry.changed ? new Set(entry.changed) : null;
-      const registry = pointLightRegistry(scene);
-      const registryKnown = registry.parents.has(entry.id)
-        || registry.attachments.has(entry.id)
-        || registry.lights.has(entry.id);
-      const registryApplies = (key: string) =>
-        changed === null || changed.has(key) || !registryKnown;
-      // Ancestry registry untuk SEMUA kelas (Dot PR49 loop2):
-      // Folder/Model ancestor yang pindah keluar Workspace harus
-      // memperbarui rantai parent, kalau tidak PointLight di
-      // subtree-nya dinilai dari ancestry basi. Hanya Parent yang
-      // benar-benar berubah (atau entry pertama) yang menulis;
-      // parentId snapshot basi entry lain diabaikan. Destroy
-      // tidak menulis parent (sudah nil sesudah destroy).
-      let ancestryChanged = false;
-      if (!entry.destroyed && registryApplies('Parent')) {
-        ancestryChanged = registry.parents.get(entry.id) !== entry.parentId;
-        registry.parents.set(entry.id, entry.parentId);
-        if (entry.className === 'Workspace' && !registry.workspaceId) {
-          registry.workspaceId = entry.id;
-        }
-      }
-      // Entry GUI (T09) dirender DOM, bukan box proxy Three.
-      // PointLight/Attachment tetap diproses walau di bawah
-      // character (lampu mengikuti rig), part character dilewati.
-      // Ancestry di atas tetap berlaku untuk entry yang dilewati.
-      if (entry.gui || entry.className === 'Humanoid'
-        || (entry.characterPart
-          && entry.className !== 'PointLight'
-          && entry.className !== 'Attachment')) {
-        if (ancestryChanged && registry.lights.size > 0) {
-          syncPointLights(scene, objectsById);
-        }
+      // Attachment/lampu hanya punya state registry, tidak punya mesh.
+      if (entry.className === 'Attachment' || localLightKind(entry.className)) {
+        applied++;
         continue;
       }
+      // Entry GUI dirender DOM; part karakter lokal milik rig avatar.
+      if (entry.gui || entry.className === 'Humanoid' || entry.characterPart) continue;
+      const changed = entry.changed ? new Set(entry.changed) : null;
       let obj = objectsById.get(entry.id);
       if (entry.destroyed) {
-        // Destroy parent part/Attachment mencabut lampu di
-        // subtree-nya walau entry anak belum/tidak menyusul.
-        const removedLight = removePointLightSubtree(scene, objectsById, entry.id);
         if (obj) {
-          const rigLimbMesh = obj.userData.rigLimbMesh as THREE.Mesh | undefined;
+          const rigLimbMesh = !obj.userData.runtimeNpcProxy
+            ? obj.userData.rigLimbMesh as THREE.Mesh | undefined : undefined;
           const ref = obj.userData.instancedRef as InstancedRef | undefined;
           if (rigLimbMesh) {
             // Anggota rig (mis. Head:Destroy): lepas mesh anggota itu
@@ -4465,102 +5113,14 @@ export function applyDirtyToScene(
           }
           objectsById.delete(entry.id);
           applied++;
-        } else if (removedLight) {
-          applied++;
         }
         continue;
       }
       const isNew = !obj;
       const applies = (key: string) =>
         changed === null || changed.has(key) || isNew;
-      // Attachment/PointLight runtime (V11 fix Dot PR49): update
-      // registry, bukan box proxy. "Baru" di sini berarti belum
-      // ada state registry, BUKAN belum ada mesh (Dot PR49
-      // loop2): Attachment/PointLight tidak pernah punya mesh,
-      // jadi isNew berbasis mesh selalu true dan snapshot basi
-      // Enabled/Color/Parent/CFrame/Name ikut menimpa registry
-      // walau key-nya tidak ada di `changed`.
-      if (entry.className === 'Attachment' || entry.className === 'PointLight') {
-        if (entry.className === 'Attachment') {
-          const existing = registry.attachments.get(entry.id);
-          const stateApplies = (key: string) =>
-            changed === null || changed.has(key) || !existing;
-          const state: AttachmentState = existing ?? {
-            parentId: registry.parents.get(entry.id) ?? entry.parentId,
-            localPosition: new THREE.Vector3(),
-            localQuaternion: new THREE.Quaternion(),
-          };
-          if (stateApplies('Parent')) state.parentId = entry.parentId;
-          if (entry.props.CFrame
-            && (stateApplies('CFrame') || stateApplies('Position'))) {
-            const matrix = cframeToMatrix4(entry.props.CFrame);
-            matrix.decompose(
-              state.localPosition, state.localQuaternion, new THREE.Vector3());
-          }
-          registry.attachments.set(entry.id, state);
-        } else {
-          const existing = registry.lights.get(entry.id);
-          const stateApplies = (key: string) =>
-            changed === null || changed.has(key) || !existing;
-          const state: PointLightState = existing ?? {
-            id: entry.id, name: entry.name,
-            parentId: registry.parents.get(entry.id) ?? entry.parentId,
-            brightness: 1, range: 8, color: new THREE.Color(0xffffff),
-            enabled: true, light: null,
-          };
-          if (stateApplies('Name')) state.name = entry.name;
-          if (stateApplies('Parent')) state.parentId = entry.parentId;
-          if (entry.props.Brightness !== undefined
-            && stateApplies('Brightness')) {
-            state.brightness = Math.max(0, entry.props.Brightness);
-          }
-          if (entry.props.Range !== undefined && stateApplies('Range')) {
-            state.range = Math.max(1, entry.props.Range);
-          }
-          if (entry.props.Color && stateApplies('Color')) {
-            state.color.setRGB(
-              entry.props.Color[0], entry.props.Color[1], entry.props.Color[2],
-              THREE.SRGBColorSpace);
-          }
-          if (entry.props.Enabled !== undefined
-            && stateApplies('Enabled')) {
-            state.enabled = entry.props.Enabled;
-          }
-          registry.lights.set(entry.id, state);
-        }
-        syncPointLights(scene, objectsById);
-        applied++;
-        continue;
-      }
       if (!obj && !MESH_CLASSES.has(entry.className)) {
-        // Bukan kelas part yang didukung (mis. ProximityPrompt
-        // toggle Enabled): tidak ada mesh yang dibuat/diperbarui
-        // di Three — overlay DOM yang menanganinya (Dot PR#26 P2).
-        // Ancestry/PrimaryPart registry tetap diproses: Model
-        // PrimaryPart adalah jangkar PointLight di bawahnya, dan
-        // Folder/Model yang pindah ancestry mengubah keanggotaan
-        // Workspace lampu di subtree-nya (Dot PR49 loop2).
-        let registryUpdated = ancestryChanged;
-        if (entry.className === 'Model' && registryApplies('PrimaryPart')) {
-          if (entry.props.PrimaryPartId) {
-            registryUpdated = registryUpdated
-              || registry.modelPrimaryParts.get(entry.id)
-                !== entry.props.PrimaryPartId;
-            registry.modelPrimaryParts.set(entry.id, entry.props.PrimaryPartId);
-          } else if (changed?.has('PrimaryPart')) {
-            // Hapus tanpa short-circuit (Dot PR49 loop3): Parent +
-            // PrimaryPart nil satu batch membuat ancestryChanged
-            // true, dan `registryUpdated || delete(...)` tidak
-            // pernah menjalankan delete — jangkar lama hidup lagi
-            // saat Model kembali ke Workspace.
-            const removed = registry.modelPrimaryParts.delete(entry.id);
-            registryUpdated = registryUpdated || removed;
-          }
-        }
-        if (registryUpdated && registry.lights.size > 0) {
-          syncPointLights(scene, objectsById);
-          applied++;
-        }
+        if (lightUpdates.has(entry.id) && registry.lights.size > 0) applied++;
         continue;
       }
       if (!obj) {
@@ -4596,7 +5156,7 @@ export function applyDirtyToScene(
         // visibilitasnya milik rig, bukan proxy generik ini.
         obj.userData.outsideWorkspace = !entry.inWorkspace;
         if (!obj.userData.avatarRig && !obj.userData.rigLimbName) {
-          obj.visible = entry.inWorkspace;
+          obj.visible = entry.inWorkspace && !obj.userData.runtimeNpcProxy;
         }
         const parentRef = obj.userData.instancedRef as
           InstancedRef | undefined;
@@ -4681,16 +5241,12 @@ export function applyDirtyToScene(
       const rigAnchor = obj.userData.characterRig
         ? obj.userData.rigAnchor as
           { offsetY: number; rigHeight: number; authoredHeight: number;
-            center?: THREE.Vector3 }
+            authoredSize?: THREE.Vector3; center?: THREE.Vector3 }
           | undefined
         : undefined;
-      if (CFrame && applies('CFrame')) {
-        const matrix = cframeToMatrix4({
-          position: CFrame.position, rotation: CFrame.rotation,
-        });
-        const scale = obj.scale.clone();
-        matrix.decompose(obj.position, obj.quaternion, new THREE.Vector3());
-        obj.scale.copy(scale);
+      const poseChanged = CFrame && applies('CFrame');
+      if (poseChanged) {
+        cframeToMatrix4(CFrame).decompose(obj.position, obj.quaternion, new THREE.Vector3());
         if (rigAnchor) rigAnchor.center = obj.position.clone();
         const authoredOffset = (rigAnchor as
           { authoredOffsetY?: number } | undefined)?.authoredOffsetY
@@ -4710,6 +5266,7 @@ export function applyDirtyToScene(
           const scale = THREE.MathUtils.clamp(
             Size[1] / basis, 0.25, 4);
           rigAnchor.authoredHeight = Size[1];
+          rigAnchor.authoredSize?.fromArray(Size);
           obj.scale.setScalar(scale);
           // Pusat anggota jangkar authored tetap: origin grup
           // digeser ulang mengikuti skala baru.
@@ -4725,7 +5282,7 @@ export function applyDirtyToScene(
           obj.scale.set(Size[0] / base.x, Size[1] / base.y, Size[2] / base.z);
         }
       }
-      if (ref && ((CFrame && applies('CFrame')) || (Size && applies('Size')))) {
+      if (ref && (poseChanged || (Size && applies('Size')))) {
         // Evaluasi ulang kandidat distance culling saat CFrame/Size
         // berubah (Dot PR#27 P2): cek berkala hanya jalan bila
         // kamera bergerak, jadi part yang pindah 200 -> 10 stud
@@ -5002,7 +5559,7 @@ export function applyDirtyToScene(
             (obj.userData.avatarRig as CharacterRig)
               .setSegmentColor(obj.userData.rigLimbName as LimbName, color);
           }
-        } else if (obj.userData.rigLimbMesh) {
+        } else if (obj.userData.rigLimbMesh && !obj.userData.runtimeNpcProxy) {
           // Anggota rig non-Torso: visual ke mesh anggota itu saja;
           // transformasi dummy tidak menggerakkan rig.
           if (Transparency !== undefined && applies('Transparency')) {
@@ -5241,19 +5798,21 @@ export function applyDirtyToScene(
           });
         }
       }
-      // Lampu berjangkar part ini mengikuti move/reparent; part
-      // runtime baru juga bisa jadi jangkar lampu yang entry-nya
-      // datang lebih dulu dalam batch yang sama. Ancestry sudah
-      // ditulis di awal loop hanya bila Parent benar-benar
-      // berubah — parentId snapshot basi tidak menimpanya lagi
-      // di sini (Dot PR49 loop2).
-      if (registry.lights.size > 0
-        && (isNew || ancestryChanged || changed === null
-          || changed.has('CFrame'))) {
-        syncPointLights(scene, objectsById);
-      }
+      if (isNew || poseChanged || (Size && applies('Size'))) syncLights = true;
       applied++;
     }
+    if (npcChanges && npcs) {
+      const npcApplied = syncRuntimeNpcs(scene, objectsById, npcs, npcChanges);
+      applied += npcApplied;
+      syncLights ||= npcApplied > 0;
+    }
+    // Sekali per batch: transform/Size proxy dan ancestry sudah final;
+    // tidak membuat target atau shadow map untuk kandidat sementara.
+    if (syncLights && (hadLights || registry.lights.size > 0)) {
+      syncLocalLights(scene, objectsById);
+      // Invalidasi shadow ProxyRenderer walau hanya ancestor dihapus.
+      if (applied === 0) applied++;
+    } else if (syncShadows) syncLocalLightShadows(scene);
     decals?.syncValidity();
     return applied;
   }

@@ -85,6 +85,8 @@ export interface DirtyEntry {
   name: string;
   parentId: string | null;
   destroyed: boolean;
+  /** Replica client dilepas karena keluar scope, bukan Destroy Luau. */
+  replicaRemoved?: boolean;
   characterPart: boolean;
   /** Descendant Workspace saat drain; collider hanya bila true. */
   inWorkspace: boolean;
@@ -117,13 +119,15 @@ export interface DirtyEntry {
     WalkSpeed?: number;
     JumpHeight?: number;
     Health?: number;
-    /** PointLight runtime (V11 fix Dot PR49). */
+    /** Properti lampu lokal runtime. */
     Brightness?: number;
     Range?: number;
     Enabled?: boolean;
+    Shadows?: boolean;
+    Angle?: number;
     /**
      * Model.PrimaryPart runtime (V11 fix Dot PR49 loop2): id part
-     * jangkar PointLight di bawah Model. Absen + `changed`
+     * jangkar lampu di bawah Model. Absen + `changed`
      * memuat "PrimaryPart" berarti PrimaryPart di-set nil.
      */
     PrimaryPartId?: string;
