@@ -304,6 +304,114 @@ describe('Decal dan Texture lokal', () => {
     }
   });
 
+  // Jam manual + fake timer: waktu dimajukan TANPA mendispatch callback
+  // timer, persis skenario timer tertunda di belakang continuation
+  // readiness (Dot PR63 loop4). Deadline harus tetap ditegakkan oleh
+  // pemeriksaan elapsed monotonik, bukan oleh timer yang belum jalan.
+  function manualCapture(deadlineMs = 40, absoluteDeadlineMs = 100) {
+    const clock = { now: 0 };
+    const releases: Array<() => void> = [];
+    const signals: AbortSignal[] = [];
+    const applySpec = vi.fn();
+    const render = vi.fn();
+    const captureState = vi.fn(() => ({ ok: true }));
+    const api = createCaptureEntrypoints({
+      instances: [], applySpec, render, captureState,
+      waitReady: (signal) => {
+        signals.push(signal);
+        return new Promise<void>((resolve) => releases.push(resolve));
+      },
+      deadlineMs, absoluteDeadlineMs, now: () => clock.now,
+    });
+    const spec: CameraSpec = { position: [0, 3, -20], lookAt: [0, 3, 0] };
+    return { api, clock, releases, signals, applySpec, render, captureState, spec };
+  }
+
+  it('readiness resolve tepat di deadline saat timer tertunda tidak merender/sukses (Dot PR63)', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = manualCapture();
+      const shot = f.api.setCamera(f.spec);
+      await Promise.resolve();
+      expect(f.applySpec).toHaveBeenCalledTimes(1);
+      f.clock.now = 40; // tepat deadline aktif; timer belum didispatch
+      const failure = expect(shot).rejects.toThrow('Timeout shot capture setelah 40 ms');
+      f.releases[0]!();
+      await failure;
+      expect(f.signals[0]!.aborted).toBe(true);
+      expect(f.render).not.toHaveBeenCalled();
+      expect(f.captureState).not.toHaveBeenCalled();
+      // Tepat sebelum deadline masih sukses dengan jam yang sama.
+      const g = manualCapture();
+      const ok = g.api.setCamera(g.spec);
+      await Promise.resolve();
+      g.clock.now = 39;
+      g.releases[0]!();
+      await expect(ok).resolves.toEqual({ ok: true });
+      expect(g.render).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stall sinkron applySpec/render/captureState melewati deadline tidak mengembalikan sukses (Dot PR63)', async () => {
+    vi.useFakeTimers();
+    try {
+      const applied = manualCapture();
+      applied.applySpec.mockImplementation(() => { applied.clock.now = 1000; });
+      await expect(applied.api.setCamera(applied.spec))
+        .rejects.toThrow('Timeout shot capture setelah 40 ms');
+      expect(applied.releases).toHaveLength(0); // readiness tidak dimulai
+      expect(applied.render).not.toHaveBeenCalled();
+
+      const rendered = manualCapture();
+      rendered.render.mockImplementation(() => { rendered.clock.now = 1000; });
+      const shot = rendered.api.setCamera(rendered.spec);
+      await Promise.resolve();
+      const failure = expect(shot).rejects.toThrow('Timeout shot capture setelah 40 ms');
+      rendered.releases[0]!();
+      await failure;
+      expect(rendered.render).toHaveBeenCalledTimes(1);
+      expect(rendered.captureState).not.toHaveBeenCalled(); // metadata ditahan
+
+      const captured = manualCapture();
+      captured.captureState.mockImplementation(() => {
+        captured.clock.now = 1000;
+        return { ok: true };
+      });
+      const late = captured.api.setCamera(captured.spec);
+      await Promise.resolve();
+      const lateFailure = expect(late).rejects.toThrow('Timeout shot capture setelah 40 ms');
+      captured.releases[0]!();
+      await lateFailure;
+      expect(captured.captureState).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('deadline absolut submission->start ditegakkan jam walau timer antre tertunda (Dot PR63)', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = manualCapture(1000, 100);
+      const first = f.api.setCamera(f.spec);
+      await Promise.resolve();
+      f.clock.now = 90;
+      const second = f.api.setCamera(f.spec); // absolutnya 190
+      f.clock.now = 200; // keduanya lewat; timer belum didispatch
+      const failures = [first, second].map((shot) => expect(shot)
+        .rejects.toThrow('Timeout shot capture dalam antrean setelah 100 ms'));
+      f.releases[0]!();
+      await Promise.all(failures);
+      // Shot kedua kedaluwarsa selagi antre: applySpec hanya shot pertama.
+      expect(f.applySpec).toHaveBeenCalledTimes(1);
+      expect(f.render).not.toHaveBeenCalled();
+      expect(f.captureState).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('ready mengikuti seleksi baru walau batch awal sukses', async () => {
     const input = bundle();
     input.assets.push({ assetId: 'other', placeholder: false, localPath: '/other.png' });

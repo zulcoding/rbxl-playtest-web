@@ -298,6 +298,95 @@ describe('World GUI 3D', () => {
     gui.dispose();
   });
 
+  // Raster produksi (tanpa injeksi): stub hanya permukaan browser
+  // canvas/fetch/decode, logika WorldGui + rasterize asli yang berjalan.
+  function productionImageGui(fetchImpl: unknown) {
+    const drawImage = vi.fn();
+    const ctx = {
+      scale: vi.fn(), clearRect: vi.fn(), save: vi.fn(), beginPath: vi.fn(),
+      rect: vi.fn(), clip: vi.fn(), fillRect: vi.fn(), drawImage,
+      restore: vi.fn(), measureText: () => ({ width: 0 }), fillText: vi.fn(),
+      fillStyle: '', font: '', textAlign: '', textBaseline: '', globalAlpha: 1,
+    };
+    vi.stubGlobal('document', {
+      createElement: () => ({ width: 0, height: 0, getContext: () => ctx }),
+    });
+    vi.stubGlobal('location', { href: 'http://localhost/' });
+    vi.stubGlobal('fetch', fetchImpl);
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ close: vi.fn() })));
+    const node = sign();
+    node.children[0]!.className = 'ImageLabel';
+    node.children[0]!.props.Image = 'rbxassetid://1';
+    const gui = new WorldGui(new Map([['rbxassetid://1', 'local/a.png']]));
+    gui.sync([node], noOverrides);
+    return { gui, drawImage };
+  }
+
+  it('503 sementara: fallback transparan sukses untuk shot ini, ready berikutnya retry (Dot PR63)', async () => {
+    let call = 0;
+    const fetchImpl = vi.fn(async () => (call++ === 0
+      ? { ok: false, status: 503, blob: async () => new Blob() }
+      : { ok: true, status: 200, blob: async () => new Blob(['png']) }));
+    const { gui, drawImage } = productionImageGui(fetchImpl);
+    try {
+      // Bukan reject: sign tetap tampil transparan, shot tidak gagal.
+      await gui.ready();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(drawImage).not.toHaveBeenCalled();
+      expect(gui.stats().textures).toBe(1);
+      const fallback = mesh(gui).material.map;
+      expect(fallback).not.toBeNull();
+      // update() per frame tidak menghujani fetch ulang.
+      gui.update(camera(), 450);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      // Ready capture berikutnya retry eksplisit dan kini berhasil.
+      await gui.ready();
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(drawImage).toHaveBeenCalledTimes(1);
+      expect(mesh(gui).material.map).not.toBe(fallback);
+      expect(gui.stats().textures).toBe(1);
+      // Sukses penuh dicache: tidak fetch lagi.
+      await gui.ready();
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      gui.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('abort raster produksi bukan fallback sukses: entry diinvalidasi dan retry berhasil (Dot PR63)', async () => {
+    let call = 0;
+    const fetchImpl = vi.fn((_url: unknown, opts: { signal: AbortSignal }) => {
+      if (call++ > 0) {
+        return Promise.resolve({ ok: true, status: 200, blob: async () => new Blob(['png']) });
+      }
+      return new Promise((_resolve, reject) => {
+        opts.signal.addEventListener('abort', () => {
+          reject(new DOMException('aborted', 'AbortError'));
+        }, { once: true });
+      });
+    });
+    const { gui, drawImage } = productionImageGui(fetchImpl);
+    try {
+      const controller = new AbortController();
+      const first = gui.ready(controller.signal);
+      const failure = expect(first).rejects.toThrow('Timeout shot capture');
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      controller.abort(new Error('Timeout shot capture'));
+      await failure;
+      await Promise.resolve(); await Promise.resolve();
+      expect(gui.stats().textures).toBe(0);
+      expect(mesh(gui).material.map).toBeNull();
+      await gui.ready();
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(drawImage).toHaveBeenCalledTimes(1);
+      expect(gui.stats().textures).toBe(1);
+    } finally {
+      gui.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('fallback DOM hanya diaktifkan oleh parameter eksplisit tunggal', () => {
     for (const query of ['', 'worldGui=3d', 'worldGui=bad', 'worldGui=dom&worldGui=3d']) {
       expect(parseWorldGuiParam(new URLSearchParams(query))).toBe('3d');

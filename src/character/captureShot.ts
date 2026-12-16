@@ -19,15 +19,27 @@ export function createCaptureEntrypoints<State extends Record<string, unknown>>(
   instances: BundleInstance[];
   deadlineMs?: number;
   absoluteDeadlineMs?: number;
+  // Jam monotonik bersama antrean (default performance.now di shotQueue);
+  // dapat diinjeksi agar tes memajukan waktu tanpa mendispatch timer.
+  now?: () => number;
 }) {
   const { instances } = deps;
   const setCamera = serializeShots(async (spec: CameraSpec, context) => {
+    // Cek elapsed di setiap batas: sebelum mutasi, sesudah applySpec
+    // (stall sinkron), sesudah readiness (timer tertunda di belakang
+    // continuation), sesudah render (stall sinkron renderer), dan
+    // sesudah captureState sebelum sukses dikembalikan.
+    context.assertCurrent();
     deps.applySpec(spec);
+    context.assertCurrent();
     await deps.waitReady(context.signal);
     context.assertCurrent();
     deps.render();
-    return deps.captureState();
-  }, deps.deadlineMs, deps.absoluteDeadlineMs);
+    context.assertCurrent();
+    const state = deps.captureState();
+    context.assertCurrent();
+    return state;
+  }, deps.deadlineMs, deps.absoluteDeadlineMs, deps.now);
   return {
     setCamera,
     frameNode: async (instanceId: string, options: FrameOptions = {}) => {

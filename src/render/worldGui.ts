@@ -147,8 +147,16 @@ function linesFor(ctx: CanvasRenderingContext2D, text: string, wrapped: boolean,
   });
 }
 
+// Hasil raster tiga keadaan, jangan dicampur:
+// - ready reject: raster gagal/dibatalkan (abort) — entry terminal,
+//   diinvalidasi, retry meraster ulang.
+// - ready resolve true: degraded — sebagian ImageLabel gagal fetch/decode
+//   (mis. 503 sementara) dan digambar transparan untuk shot ini, tetapi
+//   entry tidak dicache sebagai sukses permanen; ready() berikutnya
+//   meraster ulang (retry transien eksplisit, bukan per frame update()).
+// - ready resolve false/void: sukses penuh, boleh dicache.
 type Rasterize = (width: number, height: number, ops: readonly Paint[]) => {
-  texture: THREE.Texture; close?: () => void; ready?: Promise<void>;
+  texture: THREE.Texture; close?: () => void; ready?: Promise<boolean | void>;
 };
 const rasterize: Rasterize = (width, height, ops) => {
   const canvas = document.createElement('canvas');
@@ -205,6 +213,7 @@ const rasterize: Rasterize = (width, height, ops) => {
   };
   paint();
   const paths = new Set(ops.flatMap((op) => op.image ? [op.image] : []));
+  let degraded = false;
   const ready = Promise.all([...paths].map((path) => {
     // Tolak redirect: asset yang tercantum di bundle tidak boleh beralih ke cloud.
     return fetch(new URL(path, location.href), { mode: 'same-origin', redirect: 'error', signal: abort.signal })
@@ -213,8 +222,18 @@ const rasterize: Rasterize = (width, height, ops) => {
       .then((bitmap) => {
         if (abort.signal.aborted) { bitmap.close(); return; }
         images.set(path, bitmap);
-      }).catch(() => { /* Tetap transparan bila aset tidak dapat didekode. */ });
-  })).then(() => { if (!abort.signal.aborted && images.size) paint(); });
+      }).catch((error: unknown) => {
+        // Abort bukan fallback sukses: teruskan agar entry diinvalidasi
+        // dan tidak dicache sebagai transparan permanen. Kegagalan
+        // fetch/decode lain (mis. 503 sementara) tetap transparan untuk
+        // shot ini, tetapi ditandai degraded agar ready() berikutnya retry.
+        if (abort.signal.aborted) throw error;
+        degraded = true;
+      });
+  })).then(() => {
+    if (!abort.signal.aborted && images.size) paint();
+    return degraded;
+  });
   return { texture, ready, close: () => { abort.abort(); for (const bitmap of images.values()) bitmap.close(); images.clear(); } };
 };
 
@@ -233,8 +252,8 @@ const nearest = (a: Sign, b: Sign) => a.distance - b.distance || a.node.id.local
 // yang menunggu entry ini: entry pending hanya dibatalkan bila waiter
 // terakhirnya berakhir (abort/gagal), tidak selama shot lain masih menunggu.
 interface TextureEntry {
-  texture: THREE.Texture; close?: () => void; ready?: Promise<void>;
-  settled: boolean; failed: boolean; waiters: number;
+  texture: THREE.Texture; close?: () => void; ready?: Promise<boolean | void>;
+  settled: boolean; failed: boolean; degraded: boolean; waiters: number;
 }
 
 export class WorldGui {
@@ -376,22 +395,29 @@ export class WorldGui {
     }
   }
 
-  private ensureTexture(sign: Sign): TextureEntry {
+  private ensureTexture(sign: Sign, retryDegraded = false): TextureEntry {
     let entry = this.textures.get(sign.key);
     // Entry yang sudah gagal (mis. dibuat update() tanpa waiter) tidak
     // diwariskan: raster ulang sekarang, bukan gagalkan ready() berikutnya.
-    if (entry?.failed) { this.invalidateTexture(sign.key, entry); entry = undefined; }
+    // Entry degraded (fallback transparan karena fetch/decode gagal,
+    // mis. 503 sementara) hanya diraster ulang oleh ready() capture,
+    // bukan update() per frame, agar server yang sedang gagal tidak
+    // dihujani fetch; fallback tetap tampil sampai retry itu.
+    if (entry?.failed || (retryDegraded && entry?.degraded && entry.waiters === 0)) {
+      this.invalidateTexture(sign.key, entry);
+      entry = undefined;
+    }
     if (!entry) {
       const rastered = this.raster(sign.width, sign.height, sign.ops);
-      entry = { ...rastered, settled: !rastered.ready, failed: false, waiters: 0 };
+      entry = { ...rastered, settled: !rastered.ready, failed: false, degraded: false, waiters: 0 };
       entry.texture.colorSpace = THREE.SRGBColorSpace;
       entry.texture.anisotropy = this.anisotropy;
       this.textures.set(sign.key, entry);
-      // Tandai settle/gagal sejak awal agar ready() tahu entry ini terminal
-      // walau tidak ada waiter saat promise-nya selesai.
+      // Tandai settle/gagal/degraded sejak awal agar ready() tahu entry
+      // ini terminal walau tidak ada waiter saat promise-nya selesai.
       const tracked = entry;
       rastered.ready?.then(
-        () => { tracked.settled = true; },
+        (degraded) => { tracked.settled = true; tracked.degraded = degraded === true; },
         () => { tracked.settled = true; tracked.failed = true; },
       );
     }
@@ -426,7 +452,7 @@ export class WorldGui {
     // Tangkap objek entry (generasi) yang ditunggu call ini; entry pengganti
     // yang dibuat retry berikutnya tidak ikut dibatalkan cleanup call ini.
     const awaited = new Map<string, TextureEntry>();
-    for (const sign of eligible) awaited.set(sign.key, this.ensureTexture(sign));
+    for (const sign of eligible) awaited.set(sign.key, this.ensureTexture(sign, true));
     for (const entry of awaited.values()) entry.waiters++;
     try {
       await waitForShot(Promise.all([...awaited.values()].map((entry) => entry.ready)), signal);
@@ -436,7 +462,9 @@ export class WorldGui {
         // Abort/gagal dengan waiter terakhir: jangan wariskan pekerjaan
         // stalled ke retry berikutnya di warm tab. Entry bersama yang
         // masih ditunggu shot aktif lain (waiters > 0) tetap hidup; entry
-        // gagal bersifat terminal dan selalu dibuang.
+        // gagal bersifat terminal dan selalu dibuang. Entry degraded
+        // sengaja dipertahankan sebagai fallback tampil; ready()
+        // berikutnya yang meraster ulang (lihat ensureTexture).
         if (entry.failed || (!entry.settled && entry.waiters === 0)) {
           this.invalidateTexture(key, entry);
         }

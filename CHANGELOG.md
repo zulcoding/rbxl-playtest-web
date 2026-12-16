@@ -11,9 +11,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tiling, mengikuti perubahan runtime dan layer capture. Shot capture diantrekan
   FIFO dengan deadline eksekusi 30 detik dan deadline absolut 90 detik sejak
   submission di tab (job kedaluwarsa dalam antrean ditolak sebelum kamera
-  disentuh), raster worldGui stalled/gagal diinvalidasi per refcount waiter
-  agar retry meraster ulang, cache inaktif dibatasi, dan bucket authored
-  mengikuti renderability live (ADR-0040).
+  disentuh; kedua deadline diukur jam monotonik yang sama dan diperiksa
+  ulang sesudah readiness/render/metadata, jadi timer tertunda atau stall
+  sinkron tidak mengembalikan sukses terlambat), raster worldGui
+  stalled/gagal diinvalidasi per refcount waiter agar retry meraster ulang,
+  fallback transparan ImageLabel yang gagal fetch/decode (mis. 503) ditandai
+  degraded dan di-retry pada capture berikutnya, cache inaktif dibatasi, dan
+  bucket authored mengikuti renderability live (ADR-0040).
 
 - Replikasi atribut Player server → LocalPlayer client
   (ADR-0037): delta atribut saja + sinyal AttributeChanged,
