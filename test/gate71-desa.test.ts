@@ -38,6 +38,9 @@ describe('Gate71 Desa Tugas pill di RoPlay', () => {
       for (let i = 0; i < 30; i++) await ctx.step(1 / 60);
       snap = await ctx.client.guiSnapshot();
       expect(find(snap.screen, 'DH_G71_Pill')!.props.Visible).toBe(true);
+      expect(find(snap.screen, 'DH_G71_Kecilkan')!.props.Visible).toBe(false);
+      expect(find(snap.screen, 'HudCard')!.props.BackgroundTransparency).toBe(1);
+      expect(out.filter((l) => l.startsWith('error'))).toEqual([]);
       expect(ctx.telemetry().filter((e) => e.tier === 3)).toEqual([]);
     } finally {
       ctx.destroy();
