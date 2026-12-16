@@ -603,6 +603,14 @@ interface EffectState {
   rng: () => number;
   anchorPrevPos: THREE.Vector3 | null;
   anchorVelocity: THREE.Vector3;
+  /**
+   * Identitas binding jangkar sampel kecepatan: rantai parent dari
+   * emitter/attachment sampai part akhir (+ part akhir, untuk
+   * PrimaryPart). Null = tidak ada jangkar/sampel. Binding hilang
+   * atau berubah mereset sampel, sehingga kecepatan jangkar lama
+   * dan lompatan posisi reattach tidak diwarisi partikel baru.
+   */
+  anchorBinding: string | null;
   // Trail
   history: TrailPoint[];
   wasEnabled: boolean;
@@ -637,6 +645,8 @@ interface AnchorPose {
   /** Ukuran part jangkar; null bila jangkar attachment murni. */
   size: THREE.Vector3 | null;
   partId: string;
+  /** Identitas binding: rantai id menuju part akhir + part akhir. */
+  binding: string;
 }
 
 type TextureLoaderFn = (url: string) => Promise<THREE.Texture>;
@@ -720,6 +730,7 @@ export class Effects {
       textureLoaded: false, authored,
       particles: [], spawnAccumulator: 0, rng: seededRng(id),
       anchorPrevPos: null, anchorVelocity: new THREE.Vector3(),
+      anchorBinding: null,
       history: [], wasEnabled: spec.enabled,
     };
     this.states.set(id, state);
@@ -798,7 +809,7 @@ export class Effects {
   }
 
   /** Pose part dari handle scene (rig anchor memakai pusat authored). */
-  private partPose(partId: string): AnchorPose | null {
+  private partPose(partId: string, binding: string): AnchorPose | null {
     const handle = this.objectsById.get(partId) as THREE.Mesh | undefined;
     if (!handle) return null;
     const rig = handle.userData.rigAnchor as
@@ -817,6 +828,7 @@ export class Effects {
       quaternion: handle.quaternion.clone(),
       size,
       partId,
+      binding,
     };
   }
 
@@ -832,8 +844,10 @@ export class Effects {
     const localPos = new THREE.Vector3();
     const localQuat = new THREE.Quaternion();
     const seen = new Set<string>();
+    const chain: string[] = [];
     while (current && !seen.has(current)) {
       seen.add(current);
+      chain.push(current);
       const className = this.classById.get(current);
       if (className === 'Attachment' && current !== startId || className === 'Attachment') {
         const att = this.attachments.get(current);
@@ -846,12 +860,14 @@ export class Effects {
       } else if (className === 'Model') {
         const primary = this.modelPrimaryParts.get(current);
         if (primary) {
-          const pose = this.partPose(primary);
+          const pose = this.partPose(
+            primary, JSON.stringify([...chain, primary]));
           if (!pose) return null;
           return { pose, localPos, localQuat };
         }
       } else if (current !== startId) {
-        const pose = this.partPose(current);
+        const pose = this.partPose(
+          current, JSON.stringify([...chain, current]));
         if (pose) return { pose, localPos, localQuat };
       }
       current = this.parents.get(current);
@@ -873,7 +889,10 @@ export class Effects {
         .add(resolved.pose.position);
       const quaternion = resolved.pose.quaternion.clone()
         .multiply(resolved.localQuat);
-      return { position, quaternion, size: null, partId: resolved.pose.partId };
+      return {
+        position, quaternion, size: null,
+        partId: resolved.pose.partId, binding: resolved.pose.binding,
+      };
     }
     const resolved = this.resolveChain(state.id);
     return resolved?.pose ?? null;
@@ -894,6 +913,24 @@ export class Effects {
     const quaternion = resolved.pose.quaternion.clone()
       .multiply(resolved.localQuat);
     return { position, quaternion };
+  }
+
+  /**
+   * Samakan sampel kecepatan VelocityInheritance dengan binding
+   * jangkar saat ini. Binding hilang/berubah (reparent emitter atau
+   * attachment, ganti PrimaryPart, keluar Workspace, jangkar
+   * Destroy) mereset kecepatan warisan ke nol dan menjadikan posisi
+   * jangkar baru baseline sampel berikutnya: kecepatan jangkar lama
+   * tidak terbawa dan lompatan posisi reattach tidak terbaca
+   * sebagai kecepatan. Binding sama = sampel berjalan tidak disentuh.
+   */
+  private reconcileAnchorBinding(
+    state: EffectState, anchor: AnchorPose | null,
+  ): void {
+    if ((anchor?.binding ?? null) === state.anchorBinding) return;
+    state.anchorVelocity.set(0, 0, 0);
+    state.anchorPrevPos = anchor ? anchor.position.clone() : null;
+    state.anchorBinding = anchor?.binding ?? null;
   }
 
   /** Ribbon aktif terpilih cap tier (urutan id deterministik). */
@@ -1192,6 +1229,14 @@ export class Effects {
         this.classById.delete(id);
       }
     }
+    // Binding jangkar final batch: reset sampel kecepatan emitter
+    // yang jangkarnya hilang/berubah di batch ini (termasuk indirect
+    // lewat attachment/PrimaryPart) sebelum burst Emit batch yang
+    // sama spawn, agar Emit tidak mewarisi kecepatan jangkar lama.
+    for (const state of this.states.values()) {
+      if (state.className !== 'ParticleEmitter') continue;
+      this.reconcileAnchorBinding(state, this.resolveEmitterAnchor(state));
+    }
     // Konversi ruang partikel hidup bila LockedToPart berubah neto
     // dalam batch ini, memakai pose jangkar final batch: posisi dan
     // kecepatan dunia sesaat toggle dipertahankan dua arah. Tanpa
@@ -1299,6 +1344,7 @@ export class Effects {
       const spec = state.spec;
       if (state.className === 'ParticleEmitter') {
         const anchor = this.resolveEmitterAnchor(state);
+        this.reconcileAnchorBinding(state, anchor);
         if (!anchor) {
           state.particles.length = 0;
           state.spawnAccumulator = 0;
@@ -1405,10 +1451,15 @@ export class Effects {
     for (const state of emitters) {
       const anchor = this.resolveEmitterAnchor(state);
       if (!anchor) {
+        this.reconcileAnchorBinding(state, null);
         state.particles.length = 0;
         continue;
       }
-      if (state.anchorPrevPos) {
+      if (anchor.binding !== state.anchorBinding) {
+        // Reattach tanpa lewat dirty: jangan baca lompatan posisi
+        // antar jangkar sebagai kecepatan warisan langkah ini.
+        this.reconcileAnchorBinding(state, anchor);
+      } else if (state.anchorPrevPos) {
         state.anchorVelocity.copy(anchor.position)
           .sub(state.anchorPrevPos).divideScalar(dt);
       } else {
@@ -1458,6 +1509,8 @@ export class Effects {
   ): void {
     const anchor = anchorArg ?? this.resolveEmitterAnchor(state);
     if (!anchor || count <= 0) return;
+    // Emit sesudah reattach: binding baru tidak mewarisi sampel lama.
+    this.reconcileAnchorBinding(state, anchor);
     const spec = state.spec;
     const caps = this.caps();
     let totalAlive = 0;

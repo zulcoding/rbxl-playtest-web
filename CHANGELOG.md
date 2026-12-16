@@ -18,13 +18,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Attachment/efek, dan save-back sequence Rojo. Texture bawaan
   memakai sprite prosedural, texture kustom tanpa aset lokal dan
   flipbook menjadi fallback ber-warning; Fire/Smoke/Sparkles tetap
-  tidak dirender. Bukti: 13 tes baru termasuk end-to-end Luau,
+  tidak dirender. Bukti: 14 tes baru termasuk end-to-end Luau,
   exporter Lune kasus G, round-trip Rojo+Lune, dan
   `npm run proof:particles-beams` 7/7 assertion piksel
   (SwiftShader, bukan GPU asli).
 
 ### Fixed
 
+- Sampel `VelocityInheritance` basi sesudah reattach jangkar
+  (Dot PR #79 loop2, 89/100, P2, ADR-0049): sampel kecepatan
+  jangkar kini terikat identitas binding (rantai parent menuju
+  part akhir + part akhir/`PrimaryPart`); binding hilang atau
+  berubah — pindah langsung antar attachment/part, jangkar hilang
+  lalu reattach, attachment pindah part, ganti `PrimaryPart` —
+  mereset kecepatan warisan ke nol dan menjadikan posisi jangkar
+  baru baseline sampel sebelum burst `Emit` batch yang sama,
+  sehingga partikel di jangkar diam tidak lagi mewarisi kecepatan
+  jangkar lama atau lompatan posisi reattach. Regresi: 1 tes baru
+  di `test/particles-beams.test.ts` (14 tes; empat jalur reattach,
+  posisi partikel `Emit` tetap di jangkar diam), full suite 43
+  file / 894 tes PASS, build produksi PASS.
 - Tiga P2 efek visual (Dot PR #79, 82/100, ADR-0049): texture
   async kini berguard generasi per efek — hasil basi (diganti, id
   sama diminta ulang, atau tiba sesudah Destroy) dibuang saat

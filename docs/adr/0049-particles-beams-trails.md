@@ -46,7 +46,15 @@ kosong).
    ShapeInOut, ShapePartial (aproksimasi skala spawn), Emission-
    Direction, LockedToPart, VelocityInheritance, Rotation/
    RotSpeed, Size/Squash/Color/Transparency sequence (envelope
-   Size sebagai variasi acak), TimeScale, ZOffset. Toggle
+   Size sebagai variasi acak), TimeScale, ZOffset.
+   `VelocityInheritance` memakai sampel kecepatan jangkar per
+   langkah yang terikat identitas binding (rantai parent menuju
+   part akhir + part akhir, termasuk `PrimaryPart`): binding
+   hilang atau berubah — reparent emitter/attachment, ganti
+   `PrimaryPart`, keluar Workspace — mereset kecepatan warisan ke
+   nol dan menjadikan posisi jangkar baru baseline sampel, sebelum
+   burst `Emit` batch yang sama spawn, sehingga kecepatan jangkar
+   lama dan lompatan posisi reattach tidak diwarisi. Toggle
    `LockedToPart` saat runtime mengonversi posisi+kecepatan semua
    partikel hidup antara ruang dunia dan ruang lokal jangkar
    (pose final batch dirty), sehingga tidak ada lompatan posisi
@@ -112,14 +120,18 @@ kosong).
 
 ## Bukti
 
-- `test/particles-beams.test.ts` (13 tes): accounting fixture dan
+- `test/particles-beams.test.ts` (14 tes): accounting fixture dan
   fallback, determinisme posisi antar build, cap tier dan
   naik/turun tier, Enabled/Emit, geometri Beam, riwayat Trail,
   dirty lifecycle lengkap, dispose, Studio create, regresi Dot
   PR #79 (82/100, 3 P2: kepemilikan texture async generasi basi/
   terganti/Destroy, toggle `LockedToPart` dua arah di jangkar
   terotasi 90 derajat, sampling Trail rotasi di tempat 90 derajat
-  + kedaluwarsa), dan end-to-end
+  + kedaluwarsa; loop2 89/100, 1 P2: reset sampel
+  `VelocityInheritance` saat reattach langsung, jangkar hilang
+  lalu reattach, attachment pindah part, dan ganti `PrimaryPart`
+  — `Emit` batch sama di jangkar diam jauh, posisi partikel tetap
+  di jangkar baru), dan end-to-end
   Luau `Instance.new`/`Clone`/`Emit`/gerak Trail → WorldBridge →
   renderer (Emit server tepat sekali, client Emit lokal, destroy
   ancestor).
@@ -134,7 +146,7 @@ kosong).
   2,0 FPS, 12 sampel, 8 draw call — bukan GPU asli dan bukan
   biaya CPU simulasi. Proof dari working tree dengan symlink
   `node_modules`: mode `build-working-tree-unverified`.
-- Full suite: 43 file, 893 tes PASS. Build produksi PASS.
+- Full suite: 43 file, 894 tes PASS. Build produksi PASS.
 
 ## Batasan
 
@@ -144,5 +156,8 @@ kosong).
   didukung: jangkar harus part authored/runtime di Workspace.
 - Kurva Beam, ShapePartial, LightEmission/LightInfluence, dan
   integrasi LockedToPart adalah aproksimasi terdokumentasi, bukan
-  paritas piksel Roblox.
+  paritas piksel Roblox. Kecepatan warisan disampling dari
+  displacement jangkar per langkah (bukan AssemblyLinearVelocity);
+  teleport jangkar yang sama tanpa ganti binding tetap terbaca
+  sebagai gerak.
 - Paritas Studio PC dan FPS GPU asli belum diverifikasi.

@@ -499,6 +499,101 @@ describe('ParticleEmitter/Beam/Trail bundle (ADR-0049)', () => {
     expect(pos()[1]).toBeCloseTo(5, 5);
   });
 
+  it('VelocityInheritance: reattach langsung/hilang/indirect reset sampel kecepatan', () => {
+    const inheritProps = () => emitterProps({
+      Rate: 0,
+      Lifetime: { $type: 'NumberRange', value: { min: 10, max: 10 } },
+      Speed: { $type: 'NumberRange', value: { min: 0, max: 0 } },
+      VelocityInheritance: 1,
+    });
+    const particlePos = (scene: THREE.Scene, index = 0) => {
+      const attr = effectMesh(scene, 'e')!.geometry.getAttribute('iPos');
+      return [attr.getX(index), attr.getY(index), attr.getZ(index)];
+    };
+    // Sampel kecepatan jangkar lama: part bergerak 1 stud per langkah
+    // 1/60, jadi anchorVelocity terwarisi penuh = 60 stud/detik.
+    const establishVelocity = (
+      built: ReturnType<typeof build>, partId: string, from: XYZ,
+    ) => {
+      built.effects.update(1 / 60);
+      built.apply(dirty(partId, 'Part', WS,
+        { CFrame: cf([from[0] + 1, from[1], from[2]]) }, ['CFrame']));
+      built.effects.update(1 / 60);
+    };
+
+    // Pindah langsung attachment bergerak -> attachment diam jauh,
+    // Emit pada batch yang sama: partikel lahir di jangkar baru dan
+    // tidak mewarisi kecepatan jangkar lama maupun lompatan posisi.
+    const direct = build(bundle(
+      part('a', WS, [0, 0, 0]), part('b', WS, [100, 0, 0]),
+      part('c', WS, [-100, 0, 0]),
+      attachment('aa', 'a', [0, 0, 0]),
+      attachment('ab', 'b', [0, 0, 0]),
+      attachment('ac', 'c', [0, 0, 0]),
+      node('e', 'ParticleEmitter', 'aa', inheritProps()),
+    ));
+    establishVelocity(direct, 'a', [0, 0, 0]);
+    direct.apply(
+      dirty('e', 'ParticleEmitter', 'ab', {}, ['Parent']),
+      dirty('e', 'ParticleEmitter', 'ab',
+        { Effect: { emitCount: 1 } }, ['Emit']),
+    );
+    expect(direct.effects.stats().particlesAlive).toBe(1);
+    expect(particlePos(direct.scene)).toEqual([100, 0, 0]);
+    direct.effects.update(1 / 60);
+    direct.effects.update(1 / 60);
+    expect(particlePos(direct.scene)).toEqual([100, 0, 0]);
+
+    // Jangkar hilang lalu reattach ke part diam lain + Emit batch
+    // sama: sampel kecepatan lama tidak boleh hidup lagi.
+    establishVelocity(direct, 'b', [100, 0, 0]);
+    direct.apply(dirty('e', 'ParticleEmitter', WS, {}, ['Parent']));
+    expect(direct.effects.stats().particlesAlive).toBe(0);
+    direct.apply(
+      dirty('e', 'ParticleEmitter', 'ac', {}, ['Parent']),
+      dirty('e', 'ParticleEmitter', 'ac',
+        { Effect: { emitCount: 1 } }, ['Emit']),
+    );
+    expect(particlePos(direct.scene)).toEqual([-100, 0, 0]);
+    direct.effects.update(1 / 60);
+    expect(particlePos(direct.scene)).toEqual([-100, 0, 0]);
+
+    // Binding berubah indirect: attachment jangkar pindah part,
+    // emitter tidak berubah Parent. Emit batch yang sama tetap diam.
+    const indirect = build(bundle(
+      part('a', WS, [0, 0, 0]), part('b', WS, [100, 0, 0]),
+      attachment('mount', 'a', [0, 0, 0]),
+      node('e', 'ParticleEmitter', 'mount', inheritProps()),
+    ));
+    establishVelocity(indirect, 'a', [0, 0, 0]);
+    indirect.apply(
+      dirty('mount', 'Attachment', 'b', {}, ['Parent']),
+      dirty('e', 'ParticleEmitter', 'mount',
+        { Effect: { emitCount: 1 } }, ['Emit']),
+    );
+    expect(particlePos(indirect.scene)).toEqual([100, 0, 0]);
+    indirect.effects.update(1 / 60);
+    expect(particlePos(indirect.scene)).toEqual([100, 0, 0]);
+
+    // Binding berubah lewat PrimaryPart Model: part akhir berganti
+    // walau rantai parent emitter tetap.
+    const model = build(bundle(
+      part('a', WS, [0, 0, 0], [0, 0, 0]),
+      part('b', WS, [100, 0, 0], [0, 0, 0]),
+      node('model', 'Model', WS, { PrimaryPart: ref('a') }),
+      node('e', 'ParticleEmitter', 'model', inheritProps()),
+    ));
+    establishVelocity(model, 'a', [0, 0, 0]);
+    model.apply(
+      dirty('model', 'Model', WS, { PrimaryPartId: 'b' }, ['PrimaryPart']),
+      dirty('e', 'ParticleEmitter', 'model',
+        { Effect: { emitCount: 1 } }, ['Emit']),
+    );
+    expect(particlePos(model.scene)).toEqual([100, 0, 0]);
+    model.effects.update(1 / 60);
+    expect(particlePos(model.scene)).toEqual([100, 0, 0]);
+  });
+
   it('Trail: rotasi di tempat 90 derajat tersampling endpoint, lalu kedaluwarsa', () => {
     const built = build(bundle(
       part('mover', WS, [0, 5, 0], [1, 1, 1]),
