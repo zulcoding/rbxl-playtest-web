@@ -79,8 +79,7 @@ WebGLRenderer, ES module.
    renderer persis penulis terakhirnya tanpa mengubah grup
    lain; authored Color3 menang saat hidrasi bundle, authored
    BrickColor saja menurunkan Color3-nya, dan replikasi
-   server ke client menerapkan BrickColor sebelum Color3
-   kanonisnya supaya konvergen ke warna eksak penulis terakhir
+   server ke client konvergen ke warna eksak penulis terakhir
    (Dot PR75 P2). Tulis alias bernilai sama tetap penulis
    terakhir bila pasangannya berubah — Color3 off-palette
    memetakan ke BrickColor terdekat, menulis BrickColor yang
@@ -88,7 +87,23 @@ WebGLRenderer, ES module.
    dirty, replikasi, dan renderer mengikuti); no-op hanya
    bila alias tertulis dan pasangannya tidak berubah, di
    jalur tulis lokal maupun apply replikasi client
-   (Dot PR75 loop2). Wajah player runtime: slot Front
+   (Dot PR75 loop2). Pasangan alias satu grup adalah satu
+   commit atomik (Dot PR75 loop3): tulis lokal menyimpan
+   kedua nilai dan mencatat prop commit (alias yang berubah
+   + kunci tertulis) dirty + replikasi sebelum notifikasi
+   pertama (`Changed`/
+   `GetPropertyChangedSignal` alias, lalu kunci tertulis),
+   dan delta replikasi client yang memuat kedua prop satu
+   grup di-commit sekali — bukan dua tulis berurutan yang
+   mem-fire callback pada nilai antara lalu menimpa tulisan
+   callback dengan separuh pasangan kedua. Ekor `changed`
+   commit replikasi mempertahankan semantik penulis terakhir
+   (Color3 off-palette berakhir di `*Color3`, pasangan palet
+   konsisten di `*Color`, prop bukan-ekor tak berubah tidak
+   dinotifikasi, pasangan sama persis no-op), sehingga
+   callback yang menulis sekali saat notifikasi pertama
+   adalah penulis terakhir di nilai Luau, ekor dirty, dan
+   renderer, lokal maupun client replikasi. Wajah player runtime: slot Front
    deterministik, ganti template/detach/destroy/duplikat dengan
    tekstur milik entri. Luau: RigType Character awal dari
    StarterCharacter, respawn mempertahankannya bila tidak ada

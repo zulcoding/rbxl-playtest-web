@@ -2147,20 +2147,29 @@ local function setPropertyValue(record, key, value)
 		firePropertyChanged(record, "Position", record.properties.Position)
 		return
 	end
-	-- Pasangan alias BodyColors dikanonisasi dari penulis
-	-- terakhir sebelum sinyal apa pun fire, supaya pembaca
-	-- sinyal melihat pasangan konsisten. Alias ditandai dirty
-	-- sebelum kunci tertulis, jadi kunci tertulis berakhir
-	-- paling ekor di `changed` grupnya.
+	-- Pasangan alias BodyColors adalah satu commit atomik
+	-- (Dot PR75 loop3 P2): kedua nilai disimpan dan prop
+	-- commit (alias yang berubah + kunci tertulis) tercatat
+	-- dirty + replikasi SEBELUM notifikasi
+	-- pertama (Changed/GetPropertyChangedSignal alias),
+	-- alias dulu lalu kunci tertulis paling ekor di
+	-- `changed` grupnya. Callback yang menulis sekali saat
+	-- notifikasi pertama karena itu penulis terakhir yang
+	-- sesungguhnya — penandaan penulis luar tidak lagi
+	-- berjalan sesudah callback dan merebut ekor `changed`
+	-- (renderer akan menerapkan representasi penulis luar
+	-- atas nilai akhir callback).
 	record.properties[key] = value
 	if aliasKey ~= nil and aliasChanged then
 		record.properties[aliasKey] = aliasValue
 		markDirty(record, aliasKey)
 		replicationState.mark(record, "prop", aliasKey)
-		firePropertyChanged(record, aliasKey, aliasValue)
 	end
 	markDirty(record, key)
 	replicationState.mark(record, "prop", key)
+	if aliasKey ~= nil and aliasChanged then
+		firePropertyChanged(record, aliasKey, aliasValue)
+	end
 	firePropertyChanged(record, key, value)
 	if (key == "Size" or key == "Position" or key == "AnchorPoint")
 		and isGuiClass(record.className) then
@@ -5751,6 +5760,59 @@ function replicationState.apply(json)
 			firePropertyChanged(record, key, value)
 		end
 	end
+	-- Pasangan alias BodyColors dalam satu delta adalah satu
+	-- commit per grup (Dot PR75 loop3 P2), bukan dua tulis
+	-- berurutan: menerapkan BrickColor lalu Color3 terpisah
+	-- mem-fire callback pada nilai antara (Color3 palet
+	-- sementara) dan separuh pasangan kedua menimpa tulisan
+	-- callback yang menulis sekali. Di sini kedua nilai akhir
+	-- disimpan dan prop commit tercatat dirty (+replikasi)
+	-- sebelum notifikasi pertama, jadi callback melihat
+	-- pasangan akhir dan tulisannya penulis terakhir.
+	-- Ekor `changed` mempertahankan semantik urutan lama
+	-- BrickColor->Color3: Color3 di luar palet BrickColor-nya
+	-- hanya bisa hasil penulis Color3 (ekor Color3); pasangan
+	-- palet konsisten berakhir di BrickColor. Prop bukan-ekor
+	-- yang tidak berubah tidak tercatat/dinotifikasi
+	-- (palet->eksak hanya Color3), ekor selalu tercatat +
+	-- dinotifikasi walau nilainya sama (eksak->palet:
+	-- BrickColor sama tetap penulis terakhir, loop2), dan
+	-- pasangan yang sudah sama persis no-op murni.
+	local function commitBodyColorPair(record, group, brickValue, color3Value)
+		local brickKey = group .. "Color"
+		local color3Key = group .. "Color3"
+		local brickChanged = not typedEquals(
+			getPropertyValue(record, brickKey), brickValue)
+		local color3Changed = not typedEquals(
+			getPropertyValue(record, color3Key), color3Value)
+		if not brickChanged and not color3Changed then return end
+		local _, paletteValue = bodyColorAliasApi.value(
+			record, brickKey, brickValue)
+		local firstKey, firstValue, firstChanged
+		local tailKey, tailValue
+		if paletteValue == nil
+			or not typedEquals(paletteValue, color3Value) then
+			firstKey, firstValue, firstChanged =
+				brickKey, brickValue, brickChanged
+			tailKey, tailValue = color3Key, color3Value
+		else
+			firstKey, firstValue, firstChanged =
+				color3Key, color3Value, color3Changed
+			tailKey, tailValue = brickKey, brickValue
+		end
+		record.properties[brickKey] = brickValue
+		record.properties[color3Key] = color3Value
+		if firstChanged then
+			markDirty(record, firstKey)
+			replicationState.mark(record, "prop", firstKey)
+		end
+		markDirty(record, tailKey)
+		replicationState.mark(record, "prop", tailKey)
+		if firstChanged then
+			firePropertyChanged(record, firstKey, firstValue)
+		end
+		firePropertyChanged(record, tailKey, tailValue)
+	end
 	-- Fase 1: alokasi hanya untuk create (delta replica hilang
 	-- diabaikan di semua fase: record nil).
 	local allocated = {}
@@ -5774,10 +5836,14 @@ function replicationState.apply(json)
 						firePropertyChanged(record, "Name", entry.name)
 					end
 				end
-				-- Alias BodyColors: BrickColor diterapkan sebelum
-				-- Color3 kanonisnya (urutan pairs tak tentu; terbalik
-				-- akan mengkanonisasi Color3 eksak jadi RGB BrickColor
-				-- terdekat dan menggeser warna penulis terakhir).
+				-- Alias BodyColors: kunci BrickColor diurutkan
+				-- sebelum Color3 pasangannya (urutan pairs tak
+				-- tentu) supaya pasangan satu grup yang hadir
+				-- berdua di delta di-commit sekali saat kunci
+				-- BrickColor ditemui (commitBodyColorPair);
+				-- prop alias tunggal tetap lewat writeProperty
+				-- -> setPropertyValue yang mengkanonisasi
+				-- pasangannya sebagai satu commit lokal.
 				local propKeys = {}
 				for key in entry.props or {} do
 					table.insert(propKeys, key)
@@ -5794,8 +5860,40 @@ function replicationState.apply(json)
 						return a < b
 					end)
 				end
+				local consumedPairKeys = {}
 				for _, key in propKeys do
+					if consumedPairKeys[key] then continue end
 					local encoded = entry.props[key]
+					-- Pasangan alias berdua di delta (bukan create:
+					-- snapshot awal tanpa sinyal/dirty): satu commit
+					-- per grup. Nilai tak valid/tak ter-resolve jatuh
+					-- ke jalur per-prop lama (error/pending sama).
+					if not isNew and record.className == "BodyColors" then
+						local group, isColor3 =
+							bodyColorAliasApi.alias(key)
+						local color3Key = group ~= nil and not isColor3
+							and group .. "Color3" or nil
+						if color3Key ~= nil
+							and entry.props[color3Key] ~= nil then
+							local brickValue, brickUnresolved =
+								decodeValue(encoded)
+							local color3Value, color3Unresolved =
+								decodeValue(entry.props[color3Key])
+							if not brickUnresolved
+								and not color3Unresolved
+								and typedKind[brickValue] == "BrickColor"
+								and typedKind[color3Value] == "Color3" then
+								replicationState.pendingRefs[
+									pendingKey(record, "prop", key)] = nil
+								replicationState.pendingRefs[
+									pendingKey(record, "prop", color3Key)] = nil
+								consumedPairKeys[color3Key] = true
+								commitBodyColorPair(record, group,
+									brickValue, color3Value)
+								continue
+							end
+						end
+					end
 					local value, unresolved = decodeValue(encoded)
 					local pKey = pendingKey(record, "prop", key)
 					if unresolved and type(encoded) == "table"

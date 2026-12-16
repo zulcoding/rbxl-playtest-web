@@ -35,7 +35,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ke BrickColor yang sama, lalu BrickColor itu ditulis:
   Color3 dikanonisasi ke RGB palet di Luau, renderer, dan
   replikasi client); no-op hanya bila alias tertulis dan
-  pasangannya tidak berubah (Dot PR75 loop2). Label artefak
+  pasangannya tidak berubah (Dot PR75 loop2). Pasangan alias
+  satu grup adalah satu commit atomik: kedua nilai disimpan
+  dan prop commit (alias yang berubah + kunci tertulis)
+  tercatat dirty + replikasi sebelum
+  notifikasi pertama, dan delta replikasi client yang memuat
+  kedua prop di-commit sekali per grup (bukan dua tulis
+  berurutan bernilai antara) — callback `Changed`/
+  `GetPropertyChangedSignal` yang menulis sekali saat
+  notifikasi pertama melihat pasangan akhir dan menjadi
+  penulis terakhir di nilai Luau, ekor `changed` dirty, dan
+  warna renderer, di jalur lokal maupun replikasi
+  server->client (Dot PR75 loop3). Label artefak
   proof mengikat shot ke file PNG dan status `complete` hanya
   untuk asersi lulus semua (Dot PR75).
 

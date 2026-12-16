@@ -2072,4 +2072,234 @@ describe('regresi Dot PR75: alias BodyColors last-writer (ADR-0045)', () => {
     } finally { server.destroy(); client.destroy(); }
     disposeScene(built.scene);
   });
+
+  it('callback tulis sekali atomik: dirty tail + renderer + replikasi client', async () => {
+    // Dot PR75 loop3 P2: pasangan alias adalah satu commit.
+    // Kedua prop tercatat dirty/replikasi sebelum notifikasi
+    // pertama, dan apply replikasi client meng-commit pasangan
+    // satu grup sekali — callback yang menulis sekali saat
+    // notifikasi pertama adalah penulis terakhir (nilai, ekor
+    // `changed`, dan warna renderer mengikuti callback, bukan
+    // ditulis ulang oleh separuh pasangan yang belum diterapkan
+    // atau oleh penandaan dirty penulis luar sesudah callback).
+    const palette = [13 / 255, 105 / 255, 172 / 255];
+    const exact = [0.2, 0.4, 0.6];
+    const redPalette = [196 / 255, 40 / 255, 28 / 255];
+    const { load } = loader();
+    const built = buildScene(bundle(), {
+      loadDecalImage: load, loadMeshObject: meshLoader,
+    });
+    await built.ready;
+    const npc = rigOf(built.objectsById.get('npc-r15-UpperTorso')!)!;
+    const patch = (...entries: DirtyEntry[]) =>
+      applyDirtyToScene(built.scene, built.objectsById, entries);
+    const torsoIs = (rgb: number[]) => {
+      const want = new THREE.Color().setRGB(
+        rgb[0]!, rgb[1]!, rgb[2]!, THREE.SRGBColorSpace);
+      const got = standard(npc.limb('UpperTorso')).color;
+      expect(got.r).toBeCloseTo(want.r, 6);
+      expect(got.g).toBeCloseTo(want.g, 6);
+      expect(got.b).toBeCloseTo(want.b, 6);
+    };
+    const torsoTail = (entries: DirtyEntry[]) => {
+      const entry = entries.find((e) => e.className === 'BodyColors')!;
+      const keys = (entry.changed ?? [])
+        .filter((k) => k.startsWith('TorsoColor'));
+      return { entry, tail: keys[keys.length - 1] };
+    };
+
+    // Luau lokal, arah BrickColor -> callback Color3 eksak:
+    // tulis TorsoColor=23 mengkanonisasi Color3 ke palet dan
+    // mem-fire sinyal Color3 pertama; callback menulis Color3
+    // eksak sekali. Ekor dirty harus TorsoColor3 (callback
+    // penulis terakhir) dan renderer warna eksak, bukan palet.
+    const output: string[] = [];
+    const ctx = await DataModelContext.create(bundle(), 'client', {
+      hostFunctions: {}, onOutput: (e) => output.push(e.message),
+    });
+    try {
+      await ctx.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        bc:SetAttribute("cbColor3", true)
+        bc:SetAttribute("cbBrick", false)
+        bc:GetPropertyChangedSignal("TorsoColor3"):Connect(function()
+          print("sig-color3", bc.TorsoColor.Number, bc.TorsoColor3.R,
+            bc.TorsoColor3.G, bc.TorsoColor3.B)
+          if bc:GetAttribute("cbColor3") then
+            bc:SetAttribute("cbColor3", false)
+            bc.TorsoColor3 = Color3.new(0.2, 0.4, 0.6)
+          end
+        end)
+        bc:GetPropertyChangedSignal("TorsoColor"):Connect(function()
+          print("sig-brick", bc.TorsoColor.Number, bc.TorsoColor3.R,
+            bc.TorsoColor3.G, bc.TorsoColor3.B)
+          if bc:GetAttribute("cbBrick") then
+            bc:SetAttribute("cbBrick", false)
+            bc.TorsoColor = BrickColor.new(21)
+          end
+        end)
+        bc.TorsoColor = BrickColor.new(23)
+        print("local-brick", bc.TorsoColor.Number, bc.TorsoColor3.R,
+          bc.TorsoColor3.G, bc.TorsoColor3.B)
+      `, 'bodycolors-callback-local-brick');
+      expect(output).toEqual([
+        `sig-color3\t23\t${palette[0]}\t${palette[1]}\t${palette[2]}`,
+        'sig-color3\t23\t0.2\t0.4\t0.6',
+        'sig-brick\t23\t0.2\t0.4\t0.6',
+        'local-brick\t23\t0.2\t0.4\t0.6',
+      ]);
+      const localBrick = torsoTail(await ctx.drainDirty());
+      expect(localBrick.entry.props.BodyColors?.torso).toEqual(exact);
+      expect(localBrick.entry.props.BodyColorsBrick?.torso).toBe(23);
+      expect(localBrick.tail).toBe('TorsoColor3');
+      patch(localBrick.entry);
+      torsoIs(exact);
+
+      // Arah sebaliknya: tulis Color3 hijau mem-fire sinyal
+      // BrickColor pertama; callback menulis BrickColor 21
+      // sekali. Ekor dirty harus TorsoColor.
+      output.length = 0;
+      await ctx.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        bc:SetAttribute("cbBrick", true)
+        bc.TorsoColor3 = Color3.fromRGB(0, 255, 0)
+        print("local-color3", bc.TorsoColor.Number, bc.TorsoColor3.R,
+          bc.TorsoColor3.G, bc.TorsoColor3.B)
+      `, 'bodycolors-callback-local-color3');
+      expect(output[output.length - 1]).toBe(
+        `local-color3\t21\t${redPalette[0]}\t${redPalette[1]}`
+        + `\t${redPalette[2]}`);
+      const localColor3 = torsoTail(await ctx.drainDirty());
+      expect(localColor3.entry.props.BodyColors?.torso)
+        .toEqual(redPalette);
+      expect(localColor3.entry.props.BodyColorsBrick?.torso).toBe(21);
+      expect(localColor3.tail).toBe('TorsoColor');
+      patch(localColor3.entry);
+      torsoIs(redPalette);
+    } finally { ctx.destroy(); }
+
+    // Replikasi client: pasangan satu grup satu commit.
+    // Fase 1 server menulis Color3 eksak (delta kedua prop);
+    // callback client pada notifikasi pertama (Changed
+    // TorsoColor) harus sudah melihat pasangan akhir eksak/23,
+    // lalu menulis BrickColor 21 sekali — separuh pasangan
+    // replikasi tidak boleh menimpanya sesudah callback.
+    const clientOut: string[] = [];
+    const server = await DataModelContext.create(bundle(), 'server', {
+      hostFunctions: {}, onOutput: () => {},
+    });
+    const client = await DataModelContext.create(bundle(), 'client', {
+      hostFunctions: {}, onOutput: (e) => clientOut.push(e.message),
+    });
+    try {
+      await client.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        bc:SetAttribute("cbBrick", true)
+        bc:SetAttribute("cbColor3", false)
+        bc.Changed:Connect(function(prop)
+          if prop == "TorsoColor" and bc:GetAttribute("cbBrick") then
+            bc:SetAttribute("cbBrick", false)
+            print("client-cb-brick", bc.TorsoColor.Number,
+              bc.TorsoColor3.R, bc.TorsoColor3.G, bc.TorsoColor3.B)
+            bc.TorsoColor = BrickColor.new(21)
+          end
+        end)
+        bc:GetPropertyChangedSignal("TorsoColor3"):Connect(function()
+          if bc:GetAttribute("cbColor3") then
+            bc:SetAttribute("cbColor3", false)
+            print("client-cb-color3", bc.TorsoColor.Number,
+              bc.TorsoColor3.R, bc.TorsoColor3.G, bc.TorsoColor3.B)
+            bc.TorsoColor3 = Color3.new(0.2, 0.4, 0.6)
+          end
+        end)
+      `, 'bodycolors-callback-client-connect');
+      await server.run(`
+        workspace["npc-r15"].BodyColors.TorsoColor3 =
+          Color3.new(0.2, 0.4, 0.6)
+      `, 'bodycolors-callback-repl-exact');
+      await client.applyReplication(await server.drainReplication());
+      await client.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        print("client-exact", bc.TorsoColor.Number, bc.TorsoColor3.R,
+          bc.TorsoColor3.G, bc.TorsoColor3.B)
+      `, 'bodycolors-callback-client-exact');
+      expect(clientOut).toEqual([
+        'client-cb-brick\t23\t0.2\t0.4\t0.6',
+        `client-exact\t21\t${redPalette[0]}\t${redPalette[1]}`
+        + `\t${redPalette[2]}`,
+      ]);
+      const clientExact = torsoTail(await client.drainDirty());
+      expect(clientExact.entry.props.BodyColors?.torso)
+        .toEqual(redPalette);
+      expect(clientExact.entry.props.BodyColorsBrick?.torso).toBe(21);
+      expect(clientExact.tail).toBe('TorsoColor');
+      patch(clientExact.entry);
+      torsoIs(redPalette);
+
+      // Fase 2 arah sebaliknya: server menulis BrickColor 23
+      // yang sama (Color3 eksak server dikanonisasi ke palet,
+      // delta kedua prop); callback client pada sinyal Color3
+      // pertama menulis Color3 eksak sekali dan harus menang
+      // atas commit pasangan replikasi.
+      clientOut.length = 0;
+      await client.run(
+        'workspace["npc-r15"].BodyColors:SetAttribute("cbColor3", true)',
+        'bodycolors-callback-client-arm');
+      await server.run(`
+        workspace["npc-r15"].BodyColors.TorsoColor =
+          BrickColor.new(23)
+      `, 'bodycolors-callback-repl-palette');
+      await client.applyReplication(await server.drainReplication());
+      await client.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        print("client-palette", bc.TorsoColor.Number,
+          bc.TorsoColor3.R, bc.TorsoColor3.G, bc.TorsoColor3.B)
+      `, 'bodycolors-callback-client-palette');
+      expect(clientOut).toEqual([
+        `client-cb-color3\t23\t${palette[0]}\t${palette[1]}`
+        + `\t${palette[2]}`,
+        'client-palette\t23\t0.2\t0.4\t0.6',
+      ]);
+      const clientPalette = torsoTail(await client.drainDirty());
+      expect(clientPalette.entry.props.BodyColors?.torso)
+        .toEqual(exact);
+      expect(clientPalette.entry.props.BodyColorsBrick?.torso).toBe(23);
+      expect(clientPalette.tail).toBe('TorsoColor3');
+      patch(clientPalette.entry);
+      torsoIs(exact);
+
+      // Callback di server: kedua prop tercatat replikasi
+      // sebelum notifikasi pertama, callback menulis Color3
+      // eksak sekali, dan client menerima pasangan akhir
+      // callback sebagai satu commit (ekor TorsoColor3).
+      const serverExact = [1, 0.5, 0.25];
+      await server.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        bc:SetAttribute("cbColor3", true)
+        bc:GetPropertyChangedSignal("TorsoColor3"):Connect(function()
+          if bc:GetAttribute("cbColor3") then
+            bc:SetAttribute("cbColor3", false)
+            bc.TorsoColor3 = Color3.new(1, 0.5, 0.25)
+          end
+        end)
+        bc.TorsoColor = BrickColor.new(37)
+      `, 'bodycolors-callback-server');
+      await client.applyReplication(await server.drainReplication());
+      clientOut.length = 0;
+      await client.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        print("client-server-cb", bc.TorsoColor.Number,
+          bc.TorsoColor3.R, bc.TorsoColor3.G, bc.TorsoColor3.B)
+      `, 'bodycolors-callback-client-server-cb');
+      expect(clientOut).toEqual(['client-server-cb\t106\t1\t0.5\t0.25']);
+      const clientServerCb = torsoTail(await client.drainDirty());
+      expect(clientServerCb.entry.props.BodyColors?.torso)
+        .toEqual(serverExact);
+      expect(clientServerCb.entry.props.BodyColorsBrick?.torso).toBe(106);
+      expect(clientServerCb.tail).toBe('TorsoColor3');
+      patch(clientServerCb.entry);
+      torsoIs(serverExact);
+    } finally { server.destroy(); client.destroy(); }
+    disposeScene(built.scene);
+  });
 });
