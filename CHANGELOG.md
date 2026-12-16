@@ -253,6 +253,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   berlabel `resolvedViaAlias`+`discoveryError` dengan reserve
   render loop3; `list_places`/`health` discovery belum
   terkonfirmasi mengembalikan `discoveryError` non-null.
+  Fix Dot PR74 loop5: file lokal yang berganti di antara
+  discovery dan load dalam satu operasi capture/batch tanpa
+  pin tidak lagi merender dunia/revisi pengganti — byte
+  bundle lokal terpilih discovery (`--bundle-file`, entri
+  `--bundle-dir` bernama persis, fallback bundle-dir dari
+  file rusak) di-snapshot same-bytes untuk load/render
+  operasi itu (snapshot internal non-enumerable, tidak
+  terserialisasi `list_places`; operasi berikut discovery
+  ulang memilih isi terbaru), dan jalur tanpa snapshot
+  (enumerasi list/default, fallback remote) direvalidasi
+  place+`bundleId` terpilihnya sebelum render sehingga
+  swap Harbor->Downtown di antara tahap ditolak eksplisit
+  tanpa gambar, termasuk bundle-dir misnamed.
 - G3 screenshot dilabeli bukti pendukung, gate-nya telemetry
   (Dot PR#57 loop3): judge tidak OCR piksel stamp, mismatch visual
   PNG tidak diklaim terverifikasi mesin.

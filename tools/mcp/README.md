@@ -82,6 +82,18 @@ render, hasil dilabeli `resolvedViaAlias` + `discoveryError`;
 opt-in tidak menimpa pin). `list_places`/`health` yang
 discovery-nya belum terkonfirmasi mengembalikan
 `discoveryError` non-null — daftar lokal saja tidak lengkap.
+Dalam satu operasi, byte bundle lokal yang identitasnya
+dipilih discovery adalah byte yang di-load/dirender
+(snapshot same-bytes untuk `--bundle-file`, entri
+`--bundle-dir` terpilih, dan fallback bundle-dir-nya):
+file yang berganti dunia/revisi di antara discovery dan
+load tidak mengubah gambar operasi itu tanpa pin sekalipun,
+dan operasi berikut discovery ulang memilih isi terbaru.
+Jalur tanpa snapshot (enumerasi list/default, fallback
+remote dari lokal rusak) direvalidasi place+`bundleId`
+terpilihnya sebelum render — identitas yang berubah
+ditolak eksplisit tanpa gambar pengganti, termasuk
+`Harbor.json` yang isinya place kanonik lain.
 Hasil capture/batch/diagnostics/scene_tree menyertakan
 `bundleId`, `requestedPlace`, `resolvedViaAlias`,
 `discoveryError` untuk verifikasi identitas gambar.

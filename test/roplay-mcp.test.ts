@@ -2105,6 +2105,10 @@ describe('RoPlay MCP discovery vs validasi lokal (Dot PR74 P2)', () => {
       ) {
         seen.push({
           place, recordPlace: record.place, bundleId: record.bundleId,
+          bundleHash: record.hash,
+          exporterVersion: (record.bundle as {
+            meta?: { exporterVersion?: string };
+          }).meta?.exporterVersion,
           remainingMs: deadline === null ? null : deadline - Date.now(),
         });
         // Shot pertama render penuh; shot batch berikutnya
@@ -2408,5 +2412,285 @@ describe('RoPlay MCP discovery vs validasi lokal (Dot PR74 P2)', () => {
       expect(props.expectedBundleId).toBeDefined();
       expect(props.allowAliasSubstitution).toBeDefined();
     }
+  });
+
+  // Dot PR74 loop5 P2: file lokal berganti di antara tahap
+  // discovery dan load dalam SATU operasi capture tanpa pin
+  // tidak boleh merender dunia/revisi pengganti. Byte yang
+  // identitasnya dipilih discovery adalah byte yang dirender
+  // (snapshot same-bytes); jalur tanpa snapshot direvalidasi
+  // identitas terpilihnya sebelum render dan ditolak tanpa
+  // gambar bila berubah.
+  function swapAfterDiscovery(
+    svc: RoPlayMcpService, swap: () => void,
+  ) {
+    const target = svc as unknown as {
+      configuredPlaces: (...args: never[]) => Promise<unknown>;
+    };
+    const original = target.configuredPlaces.bind(svc);
+    let pending = true;
+    target.configuredPlaces = async (...args: never[]) => {
+      const places = await original(...args);
+      if (pending) { pending = false; swap(); }
+      return places;
+    };
+  }
+
+  it('capture tanpa pin: alias Harbor->Downtown saat health = snapshot Harbor, operasi berikut Downtown', async () => {
+    let swapped = false;
+    const { svc, root } = aliasService({
+      serverUrl: 'http://bundle-server.invalid',
+    });
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) {
+        // Swap persis di antara discovery (parse Harbor +
+        // cek entri remote City) dan load: file kini dunia
+        // Downtown, health membuktikan City remote tidak ada.
+        if (!swapped) {
+          swapped = true;
+          writeFileSync(join(root, 'City.json'),
+            namedJson('Downtown', 'downtown-v1'));
+        }
+        return Promise.resolve(new Response(
+          JSON.stringify({ ok: true, places: [] }),
+          { status: 200 }));
+      }
+      throw new Error('bundle remote tidak boleh diunduh');
+    }) as never;
+    const seen: Array<Record<string, unknown>> = [];
+    stubAliasRender(svc, 10, seen);
+    const result = await svc.callTool('capture', {
+      place: 'City', ...aliasShot,
+    });
+    // Tanpa pin pun yang dirender snapshot Harbor terpilih
+    // discovery, bukan Downtown hasil baca ulang.
+    expect(result.structuredContent.place).toBe('Harbor');
+    expect(result.structuredContent.requestedPlace).toBe('City');
+    expect(result.structuredContent.resolvedViaAlias).toBe(true);
+    expect(result.structuredContent.bundleId)
+      .toBe(result.structuredContent.bundleHash);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.recordPlace).toBe('Harbor');
+    expect(seen[0]!.exporterVersion).toBe('file-harbor');
+    expect(seen[0]!.bundleHash)
+      .toBe(result.structuredContent.bundleId);
+    expect(result.content.some((c) => c.type === 'image')).toBe(true);
+    // Snapshot hanya per operasi, bukan cache basi: operasi
+    // berikut discovery ulang memilih Downtown apa adanya.
+    const next = await svc.callTool('capture_batch', {
+      place: 'City', shots: [aliasShot],
+    });
+    expect(next.structuredContent.place).toBe('Downtown');
+    expect(next.structuredContent.bundleId)
+      .not.toBe(result.structuredContent.bundleId);
+    expect(seen[1]!.recordPlace).toBe('Downtown');
+    expect(seen[1]!.exporterVersion).toBe('downtown-v1');
+    expect(next.content.some((c) => c.type === 'image')).toBe(true);
+  });
+
+  it('capture/batch tanpa pin: bundle-dir Harbor->Downtown lalu v2->v3 sesudah discovery = snapshot byte discovery', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-mcp-swap-dir-'));
+    roots.push(root);
+    const dir = join(root, 'bundles');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'Harbor.json');
+    writeFileSync(file, namedJson('Harbor', 'harbor-v1'));
+    const svc = new RoPlayMcpService({
+      bundleDir: dir,
+      staticDir: '/tmp',
+      outputDir: '/tmp/roplay-mcp-test-out',
+      captureTimeoutMs: 5_000,
+    } as never);
+    services.push(svc);
+    const seen: Array<Record<string, unknown>> = [];
+    stubAliasRender(svc, 10, seen);
+    swapAfterDiscovery(svc, () => {
+      writeFileSync(file, namedJson('Downtown', 'downtown-v1'));
+    });
+    const result = await svc.callTool('capture', {
+      place: 'Harbor', ...aliasShot,
+    });
+    expect(result.structuredContent.place).toBe('Harbor');
+    expect(seen[0]!.exporterVersion).toBe('harbor-v1');
+    expect(result.content.some((c) => c.type === 'image')).toBe(true);
+    // Revisi sama-nama pun dibekukan: v2 terpilih discovery,
+    // swap ke v3 sesudahnya tidak ikut ter-render batch ini.
+    writeFileSync(file, namedJson('Harbor', 'harbor-v2'));
+    swapAfterDiscovery(svc, () => {
+      writeFileSync(file, namedJson('Harbor', 'harbor-v3'));
+    });
+    const batch = await svc.callTool('capture_batch', {
+      place: 'Harbor', shots: [aliasShot],
+    });
+    expect(batch.structuredContent.place).toBe('Harbor');
+    expect(batch.structuredContent.bundleId)
+      .not.toBe(result.structuredContent.bundleId);
+    expect(seen).toHaveLength(2);
+    expect(seen[1]!.exporterVersion).toBe('harbor-v2');
+    expect(seen[1]!.bundleHash).toBe(batch.structuredContent.bundleId);
+    expect(batch.content.some((c) => c.type === 'image')).toBe(true);
+  });
+
+  it('capture tanpa pin: fallback bundle-dir Harbor ter-snapshot walau file+dir berganti Downtown sesudah discovery', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-mcp-swap-fb-'));
+    roots.push(root);
+    const dir = join(root, 'bundles');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(root, 'Harbor.json'), BROKEN);
+    writeFileSync(join(dir, 'Harbor.json'),
+      namedJson('Harbor', 'dir-harbor'));
+    let health = 0;
+    globalThis.fetch = (() => {
+      health++;
+      return Promise.resolve(new Response(
+        JSON.stringify({ ok: true, places: ['Harbor'] }),
+        { status: 200 }));
+    }) as never;
+    const svc = new RoPlayMcpService({
+      bundleFile: join(root, 'Harbor.json'),
+      bundleDir: dir,
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp',
+      outputDir: '/tmp/roplay-mcp-test-out',
+      captureTimeoutMs: 5_000,
+    } as never);
+    services.push(svc);
+    const seen: Array<Record<string, unknown>> = [];
+    stubAliasRender(svc, 10, seen);
+    swapAfterDiscovery(svc, () => {
+      // File eksplisit yang rusak kini valid Downtown dan
+      // fallback dir pun Downtown: keduanya bukan identitas
+      // Harbor yang dipilih discovery operasi ini.
+      writeFileSync(join(root, 'Harbor.json'),
+        namedJson('Downtown', 'file-downtown'));
+      writeFileSync(join(dir, 'Harbor.json'),
+        namedJson('Downtown', 'dir-downtown'));
+    });
+    const result = await svc.callTool('capture', {
+      place: 'Harbor', ...aliasShot,
+    });
+    expect(result.structuredContent.place).toBe('Harbor');
+    expect(seen[0]!.exporterVersion).toBe('dir-harbor');
+    expect(result.content.some((c) => c.type === 'image')).toBe(true);
+    expect(health).toBe(0);
+  });
+
+  it('revalidasi prefetched: list/default bundle-dir Harbor->Downtown antara enumerasi dan load ditolak, bukan summary Downtown', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-mcp-swap-list-'));
+    roots.push(root);
+    const dir = join(root, 'bundles');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'Harbor.json');
+    writeFileSync(file, namedJson('Harbor', 'harbor-v1'));
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) {
+        // Enumerasi dir sudah memilih Harbor; isi berganti
+        // Downtown sebelum load prefetched list/default.
+        writeFileSync(file, namedJson('Downtown', 'downtown-v1'));
+        return Promise.resolve(new Response(
+          JSON.stringify({ ok: true, places: [] }),
+          { status: 200 }));
+      }
+      throw new Error('bundle remote tidak boleh diunduh');
+    }) as never;
+    const svc = new RoPlayMcpService({
+      bundleDir: dir,
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp',
+      outputDir: '/tmp/roplay-mcp-test-out',
+      captureTimeoutMs: 5_000,
+    } as never);
+    services.push(svc);
+    const listed = await svc.callTool('list_places', {});
+    const entry = (listed.structuredContent.places as Array<
+      Record<string, unknown>>).find((p) => p.place === 'Harbor')!;
+    expect(entry.bundleId).toBeNull();
+    expect(entry.bundleHash).toBeNull();
+    expect(entry.instanceCount).toBeNull();
+    expect(entry.error).toMatch(
+      /berubah antara discovery dan load/);
+    // Jalur default place yang sama: gagal eksplisit.
+    writeFileSync(file, namedJson('Harbor', 'harbor-v1'));
+    await expect(svc.callTool('get_context', {}))
+      .rejects.toThrow(/berubah antara discovery dan load/);
+  });
+
+  it('bundle-dir misnamed Harbor.json=Downtown: capture tanpa pin ditolak sebelum render walau remote Harbor ada', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-mcp-misnamed-'));
+    roots.push(root);
+    const dir = join(root, 'bundles');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'Harbor.json'),
+      namedJson('Downtown', 'downtown-v1'));
+    let health = 0;
+    let bundleFetches = 0;
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) {
+        health++;
+        return Promise.resolve(new Response(
+          JSON.stringify({ ok: true, places: ['Harbor'] }),
+          { status: 200 }));
+      }
+      bundleFetches++;
+      return Promise.resolve(new Response(
+        namedJson('Harbor', 'remote-harbor'), {
+          status: 200, headers: { 'x-bundle-id': 'remote-harbor' },
+        }));
+    }) as never;
+    const svc = new RoPlayMcpService({
+      bundleDir: dir,
+      serverUrl: 'http://bundle-server.invalid',
+      staticDir: '/tmp',
+      outputDir: '/tmp/roplay-mcp-test-out',
+      captureTimeoutMs: 5_000,
+    } as never);
+    services.push(svc);
+    const seen: Array<Record<string, unknown>> = [];
+    stubAliasRender(svc, 10, seen);
+    await expect(svc.callTool('capture', {
+      place: 'Harbor', ...aliasShot,
+    })).rejects.toThrow(/berubah antara discovery dan load/);
+    // Tanpa gambar/render dan tanpa substitusi remote diam-diam.
+    expect(seen).toHaveLength(0);
+    expect(bundleFetches).toBe(0);
+    expect(health).toBe(1);
+  });
+
+  it('snapshot list_places tidak terserialisasi dan bundleId konsisten saat swap selama health', async () => {
+    const { svc, root } = aliasService({
+      serverUrl: 'http://bundle-server.invalid',
+    });
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) {
+        writeFileSync(join(root, 'City.json'),
+          namedJson('Downtown', 'downtown-v1'));
+        return Promise.resolve(new Response(
+          JSON.stringify({ ok: true, places: [] }),
+          { status: 200 }));
+      }
+      throw new Error('bundle remote tidak boleh diunduh');
+    }) as never;
+    // Identitas Harbor sebelum swap (place persis usable
+    // lokal: discovery remote dilewati, health belum jalan).
+    const before = await svc.callTool(
+      'get_context', { place: 'Harbor' });
+    const listed = await svc.callTool('list_places', {});
+    const places = listed.structuredContent.places as Array<
+      Record<string, unknown>>;
+    expect(places).toHaveLength(1);
+    const harbor = places[0]!;
+    expect(harbor.place).toBe('Harbor');
+    expect(harbor.aliases).toEqual(['City']);
+    expect(harbor.error).toBeNull();
+    expect(harbor.bundleId).toMatch(/^[a-f0-9]{64}$/);
+    // Bukan bundleId Downtown hasil baca ulang sesudah swap.
+    expect(harbor.bundleId).toBe(before.structuredContent.bundleId);
+    expect(harbor.bundleHash).toBe(harbor.bundleId);
+    // Snapshot bytes/record internal tidak bocor ke output.
+    expect(Object.keys(harbor)).not.toContain('bytes');
+    expect(Object.keys(harbor)).not.toContain('bundle');
+    const serialized = JSON.stringify(listed.structuredContent);
+    expect(serialized).not.toContain('file-harbor');
+    expect(serialized).not.toContain('Downtown');
   });
 });

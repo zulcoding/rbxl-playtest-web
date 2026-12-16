@@ -46,6 +46,20 @@ const MAX_BUNDLE_BYTES = 64 * 1024 * 1024;
 // hanya karena health lambat; caller wajib pin expectedBundleId
 // atau opt-in allowAliasSubstitution.
 const ALIAS_DISCOVERY_BUDGET_FRACTION = 0.25;
+// Snapshot bytes bundle lokal terpilih discovery (Dot PR74
+// loop5 P2): record hasil parse discovery disimpan
+// non-enumerable di entri place, jadi load/render operasi
+// yang sama memakai byte persis yang identitasnya dipilih
+// discovery — file lokal yang berganti di antara discovery
+// dan load (mis. Harbor -> Downtown) tidak lagi merender
+// dunia lain tanpa pin. Non-enumerable + Symbol supaya
+// snapshot tidak ikut terserialisasi list_places/health.
+const LOCAL_SNAPSHOT = Symbol('roplayLocalSnapshot');
+function attachLocalSnapshot(entry, record) {
+  Object.defineProperty(entry, LOCAL_SNAPSHOT, {
+    value: record, enumerable: false, configurable: true,
+  });
+}
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -1597,13 +1611,15 @@ export class RoPlayMcpService {
   async configuredPlaces(deadline = null, options = {}) {
     const places = new Map();
     // Discovery terpisah dari validasi (Dot PR74 P2): parse
-    // --bundle-file eksplisit saat enumerasi hanya untuk tahu
-    // nama place (meta.gameName); file rusak/hilang TIDAK
-    // boleh throw di sini dan menutupi bundle server sehat
-    // (bundle-dir memang hanya dienumerasi namanya, validasi
-    // di loadPlace). File rusak dicatat localInvalid dengan
-    // nama file sebagai place, discovery remote tetap jalan,
-    // dan loadPlace mencoba lokal dulu lalu fallback remote
+    // --bundle-file eksplisit saat enumerasi untuk tahu nama
+    // place (meta.gameName) + snapshot bytes-nya (loop5);
+    // file rusak/hilang TIDAK boleh throw di sini dan
+    // menutupi bundle server sehat (bundle-dir dienumerasi
+    // namanya; hanya entri terpilih place yang diminta yang
+    // di-parse+snapshot di bawah). File rusak dicatat
+    // localInvalid dengan nama file sebagai place, discovery
+    // remote tetap jalan, dan loadPlace mencoba lokal dulu
+    // lalu fallback remote
     // dalam deadline yang sama. Tanpa server, error lokal
     // asli tetap diteruskan loadPlace.
     let bundleFileAlias = null;
@@ -1618,6 +1634,10 @@ export class RoPlayMcpService {
           place: record.place, source: 'bundle-file',
           bundleId: record.bundleId,
         };
+        // Same bytes discovery -> load (loop5): parse ini
+        // bukan hanya untuk nama/bundleId; record-nya adalah
+        // snapshot yang dilayani loadPlace operasi ini.
+        attachLocalSnapshot(bundleFileEntry, record);
       } catch {
         if (PLACE_RE.test(bundleFileAlias)) {
           bundleFileEntry = {
@@ -1681,12 +1701,56 @@ export class RoPlayMcpService {
         }
       }
     }
-    const wantedLocal = options.wantedPlace
+    // Snapshot bundle lokal yang dipilih untuk place yang
+    // diminta (Dot PR74 loop5 P2): bundle-file valid sudah
+    // ter-snapshot di atas (termasuk jalur alias); entri
+    // bundle-dir bernama persis dan fallback bundle-dir dari
+    // bundle-file rusak baru dienumerasi namanya, jadi parse
+    // + snapshot SEKARANG di discovery — load/render tidak
+    // membaca ulang file yang bisa sudah berganti dunia/
+    // revisi di antara tahap. Parse ini menggantikan parse
+    // loadPlace (total baca tetap sekali), bukan tambahan.
+    // Isi yang place kanoniknya bukan entri terpilih (mis.
+    // Harbor.json berisi Downtown) bukan snapshot usable:
+    // ditandai localInvalid supaya discovery remote jalan,
+    // dan loadPlace menolak identitas itu eksplisit (lihat
+    // revalidasi di loadPlace), bukan merendernya diam-diam.
+    const wantedExact = options.wantedPlace
       ? places.get(options.wantedPlace) : null;
-    // Bundle-file yang sudah terbukti rusak saat discovery
-    // bukan usable lokal: discovery remote wajib jalan supaya
-    // fallback server diketahui tanpa health kedua. Fallback
-    // bundle-dir (belum divalidasi) tetap dianggap usable.
+    if (wantedExact && !wantedExact[LOCAL_SNAPSHOT]) {
+      const snapshotPlace = wantedExact.source === 'bundle-dir'
+        ? wantedExact.place
+        : wantedExact.source === 'bundle-file'
+          && wantedExact.localInvalid
+          ? wantedExact.dirFallbackPlace : null;
+      if (snapshotPlace) {
+        try {
+          const record = await this.loadBundleDirPlace(snapshotPlace);
+          if (record.place === wantedExact.place) {
+            wantedExact.bundleId = record.bundleId;
+            attachLocalSnapshot(wantedExact, record);
+          } else {
+            wantedExact.localInvalid = true;
+          }
+        } catch {
+          // Bundle-dir terpilih terbukti rusak: bukan usable
+          // lokal, discovery remote wajib jalan (fallback
+          // server diketahui tanpa health kedua). Fallback
+          // dir yang rusak mempertahankan perilaku lama:
+          // loadPlace mencoba file+dir lalu remote dalam
+          // deadline yang sama.
+          if (wantedExact.source === 'bundle-dir') {
+            wantedExact.localInvalid = true;
+          }
+        }
+      }
+    }
+    const wantedLocal = wantedExact;
+    // Bundle lokal yang sudah terbukti rusak/misnamed saat
+    // discovery bukan usable lokal: discovery remote wajib
+    // jalan supaya fallback server diketahui tanpa health
+    // kedua. Fallback bundle-dir (belum divalidasi) tetap
+    // dianggap usable.
     const wantedUsableLocal = wantedLocal
       && wantedLocal.source !== 'source-only'
       && (!wantedLocal.localInvalid || wantedLocal.dirFallbackPlace);
@@ -2040,6 +2104,13 @@ export class RoPlayMcpService {
   }
   /** Validasi+load lokal: file eksplisit, lalu fallback dir. */
   async loadLocalPlace(found, place) {
+    // Same bytes discovery -> load (Dot PR74 loop5 P2):
+    // snapshot terpilih discovery dilayani apa adanya tanpa
+    // membaca ulang file — perubahan file sesudah discovery
+    // (dunia/revisi lain, rusak, hilang) tidak mengubah
+    // identitas operasi ini; operasi berikutnya discovery
+    // ulang dan memilih identitas terbaru.
+    if (found[LOCAL_SNAPSHOT]) return found[LOCAL_SNAPSHOT];
     if (found.source === 'bundle-dir') {
       return this.loadBundleDirPlace(place);
     }
@@ -2179,6 +2250,32 @@ export class RoPlayMcpService {
       throw new McpToolError(
         `place '${place}' hanya source .rbxl; sediakan bundleDir `
         + 'atau bundle server supaya MCP read-only tidak menjalankan exporter');
+    }
+    // Revalidasi identitas terpilih (Dot PR74 loop5 P2):
+    // jalur tanpa snapshot discovery (entri bundle-dir dari
+    // enumerasi list/default, fallback lokal rusak -> remote,
+    // prefetched places) tetap harus melayani place+bundleId
+    // yang dipilih discovery. File lokal yang berganti di
+    // antara discovery dan load (Harbor -> Downtown, atau
+    // revisi bundleId lain dari entri yang sudah diketahui
+    // bundleId-nya) ditolak eksplisit di sini — sebelum
+    // render, tanpa fallback/gambar dunia lain, dan opt-in
+    // alias tidak menimpa penolakan ini. Fallback remote dari
+    // lokal rusak yang bundleId-nya belum diketahui discovery
+    // tetap sah selama place-nya persis entri terpilih.
+    if (record.place !== found.place
+      || (found.bundleId && record.bundleId !== found.bundleId)) {
+      const error = new McpToolError(
+        `identitas bundle berubah antara discovery dan load `
+        + `untuk place '${place}': discovery memilih `
+        + `'${found.place}'${found.bundleId
+          ? ` bundleId '${found.bundleId}'` : ''} tetapi load `
+        + `membaca '${record.place}' bundleId `
+        + `'${record.bundleId}' — operasi dihentikan tanpa `
+        + 'fallback/gambar pengganti; ulangi operasi untuk '
+        + 'discovery terbaru.');
+      error.localIdentityChanged = true;
+      throw error;
     }
     // Pin identitas (loop4): bundle yang benar-benar dibaca
     // harus persis bundleId yang caller paku dari
