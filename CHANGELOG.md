@@ -26,10 +26,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `renderStats.post` melaporkan passes/targets/efek (ADR-0044).
   Seleksi memakai Lighting service kanonik DataModel
   (`GetService`): tanpa Lighting authored, efek runtime anak
-  service sintetis `service:Lighting` terpilih, sedangkan
-  efek unparented/root, anak Lighting liar di luar DataModel,
-  dan parent arbitrer tidak terpilih (E2E dirty registry
-  teruji; `parentId` nil dirty dinormalisasi ke `null`).
+  service sintetis terpilih, sedangkan efek unparented/root,
+  anak Lighting liar di luar DataModel, dan parent arbitrer
+  tidak terpilih (E2E dirty registry teruji; `parentId` nil
+  dirty dinormalisasi ke `null`). Id service sintetis bebas
+  tabrakan dengan id authored (`service:Lighting`, atau
+  `service:Lighting#synthetic-N` pertama yang bebas;
+  deterministik sama di Luau server/client + renderer),
+  sehingga anak Folder/Lighting liar authored ber-id
+  `service:Lighting` — termasuk dirty prop-only — bukan anak
+  service dan dirty-nya bukan dirty service (E2E Luau tukar
+  parent Folder vs `GetService` teruji). Sky/Atmosphere hidup
+  memakai registry seleksi yang sama: hanya anak Lighting
+  kanonik terpilih yang menggerakkan environment, duplikat/di
+  luar Lighting dilacak untuk promosi saat pemenang
+  destroy/reparent keluar (tanpa pengganti: Sky default,
+  Atmosphere netral, kubus muka Sky build disembunyikan).
   Proof
   piksel menambah varian terisolasi DOF-only dan SunRays-only
   (ClockTime 17,5 menghadap matahari) vs baseline semua-off

@@ -26,22 +26,40 @@ membayar multi-pass, dan capture MCP harus deterministik.
    identitas yang sama dengan `game:GetService("Lighting")`
    (cermin bootstrap: anak `Lighting` pertama `DataModel` —
    `parentId` null/dangling menjadi anak DataModel — atau
-   service sintetis `service:Lighting` bila bundle tidak
-   membawanya). Tanpa `Lighting` authored, efek runtime anak
-   sungguhan service sintetis terpilih, sedangkan efek
-   unparented/root (`parentId` null), anak `Lighting` liar di
-   luar DataModel, duplikat anak DataModel kedua, dan
+   service sintetis bebas-tabrakan bila bundle tidak
+   membawanya: kandidat `service:Lighting`, lalu
+   `service:Lighting#synthetic-1`, `#synthetic-2`, ... pertama
+   yang tidak dipakai instance authored; algoritme
+   deterministik yang sama di bootstrap Luau — untuk semua
+   service sintetis — server, client, dan renderer
+   `syntheticLightingId`). Tanpa `Lighting` authored, efek
+   runtime anak sungguhan service sintetis terpilih, sedangkan
+   efek unparented/root (`parentId` null), anak `Lighting`
+   liar di luar DataModel, duplikat anak DataModel kedua,
+   anak instance authored yang kebetulan ber-id
+   `service:Lighting` (termasuk dirty prop-only-nya), dan
    `parentId` arbitrer lain tidak terpilih; dirty
    `ExposureCompensation`/lingkungan juga hanya dari service
-   kanonik. Efek authored anak instance lain yang kebetulan
-   ber-id `service:Lighting` bukan anak service sampai dirty
-   `Parent` runtime membuktikan reparent ke `GetService`
-   (Dot PR73 P2 loop1+loop2; E2E DataModel `GetService` ->
-   dirty -> registry teruji unparented vs anak sungguhan
-   termasuk reparent keluar-masuk, dan `drainDirty`
-   menormalisasi `parentId` nil JSON menjadi `null` sesuai
-   kontrak `DirtyEntry`). Seleksi Sky/Atmosphere + props
-   lingkungan memakai identitas kanonik yang sama.
+   kanonik, bukan Lighting liar ber-id dasar saat service
+   memakai id fallback (Dot PR73 P2 loop1+loop2+loop3; E2E
+   DataModel `GetService` -> dirty -> registry teruji
+   unparented vs anak sungguhan, anak Folder authored
+   ber-id `service:Lighting` vs anak `GetService` dengan
+   suffix melompati `#synthetic-1` authored, tukar parent
+   dua arah di Luau, dan `drainDirty` menormalisasi
+   `parentId` nil JSON menjadi `null` sesuai kontrak
+   `DirtyEntry`). Seleksi Sky/Atmosphere + props lingkungan
+   memakai identitas kanonik yang sama lewat registry hidup
+   `SkyAtmosphereSelection` (Dot PR73 loop3 P3): hanya anak
+   langsung Lighting kanonik pertama per kelas yang
+   menggerakkan environment; duplikat/di luar
+   Lighting/unparented/anak Folder ber-id `service:Lighting`
+   dilacak untuk promosi tapi dirty-nya tidak diterapkan,
+   destroy/reparent keluar pemenang mempromosikan pengganti
+   dengan props terakhirnya atau reset Sky ke default /
+   Atmosphere ke netral, dan kubus muka Sky build
+   disembunyikan (gradien tampil) selama Sky build tidak
+   terpilih.
    Registry hidup (`PostEffects`) menerima dirty Luau
    prop/`Parent`/`Enabled`/`Destroy` dengan merge per-property:
    snapshot basi tidak menimpa nilai terbaru, entri runtime baru

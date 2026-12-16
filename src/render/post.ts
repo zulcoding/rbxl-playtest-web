@@ -33,10 +33,13 @@ import type { QualityTier } from './quality';
  * Lighting yang dimaksud adalah service kanonik DataModel
  * (identitas yang sama dengan game:GetService("Lighting")):
  * anak Lighting pertama DataModel, atau service sintetis
- * `service:Lighting` bila bundle tidak membawanya. Efek
+ * ber-id bebas-tabrakan (`service:Lighting`, atau
+ * `service:Lighting#synthetic-N` pertama yang tidak dipakai
+ * instance authored) bila bundle tidak membawanya. Efek
  * unparented (parentId null), anak Lighting liar di luar
- * DataModel, dan parentId arbitrer lain bukan anak service
- * kanonik dan tidak terpilih.
+ * DataModel, anak instance authored yang kebetulan ber-id
+ * `service:Lighting`, dan parentId arbitrer lain bukan anak
+ * service kanonik dan tidak terpilih.
  * Duplikat/di luar Lighting/disabled tidak diterapkan dan
  * ter-account di report buildScene. Registry hidup menerima
  * dirty Luau (prop/Parent/Enabled/Destroy) dengan merge
@@ -242,11 +245,38 @@ export type PostSelectionStatus =
   | 'selected' | 'disabled' | 'duplicate' | 'outside-lighting';
 
 /**
- * Id service Lighting sintetis DataModel bila bundle tidak
- * membawa anak Lighting DataModel (cermin bootstrap
- * datamodel.luau: `service:{serviceName}`).
+ * Id dasar service Lighting sintetis DataModel bila bundle
+ * tidak membawa anak Lighting DataModel (cermin bootstrap
+ * datamodel.luau: `service:{serviceName}`). Id dasar ini
+ * hanya dipakai bila tidak ada instance authored yang sudah
+ * memakainya; lihat syntheticLightingId.
  */
 export const SYNTHETIC_LIGHTING_ID = 'service:Lighting';
+
+/**
+ * Id service Lighting sintetis yang bebas tabrakan dengan id
+ * authored bundle (Dot PR73 loop3 P2). Algoritme deterministik
+ * yang sama persis dengan bootstrap datamodel.luau (yang
+ * memeriksa recordsById saat membuat service): kandidat
+ * `service:Lighting`, lalu `service:Lighting#synthetic-1`,
+ * `#synthetic-2`, ... pertama yang tidak dipakai instance
+ * authored mana pun. Tanpa ini, Folder/Lighting liar authored
+ * ber-id `service:Lighting` dan service GetService berbagi
+ * satu identitas di dirty transport: anak Folder terbaca anak
+ * service dan dirty Lighting liar terbaca dirty service.
+ * Server/client/renderer menghitung id yang sama dari bundle
+ * yang sama, jadi replikasi + dirty tetap konsisten.
+ */
+export function syntheticLightingId(
+  instances: readonly BundleInstance[],
+): string {
+  const ids = new Set(instances.map((i) => i.id));
+  let candidate = SYNTHETIC_LIGHTING_ID;
+  for (let suffix = 1; ids.has(candidate); suffix++) {
+    candidate = `${SYNTHETIC_LIGHTING_ID}#synthetic-${suffix}`;
+  }
+  return candidate;
+}
 
 /**
  * Instance Lighting authored yang menjadi service kanonik
@@ -271,11 +301,15 @@ export function canonicalLightingInstance(
     (i) => i.className === 'Lighting' && isGameChild(i)) ?? null;
 }
 
-/** Id Lighting kanonik: authored anak DataModel, else sintetis. */
+/**
+ * Id Lighting kanonik: authored anak DataModel, else sintetis
+ * bebas-tabrakan (syntheticLightingId).
+ */
 export function canonicalLightingId(
   instances: readonly BundleInstance[],
 ): string {
-  return canonicalLightingInstance(instances)?.id ?? SYNTHETIC_LIGHTING_ID;
+  return canonicalLightingInstance(instances)?.id
+    ?? syntheticLightingId(instances);
 }
 
 /**
@@ -289,9 +323,9 @@ export class PostEffects {
   private nextOrder = 0;
   /**
    * Id Lighting service kanonik DataModel (authored anak
-   * DataModel, atau `service:Lighting` sintetis). Hanya anak
+   * DataModel, atau sintetis bebas-tabrakan). Hanya anak
    * langsung id ini yang terpilih; scene memakai id yang sama
-   * untuk gate dirty Lighting lingkungan.
+   * untuk gate dirty Lighting lingkungan + Sky/Atmosphere.
    */
   readonly lightingId: string;
   exposureCompensation: number;
@@ -300,7 +334,7 @@ export class PostEffects {
 
   constructor(instances: readonly BundleInstance[]) {
     const lighting = canonicalLightingInstance(instances);
-    this.lightingId = lighting?.id ?? SYNTHETIC_LIGHTING_ID;
+    this.lightingId = lighting?.id ?? syntheticLightingId(instances);
     this.exposureCompensation = lighting
       ? getNumber(lighting, 'ExposureCompensation') ?? 0 : 0;
     for (const inst of instances) {
@@ -308,12 +342,15 @@ export class PostEffects {
       const entry: PostEntry = {
         id: inst.id, className: inst.className,
         // Service sintetis tidak ada di bundle: efek authored
-        // ber-parentId `service:Lighting` adalah anak instance
-        // lain ber-id sama (atau dangling), bukan anak service
-        // GetService. Normalisasi ke null (ineligible) sampai
-        // dirty Parent runtime membuktikan reparent sungguhan
-        // ke service kanonik.
-        parentId: !lighting && inst.parentId === SYNTHETIC_LIGHTING_ID
+        // ber-parentId sama dengan id sintetis adalah dangling
+        // (di bootstrap menjadi anak DataModel), bukan anak
+        // service GetService. Anak instance authored ber-id
+        // `service:Lighting` kini ber-parentId berbeda dari id
+        // sintetis bebas-tabrakan, jadi otomatis ineligible
+        // termasuk dirty prop-only-nya (Dot PR73 loop3 P2).
+        // Normalisasi dangling ke null sampai dirty Parent
+        // runtime membuktikan reparent sungguhan ke service.
+        parentId: !lighting && inst.parentId === this.lightingId
           ? null : inst.parentId,
         order: this.nextOrder++,
         enabled: getBoolean(inst, 'Enabled') !== false,

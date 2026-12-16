@@ -4787,6 +4787,16 @@ for _, instance in BUNDLE.instances do
 end
 
 -- Service dasar selalu ada (dibuat bila bundle tidak membawanya).
+-- Id sintetis bebas tabrakan (Dot PR73 loop3 P2): kandidat
+-- `service:{serviceName}`, lalu `service:{serviceName}#synthetic-1`,
+-- `#synthetic-2`, ... pertama yang belum dipakai record authored
+-- (atau sintetis sebelumnya). Instance authored yang kebetulan
+-- ber-id `service:Lighting` (Folder/Lighting liar di Workspace)
+-- tidak boleh berbagi identitas dengan service GetService di
+-- recordsById / dirty / replikasi: anak Folder itu bukan anak
+-- service, dan dirty-nya bukan dirty service. Algoritme
+-- deterministik dari bundle yang sama di server, client, dan
+-- renderer (syntheticLightingId di src/render/post.ts).
 for _, serviceName in SERVICES do
 	local found = nil
 	for _, child in gameRecord.children do
@@ -4796,7 +4806,13 @@ for _, serviceName in SERVICES do
 		end
 	end
 	if found == nil then
-		found = newRecord(`service:{serviceName}`, serviceName, serviceName)
+		local serviceId = `service:{serviceName}`
+		local suffix = 0
+		while recordsById[serviceId] ~= nil do
+			suffix += 1
+			serviceId = `service:{serviceName}#synthetic-{suffix}`
+		end
+		found = newRecord(serviceId, serviceName, serviceName)
 		found.parent = gameRecord
 		table.insert(gameRecord.children, found)
 	end

@@ -9,8 +9,11 @@ import {
   canonicalLightingId, canonicalLightingInstance,
   depthOfFieldCoc, exposureFactor, fxaaBlendFactor, gradeColor,
   postEffectAppliedAtTier, PostEffects, PostPipeline,
-  sunRaysStrength, SYNTHETIC_LIGHTING_ID,
+  sunRaysStrength, SYNTHETIC_LIGHTING_ID, syntheticLightingId,
 } from '../src/render/post';
+import type {
+  SkyAtmosphereSelection, SkyEnvironment,
+} from '../src/render/sky';
 import { QUALITY_TIERS } from '../src/render/quality';
 import { LIGHTING } from '../src/render/lighting';
 import {
@@ -390,19 +393,41 @@ describe('Lighting service kanonik DataModel (Dot PR73 loop2 P2)', () => {
         name: 'Bloom', parentId: SYNTHETIC_LIGHTING_ID,
         properties: { Intensity: 2, Threshold: 0 },
       });
+    // Id sintetis bebas tabrakan (Dot PR73 loop3 P2): Folder
+    // authored memakai id dasar, service memakai fallback.
+    expect(syntheticLightingId(b.instances))
+      .toBe('service:Lighting#synthetic-1');
+    expect(canonicalLightingId(b.instances))
+      .toBe('service:Lighting#synthetic-1');
     const post = new PostEffects(b.instances);
+    expect(post.lightingId).toBe('service:Lighting#synthetic-1');
     expect(post.statusOf('game/workspace/fake-bloom'))
       .toBe('outside-lighting');
     expect(post.resolve().bloom).toBeNull();
+    // Dirty prop-only anak Folder (parentId id dasar) tetap
+    // bukan anak service — celah live-dirty loop2.
+    post.applyDirty(dirty({
+      id: 'game/workspace/fake-bloom', className: 'BloomEffect',
+      parentId: SYNTHETIC_LIGHTING_ID, changed: ['Intensity'],
+      props: { Intensity: 2, Threshold: 0 },
+    }));
+    expect(post.resolve().bloom).toBeNull();
+    expect(post.statusOf('game/workspace/fake-bloom'))
+      .toBe('outside-lighting');
     // Reparent runtime sungguhan ke GetService Lighting:
-    // dirty Parent dengan parentId yang sama kini membuktikan
-    // keanggotaan service kanonik.
+    // parentId fallback membuktikan keanggotaan service.
+    post.applyDirty(dirty({
+      id: 'game/workspace/fake-bloom', className: 'BloomEffect',
+      parentId: post.lightingId, changed: ['Parent'], props: {},
+    }));
+    expect(post.resolve().bloom?.intensity).toBeCloseTo(2, 12);
+    expect(post.statusOf('game/workspace/fake-bloom')).toBe('selected');
+    // Kembali ke Folder authored: mati lagi.
     post.applyDirty(dirty({
       id: 'game/workspace/fake-bloom', className: 'BloomEffect',
       parentId: SYNTHETIC_LIGHTING_ID, changed: ['Parent'], props: {},
     }));
-    expect(post.resolve().bloom?.intensity).toBeCloseTo(2, 12);
-    expect(post.statusOf('game/workspace/fake-bloom')).toBe('selected');
+    expect(post.resolve().bloom).toBeNull();
   });
 
   it('E2E GetService tanpa Lighting authored: dirty registry unparented vs anak sungguhan', async () => {
@@ -492,6 +517,355 @@ describe('Lighting service kanonik DataModel (Dot PR73 loop2 P2)', () => {
       ctx.destroy();
       disposeScene(built.scene);
     }
+  });
+});
+
+
+describe('Tabrakan id authored service:Lighting + Sky/Atmosphere hidup (Dot PR73 loop3)', () => {
+  it('suffix sintetis melompati semua id authored; Lighting liar ber-id dasar diabaikan', () => {
+    // Hanya fallback-1 yang dipakai authored: id dasar bebas.
+    expect(syntheticLightingId([{
+      id: 'service:Lighting#synthetic-1', className: 'Folder',
+      name: 'Fake', parentId: null,
+    }])).toBe(SYNTHETIC_LIGHTING_ID);
+    const b = bundle();
+    b.instances = b.instances.filter(
+      (i) => i.className !== 'Lighting' && !i.className.endsWith('Effect'));
+    b.instances.push(
+      {
+        id: SYNTHETIC_LIGHTING_ID, className: 'Lighting',
+        name: 'Lighting', parentId: 'game/workspace',
+        properties: { ExposureCompensation: -2, ClockTime: 0 },
+      },
+      {
+        id: 'service:Lighting#synthetic-1', className: 'Folder',
+        name: 'Fake2', parentId: 'game/workspace', properties: {},
+      },
+      {
+        id: 'game/workspace/stray-bloom', className: 'BloomEffect',
+        name: 'Bloom', parentId: SYNTHETIC_LIGHTING_ID,
+        properties: { Intensity: 2, Threshold: 0 },
+      });
+    expect(canonicalLightingId(b.instances))
+      .toBe('service:Lighting#synthetic-2');
+    const post = new PostEffects(b.instances);
+    expect(post.lightingId).toBe('service:Lighting#synthetic-2');
+    expect(post.statusOf('game/workspace/stray-bloom'))
+      .toBe('outside-lighting');
+    expect(post.resolve().bloom).toBeNull();
+    // Dirty Lighting liar ber-id dasar bukan dirty service.
+    expect(post.applyDirty(dirty({
+      id: SYNTHETIC_LIGHTING_ID, className: 'Lighting',
+      name: 'Lighting', parentId: 'game/workspace',
+      changed: ['ExposureCompensation'],
+      props: { ExposureCompensation: -2 },
+    }))).toBe(false);
+    expect(post.resolve().exposureCompensation).toBe(0);
+    expect(post.applyDirty(dirty({
+      id: post.lightingId, className: 'Lighting',
+      name: 'Lighting', parentId: 'game',
+      changed: ['ExposureCompensation'],
+      props: { ExposureCompensation: 0.5 },
+    }))).toBe(true);
+    expect(post.resolve().exposureCompensation).toBeCloseTo(0.5, 12);
+  });
+
+  it('E2E Luau: anak Folder service:Lighting vs anak GetService sungguhan', async () => {
+    const b = bundle();
+    b.instances = b.instances.filter(
+      (i) => i.className !== 'Lighting' && !i.className.endsWith('Effect'));
+    b.instances.push(
+      {
+        id: SYNTHETIC_LIGHTING_ID, className: 'Folder', name: 'Fake',
+        parentId: 'game/workspace', properties: {},
+      },
+      {
+        id: 'service:Lighting#synthetic-1', className: 'Folder',
+        name: 'Fake2', parentId: 'game/workspace', properties: {},
+      },
+      {
+        id: 'game/workspace/fake-bloom', className: 'BloomEffect',
+        name: 'FakeBloom', parentId: SYNTHETIC_LIGHTING_ID,
+        properties: { Intensity: 1, Threshold: 0 },
+      },
+      {
+        id: 'game/workspace/fake-sky', className: 'Sky',
+        name: 'FakeSky', parentId: SYNTHETIC_LIGHTING_ID,
+        properties: { SunAngularSize: 5 },
+      },
+      {
+        id: 'game/workspace/fake-atm', className: 'Atmosphere',
+        name: 'FakeAtm', parentId: SYNTHETIC_LIGHTING_ID,
+        properties: { Density: 0.1, Haze: 0 },
+      },
+      {
+        id: 'game/workspace/script', className: 'Script',
+        name: 'Script', parentId: 'game/workspace', properties: {},
+      });
+    b.scripts = [{
+      instanceId: 'game/workspace/script', runContext: 'server',
+      source: `
+        local fake = workspace:WaitForChild("Fake")
+        local fakeBloom = fake:WaitForChild("FakeBloom")
+        local fakeSky = fake:WaitForChild("FakeSky")
+        local fakeAtm = fake:WaitForChild("FakeAtm")
+        local lighting = game:GetService("Lighting")
+        record("parents", fake.ClassName, lighting.ClassName,
+          fake == lighting, fakeBloom.Parent == fake,
+          fakeBloom.Parent == lighting)
+        fakeBloom.Intensity = 2
+        fakeSky.SunAngularSize = 6
+        fakeAtm.Density = 0.2
+        local genuine = Instance.new("BlurEffect")
+        genuine.Name = "GenuineBlur"
+        genuine.Size = 12
+        genuine.Parent = lighting
+        local genuineSky = Instance.new("Sky")
+        genuineSky.Name = "GenuineSky"
+        genuineSky.SunAngularSize = 33
+        genuineSky.Parent = lighting
+        local genuineAtm = Instance.new("Atmosphere")
+        genuineAtm.Name = "GenuineAtm"
+        genuineAtm.Density = 0.9
+        genuineAtm.Haze = 2
+        genuineAtm.Parent = lighting
+        lighting.ExposureCompensation = 0.75
+        __fake = fake
+        __fakeBloom = fakeBloom
+        __genuineBlur = genuine
+        __genuineSky = genuineSky
+        __genuineAtm = genuineAtm
+      `,
+    }];
+    const built = buildScene(b, { qualityTier: 'desktop' });
+    await built.ready;
+    const post = built.scene.userData.postEffects as PostEffects;
+    const selection = built.scene.userData
+      .skyAtmosphereSelection as SkyAtmosphereSelection;
+    const env = built.scene.userData.skyEnvironment as SkyEnvironment;
+    // Renderer dan Luau sepakat id fallback yang sama.
+    expect(post.lightingId).toBe('service:Lighting#synthetic-2');
+    expect(selection.lightingId).toBe(post.lightingId);
+    expect(selection.resolve().skyId).toBeNull();
+    expect(selection.resolve().atmosphereId).toBeNull();
+    expect(env.config.atmosphere.density).toBe(0);
+    const records: unknown[][] = [];
+    const ctx = await DataModelContext.create(b, 'server', {
+      hostFunctions: { record: (...args: unknown[]) => records.push(args) },
+    });
+    try {
+      await ctx.runBundleScripts();
+      await ctx.step(0.1);
+      expect(records).toContainEqual(
+        ['parents', 'Folder', 'Lighting', false, true, false]);
+      const entries = await ctx.drainDirty();
+      const fakeBloom = entries.find((e) => e.name === 'FakeBloom');
+      const genuine = entries.find((e) => e.name === 'GenuineBlur');
+      const fakeSky = entries.find((e) => e.name === 'FakeSky');
+      const genuineSky = entries.find((e) => e.name === 'GenuineSky');
+      const genuineAtm = entries.find((e) => e.name === 'GenuineAtm');
+      const lighting = entries.find((e) => e.className === 'Lighting');
+      expect(fakeBloom?.parentId).toBe(SYNTHETIC_LIGHTING_ID);
+      expect(genuine?.parentId).toBe('service:Lighting#synthetic-2');
+      expect(fakeSky?.parentId).toBe(SYNTHETIC_LIGHTING_ID);
+      expect(genuineSky?.parentId).toBe('service:Lighting#synthetic-2');
+      expect(lighting?.id).toBe('service:Lighting#synthetic-2');
+      applyDirtyToScene(built.scene, built.objectsById, entries);
+      // Anak Folder tidak terpilih walau dirty prop; anak
+      // GetService terpilih untuk post + Sky + Atmosphere.
+      expect(post.resolve().bloom).toBeNull();
+      expect(post.statusOf(fakeBloom!.id)).toBe('outside-lighting');
+      expect(post.resolve().blur?.size).toBe(12);
+      expect(post.resolve().exposureCompensation).toBeCloseTo(0.75, 12);
+      expect(selection.resolve().skyId).toBe(genuineSky?.id);
+      expect(selection.resolve().sky.sunAngularSize).toBe(33);
+      expect(selection.resolve().atmosphereId).toBe(genuineAtm?.id);
+      expect(env.config.atmosphere.density).toBeCloseTo(0.9, 12);
+      expect(env.config.atmosphere.haze).toBeCloseTo(2, 12);
+
+      // Tukar parent sungguhan di Luau: FakeBloom masuk
+      // GetService (terpilih), GenuineBlur masuk Folder (mati).
+      await ctx.run(
+        '__fakeBloom.Parent = game:GetService("Lighting")\n'
+        + '__genuineBlur.Parent = __fake',
+        'swap-parents');
+      await ctx.step(0.1);
+      const swapped = await ctx.drainDirty();
+      expect(swapped.find((e) => e.name === 'FakeBloom')?.parentId)
+        .toBe('service:Lighting#synthetic-2');
+      expect(swapped.find((e) => e.name === 'GenuineBlur')?.parentId)
+        .toBe(SYNTHETIC_LIGHTING_ID);
+      applyDirtyToScene(built.scene, built.objectsById, swapped);
+      expect(post.resolve().bloom?.intensity).toBeCloseTo(2, 12);
+      expect(post.resolve().blur).toBeNull();
+
+      // Sky terpilih unparent + Atmosphere terpilih destroy:
+      // kembali default/netral, bukan props lama tertinggal.
+      await ctx.run(
+        '__genuineSky.Parent = nil\n__genuineAtm:Destroy()',
+        'clear-sky-atm');
+      await ctx.step(0.1);
+      applyDirtyToScene(
+        built.scene, built.objectsById, await ctx.drainDirty());
+      expect(selection.resolve().skyId).toBeNull();
+      expect(selection.resolve().sky.sunAngularSize).toBe(21);
+      expect(selection.resolve().atmosphereId).toBeNull();
+      expect(env.config.atmosphere.density).toBe(0);
+      expect(env.config.atmosphere.haze).toBe(0);
+    } finally {
+      ctx.destroy();
+      disposeScene(built.scene);
+    }
+  });
+
+  it('Sky/Atmosphere hidup: duplikat/liar diabaikan, promosi + reset', async () => {
+    const b = bundle();
+    b.instances.push(
+      {
+        id: 'game/lighting/sky', className: 'Sky', name: 'Sky',
+        parentId: 'game/lighting',
+        properties: { SunAngularSize: 30, StarCount: 100 },
+      },
+      {
+        id: 'game/lighting/sky2', className: 'Sky', name: 'Sky2',
+        parentId: 'game/lighting',
+        properties: { SunAngularSize: 10 },
+      },
+      {
+        id: 'game/workspace/sky-stray', className: 'Sky',
+        name: 'SkyStray', parentId: 'game/workspace',
+        properties: { SunAngularSize: 5 },
+      },
+      {
+        id: 'game/lighting/atm', className: 'Atmosphere',
+        name: 'Atmosphere', parentId: 'game/lighting',
+        properties: { Density: 0.35, Haze: 1.2 },
+      },
+      {
+        id: 'game/lighting/atm2', className: 'Atmosphere',
+        name: 'Atmosphere2', parentId: 'game/lighting',
+        properties: { Density: 0.8, Haze: 3 },
+      },
+      {
+        id: 'game/workspace/atm-stray', className: 'Atmosphere',
+        name: 'AtmStray', parentId: 'game/workspace',
+        properties: { Density: 1, Haze: 10 },
+      });
+    const built = buildScene(b, { qualityTier: 'desktop' });
+    await built.ready;
+    const selection = built.scene.userData
+      .skyAtmosphereSelection as SkyAtmosphereSelection;
+    const env = built.scene.userData.skyEnvironment as SkyEnvironment;
+    const patch = (...entries: DirtyEntry[]) =>
+      applyDirtyToScene(built.scene, built.objectsById, entries);
+    expect(selection.resolve().skyId).toBe('game/lighting/sky');
+    expect(selection.resolve().atmosphereId).toBe('game/lighting/atm');
+    expect(env.config.atmosphere.density).toBeCloseTo(0.35, 12);
+
+    // Dirty duplikat + liar dilacak tapi tidak diterapkan.
+    expect(patch(
+      dirty({
+        id: 'game/lighting/sky2', className: 'Sky', name: 'Sky2',
+        changed: ['SunAngularSize'], props: { SunAngularSize: 12 },
+      }),
+      dirty({
+        id: 'game/workspace/sky-stray', className: 'Sky',
+        name: 'SkyStray', parentId: 'game/workspace',
+        changed: ['SunAngularSize'], props: { SunAngularSize: 7 },
+      }),
+      dirty({
+        id: 'game/lighting/atm2', className: 'Atmosphere',
+        name: 'Atmosphere2', changed: ['Density'],
+        props: { Density: 0.85 },
+      }),
+      dirty({
+        id: 'game/workspace/atm-stray', className: 'Atmosphere',
+        name: 'AtmStray', parentId: 'game/workspace',
+        changed: ['Density'], props: { Density: 1 },
+      }),
+    )).toBe(0);
+    expect(selection.resolve().sky.sunAngularSize).toBe(30);
+    expect(env.config.atmosphere.density).toBeCloseTo(0.35, 12);
+    expect(env.config.atmosphere.haze).toBeCloseTo(1.2, 12);
+
+    // Dirty pemenang: merge per-property (Haze basi diabaikan).
+    expect(patch(
+      dirty({
+        id: 'game/lighting/sky', className: 'Sky', name: 'Sky',
+        changed: ['SunAngularSize'], props: { SunAngularSize: 31 },
+      }),
+      dirty({
+        id: 'game/lighting/atm', className: 'Atmosphere',
+        name: 'Atmosphere', changed: ['Density'],
+        props: { Density: 0.4, Haze: 99 },
+      }),
+    )).toBe(2);
+    expect(selection.resolve().sky.sunAngularSize).toBe(31);
+    expect(env.config.atmosphere.density).toBeCloseTo(0.4, 12);
+    expect(env.config.atmosphere.haze).toBeCloseTo(1.2, 12);
+
+    // Destroy pemenang Sky mempromosikan duplikat dengan
+    // props terakhirnya; reparent keluar reset ke default;
+    // Sky liar yang masuk Lighting menjadi terpilih.
+    expect(patch(dirty({
+      id: 'game/lighting/sky', className: 'Sky', name: 'Sky',
+      destroyed: true, changed: ['Destroyed'],
+    }))).toBe(1);
+    expect(selection.resolve().skyId).toBe('game/lighting/sky2');
+    expect(selection.resolve().sky.sunAngularSize).toBe(12);
+    expect(patch(dirty({
+      id: 'game/lighting/sky2', className: 'Sky', name: 'Sky2',
+      parentId: 'game/workspace', changed: ['Parent'], props: {},
+    }))).toBe(1);
+    expect(selection.resolve().skyId).toBeNull();
+    expect(selection.resolve().sky.sunAngularSize).toBe(21);
+    expect(patch(dirty({
+      id: 'game/workspace/sky-stray', className: 'Sky',
+      name: 'SkyStray', parentId: 'game/lighting',
+      changed: ['Parent'], props: {},
+    }))).toBe(1);
+    expect(selection.resolve().skyId).toBe('game/workspace/sky-stray');
+    expect(selection.resolve().sky.sunAngularSize).toBe(7);
+
+    // Destroy Atmosphere berurutan: promosi lalu netral persis.
+    expect(patch(dirty({
+      id: 'game/lighting/atm', className: 'Atmosphere',
+      name: 'Atmosphere', destroyed: true, changed: ['Destroyed'],
+    }))).toBe(1);
+    expect(selection.resolve().atmosphereId).toBe('game/lighting/atm2');
+    expect(env.config.atmosphere.density).toBeCloseTo(0.85, 12);
+    expect(env.config.atmosphere.haze).toBeCloseTo(3, 12);
+    expect(patch(dirty({
+      id: 'game/lighting/atm2', className: 'Atmosphere',
+      name: 'Atmosphere2', destroyed: true, changed: ['Destroyed'],
+    }))).toBe(1);
+    expect(selection.resolve().atmosphereId).toBeNull();
+    expect(env.config.atmosphere.density).toBe(0);
+    expect(env.config.atmosphere.fogFarCap).toBe(Infinity);
+
+    // Runtime baru di luar Lighting diabaikan sampai masuk.
+    expect(patch(dirty({
+      id: 'runtime-atm', className: 'Atmosphere', name: 'Atmosphere',
+      parentId: 'game/workspace', changed: ['Parent'],
+      props: { Density: 1, Haze: 5 },
+    }))).toBe(0);
+    expect(env.config.atmosphere.density).toBe(0);
+    // Reparent saja: snapshot basi Density 0,6 tidak menimpa
+    // nilai terlacak 1 (merge per-property).
+    expect(patch(dirty({
+      id: 'runtime-atm', className: 'Atmosphere', name: 'Atmosphere',
+      parentId: 'game/lighting', changed: ['Parent'],
+      props: { Density: 0.6, Haze: 5 },
+    }))).toBe(1);
+    expect(selection.resolve().atmosphereId).toBe('runtime-atm');
+    expect(env.config.atmosphere.density).toBeCloseTo(1, 12);
+    expect(patch(dirty({
+      id: 'runtime-atm', className: 'Atmosphere', name: 'Atmosphere',
+      parentId: 'game/lighting', changed: ['Density'],
+      props: { Density: 0.6 },
+    }))).toBe(1);
+    expect(env.config.atmosphere.density).toBeCloseTo(0.6, 12);
+    disposeScene(built.scene);
   });
 });
 

@@ -6,6 +6,9 @@ import {
   type SceneLighting,
 } from './lighting';
 import { getBoolean, getColor3, getNumber, getString } from './typed';
+import {
+  canonicalLightingId, canonicalLightingInstance,
+} from './post';
 import { QUALITY_TIERS, type QualityTier } from './quality';
 import type { LoadDecalImage } from './decal';
 
@@ -111,20 +114,255 @@ export function skyPropsFromInstance(sky: BundleInstance | null): SkyProps {
 }
 
 /** Default terverifikasi Lune Instance.new('Atmosphere') 0.11.2. */
+function atmosphereDefaults(): AtmosphereProps {
+  return {
+    density: 0.395,
+    offset: 0,
+    color: new THREE.Color().setRGB(
+      0.7843, 0.6667, 0.4235, THREE.SRGBColorSpace),
+    decay: new THREE.Color().setRGB(
+      0.3608, 0.2353, 0.0549, THREE.SRGBColorSpace),
+    glare: 0,
+    haze: 0,
+  };
+}
+
 export function atmospherePropsFromInstance(
   inst: BundleInstance | null,
 ): AtmosphereProps | undefined {
   if (!inst) return undefined;
+  const defaults = atmosphereDefaults();
   return {
-    density: getNumber(inst, 'Density') ?? 0.395,
-    offset: getNumber(inst, 'Offset') ?? 0,
-    color: getColor3(inst, 'Color')
-      ?? new THREE.Color().setRGB(0.7843, 0.6667, 0.4235, THREE.SRGBColorSpace),
-    decay: getColor3(inst, 'Decay')
-      ?? new THREE.Color().setRGB(0.3608, 0.2353, 0.0549, THREE.SRGBColorSpace),
-    glare: getNumber(inst, 'Glare') ?? 0,
-    haze: getNumber(inst, 'Haze') ?? 0,
+    density: getNumber(inst, 'Density') ?? defaults.density,
+    offset: getNumber(inst, 'Offset') ?? defaults.offset,
+    color: getColor3(inst, 'Color') ?? defaults.color,
+    decay: getColor3(inst, 'Decay') ?? defaults.decay,
+    glare: getNumber(inst, 'Glare') ?? defaults.glare,
+    haze: getNumber(inst, 'Haze') ?? defaults.haze,
   };
+}
+
+export type SkyAtmosphereClass = 'Sky' | 'Atmosphere';
+
+export interface ResolvedSkyAtmosphere {
+  /** Id Sky anak Lighting kanonik terpilih, atau null. */
+  skyId: string | null;
+  /** Id Atmosphere anak Lighting kanonik terpilih, atau null. */
+  atmosphereId: string | null;
+  /** Props celestial Sky terpilih (default bila tidak ada). */
+  sky: SkyProps;
+  /** Props Atmosphere terpilih (undefined = netral persis). */
+  atmosphere: AtmosphereProps | undefined;
+}
+
+interface SkyAtmosphereEntry {
+  id: string;
+  className: SkyAtmosphereClass;
+  parentId: string | null;
+  /** Urutan seleksi deterministik: bundle dulu, runtime sesudah. */
+  order: number;
+  sky: SkyProps;
+  atmosphere: AtmosphereProps;
+}
+
+const cloneAtmosphere = (
+  props: AtmosphereProps | undefined,
+): AtmosphereProps | undefined => props ? {
+  ...props,
+  color: props.color?.clone(),
+  decay: props.decay?.clone(),
+} : undefined;
+
+const sameColor = (
+  a: THREE.Color | undefined, b: THREE.Color | undefined,
+): boolean => a === b || (a !== undefined && b !== undefined
+  && a.r === b.r && a.g === b.g && a.b === b.b);
+
+const sameResolved = (
+  a: ResolvedSkyAtmosphere, b: ResolvedSkyAtmosphere,
+): boolean => a.skyId === b.skyId
+  && a.atmosphereId === b.atmosphereId
+  && a.sky.sunAngularSize === b.sky.sunAngularSize
+  && a.sky.moonAngularSize === b.sky.moonAngularSize
+  && a.sky.celestialBodiesShown === b.sky.celestialBodiesShown
+  && a.sky.starCount === b.sky.starCount
+  && a.sky.sunTextureId === b.sky.sunTextureId
+  && a.sky.moonTextureId === b.sky.moonTextureId
+  && a.atmosphere?.density === b.atmosphere?.density
+  && a.atmosphere?.offset === b.atmosphere?.offset
+  && a.atmosphere?.glare === b.atmosphere?.glare
+  && a.atmosphere?.haze === b.atmosphere?.haze
+  && sameColor(a.atmosphere?.color, b.atmosphere?.color)
+  && sameColor(a.atmosphere?.decay, b.atmosphere?.decay);
+
+/**
+ * Registry seleksi hidup Sky/Atmosphere satu scene (Dot PR73
+ * loop3 P3). Hanya anak langsung Lighting service kanonik
+ * DataModel (authored anak DataModel, atau sintetis
+ * bebas-tabrakan — identitas GetService yang sama dengan
+ * PostEffects) yang boleh menggerakkan environment: per
+ * kelas, entri pertama (urutan bundle, lalu runtime) yang
+ * terpilih. Duplikat di Lighting, Sky/Atmosphere di
+ * Workspace/Folder/unparented, dan anak instance authored
+ * ber-id `service:Lighting` tetap dilacak (prop terbarunya
+ * tersimpan untuk promosi) tapi dirty-nya tidak diterapkan
+ * ke environment. Destroy/reparent keluar pemenang
+ * mempromosikan duplikat berikutnya dengan props terakhirnya,
+ * atau mengembalikan Sky ke default / Atmosphere ke netral
+ * bila tidak ada pengganti. Merge per-property seperti
+ * PostEffects: snapshot basi tidak menimpa nilai terbaru,
+ * entri runtime baru di-seed snapshot penuh.
+ */
+export class SkyAtmosphereSelection {
+  private entries = new Map<string, SkyAtmosphereEntry>();
+  private nextOrder = 0;
+  /** Id Lighting kanonik (sama dengan PostEffects.lightingId). */
+  readonly lightingId: string;
+
+  constructor(instances: readonly BundleInstance[]) {
+    const lighting = canonicalLightingInstance(instances);
+    this.lightingId = canonicalLightingId(instances);
+    for (const inst of instances) {
+      if (inst.className !== 'Sky' && inst.className !== 'Atmosphere') {
+        continue;
+      }
+      this.entries.set(inst.id, {
+        id: inst.id,
+        className: inst.className,
+        // Service sintetis tidak ada di bundle: parentId authored
+        // yang sama dengan id sintetis adalah dangling (anak
+        // DataModel di bootstrap), bukan anak GetService.
+        parentId: !lighting && inst.parentId === this.lightingId
+          ? null : inst.parentId,
+        order: this.nextOrder++,
+        sky: skyPropsFromInstance(inst),
+        atmosphere: atmospherePropsFromInstance(inst)!,
+      });
+    }
+  }
+
+  private selectedEntry(
+    className: SkyAtmosphereClass,
+  ): SkyAtmosphereEntry | null {
+    let best: SkyAtmosphereEntry | null = null;
+    for (const entry of this.entries.values()) {
+      if (entry.className !== className
+        || entry.parentId !== this.lightingId) continue;
+      if (!best || entry.order < best.order) best = entry;
+    }
+    return best;
+  }
+
+  /** Id terpilih satu kelas (bukti/diagnostik), atau null. */
+  selectedId(className: SkyAtmosphereClass): string | null {
+    return this.selectedEntry(className)?.id ?? null;
+  }
+
+  /** Konfigurasi terpilih saat ini (salinan, aman dimutasi). */
+  resolve(): ResolvedSkyAtmosphere {
+    const sky = this.selectedEntry('Sky');
+    const atmosphere = this.selectedEntry('Atmosphere');
+    return {
+      skyId: sky?.id ?? null,
+      atmosphereId: atmosphere?.id ?? null,
+      sky: sky ? { ...sky.sky } : { ...SKY_DEFAULTS },
+      atmosphere: atmosphere
+        ? cloneAtmosphere(atmosphere.atmosphere) : undefined,
+    };
+  }
+
+  /**
+   * Terapkan dirty entry Sky/Atmosphere. Mengembalikan true
+   * hanya bila konfigurasi terpilih (identitas/props) berubah
+   * sehingga environment harus diperbarui; dirty duplikat /
+   * di luar Lighting kanonik dilacak diam-diam (false).
+   */
+  applyDirty(entry: {
+    id: string; className: string; parentId: string | null;
+    destroyed: boolean; changed?: readonly string[];
+    props: Record<string, unknown>;
+  }): boolean {
+    if (entry.className !== 'Sky' && entry.className !== 'Atmosphere') {
+      return false;
+    }
+    const before = this.resolve();
+    if (entry.destroyed) {
+      if (!this.entries.delete(entry.id)) return false;
+      return !sameResolved(before, this.resolve());
+    }
+    const changed = (key: string) =>
+      !entry.changed || entry.changed.includes(key);
+    let state = this.entries.get(entry.id);
+    const seeded = !state;
+    if (!state) {
+      state = {
+        id: entry.id,
+        className: entry.className,
+        parentId: entry.parentId,
+        order: this.nextOrder++,
+        sky: { ...SKY_DEFAULTS },
+        atmosphere: atmosphereDefaults(),
+      };
+      this.entries.set(entry.id, state);
+    }
+    if (seeded || changed('Parent')) state.parentId = entry.parentId;
+    const num = (key: string): number | undefined => {
+      const value = entry.props[key];
+      return typeof value === 'number' && Number.isFinite(value)
+        ? value : undefined;
+    };
+    if (entry.className === 'Sky') {
+      const clamp = THREE.MathUtils.clamp;
+      if (seeded || changed('SunAngularSize')) {
+        const value = num('SunAngularSize');
+        if (value !== undefined) {
+          state.sky.sunAngularSize = clamp(value, 0, 60);
+        }
+      }
+      if (seeded || changed('MoonAngularSize')) {
+        const value = num('MoonAngularSize');
+        if (value !== undefined) {
+          state.sky.moonAngularSize = clamp(value, 0, 60);
+        }
+      }
+      if ((seeded || changed('CelestialBodiesShown'))
+        && typeof entry.props.CelestialBodiesShown === 'boolean') {
+        state.sky.celestialBodiesShown =
+          entry.props.CelestialBodiesShown;
+      }
+      if (seeded || changed('StarCount')) {
+        const value = num('StarCount');
+        if (value !== undefined) {
+          state.sky.starCount = Math.floor(clamp(value, 0, 10000));
+        }
+      }
+    } else {
+      for (const [key, prop] of [
+        ['Density', 'density'], ['Offset', 'offset'],
+        ['Glare', 'glare'], ['Haze', 'haze'],
+      ] as const) {
+        if (!seeded && !changed(key)) continue;
+        const value = num(key);
+        if (value !== undefined) state.atmosphere[prop] = value;
+      }
+      // Color dikirim AtmosphereColor (props.Color host berarti
+      // warna part); Decay apa adanya. Array sRGB [r,g,b].
+      for (const [key, prop] of [
+        ['AtmosphereColor', 'color'], ['Decay', 'decay'],
+      ] as const) {
+        if (!seeded && !changed(key === 'AtmosphereColor'
+          ? 'Color' : key)) continue;
+        const value = entry.props[key];
+        if (Array.isArray(value) && value.length === 3
+          && value.every((v) => typeof v === 'number'
+            && Number.isFinite(v))) {
+          state.atmosphere[prop] = new THREE.Color().setRGB(
+            value[0]!, value[1]!, value[2]!, THREE.SRGBColorSpace);
+        }
+      }
+    }
+    return !sameResolved(before, this.resolve());
+  }
 }
 
 /**
@@ -264,6 +502,14 @@ export class SkyEnvironment {
   /** Tekstur muka yang tampil (untuk PMREM refleksi kaca). */
   faceTextures: THREE.Texture[] | null = null;
   skyboxVisible = false;
+  /**
+   * Sky build masih terpilih hidup (Dot PR73 loop3 P3): false
+   * sesudah Sky terpilih di-destroy/reparent keluar/diganti
+   * duplikat — kubus muka build disembunyikan (gradien tampil)
+   * karena muka Sky pengganti tidak dimuat ulang runtime
+   * (batasan ADR-0043), bukan menampilkan muka Sky lama.
+   */
+  private skyboxActive = true;
 
   constructor(
     private readonly options: EnvironmentOptions,
@@ -435,10 +681,11 @@ export class SkyEnvironment {
       // Kepemilikan berpindah ke kubus scene (disposeScene melepas
       // lewat material); job tidak lagi melepasnya.
       this.faceJobOwned.clear();
-      this.skyboxVisible = true;
       this.tintSkybox();
-      this.gradient.visible = false;
       this.group.add(this.cube);
+      // Seleksi hidup bisa sudah pindah sebelum muka settle:
+      // kubus hanya tampil bila Sky build masih terpilih.
+      this.syncSkyboxVisibility();
       return 'rendered';
     } catch {
       this.releaseFaceJobTextures();
@@ -645,6 +892,38 @@ export class SkyEnvironment {
   updateSkyProps(props: Partial<SkyProps>): void {
     this.skyProps = { ...this.skyProps, ...props };
     this.refreshCelestial();
+  }
+
+  /**
+   * Ganti Atmosphere terpilih secara utuh (registry seleksi
+   * hidup): undefined membersihkan Atmosphere ke netral persis
+   * saat pemenang di-destroy/reparent keluar tanpa pengganti —
+   * updateLighting merge per-key tidak bisa membersihkan.
+   */
+  setAtmosphere(atmosphere: AtmosphereProps | undefined): void {
+    this.lightingProps = {
+      ...this.lightingProps,
+      atmosphere: cloneAtmosphere(atmosphere),
+    };
+    this.updateLighting({});
+  }
+
+  private syncSkyboxVisibility(): void {
+    const showCube = this.cube !== null && this.skyboxActive;
+    if (this.cube) this.cube.visible = showCube;
+    this.skyboxVisible = showCube;
+    this.gradient.visible = !showCube;
+  }
+
+  /**
+   * Sky build masih/tidak lagi terpilih hidup. Tidak aktif =
+   * kubus muka build disembunyikan dan gradien prosedural
+   * tampil (muka Sky pengganti tidak dimuat ulang runtime);
+   * aktif lagi = kubus yang sama tampil kembali.
+   */
+  setSkyboxActive(active: boolean): void {
+    this.skyboxActive = active;
+    this.syncSkyboxVisibility();
   }
 
   dispose(): void {

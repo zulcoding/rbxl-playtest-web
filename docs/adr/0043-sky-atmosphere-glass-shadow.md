@@ -111,7 +111,16 @@ pernah di-fetch (aturan repo).
    cut-list. DataModel Luau: kelas creatable, schema + default
    `Instance.new` Lune 0.11.2, dirty snapshot Lighting/Sky/
    Atmosphere (merge per-property di host; AtmosphereColor untuk
-   menghindari tabrakan key `Color`). Save-back: `CLASS_DEFAULTS`
+   menghindari tabrakan key `Color`). Seleksi hidup
+   Sky/Atmosphere di host adalah registry
+   `SkyAtmosphereSelection` (Dot PR73 loop3 P3, detail
+   ADR-0044): hanya anak langsung Lighting service kanonik
+   DataModel pertama per kelas yang diterapkan ke environment;
+   duplikat/di luar Lighting dilacak untuk promosi saat
+   pemenang destroy/reparent keluar, tanpa pengganti Sky
+   kembali default dan Atmosphere netral, kubus muka Sky
+   build disembunyikan selama Sky build tidak terpilih.
+   Save-back: `CLASS_DEFAULTS`
    Sky/Atmosphere/Lighting (ShadowSoftness, ExposureCompensation);
    `TimeOfDay` sengaja tidak diekspor (konflik ClockTime) dan
    default ClockTime tidak terbaca refleksi Lune sehingga hilang
@@ -124,7 +133,11 @@ pernah di-fetch (aturan repo).
 - Orientasi UV dalam kubus (termasuk rotasi Up/Dn) aproksimasi
   belum diverifikasi piksel terhadap Studio PC.
 - Perubahan `Skybox*`/tekstur matahari-bulan runtime tidak memuat
-  ulang muka; perlu rebuild scene berikutnya. PMREM tidak dibangun
+  ulang muka; perlu rebuild scene berikutnya. Pergantian Sky
+  terpilih hidup hanya memperbarui props celestial dan
+  menyembunyikan kubus muka Sky build (gradien tampil) sampai
+  Sky build terpilih lagi; muka Sky pengganti tidak dimuat.
+  PMREM tidak dibangun
   ulang saat dirty ClockTime/Atmosphere (refleksi kaca memakai
   lingkungan saat load).
 - Atmosphere bukan scattering fisik; bayangan alpha kaca tidak

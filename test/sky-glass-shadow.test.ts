@@ -682,6 +682,40 @@ describe('ClockTime + benda langit', () => {
     expect(env.config.fogFar).toBeLessThan(500);
     disposeScene(built.scene);
   });
+
+  it('Sky terpilih pindah keluar Lighting: kubus sembunyi, kembali tampil (Dot PR73 loop3 P3)', async () => {
+    const built = buildScene(bundle(), { loadDecalImage: stubLoader });
+    await built.ready;
+    const env = built.scene.userData.skyEnvironment as SkyEnvironment;
+    expect(env.skyboxVisible).toBe(true);
+    const skyDirty = (parentId: string) => ({
+      id: 'game/lighting/sky', className: 'Sky', name: 'Sky',
+      parentId, destroyed: false, characterPart: false,
+      inWorkspace: false, positionChanged: false,
+      changed: ['Parent'], gui: false, props: {},
+    });
+    // Duplikat/liar tidak menggerakkan kubus: Sky asing dirty
+    // prop diabaikan seleksi hidup.
+    expect(applyDirtyToScene(built.scene, built.objectsById, [{
+      id: 'game/workspace/sky-asing', className: 'Sky', name: 'Sky',
+      parentId: 'game/workspace', destroyed: false,
+      characterPart: false, inWorkspace: false,
+      positionChanged: false, changed: ['SunAngularSize'],
+      gui: false, props: { SunAngularSize: 1 },
+    }])).toBe(0);
+    expect(env.skyboxVisible).toBe(true);
+    expect(applyDirtyToScene(
+      built.scene, built.objectsById, [skyDirty('game/workspace')]))
+      .toBe(1);
+    expect(env.skyboxVisible).toBe(false);
+    expect(built.scene.getObjectByName('__skybox')!.visible).toBe(false);
+    expect(applyDirtyToScene(
+      built.scene, built.objectsById, [skyDirty('game/lighting')]))
+      .toBe(1);
+    expect(env.skyboxVisible).toBe(true);
+    expect(built.scene.getObjectByName('__skybox')!.visible).toBe(true);
+    disposeScene(built.scene);
+  });
 });
 
 describe('Glass fidelity', () => {
