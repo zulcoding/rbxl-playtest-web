@@ -10,12 +10,13 @@ import {
 } from '../bundle/validateBundle';
 import { cornerWedgeGeometry, geometryForShape, triangleCount, trussGeometry, wedgeGeometry, type ShapeKind } from './geometry';
 import { applyRuntimeColor, BRICK_COLORS, materialColorPolicy, materialForInstance, materialOpacity } from './materials';
-import { animateCharacter, buildAvatar, rigOf, type BodyColors, type LimbName } from '../character/avatar';
+import { animateCharacter, buildAvatar, disposeAvatarTexture, rigOf, type CharacterRig, type AccessoryHandleSpec, type BodyColors, type LimbName } from '../character/avatar';
 import { createFog, createLighting, skyGradient } from './lighting';
 import { cframeToMatrix4, getBoolean, getBrickColorNumber, getCFrame, getColor3, getEnumName, getNumber, getString, getVector3 } from './typed';
 import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from './terrain';
 import type { DirtyEntry } from '../luau/DataModel';
-import { DecalPlanes, MAX_DECAL_PLANES, type LoadDecalImage } from './decal';
+import { DecalPlanes, MAX_DECAL_PLANES, loadDecalImage, type LoadDecalImage } from './decal';
+import { setClothingBodyColor } from '../character/clothing';
 import { localImagePaths } from './worldGui';
 import { attachMaterialTiling, materialTiling, refreshMeshTiling, TILING_FACE_ATTRIBUTE, TILING_MODE, tilingModeForShape, tilingUvScale, type TilingMode } from './tiling';
 import { createBatchContext, writeBatchSlot, type BatchContext, type BatchEntryMaterial, type BatchMaterialSet } from './batching';
@@ -498,7 +499,7 @@ const NON_RENDERED_KNOWN = new Set([
   'TextLabel', 'TextButton', 'TextBox', 'ImageLabel', 'ImageButton', 'UICorner', 'UIStroke',
   'UIPadding', 'UIListLayout', 'UIGridLayout', 'ProximityPrompt', 'Humanoid', 'ObjectValue',
   'StringValue', 'NumberValue', 'IntValue', 'BoolValue', 'Color3Value', 'Vector3Value',
-  'CFrameValue', 'BrickColorValue', 'Attachment', 'Camera', 'Sound', 'Decal', 'Texture',
+  'Shirt', 'Pants', 'ShirtGraphic', 'BodyColors', 'CFrameValue', 'BrickColorValue', 'Attachment', 'Camera', 'Sound', 'Decal', 'Texture',
   'SpecialMesh', 'BlockMesh', 'CylinderMesh', 'BillboardGui', 'SurfaceGui', 'ClickDetector',
   'BodyColors', 'Shirt', 'Pants', 'ShirtGraphic', 'CharacterMesh',
   'PointLight', 'SpotLight', 'SurfaceLight',
@@ -707,7 +708,10 @@ interface CharacterModel {
   limbs: Map<string, BundleInstance>;
   /** instanceId anggota -> nama kanonis rig (6 anggota saja). */
   canonicalById: Map<string, LimbName>;
-  accessoryColor: THREE.Color | null;
+  modelId: string;
+  garments: BundleInstance[];
+  face: BundleInstance | undefined;
+  accessories: { inst: BundleInstance; handle: BundleInstance; attachments: BundleInstance[] }[];
   colors: Partial<BodyColors>;
 }
 
@@ -725,7 +729,7 @@ function partColor(inst: BundleInstance): THREE.Color | null {
  * lain selain HumanoidRootPart + Handle aksesori. Model dengan
  * bentuk kustom TIDAK di-rig — part aslinya digambar apa adanya
  * supaya siluet tidak berubah. Warna: BodyColors (Color3/BrickColor)
- * menang atas warna part; aksesori jadi cap tekstur (72 tris tetap).
+ * menang atas warna part; Handle aksesori dipasang pada pivot anggota.
  * Mengembalikan map instanceId anggota -> model karakternya.
  */
 function detectCharacters(bundle: PlaytestBundle): Map<string, CharacterModel> {
@@ -743,7 +747,7 @@ function detectCharacters(bundle: PlaytestBundle): Map<string, CharacterModel> {
     if (!kids.some((k) => k.className === 'Humanoid')) continue;
     const limbs = new Map<string, BundleInstance>();
     const canonicalById = new Map<string, LimbName>();
-    let accessoryColor: THREE.Color | null = null;
+    const accessories: CharacterModel['accessories'] = [];
     let custom = false;
     for (const kid of kids) {
       const canonical = R6_ALIASES[kid.name];
@@ -753,10 +757,10 @@ function detectCharacters(bundle: PlaytestBundle): Map<string, CharacterModel> {
       } else if (kid.name === 'HumanoidRootPart' && kid.className === 'Part') {
         limbs.set(kid.name, kid);
       } else if (kid.className === 'Accessory') {
-        const handle = (children.get(kid.id) ?? []).find((h) => h.name === 'Handle');
+        const handle = (children.get(kid.id) ?? []).find((h) => h.name === 'Handle' && MESH_CLASSES.has(h.className));
         if (handle) {
           limbs.set(`Accessory:${handle.id}`, handle);
-          accessoryColor = partColor(handle) ?? new THREE.Color(0xc4281c);
+          accessories.push({ inst: kid, handle, attachments: children.get(handle.id) ?? [] });
         }
       } else if (MESH_CLASSES.has(kid.className) && (getNumber(kid, 'Transparency') ?? 0) < 1) {
         custom = true; // part terlihat kustom: jangan ubah siluet
@@ -781,10 +785,70 @@ function detectCharacters(bundle: PlaytestBundle): Map<string, CharacterModel> {
       color ??= partColor(limbs.get(name)!);
       if (color) colors[limbKey[name]] = color;
     }
-    const character: CharacterModel = { limbs, canonicalById, accessoryColor, colors };
+    const face = (children.get(limbs.get('Head')!.id) ?? []).find((i) => i.className === 'Decal' && (getEnumName(i, 'Face') ?? 'Front') === 'Front');
+    const garments = kids.filter((i) => garmentInfo(i.className));
+    const character: CharacterModel = { modelId: model.id, limbs, canonicalById, accessories, garments, face, colors };
     for (const limb of limbs.values()) result.set(limb.id, character);
   }
   return result;
+}
+
+function garmentInfo(className: string) {
+  if (className === 'Shirt') return { kind: 'shirt', property: 'ShirtTemplate' } as const;
+  if (className === 'Pants') return { kind: 'pants', property: 'PantsTemplate' } as const;
+  if (className === 'ShirtGraphic') return { kind: 'graphic', property: 'Graphic' } as const;
+  return null;
+}
+type GarmentInfo = NonNullable<ReturnType<typeof garmentInfo>>;
+interface GarmentEntry {
+  rig: CharacterRig; modelId: string; info: GarmentInfo; assetId: string;
+  controller?: AbortController; parentId: string | null;
+}
+interface AccessoryEntry {
+  rig: CharacterRig; id: string; holder: THREE.Object3D; size: THREE.Vector3; handleId: string;
+}
+interface SceneAvatarAssets {
+  urls: Map<string, string>; load: LoadDecalImage; rigs: Map<string, CharacterRig>;
+  garments: Map<string, GarmentEntry>; faces: Map<string, CharacterRig>;
+}
+function applyGarment(entry: GarmentEntry, texture: THREE.Texture | null) {
+  if (entry.info.kind === 'graphic') entry.rig.setGraphic(texture);
+  else entry.rig.setClothing(entry.info.kind, texture);
+}
+async function loadGarment(assets: SceneAvatarAssets, entry: GarmentEntry): Promise<'ok' | 'missing' | 'failed' | 'cancelled'> {
+  entry.controller?.abort();
+  const controller = new AbortController(); entry.controller = controller;
+  const url = assets.urls.get(entry.assetId);
+  if (!url || entry.parentId !== entry.modelId) { applyGarment(entry, null); return 'missing'; }
+  try {
+    const tex = await assets.load(url, controller.signal);
+    if (entry.rig.disposed || controller.signal.aborted) { disposeAvatarTexture(tex); return 'cancelled'; }
+    tex.colorSpace = THREE.SRGBColorSpace; tex.needsUpdate = true;
+    applyGarment(entry, tex);
+    return 'ok';
+  } catch {
+    if (entry.rig.disposed || controller.signal.aborted) return 'cancelled';
+    applyGarment(entry, null);
+    return 'failed';
+  }
+}
+
+function accessorySpec(character: CharacterModel, entry: CharacterModel['accessories'][number]): AccessoryHandleSpec {
+  const { inst, handle, attachments } = entry;
+  const attachment = attachments.find((i) => i.className === 'Attachment' && /hat|hair|face|waist|back|front|neck|shoulder/i.test(i.name));
+  const hint = attachment?.name ?? getEnumName(inst, 'AccessoryType') ?? '';
+  const cf = getCFrame(handle), torso = getCFrame(character.limbs.get('Torso')!);
+  const target = /hat|hair|face/i.test(hint) ? 'Head' : /waist|back|front|neck|shoulder/i.test(hint) ? 'Torso'
+    : !cf || (torso && cf.position[1] > torso.position[1]) ? 'Head' : 'Torso';
+  const targetCf = getCFrame(character.limbs.get(target)!);
+  const offset = new THREE.Vector3(0, target === 'Head' ? 1.05 : 0, target === 'Torso' ? -0.65 : 0);
+  const rotation = new THREE.Quaternion();
+  if (cf && targetCf) {
+    cframeToMatrix4(targetCf).invert().multiply(cframeToMatrix4(cf)).decompose(offset, rotation, new THREE.Vector3());
+    offset.clampScalar(-4, 4);
+  }
+  return { id: inst.id, target, offset, rotation, size: getVector3(handle, 'Size') ?? new THREE.Vector3(1, 1, 1),
+    color: partColor(handle) ?? 0xc4281c, transparency: getNumber(handle, 'Transparency') ?? 0 };
 }
 
 export interface SceneCharacterRig {
@@ -857,14 +921,97 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   for (const character of new Set(characters.values())) {
     const group = buildAvatar({
       colors: character.colors,
-      accessory: character.accessoryColor ? 'cap' : 'none',
-      ...(character.accessoryColor ? { accessoryColor: character.accessoryColor } : {}),
+      contactShadow: 'standard',
     });
     group.userData.characterRig = true;
     rigGroupByModel.set(character, group);
   }
   const characterRigs: SceneCharacterRig[] = [];
   scene.userData.characterRigs = characterRigs;
+
+  const avatarUrls = localImagePaths(bundle.assets);
+  for (const [id, path] of avatarUrls) {
+    if (path.split('?')[0]!.split('/').includes('..')) avatarUrls.delete(id);
+    else if (options.resolveAssetUrl) avatarUrls.set(id, options.resolveAssetUrl(path));
+  }
+  const avatarAssets: SceneAvatarAssets = { urls: avatarUrls, load: options.loadDecalImage ?? loadDecalImage,
+    rigs: new Map(), garments: new Map(), faces: new Map() };
+  scene.userData.avatarAssets = avatarAssets;
+  const avatarHandled = new Set<string>();
+  const preloadedFaces = new Map<string, THREE.Texture[]>();
+  const faceLoad = new AbortController();
+  scene.userData.disposeAvatarImages = () => {
+    faceLoad.abort();
+    for (const textures of preloadedFaces.values()) for (const tex of textures) disposeAvatarTexture(tex);
+    preloadedFaces.clear();
+  };
+  for (const [character, group] of rigGroupByModel) {
+    const rig = rigOf(group)!;
+    avatarAssets.rigs.set(character.modelId, rig);
+    if (character.face) {
+      const image = getString(character.face, 'Texture') ?? '';
+      if (avatarUrls.has(image)) {
+        avatarAssets.faces.set(character.face.id, rig);
+        const url = avatarUrls.get(image)!;
+        const face = character.face;
+        meshJobs.push(Promise.resolve().then(() => avatarAssets.load(url, faceLoad.signal)).then((texture) => {
+          if (faceLoad.signal.aborted || rig.disposed) { disposeAvatarTexture(texture); return; }
+          const available = preloadedFaces.get(url) ?? [];
+          available.push(texture); preloadedFaces.set(url, available);
+          rig.setFaceDecalPresent(true);
+        }).catch(() => {
+          if (!faceLoad.signal.aborted) warn('face-load-failed', face.id, 'Wajah lokal gagal dimuat; memakai wajah prosedural');
+        }));
+      } else warn('face-placeholder', character.face.id, 'Wajah lokal tidak tersedia; tidak mengambil aset cloud');
+    }
+    for (const inst of character.garments) {
+      avatarHandled.add(inst.id);
+      const info = garmentInfo(inst.className)!;
+      const entry: GarmentEntry = { rig, info, modelId: character.modelId, parentId: character.modelId,
+        assetId: getString(inst, info.property) ?? '' };
+      avatarAssets.garments.set(inst.id, entry);
+      const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = entry; objectsById.set(inst.id, dummy);
+      meshJobs.push(loadGarment(avatarAssets, entry).then((result) => {
+        count(inst, result === 'ok' ? 'rendered' : 'fallback');
+        if (result === 'missing' || result === 'failed') warn(`${info.kind === 'graphic' ? 'graphic' : 'clothing'}-${result === 'missing' ? 'placeholder' : 'load-failed'}`, inst.id,
+          'Pakaian lokal tidak tersedia atau gagal dimuat; tidak mengambil aset cloud');
+      }));
+    }
+    for (const accessory of character.accessories) {
+      const { inst, handle, attachments } = accessory;
+      avatarHandled.add(inst.id); avatarHandled.add(handle.id);
+      const spec = accessorySpec(character, accessory);
+      const material = materialForInstance(handle).material;
+      const state: AccessoryEntry = { rig, id: inst.id, holder: rig.addAccessory({ ...spec, material }), size: spec.size, handleId: handle.id };
+      for (const id of [inst.id, handle.id]) {
+        const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = state;
+        dummy.userData.rigAccessoryMesh = state.holder; objectsById.set(id, dummy);
+      }
+      const account = (fallback: boolean) => { count(inst, fallback ? 'fallback' : 'rendered'); count(handle, fallback ? 'fallback' : 'rendered'); };
+      if (attachments.some((i) => i.className === 'SpecialMesh')) {
+        warn('accessory-specialmesh-placeholder', handle.id, 'SpecialMesh aksesori memakai kotak Handle'); account(true);
+      } else if (handle.className === 'MeshPart') {
+        const asset = assetsById.get(getString(handle, 'MeshId') ?? '');
+        const url = asset && avatarUrls.get(asset.assetId);
+        if (!asset || !url) { warn('accessory-placeholder', handle.id, 'Mesh lokal tidak tersedia; tidak mengambil aset cloud'); account(true); }
+        else meshJobs.push(Promise.resolve().then(() => (options.loadMeshObject ?? defaultLoadMesh)(url, asset)).then((mesh) => {
+          if (rig.disposed || !state.holder.parent) { disposeScene(mesh); account(true); return; }
+          const tris = triangleCount(mesh);
+          if (tris > MESH_TRIANGLE_BUDGET) { disposeScene(mesh); throw new Error('Budget segitiga terlampaui'); }
+          const tint = materialForInstance(handle).material;
+          fitMeshToSize(mesh, spec.size, tint, true);
+          const old = state.holder;
+          state.holder = rig.addAccessory({ ...spec, meshObject: mesh });
+          state.holder.scale.copy(old.scale);
+          for (const id of [inst.id, handle.id]) {
+            const dummy = objectsById.get(id);
+            if (dummy) dummy.userData.rigAccessoryMesh = state.holder;
+          }
+          report.localMeshesLoaded++; report.localMeshTriangles += tris; account(false);
+        }).catch(() => { warn('accessory-load-failed', handle.id, 'Mesh aksesori lokal gagal dimuat; memakai kotak'); account(true); }));
+      } else account(false);
+    }
+  }
 
   const expandBounds = (size: THREE.Vector3, matrix: THREE.Matrix4) => {
     // World AABB of the rotated part: local ±Size/2 box through the
@@ -989,7 +1136,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   };
 
   for (const inst of bundle.instances) {
-    if (inst.className === 'Decal' || inst.className === 'Texture') continue;
+    if (avatarHandled.has(inst.id) || inst.className === 'Decal' || inst.className === 'Texture') continue;
     const character = characters.get(inst.id);
     if (character) {
       // Anggota karakter R6 digambar satu rig V6 (72 tris) yang
@@ -1031,6 +1178,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         if (canonical) {
           const limbMesh = rigOf(group)!.limb(canonical);
           dummy.userData.rigLimbMesh = limbMesh;
+          dummy.userData.avatarRig = rigOf(group);
           dummy.userData.rigLimbName = canonical;
           const transparency = getNumber(inst, 'Transparency') ?? 0;
           if (transparency > 0) {
@@ -1481,7 +1629,10 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   for (const [id, handle] of objectsById) {
     if (handle.userData.baseSize && !registryInWorkspace(registry, id)) handle.userData.decalOutsideWorkspace = true;
   }
-  const decals = new DecalPlanes(objectsById, urls, options.loadDecalImage, options.decalAnisotropy);
+  const decals = new DecalPlanes(objectsById, urls, (url, signal) => {
+    const preloaded = preloadedFaces.get(url)?.pop();
+    return preloaded ? Promise.resolve(preloaded) : avatarAssets.load(url, signal);
+  }, options.decalAnisotropy);
   scene.userData.decals = decals;
   scene.add(decals.group);
   for (const inst of bundle.instances) {
@@ -1500,10 +1651,13 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         bucket = next;
         report.drawCallsApprox = countDrawCalls(scene);
       }
+      if (code) avatarAssets.faces.get(inst.id)?.setFaceDecalPresent(false);
+      else avatarAssets.faces.get(inst.id)?.setFaceDecalPresent(true);
       warnDecal(code);
     });
     bucket = warning ? 'nonRendered' : 'rendered';
     count(inst, bucket);
+    if (warning) avatarAssets.faces.get(inst.id)?.setFaceDecalPresent(false);
     warnDecal(warning);
   }
   report.drawCallsApprox = countDrawCalls(scene);
@@ -1514,7 +1668,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     bounds,
     objectsById,
     distanceCullHandles,
-    ready: Promise.all(meshJobs).then(() => undefined),
+    ready: Promise.all(meshJobs).then(() => { if (!scene.userData.roplayDisposed) report.drawCallsApprox = countDrawCalls(scene); }),
   };
 }
 
@@ -1529,6 +1683,13 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
 export function disposeScene(root: THREE.Object3D): void {
   if (root.userData.roplayDisposed) return;
   root.userData.roplayDisposed = true;
+  (root.userData.disposeAvatarImages as (() => void) | undefined)?.();
+  const avatarAssets = root.userData.avatarAssets as SceneAvatarAssets | undefined;
+  for (const entry of avatarAssets?.garments.values() ?? []) entry.controller?.abort();
+  // Lepas rig lebih dulu; texture pakaian dapat dibagi antar anggota.
+  const rigs: THREE.Object3D[] = [];
+  root.traverse((obj) => { if (rigOf(obj)) rigs.push(obj); });
+  for (const group of rigs) { rigOf(group)!.dispose(); group.removeFromParent(); }
   (root.userData.decals as DecalPlanes | undefined)?.dispose();
   const batchContext = root.userData.batchContext as BatchContext | undefined;
   const ownedByContext = new Set(batchContext?.textures ?? []);
@@ -1620,7 +1781,7 @@ export function sortTransparentInstances(
     seq++;
     if (!(obj instanceof THREE.Mesh) || obj instanceof THREE.InstancedMesh) return;
     if (obj.userData.transparentMerged) return;
-    if (obj.name.startsWith('__studio_') || obj.parent?.name === '__decalPlanes' || obj.parent?.name === '__worldGui') return;
+    if (obj.userData.contactShadow || obj.name.startsWith('__studio_') || obj.parent?.name === '__decalPlanes' || obj.parent?.name === '__worldGui') return;
     // Overlay editor (gizmo renderOrder Infinity, highlight 999)
     // selalu di atas, bukan peserta urutan blend dunia.
     if (obj.renderOrder >= 999) return;
@@ -1913,6 +2074,80 @@ export function applyDirtyToScene(
       // konteks lain tidak boleh mengembalikan nilai yang sudah
       // berubah. Entry yang belum dikenal host di-seed dari
       // snapshot penuh (Instance.new + Parent satu frame).
+      const assets = scene.userData.avatarAssets as SceneAvatarAssets | undefined;
+      const info = garmentInfo(entry.className);
+      if (assets && info && !entry.characterPart) {
+        let state = assets.garments.get(entry.id);
+        if (entry.destroyed) {
+          if (state) { state.controller?.abort(); applyGarment(state, null); assets.garments.delete(entry.id); objectsById.delete(entry.id); applied++; }
+          continue;
+        }
+        const parentChanged = !entry.changed || entry.changed.includes('Parent');
+        const templateChanged = !entry.changed || entry.changed.includes(info.property);
+        if (!state) {
+          const rig = entry.parentId ? assets.rigs.get(entry.parentId) : undefined;
+          if (!rig || rig.disposed) continue;
+          state = { rig, modelId: entry.parentId!, info, assetId: entry.props[info.property] ?? '', parentId: entry.parentId };
+          assets.garments.set(entry.id, state);
+          const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = state; objectsById.set(entry.id, dummy);
+        } else if (!parentChanged && !templateChanged) continue;
+        if (parentChanged) state.parentId = entry.parentId;
+        if (templateChanged) state.assetId = entry.props[info.property] ?? '';
+        void loadGarment(assets, state);
+        applied++;
+        continue;
+      }
+      // Accessory runtime baru menunggu Handle yang ditulis pada flush ini atau berikutnya.
+      if (entry.destroyed && objectsById.get(entry.id)?.userData.pendingAccessory) {
+        objectsById.delete(entry.id); applied++; continue;
+      }
+      if (assets && entry.className === 'Accessory' && !entry.characterPart && !objectsById.has(entry.id) && !entry.destroyed) {
+        const rig = entry.parentId ? assets.rigs.get(entry.parentId) : undefined;
+        if (rig && !rig.disposed) {
+          const dummy = new THREE.Object3D(); dummy.userData.pendingAccessory = { rig, type: entry.props.AccessoryType };
+          objectsById.set(entry.id, dummy); applied++; continue;
+        }
+      }
+      const pendingAccessory = entry.parentId ? objectsById.get(entry.parentId)?.userData.pendingAccessory as { rig: CharacterRig; type?: string } | undefined : undefined;
+      if (pendingAccessory && !entry.destroyed && !entry.characterPart && entry.name === 'Handle' && MESH_CLASSES.has(entry.className)) {
+        const { rig } = pendingAccessory;
+        const id = entry.parentId!;
+        const size = new THREE.Vector3(...(entry.props.Size ?? [1, 1, 1]));
+        const target = /neck|shoulder|front|back|waist/i.test(pendingAccessory.type ?? '') ? 'Torso' : 'Head';
+        const color = entry.props.Color ? new THREE.Color().setRGB(...entry.props.Color, THREE.SRGBColorSpace) : new THREE.Color(0xc4281c);
+        const holder = rig.addAccessory({ id, target, size, color, offset: target === 'Head' ? new THREE.Vector3(0, 1.05, 0) : new THREE.Vector3(0, 0, -0.65),
+          ...(entry.props.Transparency === undefined ? {} : { transparency: entry.props.Transparency }) });
+        const state: AccessoryEntry = { rig, id, holder, size, handleId: entry.id };
+        for (const key of [id, entry.id]) {
+          const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = state; dummy.userData.rigAccessoryMesh = holder;
+          objectsById.set(key, dummy);
+        }
+        applied++; continue;
+      }
+      const accessory = objectsById.get(entry.id)?.userData.clothingEntry as AccessoryEntry | undefined;
+      if (accessory?.holder) {
+        if (entry.destroyed) {
+          accessory.rig.removeAccessory(accessory.id);
+          objectsById.delete(accessory.id); objectsById.delete(accessory.handleId);
+        } else if (entry.id === accessory.handleId) {
+          const changed = (key: string) => !entry.changed || entry.changed.includes(key);
+          const { Size, Color, Transparency } = entry.props;
+          if (Size && changed('Size')) accessory.holder.scale.set(
+            Size[0] / Math.max(0.01, accessory.size.x), Size[1] / Math.max(0.01, accessory.size.y), Size[2] / Math.max(0.01, accessory.size.z));
+          accessory.holder.traverse((obj) => {
+            if (!(obj instanceof THREE.Mesh)) return;
+            for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
+              if (Color && changed('Color') && mat instanceof THREE.MeshStandardMaterial) mat.color.setRGB(...Color, THREE.SRGBColorSpace);
+              if (Transparency !== undefined && changed('Transparency')) {
+                mat.opacity = 1 - THREE.MathUtils.clamp(Transparency, 0, 1);
+                mat.transparent = mat.opacity < 1; mat.depthWrite = !mat.transparent; mat.needsUpdate = true;
+              }
+            }
+          });
+        }
+        applied++;
+        continue;
+      }
       const changed = entry.changed ? new Set(entry.changed) : null;
       const registry = pointLightRegistry(scene);
       const registryKnown = registry.parents.has(entry.id)
@@ -1959,8 +2194,9 @@ export function applyDirtyToScene(
           if (rigLimbMesh) {
             // Anggota rig (mis. Head:Destroy): lepas mesh anggota itu
             // saja dari rig; anggota lain + transformasi rig utuh.
-            rigLimbMesh.removeFromParent();
-            disposeScene(rigLimbMesh);
+            const rig = obj.userData.avatarRig as CharacterRig | undefined;
+            if (rig) rig.removeLimb(rigLimbMesh.name as LimbName);
+            else { rigLimbMesh.removeFromParent(); disposeScene(rigLimbMesh); }
             delete obj.userData.rigLimbMesh;
           } else if (ref) {
             // Slot disembunyikan + referensi diputus (handle lama di
@@ -2260,6 +2496,8 @@ export function applyDirtyToScene(
             const std = mat as THREE.MeshStandardMaterial;
             if (Color && applies('Color')) {
               std.color.setRGB(Color[0], Color[1], Color[2], THREE.SRGBColorSpace);
+              setClothingBodyColor(std, std.color);
+              (obj.userData.avatarRig as CharacterRig | undefined)?.setBodyColor(limbMesh.name as LimbName, std.color);
             }
             if (opacityChanged) {
               std.opacity = effectiveOpacity;
@@ -2278,7 +2516,10 @@ export function applyDirtyToScene(
             const mats = Array.isArray(torsoMesh.material) ? torsoMesh.material : [torsoMesh.material];
             for (const mat of mats) {
               if (Color && applies('Color')) {
-                (mat as THREE.MeshStandardMaterial).color.setRGB(Color[0], Color[1], Color[2], THREE.SRGBColorSpace);
+                const std = mat as THREE.MeshStandardMaterial;
+                std.color.setRGB(Color[0], Color[1], Color[2], THREE.SRGBColorSpace);
+                setClothingBodyColor(std, std.color);
+                rigOf(obj)?.setBodyColor('Torso', std.color);
               }
               if (opacityChanged) {
                 mat.opacity = effectiveOpacity;

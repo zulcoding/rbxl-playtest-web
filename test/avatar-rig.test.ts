@@ -98,14 +98,14 @@ describe('V6 rig R6', () => {
     expect(jump.limbRotationX('LeftLeg')).not.toBeCloseTo(jump.limbRotationX('RightLeg'), 3);
   });
 
-  it('NPC bundle R6 jadi satu rig: BodyColors menang, aksesori cap, hitungan utuh', () => {
+  it('NPC bundle R6 jadi satu rig: BodyColors menang, Handle nyata, hitungan utuh', () => {
     const built = buildScene(npcBundle());
     expect(built.report.characterRigs).toBe(1);
     expect(built.report.rendered + built.report.fallback + built.report.nonRendered)
       .toBe(built.report.total);
     const torso = built.objectsById.get('game/workspace/npc/torso')!;
     expect(torso.userData.characterRig).toBe(true);
-    expect(characterTriangleCount(torso)).toBe(72);
+    expect(characterTriangleCount(torso)).toBe(86); // badan 72 + Handle 12 + blob 2
     const rig = rigOf(torso)!;
     const torsoMat = rig.limb('Torso').material as THREE.MeshStandardMaterial;
     // BodyColors TorsoColor3 merah menang atas Color part biru.
@@ -129,7 +129,7 @@ describe('V6 rig R6', () => {
     const built = buildScene(bundle);
     expect(built.report.characterRigs).toBe(1);
     const torso = built.objectsById.get('game/workspace/npc/torso')!;
-    expect(characterTriangleCount(torso)).toBe(72);
+    expect(characterTriangleCount(torso)).toBe(86); // badan 72 + Handle 12 + blob 2
     // Handle anggota berspasi terhubung ke mesh rig kanonisnya.
     const leftArm = built.objectsById.get('game/workspace/npc/leftarm')!;
     expect((leftArm.userData.rigLimbMesh as THREE.Mesh).name).toBe('LeftArm');
@@ -162,7 +162,7 @@ describe('V6 rig R6', () => {
     expect(built.objectsById.has('game/workspace/npc/head')).toBe(false);
     expect(torso.parent).toBe(built.scene);
     expect(rig.limb('Torso').parent).not.toBeNull();
-    expect(characterTriangleCount(torso)).toBe(60);
+    expect(characterTriangleCount(torso)).toBe(74); // 86 dikurangi Head 12
   });
 
   it('transparansi Torso (awal + dirty) hanya mesh Torso, Head tersembunyi tetap 0', () => {

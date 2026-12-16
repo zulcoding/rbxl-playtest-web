@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Rig R6 NPC memakai pakaian klasik, graphic, wajah dan Handle aksesori
+  dari bundle lokal; avatar player dan NPC mendapat contact shadow
+  sesuai tier kualitas (ADR-0042).
+
 - Material prosedural mengulang pola per stud pada muka besar tanpa menambah
   draw call; decal mengikuti lighting, fog dan bayangan scene. Capture
   melaporkan jumlah sign worldGui terpilih yang degraded. Wedge/corner

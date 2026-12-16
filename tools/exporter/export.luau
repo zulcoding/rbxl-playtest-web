@@ -317,6 +317,9 @@ local ALLOWLIST: { [string]: { string } } = {
 	SpawnLocation = { "Neutral", "Enabled", "Duration", "TeamColor", "AllowTeamChangeOnTouch" },
 	MeshPart = { "MeshId", "TextureID", "DoubleSided" },
 	SpecialMesh = { "MeshId", "TextureId", "Scale", "MeshType", "Offset" },
+	Shirt = { "ShirtTemplate" }, Pants = { "PantsTemplate" }, ShirtGraphic = { "Graphic" },
+	Accessory = { "AccessoryType" },
+	BodyColors = { "HeadColor", "HeadColor3", "TorsoColor", "TorsoColor3", "LeftArmColor", "LeftArmColor3", "RightArmColor", "RightArmColor3", "LeftLegColor", "LeftLegColor3", "RightLegColor", "RightLegColor3" },
 	Decal = { "Texture", "Transparency", "Color3", "Face", "ZIndex", "Rotation" },
 	Texture = { "Texture", "Transparency", "Color3", "Face", "ZIndex", "Rotation", "StudsPerTileU", "StudsPerTileV", "OffsetStudsU", "OffsetStudsV" },
 	Workspace = { "Gravity" },
@@ -381,6 +384,7 @@ local KNOWN_CLASSES = {
 	CollectionService = true, TweenService = true, Folder = true, Model = true,
 	RemoteEvent = true, RemoteFunction = true, BindableEvent = true,
 	BindableFunction = true, ModuleScript = true, Configuration = true,
+	Shirt = true, Pants = true, ShirtGraphic = true, BodyColors = true,
 	Accessory = true, Tool = true, Backpack = true, PlayerGui = true,
 	-- GUI containers handled via GuiObject allowlist:
 	Frame = true, ScrollingFrame = true, CanvasGroup = true,
@@ -415,6 +419,7 @@ local CUT_LIST = {
 -- Asset-bearing properties: assetId -> kind. Values that look like
 -- asset URIs enter the manifest; empty strings are skipped.
 local ASSET_PROPS: { [string]: string } = {
+	ShirtTemplate = "image", PantsTemplate = "image", Graphic = "image",
 	MeshId = "mesh",
 	TextureID = "image",
 	TextureId = "image",

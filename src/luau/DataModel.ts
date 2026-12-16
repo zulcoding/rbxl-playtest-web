@@ -135,6 +135,10 @@ export interface DirtyEntry {
     StudsPerTileV?: number;
     OffsetStudsU?: number;
     OffsetStudsV?: number;
+    ShirtTemplate?: string;
+    PantsTemplate?: string;
+    Graphic?: string;
+    AccessoryType?: string;
   };
 }
 
