@@ -276,6 +276,208 @@ do
 	end
 end
 
+-- ------------------------------------------------------------ case E
+-- Terrain SmoothGrid decode (ADR-0047): blob sintetis satu chunk
+-- (0,0,0) berisi kolom Grass penuh, Sand setengah occupancy,
+-- Water di atas Mud, dan sel Grass shoreline-water. Encoder RLE
+-- di sini mengikuti format yang sama dengan decoder exporter
+-- (lead [count 0x80][occ 0x40][material], count 0 = satu sel +
+-- byte air shoreline) supaya regresi format tertangkap.
+do
+	local function encodeChunk(cells)
+		-- cells: index 0..32767 -> {mat, occ?, shore?}
+		local out = { "\1\5", string.rep("\0", 12) }
+		local index = 0
+		while index < 32768 do
+			local cell = cells[index] or { mat = 0 }
+			if cell.shore ~= nil then
+				local lead = 128 + cell.mat
+				if cell.occ ~= nil then
+					lead += 64
+					table.insert(out, string.char(lead, cell.occ, 0, cell.shore))
+				else
+					table.insert(out, string.char(lead, 0, cell.shore))
+				end
+				index += 1
+				continue
+			end
+			local run = 1
+			while run < 256 and index + run < 32768 do
+				local nextCell = cells[index + run] or { mat = 0 }
+				if nextCell.mat ~= cell.mat or nextCell.occ ~= cell.occ
+					or nextCell.shore ~= nil then
+					break
+				end
+				run += 1
+			end
+			local lead = cell.mat
+			if cell.occ ~= nil then
+				lead += 64
+			end
+			if run > 1 then
+				lead += 128
+			end
+			local bytes = { lead }
+			if cell.occ ~= nil then
+				table.insert(bytes, cell.occ)
+			end
+			if run > 1 then
+				table.insert(bytes, run - 1)
+			end
+			table.insert(out, string.char(table.unpack(bytes)))
+			index += run
+		end
+		return table.concat(out)
+	end
+	local function cellIndex(x, y, z)
+		return y * 1024 + z * 32 + x
+	end
+	local cells = {}
+	-- Kolom (2,3): Grass y=0 penuh + y=1 occ 127 -> permukaan
+	-- 4 + 128/256*4 = 6.
+	cells[cellIndex(2, 0, 3)] = { mat = 2 }
+	cells[cellIndex(2, 1, 3)] = { mat = 2, occ = 127 }
+	-- Kolom (3,3): Sand y=0 occ 63 -> permukaan 1.
+	cells[cellIndex(3, 0, 3)] = { mat = 6, occ = 63 }
+	-- Kolom (4,3): Mud y=0 penuh (bed 4), Water y=1 occ 191 ->
+	-- permukaan air 4 + 192/256*4 = 7.
+	cells[cellIndex(4, 0, 3)] = { mat = 12 }
+	cells[cellIndex(4, 1, 3)] = { mat = 1, occ = 191 }
+	-- Kolom (5,3): Grass y=0 occ 63 (permukaan 1) + shoreline
+	-- water 191 -> permukaan air kira-kira 3.
+	cells[cellIndex(5, 0, 3)] = { mat = 2, occ = 63, shore = 191 }
+	-- Kolom (6,3): Water menggantung tanpa solid di bawahnya.
+	cells[cellIndex(6, 1, 3)] = { mat = 1 }
+
+	local game, workspace = newPlace()
+	local terrain = roblox.Instance.new("Terrain")
+	terrain.Name = "Terrain"
+	terrain.SmoothGrid = encodeChunk(cells)
+	terrain.WaterTransparency = 0.5
+	terrain.Parent = workspace
+	local ok, bundle, _, err = exportPlace(game, "terrain")
+	check(ok, "E: terrain export"
+		.. (if ok then "" else " (stderr: " .. tostring(err) .. ")"))
+	if ok then
+		local proxy = bundle.terrainProxy
+		check(proxy ~= nil and proxy.cellSize == 4,
+			"E: terrainProxy cellSize 4 dari voxel")
+		-- Bbox kolom x 2..6, z 3..3: grid 5 kolom diduplikasi
+		-- jadi 2 baris; pusat kolom pertama (2*4+2, 3*4+2).
+		check(proxy ~= nil and #proxy.heights == 2 and #proxy.heights[1] == 5
+			and proxy.bounds.min[1] == 10 and proxy.bounds.min[3] == 14,
+			"E: grid 5x2, bounds pusat kolom tepi")
+		check(proxy ~= nil and proxy.heights[1][1] == 6
+			and proxy.materials[1][1] == "Grass",
+			"E: kolom Grass permukaan occupancy persis")
+		check(proxy ~= nil and proxy.heights[1][2] == 1
+			and proxy.materials[1][2] == "Sand",
+			"E: kolom Sand setengah occupancy")
+		check(proxy ~= nil and proxy.heights[1][3] == 4
+			and proxy.materials[1][3] == "Water"
+			and proxy.waterHeights ~= nil and proxy.waterHeights[1][3] == 7,
+			"E: kolom Water heights=bed, waterHeights=permukaan")
+		check(proxy ~= nil and proxy.heights[1][4] == 1
+			and proxy.materials[1][4] == "Water"
+			and proxy.waterHeights[1][4] == 3,
+			"E: shoreline water byte jadi permukaan air")
+		check(proxy ~= nil and proxy.materials[1][5] == "Water"
+			and proxy.solidMask ~= nil
+			and proxy.solidMask[1][5] == false
+			and proxy.solidMask[1][3] == true
+			and proxy.solidMask[2][1] == false,
+			"E: solidMask water-over-void + baris duplikat false")
+		local warned, cut = false, false
+		for _, warning in bundle.warnings or {} do
+			if warning.code == "terrain-heightfield" then warned = true end
+			if warning.code == "unsupported-class" then cut = true end
+		end
+		check(warned and not cut,
+			"E: warning heightfield, Terrain tidak lagi cut-list")
+		local terrainOut = byId(bundle)["game/workspace/terrain"]
+		check(terrainOut ~= nil and terrainOut.properties ~= nil
+			and math.abs(terrainOut.properties.WaterTransparency - 0.5) < 1e-6,
+			"E: WaterTransparency ikut diekspor")
+	end
+
+	-- Terrain kosong + blob rusak: proxy null, warning jelas,
+	-- ekspor tidak gagal.
+	local game2, workspace2 = newPlace()
+	local empty = roblox.Instance.new("Terrain")
+	empty.Name = "Terrain"
+	empty.Parent = workspace2
+	local ok2, bundle2 = exportPlace(game2, "terrain-empty")
+	check(ok2 and bundle2.terrainProxy == nil,
+		"E: Terrain kosong -> terrainProxy null")
+	local game3, workspace3 = newPlace()
+	local broken = roblox.Instance.new("Terrain")
+	broken.Name = "Terrain"
+	broken.SmoothGrid = "\1\5\255\255"
+	broken.Parent = workspace3
+	local ok3, bundle3 = exportPlace(game3, "terrain-broken")
+	local decodeWarned = false
+	if ok3 then
+		for _, warning in bundle3.warnings or {} do
+			if warning.code == "terrain-decode-failed" then
+				decodeWarned = true
+			end
+		end
+	end
+	check(ok3 and bundle3.terrainProxy == nil and decodeWarned,
+		"E: SmoothGrid rusak -> null + warning, ekspor tetap jalan")
+	-- Header versi tak didukung bukan terrain kosong.
+	local game4, workspace4 = newPlace()
+	local future = roblox.Instance.new("Terrain")
+	future.Name = "Terrain"
+	future.SmoothGrid = "\2\5"
+	future.Parent = workspace4
+	local ok4, bundle4 = exportPlace(game4, "terrain-header")
+	local headerWarned, emptyWarned = false, false
+	if ok4 then
+		for _, warning in bundle4.warnings or {} do
+			if warning.code == "terrain-decode-failed" then headerWarned = true end
+			if warning.code == "terrain-empty" then emptyWarned = true end
+		end
+	end
+	check(ok4 and bundle4.terrainProxy == nil and headerWarned and not emptyWarned,
+		"E: header SmoothGrid tak didukung -> decode-failed, bukan empty")
+
+	-- Agregasi factor=2 (lebar 257 kolom): blok campuran Grass
+	-- permukaan 4 + Water-over-void permukaan 12 tidak boleh
+	-- menghapus support daratan (review Sol loop2).
+	local chunks = {}
+	for chunkIdx = 0, 8 do
+		local chunkCells = {}
+		for lx = 0, 31 do
+			chunkCells[cellIndex(lx, 0, 3)] = { mat = 2 }
+		end
+		if chunkIdx == 0 then
+			chunkCells[cellIndex(3, 0, 3)] = nil
+			chunkCells[cellIndex(3, 2, 3)] = { mat = 1 }
+		end
+		local encoded = encodeChunk(chunkCells)
+		if chunkIdx == 0 then
+			table.insert(chunks, encoded)
+		else
+			-- Delta chunk (1,0,0) ter-interleave + data chunk.
+			table.insert(chunks,
+				"\0\0\0\0\0\0\0\0\0\1\0\0" .. string.sub(encoded, 15))
+		end
+	end
+	local game5, workspace5 = newPlace()
+	local wide = roblox.Instance.new("Terrain")
+	wide.Name = "Terrain"
+	wide.SmoothGrid = table.concat(chunks)
+	wide.Parent = workspace5
+	local ok5, bundle5 = exportPlace(game5, "terrain-aggregate")
+	local proxy5 = if ok5 then bundle5.terrainProxy else nil
+	check(proxy5 ~= nil and proxy5.cellSize == 8
+		and proxy5.materials[1][2] == "Water"
+		and proxy5.heights[1][2] == 4
+		and proxy5.solidMask ~= nil and proxy5.solidMask[1][2] == true,
+		"E: agregasi blok campuran heights=solid tertinggi, support utuh")
+end
+
 -- Combined fixture for CI shape coverage: id collision + marker
 -- attributes in one bundle (schema + TS validator run in CI).
 if fixturePath ~= nil then

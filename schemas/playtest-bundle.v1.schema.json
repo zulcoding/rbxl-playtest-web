@@ -613,7 +613,7 @@
         },
         "terrainProxy": {
             "additionalProperties": false,
-            "description": "Optional simple terrain proxy from the generation source (not SmoothGrid voxels). Null or absent when the game has no terrain.",
+            "description": "Terrain heightfield proxy: decoded from SmoothGrid voxels by the exporter (ADR-0047) or from a generation source. heights[z][x] is the solid surface (bed under water); materials[z][x] its material name ('Water'/'Air' included); waterHeights[z][x] is the water surface for Water columns; solidMask[z][x] false marks columns with no solid surface (Air, water over void, duplicated edge) that must not collide. Null or absent when the game has no terrain voxels.",
             "properties": {
                 "bounds": {
                     "$ref": "#/$defs/vector3Pair"
@@ -635,6 +635,26 @@
                     "items": {
                         "items": {
                             "type": "string"
+                        },
+                        "type": "array"
+                    },
+                    "type": "array"
+                },
+                "solidMask": {
+                    "description": "Whether the column has a real solid surface for collision, same grid shape as heights. Absent in older bundles (Air columns excluded, Water bed assumed solid).",
+                    "items": {
+                        "items": {
+                            "type": "boolean"
+                        },
+                        "type": "array"
+                    },
+                    "type": "array"
+                },
+                "waterHeights": {
+                    "description": "Water surface height per column, same grid shape as heights; only meaningful where materials is 'Water'. Absent in older bundles (water quad sits at heights).",
+                    "items": {
+                        "items": {
+                            "type": "number"
                         },
                         "type": "array"
                     },

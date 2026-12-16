@@ -1,8 +1,10 @@
 import type { PlaytestBundle } from '../bundle/validateBundle';
 import { getBoolean } from '../render/typed';
 import {
-  avatarBox, colliderBounds, collidersFromBundle, expand, overlaps, vec3,
-  wedgeSurfaceY, type Aabb, type Collider, type Vec3,
+  avatarBox, colliderBounds, collidersFromBundle, expand, overlaps,
+  terrainFromBundle, terrainHeightAt, terrainSupportPoint, vec3,
+  wedgeSurfaceY, type Aabb, type Collider, type TerrainHeightfield,
+  type Vec3,
 } from './aabb';
 
 /**
@@ -76,7 +78,10 @@ export interface SpawnInfo {
  * the part's top surface + half avatar height, then lifts clear of
  * overlapping solid boxes. Fallback is already above all collider bounds.
  */
-export function findSpawn(bundle: PlaytestBundle, colliders: readonly Collider[]): SpawnInfo {
+export function findSpawn(
+  bundle: PlaytestBundle, colliders: readonly Collider[],
+  terrain: TerrainHeightfield | null = terrainFromBundle(bundle),
+): SpawnInfo {
   const byId = new Map(colliders.map((c) => [c.instanceId, c]));
   const candidates = bundle.instances
     .filter((i) => i.className === 'SpawnLocation')
@@ -89,18 +94,32 @@ export function findSpawn(bundle: PlaytestBundle, colliders: readonly Collider[]
     const position = vec3((min.x + max.x) / 2, max.y + AVATAR_HALF.y, (min.z + max.z) / 2);
     // Each lift clears at least one collider for good: touching its top
     // face is not an overlap, and all subsequent lifts only move up.
-    for (let i = 0; i <= colliders.length; i++) {
-      const box = avatarBox(position, AVATAR_HALF);
-      let top = -Infinity;
-      for (const solid of colliders) {
-        // A wedge AABB can intersect an avatar correctly standing on its
-        // slope. Leave all wedges to slope snap, even if above the feet.
-        if (solid.canCollide && !solid.wedge && overlaps(box, solid.box)) {
-          top = Math.max(top, solid.box.max.y);
+    const liftClearOfColliders = () => {
+      for (let i = 0; i <= colliders.length; i++) {
+        const box = avatarBox(position, AVATAR_HALF);
+        let top = -Infinity;
+        for (const solid of colliders) {
+          // A wedge AABB can intersect an avatar correctly standing on its
+          // slope. Leave all wedges to slope snap, even if above the feet.
+          if (solid.canCollide && !solid.wedge && overlaps(box, solid.box)) {
+            top = Math.max(top, solid.box.max.y);
+          }
         }
+        if (top === -Infinity) break;
+        position.y = top + AVATAR_HALF.y;
       }
-      if (top === -Infinity) break;
-      position.y = top + AVATAR_HALF.y;
+    };
+    liftClearOfColliders();
+    // Terrain di atas SpawnLocation (spawn tertanam di bukit):
+    // angkat ke permukaan terrain supaya tidak spawn di dalam
+    // tanah, lalu cek clearance part lagi — lift terrain bisa
+    // memasukkan avatar ke platform di atasnya (review Sol).
+    if (terrain) {
+      const groundY = terrainHeightAt(terrain, position.x, position.z);
+      if (groundY !== null && groundY > position.y - AVATAR_HALF.y) {
+        position.y = groundY + AVATAR_HALF.y;
+        liftClearOfColliders();
+      }
     }
     return {
       position,
@@ -109,13 +128,63 @@ export function findSpawn(bundle: PlaytestBundle, colliders: readonly Collider[]
     };
   }
   const bounds = colliderBounds(colliders);
-  if (bounds) {
+  if (bounds || terrain) {
+    const minX = Math.min(bounds?.min.x ?? Infinity, terrain?.minX ?? Infinity);
+    const maxX = Math.max(bounds?.max.x ?? -Infinity, terrain?.maxX ?? -Infinity);
+    const minZ = Math.min(bounds?.min.z ?? Infinity, terrain?.minZ ?? Infinity);
+    const maxZ = Math.max(bounds?.max.z ?? -Infinity, terrain?.maxZ ?? -Infinity);
+    const maxY = Math.max(bounds?.max.y ?? -Infinity, terrain?.maxY ?? -Infinity);
+    let spawnX = (minX + maxX) / 2;
+    let spawnZ = (minZ + maxZ) / 2;
+    // Pusat bbox bisa kolom Air/void (terrain cincin): fallback
+    // harus mendarat di support nyata, bukan respawn tanpa akhir
+    // di titik yang sama (review Sol slice10).
+    const terrainSupport = terrain
+      ? terrainSupportPoint(terrain, spawnX, spawnZ) : null;
+    if (terrainSupport) {
+      spawnX = terrainSupport.x;
+      spawnZ = terrainSupport.z;
+    }
+    // Terrain tanpa support sama sekali (semua Air/water-over-
+    // void): darat di permukaan collider terdekat pusat bbox,
+    // bukan pusat bbox di luar platform (review Sol loop2).
+    if (!terrainSupport && colliders.length > 0) {
+      // Titik awal yang sudah ditopang collider dipertahankan;
+      // selain itu titik footprint collider terdekat ke titik
+      // awal, bukan pusat collider (review Sol loop3).
+      const supportedAtStart = colliders.some((collider) =>
+        collider.canCollide
+        && spawnX >= collider.box.min.x && spawnX <= collider.box.max.x
+        && spawnZ >= collider.box.min.z && spawnZ <= collider.box.max.z);
+      if (!supportedAtStart) {
+        let bestPoint: { x: number; z: number } | null = null;
+        let bestDist = Infinity;
+        for (const collider of colliders) {
+          if (!collider.canCollide) continue;
+          // Inset half avatar bila footprint cukup lebar,
+          // supaya tidak mendarat persis di tepi platform.
+          const insetX = Math.min(AVATAR_HALF.x,
+            (collider.box.max.x - collider.box.min.x) / 2);
+          const insetZ = Math.min(AVATAR_HALF.z,
+            (collider.box.max.z - collider.box.min.z) / 2);
+          const px = Math.min(collider.box.max.x - insetX,
+            Math.max(collider.box.min.x + insetX, spawnX));
+          const pz = Math.min(collider.box.max.z - insetZ,
+            Math.max(collider.box.min.z + insetZ, spawnZ));
+          const dist = (px - spawnX) ** 2 + (pz - spawnZ) ** 2;
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestPoint = { x: px, z: pz };
+          }
+        }
+        if (bestPoint) {
+          spawnX = bestPoint.x;
+          spawnZ = bestPoint.z;
+        }
+      }
+    }
     return {
-      position: vec3(
-        (bounds.min.x + bounds.max.x) / 2,
-        bounds.max.y + AVATAR_HALF.y + 1,
-        (bounds.min.z + bounds.max.z) / 2,
-      ),
+      position: vec3(spawnX, maxY + AVATAR_HALF.y + 1, spawnZ),
       instanceId: null,
       fallback: true,
     };
@@ -125,6 +194,8 @@ export function findSpawn(bundle: PlaytestBundle, colliders: readonly Collider[]
 
 export class CharacterController {
   readonly colliders: Collider[];
+  /** Heightfield terrain collision (ADR-0047), null tanpa terrainProxy. */
+  readonly terrain: TerrainHeightfield | null;
   readonly spawn: SpawnInfo;
   readonly killY: number;
   position: Vec3;
@@ -152,9 +223,11 @@ export class CharacterController {
 
   constructor(bundle: PlaytestBundle, colliders?: Collider[]) {
     this.colliders = colliders ?? collidersFromBundle(bundle).colliders;
-    this.spawn = findSpawn(bundle, this.colliders);
+    this.terrain = terrainFromBundle(bundle);
+    this.spawn = findSpawn(bundle, this.colliders, this.terrain);
     const bounds = colliderBounds(this.colliders);
-    this.killY = bounds ? bounds.min.y - 50 : -50;
+    const minY = Math.min(bounds?.min.y ?? Infinity, this.terrain?.minY ?? Infinity);
+    this.killY = Number.isFinite(minY) ? minY - 50 : -50;
     this.position = { ...this.spawn.position };
   }
 
@@ -265,7 +338,13 @@ export class CharacterController {
     // (their AABB top would float the avatar); snap feet to the
     // surface when falling onto it from above.
     if (!this.grounded && this.velocity.y <= 0) {
-      const surface = this.wedgeGroundY(prevFeet);
+      const wedgeSurface = this.wedgeGroundY(prevFeet);
+      const terrainSurface = this.terrain
+        ? terrainHeightAt(this.terrain, this.position.x, this.position.z)
+        : null;
+      const surface = wedgeSurface === null ? terrainSurface
+        : terrainSurface === null ? wedgeSurface
+        : Math.max(wedgeSurface, terrainSurface);
       const feet = this.position.y - AVATAR_HALF.y;
       if (surface !== null && feet <= surface + 1e-4 && prevFeet >= surface - STEP_UP_HEIGHT) {
         this.position.y = surface + AVATAR_HALF.y;
@@ -388,6 +467,22 @@ export class CharacterController {
     if (delta === 0) return;
     const start = { ...this.position };
     this.moveAxis(axis, delta);
+    // Tebing terrain (ADR-0047): permukaan di posisi baru jauh di
+    // atas kaki = dinding, gerak sumbu ini dibatalkan. Lereng yang
+    // naik <= STEP_UP per tick tetap bisa didaki lewat snap.
+    // Avatar yang sudah tertanam (spawn di dalam bukit) tidak
+    // dikunci: hanya blokir bila titik awal tidak tertanam.
+    if (this.terrain) {
+      const startFeet = start.y - AVATAR_HALF.y;
+      const beforeY = terrainHeightAt(this.terrain, start.x, start.z);
+      const afterY = terrainHeightAt(
+        this.terrain, this.position.x, this.position.z);
+      if (afterY !== null && afterY > startFeet + STEP_UP_HEIGHT + 1e-4
+        && (beforeY === null || beforeY <= startFeet + STEP_UP_HEIGHT + 1e-4)) {
+        this.position[axis] = start[axis];
+        return;
+      }
+    }
     const moved = Math.abs(this.position[axis] - start[axis]);
     if (!grounded || moved >= Math.abs(delta) - 1e-9) return;
     const blocked = { ...this.position };
@@ -447,6 +542,10 @@ export class CharacterController {
       const inside = b.min.x < collider.box.max.x && b.max.x > collider.box.min.x &&
         b.min.z < collider.box.max.z && b.max.z > collider.box.min.z;
       if (inside) consider(collider.box.max.y);
+    }
+    if (this.terrain) {
+      const y = terrainHeightAt(this.terrain, this.position.x, this.position.z);
+      if (y !== null) consider(y);
     }
     return best;
   }
@@ -524,6 +623,10 @@ export class CharacterController {
         return true;
       }
     }
+    if (this.terrain) {
+      const y = terrainHeightAt(this.terrain, this.position.x, this.position.z);
+      if (y !== null && Math.abs(y - feet) <= 1e-4) return true;
+    }
     return false;
   }
 
@@ -542,6 +645,7 @@ export class CharacterController {
     // CanTouch dimatikan saat sedang disentuh: TouchEnded tepat
     // sekali, bukan state basi yang meledak saat respawn (T10).
     for (const id of [...this.touching]) {
+      if (this.terrain?.instanceId === id) continue;
       const collider = this.colliders.find((c) => c.instanceId === id);
       if (!collider || !collider.canTouch) {
         this.touching.delete(id);
@@ -562,6 +666,26 @@ export class CharacterController {
         this.touching.add(id);
         this.touchingNames.set(id, collider.name);
         this.emitTouch('Touched', id, collider.name);
+      }
+    }
+    // Touched Terrain (ADR-0047): kaki menyentuh permukaan
+    // heightfield, hysteresis sama seperti part.
+    const terrainId = this.terrain?.instanceId;
+    if (this.terrain && terrainId) {
+      const feet = this.position.y - AVATAR_HALF.y;
+      const groundY = terrainHeightAt(
+        this.terrain, this.position.x, this.position.z);
+      const gap = groundY === null ? Infinity : Math.abs(feet - groundY);
+      if (this.touching.has(terrainId)) {
+        if (gap > TOUCH_EXIT_EPS) {
+          this.touching.delete(terrainId);
+          this.emitTouch('TouchEnded', terrainId, 'Terrain');
+          this.touchingNames.delete(terrainId);
+        }
+      } else if (gap <= TOUCH_ENTER_EPS) {
+        this.touching.add(terrainId);
+        this.touchingNames.set(terrainId, 'Terrain');
+        this.emitTouch('Touched', terrainId, 'Terrain');
       }
     }
   }

@@ -28,4 +28,9 @@ export function classPropertyDefault(
 export function compareBundles(
   expected: PlaytestBundle,
   actual: PlaytestBundle,
+  options?: {
+    /** 'lossy' (default, download Rojo): terrainProxy hilang =
+     *  warning. 'strict' (save file asli): mismatch = error. */
+    terrainProxy?: 'lossy' | 'strict';
+  },
 ): { errors: string[]; warnings: string[] };

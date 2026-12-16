@@ -280,8 +280,10 @@ export function bundleToRojoProject(bundle) {
   if (bundle.terrainProxy) {
     warnings.push({
       code: 'terrain-proxy-not-saved',
-      detail: 'terrainProxy bundle tidak ditulis ke .rbxl '
-        + '(voxel Terrain di luar scope save-back v1)',
+      detail: 'terrainProxy bundle tidak ditulis ke .rbxl hasil '
+        + 'rekonstruksi Rojo (heightfield tidak bisa jadi voxel; '
+        + 'mode save ke file asli mempertahankan voxel Terrain '
+        + 'selama terrainProxy tidak diedit, ADR-0047)',
     });
   }
   for (const asset of bundle.assets) {
@@ -882,7 +884,7 @@ function hashString(text) {
  * terpetakan dari target itu, bukan sibling sejenis lain
  * (Dot PR#40 P2-02).
  */
-export function compareBundles(expected, actual) {
+export function compareBundles(expected, actual, options = {}) {
   const index = (bundle) => {
     const byId = new Map(bundle.instances.map((i) => [i.id, i]));
     const children = new Map();
@@ -1252,6 +1254,33 @@ export function compareBundles(expected, actual) {
   };
 
   const result = matchInstance(exp.root, act.root, exp.root.name);
+  // Terrain (ADR-0047 + fix Dot PR#77 P2): dua mode terpisah.
+  // - 'lossy' (default, download rekonstruksi Rojo): voxel tidak
+  //   ikut rekonstruksi, terrainProxy reimpor kosong/berbeda =
+  //   warning eksplisit, bukan error dan bukan dianggap sama.
+  // - 'strict' (mode save ke file asli, exportBundleDiff): diff
+  //   diterapkan ke place asli yang voxelnya wajib utuh, jadi
+  //   terrainProxy reimpor yang berbeda/hilang (mis. instance
+  //   Terrain terhapus di jalur Lune) = ERROR, save gagal —
+  //   tidak boleh lolos sebagai warning sambil mengklaim data
+  //   asli terpreservasi.
+  const expectedTerrain = expected.terrainProxy ?? null;
+  const actualTerrain = actual.terrainProxy ?? null;
+  if (!valuesEqual(expectedTerrain, actualTerrain)) {
+    if (options.terrainProxy === 'strict') {
+      result.errors.push(
+        'terrainProxy berubah/hilang pada reimpor mode save '
+        + 'file asli: voxel Terrain tidak utuh terpreservasi, '
+        + 'save ditolak (terrainProxy bundle edit wajib sama '
+        + 'persis dengan hasil reimpor place asli)');
+    } else {
+      result.warnings.push(
+        'terrainProxy berubah/hilang pada reimpor '
+        + '(voxel Terrain tidak ikut rekonstruksi Rojo; '
+        + 'mode save ke file asli mempertahankan voxel bila '
+        + 'terrainProxy tidak diedit)');
+    }
+  }
   if (expected.instances.length !== actual.instances.length) {
     result.errors.push(
       `jumlah instance ${expected.instances.length} -> `

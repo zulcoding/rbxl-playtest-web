@@ -7,6 +7,38 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Sampel terrain ragged di atas cap tanpa support (Dot PR#77
+  loop2, 89/100, P2, ADR-0047): jalur grid ter-sample dulu
+  mengubah sel `heights` hilang (baris pendek ragged) menjadi
+  0 — fallback visual mesh — sehingga collision memberi
+  lantai palsu y=0 di sel tanpa data, terutama bila bundle
+  tidak membawa `solidMask`. Fallback visual dan mask support
+  kini terpisah: vertex mesh tetap tergambar 0 (bidang
+  kontinu), tapi `heights` ter-sample mempertahankan sel
+  hilang sebagai NaN dan mask support diturunkan eksplisit
+  per sampel (heights finite + material bukan `Air` +
+  `solidMask` bundle bukan `false`), jadi sampel hilang
+  tanpa support dan tetangga yang ada tetap support, persis
+  perilaku ragged grid tidak ter-sample. Regresi: grid 512
+  kolom, baris tengah pendek, tanpa `solidMask` — sampel
+  hilang `null`, tetangga kiri/atas/bawah tetap 6, fallback
+  spawn tidak memilih sel hilang, vertex visual tetap 0.
+- Terrain mesh/collision + save-back strict (Dot PR#77, 88/100,
+  2 P2, ADR-0047): cap segmen mesh naik 192 -> 256/sumbu dengan
+  definisi sampling bersama (`src/bundle/terrainGrid.ts`)
+  sehingga puncak grid 256 kolom (maksimum agregasi exporter)
+  tidak lagi terlewat mesh sementara collision grid penuh
+  memberi lantai tak terlihat; grid di atas cap di-sample
+  indeks yang sama persis untuk vertex mesh dan heightfield
+  collision (kolom terlewat hilang dari keduanya). Save-back
+  mode file asli kini strict soal preservasi Terrain:
+  menghapus/menduplikat/me-reparent instance Terrain ditolak
+  `diffBundles` walau `terrainProxy` disalin utuh, dan
+  `terrainProxy` hasil reimpor yang berbeda/hilang
+  menggagalkan `exportBundleDiff` (error, bukan warning);
+  download rekonstruksi Rojo tetap lossy terpisah dengan
+  warning eksplisit.
+
 - Teardown server saat visual client hidden (Dot PR76 loop3,
   89/100, P2): filter renderer untuk part yang salinan
   client-nya di-Destroy / di-Parent keluar Workspace lokal
@@ -54,6 +86,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Terrain voxel heights + water (ADR-0047, slice10): exporter
+  Lune kini men-decode SmoothGrid Terrain (RLE chunk 32^3,
+  occupancy + shoreline water) menjadi `terrainProxy`
+  heightfield — `heights` permukaan solid/bed, `materials` per
+  kolom (termasuk `Water`/`Air`), `waterHeights` permukaan air +
+  `solidMask` kolom tanpa lantai solid (field schema baru,
+  opsional; bundle lama tetap valid) —
+  bukan lagi `null` cut-list. Renderer menggambar quad air di
+  `waterHeights` dan kolom `Air` sebagai dasar gelap; avatar
+  ber-collision dengan heightfield (landing/snap/support,
+  tebing memblokir, spawn tertanam terangkat, `Touched`
+  Terrain, berdiri di bed danau; renang tetap cut). Save-back:
+  `terrainProxy` yang berubah (dirty) ditolak jelas alih-alih
+  hilang diam-diam, yang tidak berubah tercatat
+  `plan.terrainProxy='unchanged'` dan voxel file asli utuh.
+  Validator bundle mengecek sel/cellSize/bounds terrainProxy. Bukti:
+  exporter case E, unit terrain-heights, proof piksel
+  `npm run proof:terrain-heights` (SwiftShader). Gua/overhang
+  hilang dalam reduksi heightfield (di-warning), Raycast Luau
+  masih mengecualikan Terrain.
 - Occlusion label Banten + capture aerial (ADR-0046): occlusion
   Billboard/SurfaceGui DOM memakai OBB persis part (bukan AABB
   papan rotated bertumpuk yang membuat papan gerbang Banten

@@ -75,6 +75,39 @@ export function diffBundles(original, edited) {
   if (orig.root.id !== edit.root.id) {
     fail(`root bundle berubah '${orig.root.id}' -> '${edit.root.id}'`);
   }
+  // Terrain dirty (ADR-0047): terrainProxy adalah reduksi
+  // heightfield dari voxel SmoothGrid; mengubahnya di bundle edit
+  // tidak bisa ditulis balik menjadi voxel. Dulu diff mengabaikan
+  // terrainProxy diam-diam (edit hilang, save terasa sukses).
+  // Sekarang perubahan terrainProxy ditolak jelas; yang tidak
+  // berubah aman karena diff diterapkan ke file place asli yang
+  // voxelnya utuh, dan plan mencatat statusnya.
+  const terrainOf = (bundle) => bundle.terrainProxy ?? null;
+  if (!valuesEqual(terrainOf(original), terrainOf(edited))) {
+    fail('terrainProxy berubah: voxel Terrain tidak bisa ditulis '
+      + 'save-back dari heightfield; edit terrain di Studio, '
+      + 'atau kembalikan terrainProxy bundle edit ke nilai asli');
+  }
+  const terrainProxyStatus = terrainOf(original) ? 'unchanged' : 'absent';
+  // Instance Terrain singleton (fix Dot PR#77 P2): terrainProxy
+  // yang disalin utuh TIDAK cukup — menghapus/menduplikat/
+  // me-reparent instance Terrain di bundle edit akan menghancurkan
+  // voxel SmoothGrid file asli saat diff diterapkan, sementara
+  // plan mengaku 'unchanged'. Set instance Terrain (id + parent)
+  // wajib identik asli vs edit; property air boleh berubah,
+  // rename boleh (id/parent tetap). Verifikasi reimpor mode save
+  // juga strict (compareBundles terrainProxy:'strict') sebagai
+  // pertahanan kedua bila voxel tetap hilang di jalur Lune.
+  const terrainSet = (bundle) => bundle.instances
+    .filter((inst) => inst.className === 'Terrain')
+    .map((inst) => `${inst.id}\u0000${inst.parentId ?? ''}`)
+    .sort();
+  if (!valuesEqual(terrainSet(original), terrainSet(edited))) {
+    fail('instance Terrain berubah (dihapus/diduplikat/di-reparent): '
+      + 'voxel Terrain file asli tidak bisa dibuat ulang dari '
+      + 'terrainProxy; kembalikan instance Terrain bundle edit '
+      + 'persis seperti bundle asli, atau edit terrain di Studio');
+  }
   const origScripts = new Map(
     original.scripts.map((s) => [s.instanceId, s.source]));
   const editScripts = new Map(
@@ -212,6 +245,7 @@ export function diffBundles(original, edited) {
 
   return {
     version: 1,
+    terrainProxy: terrainProxyStatus,
     originalIds: original.instances.map((inst) => inst.id),
     originalInstances: original.instances.map((inst) => ({
       id: inst.id, parentId: inst.parentId,

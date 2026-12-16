@@ -3,6 +3,8 @@ import type { PlaytestBundle } from '../../src/bundle/validateBundle';
 
 export interface BundleDiffPlan {
   version: 1;
+  /** Status terrainProxy (ADR-0047): berubah ditolak diffBundles. */
+  terrainProxy: 'unchanged' | 'absent';
   originalIds: string[];
   originalInstances: {
     id: string; parentId: string | null;

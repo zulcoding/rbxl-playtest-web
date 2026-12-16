@@ -1,4 +1,5 @@
 import type { PlaytestBundle } from '../bundle/validateBundle';
+import { terrainGridSampling } from '../bundle/terrainGrid';
 import { getBoolean, getCFrame, getEnumName, getNumber, getVector3 } from '../render/typed';
 
 /**
@@ -366,6 +367,262 @@ export function raycastWedge(
   }
   if (exit < 0 || enter > maxDist) return null;
   return Math.max(0, enter);
+}
+
+/**
+ * Heightfield terrain sebagai permukaan collision (ADR-0047):
+ * bundle.terrainProxy heights/materials hasil decode voxel.
+ * heights = permukaan solid (dasar di bawah air — avatar berdiri
+ * di dasar, renang/buoyancy tetap cut), kolom material 'Air'
+ * dan solidMask=false tidak memberi support. Interpolasi
+ * segitiga antar pusat kolom mengikuti triangulasi PlaneGeometry
+ * renderer (diagonal anti: (x0,z1)-(x1,z0)); di luar grid
+ * sejauh setengah sel tidak ada terrain. Grid ragged legacy
+ * dipertahankan per sel (sel hilang = tanpa support), bukan
+ * membuang seluruh collider. Grid di atas cap segmen mesh
+ * di-sample dengan indeks yang sama persis seperti vertex mesh
+ * (src/bundle/terrainGrid.ts, fix Dot PR#77 P2): collision dan
+ * mesh satu permukaan ter-sample, kolom terlewat (termasuk
+ * puncak) hilang dari keduanya — bukan lantai tak terlihat.
+ * Sampel yang sel heights-nya hilang (ragged) tetap tanpa
+ * support (loop2): fallback 0 hanya visual mesh, mask support
+ * collision diturunkan terpisah per sampel.
+ */
+export interface TerrainHeightfield {
+  /** Id instance Terrain untuk event Touched, atau null. */
+  instanceId: string | null;
+  /** cellSize bundle asli (sebelum sampling). */
+  cellSize: number;
+  /** Jarak antar vertex heightfield efektif per sumbu (sesudah
+   *  sampling mesh; sama dengan cellSize bila tidak ter-sample). */
+  cellSizeX: number;
+  cellSizeZ: number;
+  /** True bila grid di-sample mengikuti cap segmen mesh. */
+  sampled: boolean;
+  minX: number;
+  minZ: number;
+  maxX: number;
+  maxZ: number;
+  minY: number;
+  maxY: number;
+  /** Grid ter-sample: sel heights hilang/non-finite tetap NaN
+   *  (tanpa support), BUKAN fallback visual mesh 0 — keduanya
+   *  terpisah (Dot PR#77 loop2). Grid tidak ter-sample apa
+   *  adanya dari bundle (ragged per sel). */
+  heights: readonly (readonly number[])[];
+  materials: readonly (readonly string[])[] | null;
+  /** Mask support. Grid ter-sample selalu eksplisit (diturunkan
+   *  per sampel: heights finite + material bukan Air +
+   *  solidMask bundle bukan false), walau bundle tanpa
+   *  solidMask; grid tidak ter-sample apa adanya (null = tidak
+   *  ada mask, sel hilang tetap tanpa support lewat heights). */
+  solidMask: readonly (readonly boolean[])[] | null;
+  rows: number;
+  cols: number;
+}
+
+export function terrainFromBundle(
+  bundle: PlaytestBundle,
+): TerrainHeightfield | null {
+  const data = bundle.terrainProxy;
+  if (!data || !Array.isArray(data.heights) || data.heights.length === 0) {
+    return null;
+  }
+  const rows = data.heights.length;
+  // Ragged ditoleransi per sel: cols = baris terlebar, sel yang
+  // hilang/NaN tidak memberi support (review Sol slice10).
+  let cols = 0;
+  for (const row of data.heights) {
+    if (Array.isArray(row) && row.length > cols) cols = row.length;
+  }
+  if (cols === 0) return null;
+  if (typeof data.cellSize !== 'number' || !(data.cellSize > 0)) return null;
+  const min = data.bounds?.min;
+  const max = data.bounds?.max;
+  if (!Array.isArray(min) || !Array.isArray(max)
+    || ![min[0], min[2], max[0], max[2]]
+      .every((n) => typeof n === 'number' && Number.isFinite(n))) {
+    return null;
+  }
+  const rawMaterials = Array.isArray(data.materials)
+    && data.materials.every((row) => Array.isArray(row))
+    ? data.materials
+    : null;
+  const rawSolidMask = Array.isArray(data.solidMask)
+    && data.solidMask.every((row) => Array.isArray(row))
+    ? data.solidMask
+    : null;
+  // Sampling bersama mesh (fix Dot PR#77 P2): grid di atas cap
+  // segmen memakai subgrid vertex mesh yang sama persis —
+  // heights/materials di indeks ter-sample, jarak vertex
+  // efektif width/segX x depth/segZ. Fallback visual dan mask
+  // support terpisah (loop2): sel heights hilang/non-finite
+  // (baris pendek ragged) di mesh tergambar 0 supaya bidang
+  // kontinu, tapi di collision ia BUKAN lantai y=0 — heights
+  // ter-sample mempertahankannya NaN dan mask support
+  // diturunkan eksplisit per sampel (finite + bukan Air +
+  // solidMask bundle bukan false), jadi sampel hilang tanpa
+  // support walau bundle tidak membawa solidMask sama sekali,
+  // persis perilaku ragged grid tidak ter-sample. Entri
+  // solidMask bundle yang hilang tapi heights-nya ada tetap
+  // support (paritas ragged lama: hanya false eksplisit yang
+  // mencabut support). Grid tidak ter-sample: perilaku lama utuh.
+  const sampling = terrainGridSampling(
+    min[0]!, max[0]!, min[2]!, max[2]!, data.cellSize);
+  let heights: readonly (readonly number[])[] = data.heights;
+  let materials = rawMaterials;
+  let solidMask = rawSolidMask;
+  let effRows = rows;
+  let effCols = cols;
+  let cellSizeX = data.cellSize;
+  let cellSizeZ = data.cellSize;
+  if (sampling.sampled) {
+    heights = sampling.indicesZ.map((gz) => sampling.indicesX.map((gx) => {
+      const h = data.heights![gz]?.[gx];
+      return typeof h === 'number' && Number.isFinite(h) ? h : Number.NaN;
+    }));
+    materials = rawMaterials
+      ? sampling.indicesZ.map((gz) => sampling.indicesX.map(
+        (gx) => rawMaterials[gz]?.[gx] as string))
+      : null;
+    solidMask = sampling.indicesZ.map((gz, iz) =>
+      sampling.indicesX.map((gx, ix) =>
+        Number.isFinite(heights[iz]![ix]!)
+        && materials?.[iz]?.[ix] !== 'Air'
+        && rawSolidMask?.[gz]?.[gx] !== false));
+    effRows = sampling.indicesZ.length;
+    effCols = sampling.indicesX.length;
+    cellSizeX = sampling.width / sampling.segX;
+    cellSizeZ = sampling.depth / sampling.segZ;
+  }
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const row of heights) {
+    if (!Array.isArray(row)) continue;
+    for (const h of row) {
+      if (typeof h !== 'number' || !Number.isFinite(h)) continue;
+      if (h < minY) minY = h;
+      if (h > maxY) maxY = h;
+    }
+  }
+  if (!Number.isFinite(minY)) return null;
+  const terrainInst = bundle.instances.find((i) => i.className === 'Terrain');
+  return {
+    instanceId: terrainInst?.id ?? null,
+    cellSize: data.cellSize,
+    cellSizeX,
+    cellSizeZ,
+    sampled: sampling.sampled,
+    minX: min[0]!, minZ: min[2]!, maxX: max[0]!, maxZ: max[2]!,
+    minY, maxY,
+    heights,
+    materials,
+    solidMask,
+    rows: effRows,
+    cols: effCols,
+  };
+}
+
+/**
+ * Tinggi permukaan terrain di (x,z) atau null bila di luar grid
+ * (>setengah sel dari pusat kolom tepi), kolom terdekat 'Air',
+ * solidMask=false, atau sel heights hilang. Interpolasi segitiga
+ * mengikuti triangulasi mesh renderer: sel antar empat pusat
+ * kolom dibagi diagonal (x0,z1)-(x1,z0) (PlaneGeometry three
+ * r187 sesudah rotateX(-90deg): muka a,b,d dan b,c,d).
+ */
+export function terrainHeightAt(
+  terrain: TerrainHeightfield, x: number, z: number,
+): number | null {
+  const { rows, cols } = terrain;
+  const fx = (x - terrain.minX) / (terrain.cellSizeX ?? terrain.cellSize);
+  const fz = (z - terrain.minZ) / (terrain.cellSizeZ ?? terrain.cellSize);
+  if (fx < -0.5 || fz < -0.5 || fx > cols - 0.5 || fz > rows - 0.5) {
+    return null;
+  }
+  const cx = Math.min(cols - 1, Math.max(0, Math.round(fx)));
+  const cz = Math.min(rows - 1, Math.max(0, Math.round(fz)));
+  if (terrain.materials?.[cz]?.[cx] === 'Air') return null;
+  if (terrain.solidMask?.[cz]?.[cx] === false) return null;
+  const cell = (gx: number, gz: number): number | null => {
+    const h = terrain.heights[gz]?.[gx];
+    return typeof h === 'number' && Number.isFinite(h) ? h : null;
+  };
+  const nearest = cell(cx, cz);
+  if (nearest === null) return null;
+  const x0 = Math.min(cols - 1, Math.max(0, Math.floor(fx)));
+  const z0 = Math.min(rows - 1, Math.max(0, Math.floor(fz)));
+  const x1 = Math.min(cols - 1, x0 + 1);
+  const z1 = Math.min(rows - 1, z0 + 1);
+  const tx = Math.min(1, Math.max(0, fx - x0));
+  const tz = Math.min(1, Math.max(0, fz - z0));
+  const h00 = cell(x0, z0);
+  const h10 = cell(x1, z0);
+  const h01 = cell(x0, z1);
+  const h11 = cell(x1, z1);
+  // Pilih segitiga dulu: sudut ragged yang tidak dipakai
+  // segitiga terpilih tidak membatalkan interpolasi valid;
+  // vertex berbobot nol (tepat di diagonal/tepi) juga tidak
+  // perlu support (review Sol loop3).
+  if (tx + tz <= 1) {
+    if ((h00 === null && tx + tz < 1)
+      || (h10 === null && tx > 0)
+      || (h01 === null && tz > 0)) return nearest;
+    return (h00 ?? 0) + tx * ((h10 ?? h00 ?? 0) - (h00 ?? 0))
+      + tz * ((h01 ?? h00 ?? 0) - (h00 ?? 0));
+  }
+  if ((h11 === null && tx + tz > 1)
+    || (h01 === null && tx < 1)
+    || (h10 === null && tz < 1)) return nearest;
+  return (h11 ?? 0) + (1 - tx) * ((h01 ?? h11 ?? 0) - (h11 ?? 0))
+    + (1 - tz) * ((h10 ?? h11 ?? 0) - (h11 ?? 0));
+}
+
+/**
+ * Titik support terrain terdekat ke (x,z) untuk fallback spawn:
+ * kolom non-Air solidMask!=false dengan heights finite, dipilih
+ * yang pusatnya paling dekat. Null bila tidak ada kolom support.
+ */
+export function terrainSupportPoint(
+  terrain: TerrainHeightfield, x: number, z: number,
+): { x: number; z: number; y: number } | null {
+  let best: { x: number; z: number; y: number } | null = null;
+  let bestDist = Infinity;
+  for (let gz = 0; gz < terrain.rows; gz++) {
+    for (let gx = 0; gx < terrain.cols; gx++) {
+      if (terrain.materials?.[gz]?.[gx] === 'Air') continue;
+      if (terrain.solidMask?.[gz]?.[gx] === false) continue;
+      const h = terrain.heights[gz]?.[gx];
+      if (typeof h !== 'number' || !Number.isFinite(h)) continue;
+      const px = terrain.minX + gx * (terrain.cellSizeX ?? terrain.cellSize);
+      const pz = terrain.minZ + gz * (terrain.cellSizeZ ?? terrain.cellSize);
+      const dist = (px - x) ** 2 + (pz - z) ** 2;
+      // Kolom Water bed tetap support, tapi daratan sama dekat
+      // lebih dipilih (spawn tidak di danau bila ada pilihan).
+      const penalty = terrain.materials?.[gz]?.[gx] === 'Water'
+        ? (terrain.cellSizeX ?? terrain.cellSize)
+          * (terrain.cellSizeZ ?? terrain.cellSize) : 0;
+      if (dist + penalty < bestDist) {
+        bestDist = dist + penalty;
+        best = { x: px, z: pz, y: h };
+      }
+    }
+  }
+  return best;
+}
+
+/** Material kolom terdekat di (x,z), atau null di luar grid. */
+export function terrainMaterialAt(
+  terrain: TerrainHeightfield, x: number, z: number,
+): string | null {
+  if (!terrain.materials) return null;
+  const { rows, cols } = terrain;
+  const cx = Math.round((x - terrain.minX)
+    / (terrain.cellSizeX ?? terrain.cellSize));
+  const cz = Math.round((z - terrain.minZ)
+    / (terrain.cellSizeZ ?? terrain.cellSize));
+  if (cx < 0 || cz < 0 || cx >= cols || cz >= rows) return null;
+  return terrain.materials[cz]?.[cx] ?? null;
 }
 
 export function colliderBounds(colliders: readonly Collider[]): Aabb | null {

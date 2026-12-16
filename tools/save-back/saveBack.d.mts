@@ -11,6 +11,8 @@ export interface SaveBackReport {
   bytes?: number;
   sha256?: string;
   preservedOriginalData?: boolean;
+  /** Status terrainProxy mode save strict (ADR-0047). */
+  terrainProxy?: 'unchanged' | 'absent';
   diff?: { creates: number; updates: number; deletes: number };
 }
 
