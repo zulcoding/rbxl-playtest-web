@@ -681,17 +681,16 @@ describe('Gate71 Desa HUD di RoPlay', () => {
       record("inset", tl.X, tl.Y, br.X, br.Y)
       local gui = Instance.new("ScreenGui")
       record("insets-default", gui.ScreenInsets == Enum.ScreenInsets.CoreUISafeInsets)
-      gui:GetPropertyChangedSignal("ScreenInsets"):Connect(function()
-        record("insets-direct-notify", gui.IgnoreGuiInset,
-          gui.ScreenInsets == Enum.ScreenInsets.DeviceSafeInsets)
-      end)
+      local function pair(tag)
+        record(tag, gui.IgnoreGuiInset,
+          gui.ScreenInsets == Enum.ScreenInsets.DeviceSafeInsets,
+          gui.ScreenInsets == Enum.ScreenInsets.CoreUISafeInsets)
+      end
+      gui:GetPropertyChangedSignal("ScreenInsets"):Connect(function() pair("notify-insets") end)
+      gui:GetPropertyChangedSignal("IgnoreGuiInset"):Connect(function() pair("notify-ignore") end)
       gui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
       record("insets-set", gui.ScreenInsets == Enum.ScreenInsets.DeviceSafeInsets,
         gui.IgnoreGuiInset)
-      gui:GetPropertyChangedSignal("IgnoreGuiInset"):Connect(function()
-        record("ignore-direct-notify", gui.IgnoreGuiInset,
-          gui.ScreenInsets == Enum.ScreenInsets.CoreUISafeInsets)
-      end)
       gui.IgnoreGuiInset = false
       record("insets-coupled", gui.ScreenInsets == Enum.ScreenInsets.CoreUISafeInsets)
       record("scrolldir", Enum.ScrollingDirection.X.Value,
@@ -707,10 +706,11 @@ describe('Gate71 Desa HUD di RoPlay', () => {
     expect(records).toEqual([
       ['inset', 0, 0, 0, 0],
       ['insets-default', true],
-      ['insets-direct-notify', true, true],
+      ['notify-insets', true, true, false],
+      ['notify-ignore', true, true, false],
       ['insets-set', true, true],
-      ['ignore-direct-notify', false, true],
-      ['insets-direct-notify', false, false],
+      ['notify-ignore', false, false, true],
+      ['notify-insets', false, false, true],
       ['insets-coupled', true],
       ['scrolldir', 1, 2, 4],
       ['vp-signal', 'number'],
