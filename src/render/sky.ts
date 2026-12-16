@@ -138,6 +138,19 @@ export function atmospherePropsFromInstance(
  */
 export const CELESTIAL_DISC_LOAD_TIMEOUT_MS = 5_000;
 
+/**
+ * Batas tunggu SELURUH job muka skybox (Dot PR66 loop3): satu
+ * deadline untuk keenam muka sejak job mulai, bukan per muka —
+ * muka yang macet/tidak pernah settle tidak boleh memblokir
+ * `ready` selamanya walau lima muka + kedua cakram sehat.
+ * Lewat batas ini kubus dibatalkan (hanya job kubus; cakram
+ * matahari/bulan tidak ikut batal), gradien prosedural tetap
+ * tampil sebagai fallback, tekstur muka yang sudah terkumpul
+ * dilepas tepat sekali, dan muka yang resolve terlambat dibuang
+ * + di-dispose, tidak dipasang sesudah ready.
+ */
+export const SKY_FACE_LOAD_TIMEOUT_MS = 5_000;
+
 /** Diameter cakram langit pada jarak `distance` untuk ukuran sudut. */
 export function celestialDiscDiameter(
   angularSizeDegrees: number, distance: number,
@@ -290,10 +303,12 @@ export class SkyEnvironment {
     // `ready` menunggu ketiganya settle supaya capture sesudah
     // ready tidak memotret cakram prosedural yang belum terganti,
     // tetapi tunggu cakram dibatasi CELESTIAL_DISC_LOAD_TIMEOUT_MS
-    // (loop2): cakram macet tetap prosedural dan tidak memblokir
-    // kubus sehat; dispose menyelesaikan ready tanpa menunggu
-    // loader yang mengabaikan abort (hasil terlambat dilepas
-    // handler-nya).
+    // (loop2) dan tunggu seluruh job muka dibatasi
+    // SKY_FACE_LOAD_TIMEOUT_MS (loop3): cakram macet tetap
+    // prosedural dan tidak memblokir kubus sehat, muka macet
+    // jatuh ke gradien dan tidak memblokir cakram sehat; dispose
+    // menyelesaikan ready tanpa menunggu loader yang mengabaikan
+    // abort (hasil terlambat dilepas handler-nya).
     const faceReady = this.loadSkybox().then((result) => {
       this.faceResult = result;
       return result;
@@ -329,41 +344,78 @@ export class SkyEnvironment {
     // Job-owned (Dot PR66): satu muka gagal membatalkan sibling;
     // sibling yang sudah resolve dilepas dari set job, yang resolve
     // sesudah abort (loader mengabaikan signal) dilepas wrapper-nya.
+    // Seluruh job juga dibatasi satu deadline (loop3): muka yang
+    // macet tidak memblokir ready/cakram sehat selamanya.
     const job = new AbortController();
     this.faceJobAbort = job;
     const onEnvAbort = () => job.abort();
     if (this.abort.signal.aborted) job.abort();
     else this.abort.signal.addEventListener('abort', onEnvAbort, { once: true });
-    let textures: THREE.Texture[];
-    try {
-      textures = await Promise.all(resolve.urls.map(async (url) => {
-        const texture = await this.options.loadImage(url!, job.signal);
-        if (job.signal.aborted || this.disposed) {
-          texture.dispose();
-          throw new Error('sky face load aborted');
-        }
-        this.faceJobOwned.add(texture);
-        texture.colorSpace = THREE.SRGBColorSpace;
-        // BoxGeometry BackSide mencerminkan muka secara horizontal
-        // dari dalam; flip U supaya gambar tampil seperti authored.
-        texture.wrapS = THREE.RepeatWrapping;
-        texture.repeat.x = -1;
-        texture.needsUpdate = true;
-        return texture;
-      }));
-    } catch {
-      job.abort();
-      this.releaseFaceJobTextures();
-      if (!this.disposed) {
-        warn('sky-load-failed', sky.id,
-          'Tekstur skybox lokal gagal dimuat; gradien prosedural dipakai');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<'timeout'>((resolveDeadline) => {
+      timer = setTimeout(
+        () => resolveDeadline('timeout'), SKY_FACE_LOAD_TIMEOUT_MS);
+    });
+    const loads = Promise.all(resolve.urls.map(async (url) => {
+      const texture = await this.options.loadImage(url!, job.signal);
+      if (job.signal.aborted || this.disposed) {
+        texture.dispose();
+        throw new Error('sky face load aborted');
       }
-      return 'fallback';
+      this.faceJobOwned.add(texture);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      // BoxGeometry BackSide mencerminkan muka secara horizontal
+      // dari dalam; flip U supaya gambar tampil seperti authored.
+      texture.wrapS = THREE.RepeatWrapping;
+      texture.repeat.x = -1;
+      texture.needsUpdate = true;
+      return texture;
+    }));
+    let outcome: { kind: 'loaded'; textures: THREE.Texture[] }
+      | { kind: 'failed' } | 'timeout' | 'disposed';
+    try {
+      outcome = await Promise.race([
+        loads.then(
+          (textures) => ({ kind: 'loaded' as const, textures }),
+          () => ({ kind: 'failed' as const })),
+        deadline,
+        this.disposedPromise.then(() => 'disposed' as const),
+      ]);
     } finally {
+      // Hasil apa pun yang menang, deadline tidak boleh menembak
+      // belakangan dan membatalkan kubus/cakram yang sudah sehat.
+      clearTimeout(timer);
       this.abort.signal.removeEventListener('abort', onEnvAbort);
       if (this.faceJobAbort === job) this.faceJobAbort = null;
     }
-    if (this.disposed || job.signal.aborted) {
+    if (outcome === 'timeout') {
+      // Batalkan HANYA job kubus (controller cakram terpisah):
+      // gradien tetap tampil, muka terkumpul dilepas sekali, dan
+      // muka terlambat dilepas wrapper-nya, tidak dipasang.
+      job.abort();
+      this.releaseFaceJobTextures();
+      if (!this.disposed) {
+        warn('sky-face-timeout', sky.id,
+          `Tekstur skybox lokal melewati batas `
+          + `${SKY_FACE_LOAD_TIMEOUT_MS} ms; gradien prosedural `
+          + 'dipakai, hasil terlambat dibuang');
+      }
+      return 'fallback';
+    }
+    if (outcome === 'disposed' || this.disposed) {
+      job.abort();
+      this.releaseFaceJobTextures();
+      return 'fallback';
+    }
+    if (outcome.kind === 'failed') {
+      job.abort();
+      this.releaseFaceJobTextures();
+      warn('sky-load-failed', sky.id,
+        'Tekstur skybox lokal gagal dimuat; gradien prosedural dipakai');
+      return 'fallback';
+    }
+    const textures = outcome.textures;
+    if (job.signal.aborted) {
       this.releaseFaceJobTextures();
       return 'fallback';
     }

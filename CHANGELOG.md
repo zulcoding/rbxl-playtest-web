@@ -34,6 +34,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `sky-celestial-timeout`, load dibatalkan per cakram, dan
   tekstur terlambat dibuang + di-dispose sekali (tidak dipasang
   sesudah ready); settle 1 ms sebelum batas tetap terpasang.
+  Fix Dot PR66 loop3: seluruh job muka skybox dibatasi satu
+  deadline 5 detik (bukan per muka) — satu muka macet tidak
+  memblokir `ready` walau lima muka + kedua cakram sehat; lewat
+  batas hanya job kubus dibatalkan (cakram sehat tetap
+  bertekstur, tidak ikut batal/di-dispose), gradien prosedural
+  tetap tampil + warning `sky-face-timeout`, muka terkumpul
+  dilepas tepat sekali, dan muka terlambat dibuang + di-dispose
+  sekali (tidak dipasang sesudah ready); muka terakhir settle
+  1 ms sebelum batas tetap memasang kubus.
 
 ### Added (sebelumnya)
 

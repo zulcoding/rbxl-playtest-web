@@ -10,7 +10,8 @@ import {
 } from '../src/render/lighting';
 import {
   CELESTIAL_DISC_LOAD_TIMEOUT_MS, celestialDiscDiameter,
-  resolveSkyFaces, SKY_FACE_PROPS, type SkyEnvironment,
+  resolveSkyFaces, SKY_FACE_LOAD_TIMEOUT_MS, SKY_FACE_PROPS,
+  type SkyEnvironment,
 } from '../src/render/sky';
 import {
   createEnvironmentScene, PmremTargetHolder, releaseEnvironmentScene,
@@ -56,9 +57,8 @@ const deferred = <T>() => {
 };
 
 const flush = async () => {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  // Kuras rantai microtask load/race/install sampai settle.
+  for (let i = 0; i < 10; i++) await Promise.resolve();
 };
 
 /** Bundle fixture + aset lokal matahari/bulan. */
@@ -445,6 +445,138 @@ describe('Skybox 6 muka lokal', () => {
       expect(moon.dispose).not.toHaveBeenCalled();
       disposeScene(built.scene);
       expect(moon.dispose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('satu muka macet: deadline job gradien fallback, cakram sehat utuh, disposal tepat sekali', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const sun = countedTexture('sun');
+      const moon = countedTexture('moon');
+      const faces = ['rt', 'lf', 'up', 'dn', 'bk']
+        .map((n) => countedTexture(`sky-${n}`));
+      const held = { ...countedTexture('sky-ft'), gate: deferred<THREE.Texture>() };
+      const signals = new Map<string, AbortSignal>();
+      const built = buildScene(celestialBundle(), {
+        loadDecalImage: (url, signal) => {
+          signals.set(url, signal);
+          if (url.endsWith('sun.png')) return Promise.resolve(sun.texture);
+          if (url.endsWith('moon.png')) return Promise.resolve(moon.texture);
+          if (url.endsWith('sky-ft.png')) return held.gate.promise;
+          return Promise.resolve(
+            faces.find((f) => url.includes(`${f.texture.name}.png`))!.texture);
+        },
+      });
+      let settled = false;
+      const ready = built.ready.then(() => { settled = true; });
+      await flush();
+      const env = built.scene.userData.skyEnvironment as SkyEnvironment;
+      // Lima muka + kedua cakram sehat, satu muka macet: ready
+      // masih menunggu di dalam deadline, belum ada disposal.
+      expect(discTextureName(built.scene, '__sunDisc')).toBe('sun');
+      expect(discTextureName(built.scene, '__moonDisc')).toBe('moon');
+      expect(env.skyboxVisible).toBe(false);
+      expect(settled).toBe(false);
+      for (const f of faces) expect(f.dispose).not.toHaveBeenCalled();
+      expect(sun.dispose).not.toHaveBeenCalled();
+      expect(moon.dispose).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(SKY_FACE_LOAD_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      expect(signals.get('/test/fixtures/assets-local/sky-ft.png')!.aborted)
+        .toBe(false);
+      // Tepat di deadline SELURUH job: ready settle TANPA dispose
+      // sebagai fallback gradien; hanya job kubus dibatalkan —
+      // cakram sehat tetap terpasang, sinyalnya tidak batal, dan
+      // teksturnya tidak di-dispose.
+      await vi.advanceTimersByTimeAsync(1);
+      await ready;
+      expect(settled).toBe(true);
+      expect(built.report.byClass.Sky).toEqual(
+        { rendered: 0, fallback: 1, nonRendered: 0 });
+      expect(env.skyboxVisible).toBe(false);
+      expect(env.faceTextures).toBeNull();
+      expect(built.scene.getObjectByName('__skybox')).toBeUndefined();
+      expect(built.scene.getObjectByName('__skyGradient')!.visible).toBe(true);
+      expect(discTextureName(built.scene, '__sunDisc')).toBe('sun');
+      expect(discTextureName(built.scene, '__moonDisc')).toBe('moon');
+      expect(signals.get('/test/fixtures/assets-local/sky-ft.png')!.aborted)
+        .toBe(true);
+      expect(signals.get('/test/fixtures/assets-local/sun.png')!.aborted)
+        .toBe(false);
+      expect(signals.get('/test/fixtures/assets-local/moon.png')!.aborted)
+        .toBe(false);
+      expect(built.report.warnings.some(
+        (w) => w.code === 'sky-face-timeout')).toBe(true);
+      expect(built.report.warnings.some(
+        (w) => w.code === 'sky-load-failed'
+          || w.code === 'sky-celestial-timeout')).toBe(false);
+      // Lima muka terkumpul dilepas tepat sekali; cakram tidak.
+      for (const f of faces) expect(f.dispose).toHaveBeenCalledTimes(1);
+      expect(held.dispose).not.toHaveBeenCalled();
+      expect(sun.dispose).not.toHaveBeenCalled();
+      expect(moon.dispose).not.toHaveBeenCalled();
+      // Loader mengabaikan abort lalu resolve terlambat: dibuang
+      // + di-dispose sekali, kubus tidak dipasang sesudah ready.
+      held.gate.resolve(held.texture);
+      await flush();
+      expect(held.dispose).toHaveBeenCalledTimes(1);
+      expect(env.skyboxVisible).toBe(false);
+      expect(env.faceTextures).toBeNull();
+      expect(built.scene.getObjectByName('__skybox')).toBeUndefined();
+      expect(built.scene.getObjectByName('__skyGradient')!.visible).toBe(true);
+      expect(discTextureName(built.scene, '__sunDisc')).toBe('sun');
+      expect(discTextureName(built.scene, '__moonDisc')).toBe('moon');
+      disposeScene(built.scene);
+      disposeScene(built.scene); // idempoten
+      for (const f of faces) expect(f.dispose).toHaveBeenCalledTimes(1);
+      expect(held.dispose).toHaveBeenCalledTimes(1);
+      expect(sun.dispose).toHaveBeenCalledTimes(1);
+      expect(moon.dispose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('batas deadline kubus: muka terakhir settle 1 ms sebelum batas terpasang, timer bersih', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const faces = ['rt', 'lf', 'up', 'dn', 'bk']
+        .map((n) => countedTexture(`sky-${n}`));
+      const held = { ...countedTexture('sky-ft'), gate: deferred<THREE.Texture>() };
+      const signals = new Map<string, AbortSignal>();
+      const built = buildScene(celestialBundle(), {
+        loadDecalImage: (url, signal) => {
+          signals.set(url, signal);
+          if (url.endsWith('sky-ft.png')) return held.gate.promise;
+          const face = faces.find(
+            (f) => url.includes(`${f.texture.name}.png`));
+          return face ? Promise.resolve(face.texture) : stubLoader(url);
+        },
+      });
+      let settled = false;
+      const ready = built.ready.then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(SKY_FACE_LOAD_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      held.gate.resolve(held.texture);
+      await ready;
+      const env = built.scene.userData.skyEnvironment as SkyEnvironment;
+      expect(settled).toBe(true);
+      expect(env.skyboxVisible).toBe(true);
+      expect(built.report.byClass.Sky?.rendered).toBe(1);
+      // Timer deadline harus sudah dibersihkan: melewati batas
+      // sesudah settle tidak membatalkan/memperingatkan/melepas.
+      await vi.advanceTimersByTimeAsync(SKY_FACE_LOAD_TIMEOUT_MS * 2);
+      expect(signals.get('/test/fixtures/assets-local/sky-ft.png')!.aborted)
+        .toBe(false);
+      expect(built.report.warnings.some(
+        (w) => w.code === 'sky-face-timeout')).toBe(false);
+      for (const f of faces) expect(f.dispose).not.toHaveBeenCalled();
+      expect(held.dispose).not.toHaveBeenCalled();
+      disposeScene(built.scene);
+      for (const f of faces) expect(f.dispose).toHaveBeenCalledTimes(1);
+      expect(held.dispose).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

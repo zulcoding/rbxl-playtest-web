@@ -29,7 +29,17 @@ pernah di-fetch (aturan repo).
    sudah resolve tapi belum terpasang dilepas tepat sekali, dan
    tekstur yang resolve terlambat sesudah gagal/dispose (loader
    mengabaikan abort) dilepas handler-nya; dispose menyelesaikan
-   `ready` tanpa menunggu loader macet. Kubus unlit digelapkan
+   `ready` tanpa menunggu loader macet. Seluruh job muka juga
+   dibatasi satu deadline 5 detik sejak job mulai, bukan per
+   muka (fix Dot PR66 loop3): satu muka macet tidak memblokir
+   `ready` walau lima muka + kedua cakram sehat — lewat batas
+   hanya job kubus dibatalkan (cakram tidak ikut batal dan tetap
+   bertekstur), gradien prosedural tetap tampil + warning
+   `sky-face-timeout`, Sky ter-account `fallback`, muka yang
+   sudah terkumpul dilepas tepat sekali, dan muka yang resolve
+   terlambat dibuang + di-dispose sekali, tidak dipasang sesudah
+   ready. Muka terakhir yang settle sebelum batas memasang kubus
+   normal dan timer deadline dibersihkan. Kubus unlit digelapkan
    mengikuti daylight supaya malam tidak tetap biru siang;
    jangkar 14,5 = warna tekstur persis.
 2. **Matahari/bulan/bintang.** Cakram prosedural radial (core+halo)
