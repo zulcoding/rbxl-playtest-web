@@ -1892,4 +1892,184 @@ describe('regresi Dot PR75: alias BodyColors last-writer (ADR-0045)', () => {
       expect(torsoKeys[torsoKeys.length - 1]).toBe('TorsoColor3');
     } finally { server.destroy(); client.destroy(); }
   });
+
+  it('alias nilai sama: Color3 off-palette -> BrickColor sama penulis terakhir', async () => {
+    // Color3 eksak (0.2,0.4,0.6) di luar palet memetakan ke
+    // BrickColor 23 (RGB palet 13,105,172). Menulis BrickColor 23
+    // yang nilainya sama dengan turunan itu tetap penulis
+    // terakhir: Color3 harus dikanonisasi ke RGB palet, bukan
+    // no-op yang mempertahankan warna eksak off-palette. No-op
+    // hanya bila alias tertulis DAN pasangannya tidak berubah.
+    const palette = [13 / 255, 105 / 255, 172 / 255];
+    const exact = [0.2, 0.4, 0.6];
+    const { load } = loader();
+    const built = buildScene(bundle(), {
+      loadDecalImage: load, loadMeshObject: meshLoader,
+    });
+    await built.ready;
+    const npc = rigOf(built.objectsById.get('npc-r15-UpperTorso')!)!;
+    const patch = (...entries: DirtyEntry[]) =>
+      applyDirtyToScene(built.scene, built.objectsById, entries);
+    const torsoIs = (rgb: number[]) => {
+      const want = new THREE.Color().setRGB(
+        rgb[0]!, rgb[1]!, rgb[2]!, THREE.SRGBColorSpace);
+      const got = standard(npc.limb('UpperTorso')).color;
+      expect(got.r).toBeCloseTo(want.r, 6);
+      expect(got.g).toBeCloseTo(want.g, 6);
+      expect(got.b).toBeCloseTo(want.b, 6);
+    };
+    const torsoTail = (entries: DirtyEntry[]) => {
+      const entry = entries.find((e) => e.className === 'BodyColors')!;
+      const keys = (entry.changed ?? [])
+        .filter((k) => k.startsWith('TorsoColor'));
+      return { entry, tail: keys[keys.length - 1] };
+    };
+
+    const output: string[] = [];
+    const ctx = await DataModelContext.create(bundle(), 'client', {
+      hostFunctions: {}, onOutput: (e) => output.push(e.message),
+    });
+    try {
+      await ctx.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        bc:GetPropertyChangedSignal("TorsoColor"):Connect(function()
+          print("sig-brick") end)
+        bc:GetPropertyChangedSignal("TorsoColor3"):Connect(function()
+          print("sig-color3") end)
+        bc.TorsoColor3 = Color3.new(0.2, 0.4, 0.6)
+        print("off", bc.TorsoColor.Number, bc.TorsoColor3.R,
+          bc.TorsoColor3.G, bc.TorsoColor3.B)
+      `, 'bodycolors-same-off');
+      expect(output[output.length - 1]).toBe('off\t23\t0.2\t0.4\t0.6');
+      const offEntries = await ctx.drainDirty();
+      const off = torsoTail(offEntries);
+      expect(off.entry.props.BodyColors?.torso).toEqual(exact);
+      expect(off.entry.props.BodyColorsBrick?.torso).toBe(23);
+      expect(off.tail).toBe('TorsoColor3');
+      patch(...offEntries);
+      torsoIs(exact);
+
+      // Tulis ulang Color3 yang sama: pasangan BrickColor juga
+      // tidak berubah -> no-op murni (tanpa sinyal/dirty).
+      output.length = 0;
+      await ctx.run(`
+        workspace["npc-r15"].BodyColors.TorsoColor3 =
+          Color3.new(0.2, 0.4, 0.6)
+      `, 'bodycolors-same-color3-noop');
+      expect(output).toEqual([]);
+      expect((await ctx.drainDirty())
+        .find((e) => e.className === 'BodyColors')).toBeUndefined();
+      torsoIs(exact);
+
+      // BrickColor 23 yang sama adalah penulis terakhir baru:
+      // pasangan Color3 berubah ke RGB palet, sinyal pasangan
+      // lalu alias tertulis, dirty berakhir di TorsoColor.
+      await ctx.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        bc.TorsoColor = BrickColor.new(23)
+        print("same-brick", bc.TorsoColor.Number, bc.TorsoColor3.R,
+          bc.TorsoColor3.G, bc.TorsoColor3.B)
+      `, 'bodycolors-same-brick');
+      expect(output).toEqual([
+        'sig-color3', 'sig-brick',
+        `same-brick\t23\t${palette[0]}\t${palette[1]}\t${palette[2]}`,
+      ]);
+      const brickEntries = await ctx.drainDirty();
+      const brick = torsoTail(brickEntries);
+      expect(brick.entry.props.BodyColors?.torso).toEqual(palette);
+      expect(brick.entry.props.BodyColorsBrick?.torso).toBe(23);
+      expect(brick.tail).toBe('TorsoColor');
+      patch(...brickEntries);
+      torsoIs(palette);
+
+      // Sekarang kedua alias sama dan pasangan tidak berubah:
+      // no-op murni untuk keduanya.
+      output.length = 0;
+      await ctx.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        bc.TorsoColor = BrickColor.new(23)
+        bc.TorsoColor3 = Color3.fromRGB(13, 105, 172)
+      `, 'bodycolors-same-pair-noop');
+      expect(output).toEqual([]);
+      expect((await ctx.drainDirty())
+        .find((e) => e.className === 'BodyColors')).toBeUndefined();
+      torsoIs(palette);
+    } finally { ctx.destroy(); }
+
+    // Renderer murni: snapshot pasangan yang sama (Color3
+    // off-palette + BrickColor turunannya), ekor `changed`
+    // menentukan penulis terakhir.
+    patch(dirty('npc-r15-colors', 'BodyColors', 'npc-r15', {
+      BodyColors: { torso: exact as [number, number, number] },
+      BodyColorsBrick: { torso: 23 },
+    }, false, ['TorsoColor3', 'TorsoColor']));
+    torsoIs(palette);
+    patch(dirty('npc-r15-colors', 'BodyColors', 'npc-r15', {
+      BodyColors: { torso: exact as [number, number, number] },
+      BodyColorsBrick: { torso: 23 },
+    }, false, ['TorsoColor', 'TorsoColor3']));
+    torsoIs(exact);
+
+    // Replikasi server->client: urutan yang sama harus
+    // konvergen di client (BrickColor sama tidak boleh
+    // ditelan same-value check replikasi), lalu dirty client
+    // menggerakkan renderer ke RGB palet.
+    const clientOut: string[] = [];
+    const server = await DataModelContext.create(bundle(), 'server', {
+      hostFunctions: {}, onOutput: () => {},
+    });
+    const client = await DataModelContext.create(bundle(), 'client', {
+      hostFunctions: {}, onOutput: (e) => clientOut.push(e.message),
+    });
+    try {
+      await server.run(`
+        workspace["npc-r15"].BodyColors.TorsoColor3 =
+          Color3.new(0.2, 0.4, 0.6)
+      `, 'bodycolors-same-repl-off');
+      await client.applyReplication(await server.drainReplication());
+      await client.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        print("client-off", bc.TorsoColor.Number, bc.TorsoColor3.R,
+          bc.TorsoColor3.G, bc.TorsoColor3.B)
+      `, 'bodycolors-same-repl-client-off');
+      expect(clientOut).toEqual(['client-off\t23\t0.2\t0.4\t0.6']);
+      const clientOff = await client.drainDirty();
+      expect(torsoTail(clientOff).tail).toBe('TorsoColor3');
+      patch(...clientOff);
+      torsoIs(exact);
+
+      await server.run(`
+        workspace["npc-r15"].BodyColors.TorsoColor =
+          BrickColor.new(23)
+      `, 'bodycolors-same-repl-brick');
+      const repl = await server.drainReplication();
+      expect(repl).not.toBe('[]');
+      await client.applyReplication(repl);
+      clientOut.length = 0;
+      await client.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        print("client-brick", bc.TorsoColor.Number, bc.TorsoColor3.R,
+          bc.TorsoColor3.G, bc.TorsoColor3.B)
+      `, 'bodycolors-same-repl-client-brick');
+      expect(clientOut).toEqual([
+        `client-brick\t23\t${palette[0]}\t${palette[1]}\t${palette[2]}`,
+      ]);
+      const clientBrick = await client.drainDirty();
+      const clientTail = torsoTail(clientBrick);
+      expect(clientTail.entry.props.BodyColors?.torso).toEqual(palette);
+      expect(clientTail.entry.props.BodyColorsBrick?.torso).toBe(23);
+      expect(clientTail.tail).toBe('TorsoColor');
+      patch(...clientBrick);
+      torsoIs(palette);
+
+      // No-op murni di server tidak mereplikasi apa pun.
+      await server.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        bc.TorsoColor = BrickColor.new(23)
+        bc.TorsoColor3 = Color3.fromRGB(13, 105, 172)
+      `, 'bodycolors-same-repl-noop');
+      expect(await server.drainReplication()).toBe('[]');
+    } finally { server.destroy(); client.destroy(); }
+    disposeScene(built.scene);
+  });
 });

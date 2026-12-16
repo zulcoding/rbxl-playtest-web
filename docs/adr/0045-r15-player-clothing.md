@@ -81,7 +81,14 @@ WebGLRenderer, ES module.
    BrickColor saja menurunkan Color3-nya, dan replikasi
    server ke client menerapkan BrickColor sebelum Color3
    kanonisnya supaya konvergen ke warna eksak penulis terakhir
-   (Dot PR75 P2). Wajah player runtime: slot Front
+   (Dot PR75 P2). Tulis alias bernilai sama tetap penulis
+   terakhir bila pasangannya berubah — Color3 off-palette
+   memetakan ke BrickColor terdekat, menulis BrickColor yang
+   sama itu mengkanonisasi Color3 ke RGB palet (sinyal,
+   dirty, replikasi, dan renderer mengikuti); no-op hanya
+   bila alias tertulis dan pasangannya tidak berubah, di
+   jalur tulis lokal maupun apply replikasi client
+   (Dot PR75 loop2). Wajah player runtime: slot Front
    deterministik, ganti template/detach/destroy/duplikat dengan
    tekstur milik entri. Luau: RigType Character awal dari
    StarterCharacter, respawn mempertahankannya bila tidak ada

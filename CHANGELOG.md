@@ -30,8 +30,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   pasangannya, urutan `changed` dirty satu flush A/B/A dan
   B/A/B diterapkan renderer persis penulis terakhirnya tanpa
   mengubah grup lain, authored/replikasi konvergen ke warna
-  yang sama; label artefak proof mengikat shot ke file PNG dan
-  status `complete` hanya untuk asersi lulus semua (Dot PR75).
+  yang sama. Tulis alias bernilai sama tetap penulis terakhir
+  bila pasangannya berubah (Color3 off-palette yang memetakan
+  ke BrickColor yang sama, lalu BrickColor itu ditulis:
+  Color3 dikanonisasi ke RGB palet di Luau, renderer, dan
+  replikasi client); no-op hanya bila alias tertulis dan
+  pasangannya tidak berubah (Dot PR75 loop2). Label artefak
+  proof mengikat shot ke file PNG dan status `complete` hanya
+  untuk asersi lulus semua (Dot PR75).
 
 - Post-processing ringan anak `Lighting`: `ColorCorrectionEffect`,
   `BloomEffect`, `BlurEffect`, `DepthOfFieldEffect`,

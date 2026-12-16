@@ -1759,7 +1759,9 @@ local suppressDirty = 0
 -- mengkodekan urutan tulis terakhir (markDirty memindah kunci
 -- BodyColors yang ditulis ulang ke ekor) supaya drain satu
 -- flush A/B/A maupun B/A/B diterapkan renderer persis penulis
--- terakhirnya, grup lain tidak ikut berubah.
+-- terakhirnya, grup lain tidak ikut berubah. Tulis alias
+-- bernilai sama pun penulis terakhir bila pasangannya berubah
+-- (loop2); no-op hanya bila alias + pasangan tidak berubah.
 -- Satu local chunk saja (batas local Luau): palet+helper
 -- alias dibungkus IIFE, ekspor { alias, value, groups }.
 local bodyColorAliasApi = (function()
@@ -2103,7 +2105,24 @@ local function setPropertyValue(record, key, value)
 		)
 	end
 	local old = getPropertyValue(record, key)
-	if old == value then
+	-- Alias BodyColors (Dot PR75 P2 loop2): nilai kanonis
+	-- pasangan dihitung sebelum cek same-value. Tulis alias
+	-- bernilai sama tetap penulis terakhir bila pasangannya
+	-- berubah (Color3 off-palette memetakan ke BrickColor yang
+	-- sama: menulis BrickColor itu mengkanonisasi Color3 ke
+	-- RGB palet); no-op hanya bila alias tertulis DAN
+	-- pasangannya tidak berubah.
+	local aliasKey, aliasValue = nil, nil
+	if record.className == "BodyColors" then
+		aliasKey, aliasValue = bodyColorAliasApi.value(record, key, value)
+	end
+	local aliasChanged = false
+	if aliasKey ~= nil then
+		local oldAlias = getPropertyValue(record, aliasKey)
+		aliasChanged = not (type(oldAlias) == "table"
+			and typedEquals(oldAlias, aliasValue))
+	end
+	if old == value and not aliasChanged then
 		return
 	end
 	-- Position menulis CFrame.Position, rotasi dipertahankan;
@@ -2128,21 +2147,11 @@ local function setPropertyValue(record, key, value)
 		firePropertyChanged(record, "Position", record.properties.Position)
 		return
 	end
-	-- Alias BodyColors (Dot PR75 P2): pasangan *Color/*Color3
-	-- dikanonisasi dari penulis terakhir sebelum sinyal apa pun
-	-- fire, supaya pembaca sinyal melihat pasangan konsisten.
-	-- Alias ditandai dirty sebelum kunci tertulis, jadi kunci
-	-- tertulis berakhir paling ekor di `changed` grupnya.
-	local aliasKey, aliasValue = nil, nil
-	if record.className == "BodyColors" then
-		aliasKey, aliasValue = bodyColorAliasApi.value(record, key, value)
-	end
-	local aliasChanged = false
-	if aliasKey ~= nil then
-		local oldAlias = getPropertyValue(record, aliasKey)
-		aliasChanged = not (type(oldAlias) == "table"
-			and typedEquals(oldAlias, aliasValue))
-	end
+	-- Pasangan alias BodyColors dikanonisasi dari penulis
+	-- terakhir sebelum sinyal apa pun fire, supaya pembaca
+	-- sinyal melihat pasangan konsisten. Alias ditandai dirty
+	-- sebelum kunci tertulis, jadi kunci tertulis berakhir
+	-- paling ekor di `changed` grupnya.
 	record.properties[key] = value
 	if aliasKey ~= nil and aliasChanged then
 		record.properties[aliasKey] = aliasValue
@@ -5722,7 +5731,16 @@ function replicationState.apply(json)
 			or (type(old) == "table" and type(value) == "table"
 				and typedKind[old] ~= nil
 				and typedEquals(old, value))
-		if same then return end
+		-- Alias BodyColors bernilai sama diteruskan ke
+		-- setPropertyValue (Dot PR75 P2 loop2): di sana no-op
+		-- hanya bila pasangannya juga tidak berubah, jadi
+		-- BrickColor sama sesudah Color3 off-palette tetap
+		-- mengkanonisasi pasangan + berakhir di ekor `changed`
+		-- client, dan Color3 palet sesudahnya no-op murni.
+		if same and not (record.className == "BodyColors"
+			and bodyColorAliasApi.alias(key) ~= nil) then
+			return
+		end
 		-- Property di luar skema: tulis langsung + sinyal,
 		-- setPropertyValue akan Tier3.
 		if schemaFor(record.className)[key] ~= nil then
