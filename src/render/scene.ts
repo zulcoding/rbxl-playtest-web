@@ -3850,7 +3850,12 @@ export function applyDirtyToScene(
         };
         // Hanya grup yang benar-benar diubah: snapshot Luau memuat
         // default keenam grup, reparent tidak boleh menimpa grup
-        // yang tidak pernah disetel objek ini.
+        // yang tidak pernah disetel objek ini. Urutan `changed`
+        // adalah urutan penulis terakhir alias *Color/*Color3
+        // (Luau memindah kunci yang ditulis ulang ke ekor dan
+        // mengkanonisasi pasangannya, Dot PR75 P2): iterasi apa
+        // adanya, termasuk duplikat kunci, supaya A/B/A dan
+        // B/A/B satu flush berakhir di penulis terakhirnya.
         if (!entry.changed) {
           for (const prop of ['HeadColor3', 'TorsoColor3', 'LeftArmColor3',
             'RightArmColor3', 'LeftLegColor3', 'RightLegColor3']) {

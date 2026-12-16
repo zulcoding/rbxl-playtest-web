@@ -5,11 +5,16 @@
  * wajah aset lokal) di tengah, NPC R6 kiri layar (x=+4), NPC
  * R15 kanan layar (x=-4),
  * dirender Chromium headless SwiftShader kamera depan sama di
- * empat mode capture:
- *   gameplay-hud            avatar player tampil (default mode)
- *   clean-geometry          avatar player sembunyi (default mode)
- *   clean-geometry&avatar=1 override tampil
- *   gameplay-hud&avatar=0   override sembunyi
+ * enam capture berlabel (file r15-<label>.png, label yang sama
+ * di report.json shots.<label>.file):
+ *   gameplay        gameplay-hud, avatar player tampil
+ *   noFace          gameplay-hud, bundle tanpa Decal wajah
+ *   clean           clean-geometry, avatar sembunyi
+ *   cleanAvatar     clean-geometry&avatar=1 override tampil
+ *   gameplayNoAvatar gameplay-hud&avatar=0 override sembunyi
+ *   cleanLabels     clean-labels, avatar sembunyi
+ * plus toggleOff/toggleOn: avatar dimatikan/dinyalakan lagi di
+ * instance yang sama tanpa reload sesudah capture gameplay.
  * Asersi piksel: probe dada/kepala/kaki/topi player berubah
  * besar antara tampil/sembunyi, probe NPC tetap; warna shirt
  * biru, pants teal, topi merah terbaca. State capture mengikat
@@ -57,6 +62,13 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     releaseProofLock();
     process.exit(1);
   });
+}
+// Artefak shot run sebelumnya dibuang dulu: direktori --out
+// yang dipakai ulang tidak boleh menyisakan PNG berlabel lama
+// yang terbaca sebagai hasil run ini (Dot PR75 P3).
+for (const label of ['gameplay', 'noFace', 'clean', 'cleanAvatar',
+  'gameplayNoAvatar', 'cleanLabels', 'toggleOff', 'toggleOn']) {
+  await rm(join(out, `r15-${label}.png`), { force: true });
 }
 await writeFile(join(out, 'report.json'),
   `${JSON.stringify({ status: 'running' }, null, 2)}\n`);
@@ -121,6 +133,8 @@ if (!values['skip-build']) {
   } catch (err) {
     await writeFile(join(out, 'report.json'), `${JSON.stringify({
       status: 'failed', stage: 'build',
+      gitHead: headBefore, gitTrackedDirty: statusBefore !== '',
+      proofMode: 'build-failed-unverified',
       error: String(err?.message ?? err),
     }, null, 2)}\n`).catch(() => {});
     throw err;
@@ -150,6 +164,8 @@ const distFiles = (await listDist(join(root, 'dist'))).sort();
 if (distFiles.length === 0) {
   await writeFile(join(out, 'report.json'), `${JSON.stringify({
     status: 'failed', stage: 'preflight',
+    gitHead, gitTrackedDirty, sourceDigest,
+    proofMode: 'preflight-failed-unverified',
     error: 'dist kosong/tidak ada; jalankan tanpa --skip-build dulu',
   }, null, 2)}\n`).catch(() => {});
   throw new Error('dist kosong/tidak ada; jalankan tanpa --skip-build dulu');
@@ -248,6 +264,8 @@ const executable = findChromium(process.env.ROPLAY_MCP_CHROMIUM);
 if (!executable) {
   await writeFile(join(out, 'report.json'), `${JSON.stringify({
     status: 'failed', stage: 'preflight',
+    gitHead, gitTrackedDirty, proofMode, directDepsVersionMatched,
+    unverifiedReason, sourceDigest, distDigest,
     error: 'Chromium tidak ditemukan; set ROPLAY_MCP_CHROMIUM',
   }, null, 2)}\n`).catch(() => {});
   throw new Error('Chromium tidak ditemukan; set ROPLAY_MCP_CHROMIUM');
@@ -380,7 +398,7 @@ try {
       `${ANALYZE}(${JSON.stringify(`data:image/png;base64,${data}`)}, ${JSON.stringify(probes)})`);
     const state = await cdp.evaluate('window.__ROPLAY_CAPTURE__.getState()');
     shots[label] = {
-      pngSha256: sha256(png), ...stats,
+      file: `r15-${label}.png`, pngSha256: sha256(png), ...stats,
       avatarRig: state.avatarRig, playerRigType: state.playerRigType,
       captureMode: state.captureMode, avatarLayer: state.avatar,
       renderStats: state.renderStats,
@@ -404,9 +422,13 @@ try {
         const toggleState = await cdp.evaluate(
           'window.__ROPLAY_CAPTURE__.getState()');
         shots[toggleLabel] = {
+          file: `r15-${toggleLabel}.png`,
           pngSha256: sha256(togglePng), ...toggleStats,
           avatarRig: toggleState.avatarRig,
           playerRigType: toggleState.playerRigType,
+          captureMode: toggleState.captureMode,
+          avatarLayer: toggleState.avatar,
+          renderStats: toggleState.renderStats,
         };
       }
     }
@@ -426,7 +448,7 @@ try {
         && shots.cleanAvatar.avatarRig.visible === true
         && shots.gameplayNoAvatar.avatarRig.visible === false
         && shots.cleanLabels.avatarRig.visible === false,
-      `gameplay=${shots.gameplay.avatarRig.visible} clean=${shots.clean.avatarRig.visible} cleanAvatar=${shots.cleanAvatar.avatarRig.visible} gameplayNoAvatar=${shots.gameplayNoAvatar.avatarRig.visible}`],
+      `gameplay=${shots.gameplay.avatarRig.visible} clean=${shots.clean.avatarRig.visible} cleanAvatar=${shots.cleanAvatar.avatarRig.visible} gameplayNoAvatar=${shots.gameplayNoAvatar.avatarRig.visible} cleanLabels=${shots.cleanLabels.avatarRig.visible}`],
     ['piksel dada player: tampil (gameplay) jauh dari sembunyi (clean)',
       dist(rgb('gameplay', 'playerChest'), rgb('clean', 'playerChest')) > 40,
       `gameplay rgb=${fmt(rgb('gameplay', 'playerChest'))} clean rgb=${fmt(rgb('clean', 'playerChest'))}`],
@@ -500,8 +522,13 @@ try {
     passed: assertions.filter(([, pass]) => pass).length,
     total: assertions.length,
   };
+  const assertionsPassed = assertionCounts.passed === assertionCounts.total;
   const report = {
-    status: 'complete',
+    // Label artefak: run selesai tapi asersi gagal bukan
+    // 'complete' — status + assertionsPassed membedakannya
+    // dari bukti lulus tanpa membaca daftar asersi (Dot PR75 P3).
+    status: assertionsPassed ? 'complete' : 'failed-assertions',
+    assertionsPassed,
     gitHead, gitTrackedDirty, proofMode, directDepsVersionMatched,
     unverifiedReason, sourceDigest, distDigest,
     bundleSha256: sha256(fixture),
@@ -516,11 +543,14 @@ try {
   }
   console.log(`assertions ${assertionCounts.passed}/${assertionCounts.total} PASS`);
   console.log(`bench SwiftShader gameplay: ${JSON.stringify(shots.gameplay.bench)}`);
-  console.log(`HEAD ${report.gitHead}${report.gitTrackedDirty ? ' (dirty)' : ''} mode=${proofMode}${directDepsVersionMatched ? '' : ' UNVERIFIED'} artefak: ${out}`);
+  console.log(`HEAD ${report.gitHead}${report.gitTrackedDirty ? ' (dirty)' : ''} mode=${proofMode}${directDepsVersionMatched ? '' : ' UNVERIFIED'} status=${report.status} artefak: ${out}`);
   if (assertions.some(([, pass]) => !pass)) process.exitCode = 1;
 } catch (err) {
   await writeFile(join(out, 'report.json'), `${JSON.stringify({
-    status: 'failed', error: String(err?.message ?? err),
+    status: 'failed',
+    gitHead, gitTrackedDirty, proofMode, directDepsVersionMatched,
+    unverifiedReason, sourceDigest, distDigest,
+    error: String(err?.message ?? err),
   }, null, 2)}\n`).catch(() => {});
   throw err;
 } finally {

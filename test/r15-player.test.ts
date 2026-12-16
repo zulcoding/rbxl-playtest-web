@@ -1766,3 +1766,130 @@ describe('regresi review Sol ronde 31 (ADR-0045)', () => {
     rig.dispose();
   });
 });
+
+describe('regresi Dot PR75: alias BodyColors last-writer (ADR-0045)', () => {
+  it('Luau A/B/A + B/A/B satu flush: drain+renderer penulis terakhir, grup lain utuh', async () => {
+    const { load } = loader();
+    const built = buildScene(bundle(), {
+      loadDecalImage: load, loadMeshObject: meshLoader,
+    });
+    await built.ready;
+    const npc = rigOf(built.objectsById.get('npc-r15-UpperTorso')!)!;
+    const patch = (...entries: DirtyEntry[]) =>
+      applyDirtyToScene(built.scene, built.objectsById, entries);
+    const output: string[] = [];
+    const ctx = await DataModelContext.create(bundle(), 'client', {
+      hostFunctions: {}, onOutput: (e) => output.push(`${e.level}: ${e.message}`),
+    });
+    try {
+      // Flush 1 (A/B/A): Color3 hijau -> BrickColor biru ->
+      // Color3 merah eksak. Penulis terakhir Color3 harus menang
+      // di drain (urutan changed) dan renderer; grup lain yang
+      // disetel di flush sama + grup tak disentuh tetap utuh.
+      await ctx.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        bc.LeftArmColor3 = Color3.fromRGB(255, 0, 255)
+        bc.TorsoColor3 = Color3.fromRGB(0, 255, 0)
+        bc.TorsoColor = BrickColor.new(23)
+        bc.TorsoColor3 = Color3.fromRGB(255, 0, 0)
+        print("alias1", bc.TorsoColor.Number, bc.TorsoColor3.R,
+          bc.TorsoColor3.G, bc.TorsoColor3.B)
+      `, 'bodycolors-aba');
+      expect(output).toEqual(['print: alias1\t1004\t1\t0\t0']);
+      const entries1 = await ctx.drainDirty();
+      const bcEntry1 = entries1.find((e) => e.className === 'BodyColors')!;
+      expect(bcEntry1.props.BodyColors?.torso).toEqual([1, 0, 0]);
+      expect(bcEntry1.props.BodyColorsBrick?.torso).toBe(1004);
+      expect(bcEntry1.props.BodyColors?.leftArm).toEqual([1, 0, 1]);
+      const torsoKeys1 = (bcEntry1.changed ?? [])
+        .filter((k) => k.startsWith('TorsoColor'));
+      expect(torsoKeys1[torsoKeys1.length - 1]).toBe('TorsoColor3');
+      patch(...entries1);
+      expect(standard(npc.limb('UpperTorso')).color.r).toBeGreaterThan(0.9);
+      expect(standard(npc.limb('UpperTorso')).color.g).toBeLessThan(0.1);
+      expect(standard(npc.limb('LeftHand')).color.r).toBeGreaterThan(0.9);
+      expect(standard(npc.limb('LeftHand')).color.b).toBeGreaterThan(0.9);
+      // Grup tak disentuh: kaki kiri authored biru tetap.
+      expect(standard(npc.limb('LeftFoot')).color.b)
+        .toBeGreaterThan(standard(npc.limb('LeftFoot')).color.r);
+
+      // Flush 2 (B/A/B): BrickColor hijau -> Color3 biru ->
+      // BrickColor merah terang. Penulis terakhir BrickColor
+      // menang; Color3 kanonis mengikuti RGB BrickColor-nya.
+      output.length = 0;
+      await ctx.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        bc.TorsoColor = BrickColor.new(37)
+        bc.TorsoColor3 = Color3.fromRGB(0, 0, 255)
+        bc.TorsoColor = BrickColor.new(21)
+        print("alias2", bc.TorsoColor.Number, bc.TorsoColor3.R,
+          bc.TorsoColor3.G, bc.TorsoColor3.B)
+      `, 'bodycolors-bab');
+      expect(output).toEqual([
+        `print: alias2\t21\t${196 / 255}\t${40 / 255}\t${28 / 255}`,
+      ]);
+      const entries2 = await ctx.drainDirty();
+      const bcEntry2 = entries2.find((e) => e.className === 'BodyColors')!;
+      expect(bcEntry2.props.BodyColors?.torso)
+        .toEqual([196 / 255, 40 / 255, 28 / 255]);
+      expect(bcEntry2.props.BodyColorsBrick?.torso).toBe(21);
+      const torsoKeys2 = (bcEntry2.changed ?? [])
+        .filter((k) => k.startsWith('TorsoColor'));
+      expect(torsoKeys2[torsoKeys2.length - 1]).toBe('TorsoColor');
+      patch(...entries2);
+      const torso = standard(npc.limb('UpperTorso')).color;
+      expect(torso.r).toBeGreaterThan(0.5);
+      expect(torso.g).toBeLessThan(0.1);
+      expect(torso.b).toBeLessThan(0.1);
+      // Grup lain dari flush 1 + authored tetap utuh.
+      expect(standard(npc.limb('LeftHand')).color.b).toBeGreaterThan(0.9);
+      expect(standard(npc.limb('LeftFoot')).color.b)
+        .toBeGreaterThan(standard(npc.limb('LeftFoot')).color.r);
+    } finally { ctx.destroy(); }
+
+    // Renderer murni: changed A/B/A dan B/A/B (duplikat kunci)
+    // dalam satu entry — penulis terakhir yang menang.
+    patch(dirty('bc-alias', 'BodyColors', 'npc-r15', {
+      BodyColors: { torso: [0, 1, 0] }, BodyColorsBrick: { torso: 23 },
+    }, false, ['Parent', 'TorsoColor3', 'TorsoColor', 'TorsoColor3']));
+    expect(standard(npc.limb('UpperTorso')).color.g).toBeGreaterThan(0.9);
+    patch(dirty('bc-alias', 'BodyColors', 'npc-r15', {
+      BodyColors: { torso: [0, 1, 0] }, BodyColorsBrick: { torso: 23 },
+    }, false, ['TorsoColor', 'TorsoColor3', 'TorsoColor']));
+    const torsoBlue = standard(npc.limb('UpperTorso')).color;
+    expect(torsoBlue.b).toBeGreaterThan(torsoBlue.g);
+    expect(torsoBlue.g).toBeLessThan(0.5);
+    disposeScene(built.scene);
+  });
+
+  it('replikasi server->client alias konvergen ke Color3 eksak penulis terakhir', async () => {
+    const serverOut: string[] = [];
+    const clientOut: string[] = [];
+    const server = await DataModelContext.create(bundle(), 'server', {
+      hostFunctions: {}, onOutput: (e) => serverOut.push(e.message),
+    });
+    const client = await DataModelContext.create(bundle(), 'client', {
+      hostFunctions: {}, onOutput: (e) => clientOut.push(e.message),
+    });
+    try {
+      await server.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        bc.TorsoColor3 = Color3.new(1, 0, 0)
+        bc.TorsoColor = BrickColor.new(23)
+        bc.TorsoColor3 = Color3.new(0.2, 0.4, 0.6)
+      `, 'bodycolors-repl-server');
+      await client.applyReplication(await server.drainReplication());
+      await client.run(`
+        local bc = workspace["npc-r15"].BodyColors
+        print("repl", bc.TorsoColor3.R, bc.TorsoColor3.G, bc.TorsoColor3.B)
+      `, 'bodycolors-repl-client');
+      expect(clientOut).toEqual(['repl\t0.2\t0.4\t0.6']);
+      const entries = await client.drainDirty();
+      const bcEntry = entries.find((e) => e.className === 'BodyColors')!;
+      expect(bcEntry.props.BodyColors?.torso).toEqual([0.2, 0.4, 0.6]);
+      const torsoKeys = (bcEntry.changed ?? [])
+        .filter((k) => k.startsWith('TorsoColor'));
+      expect(torsoKeys[torsoKeys.length - 1]).toBe('TorsoColor3');
+    } finally { server.destroy(); client.destroy(); }
+  });
+});

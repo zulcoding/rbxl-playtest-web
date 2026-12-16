@@ -69,7 +69,19 @@ WebGLRenderer, ES module.
    per grup, dan pose; tekstur pinjaman tidak di-dispose.
    `BodyColors` runtime: create/reparent/ubah `*Color`/`*Color3`/
    Destroy diterapkan per grup ke rig pemilik, Destroy/reparent
-   revert ke warna dasar part. Wajah player runtime: slot Front
+   revert ke warna dasar part. Alias `*Color` (BrickColor) dan
+   `*Color3` satu grup adalah satu warna: penulis terakhir
+   mengkanonisasi pasangannya (BrickColor ke RGB palet subset
+   renderer, Color3 ke BrickColor terdekat palet yang sama;
+   BrickColor di luar palet subset tidak mengkanonisasi Color3),
+   urutan `changed` dirty mengkodekan urutan tulis terakhir
+   sehingga A/B/A dan B/A/B dalam satu flush diterapkan
+   renderer persis penulis terakhirnya tanpa mengubah grup
+   lain; authored Color3 menang saat hidrasi bundle, authored
+   BrickColor saja menurunkan Color3-nya, dan replikasi
+   server ke client menerapkan BrickColor sebelum Color3
+   kanonisnya supaya konvergen ke warna eksak penulis terakhir
+   (Dot PR75 P2). Wajah player runtime: slot Front
    deterministik, ganti template/detach/destroy/duplikat dengan
    tekstur milik entri. Luau: RigType Character awal dari
    StarterCharacter, respawn mempertahankannya bila tidak ada
@@ -93,12 +105,18 @@ WebGLRenderer, ES module.
   player R15 berpakaian lengkap di tengah, NPC R6 kiri layar
   (x=+4), NPC R15 kanan layar (x=−4), aset lokal yang sama dengan fixture ADR-0042.
 - `npm run proof:r15-player` (`tools/r15-player-proof.mjs`):
-  Chromium headless SwiftShader, empat mode capture kamera sama,
-  asersi piksel berlabel (player tampil/hilang per mode+override,
-  NPC tetap, warna shirt/pants/topi terbaca) + state capture +
+  Chromium headless SwiftShader, enam capture berlabel kamera
+  sama (gameplay/noFace/clean/cleanAvatar/gameplayNoAvatar/
+  cleanLabels) plus toggle avatar off/on tanpa reload, asersi
+  piksel berlabel (player tampil/hilang per mode+override, NPC
+  tetap, warna shirt/pants/topi terbaca) + state capture +
   benchmark `measureFps` SwiftShader (bukan GPU asli). Laporan
-  mengikat git HEAD + digest source/dist/fixture; tree dirty atau
-  `--skip-build` = unverified.
+  mengikat git HEAD + digest source/dist/fixture, label shot ke
+  file PNG-nya (`shots.<label>.file`), dan status artefak
+  (`complete` hanya bila semua asersi lulus, selain itu
+  `failed-assertions`/`failed` dengan label proof yang sama);
+  PNG run sebelumnya di `--out` dibuang sebelum capture; tree
+  dirty atau `--skip-build` = unverified (Dot PR75 P3).
 
 ## Batasan
 

@@ -25,7 +25,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   override `avatar=0/1` per shot) + state `avatarRig`/
   `playerRigType`. Fixture `r15-player-bundle.json` dan bukti
   piksel+benchmark SwiftShader `npm run proof:r15-player`
-  (ADR-0045).
+  (ADR-0045). Alias `BodyColors` `*Color`/`*Color3` per grup
+  penulis-terakhir-menang: tulis satu alias mengkanonisasi
+  pasangannya, urutan `changed` dirty satu flush A/B/A dan
+  B/A/B diterapkan renderer persis penulis terakhirnya tanpa
+  mengubah grup lain, authored/replikasi konvergen ke warna
+  yang sama; label artefak proof mengikat shot ke file PNG dan
+  status `complete` hanya untuk asersi lulus semua (Dot PR75).
 
 - Post-processing ringan anak `Lighting`: `ColorCorrectionEffect`,
   `BloomEffect`, `BlurEffect`, `DepthOfFieldEffect`,

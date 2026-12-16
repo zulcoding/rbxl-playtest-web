@@ -241,8 +241,9 @@ local SERVER_ONLY_SERVICES = { ServerScriptService = true, ServerStorage = true 
 
 local typedKind = setmetatable({}, { __mode = "k" })
 local typedData = setmetatable({}, { __mode = "k" })
-local enumCache = {}
-local enumTypeCache = {}
+-- Cache EnumType menumpang enumCache.types: chunk ini di batas
+-- local Luau (200), local baru harus menukar satu local lama.
+local enumCache = { types = {} }
 
 -- Subset Enum yang divalidasi saat diakses lewat Enum.* (T08).
 -- Nilai bundle hasil decode tetap lolos apa adanya (exporter sumber
@@ -743,7 +744,7 @@ TYPED_METHODS.CFrame = {
 
 local enumItem -- forward
 local function enumTypeProxy(enumName)
-	local cached = enumTypeCache[enumName]
+	local cached = enumCache.types[enumName]
 	if cached ~= nil then return cached end
 	local proxy = setmetatable({}, {
 		__index = function(_, itemName)
@@ -761,7 +762,7 @@ local function enumTypeProxy(enumName)
 		__tostring = function() return `Enum.{enumName}` end,
 		__metatable = "The metatable is locked",
 	})
-	enumTypeCache[enumName] = proxy
+	enumCache.types[enumName] = proxy
 	return proxy
 end
 
@@ -1749,6 +1750,117 @@ local mouseButtonsDown = {}
 local mousePosition = { x = 0, y = 0 }
 local dirtyOrder = {}
 local suppressDirty = 0
+-- Alias BodyColors per grup (Dot PR75 P2): *Color (BrickColor)
+-- dan *Color3 (Color3) adalah dua nama satu warna grup.
+-- Penulis terakhir menang: tulis satu alias mengkanonisasi
+-- pasangannya (BrickColor -> RGB palet, Color3 -> BrickColor
+-- terdekat palet subset yang sama dengan BRICK_COLORS renderer
+-- di src/render/materials.ts), dan urutan `changed` dirty
+-- mengkodekan urutan tulis terakhir (markDirty memindah kunci
+-- BodyColors yang ditulis ulang ke ekor) supaya drain satu
+-- flush A/B/A maupun B/A/B diterapkan renderer persis penulis
+-- terakhirnya, grup lain tidak ikut berubah.
+-- Satu local chunk saja (batas local Luau): palet+helper
+-- alias dibungkus IIFE, ekspor { alias, value, groups }.
+local bodyColorAliasApi = (function()
+	local GROUPS = {
+		Head = true, Torso = true, LeftArm = true, RightArm = true,
+		LeftLeg = true, RightLeg = true,
+	}
+	-- { number, r, g, b } sRGB 0-255, urut number (tie terdekat
+	-- deterministik: number terkecil; RGB persis milik BrickColor
+	-- lama dipertahankan supaya duplikat RGB 154/217 tidak bergeser).
+	local RGB = {
+		{ 1, 242, 243, 243 }, { 5, 215, 197, 153 },
+		{ 9, 232, 186, 200 }, { 11, 128, 187, 219 },
+		{ 18, 204, 142, 105 }, { 21, 196, 40, 28 },
+		{ 23, 13, 105, 172 }, { 24, 245, 205, 48 },
+		{ 26, 27, 42, 53 }, { 28, 40, 127, 71 },
+		{ 37, 75, 151, 75 }, { 38, 160, 95, 53 },
+		{ 45, 180, 210, 228 }, { 101, 218, 134, 122 },
+		{ 102, 110, 153, 201 }, { 104, 107, 50, 124 },
+		{ 105, 226, 155, 64 }, { 106, 218, 133, 65 },
+		{ 107, 0, 143, 156 }, { 119, 164, 189, 71 },
+		{ 125, 234, 184, 146 }, { 141, 39, 70, 44 },
+		{ 151, 120, 144, 130 }, { 153, 149, 121, 119 },
+		{ 154, 124, 92, 70 }, { 192, 105, 64, 40 },
+		{ 194, 163, 162, 165 }, { 199, 99, 95, 98 },
+		{ 208, 229, 228, 223 }, { 217, 124, 92, 70 },
+		{ 226, 253, 234, 168 }, { 1001, 248, 248, 248 },
+		{ 1002, 205, 205, 205 }, { 1003, 17, 17, 17 },
+		{ 1004, 255, 0, 0 }, { 1005, 170, 85, 0 },
+		{ 1006, 170, 0, 170 }, { 1010, 0, 32, 96 },
+		{ 1011, 0, 255, 0 }, { 1012, 170, 102, 0 },
+		{ 1013, 255, 204, 102 }, { 1014, 204, 204, 204 },
+		{ 1015, 0, 255, 255 }, { 1016, 255, 0, 255 },
+		{ 1017, 255, 255, 0 },
+	}
+	local byNumber = {}
+	for _, entry in RGB do
+		byNumber[entry[1]] = entry
+	end
+	local function alias(key)
+		if type(key) ~= "string" then return nil end
+		local group = string.match(key, "^(%a+)Color3$")
+		if group ~= nil and GROUPS[group] then
+			return group, true
+		end
+		group = string.match(key, "^(%a+)Color$")
+		if group ~= nil and GROUPS[group] then
+			return group, false
+		end
+		return nil
+	end
+	local function nearest(r, g, b, keepNumber)
+		local keep = keepNumber ~= nil
+			and byNumber[keepNumber] or nil
+		if keep ~= nil and r == keep[2] / 255 and g == keep[3] / 255
+			and b == keep[4] / 255 then
+			return keepNumber
+		end
+		local bestNumber, bestDist = nil, math.huge
+		for _, entry in RGB do
+			local dr = r - entry[2] / 255
+			local dg = g - entry[3] / 255
+			local db = b - entry[4] / 255
+			local dist = dr * dr + dg * dg + db * db
+			if dist < bestDist then
+				bestDist = dist
+				bestNumber = entry[1]
+			end
+		end
+		return bestNumber
+	end
+	-- Nilai kanonis pasangan alias untuk tulis `key` = `value` pada
+	-- BodyColors; nil bila bukan alias atau BrickColor di luar
+	-- palet subset (renderer juga tidak mengenal RGB-nya).
+	local function value(record, key, val)
+		local group, isColor3 = alias(key)
+		if group == nil then return nil end
+		local data = typedData[val]
+		if data == nil then return nil end
+		if isColor3 then
+			local stored = record.properties[group .. "Color"]
+			local keepNumber = stored ~= nil and typedData[stored] ~= nil
+				and typedData[stored].number or nil
+			if keepNumber == nil then
+				local spec = schemaFor("BodyColors")[group .. "Color"]
+				if spec ~= nil and type(spec.default) == "table" then
+					keepNumber = spec.default.value
+				end
+			end
+			return group .. "Color", makeTyped("BrickColor", {
+				number = nearest(data.r, data.g, data.b, keepNumber),
+			})
+		end
+		local rgb = byNumber[data.number]
+		if rgb == nil then return nil end
+		return group .. "Color3", makeTyped("Color3", {
+			r = rgb[2] / 255, g = rgb[3] / 255, b = rgb[4] / 255,
+		})
+	end
+	return { alias = alias, value = value, groups = GROUPS }
+end)()
 -- Antrean Humanoid:MoveTo (T10): script hanya mencatat niat;
 -- host bridge yang mensimulasikan gerak AABB (NPC) / controller
 -- (player) dan mem-fire MoveToFinished. Satu request per Humanoid:
@@ -1881,6 +1993,18 @@ local function markDirty(record, key)
 	if key ~= nil and not flags.changedSet[key] then
 		flags.changedSet[key] = true
 		table.insert(flags.changed, key)
+	elseif key ~= nil and record.className == "BodyColors"
+		and bodyColorAliasApi.alias(key) ~= nil then
+		-- Tulis ulang alias BodyColors dalam satu flush: pindah
+		-- ke ekor supaya urutan `changed` = urutan penulis
+		-- terakhir (A/B/A tidak terbaca B menang oleh renderer).
+		for i, changedKey in flags.changed do
+			if changedKey == key then
+				table.remove(flags.changed, i)
+				break
+			end
+		end
+		table.insert(flags.changed, key)
 	end
 	if key == "Position" or key == "CFrame" then
 		flags.positionChanged = true
@@ -2004,7 +2128,28 @@ local function setPropertyValue(record, key, value)
 		firePropertyChanged(record, "Position", record.properties.Position)
 		return
 	end
+	-- Alias BodyColors (Dot PR75 P2): pasangan *Color/*Color3
+	-- dikanonisasi dari penulis terakhir sebelum sinyal apa pun
+	-- fire, supaya pembaca sinyal melihat pasangan konsisten.
+	-- Alias ditandai dirty sebelum kunci tertulis, jadi kunci
+	-- tertulis berakhir paling ekor di `changed` grupnya.
+	local aliasKey, aliasValue = nil, nil
+	if record.className == "BodyColors" then
+		aliasKey, aliasValue = bodyColorAliasApi.value(record, key, value)
+	end
+	local aliasChanged = false
+	if aliasKey ~= nil then
+		local oldAlias = getPropertyValue(record, aliasKey)
+		aliasChanged = not (type(oldAlias) == "table"
+			and typedEquals(oldAlias, aliasValue))
+	end
 	record.properties[key] = value
+	if aliasKey ~= nil and aliasChanged then
+		record.properties[aliasKey] = aliasValue
+		markDirty(record, aliasKey)
+		replicationState.mark(record, "prop", aliasKey)
+		firePropertyChanged(record, aliasKey, aliasValue)
+	end
 	markDirty(record, key)
 	replicationState.mark(record, "prop", key)
 	firePropertyChanged(record, key, value)
@@ -4743,6 +4888,30 @@ for _, instance in BUNDLE.instances do
 			record.properties[key] = decodeTyped(value)
 		end
 	end
+	if instance.className == "BodyColors" then
+		-- Kanonisasi alias authored (Dot PR75 P2): Color3 yang
+		-- ada menang (kanonis exporter/renderer), BrickColor
+		-- diturunkan darinya; hanya BrickColor -> Color3 dari
+		-- RGB palet. Tanpa ini baca alias pasangan authored
+		-- mengembalikan default basi, bukan warna authored.
+		for group in bodyColorAliasApi.groups do
+			local color3 = record.properties[group .. "Color3"]
+			local brick = record.properties[group .. "Color"]
+			if color3 ~= nil then
+				local aliasKey, aliasValue = bodyColorAliasApi.value(
+					record, group .. "Color3", color3)
+				if aliasKey ~= nil then
+					record.properties[aliasKey] = aliasValue
+				end
+			elseif brick ~= nil then
+				local aliasKey, aliasValue = bodyColorAliasApi.value(
+					record, group .. "Color", brick)
+				if aliasKey ~= nil then
+					record.properties[aliasKey] = aliasValue
+				end
+			end
+		end
+	end
 	if instance.attributes ~= nil then
 		for key, value in instance.attributes do
 			record.attributes[key] = decodeTyped(value)
@@ -5587,7 +5756,28 @@ function replicationState.apply(json)
 						firePropertyChanged(record, "Name", entry.name)
 					end
 				end
-				for key, encoded in entry.props or {} do
+				-- Alias BodyColors: BrickColor diterapkan sebelum
+				-- Color3 kanonisnya (urutan pairs tak tentu; terbalik
+				-- akan mengkanonisasi Color3 eksak jadi RGB BrickColor
+				-- terdekat dan menggeser warna penulis terakhir).
+				local propKeys = {}
+				for key in entry.props or {} do
+					table.insert(propKeys, key)
+				end
+				if record.className == "BodyColors" then
+					local function aliasRank(key)
+						local group, isColor3 = bodyColorAliasApi.alias(key)
+						if group == nil then return 1 end
+						return isColor3 and 2 or 0
+					end
+					table.sort(propKeys, function(a, b)
+						local ra, rb = aliasRank(a), aliasRank(b)
+						if ra ~= rb then return ra < rb end
+						return a < b
+					end)
+				end
+				for _, key in propKeys do
+					local encoded = entry.props[key]
 					local value, unresolved = decodeValue(encoded)
 					local pKey = pendingKey(record, "prop", key)
 					if unresolved and type(encoded) == "table"
