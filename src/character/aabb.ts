@@ -491,13 +491,21 @@ export function terrainHeightAt(
   const h01 = cell(x0, z1);
   const h11 = cell(x1, z1);
   // Pilih segitiga dulu: sudut ragged yang tidak dipakai
-  // segitiga terpilih tidak membatalkan interpolasi valid.
+  // segitiga terpilih tidak membatalkan interpolasi valid;
+  // vertex berbobot nol (tepat di diagonal/tepi) juga tidak
+  // perlu support (review Sol loop3).
   if (tx + tz <= 1) {
-    if (h00 === null || h10 === null || h01 === null) return nearest;
-    return h00 + tx * (h10 - h00) + tz * (h01 - h00);
+    if ((h00 === null && tx + tz < 1)
+      || (h10 === null && tx > 0)
+      || (h01 === null && tz > 0)) return nearest;
+    return (h00 ?? 0) + tx * ((h10 ?? h00 ?? 0) - (h00 ?? 0))
+      + tz * ((h01 ?? h00 ?? 0) - (h00 ?? 0));
   }
-  if (h11 === null || h01 === null || h10 === null) return nearest;
-  return h11 + (1 - tx) * (h01 - h11) + (1 - tz) * (h10 - h11);
+  if ((h11 === null && tx + tz > 1)
+    || (h01 === null && tx < 1)
+    || (h10 === null && tz < 1)) return nearest;
+  return (h11 ?? 0) + (1 - tx) * ((h01 ?? h11 ?? 0) - (h11 ?? 0))
+    + (1 - tz) * ((h10 ?? h11 ?? 0) - (h11 ?? 0));
 }
 
 /**

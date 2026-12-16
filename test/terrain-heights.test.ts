@@ -311,8 +311,10 @@ describe('slice10 terrain heights: regresi review Sol', () => {
       },
     });
     const c = new CharacterController(bundle);
-    expect(c.spawn.position.x).toBe(24);
-    expect(c.spawn.position.z).toBe(24);
+    expect(c.spawn.position.x).toBeGreaterThan(21);
+    expect(c.spawn.position.x).toBeLessThan(27);
+    expect(c.spawn.position.z).toBeGreaterThan(21);
+    expect(c.spawn.position.z).toBeLessThan(27);
     run(c, IDLE_INPUT, 240);
     expect(c.respawnCount).toBe(0);
     expect(c.grounded).toBe(true);
@@ -328,6 +330,51 @@ describe('slice10 terrain heights: regresi review Sol', () => {
     };
     const terrain = terrainFromBundle(bundle)!;
     expect(terrainHeightAt(terrain, 1, 1)).toBeCloseTo(8);
+  });
+
+  it('diagonal bersama: vertex berbobot nol tanpa support tidak jatuh ke nearest', () => {
+    const bundle = terrainBundle();
+    bundle.terrainProxy = {
+      cellSize: 4,
+      bounds: { min: [0, 0, 0], max: [4, 24, 4] },
+      heights: [[0, 16], [0, 24]],
+      materials: [['Air', 'Grass'], ['Grass', 'Grass']],
+      solidMask: [[false, true], [true, true]],
+    };
+    const terrain = terrainFromBundle(bundle)!;
+    expect(terrainHeightAt(terrain, 3, 1)).toBeCloseTo(12);
+  });
+
+  it('fallback mempertahankan titik awal yang sudah ditopang collider', () => {
+    const bundle = terrainBundle();
+    bundle.instances = bundle.instances
+      .filter((i) => i.className !== 'SpawnLocation');
+    bundle.terrainProxy = null;
+    const platform = (id: string, cx: number, w: number) => ({
+      id, className: 'Part', name: id, parentId: 'game/workspace',
+      properties: {
+        Size: { $type: 'Vector3', value: [w, 1, 6] },
+        CFrame: {
+          $type: 'CFrame',
+          value: {
+            position: [cx, 0, 0],
+            rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+          },
+        },
+        Anchored: true,
+      },
+    });
+    // Bbox gabungan x -100..100, pusat 0 sudah di platform lebar.
+    bundle.instances.push(
+      platform('game/workspace/wide', -47.5, 105),
+      platform('game/workspace/small', 9, 2),
+      platform('game/workspace/far', 99.5, 1),
+    );
+    const c = new CharacterController(bundle);
+    expect(c.spawn.position.x).toBeCloseTo(0);
+    run(c, IDLE_INPUT, 240);
+    expect(c.respawnCount).toBe(0);
+    expect(c.grounded).toBe(true);
   });
 
   it('spawn terangkat terrain tidak masuk platform di atasnya', () => {

@@ -149,21 +149,38 @@ export function findSpawn(
     // void): darat di permukaan collider terdekat pusat bbox,
     // bukan pusat bbox di luar platform (review Sol loop2).
     if (!terrainSupport && colliders.length > 0) {
-      let bestCollider: Collider | null = null;
-      let bestDist = Infinity;
-      for (const collider of colliders) {
-        if (!collider.canCollide) continue;
-        const cx = (collider.box.min.x + collider.box.max.x) / 2;
-        const cz = (collider.box.min.z + collider.box.max.z) / 2;
-        const dist = (cx - spawnX) ** 2 + (cz - spawnZ) ** 2;
-        if (dist < bestDist) {
-          bestDist = dist;
-          bestCollider = collider;
+      // Titik awal yang sudah ditopang collider dipertahankan;
+      // selain itu titik footprint collider terdekat ke titik
+      // awal, bukan pusat collider (review Sol loop3).
+      const supportedAtStart = colliders.some((collider) =>
+        collider.canCollide
+        && spawnX >= collider.box.min.x && spawnX <= collider.box.max.x
+        && spawnZ >= collider.box.min.z && spawnZ <= collider.box.max.z);
+      if (!supportedAtStart) {
+        let bestPoint: { x: number; z: number } | null = null;
+        let bestDist = Infinity;
+        for (const collider of colliders) {
+          if (!collider.canCollide) continue;
+          // Inset half avatar bila footprint cukup lebar,
+          // supaya tidak mendarat persis di tepi platform.
+          const insetX = Math.min(AVATAR_HALF.x,
+            (collider.box.max.x - collider.box.min.x) / 2);
+          const insetZ = Math.min(AVATAR_HALF.z,
+            (collider.box.max.z - collider.box.min.z) / 2);
+          const px = Math.min(collider.box.max.x - insetX,
+            Math.max(collider.box.min.x + insetX, spawnX));
+          const pz = Math.min(collider.box.max.z - insetZ,
+            Math.max(collider.box.min.z + insetZ, spawnZ));
+          const dist = (px - spawnX) ** 2 + (pz - spawnZ) ** 2;
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestPoint = { x: px, z: pz };
+          }
         }
-      }
-      if (bestCollider) {
-        spawnX = (bestCollider.box.min.x + bestCollider.box.max.x) / 2;
-        spawnZ = (bestCollider.box.min.z + bestCollider.box.max.z) / 2;
+        if (bestPoint) {
+          spawnX = bestPoint.x;
+          spawnZ = bestPoint.z;
+        }
       }
     }
     return {
