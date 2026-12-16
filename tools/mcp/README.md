@@ -54,6 +54,12 @@ bundle server sehat — load mencoba lokal dulu (file eksplisit
 menang atas `--bundle-dir` place sama, dir jadi fallback),
 lalu fallback remote dalam deadline yang sama; bundle lokal
 valid tetap menang atas remote tanpa health discovery.
+Basename file eksplisit adalah alias place kanonik
+`meta.gameName` (terdaftar sebagai `aliases` + `bundleId` di
+`list_places`): `get_context` menerima kedua identitas,
+tetapi entri berbeda bernama persis alias itu di
+`--bundle-dir`/bundle server dipertahankan sebagai place
+sendiri dan nama persis menang atas alias.
 
 Warm tab per place (TTL 15 menit), lock per place,
 deviceScaleFactor=1, shadow off default. Chromium dicari dari

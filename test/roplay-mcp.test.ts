@@ -1756,6 +1756,12 @@ describe('RoPlay MCP discovery vs validasi lokal (Dot PR74 P2)', () => {
     meta: { gameName: 'Demo', exporterVersion },
     instances: [], scripts: [], assets: [], warnings: [],
   });
+  const namedJson = (gameName: string, exporterVersion: string) =>
+    JSON.stringify({
+      schemaVersion: 1,
+      meta: { gameName, exporterVersion },
+      instances: [], scripts: [], assets: [], warnings: [],
+    });
   const BROKEN = '{"schemaVersion":1,"inst';
   type Kind = 'bundle-file' | 'bundle-dir';
   // Parameterized: sumber lokal eksplisit file DAN bundle-dir
@@ -1923,5 +1929,128 @@ describe('RoPlay MCP discovery vs validasi lokal (Dot PR74 P2)', () => {
       .toBe(ctxDir.structuredContent.bundleId);
     expect(counters.health).toBe(0);
     expect(counters.bundle).toBe(0);
+  });
+
+  // Dot PR74 loop2 P2: basename file eksplisit "City" adalah
+  // alias place kanonik gameName "Harbor"; entri berbeda
+  // bernama persis "City" tidak boleh tertelan alias itu.
+  function aliasService(options: Record<string, unknown> = {}) {
+    const root = mkdtempSync(join(tmpdir(), 'roplay-mcp-alias-'));
+    roots.push(root);
+    writeFileSync(
+      join(root, 'City.json'), namedJson('Harbor', 'file-harbor'));
+    const svc = new RoPlayMcpService({
+      bundleFile: join(root, 'City.json'),
+      staticDir: '/tmp',
+      outputDir: '/tmp/roplay-mcp-test-out',
+      captureTimeoutMs: 5_000,
+      ...options,
+    } as never);
+    services.push(svc);
+    return { svc, root };
+  }
+
+  it('alias basename!=gameName: list + get_context dua identitas', async () => {
+    const { svc } = aliasService();
+    const listed = await svc.callTool('list_places', {});
+    const places = listed.structuredContent.places as Array<
+      Record<string, unknown>>;
+    expect(places).toHaveLength(1);
+    expect(places[0]!.place).toBe('Harbor');
+    expect(places[0]!.aliases).toEqual(['City']);
+    expect(places[0]!.bundleId).toMatch(/^[a-f0-9]{64}$/);
+    expect(places[0]!.error).toBeNull();
+    const byCanonical = await svc.callTool(
+      'get_context', { place: 'Harbor' });
+    const byAlias = await svc.callTool('get_context', { place: 'City' });
+    expect(byAlias.structuredContent.place).toBe('Harbor');
+    expect(byAlias.structuredContent.requestedPlace).toBe('City');
+    expect(byAlias.structuredContent.bundleId)
+      .toBe(byCanonical.structuredContent.bundleId);
+    expect(byAlias.structuredContent.bundleId).toBe(places[0]!.bundleId);
+  });
+
+  it('entri bundle-dir City berbeda tidak tertelan alias Harbor', async () => {
+    const { root } = aliasService();
+    const dir = join(root, 'bundles');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'City.json'), namedJson('City', 'dir-city'));
+    const withDir = new RoPlayMcpService({
+      bundleFile: join(root, 'City.json'),
+      bundleDir: dir,
+      staticDir: '/tmp',
+      outputDir: '/tmp/roplay-mcp-test-out',
+      captureTimeoutMs: 5_000,
+    } as never);
+    services.push(withDir);
+    const listed = await withDir.callTool('list_places', {});
+    const places = listed.structuredContent.places as Array<
+      Record<string, unknown>>;
+    expect(places.map((p) => p.place).sort()).toEqual(['City', 'Harbor']);
+    const city = places.find((p) => p.place === 'City')!;
+    const harbor = places.find((p) => p.place === 'Harbor')!;
+    expect(city.source).toBe('bundle-dir');
+    expect(harbor.source).toBe('bundle-file');
+    expect(city.bundleId).toMatch(/^[a-f0-9]{64}$/);
+    expect(harbor.bundleId).toMatch(/^[a-f0-9]{64}$/);
+    expect(city.bundleId).not.toBe(harbor.bundleId);
+    // Nama persis menang atas alias: City = entri dir berbeda.
+    const ctxCity = await withDir.callTool(
+      'get_context', { place: 'City' });
+    expect(ctxCity.structuredContent.place).toBe('City');
+    expect(ctxCity.structuredContent.bundleId).toBe(city.bundleId);
+    const ctxHarbor = await withDir.callTool(
+      'get_context', { place: 'Harbor' });
+    expect(ctxHarbor.structuredContent.bundleId).toBe(harbor.bundleId);
+  });
+
+  it('entri remote City berbeda tidak tertelan alias Harbor', async () => {
+    let health = 0;
+    let bundle = 0;
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('/api/health')) {
+        health++;
+        return Promise.resolve(new Response(
+          JSON.stringify({ ok: true, places: ['City'] }),
+          { status: 200 }));
+      }
+      bundle++;
+      return Promise.resolve(new Response(
+        namedJson('City', 'remote-city'), {
+          status: 200, headers: { 'x-bundle-id': 'remote-city' },
+        }));
+    }) as never;
+    const { svc } = aliasService({
+      serverUrl: 'http://bundle-server.invalid',
+    });
+    const listed = await svc.callTool('list_places', {});
+    const places = listed.structuredContent.places as Array<
+      Record<string, unknown>>;
+    expect(places.map((p) => p.place).sort()).toEqual(['City', 'Harbor']);
+    const city = places.find((p) => p.place === 'City')!;
+    const harbor = places.find((p) => p.place === 'Harbor')!;
+    expect(city.source).toBe('bundle-server');
+    expect(city.bundleId).toBe('remote-city');
+    expect(harbor.bundleId).toMatch(/^[a-f0-9]{64}$/);
+    const ctxCity = await svc.callTool('get_context', { place: 'City' });
+    expect(ctxCity.structuredContent.place).toBe('City');
+    expect(ctxCity.structuredContent.bundleId).toBe('remote-city');
+    const ctxHarbor = await svc.callTool(
+      'get_context', { place: 'Harbor' });
+    expect(ctxHarbor.structuredContent.bundleId).toBe(harbor.bundleId);
+    expect(health).toBeGreaterThanOrEqual(1);
+    expect(bundle).toBeGreaterThanOrEqual(1);
+  });
+
+  it('alias lokal valid tetap dilayani saat health remote hang', async () => {
+    globalThis.fetch = (() => new Promise(() => {})) as never;
+    const { svc } = aliasService({
+      serverUrl: 'http://bundle-server.invalid',
+      captureTimeoutMs: 300,
+    });
+    const ctx = await svc.callTool('get_context', { place: 'City' });
+    expect(ctx.structuredContent.place).toBe('Harbor');
+    expect(ctx.structuredContent.requestedPlace).toBe('City');
+    expect(ctx.structuredContent.bundleId).toMatch(/^[a-f0-9]{64}$/);
   });
 });

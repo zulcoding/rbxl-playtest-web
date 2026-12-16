@@ -224,6 +224,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   yang byte-nya persis di-hash sebagai fingerprint, jadi
   source hidup berubah di tengah build (termasuk A->B->A)
   tidak menghasilkan bundle berfingerprint revisi lain.
+  Fix Dot PR74 loop2: alias basename `--bundle-file`
+  (mis. `City.json` dengan `meta.gameName` `Harbor`) tidak
+  lagi menelan entri berbeda bernama persis alias itu di
+  `--bundle-dir`/bundle server — keduanya dipertahankan
+  sebagai place sendiri dengan `bundleId` masing-masing di
+  `list_places`; resolusi eksplisit nama persis menang,
+  alias hanya menyelesaikan ke place kanonik bila tidak ada
+  entri berbeda bernama itu, dan `get_context` kedua
+  identitas mengembalikan `bundleId` yang sama.
 - G3 screenshot dilabeli bukti pendukung, gate-nya telemetry
   (Dot PR#57 loop3): judge tidak OCR piksel stamp, mismatch visual
   PNG tidak diklaim terverifikasi mesin.

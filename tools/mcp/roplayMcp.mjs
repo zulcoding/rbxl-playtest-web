@@ -1567,7 +1567,15 @@ export class RoPlayMcpService {
         }
       }
       if (bundleFileEntry) {
+        // Dua identitas bundle-file: place kanonik meta.gameName
+        // dan alias basename file. Alias hanya resolusi
+        // eksplisit bila tidak ada entri berbeda yang memiliki
+        // nama itu persis (Dot PR74 loop2 P2: entri "City"
+        // berbeda tidak boleh tertelan alias file "City.json"
+        // yang gameName-nya "Harbor").
         bundleFileEntry.fileAlias = bundleFileAlias;
+        bundleFileEntry.aliases = bundleFileAlias !== bundleFileEntry.place
+          && PLACE_RE.test(bundleFileAlias) ? [bundleFileAlias] : [];
         places.set(bundleFileEntry.place, bundleFileEntry);
       }
     }
@@ -1590,12 +1598,12 @@ export class RoPlayMcpService {
             }
             continue;
           }
-          if (bundleFileEntry && place === bundleFileAlias) {
-            // Nama file eksplisit adalah alias place kanoniknya
-            // (gameName bisa beda): jangan buat place duplikat.
-            bundleFileEntry.dirFallbackPlace = place;
-            continue;
-          }
+          // Nama sama dengan alias basename file eksplisit
+          // tetapi beda dari place kanoniknya adalah entri
+          // BERBEDA, bukan fallback/duplikat: pertahankan
+          // sebagai place bundle-dir sendiri (Dot PR74 loop2).
+          // Fallback dir hanya untuk nama kanonik yang sama
+          // (cabang existing di atas).
           places.set(place, { place, source: 'bundle-dir' });
         }
       }
@@ -1663,14 +1671,15 @@ export class RoPlayMcpService {
         // capture{place} tidak boleh membaca revisi berbeda
         // (Sol loop5 P2). Remote hanya menggantikan
         // source-only / mengisi place yang belum ada lokal.
-        const existing = places.get(place)
-          ?? [...places.values()].find(
-            (entry) => entry.fileAlias === place);
+        // Hanya nama kanonik persis yang berarti place sama.
+        // Remote bernama sama dengan alias basename file
+        // eksplisit adalah entri berbeda dan dipertahankan
+        // sebagai place bundle-server sendiri, bukan tertelan
+        // sebagai fallback alias (Dot PR74 loop2 P2).
+        const existing = places.get(place);
         if (existing && existing.source !== 'source-only') {
           // Ingat ketersediaan remote untuk fallback lokal
-          // rusak tanpa health kedua (Sol loop7 P2). Remote
-          // bisa terdaftar atas nama file eksplisit (alias)
-          // walau place kanonik lokal adalah gameName.
+          // rusak tanpa health kedua (Sol loop7 P2).
           existing.remoteAvailable = true;
           existing.remotePlace = place;
           continue;
@@ -1921,9 +1930,35 @@ export class RoPlayMcpService {
       || place.includes('..')) {
       throw new McpToolError('place tidak valid');
     }
-    const places = prefetchedPlaces ?? await this.configuredPlaces(
-      deadline, { wantedPlace: place });
-    const found = places.find((p) => p.place === place);
+    let places = prefetchedPlaces;
+    if (!places) {
+      try {
+        places = await this.configuredPlaces(
+          deadline, { wantedPlace: place });
+      } catch (error) {
+        // Discovery remote hang: identitas lokal persis/alias
+        // yang usable tetap dilayani dari enumerasi lokal
+        // (alias wajib discovery dulu supaya entri remote
+        // berbeda bernama sama tidak tertelan; hang tidak
+        // boleh me-wedge alias lokal valid). Tanpa identitas
+        // lokal usable, timeout asli diteruskan.
+        if (!error?.serverTimeout) throw error;
+        const local = await this.configuredPlaces(
+          deadline, { localOnly: true });
+        const usable = local.find((p) => p.place === place)
+          ?? local.find((p) => p.aliases?.includes(place));
+        if (!usable || usable.source === 'source-only'
+          || (usable.localInvalid && !usable.dirFallbackPlace)) {
+          throw error;
+        }
+        places = local;
+      }
+    }
+    // Resolusi eksplisit: nama persis menang; alias basename
+    // bundle-file hanya bila tidak ada entri berbeda yang
+    // memiliki nama itu (Dot PR74 loop2 P2).
+    const found = places.find((p) => p.place === place)
+      ?? places.find((p) => p.aliases?.includes(place));
     if (!found) {
       throw new McpToolError(
         `place '${place}' tidak dikonfigurasi; tersedia: ${
@@ -1952,18 +1987,17 @@ export class RoPlayMcpService {
           });
           const remotePlaces = Array.isArray(health?.places)
             ? health.places : [];
-          // Remote bisa terdaftar atas alias nama file
-          // eksplisit, bukan place kanonik gameName lokal.
-          const remotePlace = remotePlaces.includes(place)
-            ? place
-            : (found.fileAlias && remotePlaces.includes(found.fileAlias)
-              ? found.fileAlias : null);
+          // Fallback remote hanya nama kanonik persis; remote
+          // bernama alias basename adalah entri berbeda,
+          // bukan revisi place ini (Dot PR74 loop2 P2).
+          const remotePlace = remotePlaces.includes(found.place)
+            ? found.place : null;
           if (!remotePlace) throw localError;
           found.remotePlace = remotePlace;
         }
         try {
           return await this.loadServerPlace(
-            found.remotePlace ?? place, deadline);
+            found.remotePlace ?? found.place, deadline);
         } catch (remoteError) {
           if (remoteError?.serverTimeout) throw remoteError;
           throw new McpToolError(
@@ -2247,6 +2281,7 @@ export class RoPlayMcpService {
         const out = [];
         for (const entry of places) {
           let summary = null;
+          let bundleId = null;
           let presets = [];
           let error = null;
           try {
@@ -2254,6 +2289,7 @@ export class RoPlayMcpService {
               entry.place,
               Date.now() + this.options.captureTimeoutMs,
               places);
+            bundleId = record.bundleId;
             summary = bundleSummary(record.bundle, record.hash);
             if (args.includePresets !== false) {
               presets = cameraPresets(record.bundle).slice(0, 12);
@@ -2261,6 +2297,7 @@ export class RoPlayMcpService {
           } catch (e) { error = e.message; }
           out.push({
             ...entry, warm: warm.has(entry.place),
+            bundleId,
             bundleHash: summary?.bundleHash ?? null,
             instanceCount: summary?.instanceCount ?? null,
             scriptCount: summary?.scriptCount ?? null,
