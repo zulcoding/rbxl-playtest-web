@@ -75,6 +75,8 @@ local CLASS_PARENT = {
 	Configuration = "Instance",
 	Tool = "Instance",
 	Accessory = "Instance",
+	Clothing = "Instance", Shirt = "Clothing", Pants = "Clothing",
+	ShirtGraphic = "Instance", BodyColors = "Instance",
 	Humanoid = "Instance",
 	Player = "Instance",
 	Camera = "Instance",
@@ -185,7 +187,8 @@ local CREATABLE = {}
 for _, name in {
 	"Part", "WedgePart", "CornerWedgePart", "TrussPart", "SpawnLocation",
 	"Seat", "Model", "Folder", "Configuration", "Tool", "Humanoid",
-	"Camera", "Attachment", "Decal", "Texture", "Script", "LocalScript",
+	"Camera", "Attachment", "Decal", "Texture",
+	"Shirt", "Pants", "ShirtGraphic", "BodyColors", "Accessory", "Script", "LocalScript",
 	"ModuleScript", "RemoteEvent", "RemoteFunction", "ProximityPrompt",
 	"BindableEvent", "BindableFunction", "Beam", "ParticleEmitter",
 	"CanvasGroup", "UIGradient", "UIScale",
@@ -261,6 +264,7 @@ local ENUM_SUBSET = {
 	EasingDirection = { In = 0, Out = 1, InOut = 2 },
 	PlaybackState = { Begin = 0, Delayed = 1, Playing = 2, Paused = 3,
 		Completed = 4, Cancelled = 5 },
+	AccessoryType = { Unknown = 0, Hat = 1, Hair = 2, Face = 3, Neck = 4, Shoulder = 5, Front = 6, Back = 7, Waist = 8 },
 	NormalId = { Right = 0, Top = 1, Back = 2, Left = 3, Bottom = 4, Front = 5 },
 	HumanoidRigType = { R6 = 0, R15 = 1 },
 	CameraType = { Fixed = 0, Attach = 1, Watch = 2, Track = 3, Follow = 4,
@@ -1006,6 +1010,24 @@ local PROPERTY_SCHEMA = {
 		CFrame = P("CFrame", IDENTITY_CFRAME),
 		Visible = P("boolean", false),
 	},
+	Shirt = { ShirtTemplate = P("string", "") },
+	Pants = { PantsTemplate = P("string", "") },
+	ShirtGraphic = { Graphic = P("string", "") },
+	Accessory = { AccessoryType = P("Enum", TV("Enum", { enum = "AccessoryType", name = "Unknown" })) },
+	BodyColors = {
+		HeadColor = P("BrickColor", TV("BrickColor", 24)),
+		HeadColor3 = P("Color3", TV("Color3", { 245 / 255, 205 / 255, 48 / 255 })),
+		TorsoColor = P("BrickColor", TV("BrickColor", 23)),
+		TorsoColor3 = P("Color3", TV("Color3", { 13 / 255, 105 / 255, 172 / 255 })),
+		LeftArmColor = P("BrickColor", TV("BrickColor", 24)),
+		LeftArmColor3 = P("Color3", TV("Color3", { 245 / 255, 205 / 255, 48 / 255 })),
+		RightArmColor = P("BrickColor", TV("BrickColor", 24)),
+		RightArmColor3 = P("Color3", TV("Color3", { 245 / 255, 205 / 255, 48 / 255 })),
+		LeftLegColor = P("BrickColor", TV("BrickColor", 37)),
+		LeftLegColor3 = P("Color3", TV("Color3", { 75 / 255, 151 / 255, 75 / 255 })),
+		RightLegColor = P("BrickColor", TV("BrickColor", 37)),
+		RightLegColor3 = P("Color3", TV("Color3", { 75 / 255, 151 / 255, 75 / 255 })),
+	},
 	Decal = {
 		Texture = P("string", ""),
 		Transparency = P("number", 0),
@@ -1728,6 +1750,10 @@ local function markDirty(record, key)
 		or record.className == "Attachment"
 		or record.className == "PointLight" then
 		if key ~= nil and not DIRTY_KEYS[key] then return end
+	elseif record.className == "Shirt" or record.className == "Pants"
+		or record.className == "ShirtGraphic" or record.className == "Accessory" then
+		if key ~= nil and key ~= "Parent" and key ~= "Destroyed" and key ~= "ShirtTemplate"
+			and key ~= "PantsTemplate" and key ~= "Graphic" and key ~= "AccessoryType" then return end
 	elseif isAClass(record.className, "Decal") then
 		if key ~= nil and key ~= "Parent" and key ~= "Destroyed"
 			and key ~= "Texture" and key ~= "Transparency" and key ~= "Color3"
@@ -5599,6 +5625,14 @@ local function drainDirtyJson()
 				props.Brightness = getPropertyValue(record, "Brightness")
 				props.Range = getPropertyValue(record, "Range")
 				props.Enabled = getPropertyValue(record, "Enabled")
+			elseif record.className == "Shirt" then
+				props.ShirtTemplate = getPropertyValue(record, "ShirtTemplate")
+			elseif record.className == "Pants" then
+				props.PantsTemplate = getPropertyValue(record, "PantsTemplate")
+			elseif record.className == "ShirtGraphic" then
+				props.Graphic = getPropertyValue(record, "Graphic")
+			elseif record.className == "Accessory" then
+				props.AccessoryType = typedData[getPropertyValue(record, "AccessoryType")].name
 			elseif isAClass(record.className, "Decal") then
 				local color = typedData[getPropertyValue(record, "Color3")]
 				local face = typedData[getPropertyValue(record, "Face")]

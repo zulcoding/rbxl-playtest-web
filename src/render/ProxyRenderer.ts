@@ -10,7 +10,7 @@ import { collidersFromBundle } from '../character/aabb';
 import { CharacterController, type CharacterInput } from '../character/controller';
 import { ThirdPersonCamera } from '../character/camera';
 import type { FreeCamSpec } from '../character/freecam';
-import { animateCharacter, buildAvatar } from '../character/avatar';
+import { animateCharacter, buildAvatar, rigOf } from '../character/avatar';
 import { LIGHTING, skyGradient, type SceneLighting } from './lighting';
 import { PerfStats, validateMeasureFpsOptions, type PerfSnapshot, type MeasureFpsOptions } from './perfStats';
 import { QUALITY_TIERS, type QualityTier } from './quality';
@@ -159,6 +159,9 @@ export class ProxyRenderer {
 
   setQuality(tier: QualityTier, explicit = true): void {
     this.quality = tier;
+    const shadow = tier === 'low' ? 'off' : tier;
+    if (this.avatar) rigOf(this.avatar)?.setContactShadowTier(shadow);
+    this.scene?.traverse((obj) => rigOf(obj)?.setContactShadowTier(shadow));
     this.explicitQuality = explicit;
     this.resize();
     this.lighting?.setShadowMapSize(QUALITY_TIERS[tier].shadowMapSize);
@@ -210,6 +213,7 @@ export class ProxyRenderer {
       maxTextureSize: options.maxTextureSize ?? this.renderer.capabilities.maxTextureSize,
     });
     this.scene = built.scene;
+    this.scene.traverse((obj) => rigOf(obj)?.setContactShadowTier(this.quality === 'low' ? 'off' : this.quality));
     this.decals?.setLayers(this.decalLayers);
     this.lastRenderedAt = null;
     this.objectsById = built.objectsById;
@@ -595,7 +599,7 @@ export class ProxyRenderer {
     // Start looking across the spawn area (fixture: baseplate west).
     this.thirdPerson.yaw = 0.55;
     this.thirdPerson.pitch = 0.32;
-    this.avatar = buildAvatar();
+    this.avatar = buildAvatar({ contactShadow: this.quality === 'low' ? 'off' : this.quality });
     this.avatarOpacity = -1;
     this.scene.add(this.avatar);
     this.controls.enabled = false;
@@ -726,6 +730,7 @@ export class ProxyRenderer {
     const pos = this.controller.position;
     this.avatar.position.set(pos.x, pos.y, pos.z);
     this.avatar.rotation.y = this.controller.facingYaw;
+    if (this.quality !== 'low') rigOf(this.avatar)?.updateContactShadow(this.controller.groundHeightBelow());
     // V6: animasi prosedural dari kecepatan controller nyata.
     const v = this.controller.velocity;
     animateCharacter(this.avatar, dt, {
@@ -760,21 +765,22 @@ export class ProxyRenderer {
   /** Mask lokal, tidak memindahkan controller atau menyembunyikan NPC. */
   setAvatarVisible(visible: boolean): void {
     this.avatarEnabled = visible;
-    if (this.avatar) this.avatar.visible = visible && this.avatarOpacity > 0.01;
+    if (this.avatar) this.avatar.visible = visible;
   }
 
   private setAvatarOpacity(opacity: number): void {
     if (!this.avatar || Math.abs(opacity - this.avatarOpacity) < 0.01) return;
     this.avatarOpacity = opacity;
-    this.avatar.visible = this.avatarEnabled && opacity > 0.01;
+    this.avatar.visible = this.avatarEnabled;
     this.avatar.traverse((obj) => {
+      if (obj.userData.contactShadow) return;
       const mesh = obj as THREE.Mesh;
       const mats = Array.isArray(mesh.material)
         ? mesh.material : mesh.material ? [mesh.material] : [];
       for (const mat of mats) {
-        mat.transparent = opacity < 1;
-        mat.opacity = opacity;
-        mat.depthWrite = opacity >= 1;
+        mat.transparent = opacity < 1 || obj.userData.baseOpacity !== undefined;
+        mat.opacity = (obj.userData.baseOpacity ?? 1) * opacity;
+        mat.depthWrite = opacity >= 1 && obj.userData.baseOpacity === undefined;
       }
     });
   }

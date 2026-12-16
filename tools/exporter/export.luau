@@ -317,6 +317,9 @@ local ALLOWLIST: { [string]: { string } } = {
 	SpawnLocation = { "Neutral", "Enabled", "Duration", "TeamColor", "AllowTeamChangeOnTouch" },
 	MeshPart = { "MeshId", "TextureID", "DoubleSided" },
 	SpecialMesh = { "MeshId", "TextureId", "Scale", "MeshType", "Offset" },
+	Shirt = { "ShirtTemplate" }, Pants = { "PantsTemplate" }, ShirtGraphic = { "Graphic" },
+	Accessory = { "AccessoryType" },
+	BodyColors = { "HeadColor", "HeadColor3", "TorsoColor", "TorsoColor3", "LeftArmColor", "LeftArmColor3", "RightArmColor", "RightArmColor3", "LeftLegColor", "LeftLegColor3", "RightLegColor", "RightLegColor3" },
 	Decal = { "Texture", "Transparency", "Color3", "Face", "ZIndex", "Rotation" },
 	Texture = { "Texture", "Transparency", "Color3", "Face", "ZIndex", "Rotation", "StudsPerTileU", "StudsPerTileV", "OffsetStudsU", "OffsetStudsV" },
 	Workspace = { "Gravity" },
@@ -381,6 +384,7 @@ local KNOWN_CLASSES = {
 	CollectionService = true, TweenService = true, Folder = true, Model = true,
 	RemoteEvent = true, RemoteFunction = true, BindableEvent = true,
 	BindableFunction = true, ModuleScript = true, Configuration = true,
+	Shirt = true, Pants = true, ShirtGraphic = true, BodyColors = true,
 	Accessory = true, Tool = true, Backpack = true, PlayerGui = true,
 	-- GUI containers handled via GuiObject allowlist:
 	Frame = true, ScrollingFrame = true, CanvasGroup = true,
@@ -415,6 +419,7 @@ local CUT_LIST = {
 -- Asset-bearing properties: assetId -> kind. Values that look like
 -- asset URIs enter the manifest; empty strings are skipped.
 local ASSET_PROPS: { [string]: string } = {
+	ShirtTemplate = "image", PantsTemplate = "image", Graphic = "image",
 	MeshId = "mesh",
 	TextureID = "image",
 	TextureId = "image",
@@ -509,6 +514,28 @@ local function readProperty(instance, prop: string)
 	return ok, value
 end
 
+-- BodyColors *Color (BrickColor) tidak terbaca refleksi Lune
+-- (missing default value), sedangkan *Color3 terbaca dan menjadi
+-- kanonis: BrickColor diturunkan dari Color3 pasangannya supaya
+-- bundle typed tetap bisa dibuka lagi (Dot PR65). Nilai yang
+-- hanya BrickColor tanpa Color3 yang cocok akan terlihat berubah
+-- di perbandingan round-trip, bukan hilang diam-diam.
+local function readPropertyOrDerived(instance, className: string, prop: string)
+	local ok, value = readProperty(instance, prop)
+	if ok then
+		return ok, value
+	end
+	if className == "BodyColors" and string.match(prop, "Color$") then
+		local okColor, color3 = readProperty(instance, prop .. "3")
+		if okColor and typeof(color3) == "Color3" then
+			return pcall(function()
+				return roblox.BrickColor.new(color3)
+			end)
+		end
+	end
+	return ok, value
+end
+
 local assetsById = {}
 local function registerAsset(assetId: string, kind: string, instanceId: string, prop: string)
 	if assetId == "" then
@@ -568,7 +595,7 @@ for _, entry in ordered do
 	local properties = {}
 	local hasProperties = false
 	for _, prop in propNames do
-		local ok, value = readProperty(instance, prop)
+		local ok, value = readPropertyOrDerived(instance, className, prop)
 		if not ok then
 			warn("property-unreadable", id, "property " .. prop .. " of " .. className .. " could not be read in Lune; omitted")
 			continue
@@ -581,7 +608,7 @@ for _, entry in ordered do
 			continue
 		end
 		if not ALWAYS[prop] and default ~= nil then
-			local okDefault, defaultValue = readProperty(default, prop)
+			local okDefault, defaultValue = readPropertyOrDerived(default, className, prop)
 			if okDefault then
 				local encodedDefault, omitDefault = encodeValue(defaultValue, id, "default " .. prop, true)
 				if not omitDefault and encodeJson(encoded, 0) == encodeJson(encodedDefault, 0) then

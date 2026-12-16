@@ -420,6 +420,12 @@ export class CharacterController {
 
   /** Highest ground top (box top or wedge surface) under the
    *  avatar footprint within [minY, maxY]. */
+  groundHeightBelow(): number | null {
+    const feet = this.position.y - AVATAR_HALF.y;
+    const support = this.highestSupport(feet - 12, feet + STEP_UP_HEIGHT);
+    return support === null ? null : Math.max(0, feet - support);
+  }
+
   private highestSupport(minY: number, maxY: number): number | null {
     const b = this.box;
     let best: number | null = null;

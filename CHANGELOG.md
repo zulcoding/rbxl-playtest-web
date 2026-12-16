@@ -7,6 +7,52 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Rig R6 NPC memakai pakaian klasik, graphic, wajah dan Handle aksesori
+  dari bundle lokal; avatar player dan NPC mendapat contact shadow
+  sesuai tier kualitas. Kepemilikan slot pakaian per rig deterministik
+  (duplikat sejenis inaktif tidak menimpa pemenang walau load-nya
+  selesai belakangan, destroy inaktif aman, destroy pemenang
+  memunculkan berikutnya), reparent Shirt antar-NPC membatalkan load
+  tertunda pemilik lama dan memasang di pemilik baru, publish
+  MeshPart tertunda memakai dirty Color/Transparency/Size terakhir
+  persis, dan bundle avatar typed terverifikasi save-back dibuka lagi
+  lewat Rojo+Lune tanpa error inti (ADR-0042, Dot PR65). Pakaian yang
+  sedang tampil lalu kalah slot/dipindah/detach menyimpan teksturnya
+  dan tampil lagi persis tanpa reload saat pemenang dihancurkan atau
+  dipindah (pelepasan tepat sekali), Parent Accessory pindah/detach
+  me-rebind holder attached maupun pending tanpa menempel di rig
+  lama (mesh tertunda mengikuti rig tujuan atau tersimpan sampai
+  reattach), dan `ready` adalah snapshot saat diakses yang ikut
+  menunggu job pengganti pakaian yang sedang berjalan (Dot PR65
+  loop2). Tag template yang assetId-nya sama dengan tekstur yang
+  sudah settle tidak reload, pindah Parent saja sesudah load
+  pengganti dibatalkan tetap memuat template yang diinginkan
+  (tekstur lama tampil sementara, dilepas tepat sekali saat
+  penggantinya settle), seed pertama Handle pending memakai
+  snapshot penuh walau hanya Parent yang berubah lalu partial
+  berikutnya merge per-key, dan loader awal yang dibatalkan dan
+  mengabaikan AbortSignal tidak memblokir `ready` (hasil
+  terlambatnya tetap di-dispose) (Dot PR65 loop3). Handle yang
+  Parent-nya sendiri pindah keluar Accessory membersihkan pemilik
+  lama attached/pending tepat sekali (satu pemilik, satu holder;
+  tujuan pending memasang holder tunggalnya, tujuan attached
+  menggantikan Handle lamanya, detach ke Workspace menjadi part
+  generik sekali, Accessory lama menerima pengganti tanpa
+  menghidupkan Handle yang pergi, publish mesh tertunda
+  terinvalidasi), dan teardown (scene dispose, Accessory/Handle
+  destroy, Handle pindah/tergantikan) membatalkan race job mesh
+  aksesori di `ready` dengan bucket fallback ter-account tepat
+  sekali dan hasil terlambat di-dispose tanpa dipublish (Dot
+  PR65 loop4). Parent otoritatif Handle yang sudah dikenal
+  dipertahankan termasuk saat detach tanpa pemilik: entry props
+  saja hanya men-seed parent Handle yang belum pernah terlihat,
+  snapshot basi yang menyebut Accessory pending tidak
+  memindahkan Handle detach Workspace dari proxy generiknya
+  (material ter-update hanya dari key yang berubah, Accessory
+  tetap kosong) dan tidak menghidupkan Handle yang detach
+  keluar Workspace/tergantikan/pemiliknya hancur (Dot PR65
+  loop5).
+
 - Material prosedural mengulang pola per stud pada muka besar tanpa menambah
   draw call; decal mengikuti lighting, fog dan bayangan scene. Capture
   melaporkan jumlah sign worldGui terpilih yang degraded. Wedge/corner

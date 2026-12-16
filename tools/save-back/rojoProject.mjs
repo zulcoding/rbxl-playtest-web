@@ -535,6 +535,7 @@ function valuesEqual(a, b) {
 // lolos sebagai "warning default" (Dot PR#40 P2-01).
 const dV2 = (x, y) => ({ $type: 'Vector2', value: [x, y] });
 const dV3 = (x, y, z) => ({ $type: 'Vector3', value: [x, y, z] });
+const dBrick = (value) => ({ $type: 'BrickColor', value });
 const dColor = (r, g, b) => ({ $type: 'Color3', value: [r, g, b] });
 const dEnum = (enumName, name) => ({
   $type: 'Enum', value: { enum: enumName, name },
@@ -594,6 +595,19 @@ const CLASS_DEFAULTS = {
   SpecialMesh: {
     MeshId: '', TextureId: '', Scale: dV3(1, 1, 1),
     MeshType: dEnum('MeshType', 'Head'), Offset: dV3(0, 0, 0),
+  },
+  Shirt: { ShirtTemplate: '' }, Pants: { PantsTemplate: '' }, ShirtGraphic: { Graphic: '' },
+  Accessory: { AccessoryType: dEnum('AccessoryType', 'Unknown') },
+  // Default BodyColors terverifikasi Lune Instance.new (Dot
+  // PR65): *Color3 modern di bawah; *Color BrickColor tidak
+  // terbaca refleksi Lune dan diturunkan exporter dari *Color3.
+  BodyColors: {
+    HeadColor: dBrick(226), HeadColor3: dColor(253 / 255, 234 / 255, 141 / 255),
+    TorsoColor: dBrick(28), TorsoColor3: dColor(40 / 255, 127 / 255, 71 / 255),
+    LeftArmColor: dBrick(226), LeftArmColor3: dColor(253 / 255, 234 / 255, 141 / 255),
+    RightArmColor: dBrick(226), RightArmColor3: dColor(253 / 255, 234 / 255, 141 / 255),
+    LeftLegColor: dBrick(23), LeftLegColor3: dColor(13 / 255, 105 / 255, 172 / 255),
+    RightLegColor: dBrick(23), RightLegColor3: dColor(13 / 255, 105 / 255, 172 / 255),
   },
   Decal: {
     Texture: '', Transparency: 0, Color3: WHITE,
@@ -1001,7 +1015,17 @@ export function compareBundles(expected, actual) {
         continue;
       } else if (!inE && inA) {
         const def = classPropertyDefault(a.className, key);
-        if (!CORE_PROPERTIES.has(key) && def !== undefined
+        // BodyColors *Color (BrickColor) diturunkan exporter dari
+        // *Color3 pasangannya (refleksi Lune tidak bisa membaca
+        // BrickColor-nya): kemunculannya deterministik dari
+        // Color3 yang sudah dibandingkan, jadi warning (Dot PR65).
+        const derivedBrick = a.className === 'BodyColors'
+          && /Color$/.test(key) && `${key}3` in aMap;
+        if (derivedBrick) {
+          out.warnings.push(
+            `${path}: property ${key} muncul di reimpor `
+            + '(BrickColor turunan Color3 pasangan)');
+        } else if (!CORE_PROPERTIES.has(key) && def !== undefined
           && valuesEqual(aMap[key], def)) {
           out.warnings.push(
             `${path}: property ${key} muncul di reimpor `
