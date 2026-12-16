@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { TILING_FACE_ATTRIBUTE, TILING_GLSL } from './tiling';
 
 /**
  * V12 (issue #45): batching draw call <=150, bentuk tetap.
@@ -30,6 +31,9 @@ export interface BatchEntryMaterial {
   bumpMap: THREE.Texture | null;
   bumpScale: number;
   emissiveMap: THREE.Texture | null;
+  tilingSize: THREE.Vector3;
+  studsPerTile: number;
+  tilingMode: number;
 }
 
 const TILE = 128;
@@ -82,6 +86,7 @@ export interface BatchMaterialSet {
     params: THREE.InstancedBufferAttribute;
     emissive: THREE.InstancedBufferAttribute;
     pattern: THREE.InstancedBufferAttribute;
+    tiling: THREE.InstancedBufferAttribute;
   };
   layerOf: (tex: THREE.Texture | null, kind: 'color' | 'bump') => number;
 }
@@ -160,15 +165,21 @@ function createBatchMaterial(
         attribute vec4 instanceBatchParams;
         attribute vec4 instanceBatchEmissive;
         attribute vec4 instanceBatchPattern;
+        ${vertexColors ? 'attribute vec2 batchTilingScale;' : `attribute vec4 instanceBatchTiling; attribute float ${TILING_FACE_ATTRIBUTE}; ${TILING_GLSL}`}
+        varying vec2 vTilingScale;
         varying vec4 vBatchParams;
         varying vec4 vBatchEmissive;
         varying vec4 vBatchPattern;`)
       .replace('#include <uv_vertex>', `#include <uv_vertex>
         vBatchParams = instanceBatchParams;
         vBatchEmissive = instanceBatchEmissive;
-        vBatchPattern = instanceBatchPattern;`);
+        vBatchPattern = instanceBatchPattern;
+        ${vertexColors ? 'vTilingScale = batchTilingScale;' : `
+          float tilingMode = floor(instanceBatchTiling.w / 100.0);
+          vTilingScale = roplayTilingScale(instanceBatchTiling.xyz, instanceBatchTiling.w - 100.0 * tilingMode, tilingMode, normal, ${TILING_FACE_ATTRIBUTE});`}`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
+        varying vec2 vTilingScale;
         uniform sampler2DArray batchColorAtlas;
         uniform sampler2DArray batchBumpAtlas;
         varying vec4 vBatchParams;
@@ -177,7 +188,7 @@ function createBatchMaterial(
       .replace('#include <map_fragment>', `
         if (vBatchPattern.x >= 0.0) {
           diffuseColor.rgb *= texture(batchColorAtlas,
-            vec3(fract(vMapUv * vBatchPattern.z), vBatchPattern.x)).rgb;
+            vec3(vMapUv * vBatchPattern.z * vTilingScale, vBatchPattern.x)).rgb;
         }
         diffuseColor.a *= vBatchParams.z;`)
       .replace('#include <roughnessmap_fragment>',
@@ -186,7 +197,7 @@ function createBatchMaterial(
         'float metalnessFactor = vBatchParams.y;')
       .replace('#include <normal_fragment_maps>', `
         if (vBatchPattern.y >= 0.0) {
-          vec2 batchUv = fract(vBumpMapUv * vBatchPattern.z);
+          vec2 batchUv = vBumpMapUv * vBatchPattern.z * vTilingScale;
           float batchH = texture(batchBumpAtlas,
             vec3(batchUv, vBatchPattern.y)).x;
           vec2 batchDxy = vec2(dFdx(batchH), dFdy(batchH))
@@ -198,12 +209,12 @@ function createBatchMaterial(
         totalEmissiveRadiance = vBatchEmissive.rgb * vBatchParams.w;
         if (vBatchEmissive.a >= 0.0) {
           totalEmissiveRadiance *= texture(batchColorAtlas,
-            vec3(fract(vEmissiveMapUv * vBatchPattern.z),
+            vec3(vEmissiveMapUv * vBatchPattern.z * vTilingScale,
               vBatchEmissive.a)).rgb;
         }`);
   };
   material.customProgramCacheKey = () =>
-    vertexColors ? 'roplay-batch-v12-merged' : 'roplay-batch-v12';
+    vertexColors ? 'roplay-batch-v12-merged' : 'roplay-batch-v12-tiling3';
 
   return {
     material,
@@ -211,6 +222,7 @@ function createBatchMaterial(
       params: new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4),
       emissive: new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4),
       pattern: new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4),
+      tiling: new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4),
     },
     layerOf: (tex, kind) => {
       if (!tex) return -1;
@@ -226,6 +238,8 @@ export function writeBatchSlot(
   index: number,
   entry: BatchEntryMaterial,
 ): void {
+  const { x, y, z } = entry.tilingSize;
+  set.attributes.tiling.setXYZW(index, x, y, z, entry.studsPerTile + 100 * entry.tilingMode);
   const repeat = entry.map?.repeat.x ?? entry.bumpMap?.repeat.x ?? 1;
   set.attributes.params.setXYZW(
     index, entry.roughness, entry.metalness, entry.opacity,

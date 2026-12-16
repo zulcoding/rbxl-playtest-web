@@ -264,7 +264,7 @@ export class ProxyRenderer {
 
   async whenWorldGuiReady(signal?: AbortSignal): Promise<void> { await this.worldGui?.ready(signal); }
 
-  worldGuiStats() { return this.worldGui?.stats() ?? { total: 0, visible: 0, textures: 0 }; }
+  worldGuiStats() { return this.worldGui?.stats() ?? { total: 0, visible: 0, textures: 0, degraded: 0 }; }
 
   worldGuiOverlapReport() {
     return this.worldGui?.overlapReport(this.camera, this.container.clientWidth, this.viewportHeight)

@@ -1,0 +1,379 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "Material Tiling Pixel Fixture",
+    "exportedAt": "2026-12-16T00:00:00Z",
+    "exporterVersion": "fixture"
+  },
+  "instances": [
+    {
+      "id": "game",
+      "className": "DataModel",
+      "name": "Game",
+      "parentId": null,
+      "properties": {}
+    },
+    {
+      "id": "game/workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": "game",
+      "properties": {}
+    },
+    {
+      "id": "ground",
+      "name": "ground",
+      "className": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            180,
+            1,
+            220
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Plastic"
+          }
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              -0.5,
+              -30
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true,
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.82,
+            0.84,
+            0.86
+          ]
+        },
+        "CastShadow": false
+      }
+    },
+    {
+      "id": "tall-wedge",
+      "name": "tall-wedge",
+      "className": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            8,
+            32,
+            4
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Brick"
+          }
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              16,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true,
+        "Shape": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PartType",
+            "name": "Wedge"
+          }
+        }
+      }
+    },
+    {
+      "id": "corner-wedge",
+      "name": "corner-wedge",
+      "className": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            12,
+            20,
+            12
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "WoodPlanks"
+          }
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              18,
+              10,
+              -14
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true,
+        "Shape": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PartType",
+            "name": "CornerWedge"
+          }
+        }
+      }
+    },
+    {
+      "id": "far-wedge",
+      "name": "far-wedge",
+      "className": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            8,
+            32,
+            4
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Brick"
+          }
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -75,
+              16,
+              -95
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true,
+        "Shape": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PartType",
+            "name": "Wedge"
+          }
+        }
+      }
+    },
+    {
+      "id": "decal-panel",
+      "name": "decal-panel",
+      "className": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            12,
+            14,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Plastic"
+          }
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -26,
+              7,
+              12
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true,
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.82,
+            0.84,
+            0.86
+          ]
+        },
+        "CastShadow": false
+      }
+    },
+    {
+      "id": "control-panel",
+      "name": "control-panel",
+      "className": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            12,
+            14,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Plastic"
+          }
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -13,
+              7,
+              12
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true,
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.82,
+            0.84,
+            0.86
+          ]
+        },
+        "CastShadow": false
+      }
+    },
+    {
+      "id": "lit-decal",
+      "name": "lit-decal",
+      "className": "Decal",
+      "parentId": "decal-panel",
+      "properties": {
+        "Texture": "rbxassetid://424242",
+        "Face": {
+          "$type": "Enum",
+          "value": {
+            "enum": "NormalId",
+            "name": "Back"
+          }
+        },
+        "Transparency": 0,
+        "ZIndex": 7
+      }
+    },
+    {
+      "id": "lighting",
+      "name": "Lighting",
+      "className": "Lighting",
+      "parentId": "game",
+      "properties": {
+        "ClockTime": 14.5,
+        "GlobalShadows": true
+      }
+    }
+  ],
+  "scripts": [],
+  "assets": [
+    {
+      "assetId": "rbxassetid://424242",
+      "kind": "image",
+      "placeholder": false,
+      "localPath": "/test/fixtures/assets-local/decal-checker.png"
+    }
+  ]
+}

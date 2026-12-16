@@ -7,6 +7,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Material prosedural mengulang pola per stud pada muka besar tanpa menambah
+  draw call; decal mengikuti lighting, fog dan bayangan scene. Capture
+  melaporkan jumlah sign worldGui terpilih yang degraded. Wedge/corner
+  wedge memakai UV face-local + ekstensi metrik per muka (termasuk
+  hipotenusa lereng) di jalur opaque/merged/promosi dengan diskriminator
+  topologi eksplisit `tilingFace` per-vertex (stabil aspek ekstrem:
+  CornerWedge pipih 1024×0.05×8 hasil promosi tidak lagi menukar sumbu
+  lereng), atribut vec4 tiling per-vertex yang tak terpakai di mesh
+  merged dibuang, dan `npm run proof:tiling-pixel` menegaskan
+  repeat/bayangan/fog plus ROI decal lit berpasangan kontrol
+  siang/malam dari piksel screenshot terikat git HEAD + digest
+  sumber/dist (`--skip-build`/tree dirty ditandai unverified, tidak
+  mengklaim HEAD) (ADR-0041).
+
 - Decal dan Texture aset lokal dirender pada muka part dengan stretch atau
   tiling, mengikuti perubahan runtime dan layer capture. Shot capture diantrekan
   FIFO dengan deadline eksekusi 30 detik dan deadline absolut 90 detik sejak

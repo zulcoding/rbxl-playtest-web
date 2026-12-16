@@ -17,6 +17,7 @@ import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from
 import type { DirtyEntry } from '../luau/DataModel';
 import { DecalPlanes, MAX_DECAL_PLANES, type LoadDecalImage } from './decal';
 import { localImagePaths } from './worldGui';
+import { attachMaterialTiling, materialTiling, refreshMeshTiling, TILING_FACE_ATTRIBUTE, TILING_MODE, tilingModeForShape, tilingUvScale, type TilingMode } from './tiling';
 import { createBatchContext, writeBatchSlot, type BatchContext, type BatchEntryMaterial, type BatchMaterialSet } from './batching';
 
 /**
@@ -118,7 +119,12 @@ export interface MergedTransparentEntry {
   /** Posisi/normal template unit (non-indexed) untuk dirty move. */
   templatePositions: Float32Array;
   templateNormals: Float32Array;
+  /** Kode topologi tilingFace template (0 = tanpa metadata);
+   *  diskriminator muka stabil aspek ekstrem (Dot PR#64 loop2). */
+  templateFaces: Float32Array;
   shapeScale: THREE.Vector3;
+  tilingBaseSize: THREE.Vector3;
+  tilingMode: TilingMode;
   castShadow: boolean;
   hidden: boolean;
 }
@@ -157,6 +163,8 @@ export interface InstancedRef {
   shapeName: string;
   /** Instance scale at handle scale 1 (unit-geometry extents). */
   shapeScale: THREE.Vector3;
+  tilingBaseSize: THREE.Vector3;
+  tilingMode: TilingMode;
   /** V12 batch slot attributes + material class of the group. */
   batch?: BatchMaterialSet;
   transparent?: boolean;
@@ -222,9 +230,19 @@ function fillMergedEntryAttributes(
   const params = geometry.getAttribute('instanceBatchParams') as THREE.BufferAttribute;
   const emissive = geometry.getAttribute('instanceBatchEmissive') as THREE.BufferAttribute;
   const pattern = geometry.getAttribute('instanceBatchPattern') as THREE.BufferAttribute;
+  // Tanpa atribut vec4 instanceBatchTiling per-vertex: shader
+  // merged hanya membaca batchTilingScale vec2 hasil hitung CPU
+  // di bawah (Dot PR#64 P3; hemat 16 byte/vertex merged).
+  const tilingScale = geometry.getAttribute('batchTilingScale') as THREE.BufferAttribute;
+  const size = entry.tilingBaseSize.clone().multiply(entry.handle.scale);
+  const packed = batch.attributes.tiling.getW(batchIndex);
+  const spt = packed - TILING_MODE[entry.tilingMode] * 100;
+  const normal = new THREE.Vector3();
   for (let i = 0; i < entry.vertexCount; i++) {
     const at = entry.vertexStart + i;
     colorAttr.setXYZ(at, color.r, color.g, color.b);
+    normal.fromArray(entry.templateNormals, i * 3);
+    tilingScale.setXY(at, ...tilingUvScale(size, spt, normal, entry.tilingMode, entry.templateFaces[i]));
     params.setXYZW(at,
       batch.attributes.params.getX(batchIndex),
       batch.attributes.params.getY(batchIndex),
@@ -245,6 +263,7 @@ function fillMergedEntryAttributes(
   params.needsUpdate = true;
   emissive.needsUpdate = true;
   pattern.needsUpdate = true;
+  tilingScale.needsUpdate = true;
 }
 
 export interface BuiltScene {
@@ -601,13 +620,21 @@ function fitMeshToSize(
   const uniform = Math.min(scale.x, scale.y, scale.z);
   obj.scale.setScalar(uniform > 0 && Number.isFinite(uniform) ? uniform : 1);
   obj.position.copy(center.multiplyScalar(-obj.scale.x));
+  const tiling = materialTiling(tint);
+  let authoredTint: THREE.Material | undefined;
   obj.traverse((child) => {
     if (child instanceof THREE.Mesh) {
       child.castShadow = castShadow;
       child.receiveShadow = true;
       const mat = child.material as THREE.MeshStandardMaterial;
       if (!mat || !('color' in mat) || (mat.map == null && mat.color?.getHex() === 0xffffff)) {
-        child.material = tint;
+        // r187 menyalin userData via JSON, bukan callback shader.
+        if (tiling && !authoredTint) {
+          authoredTint = tint.clone();
+          authoredTint.userData.colorPolicy = tint.userData.colorPolicy;
+          attachMaterialTiling(authoredTint, { ...tiling, studsPerTile: 0 });
+        }
+        child.material = authoredTint ?? tint;
       }
     }
   });
@@ -647,6 +674,7 @@ interface InstanceEntry {
   shapeScale: THREE.Vector3;
   shapeName: string;
   batch: BatchEntryMaterial;
+  tilingMode: TilingMode;
 }
 
 interface InstanceGroup {
@@ -935,8 +963,12 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     handle.castShadow = castShadow;
     handle.receiveShadow = true;
     placeObject(inst, handle, size);
+    const tilingSize = kind === 'Truss' ? safe : shapeScale;
+    const tilingMode = tilingModeForShape(kind);
+    const tiling = materialTiling(material);
+    if (tiling) { tiling.mode = tilingMode; tiling.size.copy(tilingSize); }
     group.entries.push({
-      handle, color: material.color.clone(), shapeScale, shapeName,
+      tilingMode, handle, color: material.color.clone(), shapeScale, shapeName,
       batch: {
         roughness: material.roughness, metalness: material.metalness,
         opacity: material.opacity, emissive: material.emissive.clone(),
@@ -944,6 +976,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
           ? material.emissiveIntensity : 0,
         map: material.map, bumpMap: material.bumpMap,
         bumpScale: material.bumpScale, emissiveMap: material.emissiveMap,
+        tilingSize, tilingMode: TILING_MODE[tilingMode], studsPerTile: tiling?.studsPerTile ?? 0,
       },
     });
     report.instancedParts++;
@@ -1200,6 +1233,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       geometry.setAttribute('instanceBatchParams', batch.attributes.params);
       geometry.setAttribute('instanceBatchEmissive', batch.attributes.emissive);
       geometry.setAttribute('instanceBatchPattern', batch.attributes.pattern);
+      geometry.setAttribute('instanceBatchTiling', batch.attributes.tiling);
       const mesh = new THREE.InstancedMesh(geometry, batch.material, entries.length);
       mesh.name = `__instanced:${group.kind}`;
       mesh.castShadow = group.castShadow;
@@ -1217,6 +1251,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         entry.handle.userData.instancedRef = {
           mesh, index, shapeName: entry.shapeName,
           shapeScale: entry.shapeScale, batch,
+          tilingBaseSize: entry.batch.tilingSize, tilingMode: entry.tilingMode,
           transparent: false,
         } satisfies InstancedRef;
       });
@@ -1259,6 +1294,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       new THREE.BufferAttribute(new Float32Array(totalVertices * 2), 2));
     geometry.setAttribute('color',
       new THREE.BufferAttribute(new Float32Array(totalVertices * 3), 3));
+    geometry.setAttribute('batchTilingScale', new THREE.BufferAttribute(new Float32Array(totalVertices * 2), 2));
     for (const name of ['instanceBatchParams', 'instanceBatchEmissive',
       'instanceBatchPattern']) {
       geometry.setAttribute(name,
@@ -1296,7 +1332,12 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
           template.getAttribute('position').array as Float32Array),
         templateNormals: Float32Array.from(
           template.getAttribute('normal').array as Float32Array),
+        templateFaces: template.getAttribute(TILING_FACE_ATTRIBUTE)
+          ? Float32Array.from(
+            template.getAttribute(TILING_FACE_ATTRIBUTE).array as Float32Array)
+          : new Float32Array(vertexCount),
         shapeScale: entry.shapeScale,
+        tilingBaseSize: entry.batch.tilingSize, tilingMode: entry.tilingMode,
         castShadow: group.castShadow,
         hidden: false,
       };
@@ -1305,6 +1346,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       entry.handle.userData.instancedRef = {
         mesh, index: entryIndex, shapeName: entry.shapeName,
         shapeScale: entry.shapeScale, batch,
+        tilingBaseSize: entry.batch.tilingSize, tilingMode: entry.tilingMode,
         transparent: true,
         merged: { state, entry: mergedEntry },
       } satisfies InstancedRef;
@@ -1632,7 +1674,7 @@ export function sortTransparentInstances(
     const geometry = new THREE.BufferGeometry();
     for (const name of ['position', 'normal', 'uv', 'color',
       'instanceBatchParams', 'instanceBatchEmissive',
-      'instanceBatchPattern']) {
+      'instanceBatchPattern', 'batchTilingScale']) {
       geometry.setAttribute(name,
         state.mesh.geometry.getAttribute(name));
     }
@@ -1814,9 +1856,12 @@ function promoteInstanced(
   severInstancedRef(handle);
   const baseSize = handle.userData.baseSize as THREE.Vector3;
   const mesh = new THREE.Mesh(geometryForShape(ref.shapeName, baseSize).geometry, handle.material);
+  const tiling = materialTiling(handle.material as THREE.Material);
+  if (tiling) tiling.mode = ref.tilingMode;
   mesh.position.copy(handle.position);
   mesh.quaternion.copy(handle.quaternion);
   mesh.scale.copy(handle.scale);
+  refreshMeshTiling(mesh);
   mesh.castShadow = ref.merged?.entry.castShadow ?? ref.mesh.castShadow;
   mesh.receiveShadow = true;
   mesh.name = handle.name;
@@ -2143,9 +2188,12 @@ export function applyDirtyToScene(
         }
         writeInstanceMatrix(ref, obj);
       }
+      if (!ref && Size && applies('Size')) obj.traverse((child) => {
+        if (child instanceof THREE.Mesh) refreshMeshTiling(child);
+      });
       if (
         (Color !== undefined && applies('Color')) ||
-        opacityChanged
+        opacityChanged || (ref && Size !== undefined && applies('Size'))
       ) {
         if (ref && obj instanceof THREE.Mesh) {
           // Warna per-instance terkompensasi mean linear map +
@@ -2178,10 +2226,14 @@ export function applyDirtyToScene(
               map: handleMat.map, bumpMap: handleMat.bumpMap,
               bumpScale: handleMat.bumpScale,
               emissiveMap: handleMat.emissiveMap,
+              tilingSize: ref.tilingBaseSize.clone().multiply(obj.scale),
+              tilingMode: TILING_MODE[ref.tilingMode],
+              studsPerTile: materialTiling(handleMat)?.studsPerTile ?? 0,
             });
             ref.batch.attributes.params.needsUpdate = true;
             ref.batch.attributes.emissive.needsUpdate = true;
             ref.batch.attributes.pattern.needsUpdate = true;
+            ref.batch.attributes.tiling.needsUpdate = true;
             if (ref.merged) {
               // Warna slot: warna baru bila Color berubah, selain
               // itu warna vertex yang sudah ada dibaca ulang.

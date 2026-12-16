@@ -1,0 +1,375 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "Material Tiling Fixture",
+    "exportedAt": "2026-12-16T00:00:00Z",
+    "exporterVersion": "fixture"
+  },
+  "instances": [
+    {
+      "id": "game",
+      "className": "DataModel",
+      "name": "Game",
+      "parentId": null,
+      "properties": {}
+    },
+    {
+      "id": "game/workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": "game",
+      "properties": {}
+    },
+    {
+      "id": "wood",
+      "name": "wood",
+      "className": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            32,
+            8,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Wood"
+          }
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "brick",
+      "name": "brick",
+      "className": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            24,
+            12,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Brick"
+          }
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              32,
+              6,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "grass",
+      "name": "grass",
+      "className": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            24,
+            1,
+            24
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Grass"
+          }
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              -0.5,
+              -16
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "planks",
+      "name": "planks",
+      "className": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            12,
+            4,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "WoodPlanks"
+          }
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -24,
+              2,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "concrete",
+      "name": "concrete",
+      "className": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            16,
+            8,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Concrete"
+          }
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              56,
+              4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "small",
+      "name": "small",
+      "className": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            2
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Wood"
+          }
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -10,
+              1,
+              -5
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "panel",
+      "name": "DecalPanel",
+      "className": "Part",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            16,
+            8,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Plastic"
+          }
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              76,
+              4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "checker",
+      "name": "Checker",
+      "className": "Decal",
+      "parentId": "panel",
+      "properties": {
+        "Texture": "rbxassetid://424242",
+        "Face": {
+          "$type": "Enum",
+          "value": {
+            "enum": "NormalId",
+            "name": "Front"
+          }
+        },
+        "Transparency": 0.25,
+        "ZIndex": 7
+      }
+    },
+    {
+      "id": "lighting",
+      "name": "Lighting",
+      "className": "Lighting",
+      "parentId": "game",
+      "properties": {
+        "ClockTime": 12
+      }
+    }
+  ],
+  "scripts": [],
+  "assets": [
+    {
+      "assetId": "rbxassetid://424242",
+      "kind": "image",
+      "placeholder": false,
+      "localPath": "/test/fixtures/assets-local/decal-checker.png"
+    }
+  ]
+}

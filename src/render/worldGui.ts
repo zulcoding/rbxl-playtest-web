@@ -472,7 +472,14 @@ export class WorldGui {
     }
   }
 
-  stats() { return { total: this.signs.size, visible: this.visible, textures: this.textures.size }; }
+  stats() {
+    let degraded = 0;
+    for (let i = 0; i < this.visible; i++) {
+      const { node, key } = this.candidates[i]!;
+      if (this.signs.get(node.id)?.key === key && this.textures.get(key)?.degraded) degraded++;
+    }
+    return { total: this.signs.size, visible: this.visible, textures: this.textures.size, degraded };
+  }
 
   overlapReport(camera: THREE.PerspectiveCamera, width: number, height: number) {
     const labels: PlacedLabel[] = [];
