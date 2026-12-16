@@ -2,7 +2,7 @@ import type { PlaytestBundle } from '../bundle/validateBundle';
 import { getBoolean } from '../render/typed';
 import {
   avatarBox, colliderBounds, collidersFromBundle, expand, overlaps,
-  terrainFromBundle, terrainHeightAt, vec3,
+  terrainFromBundle, terrainHeightAt, terrainSupportPoint, vec3,
   wedgeSurfaceY, type Aabb, type Collider, type TerrainHeightfield,
   type Vec3,
 } from './aabb';
@@ -94,25 +94,31 @@ export function findSpawn(
     const position = vec3((min.x + max.x) / 2, max.y + AVATAR_HALF.y, (min.z + max.z) / 2);
     // Each lift clears at least one collider for good: touching its top
     // face is not an overlap, and all subsequent lifts only move up.
-    for (let i = 0; i <= colliders.length; i++) {
-      const box = avatarBox(position, AVATAR_HALF);
-      let top = -Infinity;
-      for (const solid of colliders) {
-        // A wedge AABB can intersect an avatar correctly standing on its
-        // slope. Leave all wedges to slope snap, even if above the feet.
-        if (solid.canCollide && !solid.wedge && overlaps(box, solid.box)) {
-          top = Math.max(top, solid.box.max.y);
+    const liftClearOfColliders = () => {
+      for (let i = 0; i <= colliders.length; i++) {
+        const box = avatarBox(position, AVATAR_HALF);
+        let top = -Infinity;
+        for (const solid of colliders) {
+          // A wedge AABB can intersect an avatar correctly standing on its
+          // slope. Leave all wedges to slope snap, even if above the feet.
+          if (solid.canCollide && !solid.wedge && overlaps(box, solid.box)) {
+            top = Math.max(top, solid.box.max.y);
+          }
         }
+        if (top === -Infinity) break;
+        position.y = top + AVATAR_HALF.y;
       }
-      if (top === -Infinity) break;
-      position.y = top + AVATAR_HALF.y;
-    }
+    };
+    liftClearOfColliders();
     // Terrain di atas SpawnLocation (spawn tertanam di bukit):
-    // angkat ke permukaan terrain supaya tidak spawn di dalam tanah.
+    // angkat ke permukaan terrain supaya tidak spawn di dalam
+    // tanah, lalu cek clearance part lagi — lift terrain bisa
+    // memasukkan avatar ke platform di atasnya (review Sol).
     if (terrain) {
       const groundY = terrainHeightAt(terrain, position.x, position.z);
       if (groundY !== null && groundY > position.y - AVATAR_HALF.y) {
         position.y = groundY + AVATAR_HALF.y;
+        liftClearOfColliders();
       }
     }
     return {
@@ -128,12 +134,20 @@ export function findSpawn(
     const minZ = Math.min(bounds?.min.z ?? Infinity, terrain?.minZ ?? Infinity);
     const maxZ = Math.max(bounds?.max.z ?? -Infinity, terrain?.maxZ ?? -Infinity);
     const maxY = Math.max(bounds?.max.y ?? -Infinity, terrain?.maxY ?? -Infinity);
+    let spawnX = (minX + maxX) / 2;
+    let spawnZ = (minZ + maxZ) / 2;
+    // Pusat bbox bisa kolom Air/void (terrain cincin): fallback
+    // harus mendarat di support nyata, bukan respawn tanpa akhir
+    // di titik yang sama (review Sol slice10).
+    if (terrain) {
+      const support = terrainSupportPoint(terrain, spawnX, spawnZ);
+      if (support) {
+        spawnX = support.x;
+        spawnZ = support.z;
+      }
+    }
     return {
-      position: vec3(
-        (minX + maxX) / 2,
-        maxY + AVATAR_HALF.y + 1,
-        (minZ + maxZ) / 2,
-      ),
+      position: vec3(spawnX, maxY + AVATAR_HALF.y + 1, spawnZ),
       instanceId: null,
       fallback: true,
     };

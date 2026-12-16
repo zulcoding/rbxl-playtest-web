@@ -42,7 +42,11 @@ sendiri dari fakta format tersebut.
    (dasar/bed di bawah air), `materials` = material kolom
    (`Water` bila air di atas solid, `Air` untuk kolom kosong di
    dalam bbox), `waterHeights` (baru, opsional di schema) =
-   permukaan air kolom Water termasuk aproksimasi shoreline.
+   permukaan air kolom Water termasuk aproksimasi shoreline,
+   dan `solidMask` (baru, opsional) menandai kolom tanpa
+   permukaan solid nyata (Air, air menggantung di atas void,
+   duplikasi tepi grid satu kolom/baris untuk lebar mesh)
+   supaya collision tidak memberi lantai palsu/melebar.
    `cellSize=4`, bounds XZ = pusat kolom tepi. Grid di atas
    256 kolom/sumbu di-agregasi per blok (representatif permukaan
    tertinggi). Gua/overhang di bawah permukaan hilang dalam
@@ -60,11 +64,14 @@ sendiri dari fakta format tersebut.
    non-oklusif ADR-0018 tidak berubah (transparan, depthWrite
    false, cap opacity/quad/mask).
 3. **Collision heightfield.** `terrainFromBundle`/
-   `terrainHeightAt` (bilinear antar pusat kolom, kolom `Air`
-   dan luar grid = tanpa support) di `src/character/aabb.ts`;
+   `terrainHeightAt` (interpolasi segitiga mengikuti triangulasi
+   mesh renderer, kolom `Air`/`solidMask=false`/luar grid =
+   tanpa support, grid ragged legacy dipertahankan per sel) di `src/character/aabb.ts`;
    `CharacterController` memakainya untuk landing snap, ground
    snap, support, `groundHeightBelow`, spawn tertanam diangkat
-   ke permukaan, fallback spawn/killY mencakup terrain, tebing
+   ke permukaan lalu clearance part dicek ulang, fallback spawn
+   memilih kolom support terdekat (bukan pusat bbox Air),
+   killY mencakup terrain, tebing
    (permukaan naik > step-up dalam satu gerak horizontal)
    memblokir seperti dinding, dan event `Touched/TouchEnded`
    Terrain dengan hysteresis yang sama seperti part. Avatar

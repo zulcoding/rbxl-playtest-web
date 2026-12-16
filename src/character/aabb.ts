@@ -373,9 +373,12 @@ export function raycastWedge(
  * bundle.terrainProxy heights/materials hasil decode voxel.
  * heights = permukaan solid (dasar di bawah air — avatar berdiri
  * di dasar, renang/buoyancy tetap cut), kolom material 'Air'
- * tidak memberi support. Interpolasi bilinear antar pusat kolom
- * meniru mesh renderer (vertex di pusat kolom); di luar grid
- * sejauh setengah sel tidak ada terrain.
+ * dan solidMask=false tidak memberi support. Interpolasi
+ * segitiga antar pusat kolom mengikuti triangulasi PlaneGeometry
+ * renderer (diagonal anti: (x0,z1)-(x1,z0)); di luar grid
+ * sejauh setengah sel tidak ada terrain. Grid ragged legacy
+ * dipertahankan per sel (sel hilang = tanpa support), bukan
+ * membuang seluruh collider.
  */
 export interface TerrainHeightfield {
   /** Id instance Terrain untuk event Touched, atau null. */
@@ -389,6 +392,9 @@ export interface TerrainHeightfield {
   maxY: number;
   heights: readonly (readonly number[])[];
   materials: readonly (readonly string[])[] | null;
+  solidMask: readonly (readonly boolean[])[] | null;
+  rows: number;
+  cols: number;
 }
 
 export function terrainFromBundle(
@@ -399,8 +405,11 @@ export function terrainFromBundle(
     return null;
   }
   const rows = data.heights.length;
-  const cols = data.heights[0]?.length ?? 0;
-  if (cols === 0 || data.heights.some((row) => row.length !== cols)) return null;
+  // Ragged ditoleransi per sel: cols = baris terlebar, sel yang
+  // hilang/NaN tidak memberi support (review Sol slice10).
+  const cols = Math.max(0, ...data.heights.map(
+    (row) => (Array.isArray(row) ? row.length : 0)));
+  if (cols === 0) return null;
   if (typeof data.cellSize !== 'number' || !(data.cellSize > 0)) return null;
   const min = data.bounds?.min;
   const max = data.bounds?.max;
@@ -412,16 +421,21 @@ export function terrainFromBundle(
   let minY = Infinity;
   let maxY = -Infinity;
   for (const row of data.heights) {
+    if (!Array.isArray(row)) continue;
     for (const h of row) {
-      if (typeof h !== 'number' || !Number.isFinite(h)) return null;
+      if (typeof h !== 'number' || !Number.isFinite(h)) continue;
       if (h < minY) minY = h;
       if (h > maxY) maxY = h;
     }
   }
+  if (!Number.isFinite(minY)) return null;
   const materials = Array.isArray(data.materials)
-    && data.materials.length === rows
-    && data.materials.every((row) => Array.isArray(row) && row.length === cols)
+    && data.materials.every((row) => Array.isArray(row))
     ? data.materials
+    : null;
+  const solidMask = Array.isArray(data.solidMask)
+    && data.solidMask.every((row) => Array.isArray(row))
+    ? data.solidMask
     : null;
   const terrainInst = bundle.instances.find((i) => i.className === 'Terrain');
   return {
@@ -431,19 +445,24 @@ export function terrainFromBundle(
     minY, maxY,
     heights: data.heights,
     materials,
+    solidMask,
+    rows,
+    cols,
   };
 }
 
 /**
  * Tinggi permukaan terrain di (x,z) atau null bila di luar grid
- * (>setengah sel dari pusat kolom tepi) / kolom terdekat 'Air'.
- * Bilinear antar pusat kolom; tepi di-clamp ke kolom tepi.
+ * (>setengah sel dari pusat kolom tepi), kolom terdekat 'Air',
+ * solidMask=false, atau sel heights hilang. Interpolasi segitiga
+ * mengikuti triangulasi mesh renderer: sel antar empat pusat
+ * kolom dibagi diagonal (x0,z1)-(x1,z0) (PlaneGeometry three
+ * r187 sesudah rotateX(-90deg): muka a,b,d dan b,c,d).
  */
 export function terrainHeightAt(
   terrain: TerrainHeightfield, x: number, z: number,
 ): number | null {
-  const rows = terrain.heights.length;
-  const cols = terrain.heights[0]!.length;
+  const { rows, cols } = terrain;
   const fx = (x - terrain.minX) / terrain.cellSize;
   const fz = (z - terrain.minZ) / terrain.cellSize;
   if (fx < -0.5 || fz < -0.5 || fx > cols - 0.5 || fz > rows - 0.5) {
@@ -452,18 +471,62 @@ export function terrainHeightAt(
   const cx = Math.min(cols - 1, Math.max(0, Math.round(fx)));
   const cz = Math.min(rows - 1, Math.max(0, Math.round(fz)));
   if (terrain.materials?.[cz]?.[cx] === 'Air') return null;
+  if (terrain.solidMask?.[cz]?.[cx] === false) return null;
+  const cell = (gx: number, gz: number): number | null => {
+    const h = terrain.heights[gz]?.[gx];
+    return typeof h === 'number' && Number.isFinite(h) ? h : null;
+  };
+  const nearest = cell(cx, cz);
+  if (nearest === null) return null;
   const x0 = Math.min(cols - 1, Math.max(0, Math.floor(fx)));
   const z0 = Math.min(rows - 1, Math.max(0, Math.floor(fz)));
   const x1 = Math.min(cols - 1, x0 + 1);
   const z1 = Math.min(rows - 1, z0 + 1);
   const tx = Math.min(1, Math.max(0, fx - x0));
   const tz = Math.min(1, Math.max(0, fz - z0));
-  const h00 = terrain.heights[z0]![x0]!;
-  const h10 = terrain.heights[z0]![x1]!;
-  const h01 = terrain.heights[z1]![x0]!;
-  const h11 = terrain.heights[z1]![x1]!;
-  return (h00 * (1 - tx) + h10 * tx) * (1 - tz)
-    + (h01 * (1 - tx) + h11 * tx) * tz;
+  const h00 = cell(x0, z0);
+  const h10 = cell(x1, z0);
+  const h01 = cell(x0, z1);
+  const h11 = cell(x1, z1);
+  if (h00 === null || h10 === null || h01 === null || h11 === null) {
+    return nearest;
+  }
+  if (tx + tz <= 1) {
+    return h00 + tx * (h10 - h00) + tz * (h01 - h00);
+  }
+  return h11 + (1 - tx) * (h01 - h11) + (1 - tz) * (h10 - h11);
+}
+
+/**
+ * Titik support terrain terdekat ke (x,z) untuk fallback spawn:
+ * kolom non-Air solidMask!=false dengan heights finite, dipilih
+ * yang pusatnya paling dekat. Null bila tidak ada kolom support.
+ */
+export function terrainSupportPoint(
+  terrain: TerrainHeightfield, x: number, z: number,
+): { x: number; z: number; y: number } | null {
+  let best: { x: number; z: number; y: number } | null = null;
+  let bestDist = Infinity;
+  for (let gz = 0; gz < terrain.rows; gz++) {
+    for (let gx = 0; gx < terrain.cols; gx++) {
+      if (terrain.materials?.[gz]?.[gx] === 'Air') continue;
+      if (terrain.solidMask?.[gz]?.[gx] === false) continue;
+      const h = terrain.heights[gz]?.[gx];
+      if (typeof h !== 'number' || !Number.isFinite(h)) continue;
+      const px = terrain.minX + gx * terrain.cellSize;
+      const pz = terrain.minZ + gz * terrain.cellSize;
+      const dist = (px - x) ** 2 + (pz - z) ** 2;
+      // Kolom Water bed tetap support, tapi daratan sama dekat
+      // lebih dipilih (spawn tidak di danau bila ada pilihan).
+      const penalty = terrain.materials?.[gz]?.[gx] === 'Water'
+        ? terrain.cellSize ** 2 : 0;
+      if (dist + penalty < bestDist) {
+        bestDist = dist + penalty;
+        best = { x: px, z: pz, y: h };
+      }
+    }
+  }
+  return best;
 }
 
 /** Material kolom terdekat di (x,z), atau null di luar grid. */
@@ -471,8 +534,7 @@ export function terrainMaterialAt(
   terrain: TerrainHeightfield, x: number, z: number,
 ): string | null {
   if (!terrain.materials) return null;
-  const rows = terrain.heights.length;
-  const cols = terrain.heights[0]!.length;
+  const { rows, cols } = terrain;
   const cx = Math.round((x - terrain.minX) / terrain.cellSize);
   const cz = Math.round((z - terrain.minZ) / terrain.cellSize);
   if (cx < 0 || cz < 0 || cx >= cols || cz >= rows) return null;

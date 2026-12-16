@@ -51,6 +51,9 @@ export interface TerrainProxy {
   heights?: number[][];
   materials?: string[][];
   waterHeights?: number[][];
+  /** false = kolom tanpa permukaan solid nyata (Air/air di atas
+   *  void/duplikasi tepi): collision tidak memberi support. */
+  solidMask?: boolean[][];
 }
 
 export interface PlaytestBundle {
@@ -204,7 +207,7 @@ export function validateBundleSemantics(bundle: PlaytestBundle): string[] {
           return null;
         }
         if (grid.some((row) => (row as unknown[]).some((v) => !cellOk(v)))) {
-          errors.push(`terrainProxy.${name} cells must be ${name === 'materials' ? 'strings' : 'finite numbers'}`);
+          errors.push(`terrainProxy.${name} cells must be ${name === 'materials' ? 'strings' : name === 'solidMask' ? 'booleans' : 'finite numbers'}`);
           return null;
         }
         if (grid.length === 0) return null;
@@ -220,6 +223,8 @@ export function validateBundleSemantics(bundle: PlaytestBundle): string[] {
       gridShape(terrain.materials, 'materials',
         (v) => typeof v === 'string');
       gridShape(terrain.waterHeights, 'waterHeights', finite);
+      gridShape(terrain.solidMask, 'solidMask',
+        (v) => typeof v === 'boolean');
       if (terrain.waterHeights !== undefined && terrain.heights === undefined) {
         errors.push('terrainProxy.waterHeights requires heights');
       }

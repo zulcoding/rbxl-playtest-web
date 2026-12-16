@@ -58,8 +58,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Lune kini men-decode SmoothGrid Terrain (RLE chunk 32^3,
   occupancy + shoreline water) menjadi `terrainProxy`
   heightfield — `heights` permukaan solid/bed, `materials` per
-  kolom (termasuk `Water`/`Air`), `waterHeights` permukaan air
-  (field schema baru, opsional; bundle lama tetap valid) —
+  kolom (termasuk `Water`/`Air`), `waterHeights` permukaan air +
+  `solidMask` kolom tanpa lantai solid (field schema baru,
+  opsional; bundle lama tetap valid) —
   bukan lagi `null` cut-list. Renderer menggambar quad air di
   `waterHeights` dan kolom `Air` sebagai dasar gelap; avatar
   ber-collision dengan heightfield (landing/snap/support,

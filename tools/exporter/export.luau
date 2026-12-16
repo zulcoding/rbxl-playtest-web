@@ -944,11 +944,12 @@ local function decodeTerrainProxy(grid: string)
 			end
 		end
 	end
-	local heights, materials, waterHeights = {}, {}, {}
+	local heights, materials, waterHeights, solidMask = {}, {}, {}, {}
+	local anyNonSolid = false
 	local anyWater, emptyCols, waterCols = false, 0, 0
 	local maxHeight = -math.huge
 	for gz = 0, outNz - 1 do
-		local hRow, mRow, wRow = {}, {}, {}
+		local hRow, mRow, wRow, sRow = {}, {}, {}, {}
 		for gx = 0, outNx - 1 do
 			-- Representatif blok: kolom permukaan tertinggi
 			-- (max solid/air), supaya puncak + air tidak hilang
@@ -970,9 +971,11 @@ local function decodeTerrainProxy(grid: string)
 			end
 			if best == nil then
 				emptyCols += 1
+				anyNonSolid = true
 				table.insert(hRow, minHeight)
 				table.insert(mRow, "Air")
 				table.insert(wRow, minHeight)
+				table.insert(sRow, false)
 			elseif best.waterY ~= nil and (best.solidY == nil or best.waterY > best.solidY) then
 				anyWater = true
 				waterCols += 1
@@ -980,24 +983,35 @@ local function decodeTerrainProxy(grid: string)
 				table.insert(hRow, bed)
 				table.insert(mRow, "Water")
 				table.insert(wRow, best.waterY)
+				-- Air tanpa voxel solid di bawahnya (menggantung
+				-- di atas void) tidak punya lantai collision:
+				-- bed di heights hanya untuk mesh dasar.
+				table.insert(sRow, best.solidY ~= nil)
+				if best.solidY == nil then anyNonSolid = true end
 				if best.waterY > maxHeight then maxHeight = best.waterY end
 			else
 				table.insert(hRow, best.solidY)
 				table.insert(mRow, best.solidMat)
 				table.insert(wRow, best.solidY)
+				table.insert(sRow, true)
 				if best.solidY > maxHeight then maxHeight = best.solidY end
 			end
 		end
 		table.insert(heights, arr(hRow))
 		table.insert(materials, arr(mRow))
 		table.insert(waterHeights, arr(wRow))
+		table.insert(solidMask, arr(sRow))
 	end
 	-- Grid satu kolom/baris diduplikasi tepinya supaya bidang
 	-- renderer punya lebar (bounds min<max) tanpa tebing palsu.
 	local cellSize = 4 * factor
 	local minStudX = (minCellX + (factor - 1) / 2) * 4 + 2
 	local minStudZ = (minCellZ + (factor - 1) / 2) * 4 + 2
+	-- Duplikasi tepi hanya untuk lebar mesh renderer; kolom
+	-- duplikat solidMask=false supaya footprint collision tidak
+	-- melebar keluar voxel asli (review Sol slice10).
 	if outNx == 1 then
+		anyNonSolid = true
 		for i, row in heights do
 			local items = row[ARRAY_ITEMS]
 			heights[i] = arr({ items[1], items[1] })
@@ -1005,13 +1019,21 @@ local function decodeTerrainProxy(grid: string)
 			materials[i] = arr({ mItems[1], mItems[1] })
 			local wItems = waterHeights[i][ARRAY_ITEMS]
 			waterHeights[i] = arr({ wItems[1], wItems[1] })
+			local sItems = solidMask[i][ARRAY_ITEMS]
+			solidMask[i] = arr({ sItems[1], false })
 		end
 		outNx = 2
 	end
 	if outNz == 1 then
+		anyNonSolid = true
 		table.insert(heights, heights[1])
 		table.insert(materials, materials[1])
 		table.insert(waterHeights, waterHeights[1])
+		local dupRow = {}
+		for _ in solidMask[1][ARRAY_ITEMS] do
+			table.insert(dupRow, false)
+		end
+		table.insert(solidMask, arr(dupRow))
 		outNz = 2
 	end
 	local proxy = {
@@ -1029,6 +1051,9 @@ local function decodeTerrainProxy(grid: string)
 	}
 	if anyWater then
 		proxy.waterHeights = arr(waterHeights)
+	end
+	if anyNonSolid then
+		proxy.solidMask = arr(solidMask)
 	end
 	return proxy, {
 		cells = cellCount,
@@ -1064,9 +1089,13 @@ for _, entry in ordered do
 	if not ok then
 		warn("terrain-decode-failed", entry.id,
 			"SmoothGrid gagal didecode (" .. tostring(proxy) .. "); terrainProxy kosong")
-	elseif proxy == nil then
+	elseif proxy == nil and info == "empty" then
 		warn("terrain-empty", entry.id,
 			"Terrain tanpa voxel SmoothGrid; terrainProxy kosong, tidak ada bidang palsu")
+	elseif proxy == nil then
+		warn("terrain-decode-failed", entry.id,
+			"SmoothGrid tidak bisa didecode (" .. tostring(info)
+				.. "); terrainProxy kosong")
 	else
 		terrainProxy = proxy
 		warn("terrain-heightfield", entry.id, string.format(

@@ -346,6 +346,8 @@ do
 	-- Kolom (5,3): Grass y=0 occ 63 (permukaan 1) + shoreline
 	-- water 191 -> permukaan air kira-kira 3.
 	cells[cellIndex(5, 0, 3)] = { mat = 2, occ = 63, shore = 191 }
+	-- Kolom (6,3): Water menggantung tanpa solid di bawahnya.
+	cells[cellIndex(6, 1, 3)] = { mat = 1 }
 
 	local game, workspace = newPlace()
 	local terrain = roblox.Instance.new("Terrain")
@@ -360,11 +362,11 @@ do
 		local proxy = bundle.terrainProxy
 		check(proxy ~= nil and proxy.cellSize == 4,
 			"E: terrainProxy cellSize 4 dari voxel")
-		-- Bbox kolom x 2..5, z 3..3: grid 4 kolom diduplikasi
+		-- Bbox kolom x 2..6, z 3..3: grid 5 kolom diduplikasi
 		-- jadi 2 baris; pusat kolom pertama (2*4+2, 3*4+2).
-		check(proxy ~= nil and #proxy.heights == 2 and #proxy.heights[1] == 4
+		check(proxy ~= nil and #proxy.heights == 2 and #proxy.heights[1] == 5
 			and proxy.bounds.min[1] == 10 and proxy.bounds.min[3] == 14,
-			"E: grid 4x2, bounds pusat kolom tepi")
+			"E: grid 5x2, bounds pusat kolom tepi")
 		check(proxy ~= nil and proxy.heights[1][1] == 6
 			and proxy.materials[1][1] == "Grass",
 			"E: kolom Grass permukaan occupancy persis")
@@ -379,6 +381,12 @@ do
 			and proxy.materials[1][4] == "Water"
 			and proxy.waterHeights[1][4] == 3,
 			"E: shoreline water byte jadi permukaan air")
+		check(proxy ~= nil and proxy.materials[1][5] == "Water"
+			and proxy.solidMask ~= nil
+			and proxy.solidMask[1][5] == false
+			and proxy.solidMask[1][3] == true
+			and proxy.solidMask[2][1] == false,
+			"E: solidMask water-over-void + baris duplikat false")
 		local warned, cut = false, false
 		for _, warning in bundle.warnings or {} do
 			if warning.code == "terrain-heightfield" then warned = true end
@@ -417,6 +425,22 @@ do
 	end
 	check(ok3 and bundle3.terrainProxy == nil and decodeWarned,
 		"E: SmoothGrid rusak -> null + warning, ekspor tetap jalan")
+	-- Header versi tak didukung bukan terrain kosong.
+	local game4, workspace4 = newPlace()
+	local future = roblox.Instance.new("Terrain")
+	future.Name = "Terrain"
+	future.SmoothGrid = "\2\5"
+	future.Parent = workspace4
+	local ok4, bundle4 = exportPlace(game4, "terrain-header")
+	local headerWarned, emptyWarned = false, false
+	if ok4 then
+		for _, warning in bundle4.warnings or {} do
+			if warning.code == "terrain-decode-failed" then headerWarned = true end
+			if warning.code == "terrain-empty" then emptyWarned = true end
+		end
+	end
+	check(ok4 and bundle4.terrainProxy == nil and headerWarned and not emptyWarned,
+		"E: header SmoothGrid tak didukung -> decode-failed, bukan empty")
 end
 
 -- Combined fixture for CI shape coverage: id collision + marker

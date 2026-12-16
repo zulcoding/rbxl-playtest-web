@@ -158,7 +158,7 @@ describe('slice10 terrain heights: collision heightfield', () => {
     expect(terrain).not.toBeNull();
     expect(terrainHeightAt(terrain, 0, 0)).toBeCloseTo(4);
     expect(terrainHeightAt(terrain, -4, 0)).toBeCloseTo(2);
-    // Di antara kolom (0,0)=4 dan (4,0)=2: bilinear 3.
+    // Di antara kolom (0,0)=4 dan (4,0)=2 sepanjang tepi sel: 3.
     expect(terrainHeightAt(terrain, 2, 0)).toBeCloseTo(3);
     expect(terrainHeightAt(terrain, -8, -8)).toBeNull(); // Air
     expect(terrainHeightAt(terrain, 40, 0)).toBeNull(); // luar grid
@@ -230,6 +230,87 @@ describe('slice10 terrain heights: collision heightfield', () => {
   });
 });
 
+describe('slice10 terrain heights: regresi review Sol', () => {
+  it('fallback spawn terrain cincin mendarat di support, bukan Air tengah', () => {
+    const bundle = terrainBundle();
+    bundle.instances = bundle.instances
+      .filter((i) => i.className !== 'SpawnLocation');
+    bundle.terrainProxy!.materials = bundle.terrainProxy!.materials!
+      .map((row, gz) => row.map((_, gx) =>
+        (gx === 2 && gz === 2 ? 'Air' : 'Grass')));
+    const c = new CharacterController(bundle);
+    expect(c.spawn.fallback).toBe(true);
+    expect(Math.abs(c.spawn.position.x) + Math.abs(c.spawn.position.z))
+      .toBeGreaterThan(0);
+    run(c, IDLE_INPUT, 180);
+    expect(c.respawnCount).toBe(0);
+    expect(c.grounded).toBe(true);
+  });
+
+  it('solidMask false (water-over-void) tidak memberi support', () => {
+    const bundle = terrainBundle();
+    bundle.terrainProxy!.solidMask = bundle.terrainProxy!.heights!
+      .map((row) => row.map(() => true));
+    bundle.terrainProxy!.solidMask[2]![4] = false; // kolom Water
+    const terrain = terrainFromBundle(bundle)!;
+    expect(terrainHeightAt(terrain, 8, 0)).toBeNull();
+    expect(terrainHeightAt(terrain, 0, 0)).toBeCloseTo(4);
+  });
+
+  it('grid ragged legacy: material Air per sel tetap dihormati', () => {
+    const bundle = terrainBundle();
+    bundle.terrainProxy!.materials!.push([]);
+    const terrain = terrainFromBundle(bundle)!;
+    expect(terrain).not.toBeNull();
+    expect(terrainHeightAt(terrain, -8, -8)).toBeNull(); // Air
+    expect(terrainHeightAt(terrain, 0, 0)).toBeCloseTo(4);
+    const raggedHeights = terrainBundle();
+    raggedHeights.terrainProxy!.heights![0] = [0, 0];
+    const terrain2 = terrainFromBundle(raggedHeights)!;
+    expect(terrain2).not.toBeNull();
+    expect(terrainHeightAt(terrain2, 0, 0)).toBeCloseTo(4);
+  });
+
+  it('patch pelana mengikuti triangulasi mesh, bukan bilinear', () => {
+    const bundle = terrainBundle();
+    bundle.terrainProxy = {
+      cellSize: 4,
+      bounds: { min: [0, 0, 0], max: [4, 16, 4] },
+      heights: [[0, 16], [16, 0]],
+      materials: [['Grass', 'Grass'], ['Grass', 'Grass']],
+    };
+    const terrain = terrainFromBundle(bundle)!;
+    // Diagonal mesh (0,4)-(4,0) kedua ujung 16: pusat patch 16,
+    // bilinear lama memberi 8 (melayang/tertanam dari mesh).
+    expect(terrainHeightAt(terrain, 2, 2)).toBeCloseTo(16);
+    expect(terrainHeightAt(terrain, 0, 0)).toBeCloseTo(0);
+    expect(terrainHeightAt(terrain, 4, 4)).toBeCloseTo(0);
+  });
+
+  it('spawn terangkat terrain tidak masuk platform di atasnya', () => {
+    const bundle = terrainBundle();
+    bundle.terrainProxy!.heights![4]![0] = 5;
+    bundle.instances.push({
+      id: 'game/workspace/platform', className: 'Part', name: 'Platform',
+      parentId: 'game/workspace',
+      properties: {
+        Size: { $type: 'Vector3', value: [6, 2, 6] },
+        CFrame: {
+          $type: 'CFrame',
+          value: {
+            position: [-8, 7, 8],
+            rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+          },
+        },
+        Anchored: true,
+      },
+    });
+    const c = new CharacterController(bundle);
+    // Kaki spawn di atas platform (top y=8), bukan tertanam.
+    expect(c.spawn.position.y - 2.5).toBeGreaterThanOrEqual(8 - 1e-9);
+  });
+});
+
 describe('slice10 terrain heights: save-back dirty', () => {
   it('terrainProxy berubah ditolak jelas, tidak berubah tercatat', () => {
     const original = terrainBundle();
@@ -240,6 +321,16 @@ describe('slice10 terrain heights: save-back dirty', () => {
     const removed = terrainBundle();
     removed.terrainProxy = null;
     expect(() => diffBundles(original, removed))
+      .toThrow('terrainProxy berubah');
+    // Mutasi hanya waterHeights juga dirty (review Sol).
+    const waterOnly = terrainBundle();
+    waterOnly.terrainProxy!.waterHeights![2]![4] = 9;
+    expect(() => diffBundles(original, waterOnly))
+      .toThrow('terrainProxy berubah');
+    const maskOnly = terrainBundle();
+    maskOnly.terrainProxy!.solidMask =
+      maskOnly.terrainProxy!.heights!.map((row) => row.map(() => true));
+    expect(() => diffBundles(original, maskOnly))
       .toThrow('terrainProxy berubah');
     const plan = diffBundles(original, terrainBundle());
     expect(plan.terrainProxy).toBe('unchanged');
