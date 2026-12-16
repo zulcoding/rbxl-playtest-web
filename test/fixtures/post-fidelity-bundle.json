@@ -1,0 +1,534 @@
+{
+ "schemaVersion": 1,
+ "meta": {
+  "gameName": "PostFidelityFixture",
+  "exportedAt": "2026-12-16T00:00:00Z",
+  "exporterVersion": "fixture"
+ },
+ "instances": [
+  {
+   "id": "game",
+   "className": "DataModel",
+   "name": "DataModel",
+   "parentId": null
+  },
+  {
+   "id": "game/workspace",
+   "className": "Workspace",
+   "name": "Workspace",
+   "parentId": "game"
+  },
+  {
+   "id": "game/lighting",
+   "className": "Lighting",
+   "name": "Lighting",
+   "parentId": "game",
+   "properties": {
+    "ClockTime": 14.5,
+    "Brightness": 3,
+    "GlobalShadows": true,
+    "ShadowSoftness": 0.5,
+    "EnvironmentDiffuseScale": 1,
+    "EnvironmentSpecularScale": 1,
+    "ExposureCompensation": 0.3
+   }
+  },
+  {
+   "id": "game/lighting/color-correction",
+   "className": "ColorCorrectionEffect",
+   "name": "ColorCorrection",
+   "parentId": "game/lighting",
+   "properties": {
+    "Brightness": 0.02,
+    "Contrast": 0.06,
+    "Saturation": 0.18,
+    "TintColor": {
+     "$type": "Color3",
+     "value": [
+      1.0,
+      0.9607843137254902,
+      0.9019607843137255
+     ]
+    }
+   }
+  },
+  {
+   "id": "game/lighting/bloom",
+   "className": "BloomEffect",
+   "name": "Bloom",
+   "parentId": "game/lighting",
+   "properties": {
+    "Intensity": 1.1,
+    "Size": 36,
+    "Threshold": 1.05
+   }
+  },
+  {
+   "id": "game/lighting/blur",
+   "className": "BlurEffect",
+   "name": "Blur",
+   "parentId": "game/lighting",
+   "properties": {
+    "Enabled": false,
+    "Size": 8
+   }
+  },
+  {
+   "id": "game/lighting/depth-of-field",
+   "className": "DepthOfFieldEffect",
+   "name": "DepthOfField",
+   "parentId": "game/lighting",
+   "properties": {
+    "FarIntensity": 0.65,
+    "FocusDistance": 30,
+    "InFocusRadius": 14,
+    "NearIntensity": 0.5
+   }
+  },
+  {
+   "id": "game/lighting/sun-rays",
+   "className": "SunRaysEffect",
+   "name": "SunRays",
+   "parentId": "game/lighting",
+   "properties": {
+    "Intensity": 0.3,
+    "Spread": 1.2
+   }
+  },
+  {
+   "id": "game/workspace/ground",
+   "className": "Part",
+   "name": "Ground",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       0,
+       -1,
+       0
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      90,
+      2,
+      90
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.45098039215686275,
+      0.6196078431372549,
+      0.34901960784313724
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "Grass"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false
+   }
+  },
+  {
+   "id": "game/workspace/neon-cyan",
+   "className": "Part",
+   "name": "NeonCyan",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       -6,
+       5,
+       -10
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      1.2,
+      10,
+      1.2
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.10196078431372549,
+      0.9490196078431372,
+      1.0
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "Neon"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": true
+   }
+  },
+  {
+   "id": "game/workspace/neon-magenta",
+   "className": "Part",
+   "name": "NeonMagenta",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       0,
+       5,
+       -10
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      1.2,
+      10,
+      1.2
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      1.0,
+      0.14901960784313725,
+      0.8509803921568627
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "Neon"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": true
+   }
+  },
+  {
+   "id": "game/workspace/neon-amber",
+   "className": "Part",
+   "name": "NeonAmber",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       6,
+       5,
+       -10
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      1.2,
+      10,
+      1.2
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      1.0,
+      0.7215686274509804,
+      0.10196078431372549
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "Neon"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": true
+   }
+  },
+  {
+   "id": "game/workspace/normal-block",
+   "className": "Part",
+   "name": "NormalBlock",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       -13,
+       3,
+       -12
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      6,
+      6,
+      6
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.8509803921568627,
+      0.45098039215686275,
+      0.25098039215686274
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "Brick"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": true
+   }
+  },
+  {
+   "id": "game/workspace/white-block",
+   "className": "Part",
+   "name": "WhiteBlock",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       13,
+       3,
+       -12
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      6,
+      6,
+      6
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.9490196078431372,
+      0.9490196078431372,
+      0.9490196078431372
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": true
+   }
+  },
+  {
+   "id": "game/workspace/tower",
+   "className": "Part",
+   "name": "Tower",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       0,
+       9,
+       -26
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      8,
+      18,
+      8
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.34901960784313724,
+      0.45098039215686275,
+      0.6509803921568628
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "Concrete"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": true
+   }
+  },
+  {
+   "id": "game/workspace/spawn",
+   "className": "Part",
+   "name": "SpawnPad",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       0,
+       0.25,
+       8
+      ],
+      "rotation": [
+       1,
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      8,
+      0.5,
+      8
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.6,
+      0.6,
+      0.6196078431372549
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "Concrete"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false
+   }
+  }
+ ],
+ "scripts": [],
+ "assets": [],
+ "warnings": []
+}

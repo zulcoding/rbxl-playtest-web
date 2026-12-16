@@ -187,9 +187,9 @@ it('membaca tier eksplisit tanpa menerima nilai salah atau ganda', () => {
     expect(() => parseQualityParam(new URLSearchParams(query))).toThrow('quality');
   }
   expect(QUALITY_TIERS).toEqual({
-    low: { pixelRatioCap: 1, shadowMapSize: 512, shadowType: 'pcf', shadowCasterMinDiagonal: 1.5, starCap: 600 },
-    standard: { pixelRatioCap: 1.5, shadowMapSize: 1024, shadowType: 'pcf-soft', shadowCasterMinDiagonal: 0.5, starCap: 1800 },
-    desktop: { pixelRatioCap: 2, shadowMapSize: 2048, shadowType: 'pcf-soft', shadowCasterMinDiagonal: 0, starCap: 3000 },
+    low: { pixelRatioCap: 1, shadowMapSize: 512, shadowType: 'pcf', shadowCasterMinDiagonal: 1.5, starCap: 600, post: 'off' },
+    standard: { pixelRatioCap: 1.5, shadowMapSize: 1024, shadowType: 'pcf-soft', shadowCasterMinDiagonal: 0.5, starCap: 1800, post: 'color-fxaa' },
+    desktop: { pixelRatioCap: 2, shadowMapSize: 2048, shadowType: 'pcf-soft', shadowCasterMinDiagonal: 0, starCap: 3000, post: 'full' },
   });
 });
 

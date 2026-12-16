@@ -19,6 +19,9 @@ import {
   shadowCasterAllowed, shadowCasterClass,
   type QualityTier, type ShadowCasterClass,
 } from './quality';
+import {
+  isPostEffectClass, postEffectAppliedAtTier, PostEffects,
+} from './post';
 import { cframeToMatrix4, getBoolean, getBrickColorNumber, getCFrame, getColor3, getEnumName, getNumber, getString, getVector3 } from './typed';
 import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from './terrain';
 import type { DirtyEntry } from '../luau/DataModel';
@@ -1662,6 +1665,14 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   const selectedAtmosphere = lightingInstEarly
     ? bundle.instances.find((i) => i.className === 'Atmosphere' && i.parentId === lightingInstEarly.id) ?? null
     : null;
+  // PostEffect anak Lighting (ADR-0044): registry hidup untuk
+  // dirty runtime; seleksi per kelas deterministik (pertama yang
+  // Enabled). Accounting report mengikuti tier build: efek
+  // terpilih di bawah tier minimumnya = fallback + warning,
+  // bukan rendered diam-diam.
+  const postEffects = new PostEffects(bundle.instances);
+  scene.userData.postEffects = postEffects;
+  const buildTier = options.qualityTier ?? 'standard';
 
   for (const inst of bundle.instances) {
     if (avatarHandled.has(inst.id) || inst.className === 'Decal' || inst.className === 'Texture') continue;
@@ -1677,6 +1688,27 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       }
       // Sky terpilih dihitung saat tekstur lokal settle (atau
       // fallback gradien) di environment di bawah.
+      continue;
+    }
+    if (isPostEffectClass(inst.className)) {
+      const status = postEffects.statusOf(inst.id);
+      if (status === 'selected') {
+        if (postEffectAppliedAtTier(inst.className, buildTier)) {
+          count(inst, 'rendered');
+        } else {
+          count(inst, 'fallback');
+          warn('post-effect-tier', inst.id,
+            `${inst.className} '${inst.name}' tidak diterapkan di tier ${buildTier} (performance guard ADR-0044)`);
+        }
+      } else {
+        count(inst, 'nonRendered');
+        if (status !== 'disabled') {
+          warn('post-effect-inactive', inst.id,
+            `${inst.className} '${inst.name}' ${status === 'duplicate'
+              ? 'duplikat kelas yang sama di Lighting'
+              : 'bukan anak Lighting'}; tidak dipakai`);
+        }
+      }
       continue;
     }
     const character = characters.get(inst.id);
@@ -2776,8 +2808,22 @@ export function applyDirtyToScene(
     let applied = 0;
     const decals = scene.userData.decals as DecalPlanes | undefined;
     for (const entry of entries) {
+      if (isPostEffectClass(entry.className)) {
+        // PostEffect hidup (ADR-0044): prop/Parent/Enabled/Destroy
+        // memperbarui registry seleksi; pipeline membaca resolve()
+        // berikutnya. Entry basi per-property tidak menimpa.
+        const post = scene.userData.postEffects as PostEffects | undefined;
+        if (post?.applyDirty(entry)) applied++;
+        continue;
+      }
       if (entry.className === 'Lighting' || entry.className === 'Sky'
         || entry.className === 'Atmosphere') {
+        if (entry.className === 'Lighting' && !entry.destroyed) {
+          // ExposureCompensation hidup di registry post, bukan
+          // config langit; terapkan walau environment tidak ada.
+          (scene.userData.postEffects as PostEffects | undefined)
+            ?.applyDirty(entry);
+        }
         // Lingkungan hidup (ADR-0043): ClockTime/Fog/Atmosphere/Sky
         // berubah runtime memperbarui fog, gradien, cahaya, cakram
         // matahari/bulan di tempat. Hanya key yang berubah yang

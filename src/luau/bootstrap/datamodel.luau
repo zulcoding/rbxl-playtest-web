@@ -144,6 +144,12 @@ local CLASS_PARENT = {
 	Lighting = "Instance",
 	Sky = "Instance",
 	Atmosphere = "Instance",
+	PostEffect = "Instance",
+	ColorCorrectionEffect = "PostEffect",
+	BloomEffect = "PostEffect",
+	BlurEffect = "PostEffect",
+	DepthOfFieldEffect = "PostEffect",
+	SunRaysEffect = "PostEffect",
 	ReplicatedStorage = "Instance",
 	ServerScriptService = "Instance",
 	ServerStorage = "Instance",
@@ -202,7 +208,8 @@ for _, name in {
 	"UIPadding", "UIListLayout", "UIGridLayout", "UIAspectRatioConstraint",
 	"UISizeConstraint", "UITextSizeConstraint", "Sound", "PointLight",
 	"SpotLight", "SurfaceLight", "WeldConstraint", "Weld", "Motor6D",
-	"Team", "Sky", "Atmosphere",
+	"Team", "Sky", "Atmosphere", "ColorCorrectionEffect",
+	"BloomEffect", "BlurEffect", "DepthOfFieldEffect", "SunRaysEffect",
 } do
 	CREATABLE[name] = true
 end
@@ -1324,6 +1331,34 @@ local PROPERTY_SCHEMA = {
 		Glare = P("number", 0),
 		Haze = P("number", 0),
 	},
+	-- ADR-0044: default terverifikasi Lune Instance.new 0.11.2.
+	PostEffect = {
+		Enabled = P("boolean", true),
+	},
+	ColorCorrectionEffect = {
+		Brightness = P("number", 0),
+		Contrast = P("number", 0),
+		Saturation = P("number", 0),
+		TintColor = P("Color3", TV("Color3", { 1, 1, 1 })),
+	},
+	BloomEffect = {
+		Intensity = P("number", 0.4),
+		Size = P("number", 24),
+		Threshold = P("number", 0.95),
+	},
+	BlurEffect = {
+		Size = P("number", 24),
+	},
+	DepthOfFieldEffect = {
+		FarIntensity = P("number", 0.75),
+		FocusDistance = P("number", 0.05),
+		InFocusRadius = P("number", 10),
+		NearIntensity = P("number", 0.75),
+	},
+	SunRaysEffect = {
+		Intensity = P("number", 0.25),
+		Spread = P("number", 1),
+	},
 	Player = {
 		UserId = P("number", 1),
 		DisplayName = P("string", "Player"),
@@ -1802,10 +1837,22 @@ local function markDirty(record, key)
 			OutdoorAmbient = true, FogColor = true, FogStart = true,
 			FogEnd = true, GlobalShadows = true, ShadowSoftness = true,
 			GeographicLatitude = true, EnvironmentDiffuseScale = true,
-			EnvironmentSpecularScale = true, SunAngularSize = true,
+			EnvironmentSpecularScale = true, ExposureCompensation = true,
+			SunAngularSize = true,
 			MoonAngularSize = true, CelestialBodiesShown = true,
 			StarCount = true, Density = true, Offset = true,
 			Color = true, Decay = true, Glare = true, Haze = true,
+			Parent = true, Destroyed = true,
+		}
+		if key ~= nil and not allowed[key] then return end
+	elseif isAClass(record.className, "PostEffect") then
+		-- Post-processing hidup host (ADR-0044).
+		local allowed = {
+			Enabled = true, Brightness = true, Contrast = true,
+			Saturation = true, TintColor = true, Intensity = true,
+			Size = true, Threshold = true, FarIntensity = true,
+			FocusDistance = true, InFocusRadius = true,
+			NearIntensity = true, Spread = true,
 			Parent = true, Destroyed = true,
 		}
 		if key ~= nil and not allowed[key] then return end
@@ -5691,7 +5738,7 @@ local function drainDirtyJson()
 				for _, key in { "ClockTime", "Brightness", "FogStart",
 					"FogEnd", "GlobalShadows", "ShadowSoftness",
 					"GeographicLatitude", "EnvironmentDiffuseScale",
-					"EnvironmentSpecularScale" } do
+					"EnvironmentSpecularScale", "ExposureCompensation" } do
 					props[key] = getPropertyValue(record, key)
 				end
 				for _, key in { "Ambient", "OutdoorAmbient", "FogColor" } do
@@ -5711,6 +5758,26 @@ local function drainDirtyJson()
 				props.AtmosphereColor = jsonArray({ c.r, c.g, c.b })
 				local d = typedData[getPropertyValue(record, "Decay")]
 				props.Decay = jsonArray({ d.r, d.g, d.b })
+			elseif isAClass(record.className, "PostEffect") then
+				-- ADR-0044: Size dikirim EffectSize (props.Size host
+				-- berarti Vector3 part), TintColor array sRGB.
+				props.Enabled = getPropertyValue(record, "Enabled")
+				for _, key in { "Brightness", "Contrast", "Saturation",
+					"Intensity", "Threshold", "FarIntensity",
+					"FocusDistance", "InFocusRadius", "NearIntensity",
+					"Spread" } do
+					local ok, value = pcall(getPropertyValue, record, key)
+					if ok then props[key] = value end
+				end
+				local okSize, size = pcall(getPropertyValue, record, "Size")
+				if okSize then props.EffectSize = size end
+				local okTint, tint = pcall(getPropertyValue, record, "TintColor")
+				if okTint and tint ~= nil then
+					local c = typedData[tint]
+					if c ~= nil then
+						props.TintColor = jsonArray({ c.r, c.g, c.b })
+					end
+				end
 			elseif record.className == "Model" then
 				-- PrimaryPart nil = field absen; host membacanya
 				-- bersama `changed` (PrimaryPart berubah + absen

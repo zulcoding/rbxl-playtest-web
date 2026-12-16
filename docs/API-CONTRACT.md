@@ -51,7 +51,7 @@ fail-loud Tier 3 berlabel.
 | Area | Perilaku stub |
 |---|---|
 | `Sound`/`SoundService` | Tidak bunyi; `Play` tercatat log |
-| `Lighting` lanjutan (Atmosphere, Bloom, ColorCorrection, dll) | Diabaikan proxy; tercatat log |
+| `Lighting` lanjutan | Sky/Atmosphere aproksimasi (ADR-0043); PostEffect ColorCorrection/Bloom/Blur/DepthOfField/SunRays + ExposureCompensation bertier low off/standard color+FXAA/desktop bloom+DOF+SunRays (ADR-0044); efek di luar Lighting/duplikat = warning report |
 | `ParticleEmitter`, `Beam`, `Trail`, `Fire`, `Smoke` | Tidak dirender; tercatat log |
 | `Animation`/`Animator` | Tidak menganimasi; `Play` tercatat log |
 | `DataStoreService` | In-memory per sesi playtest, hilang saat reset; tercatat log keras (bukan persistence) |

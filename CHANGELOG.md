@@ -7,6 +7,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Post-processing ringan anak `Lighting`: `ColorCorrectionEffect`,
+  `BloomEffect`, `BlurEffect`, `DepthOfFieldEffect`,
+  `SunRaysEffect`, dan `Lighting.ExposureCompensation` diekspor,
+  hidup di DataModel (dirty prop/Parent/Enabled/Destroy, merge
+  per-property), dan save-back typed terverifikasi Rojo+Lune.
+  Renderer bertier: low post off total (render langsung satu
+  pass, nol render target), standard satu composite HDR
+  (exposure+ACES+color correction+blur+FXAA 5-tap), desktop
+  tambah selective bloom neon (bright-pass kanal maksimum,
+  blur separabel seperempat resolusi), DepthOfField depth
+  texture, dan SunRays radial; target bloom/depth hanya
+  dialokasikan bila aktif dan dilepas saat turun tier/dispose.
+  Seleksi per kelas deterministik (anak Lighting pertama yang
+  Enabled; duplikat/luar Lighting warning, di bawah tier
+  minimum fallback+warning). Capture post default on semua mode
+  (`post=0` eksplisit per shot, tidak bocor antar-shot),
+  `renderStats.post` melaporkan passes/targets/efek (ADR-0044).
+
+### Added (sky/glass/shadow)
+
 - Langit bundle: skybox 6 muka `Sky` lokal (cloud/placeholder tetap
   gradien prosedural + warning, tidak pernah fetch cloud), cakram
   matahari/bulan dari `SunAngularSize`/`MoonAngularSize` dan

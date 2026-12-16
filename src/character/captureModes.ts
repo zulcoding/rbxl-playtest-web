@@ -9,12 +9,16 @@ export interface CaptureOptions {
   avatar?: boolean;
   billboards?: boolean | Billboards; // boolean = kontrak MCP lama
   targetPath?: string;
+  /** Post-processing (ADR-0044): default on di semua mode supaya
+   *  shot deterministik terhadap bundle+tier; post=0 hanya untuk
+   *  perbandingan geometri mentah eksplisit per shot. */
+  post?: boolean;
 }
 
 /** Opsi URL tetap sparse: preset dulu, lalu override eksplisit per shot. */
 export function parseCaptureOptions(params: URLSearchParams): CaptureOptions {
   const options: CaptureOptions = {};
-  for (const key of ['mode', 'hud', 'prompts', 'avatar', 'billboards', 'targetPath'] as const) {
+  for (const key of ['mode', 'hud', 'prompts', 'avatar', 'billboards', 'targetPath', 'post'] as const) {
     const values = params.getAll(key);
     if (!values.length) continue;
     const value = values[0]!;
@@ -49,6 +53,7 @@ export function captureLayers(options: CaptureOptions, frozen: boolean) {
     ? (labels ? 'on' : 'off') : labels;
   return {
     mode, hud: options.hud ?? !clean, avatar: options.avatar ?? !clean,
+    post: options.post ?? true,
     // Sebelum mode ada, loop frozen tidak pernah memproyeksikan prompt.
     prompts: options.prompts ?? (mode ? !clean : !frozen), billboards,
   };

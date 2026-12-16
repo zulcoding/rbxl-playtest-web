@@ -217,6 +217,65 @@ do
 	end
 end
 
+
+-- ------------------------------------------------------------ case D
+-- PostEffect anak Lighting (ADR-0044): allowlist per kelas +
+-- Enabled dari grup IsA PostEffect; prop default dihilangkan,
+-- non-default ikut; tidak ada warning unknown/unsupported.
+do
+	local game, workspace = newPlace()
+	local lighting = roblox.Instance.new("Lighting")
+	lighting.Name = "Lighting"
+	lighting.ExposureCompensation = 0.3
+	lighting.Parent = game
+	local bloom = roblox.Instance.new("BloomEffect")
+	bloom.Name = "Bloom"
+	bloom.Intensity = 0.9
+	bloom.Threshold = 1.05
+	bloom.Parent = lighting
+	local blur = roblox.Instance.new("BlurEffect")
+	blur.Name = "Blur"
+	blur.Enabled = false
+	blur.Parent = lighting
+	local cc = roblox.Instance.new("ColorCorrectionEffect")
+	cc.Name = "ColorCorrection"
+	cc.Saturation = 0.35
+	cc.Parent = lighting
+	local ok, bundle, _, err = exportPlace(game, "post-effects")
+	check(ok, "D: post effects export"
+		.. (if ok then "" else " (stderr: " .. tostring(err) .. ")"))
+	if ok then
+		local map = byId(bundle)
+		local bloomOut = map["game/lighting/bloom"]
+		check(bloomOut ~= nil and bloomOut.properties ~= nil
+			and math.abs(bloomOut.properties.Intensity - 0.9) < 1e-6
+			and math.abs(bloomOut.properties.Threshold - 1.05) < 1e-6
+			and bloomOut.properties.Size == 24
+			and bloomOut.properties.Enabled == nil,
+			"D: Bloom non-default ikut, Enabled default hilang (Size selalu diekspor: ALWAYS)")
+		local blurOut = map["game/lighting/blur"]
+		check(blurOut ~= nil and blurOut.properties ~= nil
+			and blurOut.properties.Enabled == false,
+			"D: Blur Enabled=false ikut (grup PostEffect)")
+		local ccOut = map["game/lighting/colorcorrection"]
+		check(ccOut ~= nil and ccOut.properties ~= nil
+			and math.abs(ccOut.properties.Saturation - 0.35) < 1e-6,
+			"D: ColorCorrection Saturation ikut")
+		local lightingOut = map["game/lighting"]
+		check(lightingOut ~= nil and lightingOut.properties ~= nil
+			and math.abs(lightingOut.properties.ExposureCompensation - 0.3) < 1e-6,
+			"D: Lighting ExposureCompensation ikut")
+		local warned = false
+		for _, warning in bundle.warnings or {} do
+			if string.find(warning.code, "unknown")
+				or string.find(warning.code, "unsupported") then
+				warned = true
+			end
+		end
+		check(not warned, "D: tanpa warning unknown/unsupported class")
+	end
+end
+
 -- Combined fixture for CI shape coverage: id collision + marker
 -- attributes in one bundle (schema + TS validator run in CI).
 if fixturePath ~= nil then

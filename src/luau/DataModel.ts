@@ -157,6 +157,20 @@ export interface DirtyEntry {
     Haze?: number;
     AtmosphereColor?: [number, number, number];
     Decay?: [number, number, number];
+    /** PostEffect anak Lighting + exposure (ADR-0044). Size efek
+     *  dikirim EffectSize; props.Size berarti Vector3 part. */
+    ExposureCompensation?: number;
+    Contrast?: number;
+    Saturation?: number;
+    TintColor?: [number, number, number];
+    Intensity?: number;
+    EffectSize?: number;
+    Threshold?: number;
+    FarIntensity?: number;
+    FocusDistance?: number;
+    InFocusRadius?: number;
+    NearIntensity?: number;
+    Spread?: number;
     ShirtTemplate?: string;
     PantsTemplate?: string;
     Graphic?: string;
