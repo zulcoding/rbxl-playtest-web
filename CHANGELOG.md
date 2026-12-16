@@ -9,8 +9,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Decal dan Texture aset lokal dirender pada muka part dengan stretch atau
   tiling, mengikuti perubahan runtime dan layer capture. Shot capture diantrekan
-  FIFO dengan deadline 30 detik di tab, cache inaktif dibatasi, dan bucket
-  authored mengikuti renderability live (ADR-0040).
+  FIFO dengan deadline eksekusi 30 detik dan deadline absolut 90 detik sejak
+  submission di tab (job kedaluwarsa dalam antrean ditolak sebelum kamera
+  disentuh), raster worldGui stalled/gagal diinvalidasi per refcount waiter
+  agar retry meraster ulang, cache inaktif dibatasi, dan bucket authored
+  mengikuti renderability live (ADR-0040).
 
 - Replikasi atribut Player server → LocalPlayer client
   (ADR-0037): delta atribut saja + sinyal AttributeChanged,

@@ -191,7 +191,7 @@ describe('Decal dan Texture lokal', () => {
     disposeScene(built.scene);
   });
 
-  function captureFixture(deadlineMs?: number) {
+  function captureFixture(deadlineMs?: number, absoluteDeadlineMs?: number) {
     const input = bundle();
     input.assets.push({ assetId: 'other', placeholder: false, localPath: '/other.png' });
     input.instances[3]!.properties!.Texture = 'other';
@@ -211,7 +211,9 @@ describe('Decal dan Texture lokal', () => {
       decals.setLayers({ enabled: true, subtree: new Set([next.targetPath!]) });
     });
     const api = createCaptureEntrypoints({ instances: input.instances, applySpec, render, captureState,
-      waitReady: (signal) => decals.ready(cam, signal), ...(deadlineMs === undefined ? {} : { deadlineMs }) });
+      waitReady: (signal) => decals.ready(cam, signal),
+      ...(deadlineMs === undefined ? {} : { deadlineMs }),
+      ...(absoluteDeadlineMs === undefined ? {} : { absoluteDeadlineMs }) });
     const shot = (targetPath: string): CameraSpec => ({ targetPath, position: [targetPath === 'left' ? -4 : 4, 3, -20], lookAt: [0, 3, 0] });
     return { api, built, decals, pending, captureState, render, applySpec, shot, leftUrl: input.assets[0]!.localPath! };
   }
@@ -261,6 +263,41 @@ describe('Decal dan Texture lokal', () => {
       expect(f.captureState.mock.results[0]?.value.targetPath).toBe('right');
       expect(mesh(f.decals, 0).visible).toBe(false);
       expect(mesh(f.decals, 1).visible).toBe(true);
+    } finally {
+      disposeScene(f.built.scene);
+      vi.useRealTimers();
+    }
+  });
+
+  it('deadline absolut sejak submission: job kedaluwarsa dalam antrean ditolak sebelum applySpec (Dot PR63)', async () => {
+    vi.useFakeTimers();
+    // Skala kecil skenario Dot: eksekusi 40 ms, absolut antre+eksekusi 100 ms
+    // (produksi 30s/90s di bawah budget MCP 120s). Lima shot stalled disubmit
+    // bersamaan; dua pertama timeout eksekusi, ketiga mulai di 80 ms dan
+    // dipotong sisa absolutnya, keempat/kelima kedaluwarsa selagi antre.
+    const f = captureFixture(40, 100);
+    try {
+      const shots = ['left', 'right', 'left', 'right', 'left'].map((target) => f.api.setCamera(f.shot(target)));
+      const failures = shots.map((shot) => expect(shot).rejects.toThrow(/Timeout shot capture/));
+      await vi.advanceTimersByTimeAsync(100);
+      await Promise.all(failures);
+      await expect(shots[0]).rejects.toThrow('Timeout shot capture setelah 40 ms');
+      await expect(shots[1]).rejects.toThrow('Timeout shot capture setelah 40 ms');
+      for (const shot of shots.slice(2)) {
+        await expect(shot).rejects.toThrow('Timeout shot capture dalam antrean setelah 100 ms');
+      }
+      // Job kedaluwarsa dalam antrean tidak pernah menyentuh kamera/layer,
+      // dan tidak ada shot stalled yang merender/membaca state.
+      expect(f.applySpec.mock.calls.map(([spec]) => spec.targetPath)).toEqual(['left', 'right', 'left']);
+      expect(f.render).not.toHaveBeenCalled();
+      expect(f.captureState).not.toHaveBeenCalled();
+      // Antrean pulih: shot baru sesudahnya berjalan normal.
+      const retry = f.api.setCamera(f.shot('right'));
+      await Promise.resolve(); await Promise.resolve();
+      expect(f.applySpec).toHaveBeenCalledTimes(4);
+      f.pending.get('/other.png')!.resolve(new THREE.Texture());
+      await expect(retry).resolves.toEqual({ targetPath: 'right', position: [4, 3, -20], visible: 1 });
+      expect(f.render).toHaveBeenCalledTimes(1);
     } finally {
       disposeScene(f.built.scene);
       vi.useRealTimers();

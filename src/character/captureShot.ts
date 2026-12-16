@@ -18,6 +18,7 @@ export function createCaptureEntrypoints<State extends Record<string, unknown>>(
   captureState(): State;
   instances: BundleInstance[];
   deadlineMs?: number;
+  absoluteDeadlineMs?: number;
 }) {
   const { instances } = deps;
   const setCamera = serializeShots(async (spec: CameraSpec, context) => {
@@ -26,7 +27,7 @@ export function createCaptureEntrypoints<State extends Record<string, unknown>>(
     context.assertCurrent();
     deps.render();
     return deps.captureState();
-  }, deps.deadlineMs);
+  }, deps.deadlineMs, deps.absoluteDeadlineMs);
   return {
     setCamera,
     frameNode: async (instanceId: string, options: FrameOptions = {}) => {

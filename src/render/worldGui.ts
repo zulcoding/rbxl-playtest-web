@@ -229,10 +229,18 @@ interface Sign {
 }
 const nearest = (a: Sign, b: Sign) => a.distance - b.distance || a.node.id.localeCompare(b.node.id);
 
+// Entry raster bersama per key layout. `waiters` menghitung ready() aktif
+// yang menunggu entry ini: entry pending hanya dibatalkan bila waiter
+// terakhirnya berakhir (abort/gagal), tidak selama shot lain masih menunggu.
+interface TextureEntry {
+  texture: THREE.Texture; close?: () => void; ready?: Promise<void>;
+  settled: boolean; failed: boolean; waiters: number;
+}
+
 export class WorldGui {
   readonly group = new THREE.Group();
   private readonly geometry = new THREE.PlaneGeometry(1, 1);
-  private readonly textures = new Map<string, ReturnType<Rasterize>>();
+  private readonly textures = new Map<string, TextureEntry>();
   private readonly signs = new Map<string, Sign>();
   private readonly candidates: Sign[] = [];
   private readonly eye = new THREE.Vector3();
@@ -368,18 +376,46 @@ export class WorldGui {
     }
   }
 
-  private ensureTexture(sign: Sign): void {
+  private ensureTexture(sign: Sign): TextureEntry {
     let entry = this.textures.get(sign.key);
+    // Entry yang sudah gagal (mis. dibuat update() tanpa waiter) tidak
+    // diwariskan: raster ulang sekarang, bukan gagalkan ready() berikutnya.
+    if (entry?.failed) { this.invalidateTexture(sign.key, entry); entry = undefined; }
     if (!entry) {
-      entry = this.raster(sign.width, sign.height, sign.ops);
+      const rastered = this.raster(sign.width, sign.height, sign.ops);
+      entry = { ...rastered, settled: !rastered.ready, failed: false, waiters: 0 };
       entry.texture.colorSpace = THREE.SRGBColorSpace;
       entry.texture.anisotropy = this.anisotropy;
       this.textures.set(sign.key, entry);
+      // Tandai settle/gagal sejak awal agar ready() tahu entry ini terminal
+      // walau tidak ada waiter saat promise-nya selesai.
+      const tracked = entry;
+      rastered.ready?.then(
+        () => { tracked.settled = true; },
+        () => { tracked.settled = true; tracked.failed = true; },
+      );
     }
     if (sign.mesh.material.map !== entry.texture) {
       sign.mesh.material.map = entry.texture;
       sign.mesh.material.needsUpdate = true;
     }
+    return entry;
+  }
+
+  // Buang entry pending/gagal dari cache dan lepas dari semua mesh, supaya
+  // retry key yang sama meraster ulang dan raster lama yang akhirnya
+  // selesai tidak bisa repaint ke scene.
+  private invalidateTexture(key: string, entry: TextureEntry): void {
+    if (this.textures.get(key) !== entry) return;
+    this.textures.delete(key);
+    for (const sign of this.signs.values()) {
+      if (sign.mesh.material.map === entry.texture) {
+        sign.mesh.material.map = null;
+        sign.mesh.material.needsUpdate = true;
+      }
+    }
+    entry.close?.();
+    entry.texture.dispose();
   }
 
   /** Hanya sign eligible layer saat ini yang diraster/ditunggu. */
@@ -387,9 +423,25 @@ export class WorldGui {
     signal?.throwIfAborted();
     const eligible = [...this.signs.values()]
       .filter((sign) => signInLayer(sign.node, this.layers) && sign.node.props.Enabled !== false);
-    for (const sign of eligible) this.ensureTexture(sign);
-    const keys = new Set(eligible.map((sign) => sign.key));
-    await waitForShot(Promise.all([...keys].map((key) => this.textures.get(key)?.ready)), signal);
+    // Tangkap objek entry (generasi) yang ditunggu call ini; entry pengganti
+    // yang dibuat retry berikutnya tidak ikut dibatalkan cleanup call ini.
+    const awaited = new Map<string, TextureEntry>();
+    for (const sign of eligible) awaited.set(sign.key, this.ensureTexture(sign));
+    for (const entry of awaited.values()) entry.waiters++;
+    try {
+      await waitForShot(Promise.all([...awaited.values()].map((entry) => entry.ready)), signal);
+    } finally {
+      for (const [key, entry] of awaited) {
+        entry.waiters--;
+        // Abort/gagal dengan waiter terakhir: jangan wariskan pekerjaan
+        // stalled ke retry berikutnya di warm tab. Entry bersama yang
+        // masih ditunggu shot aktif lain (waiters > 0) tetap hidup; entry
+        // gagal bersifat terminal dan selalu dibuang.
+        if (entry.failed || (!entry.settled && entry.waiters === 0)) {
+          this.invalidateTexture(key, entry);
+        }
+      }
+    }
   }
 
   stats() { return { total: this.signs.size, visible: this.visible, textures: this.textures.size }; }
