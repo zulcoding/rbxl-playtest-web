@@ -602,7 +602,7 @@ const CLASS_DEFAULTS = {
   Texture: {
     Texture: '', Transparency: 0, Color3: WHITE,
     Face: dEnum('NormalId', 'Front'), StudsPerTileU: 2,
-    StudsPerTileV: 2, ZIndex: 1, Rotation: 0,
+    StudsPerTileV: 2, OffsetStudsU: 0, OffsetStudsV: 0, ZIndex: 1, Rotation: 0,
   },
   Workspace: { Gravity: 196.2 },
   Lighting: {

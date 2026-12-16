@@ -7,6 +7,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Decal dan Texture aset lokal dirender pada muka part dengan stretch atau
+  tiling, mengikuti perubahan runtime dan layer capture (ADR-0040).
+
 - Replikasi atribut Player server → LocalPlayer client
   (ADR-0037): delta atribut saja + sinyal AttributeChanged,
   ditemukan Ragunan HUD proof (counter HUD tidak sinkron).

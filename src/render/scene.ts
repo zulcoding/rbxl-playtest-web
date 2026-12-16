@@ -15,6 +15,8 @@ import { createFog, createLighting, skyGradient } from './lighting';
 import { cframeToMatrix4, getBoolean, getBrickColorNumber, getCFrame, getColor3, getEnumName, getNumber, getString, getVector3 } from './typed';
 import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from './terrain';
 import type { DirtyEntry } from '../luau/DataModel';
+import { DecalPlanes, MAX_DECAL_PLANES, type LoadDecalImage } from './decal';
+import { localImagePaths } from './worldGui';
 import { createBatchContext, writeBatchSlot, type BatchContext, type BatchEntryMaterial, type BatchMaterialSet } from './batching';
 
 /**
@@ -88,6 +90,8 @@ export interface RenderReport {
 }
 
 export interface BuildOptions {
+  loadDecalImage?: LoadDecalImage;
+  decalAnisotropy?: number;
   /** Resolve an asset localPath to a loadable URL (demo maps fixtures). */
   resolveAssetUrl?: (localPath: string) => string;
   /** Test hook / custom loader; default OBJ/GLTF by extension. */
@@ -630,9 +634,11 @@ function robustRadius(positions: THREE.Vector3[], center: THREE.Vector3): number
 function countDrawCalls(scene: THREE.Scene): number {
   let n = 0;
   scene.traverse((obj) => {
-    if ((obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) && obj.visible) n++;
+    if ((obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) && obj.visible
+      && obj.parent?.name !== '__decalPlanes') n++;
   });
-  return n;
+  const decals = scene.userData.decals as DecalPlanes | undefined;
+  return n + Math.min(MAX_DECAL_PLANES, decals?.stats().total ?? 0);
 }
 
 interface InstanceEntry {
@@ -950,6 +956,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   };
 
   for (const inst of bundle.instances) {
+    if (inst.className === 'Decal' || inst.className === 'Texture') continue;
     const character = characters.get(inst.id);
     if (character) {
       // Anggota karakter R6 digambar satu rig V6 (72 tris) yang
@@ -978,6 +985,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
           }
         }
         placeObject(inst, group, size);
+        group.userData.decalRigLimb = rigOf(group)!.limb('Torso');
         scene.add(group);
         characterRigs.push({ group, prevPosition: group.position.clone() });
         report.characterRigs++;
@@ -1423,6 +1431,26 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     }
   }
 
+  const urls = localImagePaths(bundle.assets);
+  for (const [id, path] of urls) {
+    if (path.split('?')[0]!.split('/').includes('..')) urls.delete(id);
+    else if (options.resolveAssetUrl) urls.set(id, options.resolveAssetUrl(path));
+  }
+  const decals = new DecalPlanes(objectsById, urls, options.loadDecalImage, options.decalAnisotropy);
+  scene.userData.decals = decals;
+  scene.add(decals.group);
+  for (const inst of bundle.instances) {
+    if (inst.className !== 'Decal' && inst.className !== 'Texture') continue;
+    const warning = decals.seed(inst, (code) => {
+      report.rendered--;
+      report.byClass[inst.className]!.rendered--;
+      count(inst, 'nonRendered');
+      warn(code, inst.id, 'Gambar decal lokal gagal dimuat');
+      report.drawCallsApprox = countDrawCalls(scene);
+    });
+    count(inst, warning ? 'nonRendered' : 'rendered');
+    if (warning) warn(warning, inst.id, 'Decal perlu aset lokal dan parent BasePart');
+  }
   report.drawCallsApprox = countDrawCalls(scene);
 
   return {
@@ -1446,6 +1474,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
 export function disposeScene(root: THREE.Object3D): void {
   if (root.userData.roplayDisposed) return;
   root.userData.roplayDisposed = true;
+  (root.userData.decals as DecalPlanes | undefined)?.dispose();
   const batchContext = root.userData.batchContext as BatchContext | undefined;
   const ownedByContext = new Set(batchContext?.textures ?? []);
   const geometries = new Set<THREE.BufferGeometry>();
@@ -1536,7 +1565,7 @@ export function sortTransparentInstances(
     seq++;
     if (!(obj instanceof THREE.Mesh) || obj instanceof THREE.InstancedMesh) return;
     if (obj.userData.transparentMerged) return;
-    if (obj.name.startsWith('__studio_')) return;
+    if (obj.name.startsWith('__studio_') || obj.parent?.name === '__decalPlanes' || obj.parent?.name === '__worldGui') return;
     // Overlay editor (gizmo renderOrder Infinity, highlight 999)
     // selalu di atas, bukan peserta urutan blend dunia.
     if (obj.renderOrder >= 999) return;
@@ -1811,7 +1840,12 @@ export function applyDirtyToScene(
   entries: readonly DirtyEntry[],
 ): number {
     let applied = 0;
+    const decals = scene.userData.decals as DecalPlanes | undefined;
     for (const entry of entries) {
+      if (entry.className === 'Decal' || entry.className === 'Texture') {
+        if (decals) { decals.dirty(entry); applied++; }
+        continue;
+      }
       // Merge per-property (Dot PR#9 loop 2 B1): props entry
       // membawa nilai penuh konteks asal, tapi hanya key di
       // `changed` yang boleh menimpa keadaan host — snapshot basi
@@ -1994,6 +2028,9 @@ export function applyDirtyToScene(
         scene.add(mesh);
         objectsById.set(entry.id, mesh);
         obj = mesh;
+      }
+      if (entry.inWorkspace !== undefined && applies('Parent')) {
+        obj.userData.decalOutsideWorkspace = !entry.inWorkspace;
       }
       const { CFrame, Size, Color, Transparency, LocalTransparencyModifier } = entry.props;
       // Opacity efektif Roblox: (1-Transparency) *
@@ -2215,5 +2252,6 @@ export function applyDirtyToScene(
       }
       applied++;
     }
+    decals?.refresh();
     return applied;
   }

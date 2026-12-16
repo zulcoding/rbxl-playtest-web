@@ -126,6 +126,15 @@ export interface DirtyEntry {
      * memuat "PrimaryPart" berarti PrimaryPart di-set nil.
      */
     PrimaryPartId?: string;
+    Texture?: string;
+    Color3?: [number, number, number];
+    Face?: string;
+    ZIndex?: number;
+    Rotation?: number;
+    StudsPerTileU?: number;
+    StudsPerTileV?: number;
+    OffsetStudsU?: number;
+    OffsetStudsV?: number;
   };
 }
 

@@ -367,6 +367,8 @@ try {
   renderer.setAvatarVisible(visibility.layers.avatar);
   // Pilihan kualitas grafis untuk browser software; tidak mengubah simulasi.
   if (params.get('shadows') === '0') renderer.setShadowsEnabled(false);
+  // Capture menunggu kamera final sebelum memilih kandidat gambar.
+  renderer.setDecalLayers({ enabled: !captureMode && visibility.layers.billboards !== 'off', subtree: visibility.target?.ids });
   const report = await renderer.loadBundle(bundle);
   panelEl.textContent = 'bundle siap, membuat konteks Luau…';
   let controller = renderer.enablePlayable(bundle);
@@ -574,6 +576,7 @@ try {
     hud.setScreenVisible(layers.hud);
     hud.setWorldLabelsVisible(
       worldGuiMode === 'dom' && layers.billboards !== 'off', target?.ids, target?.guiAncestorIds);
+    renderer.setDecalLayers({ enabled: layers.billboards !== 'off', subtree: target?.ids });
     renderer.setWorldGuiLayers({
       enabled: worldGuiMode === '3d' && layers.billboards !== 'off',
       subtree: target?.ids, guiAncestors: target?.guiAncestorIds,
@@ -618,8 +621,9 @@ try {
           hud.update(world3d ? { screen: snapshot.screen, world: [] } : snapshot, {
             width: viewEl.clientWidth, height: viewEl.clientHeight,
           }, bridge.guiWorldOverrides);
-          if (world3d && captureMode) {
-            await renderer.whenWorldGuiReady();
+          if (captureMode) {
+            renderer.renderOnce();
+            await Promise.all([renderer.whenWorldGuiReady(), renderer.whenDecalReady()]);
             renderer.renderOnce();
           }
           const [serverPrompts, clientPrompts, serverAttrs, clientAttrs] =
@@ -1215,6 +1219,7 @@ try {
       qualityError: document.body.dataset.qualityError ?? null,
       state: renderer.playableState(),
       worldGui: { mode: worldGuiMode, ...renderer.worldGuiStats() },
+      decal: renderer.decalStats(),
     };
   };
   window.__ROPLAY_CAPTURE__ = {
@@ -1240,10 +1245,8 @@ try {
       // tunggu texture eligible shot ini (deadline MCP membungkus
       // evaluate ini), lalu render ulang dengan texture settled —
       // loop normal frozen di capture mode.
-      if (worldGuiMode === '3d') {
-        await renderer.whenWorldGuiReady();
-        renderer.renderOnce();
-      }
+      await Promise.all([renderer.whenWorldGuiReady(), renderer.whenDecalReady()]);
+      renderer.renderOnce();
       projectOverlays(0);
       return captureState();
     },

@@ -256,6 +256,8 @@ export class WorldGui {
     private readonly authored: ReturnType<typeof authoredWorldGuiOptions> = new Map(),
   ) {
     this.group.name = '__worldGui';
+    // Sign digambar setelah blend dunia dan decal yang menempel muka.
+    this.group.renderOrder = 2;
   }
 
   setLayers(layers: Layers): void { this.layers = layers; }

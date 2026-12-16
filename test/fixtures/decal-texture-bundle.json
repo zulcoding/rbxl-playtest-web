@@ -1,0 +1,145 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "Decal Fixture",
+    "exportedAt": "2026-12-16T00:00:00Z",
+    "exporterVersion": "fixture"
+  },
+  "instances": [
+    {
+      "id": "game",
+      "className": "DataModel",
+      "name": "Game",
+      "parentId": null,
+      "properties": {}
+    },
+    {
+      "id": "game/workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": "game",
+      "properties": {}
+    },
+    {
+      "id": "stretched",
+      "className": "Decal",
+      "name": "Stretched",
+      "parentId": "left",
+      "properties": {
+        "Texture": "rbxassetid://424242",
+        "Face": {
+          "$type": "Enum",
+          "value": {
+            "enum": "NormalId",
+            "name": "Front"
+          }
+        }
+      }
+    },
+    {
+      "id": "tiled",
+      "className": "Texture",
+      "name": "Tiled",
+      "parentId": "right",
+      "properties": {
+        "Texture": "rbxassetid://424242",
+        "Face": {
+          "$type": "Enum",
+          "value": {
+            "enum": "NormalId",
+            "name": "Front"
+          }
+        },
+        "StudsPerTileU": 2,
+        "StudsPerTileV": 2,
+        "OffsetStudsU": 0.5,
+        "Rotation": 15
+      }
+    },
+    {
+      "id": "left",
+      "className": "Part",
+      "name": "LeftPanel",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            4,
+            1
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -4,
+              3,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    },
+    {
+      "id": "right",
+      "className": "Part",
+      "name": "RightPanel",
+      "parentId": "game/workspace",
+      "properties": {
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            4,
+            1
+          ]
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              4,
+              3,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Anchored": true
+      }
+    }
+  ],
+  "scripts": [],
+  "assets": [
+    {
+      "assetId": "rbxassetid://424242",
+      "kind": "image",
+      "placeholder": false,
+      "localPath": "/test/fixtures/assets-local/decal-checker.png"
+    }
+  ]
+}
