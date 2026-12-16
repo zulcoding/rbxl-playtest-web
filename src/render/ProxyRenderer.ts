@@ -825,8 +825,18 @@ export class ProxyRenderer {
 
   /** Mask lokal, tidak memindahkan controller atau menyembunyikan NPC. */
   setAvatarVisible(visible: boolean): void {
+    if (this.avatarEnabled === visible) {
+      if (this.avatar) this.avatar.visible = visible;
+      return;
+    }
     this.avatarEnabled = visible;
     if (this.avatar) this.avatar.visible = visible;
+    // Limb avatar castShadow dan shadow map statis
+    // (autoUpdate=false): toggle visibilitas mengubah isi
+    // shadow map, jadi wajib invalidasi — kalau tidak shot
+    // avatar-off mewarisi ghost shadow shot sebelumnya, dan
+    // avatar-on kembali tanpa bayangan (issue #67).
+    this.shadowRefresh.invalidate('avatar-visibility');
   }
 
   private setAvatarOpacity(opacity: number): void {

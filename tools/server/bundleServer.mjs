@@ -16,10 +16,13 @@
 
 import { spawn } from 'node:child_process';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { watch } from 'node:fs';
+import { createReadStream, watch } from 'node:fs';
 import {
-  mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile,
+  access, copyFile, mkdir, mkdtemp, open, readFile, readdir, realpath,
+  rename, rm, stat, writeFile,
 } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { constants as fsConstants } from 'node:fs';
 import { createServer } from 'node:http';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -139,14 +142,28 @@ export function createBundleServer(options) {
     exporterPath = join(
       dirname(fileURLToPath(import.meta.url)), '..', 'exporter', 'export.luau',
     ),
+    // Versi exporter eksplisit (injeksi tes / exporter kustom):
+    // ikut fingerprint cache bersama isi export.luau (issue #71).
+    exporterVersion = null,
+    // Direktori induk snapshot exporter/Lune per build.
+    // Default tmpdir sistem; operator dengan TMPDIR noexec
+    // mengarahkannya ke mount yang mendukung eksekusi —
+    // snapshot tidak pernah fallback ke biner/script hidup.
+    exporterSnapshotDir = null,
     logger = () => {},
   } = options;
   if (!sourceDir || !cacheDir) {
     throw new Error('createBundleServer: sourceDir dan cacheDir wajib');
   }
-  const runExporter = exporter ?? luneExporter({
-    lunePath, exporterPath, timeoutMs: buildTimeoutMs,
-  });
+  // Exporter default dijalankan dari snapshot immutable
+  // export.luau per build (lihat buildNow): deploy exporter
+  // di tengah build tidak mengubah artefak yang sedang jalan.
+  const runExporter = exporter ?? ((inputPath, tmpOutPath, opts) =>
+    luneExporter({
+      lunePath: opts?.luneSnapshotPath ?? lunePath,
+      exporterPath: opts?.exporterSnapshotPath ?? exporterPath,
+      timeoutMs: buildTimeoutMs,
+    })(inputPath, tmpOutPath));
 
   const inflight = new Map(); // place -> Promise<meta>
   // place -> sourceChangedAt paling awal yang belum ter-build
@@ -301,6 +318,305 @@ export function createBundleServer(options) {
   }
 
   /**
+   * Fingerprint exporter saat ini (issue #71): hash isi
+   * export.luau + versi eksplisit + isi biner Lune executable
+   * ter-resolve (hash streaming) + sumber fungsi
+   * exporter kustom bila diinjeksi. Cache bundle hanya sah
+   * untuk exporter yang sama — upgrade allowlist exporter
+   * (mis. props Sky/Atmosphere baru) dengan source tidak
+   * berubah wajib rebuild sekali, bukan melayani bundle lama
+   * tanpa props baru tanpa batas waktu. Dihitung segar tiap
+   * validasi/build supaya perubahan file exporter saat server
+   * hidup juga terdeteksi; export.luau kecil (~33KB) dibanding
+   * hash source+bundle yang sudah dibaca jalur latest.
+   */
+  /**
+   * Executable Lune yang benar-benar diluncurkan spawn,
+   * dengan semantik PATH POSIX: segmen kosong berarti
+   * direktori kerja (`./lune`), file non-executable dilewati
+   * pencarian executable (Sol review loop1+loop2 P2).
+   * Hasil resolve yang sama dipakai fingerprint dan spawn
+   * snapshot supaya keduanya tidak mengukur biner berbeda.
+   */
+  async function resolveLuneExecutable() {
+    // PATH unset != PATH='': spawn Unix memakai PATH bawaan
+    // execvp (/bin:/usr/bin) bila PATH tidak ada, sedangkan
+    // PATH='' hanya segmen kosong = direktori kerja.
+    const pathEnv = process.env.PATH === undefined
+      ? '/bin:/usr/bin' : process.env.PATH;
+    const candidates = lunePath.includes(sep)
+      ? [lunePath]
+      : pathEnv.split(':')
+        .map((dir) => (dir === '' ? `./${lunePath}` : join(dir, lunePath)));
+    for (const candidate of candidates) {
+      const info = await stat(candidate).catch(() => null);
+      if (!info?.isFile()) continue;
+      const executable = await access(candidate, fsConstants.X_OK)
+        .then(() => true).catch(() => false);
+      if (executable) return candidate;
+    }
+    return null;
+  }
+
+  /**
+   * File exporter + dependensi relatifnya (require("./...")
+   * rekursif, .luau/.lua/init.luau): snapshot dan fingerprint
+   * mencakup semuanya, bukan hanya entrypoint, supaya
+   * exporterPath kustom dua file tetap jalan dari snapshot
+   * dan perubahan helper menginvalidasi cache (Sol loop5 P2).
+   * Mengembalikan { files: Map<absPath, Buffer>, missing }.
+   */
+  /**
+   * Ekstrak require relatif level token Luau (Sol loop6/7
+   * P2): komentar baris/blok berlevel (--[=[ ]=]) dan isi
+   * string/long-string bukan require; require ("./x") dan
+   * require"./x" dikenali.
+   */
+  function extractRelativeRequires(text) {
+    const specs = [];
+    let i = 0;
+    let prevToken = '';
+    const longBracket = (pos) => {
+      const match = /^\[(=*)\[/.exec(text.slice(pos));
+      return match ? match[1].length : -1;
+    };
+    const skipLong = (pos, level) => {
+      const close = `]${'='.repeat(level)}]`;
+      const end = text.indexOf(close, pos);
+      return end === -1 ? text.length : end + close.length;
+    };
+    const skipSpaceAndComments = (pos) => {
+      for (;;) {
+        while (pos < text.length && /\s/.test(text[pos])) pos++;
+        if (text.startsWith('--', pos)) {
+          const level = longBracket(pos + 2);
+          if (level >= 0) { pos = skipLong(pos + 2, level); continue; }
+          const end = text.indexOf('\n', pos);
+          pos = end === -1 ? text.length : end + 1;
+          continue;
+        }
+        return pos;
+      }
+    };
+    const readString = (pos) => {
+      const quote = text[pos];
+      if (quote === '"' || quote === "'" || quote === '`') {
+        let j = pos + 1;
+        let value = '';
+        while (j < text.length && text[j] !== quote) {
+          if (text[j] === '\\' && j + 1 < text.length) {
+            value += text[j + 1];
+            j += 2;
+          } else {
+            value += text[j];
+            j++;
+          }
+        }
+        return { value, end: Math.min(j + 1, text.length) };
+      }
+      const level = longBracket(pos);
+      if (level >= 0) {
+        const startContent = pos + level + 2;
+        const close = `]${'='.repeat(level)}]`;
+        const end = text.indexOf(close, startContent);
+        return {
+          value: text.slice(
+            startContent, end === -1 ? text.length : end),
+          end: end === -1 ? text.length : end + close.length,
+        };
+      }
+      return null;
+    };
+    while (i < text.length) {
+      if (text.startsWith('--', i)) {
+        i = skipSpaceAndComments(i);
+        continue;
+      }
+      const ch = text[i];
+      if (ch === '"' || ch === "'" || ch === '`'
+        || longBracket(i) >= 0) {
+        i = readString(i).end;
+        prevToken = 'string';
+        continue;
+      }
+      if (/[A-Za-z_]/.test(ch)) {
+        let j = i;
+        while (j < text.length && /[A-Za-z0-9_]/.test(text[j])) j++;
+        const ident = text.slice(i, j);
+        const prev = prevToken;
+        i = j;
+        prevToken = ident;
+        // hooks.require(...) / obj:require(...) adalah method,
+        // bukan import Lune; operator .. bukan member access
+        // (token sebelumnya, bukan karakter: Sol loop8/9 P2).
+        if (ident !== 'require' || prev === '.' || prev === ':') continue;
+        let pos = skipSpaceAndComments(i);
+        if (text[pos] === '(') pos = skipSpaceAndComments(pos + 1);
+        const str = readString(pos);
+        if (str && str.value.startsWith('.')) specs.push(str.value);
+        if (str) { i = str.end; prevToken = 'string'; }
+        continue;
+      }
+      if (text.startsWith('...', i)) { prevToken = '...'; i += 3; continue; }
+      if (text.startsWith('..', i)) { prevToken = '..'; i += 2; continue; }
+      if (!/\s/.test(ch)) prevToken = ch;
+      i++;
+    }
+    return specs;
+  }
+
+  async function collectExporterFiles(entryBytes = null) {
+    const entry = resolve(exporterPath);
+    const files = new Map();
+    const missing = [];
+    const queue = [entry];
+    while (queue.length) {
+      const file = queue.shift();
+      if (files.has(file)) continue;
+      const bytes = file === entry && entryBytes
+        ? entryBytes : await readFile(file).catch(() => null);
+      if (!bytes) {
+        missing.push(file);
+        continue;
+      }
+      files.set(file, bytes);
+      for (const spec of extractRelativeRequires(
+        bytes.toString('utf8'))) {
+        const base = join(dirname(file), spec);
+        const candidates = [
+          base, `${base}.luau`, `${base}.lua`,
+          join(base, 'init.luau'),
+        ];
+        let resolved = null;
+        for (const candidate of candidates) {
+          const info = await stat(candidate).catch(() => null);
+          if (info?.isFile()) { resolved = candidate; break; }
+        }
+        if (resolved) queue.push(resolved);
+        else missing.push(base);
+      }
+    }
+    return { files, missing };
+  }
+
+  /**
+   * File runtime Lune yang ikut snapshot+fingerprint:
+   * biner mandiri cukup dirinya; wrapper script (shebang)
+   * bisa bergantung pada file pendamping di direktori yang
+   * sama (dirname "$0"/lune-real), jadi seluruh direktori
+   * wrapper ikut disalin/dihash dengan cap wajar
+   * (Sol loop6 P2). Mengembalikan [{path, rel}].
+   */
+  async function collectLuneFiles(resolved, excludeDirs = []) {
+    const head = await (async () => {
+      const handle = await open(resolved, 'r').catch(() => null);
+      if (!handle) return '';
+      try {
+        const buf = Buffer.alloc(2);
+        const { bytesRead } = await handle.read(buf, 0, 2, 0);
+        return buf.subarray(0, bytesRead).toString('utf8');
+      } finally {
+        await handle.close().catch(() => {});
+      }
+    })();
+    if (head !== '#!') return [{ path: resolved, rel: basename(resolved) }];
+    const root = dirname(resolve(resolved));
+    const out = [];
+    // Cache di bawah direktori wrapper bukan dependensi
+    // runtime: memasukkannya membuat cache menginvalidasi
+    // dirinya sendiri tiap publikasi latest (Sol loop7 P2).
+    // Exclusion kanonik (realpath) menutup alias symlink ke
+    // cache; executable terpilih selalu ikut snapshot walau
+    // tinggal di sourceDir/cache root (Sol loop8 P2).
+    const cacheReal = await realpath(resolve(cacheDir))
+      .catch(() => resolve(cacheDir));
+    const rootReal = await realpath(root).catch(() => root);
+    const excludedReal = [];
+    for (const dir of excludeDirs) {
+      excludedReal.push(await realpath(resolve(dir))
+        .catch(() => resolve(dir)));
+    }
+    const resolvedAbs = resolve(resolved);
+    const walk = async (dir) => {
+      for (const name of (await readdir(dir)).sort()) {
+        const path = join(dir, name);
+        if (path !== resolvedAbs) {
+          const real = await realpath(path).catch(() => path);
+          const inCache = real === cacheReal
+            || real.startsWith(cacheReal + sep);
+          const cacheArtifact = cacheReal === rootReal
+            && (name === 'latest.json'
+              || name.endsWith('.meta.json')
+              || /^[a-f0-9]{64}\.json$/.test(name)
+              || name.startsWith('.build-'));
+          const inExcluded = excludedReal.some((ex) => real === ex
+            || real.startsWith(ex + sep));
+          if (inExcluded
+            || (inCache && cacheReal !== rootReal)
+            || cacheArtifact) continue;
+        }
+        const info = await stat(path).catch(() => null);
+        if (!info) continue;
+        if (info.isDirectory()) await walk(path);
+        else if (info.isFile()) {
+          out.push({ path, rel: path.slice(root.length + 1) });
+        }
+        if (out.length > 512) {
+          throw new BundleServerError(
+            502, 'exporter-snapshot-failed',
+            'direktori wrapper Lune terlalu besar untuk snapshot');
+        }
+      }
+    };
+    await walk(root);
+    return out;
+  }
+
+  async function exporterFingerprint(
+    exporterBytes = null, luneHashPath = undefined,
+    exporterFiles = null, luneExcludeDirs = [],
+  ) {
+    const hash = createHash('sha256');
+    hash.update('roplay-exporter-fingerprint-v1\0');
+    hash.update(`version:${exporterVersion ?? ''}\0`);
+    hash.update(`lune:${lunePath}\0`);
+    const luneCandidate = luneHashPath === undefined
+      ? await resolveLuneExecutable() : luneHashPath;
+    if (luneCandidate) {
+      // Hash ISI biner/wrapper+pendamping (streaming), bukan
+      // size/mtime/path: penggantian ukuran+mtime sama tetap
+      // terdeteksi, snapshot menghasilkan fingerprint sama.
+      const luneFiles = Array.isArray(luneCandidate)
+        ? luneCandidate
+        : await collectLuneFiles(luneCandidate, luneExcludeDirs)
+          .catch(() => [{ path: luneCandidate, rel: basename(luneCandidate) }]);
+      for (const file of luneFiles) {
+        hash.update(`lune-bin:${file.rel}\0`);
+        await new Promise((resolveHash, rejectHash) => {
+          const stream = createReadStream(file.path);
+          stream.on('data', (chunk) => hash.update(chunk));
+          stream.on('end', resolveHash);
+          stream.on('error', rejectHash);
+        }).catch(() => hash.update('lune-bin:unreadable'));
+      }
+    }
+    const collected = exporterFiles
+      ?? await collectExporterFiles(exporterBytes);
+    if (collected.files.size === 0) {
+      hash.update('exporter-file:missing');
+    }
+    for (const file of [...collected.files.keys()].sort()) {
+      hash.update(`exporter-file:${file}\0`);
+      hash.update(collected.files.get(file));
+    }
+    for (const file of collected.missing.sort()) {
+      hash.update(`exporter-missing:${file}\0`);
+    }
+    if (exporter) hash.update(`\0custom:${exporter.toString()}`);
+    return hash.digest('hex');
+  }
+
+  /**
    * Latest yang masih sah untuk source SEKARANG. Cache di disk
    * bisa basi sesudah restart: source berubah selagi server mati
    * (watcher tidak melihatnya) atau file bundle terhapus manual
@@ -311,6 +627,13 @@ export function createBundleServer(options) {
     const meta = await readLatestMeta(place);
     if (!meta || typeof meta.sourceFingerprint !== 'string') return null;
     if (meta.sourceFingerprint !== await sourceFingerprint(place)) {
+      return null;
+    }
+    // Cache format lama tanpa fingerprint exporter, atau
+    // exporter berubah sejak build: basi -> rebuild sekali
+    // (issue #71). Pin bundleId+source sesi Studio/save-back
+    // tidak lewat sini dan tetap melayani revisi asalnya.
+    if (meta.exporterFingerprint !== await exporterFingerprint()) {
       return null;
     }
     return await bundleFilePresent(place, meta) ? meta : null;
@@ -329,11 +652,146 @@ export function createBundleServer(options) {
     await mkdir(dir, { recursive: true });
     const tmpOut = join(dir, `.build-${process.pid}-${Date.now()}.json`);
     try {
-      // Fingerprint SEBELUM exporter: source berubah di tengah
-      // build membuat meta tercatat basi, jadi latest berikutnya
-      // rebuild — bukan mengklaim bundle lama sebagai versi baru.
-      const fingerprint = sha256Hex(await readFile(sourcePath));
-      await runExporter(sourcePath, tmpOut);
+      // Boundary source immutable (Dot PR74 P2): byte source
+      // dibaca SEKALI, fingerprint = hash byte persis itu, dan
+      // exporter hanya menerima snapshot byte yang sama (di
+      // bawah) — bukan path hidup. Source hidup berubah
+      // sesudah boundary (termasuk A->B->A di tengah build)
+      // tidak lagi menghasilkan bundle B yang tercatat dengan
+      // fingerprint A; perubahan itu membuat meta basi untuk
+      // latest berikutnya / build susulan watcher.
+      let sourceBytes = await readFile(sourcePath);
+      const fingerprint = sha256Hex(sourceBytes);
+      // Snapshot export.luau SEKALI: fingerprint dihitung dari
+      // byte yang sama dengan artefak immutable yang dijalankan
+      // exporter default, jadi deploy/rollback exporter di
+      // tengah build (A->B->A) tidak bisa mencatat output B
+      // sebagai fingerprint A (Sol review batch #67-#71 P3).
+      const exporterBytes = await readFile(exporterPath)
+        .catch(() => null);
+      if (!exporter && !exporterBytes) {
+        // File exporter hilang sesaat saat deploy tidak boleh
+        // membuat runner jatuh balik ke path hidup yang bisa
+        // berganti A->B->A di tengah build (Sol loop4 P2).
+        throw new BundleServerError(
+          502, 'exporter-snapshot-failed',
+          `exporter ${exporterPath} tidak bisa dibaca; `
+          + 'build tidak menjalankan script hidup tanpa snapshot');
+      }
+      // Snapshot di direktori temp privat, BUKAN cache:
+      // cache bisa di mount noexec sehingga salinan Lune
+      // gagal spawn walau biner asal bisa jalan (Sol loop4 P2).
+      const collectedExporter = await collectExporterFiles(exporterBytes);
+      if (!exporter && collectedExporter.missing.length) {
+        throw new BundleServerError(
+          502, 'exporter-snapshot-failed',
+          'dependensi exporter tidak bisa dibaca: '
+          + collectedExporter.missing.join(', '));
+      }
+      let snapshotDir = null;
+      let sourceSnapshotPath = null;
+      let exporterSnapshotPath = null;
+      let luneSnapshotPath = null;
+      let luneSnapshotFiles = null;
+      let buildExporterFp = null;
+      try {
+        // Snapshot wajib untuk SEMUA exporter (default maupun
+        // kustom): tanpa snapshot source, fingerprint dan
+        // byte yang diekspor bisa beda. Gagal = build gagal,
+        // tidak pernah fallback ke source/script hidup.
+        snapshotDir = await mkdtemp(join(
+          exporterSnapshotDir ?? tmpdir(), 'roplay-exporter-'))
+          .catch((error) => {
+            throw new BundleServerError(
+              502, 'exporter-snapshot-failed',
+              `direktori snapshot build gagal: ${error.message}`);
+          });
+        // Snapshot source: basename dipertahankan persis
+        // karena exporter menurunkan gameName/sourceRbxl dari
+        // nama file input. Byte yang ditulis adalah byte yang
+        // di-hash di atas; sesudah tertulis buffer dilepas.
+        sourceSnapshotPath = join(
+          snapshotDir, 'source', basename(sourcePath));
+        try {
+          await mkdir(dirname(sourceSnapshotPath), { recursive: true });
+          await writeFile(sourceSnapshotPath, sourceBytes);
+        } catch (error) {
+          throw new BundleServerError(
+            502, 'source-snapshot-failed',
+            `snapshot source gagal: ${error.message}; `
+            + 'build tidak mengekspor source hidup tanpa snapshot');
+        }
+        sourceBytes = null;
+        if (exporterBytes && snapshotDir) {
+          // Layout snapshot mencerminkan path absolut asal
+          // (snapshotDir/root/<abs>) supaya require relatif
+          // entrypoint/helper tetap resolve persis.
+          exporterSnapshotPath = join(
+            snapshotDir, 'root', resolve(exporterPath));
+          try {
+            for (const [file, bytes] of collectedExporter.files) {
+              const dest = join(snapshotDir, 'root', file);
+              await mkdir(dirname(dest), { recursive: true });
+              await writeFile(dest, bytes);
+            }
+          } catch (error) {
+            exporterSnapshotPath = null;
+            if (!exporter) {
+              throw new BundleServerError(
+                502, 'exporter-snapshot-failed',
+                `snapshot exporter gagal: ${error.message}`);
+            }
+          }
+        }
+        if (!exporter) {
+          // Snapshot biner Lune (salinan privat mengikuti
+          // symlink): penggantian/overwrite biner asal di
+          // tengah build tidak mengubah artefak yang
+          // dijalankan. Gagal snapshot = build gagal, bukan
+          // publish latest yang identitasnya tak terjamin.
+          const luneResolved = await resolveLuneExecutable();
+          if (!luneResolved) {
+            throw new BundleServerError(
+              502, 'exporter-snapshot-failed',
+              `executable Lune '${lunePath}' tidak ditemukan; `
+              + 'build tidak menjalankan command hidup tanpa snapshot');
+          }
+          const luneFiles = await collectLuneFiles(
+            luneResolved, [snapshotDir]);
+          luneSnapshotPath = join(
+            snapshotDir, 'lune-bin', basename(luneResolved));
+          try {
+            for (const file of luneFiles) {
+              const dest = join(snapshotDir, 'lune-bin', file.rel);
+              await mkdir(dirname(dest), { recursive: true });
+              await copyFile(file.path, dest);
+            }
+          } catch (error) {
+            throw new BundleServerError(
+              502, 'exporter-snapshot-failed',
+              `snapshot Lune gagal: ${error.message}`);
+          }
+          luneSnapshotFiles = luneFiles.map((file) => ({
+            path: join(snapshotDir, 'lune-bin', file.rel),
+            rel: file.rel,
+          }));
+        }
+        const exporterFp = await exporterFingerprint(
+          exporterBytes, luneSnapshotFiles ?? undefined,
+          collectedExporter, [snapshotDir]);
+        await runExporter(sourceSnapshotPath, tmpOut, {
+          exporterSnapshotPath, luneSnapshotPath, sourceSnapshotPath,
+        });
+        // Fingerprint sesudah build dicek di bawah memakai
+        // exporterFp dari snapshot yang sama.
+        buildExporterFp = exporterFp;
+      } finally {
+        if (snapshotDir) {
+          await rm(snapshotDir, { recursive: true, force: true })
+            .catch(() => {});
+        }
+      }
+      const exporterFp = buildExporterFp;
       const info = await stat(tmpOut).catch(() => null);
       if (!info) {
         throw new BundleServerError(
@@ -381,11 +839,20 @@ export function createBundleServer(options) {
         }
         await rm(tmpOut, { force: true });
       }
+      // Exporter berubah DI TENGAH build (deploy A->B lalu
+      // rollback B->A sebelum validasi berikut): output tidak
+      // boleh dicatat sebagai fingerprint A. Meta ditandai
+      // unstable sehingga latest berikutnya rebuild, walau
+      // bundle ini tetap dilayani sekali sebagai hasil build.
+      const exporterFpAfter = await exporterFingerprint();
       const meta = {
         place,
         bundleId,
         etag: `"${bundleId}"`,
         sourceFingerprint: fingerprint,
+        exporterFingerprint: exporterFpAfter === exporterFp
+          ? exporterFp : `unstable:${exporterFp}:${exporterFpAfter}`,
+        exporterVersion: bundle.meta.exporterVersion ?? null,
         bytes: bytes.length,
         gameName: bundle.meta.gameName,
         instances: bundle.instances.length,

@@ -869,6 +869,106 @@ describe('Tabrakan id authored service:Lighting + Sky/Atmosphere hidup (Dot PR73
   });
 });
 
+describe('Sky/Atmosphere identity + recreate (issue #68)', () => {
+  it('dirty kelas lain ber-id sama tidak menghapus/mengubah pemenang', async () => {
+    const b = bundle();
+    b.instances.push(
+      {
+        id: 'game/lighting/sky', className: 'Sky', name: 'Sky',
+        parentId: 'game/lighting', properties: { SunAngularSize: 30 },
+      },
+      {
+        id: 'game/lighting/atm', className: 'Atmosphere',
+        name: 'Atmosphere', parentId: 'game/lighting',
+        properties: { Density: 0.35, Haze: 1.2 },
+      });
+    const built = buildScene(b, { qualityTier: 'desktop' });
+    await built.ready;
+    const selection = built.scene.userData
+      .skyAtmosphereSelection as SkyAtmosphereSelection;
+    const env = built.scene.userData.skyEnvironment as SkyEnvironment;
+    const patch = (...entries: DirtyEntry[]) =>
+      applyDirtyToScene(built.scene, built.objectsById, entries);
+    // Atmosphere "destroyed" yang meminjam id Sky terpilih:
+    // identitas tidak cocok, Sky tidak boleh ikut terhapus.
+    expect(patch(dirty({
+      id: 'game/lighting/sky', className: 'Atmosphere',
+      name: 'Atmosphere', destroyed: true, changed: ['Destroyed'],
+    }))).toBe(0);
+    expect(selection.resolve().skyId).toBe('game/lighting/sky');
+    expect(selection.resolve().sky.sunAngularSize).toBe(30);
+    // Sky prop yang meminjam id Atmosphere terpilih: ditolak,
+    // density/haze aktif tidak berubah.
+    expect(patch(dirty({
+      id: 'game/lighting/atm', className: 'Sky', name: 'Sky',
+      changed: ['SunAngularSize'], props: { SunAngularSize: 5 },
+    }))).toBe(0);
+    expect(selection.resolve().atmosphereId).toBe('game/lighting/atm');
+    expect(env.config.atmosphere.density).toBeCloseTo(0.35, 12);
+    disposeScene(built.scene);
+  });
+
+  it('destroy lalu recreate id sama: default, bukan warisan authored lama', async () => {
+    const b = bundle();
+    b.instances.push(
+      {
+        id: 'game/lighting/sky', className: 'Sky', name: 'Sky',
+        parentId: 'game/lighting',
+        properties: {
+          SunAngularSize: 44, MoonAngularSize: 40,
+          CelestialBodiesShown: false, StarCount: 7,
+        },
+      },
+      {
+        id: 'game/lighting/atm', className: 'Atmosphere',
+        name: 'Atmosphere', parentId: 'game/lighting',
+        properties: { Density: 0.9, Haze: 9, Glare: 9, Offset: 0.5 },
+      });
+    const built = buildScene(b, { qualityTier: 'desktop' });
+    await built.ready;
+    const selection = built.scene.userData
+      .skyAtmosphereSelection as SkyAtmosphereSelection;
+    const env = built.scene.userData.skyEnvironment as SkyEnvironment;
+    const patch = (...entries: DirtyEntry[]) =>
+      applyDirtyToScene(built.scene, built.objectsById, entries);
+    expect(patch(
+      dirty({
+        id: 'game/lighting/sky', className: 'Sky', name: 'Sky',
+        destroyed: true, changed: ['Destroyed'],
+      }),
+      dirty({
+        id: 'game/lighting/atm', className: 'Atmosphere',
+        name: 'Atmosphere', destroyed: true, changed: ['Destroyed'],
+      }),
+    )).toBe(2);
+    expect(selection.resolve().skyId).toBeNull();
+    expect(env.config.atmosphere.density).toBe(0);
+    // Instance.new default di id yang sama, snapshot hanya
+    // membawa sebagian prop: sisanya default class, bukan
+    // nilai authored lama (merge per-key tidak mewarisi).
+    expect(patch(
+      dirty({
+        id: 'game/lighting/sky', className: 'Sky', name: 'Sky',
+        changed: ['Parent'], props: {},
+      }),
+      dirty({
+        id: 'game/lighting/atm', className: 'Atmosphere',
+        name: 'Atmosphere', changed: ['Parent'], props: {},
+      }),
+    )).toBe(2);
+    const resolved = selection.resolve();
+    expect(resolved.sky.sunAngularSize).toBe(21);
+    expect(resolved.sky.moonAngularSize).toBe(11);
+    expect(resolved.sky.celestialBodiesShown).toBe(true);
+    expect(resolved.sky.starCount).toBe(3000);
+    expect(resolved.atmosphere?.density).toBeCloseTo(0.395, 12);
+    expect(resolved.atmosphere?.haze).toBe(0);
+    expect(resolved.atmosphere?.glare).toBe(0);
+    expect(resolved.atmosphere?.offset).toBe(0);
+    disposeScene(built.scene);
+  });
+});
+
 describe('Dirty runtime registry', () => {
   it('merge per-property: snapshot basi tidak menimpa nilai baru', () => {
     const post = new PostEffects(bundle().instances);

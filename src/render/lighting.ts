@@ -337,6 +337,53 @@ export interface SceneLighting {
   follow(focus: THREE.Vector3): boolean;
 }
 
+/** Intensitas AmbientLight dari Brightness (skala build V11). */
+function ambientIntensity(brightness: number | undefined): number {
+  const value = brightness !== undefined && Number.isFinite(brightness)
+    ? brightness : 3;
+  return 4 * THREE.MathUtils.clamp(value / 3, 0.5, 1.5);
+}
+
+function ambientLightFromProps(
+  props: BundleLightingProps,
+): THREE.AmbientLight | null {
+  const a = props.ambient;
+  if (!a || !(a.r > 0 || a.g > 0 || a.b > 0)) return null;
+  return new THREE.AmbientLight(
+    a.clone(), ambientIntensity(props.brightness));
+}
+
+/**
+ * Sinkronkan AmbientLight hidup dengan props Lighting terkini
+ * (issue #70): dirty Ambient/Brightness runtime memperbarui
+ * warna + intensitas di tempat, membuat AmbientLight (dan
+ * memasangnya ke scene) bila build awal hitam/tidak ada, dan
+ * melepasnya bila Ambient kembali hitam — persis semantik
+ * build, bukan AmbientLight basi yang menetap.
+ */
+export function syncAmbientLight(
+  lighting: SceneLighting,
+  scene: THREE.Scene,
+  props: BundleLightingProps,
+): void {
+  const next = ambientLightFromProps(props);
+  if (!next) {
+    if (lighting.ambient) {
+      scene.remove(lighting.ambient);
+      lighting.ambient = null;
+    }
+    return;
+  }
+  if (!lighting.ambient) {
+    lighting.ambient = next;
+    scene.add(next);
+    return;
+  }
+  lighting.ambient.color.copy(next.color);
+  lighting.ambient.intensity = next.intensity;
+  if (lighting.ambient.parent !== scene) scene.add(lighting.ambient);
+}
+
 export function createLighting(
   center: THREE.Vector3,
   bundleLighting: BundleLightingProps = {},
@@ -354,12 +401,7 @@ export function createLighting(
   // angkat bayangan terasa tanpa mencuci warna. Ambient hitam /
   // tidak ada = perilaku lama persis (fixture + fog pixel test
   // V2 tidak berubah).
-  let ambient: THREE.AmbientLight | null = null;
-  const a = bundleLighting.ambient;
-  if (a && (a.r > 0 || a.g > 0 || a.b > 0)) {
-    const scale = THREE.MathUtils.clamp((bundleLighting.brightness ?? 3) / 3, 0.5, 1.5);
-    ambient = new THREE.AmbientLight(a.clone(), 4 * scale);
-  }
+  const ambient = ambientLightFromProps(bundleLighting);
   const sun = new THREE.DirectionalLight(LIGHTING.sunColor, config.sunIntensity);
   sun.castShadow = config.globalShadows;
   sun.shadow.mapSize.setScalar(options.shadowMapSize ?? LIGHTING.shadowMapSize);

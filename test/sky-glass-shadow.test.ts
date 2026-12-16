@@ -26,6 +26,8 @@ import {
   sortTransparentInstances,
 } from '../src/render/scene';
 import { DataModelContext } from '../src/luau/DataModel';
+import { ProxyRenderer } from '../src/render/ProxyRenderer';
+import type { SceneLighting } from '../src/render/lighting';
 import {
   bundleToRojoProject, compareBundles,
 } from '../tools/save-back/rojoProject.mjs';
@@ -1025,6 +1027,79 @@ describe('Shadow tier + static refresh', () => {
     expect(policy.refreshes).toBe(2);
     expect(policy.skips).toBe(2);
     expect(policy.reason).toBe('dirty');
+  });
+
+  it('toggle visibilitas avatar menginvalidasi shadow statis (issue #67)', () => {
+    const policy = new ShadowRefreshPolicy();
+    expect(policy.consume()).toBe(true); // shadow map awal tergambar
+    const avatar = { visible: true };
+    const state = { avatarEnabled: true, avatar, shadowRefresh: policy };
+    const setVisible = (v: boolean) =>
+      ProxyRenderer.prototype.setAvatarVisible.call(
+        state as unknown as ProxyRenderer, v);
+    // Nilai sama: tidak ada invalidasi sia-sia.
+    setVisible(true);
+    expect(policy.pending).toBe(false);
+    // Avatar off: bayangan lama tidak boleh menetap (ghost).
+    setVisible(false);
+    expect(avatar.visible).toBe(false);
+    expect(policy.pending).toBe(true);
+    expect(policy.reason).toBe('avatar-visibility');
+    expect(policy.consume()).toBe(true);
+    // Avatar on lagi: bayangannya harus digambar ulang.
+    setVisible(true);
+    expect(avatar.visible).toBe(true);
+    expect(policy.pending).toBe(true);
+  });
+
+  it('dirty Lighting.Ambient hidup: buat/ubah/hitam + skala Brightness (issue #70)', async () => {
+    const built = buildScene(bundle(), { loadDecalImage: stubLoader });
+    await built.ready;
+    const lighting = built.scene.userData.lighting as SceneLighting;
+    // Fixture tanpa Ambient: AmbientLight belum dibuat saat build.
+    expect(lighting.ambient).toBeNull();
+    const dirtyLighting = (changed: string[], props: Record<string, unknown>) =>
+      applyDirtyToScene(built.scene, built.objectsById, [{
+        id: 'game/lighting', className: 'Lighting', name: 'Lighting',
+        parentId: 'game', destroyed: false, characterPart: false,
+        inWorkspace: false, positionChanged: false,
+        changed, gui: false, props,
+      }]);
+    // Hitam -> merah runtime: AmbientLight muncul di scene.
+    // Brightness fixture 3 -> skala clamp(3/3)=1 -> intensitas 4.
+    expect(dirtyLighting(['Ambient'], { Ambient: [1, 0, 0] })).toBe(1);
+    expect(lighting.ambient).not.toBeNull();
+    expect(lighting.ambient!.color.getHex()).toBe(0xff0000);
+    expect(lighting.ambient!.intensity).toBeCloseTo(4, 12);
+    expect(built.scene.children).toContain(lighting.ambient);
+    // Merah -> hijau tanpa lewat hitam: warna berubah di
+    // objek AmbientLight yang sama (bukan dibuat ulang).
+    const ambientRef = lighting.ambient;
+    expect(dirtyLighting(['Ambient'], { Ambient: [0, 1, 0] })).toBe(1);
+    expect(lighting.ambient).toBe(ambientRef);
+    expect(lighting.ambient!.color.getHex()).toBe(0x00ff00);
+    expect(dirtyLighting(['Ambient'], { Ambient: [1, 0, 0] })).toBe(1);
+    expect(lighting.ambient).toBe(ambientRef);
+    expect(lighting.ambient!.color.getHex()).toBe(0xff0000);
+    // Brightness saja ikut menskala intensitas ambient yang ada.
+    expect(dirtyLighting(['Brightness'], { Brightness: 1.5 })).toBe(1);
+    expect(lighting.ambient!.intensity).toBeCloseTo(2, 12);
+    // Ambient basi di snapshot dirty lain tidak menimpa (merge).
+    expect(dirtyLighting(['ClockTime'], {
+      ClockTime: 14.5, Ambient: [0, 0, 1],
+    })).toBe(1);
+    expect(lighting.ambient!.color.getHex()).toBe(0xff0000);
+    // Kembali hitam: AmbientLight lepas seperti build hitam.
+    expect(dirtyLighting(['Ambient'], { Ambient: [0, 0, 0] })).toBe(1);
+    expect(lighting.ambient).toBeNull();
+    expect(built.scene.children.some(
+      (c) => c instanceof THREE.AmbientLight)).toBe(false);
+    // Terang lagi sesudah hitam: dibuat ulang, skala Brightness
+    // terakhir (1,5) tetap berlaku.
+    expect(dirtyLighting(['Ambient'], { Ambient: [0, 1, 0] })).toBe(1);
+    expect(lighting.ambient!.color.getHex()).toBe(0x00ff00);
+    expect(lighting.ambient!.intensity).toBeCloseTo(2, 12);
+    disposeScene(built.scene);
   });
 
   it('ShadowSoftness mengskala radius, default lama persis', () => {

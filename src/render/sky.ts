@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { BundleAsset, BundleInstance } from '../bundle/validateBundle';
 import {
   createFog, resolveBundleLighting, setSkyGradientColors, skyGradient,
+  syncAmbientLight,
   type AtmosphereProps, type BundleLightingConfig, type BundleLightingProps,
   type SceneLighting,
 } from './lighting';
@@ -285,6 +286,12 @@ export class SkyAtmosphereSelection {
     if (entry.className !== 'Sky' && entry.className !== 'Atmosphere') {
       return false;
     }
+    // Identitas: id yang sudah dikenal kelas lain bukan
+    // instance ini (spare/asing meminjam id pemenang) —
+    // dirty/destroy-nya tidak boleh menghapus atau mengubah
+    // entri kelas sebelah (issue #68).
+    const known = this.entries.get(entry.id);
+    if (known && known.className !== entry.className) return false;
     const before = this.resolve();
     if (entry.destroyed) {
       if (!this.entries.delete(entry.id)) return false;
@@ -914,6 +921,10 @@ export class SkyEnvironment {
     lighting.sun.shadow.needsUpdate = true;
     lighting.hemi.color.copy(this.config.hemiSky);
     lighting.hemi.intensity = this.config.hemiIntensity;
+    // Ambient hidup (issue #70): dirty Ambient/Brightness
+    // memperbarui AmbientLight di tempat — dibuat bila build
+    // hitam, dilepas bila kembali hitam.
+    syncAmbientLight(lighting, scene, this.lightingProps);
     scene.fog = createFog(this.config);
     scene.userData.lightingConfig = this.config;
     setSkyGradientColors(this.gradient, {

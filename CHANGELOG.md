@@ -198,6 +198,74 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Batch bug issue #67–#71: toggle visibilitas avatar kini
+  menginvalidasi shadow map statis (bayangan digambar ulang
+  antar-shot capture, #67); dirty Sky/Atmosphere ber-id sama
+  tetapi kelas lain ditolak registry seleksi hidup dan
+  destroy/recreate id sama kembali ke default class, melengkapi
+  destroy/parent-out/spare/promosi yang sudah masuk PR #73
+  (#68); fetch bundle-server MCP memakai AbortSignal + deadline
+  keras (health/download di dalam budget capture, body bundle
+  dibaca streaming dengan cap 64MiB dan slow-loris diputus
+  deadline, #69); dirty `Lighting.Ambient`/`Brightness` hidup
+  memperbarui AmbientLight di tempat, termasuk dibuat saat
+  build hitam dan dilepas saat kembali hitam (#70); cache
+  bundle server menyimpan fingerprint exporter (isi
+  `export.luau` + versi + biner Lune) dan rebuild sekali
+  sesudah upgrade exporter walau source sama, sedangkan pin
+  bundleId+source sesi Studio/save-back tetap melayani revisi
+  asalnya (#71). Fix Dot PR74: discovery MCP terpisah dari
+  validasi bundle — `--bundle-file` eksplisit rusak/hilang
+  tidak lagi menutupi bundle server sehat saat enumerasi
+  (file eksplisit menang atas `--bundle-dir` place sama
+  dengan dir sebagai fallback, lalu remote dalam deadline
+  yang sama; lokal valid tetap menang tanpa health), dan
+  build bundle server mengekspor snapshot immutable source
+  yang byte-nya persis di-hash sebagai fingerprint, jadi
+  source hidup berubah di tengah build (termasuk A->B->A)
+  tidak menghasilkan bundle berfingerprint revisi lain.
+  Fix Dot PR74 loop2: alias basename `--bundle-file`
+  (mis. `City.json` dengan `meta.gameName` `Harbor`) tidak
+  lagi menelan entri berbeda bernama persis alias itu di
+  `--bundle-dir`/bundle server — keduanya dipertahankan
+  sebagai place sendiri dengan `bundleId` masing-masing di
+  `list_places`; resolusi eksplisit nama persis menang,
+  alias hanya menyelesaikan ke place kanonik bila tidak ada
+  entri berbeda bernama itu, dan `get_context` kedua
+  identitas mengembalikan `bundleId` yang sama. Fix Dot
+  PR74 loop3: discovery alias pada jalur render
+  (`capture`/`capture_batch`/diagnostics runtime) memakai
+  sub-deadline 25% sisa budget capture dengan 75% sisanya
+  direservasi render dalam deadline total yang sama —
+  health lambat/hang tidak lagi menghabiskan budget sampai
+  render shot pertama/contact sheet kelaparan; entri remote
+  bernama persis alias tetap menang bila health menjawab
+  dalam sub-deadline, jalur non-render tetap deadline penuh.
+  Fix Dot PR74 loop4: place yang sama tidak lagi merender
+  dunia berbeda hanya karena latensi health — discovery alias
+  timeout/gagal/malformed adalah error ambigu eksplisit tanpa
+  gambar pengganti, bukan substitusi alias lokal diam-diam.
+  Caller memaku identitas dengan `expectedBundleId` dari
+  `list_places`/`get_context` (sekuensial list/context ->
+  capture/batch wajib bundleId sama, mismatch gagal sebelum
+  render; pin cocok alias lokal melewati discovery) atau
+  opt-in `allowAliasSubstitution=true` menerima alias lokal
+  berlabel `resolvedViaAlias`+`discoveryError` dengan reserve
+  render loop3; `list_places`/`health` discovery belum
+  terkonfirmasi mengembalikan `discoveryError` non-null.
+  Fix Dot PR74 loop5: file lokal yang berganti di antara
+  discovery dan load dalam satu operasi capture/batch tanpa
+  pin tidak lagi merender dunia/revisi pengganti — byte
+  bundle lokal terpilih discovery (`--bundle-file`, entri
+  `--bundle-dir` bernama persis, fallback bundle-dir dari
+  file rusak) di-snapshot same-bytes untuk load/render
+  operasi itu (snapshot internal non-enumerable, tidak
+  terserialisasi `list_places`; operasi berikut discovery
+  ulang memilih isi terbaru), dan jalur tanpa snapshot
+  (enumerasi list/default, fallback remote) direvalidasi
+  place+`bundleId` terpilihnya sebelum render sehingga
+  swap Harbor->Downtown di antara tahap ditolak eksplisit
+  tanpa gambar, termasuk bundle-dir misnamed.
 - G3 screenshot dilabeli bukti pendukung, gate-nya telemetry
   (Dot PR#57 loop3): judge tidak OCR piksel stamp, mismatch visual
   PNG tidak diklaim terverifikasi mesin.
