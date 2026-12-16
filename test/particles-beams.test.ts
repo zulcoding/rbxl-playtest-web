@@ -347,6 +347,191 @@ describe('ParticleEmitter/Beam/Trail bundle (ADR-0049)', () => {
     expect(built.effects.stats().particlesAlive).toBe(0);
   });
 
+  it('texture async: generasi basi dibuang, yang terganti/destroy tepat sekali', async () => {
+    const input = bundle(
+      part('p'),
+      node('e', 'ParticleEmitter', 'p',
+        emitterProps({ Texture: 'rbxassetid://111' })),
+    );
+    input.assets = [
+      { assetId: 'rbxassetid://111', placeholder: false, localPath: 'assets/a.png' },
+      { assetId: 'rbxassetid://222', placeholder: false, localPath: 'assets/b.png' },
+    ];
+    type Pending = {
+      resolve: (texture: THREE.Texture) => void;
+      reject: (error: Error) => void;
+    };
+    const pending = new Map<string, Pending[]>();
+    const load = (url: string) => new Promise<THREE.Texture>(
+      (resolve, reject) => {
+        const list = pending.get(url) ?? [];
+        list.push({ resolve, reject });
+        pending.set(url, list);
+      });
+    const built = build(input, { loadDecalImage: load });
+    const mesh = effectMesh(built.scene, 'e')!;
+    const material = mesh.material as THREE.ShaderMaterial;
+    const flush = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    const tracked = () => {
+      const texture = new THREE.Texture();
+      const counter = { disposed: 0 };
+      texture.addEventListener('dispose', () => { counter.disposed++; });
+      return { texture, counter };
+    };
+    const setTexture = (texture: string) => built.apply(
+      dirty('e', 'ParticleEmitter', 'p', { Effect: { texture } }, ['Texture']));
+
+    // A -> B -> A sebelum ada yang selesai: hanya generasi terakhir
+    // yang boleh terpasang, walau texture id generasi pertama sama.
+    setTexture('rbxassetid://222');
+    setTexture('rbxassetid://111');
+    expect(pending.get('assets/a.png')).toHaveLength(2);
+    expect(pending.get('assets/b.png')).toHaveLength(1);
+    const latestA = tracked();
+    pending.get('assets/a.png')![1]!.resolve(latestA.texture);
+    await flush();
+    expect(material.uniforms.uMap!.value).toBe(latestA.texture);
+    const staleA = tracked();
+    pending.get('assets/a.png')![0]!.resolve(staleA.texture);
+    await flush();
+    expect(staleA.counter.disposed).toBe(1);
+    expect(latestA.counter.disposed).toBe(0);
+    expect(material.uniforms.uMap!.value).toBe(latestA.texture);
+    const staleB = tracked();
+    pending.get('assets/b.png')![0]!.resolve(staleB.texture);
+    await flush();
+    expect(staleB.counter.disposed).toBe(1);
+    expect(material.uniforms.uMap!.value).toBe(latestA.texture);
+
+    // Texture terpasang yang terganti load baru dibuang tepat sekali.
+    setTexture('rbxassetid://222');
+    const nextB = tracked();
+    pending.get('assets/b.png')![1]!.resolve(nextB.texture);
+    await flush();
+    expect(material.uniforms.uMap!.value).toBe(nextB.texture);
+    expect(latestA.counter.disposed).toBe(1);
+
+    // Ganti ke texture tanpa aset lokal: fallback prosedural bersama
+    // terpasang dan texture milik emitter dibuang.
+    setTexture('rbxasset://textures/particles/sparkles_main.dds');
+    expect(nextB.counter.disposed).toBe(1);
+    const procedural = material.uniforms.uMap!.value as THREE.Texture;
+    expect(procedural.userData.roplaySharedTexture).toBe(true);
+
+    // Kegagalan generasi basi tidak menurunkan bucket / memasang apa pun.
+    setTexture('rbxassetid://111');
+    setTexture('rbxassetid://222');
+    pending.get('assets/a.png')![2]!.reject(new Error('basi'));
+    await flush();
+    expect(material.uniforms.uMap!.value).toBe(procedural);
+    expect(built.report.warnings.map((w) => w.code))
+      .not.toContain('effect-texture-load-failed');
+
+    // Destroy saat load berjalan: hasil terlambat dibuang, bukan bocor.
+    built.apply(dirty('e', 'ParticleEmitter', 'p', {}, ['Destroyed'], true));
+    const lateB = tracked();
+    pending.get('assets/b.png')![2]!.resolve(lateB.texture);
+    await flush();
+    expect(lateB.counter.disposed).toBe(1);
+    expect(latestA.counter.disposed).toBe(1);
+    expect(nextB.counter.disposed).toBe(1);
+  });
+
+  it('LockedToPart toggle: pos/vel terkonversi dua arah di jangkar terotasi', () => {
+    const built = build(bundle(
+      part('p', WS, [10, 5, 0], [2, 2, 2]),
+      attachment('mount', 'p', [0, 2, 0]),
+      node('e', 'ParticleEmitter', 'mount', emitterProps({
+        Rate: 0,
+        Lifetime: { $type: 'NumberRange', value: { min: 10, max: 10 } },
+        Speed: { $type: 'NumberRange', value: { min: 5, max: 5 } },
+        LockedToPart: false,
+      })),
+    ));
+    // Rotasi Z 90 derajat: arah Top lokal (0,1,0) menjadi (-1,0,0),
+    // attachment di (8,5,0).
+    const rotZ90 = [0, -1, 0, 1, 0, 0, 0, 0, 1];
+    built.apply(dirty('p', 'Part', WS,
+      { CFrame: cf([10, 5, 0], rotZ90) }, ['CFrame']));
+    built.apply(dirty('e', 'ParticleEmitter', 'mount',
+      { Effect: { emitCount: 1 } }, ['Emit']));
+    const mesh = effectMesh(built.scene, 'e')!;
+    const pos = () => {
+      const attr = mesh.geometry.getAttribute('iPos');
+      return [attr.getX(0), attr.getY(0), attr.getZ(0)];
+    };
+    expect(pos()[0]).toBeCloseTo(8, 5);
+    expect(pos()[1]).toBeCloseTo(5, 5);
+    built.effects.update(1 / 60);
+    expect(pos()[0]).toBeCloseTo(8 - 5 / 60, 5);
+    expect(pos()[1]).toBeCloseTo(5, 5);
+
+    // false -> true: posisi dunia tidak melompat.
+    built.apply(dirty('e', 'ParticleEmitter', 'mount',
+      { Effect: { lockedToPart: true } }, ['LockedToPart']));
+    expect(pos()[0]).toBeCloseTo(8 - 5 / 60, 5);
+    expect(pos()[1]).toBeCloseTo(5, 5);
+    // Jangkar kembali tegak: partikel terkunci mengikuti rotasi,
+    // vel lokal (0,5,0) hasil konversi dari vel dunia (-5,0,0).
+    built.apply(dirty('p', 'Part', WS,
+      { CFrame: cf([10, 5, 0]) }, ['CFrame']));
+    expect(pos()[0]).toBeCloseTo(10, 5);
+    expect(pos()[1]).toBeCloseTo(7 + 5 / 60, 5);
+    built.effects.update(1 / 60);
+    expect(pos()[0]).toBeCloseTo(10, 5);
+    expect(pos()[1]).toBeCloseTo(7 + 10 / 60, 5);
+
+    // true -> false di jangkar terotasi lagi: tanpa lompatan, lalu
+    // vel dunia kembali (-5,0,0).
+    built.apply(dirty('p', 'Part', WS,
+      { CFrame: cf([10, 5, 0], rotZ90) }, ['CFrame']));
+    expect(pos()[0]).toBeCloseTo(8 - 10 / 60, 5);
+    expect(pos()[1]).toBeCloseTo(5, 5);
+    built.apply(dirty('e', 'ParticleEmitter', 'mount',
+      { Effect: { lockedToPart: false } }, ['LockedToPart']));
+    expect(pos()[0]).toBeCloseTo(8 - 10 / 60, 5);
+    expect(pos()[1]).toBeCloseTo(5, 5);
+    built.effects.update(1 / 60);
+    expect(pos()[0]).toBeCloseTo(8 - 15 / 60, 5);
+    expect(pos()[1]).toBeCloseTo(5, 5);
+  });
+
+  it('Trail: rotasi di tempat 90 derajat tersampling endpoint, lalu kedaluwarsa', () => {
+    const built = build(bundle(
+      part('mover', WS, [0, 5, 0], [1, 1, 1]),
+      attachment('top', 'mover', [0, 1, 0]),
+      attachment('bottom', 'mover', [0, -1, 0]),
+      node('trail', 'Trail', 'mover', {
+        Enabled: true, Attachment0: ref('top'), Attachment1: ref('bottom'),
+        Lifetime: 1, MinLength: 0.5,
+      }),
+    ));
+    expect(effectMesh(built.scene, 'trail')?.visible ?? false).toBe(false);
+    // Rotasi Z 90 derajat: midpoint tetap (0,5,0) tetapi endpoint
+    // berpindah (0,6,0)/(0,4,0) -> (-1,5,0)/(1,5,0).
+    built.apply(dirty('mover', 'Part', WS,
+      { CFrame: cf([0, 5, 0], [0, -1, 0, 1, 0, 0, 0, 0, 1]) }, ['CFrame']));
+    const mesh = effectMesh(built.scene, 'trail')!;
+    expect(mesh.visible).toBe(true);
+    expect(mesh.geometry.drawRange.count).toBe(6);
+    const pos = mesh.geometry.getAttribute('position');
+    // Baris kepala = endpoint sesudah rotasi, baris ekor = sebelum.
+    expect(pos.getX(0)).toBeCloseTo(-1, 5);
+    expect(pos.getY(0)).toBeCloseTo(5, 5);
+    expect(pos.getX(1)).toBeCloseTo(1, 5);
+    expect(pos.getY(1)).toBeCloseTo(5, 5);
+    expect(pos.getX(2)).toBeCloseTo(0, 5);
+    expect(pos.getY(2)).toBeCloseTo(6, 5);
+    expect(pos.getX(3)).toBeCloseTo(0, 5);
+    expect(pos.getY(3)).toBeCloseTo(4, 5);
+    // Tanpa gerak endpoint baru, riwayat kedaluwarsa Lifetime 1 detik.
+    for (let i = 0; i < 5; i++) built.effects.update(0.25);
+    expect(mesh.visible).toBe(false);
+  });
+
   it('dispose melepas geometri/material efek tepat sekali', () => {
     const built = build(bundle(
       part('p'), node('e', 'ParticleEmitter', 'p', emitterProps()),

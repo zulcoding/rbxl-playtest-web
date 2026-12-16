@@ -587,6 +587,14 @@ interface EffectState {
   geometry: THREE.BufferGeometry | null;
   /** Texture id yang sedang dimuat/dipakai material. */
   textureKey: string;
+  /**
+   * Generasi permintaan texture: naik tiap ganti texture dan saat
+   * state dibuang, sehingga hasil async basi (termasuk id yang sama
+   * diminta ulang, atau tiba sesudah Destroy) tidak pernah terpasang.
+   */
+  textureGeneration: number;
+  /** Texture hasil load yang terpasang dan dimiliki state ini. */
+  ownedTexture: THREE.Texture | null;
   textureLoaded: boolean;
   authored: boolean;
   // Particle
@@ -708,7 +716,8 @@ export class Effects {
     const state: EffectState = {
       id, className, name, spec: sanitizeSpec(spec),
       mesh: null, material: null, geometry: null,
-      textureKey: '', textureLoaded: false, authored,
+      textureKey: '', textureGeneration: 0, ownedTexture: null,
+      textureLoaded: false, authored,
       particles: [], spawnAccumulator: 0, rng: seededRng(id),
       anchorPrevPos: null, anchorVelocity: new THREE.Vector3(),
       history: [], wasEnabled: spec.enabled,
@@ -1007,22 +1016,47 @@ export class Effects {
     this.refreshTexture(state);
   }
 
-  /** Texture lokal async; gagal/kustom-tanpa-aset = prosedural. */
+  /**
+   * Texture lokal async; gagal/kustom-tanpa-aset = prosedural.
+   * Kepemilikan: tiap permintaan membawa generasi; hanya generasi
+   * terakhir yang boleh terpasang. Hasil basi (diganti, id sama
+   * diminta ulang, atau state sudah Destroy) dibuang saat tiba,
+   * texture terpasang yang terganti dibuang saat penggantinya
+   * terpasang, dan kegagalan basi tidak mengubah bucket/material.
+   * Sprite prosedural bersama tidak pernah dimiliki/dibuang state.
+   */
   private refreshTexture(state: EffectState): void {
     if (!state.material) return;
     const textureId = state.spec.texture;
     if (state.textureKey === textureId) return;
     state.textureKey = textureId;
+    const generation = ++state.textureGeneration;
     state.textureLoaded = false;
+    const isCurrent = () => !this.disposed && state.material !== null
+      && state.textureGeneration === generation
+      && state.textureKey === textureId;
+    const disposeUnowned = (texture: THREE.Texture | null) => {
+      if (texture && texture !== state.ownedTexture
+        && !texture.userData.roplaySharedTexture) {
+        texture.dispose();
+      }
+    };
     const apply = (texture: THREE.Texture | null) => {
-      if (this.disposed || !state.material
-        || state.textureKey !== textureId) return;
+      if (!isCurrent()) {
+        disposeUnowned(texture);
+        return;
+      }
+      const previous = state.ownedTexture;
+      state.ownedTexture = texture
+        && !texture.userData.roplaySharedTexture ? texture : null;
+      state.textureLoaded = state.ownedTexture !== null;
       if (state.material instanceof THREE.ShaderMaterial) {
         state.material.uniforms.uMap!.value = texture ?? proceduralSprite();
       } else if (state.material instanceof THREE.MeshBasicMaterial) {
         state.material.map = texture;
         state.material.needsUpdate = true;
       }
+      if (previous && previous !== texture) previous.dispose();
     };
     const url = textureId ? this.assetUrls.get(textureId) : undefined;
     if (!url) {
@@ -1030,17 +1064,23 @@ export class Effects {
         ? proceduralSprite() : null);
       return;
     }
-    this.loadTexture(url).then((texture) => {
-      if (this.disposed || state.textureKey !== textureId) {
-        texture.dispose();
+    let loading: Promise<THREE.Texture>;
+    try {
+      loading = this.loadTexture(url);
+    } catch (error) {
+      loading = Promise.reject(error);
+    }
+    loading.then((texture) => {
+      if (!isCurrent()) {
+        disposeUnowned(texture);
         return;
       }
       texture.colorSpace = THREE.SRGBColorSpace;
       texture.wrapS = THREE.RepeatWrapping;
       texture.wrapT = THREE.RepeatWrapping;
-      state.textureLoaded = true;
       apply(texture);
     }).catch(() => {
+      if (!isCurrent()) return;
       if (state.authored) {
         this.onAuthoredBucket(state.id, 'fallback', {
           code: 'effect-texture-load-failed',
@@ -1053,16 +1093,27 @@ export class Effects {
   }
 
   private disposeState(state: EffectState): void {
+    // Batalkan permintaan texture berjalan: hasil terlambat masuk
+    // jalur basi refreshTexture dan dibuang di sana.
+    state.textureGeneration++;
+    state.textureKey = '';
+    state.textureLoaded = false;
     if (state.mesh) this.group.remove(state.mesh);
     state.geometry?.dispose();
-    if (state.material instanceof THREE.MeshBasicMaterial
-      && state.material.map
-      && !state.material.map.userData.roplaySharedTexture) {
-      state.material.map.dispose();
+    const owned = state.ownedTexture;
+    state.ownedTexture = null;
+    owned?.dispose();
+    // Jaring pengaman: texture non-bersama di material yang bukan
+    // ownedTexture (tidak boleh terjadi lewat refreshTexture).
+    let current: THREE.Texture | null = null;
+    if (state.material instanceof THREE.MeshBasicMaterial) {
+      current = state.material.map;
+    } else if (state.material instanceof THREE.ShaderMaterial) {
+      current = state.material.uniforms.uMap!.value as THREE.Texture;
     }
-    if (state.material instanceof THREE.ShaderMaterial) {
-      const map = state.material.uniforms.uMap!.value as THREE.Texture;
-      if (map && !map.userData.roplaySharedTexture) map.dispose();
+    if (current && current !== owned
+      && !current.userData.roplaySharedTexture) {
+      current.dispose();
     }
     state.material?.dispose();
     state.mesh = null;
@@ -1076,6 +1127,10 @@ export class Effects {
     if (this.disposed) return;
     const destroyedRoots: string[] = [];
     const emitBursts: { state: EffectState; count: number }[] = [];
+    // LockedToPart awal batch per emitter: pos/vel partikel hidup
+    // disimpan di ruang dunia (false) atau lokal jangkar (true),
+    // jadi toggle harus mengonversi, bukan menafsir ulang.
+    const lockedBefore = new Map<string, boolean>();
     for (const entry of entries) {
       this.classById.set(entry.id, entry.className);
       if (entry.className === 'Workspace') this.workspaceId = entry.id;
@@ -1103,6 +1158,9 @@ export class Effects {
           entry.id, className, entry.name, defaultSpec(className), false);
       }
       state.name = entry.name;
+      if (className === 'ParticleEmitter' && !lockedBefore.has(entry.id)) {
+        lockedBefore.set(entry.id, state.spec.lockedToPart);
+      }
       if (entry.props.Effect) {
         applyDirtyProps(
           state.spec, className, entry.changed, entry.props.Effect, fresh);
@@ -1132,6 +1190,31 @@ export class Effects {
         this.modelPrimaryParts.delete(id);
         this.parents.delete(id);
         this.classById.delete(id);
+      }
+    }
+    // Konversi ruang partikel hidup bila LockedToPart berubah neto
+    // dalam batch ini, memakai pose jangkar final batch: posisi dan
+    // kecepatan dunia sesaat toggle dipertahankan dua arah. Tanpa
+    // jangkar, sync di bawah menghapus partikelnya. Burst Emit batch
+    // yang sama spawn sesudahnya langsung di ruang baru.
+    for (const [id, wasLocked] of lockedBefore) {
+      const state = this.states.get(id);
+      if (!state || state.spec.lockedToPart === wasLocked
+        || state.particles.length === 0) continue;
+      const anchor = this.resolveEmitterAnchor(state);
+      if (!anchor) continue;
+      if (state.spec.lockedToPart) {
+        const inverse = anchor.quaternion.clone().invert();
+        for (const particle of state.particles) {
+          particle.pos.sub(anchor.position).applyQuaternion(inverse);
+          particle.vel.applyQuaternion(inverse);
+        }
+      } else {
+        for (const particle of state.particles) {
+          particle.pos.applyQuaternion(anchor.quaternion)
+            .add(anchor.position);
+          particle.vel.applyQuaternion(anchor.quaternion);
+        }
       }
     }
     for (const burst of emitBursts) {
@@ -1597,10 +1680,14 @@ export class Effects {
     a1: { position: THREE.Vector3 },
   ): void {
     const last = state.history[state.history.length - 1];
-    const mid = a0.position.clone().add(a1.position).multiplyScalar(0.5);
     if (last) {
-      const lastMid = last.a0.clone().add(last.a1).multiplyScalar(0.5);
-      if (mid.distanceTo(lastMid) < state.spec.minLength) return;
+      // Displacement endpoint, bukan midpoint: rotasi di tempat
+      // (mis. 90 derajat) menggerakkan kedua endpoint walau
+      // midpoint diam, dan harus tersampling agar ribbon mengikuti.
+      const moved = Math.max(
+        a0.position.distanceTo(last.a0),
+        a1.position.distanceTo(last.a1));
+      if (moved < state.spec.minLength) return;
     }
     state.history.push({
       a0: a0.position.clone(), a1: a1.position.clone(), time: this.simTime,

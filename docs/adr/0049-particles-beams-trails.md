@@ -46,7 +46,11 @@ kosong).
    ShapeInOut, ShapePartial (aproksimasi skala spawn), Emission-
    Direction, LockedToPart, VelocityInheritance, Rotation/
    RotSpeed, Size/Squash/Color/Transparency sequence (envelope
-   Size sebagai variasi acak), TimeScale, ZOffset. `Enabled=false`
+   Size sebagai variasi acak), TimeScale, ZOffset. Toggle
+   `LockedToPart` saat runtime mengonversi posisi+kecepatan semua
+   partikel hidup antara ruang dunia dan ruang lokal jangkar
+   (pose final batch dirty), sehingga tidak ada lompatan posisi
+   atau arah gerak di jangkar terotasi. `Enabled=false`
    berhenti spawn dan partikel hidup menyelesaikan umur; parent
    keluar Workspace/Destroy menghapus segera. `Emit(count)` nyata:
    burst terantre ke dirty host, terakumulasi per frame, tunduk
@@ -58,13 +62,21 @@ kosong).
    Color/Transparency sequence, TextureMode Stretch/Wrap/Static,
    TextureLength/TextureSpeed scroll UV, Brightness, ZOffset.
 7. **Trail**: riwayat titik Attachment0/1 disampling saat dirty
-   sync dan langkah simulasi bila bergerak ≥ `MinLength`;
+   sync dan langkah simulasi bila displacement endpoint terbesar
+   ≥ `MinLength` (bukan midpoint, sehingga rotasi di tempat —
+   mis. 90 derajat dengan midpoint diam — tetap tersampling);
    kedaluwarsa `Lifetime`, potong `MaxLength`, WidthScale dan
    Color/Transparency menurut fraksi umur (t=0 kepala), FaceCamera
    dari centerline. Trail statis degenerat dan tidak digambar
    (riwayat tidak difabrikasi). `Enabled=false` menyembunyikan dan
    membersihkan riwayat. Teleport membuat segmen panjang.
-8. **Texture**: aset lokal bundle dimuat async seperti Decal;
+8. **Texture**: aset lokal bundle dimuat async seperti Decal
+   dengan guard generasi per efek — hanya permintaan terakhir
+   yang boleh terpasang; hasil basi (diganti, id sama diminta
+   ulang, atau tiba sesudah Destroy) dibuang saat tiba, texture
+   terpasang yang terganti dibuang saat penggantinya terpasang,
+   kegagalan basi tidak mengubah bucket/material, dan sprite
+   prosedural bersama tidak pernah dibuang per efek;
    texture bawaan Roblox (`rbxasset://textures/particles/*`)
    memakai sprite prosedural dan dihitung rendered; texture kustom
    tanpa aset lokal = fallback prosedural + warning
@@ -100,10 +112,14 @@ kosong).
 
 ## Bukti
 
-- `test/particles-beams.test.ts` (10 tes): accounting fixture dan
+- `test/particles-beams.test.ts` (13 tes): accounting fixture dan
   fallback, determinisme posisi antar build, cap tier dan
   naik/turun tier, Enabled/Emit, geometri Beam, riwayat Trail,
-  dirty lifecycle lengkap, dispose, Studio create, dan end-to-end
+  dirty lifecycle lengkap, dispose, Studio create, regresi Dot
+  PR #79 (82/100, 3 P2: kepemilikan texture async generasi basi/
+  terganti/Destroy, toggle `LockedToPart` dua arah di jangkar
+  terotasi 90 derajat, sampling Trail rotasi di tempat 90 derajat
+  + kedaluwarsa), dan end-to-end
   Luau `Instance.new`/`Clone`/`Emit`/gerak Trail → WorldBridge →
   renderer (Emit server tepat sekali, client Emit lokal, destroy
   ancestor).
@@ -118,7 +134,7 @@ kosong).
   2,0 FPS, 12 sampel, 8 draw call — bukan GPU asli dan bukan
   biaya CPU simulasi. Proof dari working tree dengan symlink
   `node_modules`: mode `build-working-tree-unverified`.
-- Full suite: 43 file, 890 tes PASS. Build produksi PASS.
+- Full suite: 43 file, 893 tes PASS. Build produksi PASS.
 
 ## Batasan
 

@@ -18,13 +18,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Attachment/efek, dan save-back sequence Rojo. Texture bawaan
   memakai sprite prosedural, texture kustom tanpa aset lokal dan
   flipbook menjadi fallback ber-warning; Fire/Smoke/Sparkles tetap
-  tidak dirender. Bukti: 10 tes baru termasuk end-to-end Luau,
+  tidak dirender. Bukti: 13 tes baru termasuk end-to-end Luau,
   exporter Lune kasus G, round-trip Rojo+Lune, dan
   `npm run proof:particles-beams` 7/7 assertion piksel
   (SwiftShader, bukan GPU asli).
 
 ### Fixed
 
+- Tiga P2 efek visual (Dot PR #79, 82/100, ADR-0049): texture
+  async kini berguard generasi per efek — hasil basi (diganti, id
+  sama diminta ulang, atau tiba sesudah Destroy) dibuang saat
+  tiba, texture terpasang yang terganti dibuang tepat sekali, dan
+  kegagalan basi tidak menurunkan bucket; toggle `LockedToPart`
+  mengonversi posisi+kecepatan partikel hidup antara ruang dunia
+  dan lokal jangkar dua arah tanpa lompatan di jangkar terotasi;
+  sampling Trail memakai displacement endpoint terbesar, bukan
+  midpoint, sehingga rotasi di tempat 90 derajat tersampling dan
+  tetap kedaluwarsa menurut `Lifetime`. Regresi: 3 tes baru di
+  `test/particles-beams.test.ts` (13 tes), full suite 43 file /
+  893 tes PASS, build produksi PASS.
 - Rig NPC runtime beku setelah anchor di-Destroy (Dot PR#78,
   89/100, P2, ADR-0048): `Torso`/`UpperTorso` yang hancur dulu
   hanya melepas mesh anchor, tetapi pose rig tidak lagi punya
