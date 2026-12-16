@@ -700,6 +700,172 @@ describe('ParticleEmitter/Beam/Trail bundle (ADR-0049)', () => {
     expect(particlePos()).toEqual([50, 0, 0]);
   });
 
+  it('Trail: binding endpoint hilang/berubah mereset strip, teleport binding sama tetap segmen panjang', () => {
+    const trailProps = (a0: string, a1: string) => ({
+      Enabled: true, Attachment0: ref(a0), Attachment1: ref(a1),
+      Lifetime: 10, MinLength: 0.5,
+    });
+    // Vertex yang benar-benar digambar menurut drawRange (baris
+    // kepala dulu): strip lama yang sudah tidak digambar tidak
+    // boleh ikut terbaca dari sisa buffer.
+    const drawnXs = (scene: THREE.Scene, id = 'trail') => {
+      const mesh = effectMesh(scene, id)!;
+      const count = mesh.geometry.drawRange.count;
+      if (count === 0) return [];
+      const rows = count / 6 + 1;
+      const pos = mesh.geometry.getAttribute('position');
+      return Array.from({ length: rows * 2 }, (_, i) => pos.getX(i));
+    };
+    const built = build(bundle(
+      part('mover', WS, [0, 5, 0], [1, 1, 1]),
+      part('other', WS, [100, 5, 0], [1, 1, 1]),
+      attachment('top', 'mover', [0, 1, 0]),
+      attachment('bottom', 'mover', [0, -1, 0]),
+      attachment('top2', 'other', [0, 1, 0]),
+      attachment('bottom2', 'other', [0, -1, 0]),
+      node('trail', 'Trail', 'mover', trailProps('top', 'bottom')),
+    ));
+    const mesh = effectMesh(built.scene, 'trail')!;
+    const move = (partId: string, x: number) => built.apply(
+      dirty(partId, 'Part', WS, { CFrame: cf([x, 5, 0]) }, ['CFrame']));
+    move('mover', 1);
+    move('mover', 2);
+    expect(mesh.visible).toBe(true);
+    expect(mesh.geometry.drawRange.count).toBe(12);
+    expect(drawnXs(built.scene).every((x) => x >= 0 && x <= 2)).toBe(true);
+
+    // Binding hilang (Ref nil): strip lama dibuang, bukan dibekukan
+    // untuk disambung lagi. Jangkar berpindah jauh selama gap.
+    built.apply(dirty('trail', 'Trail', 'mover', { Effect: {} }, ['Attachment0']));
+    expect(mesh.visible).toBe(false);
+    expect(mesh.geometry.drawRange.count).toBe(0);
+    move('mover', 50);
+    expect(mesh.visible).toBe(false);
+    expect(mesh.geometry.drawRange.count).toBe(0);
+    // Reattach binding yang sama sesudah gap: satu titik segar saja,
+    // belum ada strip dan tidak ada vertex jembatan ke lokasi lama.
+    built.apply(dirty('trail', 'Trail', 'mover',
+      { Effect: { attachment0Id: 'top' } }, ['Attachment0']));
+    expect(mesh.visible).toBe(false);
+    expect(mesh.geometry.drawRange.count).toBe(0);
+    expect(drawnXs(built.scene)).toEqual([]);
+    // Gerak baru membangun strip baru murni di lokasi reattach.
+    move('mover', 51);
+    move('mover', 52);
+    expect(mesh.visible).toBe(true);
+    expect(mesh.geometry.drawRange.count).toBe(12);
+    const reattached = drawnXs(built.scene);
+    expect(reattached.every((x) => x >= 50 && x <= 52)).toBe(true);
+    expect(reattached[0]).toBeCloseTo(52, 5);
+    expect(reattached[reattached.length - 1]).toBeCloseTo(50, 5);
+
+    // Binding berubah langsung ke pasangan attachment valid lain:
+    // strip lama tidak disambung ke endpoint baru.
+    built.apply(dirty('trail', 'Trail', 'mover',
+      { Effect: { attachment0Id: 'top2', attachment1Id: 'bottom2' } },
+      ['Attachment0', 'Attachment1']));
+    expect(mesh.visible).toBe(false);
+    expect(mesh.geometry.drawRange.count).toBe(0);
+    move('other', 101);
+    move('other', 102);
+    expect(mesh.visible).toBe(true);
+    expect(mesh.geometry.drawRange.count).toBe(12);
+    expect(drawnXs(built.scene).every((x) => x >= 100 && x <= 102)).toBe(true);
+
+    // Teleport sah dengan binding yang sama (tidak pernah invalid):
+    // riwayat dipertahankan dan segmen panjang tetap digambar.
+    move('other', 200);
+    expect(mesh.visible).toBe(true);
+    expect(mesh.geometry.drawRange.count).toBe(18);
+    const teleported = drawnXs(built.scene);
+    expect(teleported[0]).toBeCloseTo(200, 5);
+    expect(teleported.some((x) => x <= 102)).toBe(true);
+
+    // Enabled=false lalu gerak lalu Enabled=true: gap yang sama,
+    // strip mulai segar di lokasi baru.
+    built.apply(dirty('trail', 'Trail', 'mover',
+      { Effect: { enabled: false } }, ['Enabled']));
+    expect(mesh.visible).toBe(false);
+    expect(mesh.geometry.drawRange.count).toBe(0);
+    move('other', 300);
+    built.apply(dirty('trail', 'Trail', 'mover',
+      { Effect: { enabled: true } }, ['Enabled']));
+    expect(mesh.visible).toBe(false);
+    expect(mesh.geometry.drawRange.count).toBe(0);
+    move('other', 301);
+    expect(mesh.visible).toBe(true);
+    expect(mesh.geometry.drawRange.count).toBe(6);
+    expect(drawnXs(built.scene).every((x) => x >= 300 && x <= 301)).toBe(true);
+
+    // Trail sendiri keluar Workspace lalu kembali sesudah gerak:
+    // binding endpoint sama, tetapi masa di luar memutus strip.
+    built.apply(dirty('trail', 'Trail', 'storage', {}, ['Parent']));
+    expect(mesh.visible).toBe(false);
+    expect(mesh.geometry.drawRange.count).toBe(0);
+    move('other', 400);
+    built.apply(dirty('trail', 'Trail', 'mover', {}, ['Parent']));
+    expect(mesh.visible).toBe(false);
+    expect(mesh.geometry.drawRange.count).toBe(0);
+    move('other', 401);
+    expect(mesh.visible).toBe(true);
+    expect(mesh.geometry.drawRange.count).toBe(6);
+    expect(drawnXs(built.scene).every((x) => x >= 400 && x <= 401)).toBe(true);
+
+    // Attachment yang sama pindah part (Ref tidak berubah, rantai
+    // binding berubah): strip tidak menyambung ke part baru.
+    built.apply(
+      dirty('top2', 'Attachment', 'mover', {}, ['Parent']),
+      dirty('bottom2', 'Attachment', 'mover', {}, ['Parent']),
+    );
+    expect(mesh.visible).toBe(false);
+    expect(mesh.geometry.drawRange.count).toBe(0);
+    move('mover', 53);
+    expect(mesh.visible).toBe(true);
+    expect(mesh.geometry.drawRange.count).toBe(6);
+    expect(drawnXs(built.scene).every((x) => x >= 52 && x <= 53)).toBe(true);
+
+    // Jangkar invalid lewat PrimaryPart di storage (jalur loop3):
+    // part yang sama kembali jauh tidak menyambung strip lama.
+    const model = build(bundle(
+      part('a', WS, [0, 5, 0], [1, 1, 1]),
+      part('b', WS, [100, 5, 0], [1, 1, 1]),
+      node('model', 'Model', WS, { PrimaryPart: ref('a') }),
+      attachment('mtop', 'model', [0, 1, 0]),
+      attachment('mbottom', 'model', [0, -1, 0]),
+      node('trail', 'Trail', 'model', trailProps('mtop', 'mbottom')),
+    ));
+    const modelMesh = effectMesh(model.scene, 'trail')!;
+    const moveA = (x: number) => model.apply(
+      dirty('a', 'Part', WS, { CFrame: cf([x, 5, 0]) }, ['CFrame']));
+    moveA(1);
+    moveA(2);
+    expect(modelMesh.visible).toBe(true);
+    expect(modelMesh.geometry.drawRange.count).toBe(12);
+    model.apply(dirty('a', 'Part', 'storage', {}, ['Parent']));
+    expect(modelMesh.visible).toBe(false);
+    expect(modelMesh.geometry.drawRange.count).toBe(0);
+    model.apply(dirty('a', 'Part', WS, { CFrame: cf([50, 5, 0]) },
+      ['Parent', 'CFrame']));
+    expect(modelMesh.visible).toBe(false);
+    expect(modelMesh.geometry.drawRange.count).toBe(0);
+    moveA(51);
+    expect(modelMesh.visible).toBe(true);
+    expect(modelMesh.geometry.drawRange.count).toBe(6);
+    expect(drawnXs(model.scene).every((x) => x >= 50 && x <= 51)).toBe(true);
+
+    // Ganti PrimaryPart ke part valid jauh (attachment/Ref sama,
+    // part akhir binding berubah): strip mulai segar lagi.
+    model.apply(dirty('model', 'Model', WS,
+      { PrimaryPartId: 'b' }, ['PrimaryPart']));
+    expect(modelMesh.visible).toBe(false);
+    expect(modelMesh.geometry.drawRange.count).toBe(0);
+    model.apply(dirty('b', 'Part', WS, { CFrame: cf([101, 5, 0]) },
+      ['CFrame']));
+    expect(modelMesh.visible).toBe(true);
+    expect(modelMesh.geometry.drawRange.count).toBe(6);
+    expect(drawnXs(model.scene).every((x) => x >= 100 && x <= 101)).toBe(true);
+  });
+
   it('Trail: rotasi di tempat 90 derajat tersampling endpoint, lalu kedaluwarsa', () => {
     const built = build(bundle(
       part('mover', WS, [0, 5, 0], [1, 1, 1]),

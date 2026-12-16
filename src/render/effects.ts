@@ -613,7 +613,18 @@ interface EffectState {
   anchorBinding: string | null;
   // Trail
   history: TrailPoint[];
-  wasEnabled: boolean;
+  /**
+   * Identitas binding kedua endpoint Trail: binding rantai
+   * Attachment0 + Attachment1 (rantai parent menuju part akhir +
+   * part akhir, termasuk PrimaryPart). Null = strip tidak aktif
+   * (Enabled=false, Trail/endpoint di luar Workspace, Ref
+   * hilang/tidak ter-resolve). Binding hilang atau berubah
+   * mereset riwayat, sehingga strip tidak menyambung lokasi lama
+   * ke lokasi reattach sesudah gap invalid; teleport dengan
+   * binding yang sama tidak menyentuh riwayat dan tetap membuat
+   * segmen panjang.
+   */
+  trailBinding: string | null;
 }
 
 export interface EffectSeedResult {
@@ -731,7 +742,7 @@ export class Effects {
       particles: [], spawnAccumulator: 0, rng: seededRng(id),
       anchorPrevPos: null, anchorVelocity: new THREE.Vector3(),
       anchorBinding: null,
-      history: [], wasEnabled: spec.enabled,
+      history: [], trailBinding: null,
     };
     this.states.set(id, state);
     return state;
@@ -907,10 +918,14 @@ export class Effects {
     return resolved?.pose ?? null;
   }
 
-  /** Pose dunia attachment Ref Beam/Trail. */
+  /** Pose dunia attachment Ref Beam/Trail + identitas binding-nya. */
   private resolveAttachment(
     attachmentId: string | null,
-  ): { position: THREE.Vector3; quaternion: THREE.Quaternion } | null {
+  ): {
+    position: THREE.Vector3;
+    quaternion: THREE.Quaternion;
+    binding: string;
+  } | null {
     if (!attachmentId) return null;
     if (this.classById.get(attachmentId) !== 'Attachment') return null;
     if (!this.inWorkspace(attachmentId)) return null;
@@ -921,7 +936,45 @@ export class Effects {
       .add(resolved.pose.position);
     const quaternion = resolved.pose.quaternion.clone()
       .multiply(resolved.localQuat);
-    return { position, quaternion };
+    return { position, quaternion, binding: resolved.pose.binding };
+  }
+
+  /**
+   * Identitas strip Trail saat ini, atau null bila strip tidak
+   * aktif: Enabled=false, Trail di luar Workspace, atau salah satu
+   * endpoint tidak ter-resolve (Ref nil/hilang, attachment/part
+   * akhir di luar Workspace termasuk PrimaryPart di storage).
+   * Kalah cap ribbon bukan gap binding: endpoint tetap valid dan
+   * riwayat terus disampling langkah simulasi.
+   */
+  private trailBindingOf(
+    state: EffectState,
+    a0: { binding: string } | null,
+    a1: { binding: string } | null,
+  ): string | null {
+    if (!state.spec.enabled || !a0 || !a1
+      || !this.inWorkspace(state.id)) {
+      return null;
+    }
+    return JSON.stringify([a0.binding, a1.binding]);
+  }
+
+  /**
+   * Samakan riwayat Trail dengan binding endpoint saat ini.
+   * Binding hilang (gap invalid/disable/keluar Workspace) atau
+   * berubah (ganti Ref, attachment pindah part, ganti
+   * PrimaryPart) membuang strip lama: titik segar sesudah
+   * reattach memulai strip baru dan tidak pernah disambung ke
+   * lokasi sebelum gap, walau binding yang kembali identik.
+   * Binding sama tidak disentuh, jadi teleport sah tetap
+   * tersampling sebagai segmen panjang.
+   */
+  private reconcileTrailBinding(
+    state: EffectState, binding: string | null,
+  ): void {
+    if (binding === state.trailBinding) return;
+    state.history.length = 0;
+    state.trailBinding = binding;
   }
 
   /**
@@ -1371,12 +1424,17 @@ export class Effects {
         const eligible = spec.enabled && a0 !== null && a1 !== null
           && this.inWorkspace(state.id) && this.ribbonSelected(state);
         if (state.className === 'Trail') {
-          if (!spec.enabled && state.wasEnabled) state.history.length = 0;
-          state.wasEnabled = spec.enabled;
+          // Reset strip sebelum sampling: gap binding tidak boleh
+          // disambung titik reattach, teleport binding sama tetap.
+          this.reconcileTrailBinding(
+            state, this.trailBindingOf(state, a0, a1));
           if (eligible && a0 && a1) this.sampleTrail(state, a0, a1);
         }
         if (!eligible || !a0 || !a1) {
           if (state.mesh) state.mesh.visible = false;
+          // DrawRange basi tidak boleh terbaca sebagai strip lama
+          // yang masih digambar selama ribbon sembunyi.
+          state.geometry?.setDrawRange(0, 0);
           continue;
         }
         this.ensureMesh(state);
@@ -1501,12 +1559,19 @@ export class Effects {
         particle.rotationDeg += particle.rotSpeedDeg * scaledDt;
       }
     }
-    // Trail: sampling + kedaluwarsa mengikuti simTime.
+    // Trail: sampling + kedaluwarsa mengikuti simTime. Binding
+    // direkonsiliasi juga di sini (termasuk saat disabled/invalid)
+    // agar langkah simulasi tidak menyambung strip lama ke titik
+    // reattach sebelum sync berikutnya sempat meresetnya.
     for (const state of this.states.values()) {
-      if (state.className !== 'Trail' || !state.spec.enabled) continue;
-      const a0 = this.resolveAttachment(state.spec.attachment0Id);
-      const a1 = this.resolveAttachment(state.spec.attachment1Id);
-      if (a0 && a1 && this.inWorkspace(state.id)) {
+      if (state.className !== 'Trail') continue;
+      const a0 = state.spec.enabled
+        ? this.resolveAttachment(state.spec.attachment0Id) : null;
+      const a1 = state.spec.enabled
+        ? this.resolveAttachment(state.spec.attachment1Id) : null;
+      const binding = this.trailBindingOf(state, a0, a1);
+      this.reconcileTrailBinding(state, binding);
+      if (binding !== null && a0 && a1) {
         this.sampleTrail(state, a0, a1);
       }
       this.expireTrail(state);
@@ -1788,7 +1853,12 @@ export class Effects {
   private writeTrailGeometry(state: EffectState): boolean {
     const spec = state.spec;
     this.expireTrail(state);
-    if (state.history.length < 2) return false;
+    if (state.history.length < 2) {
+      // Strip degenerat (titik segar sesudah reset/kedaluwarsa):
+      // drawRange lama tidak boleh tertinggal di geometri.
+      state.geometry?.setDrawRange(0, 0);
+      return false;
+    }
     const cameraPos = this.lastCamera?.position ?? new THREE.Vector3(0, 0, 100);
     const centers = state.history.map(midOf);
     const lengths = cumulativeLengths(centers);

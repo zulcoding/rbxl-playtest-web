@@ -18,13 +18,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Attachment/efek, dan save-back sequence Rojo. Texture bawaan
   memakai sprite prosedural, texture kustom tanpa aset lokal dan
   flipbook menjadi fallback ber-warning; Fire/Smoke/Sparkles tetap
-  tidak dirender. Bukti: 15 tes baru termasuk end-to-end Luau,
+  tidak dirender. Bukti: 16 tes baru termasuk end-to-end Luau,
   exporter Lune kasus G, round-trip Rojo+Lune, dan
   `npm run proof:particles-beams` 7/7 assertion piksel
   (SwiftShader, bukan GPU asli).
 
 ### Fixed
 
+- Riwayat Trail menyambung gap jangkar invalid (Dot PR #79
+  loop4, 89/100, P2, ADR-0049): strip Trail kini terikat
+  identitas binding kedua endpoint (rantai parent Attachment0/1
+  menuju part akhir + part akhir/`PrimaryPart`). Binding hilang
+  — Ref nil/hilang, endpoint atau Trail keluar Workspace,
+  `PrimaryPart` di storage, `Enabled=false` — atau berubah —
+  ganti Ref, attachment pindah part, ganti `PrimaryPart` —
+  mereset riwayat dan mengosongkan `drawRange`, jadi reattach
+  jauh (termasuk binding identik yang kembali) memulai strip
+  segar dari satu titik dan gerak berikutnya hanya menggambar
+  vertex di lokasi baru, tanpa segmen jembatan ke lokasi lama.
+  Teleport sah dengan binding yang sama tidak pernah invalid
+  tetap mempertahankan riwayat sebagai segmen panjang; kalah
+  cap ribbon juga bukan gap binding. Rekonsiliasi berjalan di
+  dirty sync dan langkah simulasi. Regresi: 1 tes baru di
+  `test/particles-beams.test.ts` (16 tes; vertex + `drawRange`
+  sesudah reattach/gerak baru untuk Ref hilang, ganti endpoint,
+  disable, Trail keluar Workspace, attachment pindah part,
+  `PrimaryPart` storage, dan ganti `PrimaryPart`, plus teleport
+  binding sama), full suite 43 file / 896 tes
+  PASS, build produksi PASS.
 - Jangkar `PrimaryPart` di luar Workspace tetap ter-resolve
   (Dot PR #79 loop3, 89/100, P2, ADR-0049): resolver efek kini
   memvalidasi part akhir jangkar benar-benar descendant

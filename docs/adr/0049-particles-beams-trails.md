@@ -85,8 +85,22 @@ kosong).
    kedaluwarsa `Lifetime`, potong `MaxLength`, WidthScale dan
    Color/Transparency menurut fraksi umur (t=0 kepala), FaceCamera
    dari centerline. Trail statis degenerat dan tidak digambar
-   (riwayat tidak difabrikasi). `Enabled=false` menyembunyikan dan
-   membersihkan riwayat. Teleport membuat segmen panjang.
+   (riwayat tidak difabrikasi). Strip terikat identitas binding
+   kedua endpoint (rantai parent Attachment0/1 menuju part akhir
+   + part akhir, termasuk `PrimaryPart`), direkonsiliasi pada
+   dirty sync dan langkah simulasi sebelum sampling: binding
+   hilang — Ref nil/hilang, endpoint atau Trail keluar
+   Workspace, `PrimaryPart` di storage, `Enabled=false` — atau
+   berubah — ganti Ref, attachment pindah part, ganti
+   `PrimaryPart` — mereset riwayat dan mengosongkan `drawRange`
+   geometri, sehingga reattach jauh memulai strip segar dari
+   satu titik (belum digambar) dan gerak berikutnya hanya
+   menggambar vertex di lokasi baru, tanpa segmen jembatan
+   melintasi gap invalid, walau binding yang kembali identik.
+   Sebaliknya teleport sah dengan binding yang sama tidak pernah
+   invalid mempertahankan riwayat dan membuat segmen panjang;
+   kalah cap ribbon juga bukan gap binding (endpoint tetap valid,
+   riwayat terus disampling langkah simulasi).
 8. **Texture**: aset lokal bundle dimuat async seperti Decal
    dengan guard generasi per efek — hanya permintaan terakhir
    yang boleh terpasang; hasil basi (diganti, id sama diminta
@@ -129,7 +143,7 @@ kosong).
 
 ## Bukti
 
-- `test/particles-beams.test.ts` (15 tes): accounting fixture dan
+- `test/particles-beams.test.ts` (16 tes): accounting fixture dan
   fallback, determinisme posisi antar build, cap tier dan
   naik/turun tier, Enabled/Emit, geometri Beam, riwayat Trail,
   dirty lifecycle lengkap, dispose, Studio create, regresi Dot
@@ -144,7 +158,14 @@ kosong).
   bukan jangkar emitter/Beam/Trail — accounting authored
   `nonRendered`, `Emit` selama di storage ditolak, part yang sama
   kembali ke Workspace jauh + `Emit` batch sama tetap diam karena
-  sampel kecepatan ter-reset), dan end-to-end
+  sampel kecepatan ter-reset; loop4 89/100, 1 P2: riwayat Trail
+  tidak lagi menyambung gap jangkar invalid — binding endpoint
+  hilang/berubah mereset strip + `drawRange`, reattach jauh mulai
+  satu titik segar dan gerak baru hanya menggambar vertex lokasi
+  baru untuk Ref hilang, ganti endpoint, disable, Trail keluar
+  Workspace, attachment pindah part, `PrimaryPart` di storage,
+  dan ganti `PrimaryPart`, sedangkan teleport
+  binding sama tetap segmen panjang), dan end-to-end
   Luau `Instance.new`/`Clone`/`Emit`/gerak Trail → WorldBridge →
   renderer (Emit server tepat sekali, client Emit lokal, destroy
   ancestor).
@@ -159,7 +180,7 @@ kosong).
   2,0 FPS, 12 sampel, 8 draw call — bukan GPU asli dan bukan
   biaya CPU simulasi. Proof dari working tree dengan symlink
   `node_modules`: mode `build-working-tree-unverified`.
-- Full suite: 43 file, 895 tes PASS. Build produksi PASS.
+- Full suite: 43 file, 896 tes PASS. Build produksi PASS.
 
 ## Batasan
 
