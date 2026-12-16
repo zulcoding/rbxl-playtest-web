@@ -10,7 +10,7 @@ import {
 } from '../bundle/validateBundle';
 import { cornerWedgeGeometry, geometryForShape, triangleCount, trussGeometry, wedgeGeometry, type ShapeKind } from './geometry';
 import { applyRuntimeColor, BRICK_COLORS, materialColorPolicy, materialForInstance, materialOpacity } from './materials';
-import { animateCharacter, buildAvatar, disposeAccessoryHolder, disposeAvatarTexture, rigOf, type CharacterRig, type AccessoryHandleSpec, type BodyColors, type LimbName } from '../character/avatar';
+import { animateCharacter, buildAvatar, disposeAccessoryHolder, disposeAvatarTexture, rigOf, PART_COLOR_KEY, R15_LIMB_NAMES, R6_LIMB_NAMES, type CharacterRig, type AccessoryHandleSpec, type BodyColorKey, type BodyColors, type LimbName, type RigType } from '../character/avatar';
 import { createFog, createLighting } from './lighting';
 import {
   SkyAtmosphereSelection, SkyEnvironment,
@@ -98,8 +98,10 @@ export interface RenderReport {
   instancedParts: number;
   /** Small instanced parts eligible for distance culling (V1). */
   distanceCullCandidates: number;
-  /** Model karakter R6 yang digambar sebagai rig V6 (72 tris). */
+  /** Model karakter NPC yang digambar sebagai rig prosedural. */
   characterRigs: number;
+  /** RigType avatar player (StarterCharacter bundle, default R6). */
+  playerRigType: RigType;
 }
 
 export interface BuildOptions {
@@ -724,31 +726,59 @@ interface InstanceGroup {
 }
 
 
-/** Anggota R6 yang dikenali rig V6 (nama kanonis internal). */
-const R6_LIMBS = ['Head', 'Torso', 'LeftArm', 'RightArm', 'LeftLeg', 'RightLeg'] as const;
-
 /**
- * Nama anggota R6 standar Roblox memakai spasi ("Left Arm",
- * "Right Leg"); nama tanpa spasi juga diterima (fixture lama).
- * Keduanya dipetakan ke nama kanonis rig.
+ * Nama anggota standar Roblox: R6 memakai spasi ("Left Arm"),
+ * R15 tanpa spasi ("LeftUpperArm"). Nama tanpa spasi R6 juga
+ * diterima (fixture lama). Keduanya dipetakan ke nama kanonis rig.
  */
-const R6_ALIASES: Record<string, LimbName> = {
+const LIMB_ALIASES: Record<string, LimbName> = {
   Head: 'Head', Torso: 'Torso',
   LeftArm: 'LeftArm', 'Left Arm': 'LeftArm',
   RightArm: 'RightArm', 'Right Arm': 'RightArm',
   LeftLeg: 'LeftLeg', 'Left Leg': 'LeftLeg',
   RightLeg: 'RightLeg', 'Right Leg': 'RightLeg',
+  UpperTorso: 'UpperTorso', 'Upper Torso': 'UpperTorso', LowerTorso: 'LowerTorso', 'Lower Torso': 'LowerTorso',
+  LeftUpperArm: 'LeftUpperArm', 'Left Upper Arm': 'LeftUpperArm', LeftLowerArm: 'LeftLowerArm', 'Left Lower Arm': 'LeftLowerArm',
+  LeftHand: 'LeftHand', 'Left Hand': 'LeftHand',
+  RightUpperArm: 'RightUpperArm', 'Right Upper Arm': 'RightUpperArm', RightLowerArm: 'RightLowerArm', 'Right Lower Arm': 'RightLowerArm',
+  RightHand: 'RightHand', 'Right Hand': 'RightHand',
+  LeftUpperLeg: 'LeftUpperLeg', 'Left Upper Leg': 'LeftUpperLeg', LeftLowerLeg: 'LeftLowerLeg', 'Left Lower Leg': 'LeftLowerLeg',
+  LeftFoot: 'LeftFoot', 'Left Foot': 'LeftFoot',
+  RightUpperLeg: 'RightUpperLeg', 'Right Upper Leg': 'RightUpperLeg', RightLowerLeg: 'RightLowerLeg', 'Right Lower Leg': 'RightLowerLeg',
+  RightFoot: 'RightFoot', 'Right Foot': 'RightFoot',
 };
 
 interface CharacterModel {
+  rigType: RigType;
+  /** RigType authored Humanoid, bila ada (kontradiksi = warning). */
+  authoredRigType: RigType | null;
   limbs: Map<string, BundleInstance>;
-  /** instanceId anggota -> nama kanonis rig (6 anggota saja). */
+  /** instanceId anggota -> nama kanonis rig. */
   canonicalById: Map<string, LimbName>;
   modelId: string;
+  humanoidId: string | null;
+  humanoids: { id: string; rigType?: string | undefined }[];
+  bodyColorsId: string | null;
+  bodyColorsCandidates: {
+    id: string; colors: Partial<Record<BodyColorKey, THREE.Color>>;
+  }[];
   garments: BundleInstance[];
   face: BundleInstance | undefined;
+  /** Decal wajah Front tambahan di Head (player: duplikat inaktif). */
+  extraFaces: BundleInstance[];
   accessories: { inst: BundleInstance; handle: BundleInstance; attachments: BundleInstance[] }[];
   colors: Partial<BodyColors>;
+  partColors: Partial<Record<LimbName, THREE.Color>>;
+  /** Warna part authored per anggota (revert BodyColors per segmen). */
+  basePartColors: Partial<Record<LimbName, THREE.Color>>;
+  /** Grup yang benar-benar bernilai di BodyColors authored. */
+  bodyColorGroups: BodyColorKey[];
+  /** Anggota rig lain (mis. LeftHand pada rig R6): tidak diwakili rig. */
+  extraLimbs: BundleInstance[];
+  baseColors: Partial<BodyColors>;
+  /** Part terlihat kustom di StarterCharacter player (tidak digambar). */
+  customParts: BundleInstance[];
+  isPlayer: boolean;
 }
 
 /** Warna part: Color3 `Color` > BrickColor `BrickColor`. */
@@ -759,16 +789,7 @@ function partColor(inst: BundleInstance): THREE.Color | null {
   return bc !== null && BRICK_COLORS[bc] !== undefined ? new THREE.Color(BRICK_COLORS[bc]) : null;
 }
 
-/**
- * Deteksi model karakter R6 di bundle (V6): Model ber-Humanoid
- * dengan 6 anggota Part persis bernama R6 dan tanpa part terlihat
- * lain selain HumanoidRootPart + Handle aksesori. Model dengan
- * bentuk kustom TIDAK di-rig — part aslinya digambar apa adanya
- * supaya siluet tidak berubah. Warna: BodyColors (Color3/BrickColor)
- * menang atas warna part; Handle aksesori dipasang pada pivot anggota.
- * Mengembalikan map instanceId anggota -> model karakternya.
- */
-function detectCharacters(bundle: PlaytestBundle): Map<string, CharacterModel> {
+function childrenMap(bundle: PlaytestBundle): Map<string, BundleInstance[]> {
   const children = new Map<string, BundleInstance[]>();
   for (const inst of bundle.instances) {
     if (inst.parentId === null) continue;
@@ -776,57 +797,249 @@ function detectCharacters(bundle: PlaytestBundle): Map<string, CharacterModel> {
     list.push(inst);
     children.set(inst.parentId, list);
   }
+  return children;
+}
+
+const LIMB_CLASSES = new Set(['Part', 'MeshPart']);
+
+/**
+ * Analisis satu Model karakter: anggota, pakaian, aksesori, wajah,
+ * warna. `requireComplete` (NPC): hanya Model ber-Humanoid dengan
+ * set anggota lengkap R6 atau R15 dan tanpa part terlihat kustom
+ * yang di-rig — bentuk kustom digambar apa adanya supaya siluet
+ * tidak berubah. Player (StarterCharacter): anggota boleh parsial
+ * atau tidak ada; RigType Humanoid menentukan rig, part kustom
+ * dicatat untuk warning + nonRendered (tidak melayang di origin).
+ */
+function analyzeCharacterModel(
+  model: BundleInstance,
+  children: Map<string, BundleInstance[]>,
+  opts: { requireComplete: boolean; isPlayer: boolean },
+): CharacterModel | null {
+  const kids = children.get(model.id) ?? [];
+  const humanoid = kids.find((k) => k.className === 'Humanoid');
+  if (opts.requireComplete && !humanoid) return null;
+  const authoredRigType = humanoid
+    ? (getEnumName(humanoid, 'RigType') === 'R15' ? 'R15' as const
+      : getEnumName(humanoid, 'RigType') === 'R6' ? 'R6' as const : null)
+    : null;
+  const limbs = new Map<string, BundleInstance>();
+  const canonicalById = new Map<string, LimbName>();
+  const accessories: CharacterModel['accessories'] = [];
+  const customParts: BundleInstance[] = [];
+  for (const kid of kids) {
+    const normalized = kid.name.replace(/ /g, '');
+    const canonical = Object.hasOwn(LIMB_ALIASES, normalized)
+      ? LIMB_ALIASES[normalized] : undefined;
+    if (canonical && LIMB_CLASSES.has(kid.className)) {
+      // Duplikat nama anggota: yang pertama menang, sisanya kustom
+      // (NPC tidak di-rig; player part duplikat tidak digambar).
+      if (limbs.has(canonical)) { customParts.push(kid); continue; }
+      limbs.set(canonical, kid);
+      canonicalById.set(kid.id, canonical);
+    } else if (kid.name === 'HumanoidRootPart' && LIMB_CLASSES.has(kid.className)) {
+      limbs.set(kid.name, kid);
+    } else if (kid.className === 'Accessory') {
+      const handle = (children.get(kid.id) ?? []).find((h) => h.name === 'Handle' && MESH_CLASSES.has(h.className));
+      if (handle) {
+        limbs.set(`Accessory:${handle.id}`, handle);
+        accessories.push({ inst: kid, handle, attachments: children.get(handle.id) ?? [] });
+      }
+    } else if (MESH_CLASSES.has(kid.className) && (getNumber(kid, 'Transparency') ?? 0) < 1) {
+      customParts.push(kid);
+    }
+  }
+  // Part terlihat di bawah Folder/subtree lain juga membatalkan
+  // rig NPC: siluet authored tidak terwakili rig prosedural.
+  const scanDescendants = (parent: BundleInstance) => {
+    for (const kid of children.get(parent.id) ?? []) {
+      if (MESH_CLASSES.has(kid.className)
+        && (getNumber(kid, 'Transparency') ?? 0) < 1) {
+        customParts.push(kid);
+      }
+      scanDescendants(kid);
+    }
+  };
+  const chosenHandles = new Set(
+    accessories.map((a) => a.handle.id));
+  const scanAccessory = (parent: BundleInstance) => {
+    for (const kid of children.get(parent.id) ?? []) {
+      if (!chosenHandles.has(kid.id)
+        && MESH_CLASSES.has(kid.className)
+        && (getNumber(kid, 'Transparency') ?? 0) < 1) {
+        customParts.push(kid);
+      }
+      scanAccessory(kid);
+    }
+  };
+  for (const kid of kids) {
+    if (kid.className === 'Accessory') { scanAccessory(kid); continue; }
+    // Node anggota dikecualikan, subtreenya tetap ditelusuri.
+    scanDescendants(kid);
+  }
+  const completeR15 = R15_LIMB_NAMES.every((name) => limbs.has(name));
+  const completeR6 = R6_LIMB_NAMES.every((name) => limbs.has(name));
+  let rigType: RigType;
+  if (opts.requireComplete) {
+    if (customParts.length > 0) return null;
+    if (completeR15) rigType = 'R15';
+    else if (completeR6) rigType = 'R6';
+    else return null;
+    // Anggota rig lain (R6 lengkap + LeftHand, R15 lengkap +
+    // Torso): siluet authored tidak terwakili satu rig, gambar
+    // apa adanya daripada menghilangkan anggota ekstra diam-diam.
+    const otherNames = rigType === 'R15' ? R6_LIMB_NAMES : R15_LIMB_NAMES;
+    if (otherNames.some((name) => name !== 'Head'
+      && limbs.has(name))) return null;
+  } else {
+    rigType = authoredRigType ?? (completeR15 ? 'R15' : 'R6');
+  }
+  const rigPartNames = new Set<string>(
+    rigType === 'R15' ? R15_LIMB_NAMES : R6_LIMB_NAMES);
+  const extraLimbs = [...limbs.entries()]
+    .filter(([key]) => key !== 'HumanoidRootPart'
+      && !key.startsWith('Accessory:') && !rigPartNames.has(key))
+    .map(([, inst]) => inst);
+  const partNames = rigType === 'R15' ? R15_LIMB_NAMES : R6_LIMB_NAMES;
+  // Warna: BodyColors menang per grup; tanpa BodyColors warna part
+  // per segmen dipakai. baseColors = warna part representatif grup
+  // (tujuan revert saat BodyColors runtime di-Destroy).
+  const colors: Partial<BodyColors> = {};
+  const baseColors: Partial<BodyColors> = {};
+  const partColors: Partial<Record<LimbName, THREE.Color>> = {};
+  const bodyColorsList = kids.filter((k) => k.className === 'BodyColors');
+  const bodyColors = bodyColorsList[0];
+  const representative: Record<BodyColorKey, LimbName> = rigType === 'R15'
+    ? { head: 'Head', torso: 'UpperTorso', leftArm: 'LeftUpperArm',
+        rightArm: 'RightUpperArm', leftLeg: 'LeftUpperLeg',
+        rightLeg: 'RightUpperLeg' }
+    : { head: 'Head', torso: 'Torso', leftArm: 'LeftArm',
+        rightArm: 'RightArm', leftLeg: 'LeftLeg', rightLeg: 'RightLeg' };
+  for (const key of Object.keys(representative) as BodyColorKey[]) {
+    const rep = limbs.get(representative[key]);
+    const repColor = rep ? partColor(rep) : null;
+    if (repColor) baseColors[key] = repColor;
+    let color: THREE.Color | null = null;
+    const prop = `${key[0]!.toUpperCase()}${key.slice(1)}`;
+    for (const candidate of bodyColorsList) {
+      color = getColor3(candidate, `${prop}Color3`);
+      if (!color) {
+        const bc = getBrickColorNumber(candidate, `${prop}Color`);
+        if (bc !== null && BRICK_COLORS[bc] !== undefined) color = new THREE.Color(BRICK_COLORS[bc]);
+      }
+      if (color) break;
+    }
+    if (color) colors[key] = color;
+    else if (repColor) colors[key] = repColor;
+  }
+  const basePartColors: Partial<Record<LimbName, THREE.Color>> = {};
+  for (const name of [...R6_LIMB_NAMES, ...R15_LIMB_NAMES]) {
+    const inst = limbs.get(name);
+    const color = inst ? partColor(inst) : null;
+    if (color) basePartColors[name] = color;
+  }
+  // Prioritas BodyColors per grup yang benar-benar punya nilai:
+  // grup tanpa nilai BodyColors mempertahankan warna segmennya.
+  const bodyColorGroups = new Set<BodyColorKey>();
+  for (const candidate of bodyColorsList) {
+    for (const key of Object.keys(representative) as BodyColorKey[]) {
+      const prop = `${key[0]!.toUpperCase()}${key.slice(1)}`;
+      if (getColor3(candidate, `${prop}Color3`)
+        || getBrickColorNumber(candidate, `${prop}Color`) !== null) {
+        bodyColorGroups.add(key);
+      }
+    }
+  }
+  for (const name of [...R6_LIMB_NAMES, ...R15_LIMB_NAMES]) {
+    if (bodyColorGroups.has(PART_COLOR_KEY[name])) continue;
+    const color = basePartColors[name];
+    if (color) partColors[name] = color;
+  }
+  const head = limbs.get('Head');
+  const faces = head
+    ? (children.get(head.id) ?? []).filter(
+      (i) => i.className === 'Decal' && (getEnumName(i, 'Face') ?? 'Front') === 'Front')
+    : [];
+  const bodyColorsCandidates = kids
+    .filter((k) => k.className === 'BodyColors')
+    .map((inst) => {
+      const candidateColors: Partial<Record<BodyColorKey, THREE.Color>> = {};
+      for (const key of Object.keys(representative) as BodyColorKey[]) {
+        const prop = `${key[0]!.toUpperCase()}${key.slice(1)}`;
+        let color = getColor3(inst, `${prop}Color3`);
+        if (!color) {
+          const bc = getBrickColorNumber(inst, `${prop}Color`);
+          if (bc !== null && BRICK_COLORS[bc] !== undefined) {
+            color = new THREE.Color(BRICK_COLORS[bc]);
+          }
+        }
+        if (color) candidateColors[key] = color;
+      }
+      return { id: inst.id, colors: candidateColors };
+    });
+  const garments = kids.filter((i) => garmentInfo(i.className));
+  return {
+    rigType, authoredRigType, limbs, canonicalById, modelId: model.id,
+    humanoidId: humanoid?.id ?? null,
+    humanoids: kids.filter((k) => k.className === 'Humanoid')
+      .map((k) => ({ id: k.id,
+        rigType: getEnumName(k, 'RigType') ?? undefined })),
+    bodyColorsId: bodyColors?.id ?? null, bodyColorsCandidates,
+    garments, face: faces[0],
+    extraFaces: faces.slice(1), accessories, colors, partColors,
+    basePartColors, bodyColorGroups: [...bodyColorGroups], extraLimbs,
+    baseColors, customParts, isPlayer: opts.isPlayer,
+  };
+}
+
+/**
+ * Deteksi model karakter NPC R6/R15 di bundle: map instanceId
+ * anggota -> model karakternya. Set anggota lengkap menentukan
+ * rig; RigType authored yang bertentangan dilaporkan caller
+ * sebagai warning (siluet part yang menang).
+ */
+function detectCharacters(bundle: PlaytestBundle): Map<string, CharacterModel> {
+  const children = childrenMap(bundle);
+  const byId = new Map(bundle.instances.map((i) => [i.id, i]));
+  const inWorkspace = (inst: BundleInstance): boolean => {
+    let cur: BundleInstance | undefined = inst;
+    while (cur) {
+      if (cur.className === 'Workspace') return true;
+      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    }
+    return false;
+  };
   const result = new Map<string, CharacterModel>();
   for (const model of bundle.instances) {
-    if (model.className !== 'Model') continue;
-    const kids = children.get(model.id) ?? [];
-    if (!kids.some((k) => k.className === 'Humanoid')) continue;
-    const limbs = new Map<string, BundleInstance>();
-    const canonicalById = new Map<string, LimbName>();
-    const accessories: CharacterModel['accessories'] = [];
-    let custom = false;
-    for (const kid of kids) {
-      const canonical = R6_ALIASES[kid.name];
-      if (canonical && kid.className === 'Part') {
-        limbs.set(canonical, kid);
-        canonicalById.set(kid.id, canonical);
-      } else if (kid.name === 'HumanoidRootPart' && kid.className === 'Part') {
-        limbs.set(kid.name, kid);
-      } else if (kid.className === 'Accessory') {
-        const handle = (children.get(kid.id) ?? []).find((h) => h.name === 'Handle' && MESH_CLASSES.has(h.className));
-        if (handle) {
-          limbs.set(`Accessory:${handle.id}`, handle);
-          accessories.push({ inst: kid, handle, attachments: children.get(handle.id) ?? [] });
-        }
-      } else if (MESH_CLASSES.has(kid.className) && (getNumber(kid, 'Transparency') ?? 0) < 1) {
-        custom = true; // part terlihat kustom: jangan ubah siluet
-      }
-    }
-    if (custom || !R6_LIMBS.every((name) => limbs.has(name))) continue;
-    const colors: Partial<BodyColors> = {};
-    const bodyColors = kids.find((k) => k.className === 'BodyColors');
-    const limbKey = {
-      Head: 'head', Torso: 'torso', LeftArm: 'leftArm',
-      RightArm: 'rightArm', LeftLeg: 'leftLeg', RightLeg: 'rightLeg',
-    } as const;
-    for (const name of R6_LIMBS) {
-      let color: THREE.Color | null = null;
-      if (bodyColors) {
-        color = getColor3(bodyColors, `${name}Color3`);
-        if (!color) {
-          const bc = getBrickColorNumber(bodyColors, `${name}Color`);
-          if (bc !== null && BRICK_COLORS[bc] !== undefined) color = new THREE.Color(BRICK_COLORS[bc]);
-        }
-      }
-      color ??= partColor(limbs.get(name)!);
-      if (color) colors[limbKey[name]] = color;
-    }
-    const face = (children.get(limbs.get('Head')!.id) ?? []).find((i) => i.className === 'Decal' && (getEnumName(i, 'Face') ?? 'Front') === 'Front');
-    const garments = kids.filter((i) => garmentInfo(i.className));
-    const character: CharacterModel = { modelId: model.id, limbs, canonicalById, accessories, garments, face, colors };
-    for (const limb of limbs.values()) result.set(limb.id, character);
+    // StarterCharacter di StarterPlayer adalah player (ADR-0045),
+    // bukan NPC: jangan di-rig/dihitung dua kali.
+    if (model.className !== 'Model' || !inWorkspace(model)) continue;
+    const character = analyzeCharacterModel(
+      model, children, { requireComplete: true, isPlayer: false });
+    if (!character) continue;
+    for (const limb of character.limbs.values()) result.set(limb.id, character);
   }
   return result;
+}
+
+/**
+ * Karakter player dari bundle (ADR-0045): Model `StarterCharacter`
+ * di bawah `StarterPlayer` — konvensi Roblox untuk avatar player
+ * authored. Membawa RigType Humanoid, BodyColors, Shirt/Pants/
+ * ShirtGraphic, Accessory, dan Decal wajah Head dari aset lokal.
+ * Tanpa StarterCharacter: null (player default R6, pakaian runtime
+ * tetap bisa dipasang lewat dirty ke Character lokal).
+ */
+function detectPlayerCharacter(bundle: PlaytestBundle): CharacterModel | null {
+  const children = childrenMap(bundle);
+  const starterPlayer = bundle.instances.find(
+    (i) => i.className === 'StarterPlayer');
+  if (!starterPlayer) return null;
+  const model = (children.get(starterPlayer.id) ?? []).find(
+    (i) => i.className === 'Model' && i.name === 'StarterCharacter');
+  if (!model) return null;
+  return analyzeCharacterModel(
+    model, children, { requireComplete: false, isPlayer: true });
 }
 
 function garmentInfo(className: string) {
@@ -932,6 +1145,44 @@ interface SceneAvatarAssets {
   /** Job load pakaian yang sedang berjalan; snapshot `ready` mengambilnya. */
   pendingJobs: Set<Promise<unknown>>;
   nextGarmentSeq: number;
+  /** Rig player + alias modelnya (StarterCharacter / character:local). */
+  playerRig: CharacterRig;
+  playerModelId: string | null;
+  /** Wajah player langsung di Head (ADR-0045), bukan decal plane. */
+  faceEntries: Map<string, FaceEntry>;
+  transferredFaceIds: Set<string>;
+  /** Parent sah wajah player: Head StarterCharacter + Head lokal. */
+  playerFaceParents: Set<string>;
+  /** Objek BodyColors authored/runtime per id -> rig pemiliknya,
+   *  urutan slot (seq terbesar menang) + warna grup terakhirnya,
+   *  supaya pelepasan pemenang menerapkan ulang yang tersisa. */
+  bodyColors: Map<string, {
+    rig: CharacterRig | null; parentId: string | null; seq: number;
+    colors: Partial<Record<BodyColorKey, THREE.Color>>;
+  }>;
+  /** Humanoid pemilik rig (authored + Character lokal): hanya
+   *  Humanoid ini yang boleh mengganti RigType rig-nya. */
+  humanoidOwners: Map<string, { rig: CharacterRig; parentId: string }>;
+  formerHumanoidOwners: Map<string, string | undefined>;
+  humanoidCandidates: Map<string, { parentId: string; rigType?: string | undefined }>;
+  /** Handle Character yang datang sebelum Accessory-nya dikenal:
+   *  snapshot dirty disimpan; dipasang saat Accessory menyusul.
+   *  Handle Tool tidak pernah menjadi Accessory, jadi tidak
+   *  pernah diadopsi dari sini. */
+  orphanHandles: Map<string, DirtyEntry>;
+}
+/** Entri wajah player: kepemilikan tekstur + slot seperti pakaian. */
+interface FaceEntry {
+  id: string; rig: CharacterRig; parentId: string | null;
+  face: string;
+  assetId: string; seq: number; generation: number;
+  texture: THREE.Texture | null; textureAssetId: string | null;
+  applied: boolean;
+  transparency: number;
+  tint: THREE.Color;
+  controller?: AbortController;
+  job: Promise<unknown> | null; loadingAssetId: string | null;
+  cancelJob?: (() => void) | undefined;
 }
 function applyGarmentTo(rig: CharacterRig, kind: GarmentInfo['kind'], texture: THREE.Texture | null) {
   if (kind === 'graphic') rig.setGraphic(texture, true);
@@ -1057,6 +1308,109 @@ function trackGarmentLoad(
   void job.then(done, done);
   return job;
 }
+/**
+ * Wajah player (ADR-0045): tekstur lokal langsung di muka Head,
+ * slot tunggal pemenang seq terbesar di antara Decal Front yang
+ * parent-nya Head player (StarterCharacter/karakter lokal).
+ * Kepemilikan tekstur di entri (rig meminjam), persis pakaian:
+ * kalah slot/detach menyimpan tekstur, destroy/template terganti
+ * melepas tepat sekali, load basi dibuang + di-dispose.
+ */
+function faceWinner(assets: SceneAvatarAssets): FaceEntry | undefined {
+  let winner: FaceEntry | undefined;
+  for (const entry of assets.faceEntries.values()) {
+    if (entry.parentId !== null && entry.face === 'Front'
+    && assets.playerFaceParents.has(entry.parentId)
+      && (!winner || entry.seq > winner.seq)) winner = entry;
+  }
+  return winner;
+}
+function refreshFaceSlot(assets: SceneAvatarAssets): void {
+  const rig = assets.playerRig;
+  if (rig.disposed) return;
+  const winner = faceWinner(assets);
+  for (const entry of assets.faceEntries.values()) {
+    if (entry.applied && entry !== winner) entry.applied = false;
+  }
+  if (winner?.texture) {
+    rig.setFaceTexture(winner.texture, true);
+    rig.setFaceOpacity(1 - winner.transparency);
+    rig.setFaceTint(winner.tint);
+    winner.applied = true;
+  } else {
+    if (winner) winner.applied = false;
+    rig.setFaceTexture(null, true);
+  }
+}
+function cancelFaceLoad(assets: SceneAvatarAssets | undefined, entry: FaceEntry) {
+  entry.controller?.abort();
+  entry.generation++;
+  if (entry.job) assets?.pendingJobs.delete(entry.job);
+  entry.job = null; entry.loadingAssetId = null;
+  entry.cancelJob?.(); entry.cancelJob = undefined;
+}
+async function loadFace(
+  assets: SceneAvatarAssets, entry: FaceEntry,
+): Promise<'ok' | 'missing' | 'failed' | 'cancelled'> {
+  entry.controller?.abort();
+  const controller = new AbortController(); entry.controller = controller;
+  const generation = ++entry.generation;
+  const assetId = entry.assetId;
+  entry.loadingAssetId = assetId;
+  const stale = () => controller.signal.aborted
+    || entry.generation !== generation
+    || assets.faceEntries.get(entry.id) !== entry
+    || entry.rig.disposed;
+  const finish = () => {
+    if (entry.generation === generation) entry.loadingAssetId = null;
+  };
+  const settleWithoutTexture = () => {
+    const old = entry.texture;
+    entry.texture = null; entry.textureAssetId = null; entry.applied = false;
+    refreshFaceSlot(assets);
+    if (old) disposeAvatarTexture(old);
+  };
+  const url = assets.urls.get(assetId);
+  if (!url || entry.parentId === null || entry.face !== 'Front'
+    || !assets.playerFaceParents.has(entry.parentId)) {
+    settleWithoutTexture(); finish();
+    return 'missing';
+  }
+  try {
+    const tex = await assets.load(url, controller.signal);
+    if (stale()) { disposeAvatarTexture(tex); return 'cancelled'; }
+    tex.colorSpace = THREE.SRGBColorSpace; tex.needsUpdate = true;
+    const old = entry.texture;
+    entry.texture = tex; entry.textureAssetId = assetId;
+    refreshFaceSlot(assets);
+    if (old && old !== tex) disposeAvatarTexture(old);
+    finish();
+    return 'ok';
+  } catch {
+    if (stale()) return 'cancelled';
+    settleWithoutTexture(); finish();
+    return 'failed';
+  }
+}
+function trackFaceLoad(
+  assets: SceneAvatarAssets, entry: FaceEntry,
+): Promise<'ok' | 'missing' | 'failed' | 'cancelled'> {
+  if (entry.job) assets.pendingJobs.delete(entry.job);
+  entry.cancelJob?.();
+  let cancel!: () => void;
+  const cancelled = new Promise<'cancelled'>((resolve) => { cancel = () => resolve('cancelled'); });
+  entry.cancelJob = cancel;
+  const job = Promise.race([loadFace(assets, entry), cancelled]);
+  entry.job = job;
+  assets.pendingJobs.add(job);
+  const done = () => {
+    assets.pendingJobs.delete(job);
+    if (entry.job === job) { entry.job = null; entry.cancelJob = undefined; }
+  };
+  void job.then(done, done);
+  return job;
+}
+
 /**
  * Pasang mesh lokal aksesori yang sudah settle ke rig terkini
  * entri, memakai dirty Color/Transparency/Size terakhir persis.
@@ -1273,10 +1627,15 @@ function accessorySpec(character: CharacterModel, entry: CharacterModel['accesso
   const { inst, handle, attachments } = entry;
   const attachment = attachments.find((i) => i.className === 'Attachment' && /hat|hair|face|waist|back|front|neck|shoulder/i.test(i.name));
   const hint = attachment?.name ?? getEnumName(inst, 'AccessoryType') ?? '';
-  const cf = getCFrame(handle), torso = getCFrame(character.limbs.get('Torso')!);
+  const cf = getCFrame(handle);
+  const torsoInst = character.limbs.get(
+    character.rigType === 'R15' ? 'UpperTorso' : 'Torso');
+  const torso = torsoInst ? getCFrame(torsoInst) : null;
   const target = /hat|hair|face/i.test(hint) ? 'Head' : /waist|back|front|neck|shoulder/i.test(hint) ? 'Torso'
     : !cf || (torso && cf.position[1] > torso.position[1]) ? 'Head' : 'Torso';
-  const targetCf = getCFrame(character.limbs.get(target)!);
+  const targetInst = character.limbs.get(
+    target === 'Torso' && character.rigType === 'R15' ? 'UpperTorso' : target);
+  const targetCf = targetInst ? getCFrame(targetInst) : null;
   const offset = new THREE.Vector3(0, target === 'Head' ? 1.05 : 0, target === 'Torso' ? -0.65 : 0);
   const rotation = new THREE.Quaternion();
   if (cf && targetCf) {
@@ -1332,6 +1691,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     localMeshesLoaded: 0, localMeshTriangles: 0,
     warnings: [...(bundle.warnings ?? [])],
     drawCallsApprox: 0, instancedGroups: 0, instancedParts: 0, distanceCullCandidates: 0, characterRigs: 0,
+    playerRigType: 'R6',
   };
   const warn = (code: string, instanceId: string | null, detail: string) =>
     report.warnings.push({ code, instanceId, detail });
@@ -1351,6 +1711,8 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   const groups = new Map<string, InstanceGroup>();
   const distanceCullHandles: THREE.Object3D[] = [];
   const characters = detectCharacters(bundle);
+  const playerCharacter = detectPlayerCharacter(bundle);
+  report.playerRigType = playerCharacter?.rigType ?? 'R6';
   // Rig dibangun di muka per model: urutan anggota di bundle tidak
   // dijamin (Head bisa sebelum Torso), dan handle dummy tiap
   // anggota harus terhubung ke mesh rig-nya sejak awal supaya
@@ -1359,11 +1721,74 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   const rigGroupByModel = new Map<CharacterModel, THREE.Group>();
   for (const character of new Set(characters.values())) {
     const group = buildAvatar({
+      rigType: character.rigType,
       colors: character.colors,
+      partColors: character.partColors,
+      baseColors: character.baseColors,
+      basePartColors: character.basePartColors,
       contactShadow: 'standard',
     });
     group.userData.characterRig = true;
     rigGroupByModel.set(character, group);
+    if (character.authoredRigType
+      && character.authoredRigType !== character.rigType) {
+      warn('rigtype-mismatch', character.humanoidId,
+        `Humanoid.RigType ${character.authoredRigType} bertentangan dengan set anggota ${character.rigType}; siluet part yang dipakai`);
+    }
+  }
+  // Humanoid RigType=R15 authored tapi set anggota tidak lengkap /
+  // part kustom: model tidak di-rig, part digambar apa adanya —
+  // jangan diam-diam terlihat seperti R15 yang berhasil.
+  {
+    const riggedModels = new Set(
+      [...characters.values()].map((c) => c.modelId));
+    const kidsByParent = childrenMap(bundle);
+    const byId = new Map(bundle.instances.map((i) => [i.id, i]));
+    const inWorkspace = (inst: BundleInstance): boolean => {
+      let cur: BundleInstance | undefined = inst;
+      while (cur) {
+        if (cur.className === 'Workspace') return true;
+        cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+      }
+      return false;
+    };
+    for (const model of bundle.instances) {
+      if (model.className !== 'Model' || riggedModels.has(model.id)
+        || model.id === playerCharacter?.modelId
+        || !inWorkspace(model)) continue;
+      const humanoid = (kidsByParent.get(model.id) ?? [])
+        .find((k) => k.className === 'Humanoid');
+      if (humanoid && getEnumName(humanoid, 'RigType') === 'R15') {
+        warn('r15-incomplete', humanoid.id,
+          'Humanoid.RigType R15 tapi set 15 anggota tidak lengkap atau ada part kustom; part digambar apa adanya, bukan rig R15');
+      }
+    }
+  }
+  // Rig player selalu dibangun (ADR-0045): dari StarterCharacter
+  // bundle bila ada, selain itu default R6. Grupnya TIDAK masuk
+  // scene di sini — ProxyRenderer.enablePlayable mengadopsinya
+  // sebagai avatar player; registry pakaian/aksesori/wajah di
+  // bawah sudah terikat ke rig ini sejak build supaya `ready`
+  // menunggu aset lokal player dan dirty runtime mengenai rig
+  // yang sama.
+  const playerGroup = buildAvatar({
+    rigType: report.playerRigType,
+    ...(playerCharacter ? {
+      colors: playerCharacter.colors,
+      partColors: playerCharacter.partColors,
+      baseColors: playerCharacter.baseColors,
+      basePartColors: playerCharacter.basePartColors,
+    } : {}),
+    contactShadow: 'standard',
+  });
+  playerGroup.name = '__avatar';
+  playerGroup.userData.playerAvatar = true;
+  scene.userData.playerAvatarGroup = playerGroup;
+  scene.userData.playerModelId = playerCharacter?.modelId ?? null;
+  if (playerCharacter) rigGroupByModel.set(playerCharacter, playerGroup);
+  const playerLabel = `CharacterRig(${report.playerRigType})`;
+  if (!report.shapesUsed.includes(playerLabel)) {
+    report.shapesUsed.push(playerLabel);
   }
   const characterRigs: SceneCharacterRig[] = [];
   scene.userData.characterRigs = characterRigs;
@@ -1378,7 +1803,25 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     accessories: new Map(), pendingAccessories: new Map(), handleOwners: new Map(),
     handleParents: new Map(),
     pendingJobs: new Set(),
-    nextGarmentSeq: 0 };
+    nextGarmentSeq: 0,
+    playerRig: rigOf(playerGroup)!,
+    playerModelId: playerCharacter?.modelId ?? null,
+    faceEntries: new Map(), transferredFaceIds: new Set(),
+    playerFaceParents: new Set(['character:local/head']),
+    bodyColors: new Map(), humanoidOwners: new Map(),
+    formerHumanoidOwners: new Map(), humanoidCandidates: new Map(),
+    orphanHandles: new Map() };
+  // Alias rig player: pakaian/aksesori/BodyColors/Humanoid dirty
+  // boleh ber-parent StarterCharacter maupun Character lokal
+  // runtime (character:local) — keduanya rig yang sama.
+  avatarAssets.rigs.set('character:local', avatarAssets.playerRig);
+  avatarAssets.humanoidOwners.set('character:local/humanoid',
+    { rig: avatarAssets.playerRig, parentId: 'character:local' });
+  if (playerCharacter) {
+    avatarAssets.rigs.set(playerCharacter.modelId, avatarAssets.playerRig);
+    const head = playerCharacter.limbs.get('Head');
+    if (head) avatarAssets.playerFaceParents.add(head.id);
+  }
   scene.userData.avatarAssets = avatarAssets;
   const avatarHandled = new Set<string>();
   const preloadedFaces = new Map<string, THREE.Texture[]>();
@@ -1388,10 +1831,167 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     for (const textures of preloadedFaces.values()) for (const tex of textures) disposeAvatarTexture(tex);
     preloadedFaces.clear();
   };
+  // BodyColors authored di luar rig: seed warna tersetel supaya
+  // reparent ke rig tanpa tulis ulang tetap menerapkan warnanya.
+  for (const inst of bundle.instances) {
+    if (inst.className !== 'BodyColors'
+      || avatarAssets.bodyColors.has(inst.id)) continue;
+    const colors: Partial<Record<BodyColorKey, THREE.Color>> = {};
+    for (const key of ['head', 'torso', 'leftArm', 'rightArm',
+      'leftLeg', 'rightLeg'] as BodyColorKey[]) {
+      const prop = `${key[0]!.toUpperCase()}${key.slice(1)}`;
+      let color = getColor3(inst, `${prop}Color3`);
+      if (!color) {
+        const bc = getBrickColorNumber(inst, `${prop}Color`);
+        if (bc !== null && BRICK_COLORS[bc] !== undefined) {
+          color = new THREE.Color(BRICK_COLORS[bc]);
+        }
+      }
+      if (color) colors[key] = color;
+    }
+    avatarAssets.bodyColors.set(inst.id, {
+      rig: null, parentId: inst.parentId,
+      seq: ++avatarAssets.nextGarmentSeq, colors,
+    });
+  }
   for (const [character, group] of rigGroupByModel) {
     const rig = rigOf(group)!;
     avatarAssets.rigs.set(character.modelId, rig);
-    if (character.face) {
+    if (character.humanoidId && !character.isPlayer) {
+      // Humanoid StarterCharacter adalah template spawn, bukan
+      // rig aktif: hanya Humanoid Character lokal yang mengubah
+      // avatar hidup (konsisten dengan record Luau terpisah).
+      avatarAssets.humanoidOwners.set(character.humanoidId,
+        { rig, parentId: character.modelId });
+      for (const h of character.humanoids) {
+        avatarAssets.humanoidCandidates.set(h.id, {
+          parentId: character.modelId, rigType: h.rigType,
+        });
+      }
+    }
+    // Semua kandidat authored terdaftar; pemenang awal (pertama)
+    // seq tertinggi, duplikat terpromosi saat pemenang hilang.
+    for (const candidate of [...character.bodyColorsCandidates].reverse()) {
+      avatarAssets.bodyColors.set(candidate.id, {
+        rig, parentId: character.modelId,
+        seq: ++avatarAssets.nextGarmentSeq,
+        colors: Object.fromEntries(Object.entries(candidate.colors)
+          .map(([k, v]) => [k, new THREE.Color(v)])),
+      });
+    }
+    if (character.isPlayer) {
+      // Anggota StarterCharacter diwakili rig player: hitung
+      // rendered + handle dummy per anggota (dirty warna/
+      // transparansi/destroy mengenai mesh rig), jangan digambar
+      // dobel sebagai kotak di posisi authored-nya.
+      for (const [key, inst] of character.limbs) {
+        if (key.startsWith('Accessory:')) continue;
+        avatarHandled.add(inst.id);
+        const canonical = character.canonicalById.get(inst.id);
+        const dummy = new THREE.Object3D();
+        if (canonical) {
+          // Metadata selalu: sesudah switch RigType anggota ini
+          // bisa punya mesh, binding harus bisa diperbarui.
+          dummy.userData.avatarRig = rig;
+          dummy.userData.rigLimbName = canonical;
+        }
+        const authoredTransparency = getNumber(inst, 'Transparency') ?? 0;
+        dummy.userData.transparency = authoredTransparency;
+        if (canonical === 'Head') {
+          rig.setHeadOpacity(1 - authoredTransparency);
+        }
+        if (canonical === rig.anchorLimbName) {
+          rig.setTorsoOpacity(1 - authoredTransparency);
+        }
+        if (canonical && rig.limbMesh(canonical)) {
+          dummy.userData.rigLimbMesh = rig.limbMesh(canonical);
+          const transparency = authoredTransparency;
+          if (transparency > 0) {
+            dummy.userData.transparency = transparency;
+            const mesh = rig.limbMesh(canonical)!;
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            for (const mat of mats) {
+              mat.opacity = 1 - transparency;
+              mat.transparent = mat.opacity < 1;
+              mat.depthWrite = mat.opacity >= 1;
+            }
+          }
+        }
+        objectsById.set(inst.id, dummy);
+        if (!canonical && authoredTransparency < 1) {
+          count(inst, 'nonRendered');
+          warn('player-custom-part', inst.id,
+            'HumanoidRootPart StarterCharacter terlihat tidak digambar di rig player prosedural');
+        } else if (canonical && !rig.partNames().includes(canonical)) {
+          // Anggota rig lain tidak diwakili rig player ini.
+          count(inst, 'nonRendered');
+          warn('player-custom-part', inst.id,
+            `Anggota ${canonical} bukan bagian rig ${rig.rigType} player; tidak digambar`);
+        } else {
+          count(inst, 'rendered');
+        }
+      }
+      for (const inst of character.customParts) {
+        avatarHandled.add(inst.id);
+        count(inst, 'nonRendered');
+        warn('player-custom-part', inst.id,
+          'Part kustom StarterCharacter tidak digambar di rig player prosedural');
+      }
+      for (const inst of character.extraFaces) {
+        avatarHandled.add(inst.id);
+        count(inst, 'nonRendered');
+        warn('face-duplicate-inactive', inst.id,
+          'Decal wajah Front lain memenangkan slot wajah player; yang ini tidak ditampilkan');
+        // Tetap masuk lifecycle slot (seq lebih rendah dari
+        // pemenang authored): destroy pemenang memunculkan wajah
+        // ini dari tekstur simpanannya, bukan prosedural.
+        const entry: FaceEntry = {
+          id: inst.id, rig, parentId: inst.parentId, face: 'Front',
+          assetId: getString(inst, 'Texture') ?? '',
+          seq: ++avatarAssets.nextGarmentSeq, generation: 0,
+          texture: null, textureAssetId: null, applied: false,
+          transparency: getNumber(inst, 'Transparency') ?? 0,
+          tint: getColor3(inst, 'Color3') ?? new THREE.Color(0xffffff),
+          job: null, loadingAssetId: null,
+        };
+        avatarAssets.faceEntries.set(inst.id, entry);
+        const dummy = new THREE.Object3D();
+        dummy.userData.faceEntry = entry;
+        objectsById.set(inst.id, dummy);
+        meshJobs.push(trackFaceLoad(avatarAssets, entry).then(() => undefined));
+      }
+      if (character.face) {
+        const face = character.face;
+        avatarHandled.add(face.id);
+        const entry: FaceEntry = {
+          id: face.id, rig, parentId: face.parentId, face: 'Front',
+          assetId: getString(face, 'Texture') ?? '',
+          seq: ++avatarAssets.nextGarmentSeq, generation: 0,
+          texture: null, textureAssetId: null, applied: false,
+          transparency: getNumber(face, 'Transparency') ?? 0,
+          tint: getColor3(face, 'Color3') ?? new THREE.Color(0xffffff),
+          job: null, loadingAssetId: null,
+        };
+        avatarAssets.faceEntries.set(face.id, entry);
+        const dummy = new THREE.Object3D();
+        dummy.userData.faceEntry = entry;
+        objectsById.set(face.id, dummy);
+        meshJobs.push(trackFaceLoad(avatarAssets, entry).then((result) => {
+          if (result !== 'cancelled' && faceWinner(avatarAssets) !== entry) {
+            count(face, 'nonRendered');
+            warn('face-duplicate-inactive', face.id,
+              'Decal wajah Front lain memenangkan slot wajah player; yang ini tidak ditampilkan');
+            return;
+          }
+          count(face, result === 'ok' ? 'rendered' : 'fallback');
+          if (result === 'missing' || result === 'failed') {
+            warn(result === 'missing' ? 'face-placeholder' : 'face-load-failed',
+              face.id,
+              'Wajah lokal player tidak tersedia atau gagal dimuat; memakai wajah prosedural, tidak mengambil aset cloud');
+          }
+        }));
+      }
+    } else if (character.face) {
       const image = getString(character.face, 'Texture') ?? '';
       if (avatarUrls.has(image)) {
         avatarAssets.faces.set(character.face.id, rig);
@@ -1724,25 +2324,35 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     }
     const character = characters.get(inst.id);
     if (character) {
-      // Anggota karakter R6 digambar satu rig V6 (72 tris) yang
-      // berjangkar di Torso; anggota lain jadi handle dummy supaya
+      // Anggota karakter NPC digambar satu rig prosedural
+      // (R6 72 / R15 180 tris) yang berjangkar di Torso (R6) atau
+      // UpperTorso (R15); anggota lain jadi handle dummy supaya
       // dirty MoveTo per-part tetap aman tanpa menggambar dobel.
       const size = getVector3(inst, 'Size') ?? new THREE.Vector3(2, 2, 2);
       const canonical = character.canonicalById.get(inst.id);
       const group = rigGroupByModel.get(character)!;
-      if (canonical === 'Torso') {
+      const rig = rigOf(group)!;
+      if (canonical === rig.anchorLimbName) {
         group.name = inst.name;
-        const scale = THREE.MathUtils.clamp(size.y / 2, 0.25, 4);
+        const scale = THREE.MathUtils.clamp(size.y / rig.anchorHeight, 0.25, 4);
         group.scale.setScalar(scale);
-        // Transparansi awal Torso hanya ke mesh Torso rig; grup
+        group.userData.rigAnchor = {
+          offsetY: rig.anchorOffsetY, rigHeight: rig.anchorHeight,
+          authoredHeight: size.y, authoredAnchorHeight: rig.anchorHeight,
+          authoredOffsetY: rig.anchorOffsetY,
+        };
+        // Transparansi awal anggota jangkar hanya ke mesh itu; grup
         // tetap jangkar transformasi saja (Dot PR#33 loop2: cabang
         // Torso dulu menulis opacity ke seluruh mesh rig, jadi
         // Head yang disembunyikan muncul lagi).
         const transparency = getNumber(inst, 'Transparency') ?? 0;
+        group.userData.avatarRig = rig;
+        group.userData.rigLimbName = canonical;
+        group.userData.transparency = transparency;
+        rig.setTorsoOpacity(1 - transparency);
         if (transparency > 0) {
-          group.userData.transparency = transparency;
-          const torsoMesh = rigOf(group)!.limb('Torso');
-          const mats = Array.isArray(torsoMesh.material) ? torsoMesh.material : [torsoMesh.material];
+          const anchorMesh = rig.limb(rig.anchorLimbName);
+          const mats = Array.isArray(anchorMesh.material) ? anchorMesh.material : [anchorMesh.material];
           for (const mat of mats) {
             mat.opacity = 1 - transparency;
             mat.transparent = mat.opacity < 1;
@@ -1750,11 +2360,21 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
           }
         }
         placeObject(inst, group, size);
-        group.userData.decalRigLimb = rigOf(group)!.limb('Torso');
+        (group.userData.rigAnchor as { center?: THREE.Vector3 }).center =
+          group.position.clone();
+        // Origin grup = tengah AABB; pusat UpperTorso R15 berada
+        // 0,525 stud di atas origin, jadi grup digeser turun dari
+        // CFrame authored anggota jangkar (R6 offset 0).
+        if (rig.anchorOffsetY !== 0) {
+          group.position.sub(new THREE.Vector3(
+            0, rig.anchorOffsetY * scale, 0).applyQuaternion(group.quaternion));
+        }
+        group.userData.decalRigLimb = rig.limb(rig.anchorLimbName);
         scene.add(group);
         characterRigs.push({ group, prevPosition: group.position.clone() });
         report.characterRigs++;
-        if (!report.shapesUsed.includes('CharacterRig(R6)')) report.shapesUsed.push('CharacterRig(R6)');
+        const label = `CharacterRig(${rig.rigType})`;
+        if (!report.shapesUsed.includes(label)) report.shapesUsed.push(label);
       } else {
         const dummy = new THREE.Object3D();
         // Hubungkan ID anggota ke mesh rig yang tampil: transformasi
@@ -2300,6 +2920,9 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   scene.add(decals.group);
   for (const inst of bundle.instances) {
     if (inst.className !== 'Decal' && inst.className !== 'Texture') continue;
+    // Wajah player dihitung lifecycle FaceEntry (ADR-0045), bukan
+    // DecalPlanes Workspace.
+    if (avatarAssets.faceEntries.has(inst.id) || avatarHandled.has(inst.id)) continue;
     // Bucket live hanya untuk instance authored; layer/cap tidak mengubah renderability.
     let bucket: 'rendered' | 'nonRendered';
     const warnDecal = (code: string | null) => {
@@ -2377,12 +3000,26 @@ export function disposeScene(root: THREE.Object3D): void {
     if (state.loadedMesh) disposeAccessoryHolder(state.loadedMesh);
     state.loadedMesh = null;
   }
+  // Wajah player milik entri wajah (rig meminjam), sama seperti
+  // pakaian: batalkan load, kumpulkan tekstur untuk dilepas
+  // tepat sekali sesudah rig melepas referensinya.
+  for (const entry of avatarAssets?.faceEntries.values() ?? []) {
+    cancelFaceLoad(avatarAssets, entry);
+    if (entry.texture) garmentTextures.add(entry.texture);
+    entry.texture = null; entry.textureAssetId = null; entry.applied = false;
+  }
   avatarAssets?.pendingAccessories.clear();
   avatarAssets?.handleOwners.clear();
   avatarAssets?.handleParents.clear();
+  avatarAssets?.bodyColors.clear();
   // Lepas rig lebih dulu; texture pakaian dapat dibagi antar anggota.
+  // Rig player bisa belum diadopsi ProxyRenderer (di luar scene
+  // graph) — tetap wajib di-dispose, bukan bocor antar-reload.
   const rigs: THREE.Object3D[] = [];
   root.traverse((obj) => { if (rigOf(obj)) rigs.push(obj); });
+  const playerGroup = root.userData.playerAvatarGroup as
+    THREE.Group | undefined;
+  if (playerGroup && !rigs.includes(playerGroup)) rigs.push(playerGroup);
   for (const group of rigs) { rigOf(group)!.dispose(); group.removeFromParent(); }
   for (const texture of garmentTextures) disposeAvatarTexture(texture);
   (root.userData.decals as DecalPlanes | undefined)?.dispose();
@@ -2818,6 +3455,104 @@ export function applyDirtyToScene(
 ): number {
     let applied = 0;
     const decals = scene.userData.decals as DecalPlanes | undefined;
+    // Lepas slot Humanoid dulu: urutan batch tidak menentukan
+    // apakah pengganti bisa terdaftar.
+    {
+      const assets0 = scene.userData.avatarAssets as
+        SceneAvatarAssets | undefined;
+      if (assets0) {
+        for (const entry of entries) {
+          if (entry.className !== 'Humanoid') continue;
+          if (entry.destroyed) {
+            assets0.humanoidCandidates.delete(entry.id);
+            assets0.formerHumanoidOwners.delete(entry.id);
+          }
+          const candidate = assets0.humanoidCandidates.get(entry.id);
+          if (candidate && (!entry.changed
+            || entry.changed.includes('RigType'))) {
+            candidate.rigType = entry.props.RigType;
+          }
+          if (candidate && (!entry.changed
+            || entry.changed.includes('Parent'))
+            && entry.parentId !== candidate.parentId) {
+            assets0.humanoidCandidates.delete(entry.id);
+          }
+          const owner = assets0.humanoidOwners.get(entry.id) as
+            { parentId: string; pendingRigType?: string } | undefined;
+          if (owner && (entry.destroyed
+            || ((!entry.changed || entry.changed.includes('Parent'))
+              && entry.parentId !== owner.parentId))) {
+            assets0.humanoidOwners.delete(entry.id);
+            if (entry.destroyed) {
+              assets0.formerHumanoidOwners.delete(entry.id);
+            } else assets0.formerHumanoidOwners.set(entry.id,
+              entry.changed?.includes('RigType')
+                ? entry.props.RigType
+                : owner.pendingRigType
+                  ?? (owner as { appliedRigType?: string })
+                    .appliedRigType);
+          }
+        }
+      }
+    }
+    {
+      const assets0 = scene.userData.avatarAssets as
+        SceneAvatarAssets | undefined;
+      if (assets0) {
+        for (const [id, candidate] of assets0.humanoidCandidates) {
+          if ([...assets0.humanoidOwners.values()]
+            .some((o) => o.parentId === candidate.parentId)) continue;
+          const rig = assets0.rigs.get(candidate.parentId);
+          if (!rig) continue;
+          assets0.humanoidOwners.set(id, {
+            rig, parentId: candidate.parentId,
+            pendingRigType: candidate.rigType,
+          } as never);
+          {
+            rig.setRigType(candidate.rigType === 'R15' ? 'R15' : 'R6');
+            const anchor = rig.group.userData.rigAnchor as
+              { offsetY: number; rigHeight: number } | undefined;
+            if (anchor) {
+              anchor.offsetY = rig.anchorOffsetY;
+              anchor.rigHeight = rig.anchorHeight;
+            }
+            rig.group.userData.decalRigLimb =
+              rig.limbMesh(rig.anchorLimbName);
+            for (const obj of objectsById.values()) {
+              if (obj.userData.avatarRig !== rig) continue;
+              const name = obj.userData.rigLimbName as
+                LimbName | undefined;
+              if (!name) continue;
+              const mesh = rig.limbMesh(name);
+              if (mesh) {
+                obj.userData.rigLimbMesh = mesh;
+                const transparency = obj.userData.transparency as
+                  number | undefined;
+                if (transparency !== undefined) {
+                  const ltm = obj.userData.localTransparencyModifier as
+                    number | undefined;
+                  const mats = Array.isArray(mesh.material)
+                    ? mesh.material : [mesh.material];
+                  for (const mat of mats) {
+                    mat.opacity = (1 - transparency) * (1 - (ltm ?? 0));
+                    mat.transparent = mat.opacity < 1;
+                    mat.depthWrite = mat.opacity >= 1;
+                  }
+                  if (name === rig.anchorLimbName) {
+                    rig.setTorsoOpacity(
+                      (1 - transparency) * (1 - (ltm ?? 0)));
+                  }
+                  if (name === 'Head') {
+                    rig.setHeadOpacity(
+                      (1 - transparency) * (1 - (ltm ?? 0)));
+                  }
+                }
+              } else delete obj.userData.rigLimbMesh;
+            }
+          }
+        }
+      }
+    }
     for (const entry of entries) {
       if (isPostEffectClass(entry.className)) {
         // PostEffect hidup (ADR-0044): prop/Parent/Enabled/Destroy
@@ -2902,6 +3637,406 @@ export function applyDirtyToScene(
         applied++;
         continue;
       }
+      const assets = scene.userData.avatarAssets as SceneAvatarAssets | undefined;
+      // Humanoid.RigType hidup (ADR-0045): rig pemilik parent
+      // Humanoid (model NPC / StarterCharacter / Character lokal)
+      // dibangun ulang R6<->R15 di grup yang sama; pakaian,
+      // aksesori, wajah, warna, pose dipertahankan rig.
+      if (assets && entry.className === 'Humanoid' && entry.destroyed) {
+        assets.humanoidOwners.delete(entry.id);
+        continue;
+      }
+      if (assets && entry.className === 'Humanoid' && !entry.destroyed
+        && entry.parentId && assets.rigs.has(entry.parentId)
+        && entry.parentId !== scene.userData.playerModelId
+        && (assets.humanoidCandidates.has(entry.id)
+          || assets.humanoidOwners.has(entry.id)
+          || !entry.changed || entry.changed.includes('Parent'))) {
+        const existingCandidate = assets.humanoidCandidates.get(entry.id);
+        assets.humanoidCandidates.set(entry.id, {
+          parentId: existingCandidate
+            && !entry.changed?.includes('Parent')
+            ? existingCandidate.parentId : entry.parentId,
+          rigType: (!existingCandidate
+            && (!entry.changed || entry.changed.includes('Parent')
+              || entry.changed.includes('RigType')))
+            || !entry.changed
+            || entry.changed?.includes('RigType')
+            ? entry.props.RigType : existingCandidate?.rigType,
+        });
+      }
+      if (assets && entry.className === 'Humanoid' && entry.destroyed) {
+        assets.humanoidCandidates.delete(entry.id);
+      }
+      if (assets && entry.className === 'Humanoid' && !entry.destroyed
+        && (!entry.changed || entry.changed.includes('Parent')
+          || assets.humanoidCandidates.has(entry.id))
+        && entry.parentId && entry.parentId !== scene.userData.playerModelId
+        && assets.rigs.has(
+          assets.humanoidCandidates.get(entry.id)?.parentId
+            ?? entry.parentId)
+        && ![...assets.humanoidOwners.values()]
+          .some((o) => o.parentId
+            === (assets.humanoidCandidates.get(entry.id)?.parentId
+              ?? entry.parentId))) {
+        const candidateParent =
+          assets.humanoidCandidates.get(entry.id)?.parentId
+          ?? entry.parentId;
+        assets.humanoidOwners.set(entry.id, {
+          rig: assets.rigs.get(candidateParent)!,
+          parentId: candidateParent,
+          pendingRigType: assets.formerHumanoidOwners.get(entry.id)
+            ?? entry.props.RigType,
+        } as never);
+      }
+      if (assets && entry.className === 'Humanoid' && !entry.destroyed
+        && entry.props.RigType
+        && (!entry.changed || entry.changed.includes('RigType')
+          || entry.changed.includes('Parent'))) {
+        // Hanya Humanoid pemilik rig (authored/Character lokal)
+        // yang masih ber-parent modelnya: Humanoid kedua atau
+        // yang sudah pindah tidak mengganti rig lama.
+        if (!assets.humanoidOwners.has(entry.id)
+          && assets.formerHumanoidOwners.has(entry.id)
+          && entry.changed?.includes('RigType')) {
+          assets.formerHumanoidOwners.set(entry.id, entry.props.RigType);
+        }
+        const owner = assets.humanoidOwners.get(entry.id) as
+          { rig: CharacterRig; parentId: string;
+            pendingRigType?: string } | undefined;
+        if (owner && entry.parentId !== owner.parentId) {
+          if (entry.changed?.includes('Parent')) {
+            assets.humanoidOwners.delete(entry.id);
+            assets.formerHumanoidOwners.set(entry.id,
+              entry.changed?.includes('RigType')
+                ? entry.props.RigType : owner.pendingRigType);
+          } else if (entry.changed?.includes('RigType')) {
+            owner.pendingRigType = entry.props.RigType;
+          }
+        }
+        const parentOnly = entry.changed
+          && entry.changed.includes('Parent')
+          && !entry.changed.includes('RigType');
+        const effectiveParent = entry.changed?.includes('Parent')
+          || !entry.changed ? entry.parentId : owner?.parentId;
+        const rig = owner && effectiveParent === owner.parentId
+          && (!parentOnly || owner.pendingRigType !== undefined)
+          ? owner.rig : undefined;
+        const rigTypeToApply = parentOnly && owner?.pendingRigType
+          ? owner.pendingRigType : entry.props.RigType;
+        if (rig && owner) {
+          (owner as { appliedRigType?: string }).appliedRigType =
+            rigTypeToApply;
+          delete owner.pendingRigType;
+        }
+        if (rig && !rig.disposed
+          && (entry.props.RigType === 'R6' || entry.props.RigType === 'R15')) {
+          rig.setRigType(rigTypeToApply as 'R6' | 'R15');
+          const anchor = rig.group.userData.rigAnchor as
+            { offsetY: number; rigHeight: number;
+              authoredHeight?: number; authoredAnchorHeight?: number;
+              center?: THREE.Vector3 } | undefined;
+          if (anchor) {
+            // Skala + origin (telapak) dipertahankan lintas rig:
+            // tinggi jangkar lama bukan tinggi jangkar baru.
+            const scale = anchor.authoredHeight
+              && anchor.authoredAnchorHeight
+              ? THREE.MathUtils.clamp(
+                anchor.authoredHeight / anchor.authoredAnchorHeight,
+                0.25, 4)
+              : rig.group.scale.y;
+            rig.group.scale.setScalar(scale);
+            anchor.offsetY = rig.anchorOffsetY;
+            anchor.rigHeight = rig.anchorHeight;
+            rig.group.userData.decalRigLimb = rig.limbMesh(rig.anchorLimbName);
+            // anchor.center tetap pusat jangkar authored.
+          }
+          // Binding dummy anggota menunjuk mesh badan baru, bukan
+          // mesh lama yang sudah di-dispose rebuild.
+          for (const obj of objectsById.values()) {
+            if (obj.userData.avatarRig !== rig) continue;
+            const name = obj.userData.rigLimbName as LimbName | undefined;
+            if (!name) continue;
+            const mesh = rig.limbMesh(name);
+            if (mesh) {
+              obj.userData.rigLimbMesh = mesh;
+              const transparency = obj.userData.transparency as
+                number | undefined;
+              if (transparency !== undefined) {
+                const mats = Array.isArray(mesh.material)
+                  ? mesh.material : [mesh.material];
+                const ltm = obj.userData.localTransparencyModifier as
+                  number | undefined;
+                for (const mat of mats) {
+                  mat.opacity = (1 - transparency) * (1 - (ltm ?? 0));
+                  mat.transparent = mat.opacity < 1;
+                  mat.depthWrite = mat.opacity >= 1;
+                }
+                if (name === rig.anchorLimbName) {
+                  rig.setTorsoOpacity(
+                    (1 - transparency) * (1 - (ltm ?? 0)));
+                }
+                if (name === 'Head') {
+                  rig.setHeadOpacity(
+                    (1 - transparency) * (1 - (ltm ?? 0)));
+                }
+              }
+            } else delete obj.userData.rigLimbMesh;
+          }
+          applied++;
+        }
+        continue;
+      }
+      // Objek BodyColors hidup (ADR-0045): warna grup ke semua
+      // segmen rig pemilik; pindah parent me-revert rig lama ke
+      // warna dasar authored-nya; Destroy revert juga.
+      if (assets && entry.className === 'BodyColors') {
+        const refresh = (
+          rig: CharacterRig | null | undefined,
+          groups?: Set<BodyColorKey>,
+        ) => {
+          if (!rig || rig.disposed) return;
+          rig.resetBodyColorsToBase(groups);
+          const attached = [...assets.bodyColors.values()]
+            .filter((st) => st.rig === rig)
+            .sort((a, b) => a.seq - b.seq);
+          for (const st of attached) {
+            for (const [group, color] of Object.entries(st.colors)) {
+              if (color && (!groups
+                || groups.has(group as BodyColorKey))) {
+                rig.setBodyColorGroup(group as BodyColorKey, color);
+              }
+            }
+          }
+        };
+        const state = assets.bodyColors.get(entry.id);
+        if (entry.destroyed) {
+          if (state) {
+            const oldRig = state.rig;
+            assets.bodyColors.delete(entry.id);
+            refresh(oldRig,
+              new Set(Object.keys(state.colors) as BodyColorKey[]));
+            applied++;
+          }
+          continue;
+        }
+        const parentChanged = !entry.changed
+          || entry.changed.includes('Parent');
+        const rig = !parentChanged && state
+          ? state.rig
+          : entry.parentId ? assets.rigs.get(entry.parentId) : undefined;
+        const nextRig = rig && !rig.disposed ? rig : null;
+        const seeded = !state;
+        const oldRig = state?.rig;
+        const colors = state?.colors ?? {};
+        const recordKey = (prop: string) => {
+          const match = /^(Head|Torso|LeftArm|RightArm|LeftLeg|RightLeg)(Color3|Color)$/
+            .exec(prop);
+          if (!match) return;
+          const group = (match[1]![0]!.toLowerCase()
+            + match[1]!.slice(1)) as BodyColorKey;
+          if (match[2] === 'Color3') {
+            const c = entry.props.BodyColors?.[group];
+            if (c) {
+              colors[group] = new THREE.Color().setRGB(
+                c[0], c[1], c[2], THREE.SRGBColorSpace);
+            }
+          } else {
+            const brick = entry.props.BodyColorsBrick?.[group];
+            if (brick !== undefined && BRICK_COLORS[brick] !== undefined) {
+              colors[group] = new THREE.Color(BRICK_COLORS[brick]);
+            }
+          }
+        };
+        // Hanya grup yang benar-benar diubah: snapshot Luau memuat
+        // default keenam grup, reparent tidak boleh menimpa grup
+        // yang tidak pernah disetel objek ini. Urutan `changed`
+        // adalah urutan penulis terakhir alias *Color/*Color3
+        // (Luau memindah kunci yang ditulis ulang ke ekor dan
+        // mengkanonisasi pasangannya, Dot PR75 P2): iterasi apa
+        // adanya, termasuk duplikat kunci, supaya A/B/A dan
+        // B/A/B satu flush berakhir di penulis terakhirnya.
+        if (!entry.changed) {
+          for (const prop of ['HeadColor3', 'TorsoColor3', 'LeftArmColor3',
+            'RightArmColor3', 'LeftLegColor3', 'RightLegColor3']) {
+            recordKey(prop);
+          }
+        } else {
+          for (const prop of entry.changed) recordKey(prop);
+        }
+        assets.bodyColors.set(entry.id, {
+          rig: nextRig,
+          parentId: parentChanged || !state
+            ? entry.parentId : state.parentId,
+          seq: seeded || parentChanged
+            ? ++assets.nextGarmentSeq : state.seq,
+          colors,
+        });
+        const affected = new Set<BodyColorKey>();
+        if (!entry.changed || parentChanged || seeded) {
+          for (const group of Object.keys(colors)) {
+            affected.add(group as BodyColorKey);
+          }
+        } else {
+          for (const prop of entry.changed) {
+            const match = /^(Head|Torso|LeftArm|RightArm|LeftLeg|RightLeg)(Color3|Color)$/
+              .exec(prop);
+            if (match) {
+              affected.add((match[1]![0]!.toLowerCase()
+                + match[1]!.slice(1)) as BodyColorKey);
+            }
+          }
+        }
+        if (oldRig && oldRig !== nextRig) refresh(oldRig, affected);
+        refresh(nextRig, affected);
+        applied++;
+        continue;
+      }
+      // Wajah player (ADR-0045): Decal Front ber-parent Head player
+      // adalah tekstur wajah langsung, bukan decal plane. Entry
+      // yang sudah dikenal tetap di jalur ini walau parent-nya
+      // pindah keluar (detach/destroy membersihkan slot).
+      if (assets && entry.className === 'Decal'
+        && (assets.faceEntries.has(entry.id)
+          || ((entry.changed?.includes('Parent')
+            || (entry.changed?.includes('Face')
+              && entry.props.Face === 'Front')
+            || !assets.transferredFaceIds.has(entry.id))
+            && entry.parentId !== null
+            && assets.playerFaceParents.has(entry.parentId)
+            && (entry.props.Face ?? 'Front') === 'Front'))) {
+        let state = assets.faceEntries.get(entry.id);
+        if (entry.destroyed) {
+          if (state) {
+            cancelFaceLoad(assets, state);
+            const texture = state.texture;
+            state.applied = false;
+            state.texture = null; state.textureAssetId = null;
+            assets.faceEntries.delete(entry.id);
+            assets.transferredFaceIds.add(entry.id);
+            objectsById.delete(entry.id);
+            refreshFaceSlot(assets);
+            if (texture) disposeAvatarTexture(texture);
+            if (decals) decals.dirty({
+              ...entry, parentId: state.parentId,
+              props: { ...entry.props, Texture: state.assetId,
+                Face: state.face,
+                Transparency: state.transparency,
+                Color3: (() => {
+                  const c = state.tint.clone()
+                    .convertLinearToSRGB();
+                  return [c.r, c.g, c.b];
+                })() },
+            });
+            applied++;
+          }
+          continue;
+        }
+        const parentChanged = !entry.changed
+          || entry.changed.includes('Parent');
+        const templateChanged = !entry.changed
+          || entry.changed.includes('Texture');
+        const faceChanged = !entry.changed || entry.changed.includes('Face');
+        if (!state) {
+          state = {
+            id: entry.id, rig: assets.playerRig, parentId: entry.parentId,
+            face: entry.props.Face ?? 'Front',
+            assetId: entry.props.Texture ?? '',
+            seq: ++assets.nextGarmentSeq, generation: 0,
+            texture: null, textureAssetId: null, applied: false,
+            transparency: entry.props.Transparency ?? 0,
+            tint: entry.props.Color3
+              ? new THREE.Color().setRGB(...entry.props.Color3, THREE.SRGBColorSpace)
+              : new THREE.Color(0xffffff),
+            job: null, loadingAssetId: null,
+          };
+          assets.faceEntries.set(entry.id, state);
+          const dummy = new THREE.Object3D();
+          dummy.userData.faceEntry = state;
+          objectsById.set(entry.id, dummy);
+          // Representasi DecalPlanes lama (pernah pindah ke part
+          // Workspace) dicopot: satu representasi saja.
+          if (decals) decals.dirty({ ...entry, destroyed: true });
+          void trackFaceLoad(assets, state);
+          applied++;
+          continue;
+        }
+        const transparencyChanged = !entry.changed
+          || entry.changed.includes('Transparency');
+        if ((!entry.changed || entry.changed.includes('Color3'))
+          && entry.props.Color3) {
+          state.tint.setRGB(...entry.props.Color3, THREE.SRGBColorSpace);
+          if (faceWinner(assets) === state) {
+            assets.playerRig.setFaceTint(state.tint);
+          }
+        }
+        if (transparencyChanged && entry.props.Transparency !== undefined) {
+          state.transparency = entry.props.Transparency;
+          // Terapkan sekarang ke plane aktif, jangan tunggu load
+          // tekstur pengganti dalam batch yang sama.
+          if (faceWinner(assets) === state) {
+            assets.playerRig.setFaceOpacity(1 - state.transparency);
+          }
+        }
+        if (!parentChanged && !templateChanged && !faceChanged) {
+          if (transparencyChanged
+            || !entry.changed || entry.changed.includes('Color3')) {
+            refreshFaceSlot(assets);
+            applied++;
+          }
+          continue;
+        }
+        const transferred = (parentChanged
+          && entry.parentId !== state.parentId)
+          || (faceChanged && (entry.props.Face ?? state.face) !== state.face);
+        const desiredAssetId = templateChanged
+          ? entry.props.Texture ?? '' : state.assetId;
+        const assetChanged = desiredAssetId !== state.assetId;
+        state.assetId = desiredAssetId;
+        if (faceChanged && entry.props.Face) state.face = entry.props.Face;
+        const settled = state.texture !== null
+          && state.textureAssetId === state.assetId;
+        if (transferred) {
+          cancelFaceLoad(assets, state);
+          state.applied = false;
+          if (parentChanged) state.parentId = entry.parentId;
+          state.seq = ++assets.nextGarmentSeq;
+          if (state.parentId !== null && state.face === 'Front'
+            && assets.playerFaceParents.has(state.parentId)) {
+            refreshFaceSlot(assets);
+            if (!settled) void trackFaceLoad(assets, state);
+          } else {
+            // Pindah keluar Head player: keluar dari lifecycle
+            // wajah, masuk jalur DecalPlanes biasa (part Workspace
+            // menampilkan decal-nya); tekstur entri dilepas.
+            const texture = state.texture;
+            state.texture = null; state.textureAssetId = null;
+            assets.faceEntries.delete(entry.id);
+            assets.transferredFaceIds.add(entry.id);
+            objectsById.delete(entry.id);
+            refreshFaceSlot(assets);
+            if (texture) disposeAvatarTexture(texture);
+            if (decals) decals.dirty({
+              ...entry, parentId: state.parentId,
+              props: { ...entry.props, Texture: state.assetId,
+                Face: state.face,
+                Transparency: state.transparency,
+                Color3: (() => {
+                  const c = state.tint.clone()
+                    .convertLinearToSRGB();
+                  return [c.r, c.g, c.b];
+                })() },
+            });
+          }
+        } else if (settled) {
+          cancelFaceLoad(assets, state);
+          refreshFaceSlot(assets);
+        } else if (!(state.job && state.loadingAssetId === state.assetId)) {
+          void trackFaceLoad(assets, state);
+        }
+        applied++;
+        continue;
+      }
       if (entry.className === 'Decal' || entry.className === 'Texture') {
         if (decals) { decals.dirty(entry); applied++; }
         continue;
@@ -2912,9 +4047,11 @@ export function applyDirtyToScene(
       // konteks lain tidak boleh mengembalikan nilai yang sudah
       // berubah. Entry yang belum dikenal host di-seed dari
       // snapshot penuh (Instance.new + Parent satu frame).
-      const assets = scene.userData.avatarAssets as SceneAvatarAssets | undefined;
       const info = garmentInfo(entry.className);
-      if (assets && info && !entry.characterPart) {
+      // Pakaian ber-parent Character lokal player (characterPart)
+      // sah sejak ADR-0045: rig player terdaftar sebagai alias
+      // character:local / StarterCharacter.
+      if (assets && info) {
         let state = assets.garments.get(entry.id);
         if (entry.destroyed) {
           if (state) {
@@ -2983,7 +4120,7 @@ export function applyDirtyToScene(
           cancelGarmentLoad(assets, state);
           const oldRig = state.rig;
           state.applied = false;
-          state.parentId = entry.parentId;
+          if (parentChanged) state.parentId = entry.parentId;
           const rig = entry.parentId ? assets.rigs.get(entry.parentId) : undefined;
           state.rig = rig && !rig.disposed ? rig : null;
           state.modelId = state.rig ? entry.parentId : null;
@@ -3026,12 +4163,34 @@ export function applyDirtyToScene(
         applied++;
         continue;
       }
+      // Orphan Handle yang pindah parent/destroy sebelum
+      // Accessory-nya muncul: snapshot basi dibuang, apa pun
+      // klasifikasi parent terbarunya.
+      if (assets && assets.orphanHandles.has(entry.id)
+        && (entry.destroyed || entry.name !== 'Handle'
+          || entry.parentId !== assets.orphanHandles.get(entry.id)!.parentId)) {
+        assets.orphanHandles.delete(entry.id);
+      }
+      // Handle Character yang datang sebelum Accessory-nya dikenal
+      // (urutan dirty terbalik): simpan snapshot-nya; dipasang saat
+      // dirty Accessory menyusul. Handle Tool tidak pernah menjadi
+      // Accessory, jadi snapshot-nya tidak pernah diadopsi.
+      if (assets && entry.name === 'Handle' && MESH_CLASSES.has(entry.className)
+        && entry.characterPart && entry.parentId !== null
+        && !assets.accessories.has(entry.parentId)
+        && !assets.pendingAccessories.has(entry.parentId)
+        && !assets.handleOwners.has(entry.id)) {
+        if (entry.destroyed) assets.orphanHandles.delete(entry.id);
+        else assets.orphanHandles.set(entry.id, entry);
+        applied++;
+        continue;
+      }
       // Accessory (authored/runtime/pending): Parent pindah me-rebind
       // holder ke rig tujuan atau detach ke Workspace/non-rig;
       // pending yang detach terinvalidasi dari rig lama (Handle
       // berikutnya tidak menempel di rig lama) tapi Handle-nya
       // dicatat supaya reattach memasangnya (Dot PR65 loop2).
-      if (assets && entry.className === 'Accessory' && !entry.characterPart) {
+      if (assets && entry.className === 'Accessory') {
         const parentChanged = !entry.changed || entry.changed.includes('Parent');
         if (parentChanged && !entry.destroyed) {
           const registry = pointLightRegistry(scene);
@@ -3078,6 +4237,12 @@ export function applyDirtyToScene(
           const rig = entry.parentId ? assets.rigs.get(entry.parentId) : undefined;
           pending.rig = rig && !rig.disposed ? rig : null;
         }
+        for (const [handleId, orphan] of assets.orphanHandles) {
+          if (orphan.parentId !== entry.id) continue;
+          assets.orphanHandles.delete(handleId);
+          assets.handleParents.set(handleId, entry.id);
+          seedPendingHandle(assets, entry.id, pending, orphan, objectsById);
+        }
         attachPendingAccessory(assets, entry.id, pending, objectsById);
         applied++; continue;
       }
@@ -3106,10 +4271,17 @@ export function applyDirtyToScene(
       // benar-benar berubah), yang detach keluar Workspace /
       // tergantikan / pemiliknya hancur tidak menghidupkan
       // Accessory yang disebut snapshot basi.
-      if (assets && !entry.characterPart
+      if (assets
         && (entry.name === 'Handle' || assets.handleOwners.has(entry.id)
           || assets.handleParents.has(entry.id))
-        && MESH_CLASSES.has(entry.className)) {
+        && MESH_CLASSES.has(entry.className)
+        // Handle Tool di Character lokal bukan aksesori: hanya
+        // Handle yang pemilik/tujuan Accessory-nya dikenal yang
+        // masuk jalur ini bila characterPart.
+        && (!entry.characterPart || assets.handleOwners.has(entry.id)
+          || (entry.parentId !== null
+            && (assets.accessories.has(entry.parentId)
+              || assets.pendingAccessories.has(entry.parentId))))) {
         const parentChanged = !entry.changed || entry.changed.includes('Parent');
         const seenHandle = assets.handleParents.has(entry.id);
         if (!entry.destroyed && (parentChanged || !seenHandle)) {
@@ -3473,6 +4645,15 @@ export function applyDirtyToScene(
           (scene.userData.qualityTier as QualityTier | undefined) ?? 'standard');
       }
       const ref = obj.userData.instancedRef as InstancedRef | undefined;
+      // Jangkar rig NPC (ADR-0045): CFrame anggota jangkar bukan
+      // origin grup (UpperTorso R15 +0,525) dan Size-nya skala
+      // uniform rig, bukan distorsi per sumbu grup.
+      const rigAnchor = obj.userData.characterRig
+        ? obj.userData.rigAnchor as
+          { offsetY: number; rigHeight: number; authoredHeight: number;
+            center?: THREE.Vector3 }
+          | undefined
+        : undefined;
       if (CFrame && applies('CFrame')) {
         const matrix = cframeToMatrix4({
           position: CFrame.position, rotation: CFrame.rotation,
@@ -3480,10 +4661,37 @@ export function applyDirtyToScene(
         const scale = obj.scale.clone();
         matrix.decompose(obj.position, obj.quaternion, new THREE.Vector3());
         obj.scale.copy(scale);
+        if (rigAnchor) rigAnchor.center = obj.position.clone();
+        const authoredOffset = (rigAnchor as
+          { authoredOffsetY?: number } | undefined)?.authoredOffsetY
+          ?? rigAnchor?.offsetY ?? 0;
+        if (rigAnchor && authoredOffset !== 0) {
+          obj.position.sub(new THREE.Vector3(
+            0, authoredOffset * obj.scale.y, 0)
+            .applyQuaternion(obj.quaternion));
+        }
       }
       if (Size && applies('Size')) {
         const base = obj.userData.baseSize as THREE.Vector3 | undefined;
-        if (base && base.x > 0 && base.y > 0 && base.z > 0) {
+        if (rigAnchor) {
+          const basis = (rigAnchor as
+            { authoredAnchorHeight?: number }).authoredAnchorHeight
+            ?? rigAnchor.rigHeight;
+          const scale = THREE.MathUtils.clamp(
+            Size[1] / basis, 0.25, 4);
+          rigAnchor.authoredHeight = Size[1];
+          obj.scale.setScalar(scale);
+          // Pusat anggota jangkar authored tetap: origin grup
+          // digeser ulang mengikuti skala baru.
+          if (rigAnchor.center) {
+            const authoredOffset = (rigAnchor as
+              { authoredOffsetY?: number }).authoredOffsetY
+              ?? rigAnchor.offsetY;
+            obj.position.copy(rigAnchor.center).sub(
+              new THREE.Vector3(0, authoredOffset * scale, 0)
+                .applyQuaternion(obj.quaternion));
+          }
+        } else if (base && base.x > 0 && base.y > 0 && base.z > 0) {
           obj.scale.set(Size[0] / base.x, Size[1] / base.y, Size[2] / base.z);
         }
       }
@@ -3585,10 +4793,302 @@ export function applyDirtyToScene(
               ref.merged.state, ref.merged.entry,
               ref.batch!, ref.index, slotColor);
           }
+        } else if (obj.userData.avatarRig && obj.userData.rigLimbName
+          && !obj.userData.rigLimbMesh && !obj.userData.characterRig) {
+          // Segmen tidak aktif di rig saat ini: simpan edit visual
+          // untuk diterapkan saat segmen dibangun lagi.
+          if (Transparency !== undefined && applies('Transparency')) {
+            obj.userData.transparency = Transparency;
+            const counterparts: Record<string, string> = {
+              Torso: 'UpperTorso', UpperTorso: 'Torso',
+              LeftArm: 'LeftUpperArm', LeftUpperArm: 'LeftArm',
+              RightArm: 'RightUpperArm', RightUpperArm: 'RightArm',
+              LeftLeg: 'LeftUpperLeg', LeftUpperLeg: 'LeftLeg',
+              RightLeg: 'RightUpperLeg', RightUpperLeg: 'RightLeg',
+            };
+            const counterpart = counterparts[
+              obj.userData.rigLimbName as string];
+            if (counterpart) {
+              for (const other of objectsById.values()) {
+                if (other.userData.avatarRig === obj.userData.avatarRig
+                  && other.userData.rigLimbName === counterpart) {
+                  other.userData.transparency = Transparency;
+                }
+              }
+              const rig = obj.userData.avatarRig as CharacterRig;
+              const ltm = (obj.userData.localTransparencyModifier as
+                number | undefined) ?? 0;
+              if (R6_LIMB_NAMES.includes(
+                obj.userData.rigLimbName as never)) {
+                for (const other of objectsById.values()) {
+                  if (other.userData.avatarRig === rig
+                    && other.userData.rigLimbName
+                    && PART_COLOR_KEY[other.userData.rigLimbName as LimbName]
+                      === PART_COLOR_KEY[obj.userData.rigLimbName as LimbName]) {
+                    other.userData.transparency = Transparency;
+                  }
+                }
+                rig.noteGroupOpacity(
+                  PART_COLOR_KEY[obj.userData.rigLimbName as LimbName],
+                  (1 - Transparency) * (1 - ltm), true, Transparency);
+                if (PART_COLOR_KEY[obj.userData.rigLimbName as LimbName]
+                  === 'torso') {
+                  rig.setTorsoOpacity((1 - Transparency) * (1 - ltm));
+                }
+                for (const name of rig.partNames()) {
+                  if (PART_COLOR_KEY[name] !== PART_COLOR_KEY[
+                    obj.userData.rigLimbName as LimbName]) continue;
+                  const mesh = rig.limbMesh(name);
+                  if (!mesh) continue;
+                  const dummy = [...objectsById.values()].find((o) =>
+                    o.userData.avatarRig === rig
+                    && o.userData.rigLimbName === name);
+                  const segmentLtm = (dummy?.userData
+                    .localTransparencyModifier as number | undefined) ?? ltm;
+                  const mats = Array.isArray(mesh.material)
+                    ? mesh.material : [mesh.material];
+                  for (const mat of mats) {
+                    mat.opacity = (1 - Transparency) * (1 - segmentLtm);
+                    mat.transparent = mat.opacity < 1;
+                    mat.depthWrite = mat.opacity >= 1;
+                  }
+                }
+              } else {
+                const mesh = rig.limbMesh(counterpart as LimbName);
+                if (mesh) {
+                  const mats = Array.isArray(mesh.material)
+                    ? mesh.material : [mesh.material];
+                  for (const mat of mats) {
+                    mat.opacity = (1 - Transparency) * (1 - ltm);
+                    mat.transparent = mat.opacity < 1;
+                    mat.depthWrite = mat.opacity >= 1;
+                  }
+                  if (counterpart === rig.anchorLimbName) {
+                    rig.setTorsoOpacity((1 - Transparency) * (1 - ltm));
+                  }
+                  if (counterpart === 'Head') {
+                    rig.setHeadOpacity((1 - Transparency) * (1 - ltm));
+                  }
+                }
+              }
+            }
+          }
+          if (LocalTransparencyModifier !== undefined
+            && applies('LocalTransparencyModifier')) {
+            const oldLtm = (obj.userData.localTransparencyModifier as
+              number | undefined) ?? 0;
+            obj.userData.localTransparencyModifier =
+              LocalTransparencyModifier;
+            const counterparts: Record<string, string> = {
+              Torso: 'UpperTorso', UpperTorso: 'Torso',
+              LeftArm: 'LeftUpperArm', LeftUpperArm: 'LeftArm',
+              RightArm: 'RightUpperArm', RightUpperArm: 'RightArm',
+              LeftLeg: 'LeftUpperLeg', LeftUpperLeg: 'LeftLeg',
+              RightLeg: 'RightUpperLeg', RightUpperLeg: 'RightLeg',
+            };
+            const counterpart = counterparts[
+              obj.userData.rigLimbName as string];
+            if (counterpart) {
+              for (const other of objectsById.values()) {
+                if (other.userData.avatarRig === obj.userData.avatarRig
+                  && other.userData.rigLimbName === counterpart) {
+                  other.userData.localTransparencyModifier =
+                    LocalTransparencyModifier;
+                }
+              }
+              const rig = obj.userData.avatarRig as CharacterRig;
+              const mesh = rig.limbMesh(counterpart as LimbName);
+              if (R6_LIMB_NAMES.includes(
+                obj.userData.rigLimbName as never)) {
+                for (const other of objectsById.values()) {
+                  if (other.userData.avatarRig === rig
+                    && other.userData.rigLimbName
+                    && PART_COLOR_KEY[other.userData.rigLimbName as LimbName]
+                      === PART_COLOR_KEY[obj.userData.rigLimbName as LimbName]) {
+                    other.userData.localTransparencyModifier =
+                      LocalTransparencyModifier;
+                  }
+                }
+                const transparency = (obj.userData.transparency as
+                  number | undefined) ?? 0;
+                for (const name of rig.partNames()) {
+                  if (PART_COLOR_KEY[name] !== PART_COLOR_KEY[
+                    obj.userData.rigLimbName as LimbName]) continue;
+                  const groupMesh = rig.limbMesh(name);
+                  if (!groupMesh) continue;
+                  const dummy = [...objectsById.values()].find((o) =>
+                    o.userData.avatarRig === rig
+                    && o.userData.rigLimbName === name);
+                  const segmentTransparency = (dummy?.userData
+                    .transparency as number | undefined) ?? transparency;
+                  const mats = Array.isArray(groupMesh.material)
+                    ? groupMesh.material : [groupMesh.material];
+                  for (const mat of mats) {
+                    mat.opacity = (1 - segmentTransparency)
+                      * (1 - LocalTransparencyModifier);
+                    mat.transparent = mat.opacity < 1;
+                    mat.depthWrite = mat.opacity >= 1;
+                  }
+                  if (name === rig.anchorLimbName) {
+                    rig.setTorsoOpacity((1 - segmentTransparency)
+                      * (1 - LocalTransparencyModifier));
+                  }
+                }
+              } else if (mesh) {
+                const dummyTransparency = (objectsById.get(
+                  [...objectsById.entries()].find(([, o]) =>
+                    o.userData.avatarRig === rig
+                    && o.userData.rigLimbName === counterpart)?.[0]
+                  ?? '')?.userData.transparency as number | undefined);
+                const currentMat = Array.isArray(mesh.material)
+                  ? mesh.material[0] : mesh.material;
+                const transparency = dummyTransparency
+                  ?? (obj.userData.transparency as number | undefined)
+                  ?? (oldLtm >= 1 ? 0
+                    : 1 - (currentMat?.opacity ?? 1)
+                      / Math.max(0.0001, 1 - oldLtm));
+                const mats = Array.isArray(mesh.material)
+                  ? mesh.material : [mesh.material];
+                for (const mat of mats) {
+                  mat.opacity = (1 - transparency)
+                    * (1 - LocalTransparencyModifier);
+                  mat.transparent = mat.opacity < 1;
+                  mat.depthWrite = mat.opacity >= 1;
+                }
+                if (counterpart === rig.anchorLimbName) {
+                  rig.setTorsoOpacity((1 - transparency)
+                    * (1 - LocalTransparencyModifier));
+                }
+                if (counterpart === 'Head') {
+                  rig.setHeadOpacity((1 - transparency)
+                    * (1 - LocalTransparencyModifier));
+                }
+              }
+            }
+          }
+          if (Color && applies('Color')) {
+            const color = new THREE.Color()
+              .setRGB(Color[0], Color[1], Color[2], THREE.SRGBColorSpace);
+            (obj.userData.avatarRig as CharacterRig)
+              .setSegmentColor(obj.userData.rigLimbName as LimbName, color);
+          }
         } else if (obj.userData.rigLimbMesh) {
           // Anggota rig non-Torso: visual ke mesh anggota itu saja;
           // transformasi dummy tidak menggerakkan rig.
+          if (Transparency !== undefined && applies('Transparency')) {
+            obj.userData.transparency = Transparency;
+            // Edit grup lewat anggota rig lain memperbarui snapshot
+            // semua dummy grup yang sama supaya rebind tidak basi.
+            const rig = obj.userData.avatarRig as CharacterRig | undefined;
+            const limbName = obj.userData.rigLimbName as LimbName | undefined;
+            if (rig && limbName) {
+              const counterparts: Record<string, string> = {
+                Torso: 'UpperTorso', UpperTorso: 'Torso',
+                LeftArm: 'LeftUpperArm', LeftUpperArm: 'LeftArm',
+                RightArm: 'RightUpperArm', RightUpperArm: 'RightArm',
+                LeftLeg: 'LeftUpperLeg', LeftUpperLeg: 'LeftLeg',
+                RightLeg: 'RightUpperLeg', RightUpperLeg: 'RightLeg',
+              };
+              const counterpart = counterparts[limbName];
+              if (counterpart) {
+                for (const other of objectsById.values()) {
+                  if (other.userData.avatarRig === rig
+                    && other.userData.rigLimbName === counterpart) {
+                    other.userData.transparency = Transparency;
+                  }
+                }
+                rig.noteSegmentOpacity(limbName,
+                  (1 - Transparency)
+                  * (1 - ((obj.userData.localTransparencyModifier as
+                    number | undefined) ?? 0)));
+              }
+            }
+            if (rig && limbName && R6_LIMB_NAMES.includes(limbName as never)) {
+              if (!(LocalTransparencyModifier !== undefined
+                && applies('LocalTransparencyModifier'))) {
+                rig.noteGroupOpacity(PART_COLOR_KEY[limbName],
+                  (1 - Transparency)
+                  * (1 - ((obj.userData.localTransparencyModifier as
+                    number | undefined) ?? 0)), true, Transparency);
+              }
+              for (const other of objectsById.values()) {
+                if (other.userData.avatarRig === rig
+                  && other.userData.rigLimbName
+                  && PART_COLOR_KEY[other.userData.rigLimbName as LimbName]
+                    === PART_COLOR_KEY[limbName]) {
+                  other.userData.transparency = Transparency;
+                }
+              }
+            }
+          }
+          if (LocalTransparencyModifier !== undefined
+            && applies('LocalTransparencyModifier')
+            && obj.userData.avatarRig && obj.userData.rigLimbName) {
+            const counterparts: Record<string, string> = {
+              Torso: 'UpperTorso', UpperTorso: 'Torso',
+              LeftArm: 'LeftUpperArm', LeftUpperArm: 'LeftArm',
+              RightArm: 'RightUpperArm', RightUpperArm: 'RightArm',
+              LeftLeg: 'LeftUpperLeg', LeftUpperLeg: 'LeftLeg',
+              RightLeg: 'RightUpperLeg', RightUpperLeg: 'RightLeg',
+            };
+            const counterpart = counterparts[
+              obj.userData.rigLimbName as string];
+            if (counterpart) {
+              for (const other of objectsById.values()) {
+                if (other.userData.avatarRig === obj.userData.avatarRig
+                  && other.userData.rigLimbName === counterpart) {
+                  other.userData.localTransparencyModifier =
+                    LocalTransparencyModifier;
+                }
+              }
+              (obj.userData.avatarRig as CharacterRig)
+                .noteSegmentOpacity(
+                  obj.userData.rigLimbName as LimbName,
+                  (1 - ((obj.userData.transparency as number | undefined)
+                    ?? 0)) * (1 - LocalTransparencyModifier));
+            }
+          }
+          if (LocalTransparencyModifier !== undefined
+            && applies('LocalTransparencyModifier')
+            && obj.userData.avatarRig && obj.userData.rigLimbName
+            && R6_LIMB_NAMES.includes(
+              obj.userData.rigLimbName as never)) {
+            for (const other of objectsById.values()) {
+              if (other.userData.avatarRig === obj.userData.avatarRig
+                && other.userData.rigLimbName
+                && PART_COLOR_KEY[other.userData.rigLimbName as LimbName]
+                  === PART_COLOR_KEY[obj.userData.rigLimbName as LimbName]) {
+                other.userData.localTransparencyModifier =
+                  LocalTransparencyModifier;
+              }
+            }
+            const rig = obj.userData.avatarRig as CharacterRig;
+            const limbName = obj.userData.rigLimbName as LimbName;
+            const transparencyBySegment: Partial<
+              Record<LimbName, number>> = {};
+            for (const other of objectsById.values()) {
+              if (other.userData.avatarRig === rig
+                && other.userData.rigLimbName) {
+                transparencyBySegment[
+                  other.userData.rigLimbName as LimbName] =
+                  other.userData.transparency as number;
+              }
+            }
+            transparencyBySegment[limbName] =
+              (obj.userData.transparency as number | undefined) ?? 0;
+            rig.noteGroupLtm(PART_COLOR_KEY[limbName],
+              LocalTransparencyModifier, transparencyBySegment);
+          }
           const limbMesh = obj.userData.rigLimbMesh as THREE.Mesh;
+          if (opacityChanged && limbMesh.name === 'Head') {
+            (obj.userData.avatarRig as CharacterRig | undefined)
+              ?.setHeadOpacity(effectiveOpacity);
+          }
+          if (opacityChanged && (limbMesh.name === 'UpperTorso'
+            || limbMesh.name === 'Torso')) {
+            (obj.userData.avatarRig as CharacterRig | undefined)
+              ?.setTorsoOpacity(effectiveOpacity);
+          }
           const mats = Array.isArray(limbMesh.material) ? limbMesh.material : [limbMesh.material];
           for (const mat of mats) {
             const std = mat as THREE.MeshStandardMaterial;
@@ -3609,7 +5109,69 @@ export function applyDirtyToScene(
           // jangkar transformasi saja. Menulis opacity ke seluruh
           // rig memunculkan lagi anggota yang disembunyikan
           // per-anggota (Head.Transparency=1, Dot PR#33 loop2).
-          const torsoMesh = rigOf(obj)?.limb('Torso');
+          const anchorRig = rigOf(obj);
+          const authoredLimb = obj.userData.rigLimbName as
+            LimbName | undefined;
+          if (anchorRig && authoredLimb
+            && authoredLimb !== anchorRig.anchorLimbName) {
+            if (Transparency !== undefined && applies('Transparency')) {
+              obj.userData.transparency = Transparency;
+            }
+            if (Color && applies('Color')) {
+              anchorRig.setSegmentColor(authoredLimb, new THREE.Color()
+                .setRGB(Color[0], Color[1], Color[2],
+                  THREE.SRGBColorSpace));
+            }
+            if (opacityChanged) {
+              if (authoredLimb === 'Torso') {
+                anchorRig.noteGroupOpacity('torso', effectiveOpacity, true, Transparency);
+                anchorRig.setTorsoOpacity(effectiveOpacity);
+                for (const other of objectsById.values()) {
+                  if (other.userData.avatarRig === anchorRig
+                    && other.userData.rigLimbName
+                    && PART_COLOR_KEY[other.userData.rigLimbName as LimbName]
+                      === 'torso') {
+                    if (Transparency !== undefined
+                      && applies('Transparency')) {
+                      other.userData.transparency = Transparency;
+                    }
+                    if (LocalTransparencyModifier !== undefined
+                      && applies('LocalTransparencyModifier')) {
+                      other.userData.localTransparencyModifier =
+                        LocalTransparencyModifier;
+                    }
+                  }
+                }
+                for (const name of anchorRig.partNames()) {
+                  if (PART_COLOR_KEY[name] !== 'torso') continue;
+                  const mesh = anchorRig.limbMesh(name);
+                  if (!mesh) continue;
+                  const mats = Array.isArray(mesh.material)
+                    ? mesh.material : [mesh.material];
+                  for (const mat of mats) {
+                    mat.opacity = effectiveOpacity;
+                    mat.transparent = mat.opacity < 1;
+                    mat.depthWrite = mat.opacity >= 1;
+                  }
+                }
+              } else {
+                anchorRig.setTorsoOpacity(effectiveOpacity);
+                const mesh = anchorRig.limbMesh(anchorRig.anchorLimbName);
+                if (mesh) {
+                  const mats = Array.isArray(mesh.material)
+                    ? mesh.material : [mesh.material];
+                  for (const mat of mats) {
+                    mat.opacity = effectiveOpacity;
+                    mat.transparent = mat.opacity < 1;
+                    mat.depthWrite = mat.opacity >= 1;
+                  }
+                }
+              }
+            }
+          }
+          const torsoMesh = anchorRig && (!authoredLimb
+            || authoredLimb === anchorRig.anchorLimbName)
+            ? anchorRig.limbMesh(anchorRig.anchorLimbName) : undefined;
           if (torsoMesh) {
             const mats = Array.isArray(torsoMesh.material) ? torsoMesh.material : [torsoMesh.material];
             for (const mat of mats) {
@@ -3617,12 +5179,15 @@ export function applyDirtyToScene(
                 const std = mat as THREE.MeshStandardMaterial;
                 std.color.setRGB(Color[0], Color[1], Color[2], THREE.SRGBColorSpace);
                 setClothingBodyColor(std, std.color);
-                rigOf(obj)?.setBodyColor('Torso', std.color);
+                if (anchorRig) {
+                  anchorRig.setBodyColor(anchorRig.anchorLimbName, std.color);
+                }
               }
               if (opacityChanged) {
                 mat.opacity = effectiveOpacity;
                 mat.transparent = mat.opacity < 1;
                 mat.depthWrite = mat.opacity >= 1;
+                anchorRig?.setTorsoOpacity(effectiveOpacity);
               }
               mat.needsUpdate = true;
             }

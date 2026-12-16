@@ -7,6 +7,49 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Rig R15 prosedural 15 part bersendi (Waist/Neck/Shoulder/Elbow/
+  Wrist/Hip/Knee/Ankle, 180 segitiga, tinggi 5 stud) dengan pose
+  jalan/idle/lompat menekuk siku+lutut, dan pakaian klasik
+  Shirt/Pants teriris kontinu ke segmen R15 (ShirtGraphic di dada
+  UpperTorso). NPC R15 authored (Part/MeshPart) ter-rig berjangkar
+  UpperTorso; `Humanoid.RigType` diekspor, save-back, dan hidup
+  lewat dirty (ganti rig mempertahankan pakaian/aksesori/wajah/
+  warna/pose), kontradiksi RigType vs set anggota dan R15 tidak
+  lengkap dilaporkan sebagai warning. Player bundle dari
+  `StarterPlayer.StarterCharacter`: RigType, BodyColors, Shirt/
+  Pants/ShirtGraphic, Accessory, dan wajah Head dari aset lokal
+  tampil di avatar player (tanpa StarterCharacter default R6);
+  pakaian/aksesori/wajah/BodyColors runtime ber-parent Character
+  lokal hidup lewat dirty lifecycle yang sama dengan NPC.
+  Capture avatar modes dipertahankan (clean off, gameplay on,
+  override `avatar=0/1` per shot) + state `avatarRig`/
+  `playerRigType`. Fixture `r15-player-bundle.json` dan bukti
+  piksel+benchmark SwiftShader `npm run proof:r15-player`
+  (ADR-0045). Alias `BodyColors` `*Color`/`*Color3` per grup
+  penulis-terakhir-menang: tulis satu alias mengkanonisasi
+  pasangannya, urutan `changed` dirty satu flush A/B/A dan
+  B/A/B diterapkan renderer persis penulis terakhirnya tanpa
+  mengubah grup lain, authored/replikasi konvergen ke warna
+  yang sama. Tulis alias bernilai sama tetap penulis terakhir
+  bila pasangannya berubah (Color3 off-palette yang memetakan
+  ke BrickColor yang sama, lalu BrickColor itu ditulis:
+  Color3 dikanonisasi ke RGB palet di Luau, renderer, dan
+  replikasi client); no-op hanya bila alias tertulis dan
+  pasangannya tidak berubah (Dot PR75 loop2). Pasangan alias
+  satu grup adalah satu commit atomik: kedua nilai disimpan
+  dan prop commit (alias yang berubah + kunci tertulis)
+  tercatat dirty + replikasi sebelum
+  notifikasi pertama, dan delta replikasi client yang memuat
+  kedua prop di-commit sekali per grup (bukan dua tulis
+  berurutan bernilai antara) — callback `Changed`/
+  `GetPropertyChangedSignal` yang menulis sekali saat
+  notifikasi pertama melihat pasangan akhir dan menjadi
+  penulis terakhir di nilai Luau, ekor `changed` dirty, dan
+  warna renderer, di jalur lokal maupun replikasi
+  server->client (Dot PR75 loop3). Label artefak
+  proof mengikat shot ke file PNG dan status `complete` hanya
+  untuk asersi lulus semua (Dot PR75).
+
 - Post-processing ringan anak `Lighting`: `ColorCorrectionEffect`,
   `BloomEffect`, `BlurEffect`, `DepthOfFieldEffect`,
   `SunRaysEffect`, dan `Lighting.ExposureCompensation` diekspor,

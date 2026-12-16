@@ -241,8 +241,9 @@ local SERVER_ONLY_SERVICES = { ServerScriptService = true, ServerStorage = true 
 
 local typedKind = setmetatable({}, { __mode = "k" })
 local typedData = setmetatable({}, { __mode = "k" })
-local enumCache = {}
-local enumTypeCache = {}
+-- Cache EnumType menumpang enumCache.types: chunk ini di batas
+-- local Luau (200), local baru harus menukar satu local lama.
+local enumCache = { types = {} }
 
 -- Subset Enum yang divalidasi saat diakses lewat Enum.* (T08).
 -- Nilai bundle hasil decode tetap lolos apa adanya (exporter sumber
@@ -743,7 +744,7 @@ TYPED_METHODS.CFrame = {
 
 local enumItem -- forward
 local function enumTypeProxy(enumName)
-	local cached = enumTypeCache[enumName]
+	local cached = enumCache.types[enumName]
 	if cached ~= nil then return cached end
 	local proxy = setmetatable({}, {
 		__index = function(_, itemName)
@@ -761,7 +762,7 @@ local function enumTypeProxy(enumName)
 		__tostring = function() return `Enum.{enumName}` end,
 		__metatable = "The metatable is locked",
 	})
-	enumTypeCache[enumName] = proxy
+	enumCache.types[enumName] = proxy
 	return proxy
 end
 
@@ -1749,6 +1750,119 @@ local mouseButtonsDown = {}
 local mousePosition = { x = 0, y = 0 }
 local dirtyOrder = {}
 local suppressDirty = 0
+-- Alias BodyColors per grup (Dot PR75 P2): *Color (BrickColor)
+-- dan *Color3 (Color3) adalah dua nama satu warna grup.
+-- Penulis terakhir menang: tulis satu alias mengkanonisasi
+-- pasangannya (BrickColor -> RGB palet, Color3 -> BrickColor
+-- terdekat palet subset yang sama dengan BRICK_COLORS renderer
+-- di src/render/materials.ts), dan urutan `changed` dirty
+-- mengkodekan urutan tulis terakhir (markDirty memindah kunci
+-- BodyColors yang ditulis ulang ke ekor) supaya drain satu
+-- flush A/B/A maupun B/A/B diterapkan renderer persis penulis
+-- terakhirnya, grup lain tidak ikut berubah. Tulis alias
+-- bernilai sama pun penulis terakhir bila pasangannya berubah
+-- (loop2); no-op hanya bila alias + pasangan tidak berubah.
+-- Satu local chunk saja (batas local Luau): palet+helper
+-- alias dibungkus IIFE, ekspor { alias, value, groups }.
+local bodyColorAliasApi = (function()
+	local GROUPS = {
+		Head = true, Torso = true, LeftArm = true, RightArm = true,
+		LeftLeg = true, RightLeg = true,
+	}
+	-- { number, r, g, b } sRGB 0-255, urut number (tie terdekat
+	-- deterministik: number terkecil; RGB persis milik BrickColor
+	-- lama dipertahankan supaya duplikat RGB 154/217 tidak bergeser).
+	local RGB = {
+		{ 1, 242, 243, 243 }, { 5, 215, 197, 153 },
+		{ 9, 232, 186, 200 }, { 11, 128, 187, 219 },
+		{ 18, 204, 142, 105 }, { 21, 196, 40, 28 },
+		{ 23, 13, 105, 172 }, { 24, 245, 205, 48 },
+		{ 26, 27, 42, 53 }, { 28, 40, 127, 71 },
+		{ 37, 75, 151, 75 }, { 38, 160, 95, 53 },
+		{ 45, 180, 210, 228 }, { 101, 218, 134, 122 },
+		{ 102, 110, 153, 201 }, { 104, 107, 50, 124 },
+		{ 105, 226, 155, 64 }, { 106, 218, 133, 65 },
+		{ 107, 0, 143, 156 }, { 119, 164, 189, 71 },
+		{ 125, 234, 184, 146 }, { 141, 39, 70, 44 },
+		{ 151, 120, 144, 130 }, { 153, 149, 121, 119 },
+		{ 154, 124, 92, 70 }, { 192, 105, 64, 40 },
+		{ 194, 163, 162, 165 }, { 199, 99, 95, 98 },
+		{ 208, 229, 228, 223 }, { 217, 124, 92, 70 },
+		{ 226, 253, 234, 168 }, { 1001, 248, 248, 248 },
+		{ 1002, 205, 205, 205 }, { 1003, 17, 17, 17 },
+		{ 1004, 255, 0, 0 }, { 1005, 170, 85, 0 },
+		{ 1006, 170, 0, 170 }, { 1010, 0, 32, 96 },
+		{ 1011, 0, 255, 0 }, { 1012, 170, 102, 0 },
+		{ 1013, 255, 204, 102 }, { 1014, 204, 204, 204 },
+		{ 1015, 0, 255, 255 }, { 1016, 255, 0, 255 },
+		{ 1017, 255, 255, 0 },
+	}
+	local byNumber = {}
+	for _, entry in RGB do
+		byNumber[entry[1]] = entry
+	end
+	local function alias(key)
+		if type(key) ~= "string" then return nil end
+		local group = string.match(key, "^(%a+)Color3$")
+		if group ~= nil and GROUPS[group] then
+			return group, true
+		end
+		group = string.match(key, "^(%a+)Color$")
+		if group ~= nil and GROUPS[group] then
+			return group, false
+		end
+		return nil
+	end
+	local function nearest(r, g, b, keepNumber)
+		local keep = keepNumber ~= nil
+			and byNumber[keepNumber] or nil
+		if keep ~= nil and r == keep[2] / 255 and g == keep[3] / 255
+			and b == keep[4] / 255 then
+			return keepNumber
+		end
+		local bestNumber, bestDist = nil, math.huge
+		for _, entry in RGB do
+			local dr = r - entry[2] / 255
+			local dg = g - entry[3] / 255
+			local db = b - entry[4] / 255
+			local dist = dr * dr + dg * dg + db * db
+			if dist < bestDist then
+				bestDist = dist
+				bestNumber = entry[1]
+			end
+		end
+		return bestNumber
+	end
+	-- Nilai kanonis pasangan alias untuk tulis `key` = `value` pada
+	-- BodyColors; nil bila bukan alias atau BrickColor di luar
+	-- palet subset (renderer juga tidak mengenal RGB-nya).
+	local function value(record, key, val)
+		local group, isColor3 = alias(key)
+		if group == nil then return nil end
+		local data = typedData[val]
+		if data == nil then return nil end
+		if isColor3 then
+			local stored = record.properties[group .. "Color"]
+			local keepNumber = stored ~= nil and typedData[stored] ~= nil
+				and typedData[stored].number or nil
+			if keepNumber == nil then
+				local spec = schemaFor("BodyColors")[group .. "Color"]
+				if spec ~= nil and type(spec.default) == "table" then
+					keepNumber = spec.default.value
+				end
+			end
+			return group .. "Color", makeTyped("BrickColor", {
+				number = nearest(data.r, data.g, data.b, keepNumber),
+			})
+		end
+		local rgb = byNumber[data.number]
+		if rgb == nil then return nil end
+		return group .. "Color3", makeTyped("Color3", {
+			r = rgb[2] / 255, g = rgb[3] / 255, b = rgb[4] / 255,
+		})
+	end
+	return { alias = alias, value = value, groups = GROUPS }
+end)()
 -- Antrean Humanoid:MoveTo (T10): script hanya mencatat niat;
 -- host bridge yang mensimulasikan gerak AABB (NPC) / controller
 -- (player) dan mem-fire MoveToFinished. Satu request per Humanoid:
@@ -1767,7 +1881,7 @@ local DIRTY_KEYS = {
 	CFrame = true, Position = true, Size = true, Color = true,
 	Transparency = true, LocalTransparencyModifier = true,
 	CanCollide = true, CanTouch = true,
-	WalkSpeed = true, JumpHeight = true, Health = true,
+	WalkSpeed = true, JumpHeight = true, Health = true, RigType = true,
 	-- PointLight runtime (V11 fix Dot PR49): host registry lampu
 	-- mengikuti create/update/reparent/destroy dari dirty queue.
 	Brightness = true, Range = true, Enabled = true,
@@ -1817,6 +1931,17 @@ local function markDirty(record, key)
 		or record.className == "ShirtGraphic" or record.className == "Accessory" then
 		if key ~= nil and key ~= "Parent" and key ~= "Destroyed" and key ~= "ShirtTemplate"
 			and key ~= "PantsTemplate" and key ~= "Graphic" and key ~= "AccessoryType" then return end
+	elseif record.className == "BodyColors" then
+		-- Warna grup hidup (ADR-0045): host menerapkan ke rig pemilik.
+		local allowed = {
+			Parent = true, Destroyed = true,
+			HeadColor = true, HeadColor3 = true, TorsoColor = true,
+			TorsoColor3 = true, LeftArmColor = true, LeftArmColor3 = true,
+			RightArmColor = true, RightArmColor3 = true,
+			LeftLegColor = true, LeftLegColor3 = true,
+			RightLegColor = true, RightLegColor3 = true,
+		}
+		if key ~= nil and not allowed[key] then return end
 	elseif isAClass(record.className, "Decal") then
 		if key ~= nil and key ~= "Parent" and key ~= "Destroyed"
 			and key ~= "Texture" and key ~= "Transparency" and key ~= "Color3"
@@ -1869,6 +1994,18 @@ local function markDirty(record, key)
 	end
 	if key ~= nil and not flags.changedSet[key] then
 		flags.changedSet[key] = true
+		table.insert(flags.changed, key)
+	elseif key ~= nil and record.className == "BodyColors"
+		and bodyColorAliasApi.alias(key) ~= nil then
+		-- Tulis ulang alias BodyColors dalam satu flush: pindah
+		-- ke ekor supaya urutan `changed` = urutan penulis
+		-- terakhir (A/B/A tidak terbaca B menang oleh renderer).
+		for i, changedKey in flags.changed do
+			if changedKey == key then
+				table.remove(flags.changed, i)
+				break
+			end
+		end
 		table.insert(flags.changed, key)
 	end
 	if key == "Position" or key == "CFrame" then
@@ -1968,7 +2105,24 @@ local function setPropertyValue(record, key, value)
 		)
 	end
 	local old = getPropertyValue(record, key)
-	if old == value then
+	-- Alias BodyColors (Dot PR75 P2 loop2): nilai kanonis
+	-- pasangan dihitung sebelum cek same-value. Tulis alias
+	-- bernilai sama tetap penulis terakhir bila pasangannya
+	-- berubah (Color3 off-palette memetakan ke BrickColor yang
+	-- sama: menulis BrickColor itu mengkanonisasi Color3 ke
+	-- RGB palet); no-op hanya bila alias tertulis DAN
+	-- pasangannya tidak berubah.
+	local aliasKey, aliasValue = nil, nil
+	if record.className == "BodyColors" then
+		aliasKey, aliasValue = bodyColorAliasApi.value(record, key, value)
+	end
+	local aliasChanged = false
+	if aliasKey ~= nil then
+		local oldAlias = getPropertyValue(record, aliasKey)
+		aliasChanged = not (type(oldAlias) == "table"
+			and typedEquals(oldAlias, aliasValue))
+	end
+	if old == value and not aliasChanged then
 		return
 	end
 	-- Position menulis CFrame.Position, rotasi dipertahankan;
@@ -1993,9 +2147,29 @@ local function setPropertyValue(record, key, value)
 		firePropertyChanged(record, "Position", record.properties.Position)
 		return
 	end
+	-- Pasangan alias BodyColors adalah satu commit atomik
+	-- (Dot PR75 loop3 P2): kedua nilai disimpan dan prop
+	-- commit (alias yang berubah + kunci tertulis) tercatat
+	-- dirty + replikasi SEBELUM notifikasi
+	-- pertama (Changed/GetPropertyChangedSignal alias),
+	-- alias dulu lalu kunci tertulis paling ekor di
+	-- `changed` grupnya. Callback yang menulis sekali saat
+	-- notifikasi pertama karena itu penulis terakhir yang
+	-- sesungguhnya — penandaan penulis luar tidak lagi
+	-- berjalan sesudah callback dan merebut ekor `changed`
+	-- (renderer akan menerapkan representasi penulis luar
+	-- atas nilai akhir callback).
 	record.properties[key] = value
+	if aliasKey ~= nil and aliasChanged then
+		record.properties[aliasKey] = aliasValue
+		markDirty(record, aliasKey)
+		replicationState.mark(record, "prop", aliasKey)
+	end
 	markDirty(record, key)
 	replicationState.mark(record, "prop", key)
+	if aliasKey ~= nil and aliasChanged then
+		firePropertyChanged(record, aliasKey, aliasValue)
+	end
 	firePropertyChanged(record, key, value)
 	if (key == "Size" or key == "Position" or key == "AnchorPoint")
 		and isGuiClass(record.className) then
@@ -4732,6 +4906,30 @@ for _, instance in BUNDLE.instances do
 			record.properties[key] = decodeTyped(value)
 		end
 	end
+	if instance.className == "BodyColors" then
+		-- Kanonisasi alias authored (Dot PR75 P2): Color3 yang
+		-- ada menang (kanonis exporter/renderer), BrickColor
+		-- diturunkan darinya; hanya BrickColor -> Color3 dari
+		-- RGB palet. Tanpa ini baca alias pasangan authored
+		-- mengembalikan default basi, bukan warna authored.
+		for group in bodyColorAliasApi.groups do
+			local color3 = record.properties[group .. "Color3"]
+			local brick = record.properties[group .. "Color"]
+			if color3 ~= nil then
+				local aliasKey, aliasValue = bodyColorAliasApi.value(
+					record, group .. "Color3", color3)
+				if aliasKey ~= nil then
+					record.properties[aliasKey] = aliasValue
+				end
+			elseif brick ~= nil then
+				local aliasKey, aliasValue = bodyColorAliasApi.value(
+					record, group .. "Color", brick)
+				if aliasKey ~= nil then
+					record.properties[aliasKey] = aliasValue
+				end
+			end
+		end
+	end
 	if instance.attributes ~= nil then
 		for key, value in instance.attributes do
 			record.attributes[key] = decodeTyped(value)
@@ -4836,6 +5034,69 @@ end
 local function createCharacter(x, y, z)
 	local model = newRecord("character:local", "Model", "Player")
 	local humanoid = newRecord("character:local/humanoid", "Humanoid", "Humanoid")
+	-- RigType player awal dari StarterPlayer.StarterCharacter
+	-- Humanoid bundle (ADR-0045); respawn mempertahankan RigType
+	-- Character terakhir (disimpan di record StarterPlayer supaya
+	-- tidak menambah local chunk) bila tidak ada StarterCharacter.
+	-- StarterCharacter (eksplisit/inferensi) menang atas RigType
+	-- Character terakhir; preserved hanya bila tidak ada
+	-- StarterCharacter yang menentukan.
+	local rigType = nil
+	local starterFound = false
+	for _, child in serviceRecords.StarterPlayer.children do
+		if child.className == "Model" and child.name == "StarterCharacter" then
+			starterFound = true
+			-- Bundle lama tanpa RigType eksplisit: set 15 anggota
+			-- Part/MeshPart lengkap (termasuk Head) = R15, sama
+			-- seperti resolusi renderer.
+			local r15Parts = 0
+			local r15Seen = {}
+			local humanoidSeen = false
+			for _, grandchild in child.children do
+				if grandchild.className == "Humanoid" and not humanoidSeen then
+					humanoidSeen = true
+					if grandchild.properties.RigType ~= nil then
+						rigType = grandchild.properties.RigType
+					end
+				elseif (grandchild.className == "Part"
+					or grandchild.className == "MeshPart")
+					and ((string.gsub(grandchild.name, " ", "")) == "Head"
+					or (string.gsub(grandchild.name, " ", "")) == "UpperTorso"
+					or (string.gsub(grandchild.name, " ", "")) == "LowerTorso"
+					or (string.gsub(grandchild.name, " ", "")) == "LeftUpperArm"
+					or (string.gsub(grandchild.name, " ", "")) == "LeftLowerArm"
+					or (string.gsub(grandchild.name, " ", "")) == "LeftHand"
+					or (string.gsub(grandchild.name, " ", "")) == "RightUpperArm"
+					or (string.gsub(grandchild.name, " ", "")) == "RightLowerArm"
+					or (string.gsub(grandchild.name, " ", "")) == "RightHand"
+					or (string.gsub(grandchild.name, " ", "")) == "LeftUpperLeg"
+					or (string.gsub(grandchild.name, " ", "")) == "LeftLowerLeg"
+					or (string.gsub(grandchild.name, " ", "")) == "LeftFoot"
+					or (string.gsub(grandchild.name, " ", "")) == "RightUpperLeg"
+					or (string.gsub(grandchild.name, " ", "")) == "RightLowerLeg"
+					or (string.gsub(grandchild.name, " ", "")) == "RightFoot")
+					and not r15Seen[string.gsub(grandchild.name, " ", "")] then
+					r15Seen[string.gsub(grandchild.name, " ", "")] = true
+					r15Parts += 1
+				end
+			end
+			if rigType == nil and r15Parts >= 15 then
+				rigType = enumItem("HumanoidRigType", "R15")
+			end
+			break
+		end
+	end
+	if rigType == nil and starterFound then
+		-- StarterCharacter parsial tanpa enum = R6 (renderer sama),
+		-- menang atas preserved saat respawn.
+		rigType = enumItem("HumanoidRigType", "R6")
+	end
+	if rigType == nil then
+		rigType = serviceRecords.StarterPlayer._preservedRigType
+	end
+	if rigType ~= nil then
+		humanoid.properties.RigType = rigType
+	end
 	local hrp = newRecord("character:local/hrp", "Part", "HumanoidRootPart")
 	local head = newRecord("character:local/head", "Part", "Head")
 	hrp.properties.Size = makeTyped("Vector3", { x = 2, y = 2, z = 1 })
@@ -4854,11 +5115,21 @@ local function createCharacter(x, y, z)
 	table.insert(model.children, head)
 	model.properties.PrimaryPart = hrp.proxy
 	characterRecord, humanoidRecord, hrpRecord = model, humanoid, hrp
+	-- Renderer mengganti rig lewat dirty RigType: spawn/respawn
+	-- harus mengumumkannya, bukan hanya mengisi record.
+	-- Selalu umumkan RigType efektif, termasuk default R6:
+	-- renderer bisa masih memegang rig spawn sebelumnya.
+	markDirty(humanoid, "Parent")
+	markDirty(humanoid, "RigType")
 	return model
 end
 
 respawnCharacter = function(x, y, z)
 	local old = characterRecord
+	if humanoidRecord ~= nil and not humanoidRecord.destroyed then
+		serviceRecords.StarterPlayer._preservedRigType =
+			getPropertyValue(humanoidRecord, "RigType")
+	end
 	if old ~= nil and not old.destroyed then
 		fireSignal(playerRecord, "CharacterRemoving", old.proxy)
 		destroyRecord(old)
@@ -5469,7 +5740,16 @@ function replicationState.apply(json)
 			or (type(old) == "table" and type(value) == "table"
 				and typedKind[old] ~= nil
 				and typedEquals(old, value))
-		if same then return end
+		-- Alias BodyColors bernilai sama diteruskan ke
+		-- setPropertyValue (Dot PR75 P2 loop2): di sana no-op
+		-- hanya bila pasangannya juga tidak berubah, jadi
+		-- BrickColor sama sesudah Color3 off-palette tetap
+		-- mengkanonisasi pasangan + berakhir di ekor `changed`
+		-- client, dan Color3 palet sesudahnya no-op murni.
+		if same and not (record.className == "BodyColors"
+			and bodyColorAliasApi.alias(key) ~= nil) then
+			return
+		end
 		-- Property di luar skema: tulis langsung + sinyal,
 		-- setPropertyValue akan Tier3.
 		if schemaFor(record.className)[key] ~= nil then
@@ -5479,6 +5759,59 @@ function replicationState.apply(json)
 			markDirty(record, key)
 			firePropertyChanged(record, key, value)
 		end
+	end
+	-- Pasangan alias BodyColors dalam satu delta adalah satu
+	-- commit per grup (Dot PR75 loop3 P2), bukan dua tulis
+	-- berurutan: menerapkan BrickColor lalu Color3 terpisah
+	-- mem-fire callback pada nilai antara (Color3 palet
+	-- sementara) dan separuh pasangan kedua menimpa tulisan
+	-- callback yang menulis sekali. Di sini kedua nilai akhir
+	-- disimpan dan prop commit tercatat dirty (+replikasi)
+	-- sebelum notifikasi pertama, jadi callback melihat
+	-- pasangan akhir dan tulisannya penulis terakhir.
+	-- Ekor `changed` mempertahankan semantik urutan lama
+	-- BrickColor->Color3: Color3 di luar palet BrickColor-nya
+	-- hanya bisa hasil penulis Color3 (ekor Color3); pasangan
+	-- palet konsisten berakhir di BrickColor. Prop bukan-ekor
+	-- yang tidak berubah tidak tercatat/dinotifikasi
+	-- (palet->eksak hanya Color3), ekor selalu tercatat +
+	-- dinotifikasi walau nilainya sama (eksak->palet:
+	-- BrickColor sama tetap penulis terakhir, loop2), dan
+	-- pasangan yang sudah sama persis no-op murni.
+	local function commitBodyColorPair(record, group, brickValue, color3Value)
+		local brickKey = group .. "Color"
+		local color3Key = group .. "Color3"
+		local brickChanged = not typedEquals(
+			getPropertyValue(record, brickKey), brickValue)
+		local color3Changed = not typedEquals(
+			getPropertyValue(record, color3Key), color3Value)
+		if not brickChanged and not color3Changed then return end
+		local _, paletteValue = bodyColorAliasApi.value(
+			record, brickKey, brickValue)
+		local firstKey, firstValue, firstChanged
+		local tailKey, tailValue
+		if paletteValue == nil
+			or not typedEquals(paletteValue, color3Value) then
+			firstKey, firstValue, firstChanged =
+				brickKey, brickValue, brickChanged
+			tailKey, tailValue = color3Key, color3Value
+		else
+			firstKey, firstValue, firstChanged =
+				color3Key, color3Value, color3Changed
+			tailKey, tailValue = brickKey, brickValue
+		end
+		record.properties[brickKey] = brickValue
+		record.properties[color3Key] = color3Value
+		if firstChanged then
+			markDirty(record, firstKey)
+			replicationState.mark(record, "prop", firstKey)
+		end
+		markDirty(record, tailKey)
+		replicationState.mark(record, "prop", tailKey)
+		if firstChanged then
+			firePropertyChanged(record, firstKey, firstValue)
+		end
+		firePropertyChanged(record, tailKey, tailValue)
 	end
 	-- Fase 1: alokasi hanya untuk create (delta replica hilang
 	-- diabaikan di semua fase: record nil).
@@ -5503,7 +5836,64 @@ function replicationState.apply(json)
 						firePropertyChanged(record, "Name", entry.name)
 					end
 				end
-				for key, encoded in entry.props or {} do
+				-- Alias BodyColors: kunci BrickColor diurutkan
+				-- sebelum Color3 pasangannya (urutan pairs tak
+				-- tentu) supaya pasangan satu grup yang hadir
+				-- berdua di delta di-commit sekali saat kunci
+				-- BrickColor ditemui (commitBodyColorPair);
+				-- prop alias tunggal tetap lewat writeProperty
+				-- -> setPropertyValue yang mengkanonisasi
+				-- pasangannya sebagai satu commit lokal.
+				local propKeys = {}
+				for key in entry.props or {} do
+					table.insert(propKeys, key)
+				end
+				if record.className == "BodyColors" then
+					local function aliasRank(key)
+						local group, isColor3 = bodyColorAliasApi.alias(key)
+						if group == nil then return 1 end
+						return isColor3 and 2 or 0
+					end
+					table.sort(propKeys, function(a, b)
+						local ra, rb = aliasRank(a), aliasRank(b)
+						if ra ~= rb then return ra < rb end
+						return a < b
+					end)
+				end
+				local consumedPairKeys = {}
+				for _, key in propKeys do
+					if consumedPairKeys[key] then continue end
+					local encoded = entry.props[key]
+					-- Pasangan alias berdua di delta (bukan create:
+					-- snapshot awal tanpa sinyal/dirty): satu commit
+					-- per grup. Nilai tak valid/tak ter-resolve jatuh
+					-- ke jalur per-prop lama (error/pending sama).
+					if not isNew and record.className == "BodyColors" then
+						local group, isColor3 =
+							bodyColorAliasApi.alias(key)
+						local color3Key = group ~= nil and not isColor3
+							and group .. "Color3" or nil
+						if color3Key ~= nil
+							and entry.props[color3Key] ~= nil then
+							local brickValue, brickUnresolved =
+								decodeValue(encoded)
+							local color3Value, color3Unresolved =
+								decodeValue(entry.props[color3Key])
+							if not brickUnresolved
+								and not color3Unresolved
+								and typedKind[brickValue] == "BrickColor"
+								and typedKind[color3Value] == "Color3" then
+								replicationState.pendingRefs[
+									pendingKey(record, "prop", key)] = nil
+								replicationState.pendingRefs[
+									pendingKey(record, "prop", color3Key)] = nil
+								consumedPairKeys[color3Key] = true
+								commitBodyColorPair(record, group,
+									brickValue, color3Value)
+								continue
+							end
+						end
+					end
 					local value, unresolved = decodeValue(encoded)
 					local pKey = pendingKey(record, "prop", key)
 					if unresolved and type(encoded) == "table"
@@ -5717,6 +6107,19 @@ local function drainDirtyJson()
 				props.WalkSpeed = getPropertyValue(record, "WalkSpeed")
 				props.JumpHeight = getPropertyValue(record, "JumpHeight")
 				props.Health = getPropertyValue(record, "Health")
+				props.RigType = typedData[getPropertyValue(record, "RigType")].name
+			elseif record.className == "BodyColors" then
+				local colors, bricks = {}, {}
+				for _, key in { "Head", "Torso", "LeftArm", "RightArm",
+					"LeftLeg", "RightLeg" } do
+					local c = typedData[getPropertyValue(record, key .. "Color3")]
+					local group = string.lower(string.sub(key, 1, 1))
+						.. string.sub(key, 2)
+					colors[group] = jsonArray({ c.r, c.g, c.b })
+					bricks[group] = typedData[getPropertyValue(record, key .. "Color")].number
+				end
+				props.BodyColors = colors
+				props.BodyColorsBrick = bricks
 			elseif record.className == "Attachment" then
 				-- CFrame lokal terhadap parent part; host
 				-- mengomposisikannya dengan CFrame part untuk
@@ -6811,7 +7214,8 @@ return function(action, ...)
 			hrpRecord and hrpRecord.id or "",
 			characterRecord and characterRecord.id or "",
 			humanoidRecord and humanoidRecord.id or "",
-			cf.x, cf.y, cf.z
+			cf.x, cf.y, cf.z,
+			typedData[getPropertyValue(humanoidRecord, "RigType")].name
 	elseif action == "respawnCharacter" then
 		local x, y, z = ...
 		respawnCharacter(x, y, z)
