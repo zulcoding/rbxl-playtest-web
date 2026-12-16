@@ -39,7 +39,15 @@ pernah di-fetch (aturan repo).
    skybox, dan kegagalan satu cakram hanya mengembalikan cakram itu
    ke prosedural. `ready` menunggu muka + kedua cakram settle
    supaya capture sesudah ready tidak memotret cakram prosedural
-   yang tekstur lokalnya masih tertunda;
+   yang tekstur lokalnya masih tertunda, tetapi tunggu tiap
+   cakram dibatasi 5 detik (fix Dot PR66 loop2): loader cakram
+   yang macet/tidak pernah settle tidak memblokir `ready` atau
+   kubus skybox yang sehat — cakram itu tetap prosedural +
+   warning `sky-celestial-timeout`, load-nya dibatalkan lewat
+   controller per cakram (cakram lain tidak ikut batal), dan
+   tekstur yang resolve terlambat dibuang + di-dispose tepat
+   sekali, tidak dipasang sesudah ready. Cakram yang settle
+   sebelum batas terpasang normal dan timer-nya dibersihkan;
    diameter dari `SunAngularSize`/`MoonAngularSize` (clamp 0–60,
    default Lune 21/11), skala matahari dikali glare Atmosphere.
    Arah dari ClockTime: jangkar 14,5 = arah cahaya V2 persis,

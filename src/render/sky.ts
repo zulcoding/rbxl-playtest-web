@@ -127,6 +127,17 @@ export function atmospherePropsFromInstance(
   };
 }
 
+/**
+ * Batas tunggu tekstur cakram matahari/bulan lokal (Dot PR66
+ * loop2): cakram hanya peningkatan di atas fallback prosedural,
+ * jadi loader yang macet/tidak pernah settle tidak boleh
+ * memblokir `ready` (dan kubus skybox yang sehat) selamanya.
+ * Lewat batas ini cakram tetap prosedural, load-nya dibatalkan,
+ * dan tekstur yang resolve terlambat dibuang + di-dispose,
+ * tidak dipasang (capture sesudah ready konsisten prosedural).
+ */
+export const CELESTIAL_DISC_LOAD_TIMEOUT_MS = 5_000;
+
 /** Diameter cakram langit pada jarak `distance` untuk ukuran sudut. */
 export function celestialDiscDiameter(
   angularSizeDegrees: number, distance: number,
@@ -277,9 +288,12 @@ export class SkyEnvironment {
     // tekstur cakram lokal, dan kegagalan satu cakram tidak
     // membatalkan cakram lain (fallback prosedural per cakram).
     // `ready` menunggu ketiganya settle supaya capture sesudah
-    // ready tidak memotret cakram prosedural yang belum terganti;
-    // dispose menyelesaikan ready tanpa menunggu loader yang
-    // mengabaikan abort (hasil terlambat dilepas handler-nya).
+    // ready tidak memotret cakram prosedural yang belum terganti,
+    // tetapi tunggu cakram dibatasi CELESTIAL_DISC_LOAD_TIMEOUT_MS
+    // (loop2): cakram macet tetap prosedural dan tidak memblokir
+    // kubus sehat; dispose menyelesaikan ready tanpa menunggu
+    // loader yang mengabaikan abort (hasil terlambat dilepas
+    // handler-nya).
     const faceReady = this.loadSkybox().then((result) => {
       this.faceResult = result;
       return result;
@@ -384,36 +398,99 @@ export class SkyEnvironment {
     }
   }
 
-  private async loadCelestialTexture(which: 'sun' | 'moon'): Promise<void> {
+  /**
+   * Muat tekstur satu cakram dengan tunggu terbatas (loop2).
+   * Promise yang dikembalikan settle saat load settle, saat
+   * timeout, atau saat environment di-dispose — mana yang duluan.
+   * Sesudah timeout/dispose cakram tetap prosedural; tekstur yang
+   * resolve terlambat (loader mengabaikan abort) dibuang dan
+   * di-dispose tepat sekali, tidak pernah dipasang. Cakram lain
+   * dan muka skybox tidak ikut dibatalkan (controller per cakram).
+   */
+  private loadCelestialTexture(which: 'sun' | 'moon'): Promise<void> {
     const assetId = which === 'sun'
       ? this.skyProps.sunTextureId : this.skyProps.moonTextureId;
     const url = localAssetUrl(assetId, this.options.assetsById, this.options.resolveUrl);
-    if (!url) return;
-    try {
-      const texture = await this.options.loadImage(url, this.abort.signal);
-      if (this.disposed || this.abort.signal.aborted) { texture.dispose(); return; }
-      texture.colorSpace = THREE.SRGBColorSpace;
-      texture.needsUpdate = true;
-      const disc = which === 'sun' ? this.sunDisc : this.moonDisc;
-      const old = disc.material;
-      disc.material = new THREE.ShaderMaterial({
-        transparent: true, depthWrite: false, fog: false,
-        uniforms: { map: { value: texture }, opacity: { value: 1 } },
-        vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-        fragmentShader: [
-          'varying vec2 vUv; uniform sampler2D map; uniform float opacity;',
-          'void main(){ vec4 c = texture2D(map, vUv);',
-          ' gl_FragColor = vec4(c.rgb, c.a * opacity);',
-          ' #include <tonemapping_fragment>',
-          ' #include <colorspace_fragment>',
-          '}',
-        ].join('\n'),
-      });
-      old.dispose();
-      this.refreshCelestial();
-    } catch {
-      // Cakram prosedural tetap tampil; bukan kegagalan skybox.
-    }
+    if (!url) return Promise.resolve();
+    const controller = new AbortController();
+    let expired = false;
+    return new Promise<void>((resolveWait) => {
+      let waitDone = false;
+      const finishWait = () => {
+        if (waitDone) return;
+        waitDone = true;
+        clearTimeout(timer);
+        this.abort.signal.removeEventListener('abort', onEnvAbort);
+        resolveWait();
+      };
+      const onEnvAbort = () => {
+        controller.abort();
+        finishWait();
+      };
+      const timer = setTimeout(() => {
+        expired = true;
+        controller.abort();
+        // Selesaikan tunggu dulu; warning sesudahnya tetap sinkron
+        // di callback ini, jadi terlihat sebelum observer ready.
+        finishWait();
+        if (!this.disposed) {
+          this.options.warn('sky-celestial-timeout',
+            this.options.sky?.id ?? null,
+            `Tekstur ${which === 'sun' ? 'matahari' : 'bulan'} lokal `
+            + `melewati batas ${CELESTIAL_DISC_LOAD_TIMEOUT_MS} ms; `
+            + 'cakram prosedural dipakai, hasil terlambat dibuang');
+        }
+      }, CELESTIAL_DISC_LOAD_TIMEOUT_MS);
+      if (this.abort.signal.aborted) onEnvAbort();
+      else {
+        this.abort.signal.addEventListener('abort', onEnvAbort, { once: true });
+      }
+      let load: Promise<THREE.Texture>;
+      try {
+        load = this.options.loadImage(url, controller.signal);
+      } catch {
+        // Loader melempar sinkron: prosedural, bukan kegagalan skybox.
+        finishWait();
+        return;
+      }
+      load.then((texture) => {
+        if (expired || this.disposed || controller.signal.aborted) {
+          texture.dispose();
+          return;
+        }
+        let installed = false;
+        try {
+          texture.colorSpace = THREE.SRGBColorSpace;
+          texture.needsUpdate = true;
+          const disc = which === 'sun' ? this.sunDisc : this.moonDisc;
+          const old = disc.material;
+          const material = new THREE.ShaderMaterial({
+            transparent: true, depthWrite: false, fog: false,
+            uniforms: { map: { value: texture }, opacity: { value: 1 } },
+            vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+            fragmentShader: [
+              'varying vec2 vUv; uniform sampler2D map; uniform float opacity;',
+              'void main(){ vec4 c = texture2D(map, vUv);',
+              ' gl_FragColor = vec4(c.rgb, c.a * opacity);',
+              ' #include <tonemapping_fragment>',
+              ' #include <colorspace_fragment>',
+              '}',
+            ].join('\n'),
+          });
+          disc.material = material;
+          installed = true;
+          old.dispose();
+          this.refreshCelestial();
+        } catch {
+          // Pemasangan gagal sebelum terpasang: jangan bocorkan
+          // tekstur; prosedural lama tetap tampil.
+          if (!installed) texture.dispose();
+        }
+      }, () => {
+        // Gagal/abort: cakram prosedural tetap tampil; bukan
+        // kegagalan skybox (timeout sudah warning di timer).
+      }).then(finishWait, finishWait);
+    });
   }
 
   /** Skybox unlit digelapkan mengikuti daylight (malam tidak

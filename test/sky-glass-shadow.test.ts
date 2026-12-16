@@ -9,8 +9,8 @@ import {
   ShadowRefreshPolicy,
 } from '../src/render/lighting';
 import {
-  celestialDiscDiameter, resolveSkyFaces, SKY_FACE_PROPS,
-  type SkyEnvironment,
+  CELESTIAL_DISC_LOAD_TIMEOUT_MS, celestialDiscDiameter,
+  resolveSkyFaces, SKY_FACE_PROPS, type SkyEnvironment,
 } from '../src/render/sky';
 import {
   createEnvironmentScene, PmremTargetHolder, releaseEnvironmentScene,
@@ -351,6 +351,103 @@ describe('Skybox 6 muka lokal', () => {
     expect(moon.dispose).not.toHaveBeenCalled();
     disposeScene(built.scene);
     expect(moon.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('cakram tidak pernah settle: ready timeout prosedural, kubus sehat, cakram lain utuh, terlambat dibuang', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const sun = countedTexture('sun-late');
+      const moon = countedTexture('moon');
+      const gate = deferred<THREE.Texture>();
+      const signals = new Map<string, AbortSignal>();
+      const built = buildScene(celestialBundle(), {
+        loadDecalImage: (url, signal) => {
+          signals.set(url, signal);
+          if (url.endsWith('sun.png')) return gate.promise;
+          if (url.endsWith('moon.png')) return Promise.resolve(moon.texture);
+          return stubLoader(url);
+        },
+      });
+      let settled = false;
+      const ready = built.ready.then(() => { settled = true; });
+      await flush();
+      const env = built.scene.userData.skyEnvironment as SkyEnvironment;
+      // Kubus + bulan sehat, matahari macet: ready masih menunggu
+      // di dalam batas, cakram matahari prosedural.
+      expect(env.skyboxVisible).toBe(true);
+      expect(discTextureName(built.scene, '__moonDisc')).toBe('moon');
+      expect(discTextureName(built.scene, '__sunDisc')).toBeUndefined();
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(CELESTIAL_DISC_LOAD_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      expect(signals.get('/test/fixtures/assets-local/sun.png')!.aborted)
+        .toBe(false);
+      // Tepat di batas: ready settle TANPA dispose; kubus tetap
+      // rendered (bukan fallback), bulan tetap bertekstur dan
+      // tidak ikut dibatalkan, matahari prosedural + warning.
+      await vi.advanceTimersByTimeAsync(1);
+      await ready;
+      expect(settled).toBe(true);
+      expect(env.skyboxVisible).toBe(true);
+      expect(built.report.byClass.Sky?.rendered).toBe(1);
+      expect(discTextureName(built.scene, '__sunDisc')).toBeUndefined();
+      expect(discTextureName(built.scene, '__moonDisc')).toBe('moon');
+      expect(signals.get('/test/fixtures/assets-local/sun.png')!.aborted)
+        .toBe(true);
+      expect(signals.get('/test/fixtures/assets-local/moon.png')!.aborted)
+        .toBe(false);
+      expect(built.report.warnings.some(
+        (w) => w.code === 'sky-celestial-timeout')).toBe(true);
+      expect(moon.dispose).not.toHaveBeenCalled();
+      // Loader mengabaikan abort lalu resolve terlambat: tekstur
+      // dibuang + di-dispose sekali, tidak dipasang menggantikan
+      // prosedural yang sudah di-capture sesudah ready.
+      gate.resolve(sun.texture);
+      await flush();
+      expect(sun.dispose).toHaveBeenCalledTimes(1);
+      expect(discTextureName(built.scene, '__sunDisc')).toBeUndefined();
+      expect(discTextureName(built.scene, '__moonDisc')).toBe('moon');
+      disposeScene(built.scene);
+      expect(sun.dispose).toHaveBeenCalledTimes(1);
+      expect(moon.dispose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('batas readiness: cakram settle 1 ms sebelum timeout terpasang, timer bersih', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const moon = countedTexture('moon');
+      const gate = deferred<THREE.Texture>();
+      const signals = new Map<string, AbortSignal>();
+      const built = buildScene(celestialBundle(), {
+        loadDecalImage: (url, signal) => {
+          signals.set(url, signal);
+          return url.endsWith('moon.png') ? gate.promise : stubLoader(url);
+        },
+      });
+      let settled = false;
+      const ready = built.ready.then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(CELESTIAL_DISC_LOAD_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      gate.resolve(moon.texture);
+      await ready;
+      expect(settled).toBe(true);
+      expect(discTextureName(built.scene, '__moonDisc')).toBe('moon');
+      // Timer timeout harus sudah dibersihkan: melewati batas
+      // sesudah settle tidak membatalkan/memperingatkan apa pun.
+      await vi.advanceTimersByTimeAsync(CELESTIAL_DISC_LOAD_TIMEOUT_MS * 2);
+      expect(signals.get('/test/fixtures/assets-local/moon.png')!.aborted)
+        .toBe(false);
+      expect(built.report.warnings.some(
+        (w) => w.code === 'sky-celestial-timeout')).toBe(false);
+      expect(moon.dispose).not.toHaveBeenCalled();
+      disposeScene(built.scene);
+      expect(moon.dispose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

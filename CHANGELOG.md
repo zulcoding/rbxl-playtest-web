@@ -28,7 +28,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sementara dan target PMREM dilepas tepat sekali, serta tekstur
   matahari/bulan lokal dimuat independen dari skybox (fallback
   prosedural per cakram) dan `ready` menunggunya settle sebelum
-  capture.
+  capture. Fix Dot PR66 loop2: tunggu tiap cakram dibatasi
+  5 detik — loader yang tidak pernah settle tidak memblokir
+  `ready`/kubus sehat, cakram tetap prosedural + warning
+  `sky-celestial-timeout`, load dibatalkan per cakram, dan
+  tekstur terlambat dibuang + di-dispose sekali (tidak dipasang
+  sesudah ready); settle 1 ms sebelum batas tetap terpasang.
 
 ### Added (sebelumnya)
 
