@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { waitForShot } from '../character/shotQueue';
 import type { DirtyEntry } from '../luau/DataModel';
 import type { BundleInstance } from '../bundle/validateBundle';
 import { getColor3, getEnumName, getNumber, prop } from './typed';
@@ -338,15 +339,28 @@ export class DecalPlanes {
     for (const state of this.states.values()) if (state.variant && !this.selected.has(state)) this.release(state);
   }
 
-  async ready(camera?: THREE.Camera): Promise<void> {
+  async ready(camera?: THREE.Camera, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     if (camera) this.update(camera);
-    // Jika kandidat gagal, isi slot dengan kandidat berikutnya pada kamera/layer yang sama.
-    while (!this.disposed) {
-      const pending = [...this.selected].flatMap((state) =>
-        state.variant && !state.variant.texture ? [state.variant.promise] : []);
-      if (!pending.length) return;
-      const results = await Promise.allSettled(pending);
-      if (results.some((result) => result.status === 'rejected')) this.refresh();
+    const cancelPending = () => {
+      for (const state of this.selected) {
+        if (state.variant && !state.variant.texture) this.release(state);
+      }
+    };
+    signal?.addEventListener('abort', cancelPending, { once: true });
+    try {
+      // Jika kandidat gagal, isi slot dengan kandidat berikutnya pada kamera/layer yang sama.
+      while (!this.disposed) {
+        signal?.throwIfAborted();
+        const pending = [...this.selected].flatMap((state) =>
+          state.variant && !state.variant.texture ? [state.variant.promise] : []);
+        if (!pending.length) return;
+        const results = await waitForShot(Promise.allSettled(pending), signal);
+        signal?.throwIfAborted();
+        if (results.some((result) => result.status === 'rejected')) this.refresh();
+      }
+    } finally {
+      signal?.removeEventListener('abort', cancelPending);
     }
   }
 

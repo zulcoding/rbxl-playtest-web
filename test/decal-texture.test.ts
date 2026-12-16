@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import fixture from './fixtures/decal-texture-bundle.json';
 import { validateBundleSemantics, type PlaytestBundle } from '../src/bundle/validateBundle';
 import { DataModelContext, type DirtyEntry } from '../src/luau/DataModel';
-import { serializeShots } from '../src/character/shotQueue';
+import { createCaptureEntrypoints, type CameraSpec } from '../src/character/captureShot';
 import { decalUV, MAX_CACHED_DECAL_TEXTURES, MAX_CACHED_DECAL_BYTES, type DecalPlanes } from '../src/render/decal';
 import { applyDirtyToScene, buildScene, disposeScene } from '../src/render/scene';
 import { surfaceFace } from '../src/render/worldGui';
@@ -191,41 +191,80 @@ describe('Decal dan Texture lokal', () => {
     disposeScene(built.scene);
   });
 
-  it('API shot FIFO menahan mutasi kamera kedua sampai hasil pertama siap; reject tidak memblokir', async () => {
-    const waiting: Array<(texture: THREE.Texture) => void> = [];
-    const started: Array<() => void> = [];
+  function captureFixture(deadlineMs?: number) {
     const input = bundle();
     input.assets.push({ assetId: 'other', placeholder: false, localPath: '/other.png' });
     input.instances[3]!.properties!.Texture = 'other';
-    const built = buildScene(input, { loadDecalImage: () => new Promise((resolve) => { waiting.push(resolve); started.shift()?.(); }) });
+    const pending = new Map<string, { resolve: (texture: THREE.Texture) => void; signal: AbortSignal }>();
+    const built = buildScene(input, { loadDecalImage: (url, signal) => new Promise((resolve) => {
+      pending.set(url, { resolve, signal });
+    }) });
     const decals = manager(built.scene);
-    const events: string[] = [];
-    let cameraId = '';
-    const shot = serializeShots(async (id: string) => {
-      cameraId = id; events.push(`set:${id}`);
-      if (id === 'reject') throw new Error('shot gagal');
-      decals.setLayers({ enabled: true, subtree: new Set([id]) });
-      await decals.ready(camera());
-      events.push(`render:${cameraId}`);
-      return { cameraId, visible: decals.stats().visible };
+    const cam = camera();
+    let spec: CameraSpec;
+    const captureState = vi.fn(() => ({ targetPath: spec.targetPath, position: cam.position.toArray(), visible: decals.stats().visible }));
+    const render = vi.fn(() => decals.update(cam));
+    const applySpec = vi.fn((next: CameraSpec) => {
+      spec = next;
+      cam.position.fromArray(next.position);
+      cam.lookAt(...next.lookAt);
+      decals.setLayers({ enabled: true, subtree: new Set([next.targetPath!]) });
     });
-    const firstStarted = new Promise<void>((resolve) => started.push(resolve));
-    const first = shot('left');
-    const second = shot('right');
-    await firstStarted;
-    expect(events).toEqual(['set:left']);
-    const secondStarted = new Promise<void>((resolve) => started.push(resolve));
-    waiting.shift()!(new THREE.Texture());
-    expect(await first).toEqual({ cameraId: 'left', visible: 1 });
-    await secondStarted;
-    expect(events).toEqual(['set:left', 'render:left', 'set:right']);
-    waiting.shift()!(new THREE.Texture());
-    expect(await second).toEqual({ cameraId: 'right', visible: 1 });
-    expect(events.at(-1)).toBe('render:right');
-    const bad = shot('reject'); const next = shot('left');
-    await expect(bad).rejects.toThrow('shot gagal');
-    await expect(next).resolves.toEqual({ cameraId: 'left', visible: 1 });
-    disposeScene(built.scene);
+    const api = createCaptureEntrypoints({ instances: input.instances, applySpec, render, captureState,
+      waitReady: (signal) => decals.ready(cam, signal), ...(deadlineMs === undefined ? {} : { deadlineMs }) });
+    const shot = (targetPath: string): CameraSpec => ({ targetPath, position: [targetPath === 'left' ? -4 : 4, 3, -20], lookAt: [0, 3, 0] });
+    return { api, built, decals, pending, captureState, render, applySpec, shot, leftUrl: input.assets[0]!.localPath! };
+  }
+
+  it('setCamera overlapping dan frameNode berbagi antrean FIFO', async () => {
+    const f = captureFixture();
+    const left = f.api.setCamera(f.shot('left'));
+    const right = f.api.setCamera(f.shot('right'));
+    const framed = f.api.frameNode('right', { azimuthDeg: 180, elevationDeg: 0 });
+    await Promise.resolve(); await Promise.resolve();
+    expect(f.applySpec.mock.calls.map(([spec]) => spec.targetPath)).toEqual(['left']);
+    f.pending.get(f.leftUrl)!.resolve(new THREE.Texture());
+    await expect(left).resolves.toEqual({ targetPath: 'left', position: [-4, 3, -20], visible: 1 });
+    await Promise.resolve(); await Promise.resolve();
+    expect(f.applySpec.mock.calls.map(([spec]) => spec.targetPath)).toEqual(['left', 'right']);
+    f.pending.get('/other.png')!.resolve(new THREE.Texture());
+    await expect(right).resolves.toEqual({ targetPath: 'right', position: [4, 3, -20], visible: 1 });
+    await expect(framed).resolves.toMatchObject({ targetPath: 'right', framed: { id: 'right' }, visible: 1 });
+    expect(f.render).toHaveBeenCalledTimes(3);
+    expect(f.captureState.mock.results.map((result) => result.value.targetPath)).toEqual(['left', 'right', 'right']);
+    disposeScene(f.built.scene);
+  });
+
+  it('shot stalled dibatalkan dan resolve terlambat tidak merender atau membaca state shot berikut', async () => {
+    vi.useFakeTimers();
+    const f = captureFixture(40);
+    try {
+      const left = f.api.setCamera(f.shot('left'));
+      const failure = expect(left).rejects.toThrow('Timeout shot capture setelah 40 ms');
+      const right = f.api.setCamera(f.shot('right'));
+      await vi.advanceTimersByTimeAsync(39);
+      const stale = f.pending.get(f.leftUrl)!;
+      expect(stale.signal.aborted).toBe(false);
+      expect(f.applySpec).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await failure;
+      expect(stale.signal.aborted).toBe(true);
+      f.pending.get('/other.png')!.resolve(new THREE.Texture());
+      await expect(right).resolves.toEqual({ targetPath: 'right', position: [4, 3, -20], visible: 1 });
+      const close = vi.fn();
+      stale.resolve(new THREE.Texture({ close }));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(f.applySpec).toHaveBeenCalledTimes(2);
+      expect(f.render).toHaveBeenCalledTimes(1);
+      expect(f.captureState).toHaveBeenCalledTimes(1);
+      expect(f.captureState.mock.results[0]?.value.targetPath).toBe('right');
+      expect(mesh(f.decals, 0).visible).toBe(false);
+      expect(mesh(f.decals, 1).visible).toBe(true);
+    } finally {
+      disposeScene(f.built.scene);
+      vi.useRealTimers();
+    }
   });
 
   it('ready mengikuti seleksi baru walau batch awal sukses', async () => {

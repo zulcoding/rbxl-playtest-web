@@ -258,11 +258,11 @@ export class ProxyRenderer {
     this.decals?.setLayers(layers);
   }
 
-  async whenDecalReady(): Promise<void> { await this.decals?.ready(this.camera); }
+  async whenDecalReady(signal?: AbortSignal): Promise<void> { await this.decals?.ready(this.camera, signal); }
 
   decalStats() { return this.decals?.stats() ?? { total: 0, visible: 0, textures: 0, warnings: 0, cachedTextures: 0, cachedBytes: 0 }; }
 
-  async whenWorldGuiReady(): Promise<void> { await this.worldGui?.ready(); }
+  async whenWorldGuiReady(signal?: AbortSignal): Promise<void> { await this.worldGui?.ready(signal); }
 
   worldGuiStats() { return this.worldGui?.stats() ?? { total: 0, visible: 0, textures: 0 }; }
 

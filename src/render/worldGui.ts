@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { waitForShot } from '../character/shotQueue';
 import type { BundleAsset, BundleInstance } from '../bundle/validateBundle';
 import { getEnumName, getVector3 } from './typed';
 import type { GuiNode, GuiValue, GuiWorldOverride } from '../luau/DataModel';
@@ -382,12 +383,13 @@ export class WorldGui {
   }
 
   /** Hanya sign eligible layer saat ini yang diraster/ditunggu. */
-  async ready(): Promise<void> {
+  async ready(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     const eligible = [...this.signs.values()]
       .filter((sign) => signInLayer(sign.node, this.layers) && sign.node.props.Enabled !== false);
     for (const sign of eligible) this.ensureTexture(sign);
     const keys = new Set(eligible.map((sign) => sign.key));
-    await Promise.all([...keys].map((key) => this.textures.get(key)?.ready));
+    await waitForShot(Promise.all([...keys].map((key) => this.textures.get(key)?.ready)), signal);
   }
 
   stats() { return { total: this.signs.size, visible: this.visible, textures: this.textures.size }; }
