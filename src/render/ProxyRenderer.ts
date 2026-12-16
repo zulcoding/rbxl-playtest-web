@@ -11,7 +11,7 @@ import { CharacterController, type CharacterInput } from '../character/controlle
 import { ThirdPersonCamera } from '../character/camera';
 import type { FreeCamSpec } from '../character/freecam';
 import { animateCharacter, buildAvatar, rigOf } from '../character/avatar';
-import { LIGHTING, ShadowRefreshPolicy, type SceneLighting } from './lighting';
+import { LIGHTING, ShadowRefreshPolicy, captureCameraDistance, captureFogRange, type CaptureFogMode, type SceneLighting } from './lighting';
 import type { SkyEnvironment } from './sky';
 import {
   createEnvironmentScene, PmremTargetHolder, releaseEnvironmentScene,
@@ -132,6 +132,17 @@ export class ProxyRenderer {
   private postPipeline: PostPipeline;
   /** Capture post=0: render langsung walau tier standard/desktop. */
   private postEnabled = true;
+  /** Fog capture per shot (ADR-0046); default on = fog bundle. */
+  private fogMode: CaptureFogMode = 'on';
+  private sceneCenter = new THREE.Vector3();
+  private lastFogRange: {
+    mode: CaptureFogMode; near: number; far: number;
+    baseNear: number; baseFar: number; cameraDistance: number;
+  } = {
+    mode: 'on', near: LIGHTING.fogNear,
+    far: LIGHTING.fogFar, baseNear: LIGHTING.fogNear,
+    baseFar: LIGHTING.fogFar, cameraDistance: 0,
+  };
   private lastAvatarPos = new THREE.Vector3(Infinity, Infinity, Infinity);
 
   constructor(private container: HTMLElement) {
@@ -274,6 +285,7 @@ export class ProxyRenderer {
     this.buildEnvironment();
 
     const center = built.bounds.getCenter(new THREE.Vector3());
+    this.sceneCenter.copy(center);
     const size = built.bounds.getSize(new THREE.Vector3());
     const radius = Math.max(size.x, size.y, size.z, 10);
     this.controls.target.copy(center);
@@ -628,6 +640,16 @@ export class ProxyRenderer {
   }
 
   get postIsEnabled(): boolean { return this.postEnabled; }
+
+  /** Capture fog (ADR-0046): eksplisit per shot, tidak bocor
+   *  antar-shot; gameplay selalu 'on' kecuali capture option. */
+  setFogMode(mode: CaptureFogMode): void {
+    this.fogMode = mode;
+  }
+
+  get fogState() {
+    return { ...this.lastFogRange, mode: this.fogMode };
+  }
 
   get shadowsEnabled(): boolean {
     return this.renderer.shadowMap.enabled;
@@ -1039,9 +1061,32 @@ export class ProxyRenderer {
     const post = this.scene.userData.postEffects as PostEffects | undefined;
     const config = lighting?.config;
     if (this.scene.fog && config) {
-      (this.scene.fog as THREE.Fog).color.copy(
+      const fog = this.scene.fog as THREE.Fog;
+      fog.color.copy(
         this.quality === 'low' || !this.postEnabled
           ? config.fogColor : config.skyHorizon);
+      // Fog capture (ADR-0046): rentang efektif dari fog dasar
+      // config + jarak kamera ke subjek (lookAt freecam, else
+      // pusat bounds). 'on' = dasar persis, tanpa drift gameplay.
+      // lookAt bisa dekat kamera walau peta jauh di bawahnya
+      // (arah pandang sama, panjang vektor beda): pakai jarak
+      // terbesar ke lookAt / pusat bounds supaya scale tidak
+      // bergantung panjang vektor lookAt mentah (Sol slice9).
+      const cameraDistance = captureCameraDistance(
+        [this.camera.position.x, this.camera.position.y,
+          this.camera.position.z],
+        this.freeCam ? this.freeCam.lookAt : null,
+        [this.sceneCenter.x, this.sceneCenter.y, this.sceneCenter.z],
+      );
+      const range = captureFogRange(
+        config.fogNear, config.fogFar, this.fogMode, cameraDistance);
+      fog.near = range.near;
+      fog.far = range.far;
+      this.lastFogRange = {
+        mode: this.fogMode, near: range.near, far: range.far,
+        baseNear: config.fogNear, baseFar: config.fogFar,
+        cameraDistance,
+      };
     }
     this.postPipeline.render(
       this.renderer, this.scene, this.camera,

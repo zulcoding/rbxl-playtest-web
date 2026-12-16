@@ -42,12 +42,52 @@ export interface Collider {
    *  untuk membedakan atap solid CanCollide=false (menghalangi)
    *  dari dekorasi transparan (tidak). */
   transparency?: number;
+  /** LocalTransparencyModifier 0..1 (default 0, Dot PR76 P2):
+   *  fade visual lokal client. Hanya eligibility occlusion
+   *  label/kamera yang membacanya (lewat effectiveTransparency);
+   *  fisika collider (box/CanCollide/CanTouch) tidak berubah —
+   *  dinding yang di-fade lokal tetap solid untuk avatar. */
+  localTransparencyModifier?: number;
+  /** Status visual lokal client terpisah dari fisika (Dot
+   *  PR76 loop2 P2): true bila salinan client part ini
+   *  di-Destroy / di-Parent keluar Workspace oleh script
+   *  lokal, walau part server masih ada. Hanya grid
+   *  occlusion label + kamera yang membacanya; controller
+   *  fisika mengabaikannya — box/CanCollide/CanTouch tetap
+   *  otoritas server, jadi dinding yang hilang visualnya
+   *  tetap solid untuk avatar. Absen/false = terlihat. */
+  clientVisualHidden?: boolean;
   /** True when the CFrame rotation is not axis-aligned (over-bounded). */
   rotated: boolean;
+  /** Kotak berorientasi persis part (ADR-0046): occlusion label
+   *  memakai ini, bukan AABB yang over-bounds papan rotated
+   *  bertumpuk (Banten). Absen di konstruksi tes lama = AABB. */
+  oriented?: { center: Vec3; size: Vec3; rotation: readonly number[] };
   /** P1: WedgePart / Part Shape=Wedge slope surface (yaw-only
    *  rotation); absent = plain AABB. Slope rises toward local +Z,
    *  matching the renderer wedge geometry. */
   wedge?: { center: Vec3; size: Vec3; rotation: readonly number[] };
+}
+
+/**
+ * Transparansi visual efektif collider: opacity renderer =
+ * (1-Transparency) * (1-LocalTransparencyModifier), jadi
+ * transparansi efektif = 1 - hasil kali itu. Nilai di luar
+ * 0..1 di-clamp seperti materialOpacity; NaN terbaca 0
+ * (opaque) supaya eligibility occlusion tidak diam-diam
+ * berubah oleh nilai rusak. Dipakai grid occlusion label
+ * (ADR-0046: >0 = tidak menulis depth = tidak memblokir)
+ * dan kamera (atap CanCollide=false yang di-fade lokal
+ * tidak menarik kamera).
+ */
+export function effectiveTransparency(
+  collider: Pick<Collider, 'transparency' | 'localTransparencyModifier'>,
+): number {
+  const clamp01 = (v: number): number =>
+    Number.isNaN(v) ? 0 : Math.min(1, Math.max(0, v));
+  const transparency = clamp01(collider.transparency ?? 0);
+  const modifier = clamp01(collider.localTransparencyModifier ?? 0);
+  return 1 - (1 - transparency) * (1 - modifier);
 }
 
 /** Slope steeper than this is a wall, not walkable ground (P1).
@@ -167,7 +207,10 @@ export function collidersFromBundle(bundle: PlaytestBundle): ColliderBuild {
       canTouch: getBoolean(inst, 'CanTouch') ?? true,
       canQuery: getBoolean(inst, 'CanQuery') ?? true,
       transparency: getNumber(inst, 'Transparency') ?? 0,
+      localTransparencyModifier:
+        getNumber(inst, 'LocalTransparencyModifier') ?? 0,
       rotated,
+      oriented: { center: position, size, rotation },
       ...(isWedge ? { wedge: { center: position, size, rotation } } : {}),
     });
   }
@@ -221,6 +264,108 @@ export function raycastAabb(origin: Vec3, dir: Vec3, box: Aabb, maxDist: number)
     if (tMin > tMax) return null;
   }
   return tMin;
+}
+
+/**
+ * Ray vs kotak berorientasi (OBB, ADR-0046): transformasi sinar ke
+ * ruang lokal part (local = R^T * world, konvensi rotasi row-major
+ * repo — sama dengan faceNormalWorld/wedgeSurfaceY), lalu slab
+ * terhadap half-extents Size/2. Rotasi ortonormal sehingga jarak t
+ * tidak berubah. Origin di dalam box = 0 seperti raycastAabb.
+ * Papan tipis rotated hanya memblokir di tempat papannya benar-benar
+ * berada, bukan di sudut AABB kosongnya (Banten bertumpuk).
+ */
+export function raycastObb(
+  origin: Vec3,
+  dir: Vec3,
+  oriented: NonNullable<Collider['oriented']>,
+  maxDist: number,
+): number | null {
+  const { o, d, half } = toOrientedLocal(origin, dir, oriented);
+  return raycastAabb(o, d, {
+    min: vec3(-half.x, -half.y, -half.z),
+    max: half,
+  }, maxDist);
+}
+
+function toOrientedLocal(
+  origin: Vec3,
+  dir: Vec3,
+  oriented: NonNullable<Collider['oriented']>,
+): { o: Vec3; d: Vec3; half: Vec3 } {
+  const r = oriented.rotation;
+  const rel = vec3(
+    origin.x - oriented.center.x,
+    origin.y - oriented.center.y,
+    origin.z - oriented.center.z,
+  );
+  // local_i = kolom i dari R dot v (R^T * v).
+  const toLocal = (v: Vec3): Vec3 => vec3(
+    (r[0] ?? 0) * v.x + (r[3] ?? 0) * v.y + (r[6] ?? 0) * v.z,
+    (r[1] ?? 0) * v.x + (r[4] ?? 0) * v.y + (r[7] ?? 0) * v.z,
+    (r[2] ?? 0) * v.x + (r[5] ?? 0) * v.y + (r[8] ?? 0) * v.z,
+  );
+  return {
+    o: toLocal(rel),
+    d: toLocal(dir),
+    half: vec3(
+      Math.abs(oriented.size.x) / 2,
+      Math.abs(oriented.size.y) / 2,
+      Math.abs(oriented.size.z) / 2,
+    ),
+  };
+}
+
+/**
+ * Ray vs prisma wedge persis (ADR-0046, review Sol): OBB wedge
+ * mencakup volume kosong di atas slope; sinar yang lewat di atas
+ * slope tidak boleh meng-occlude label. Solid lokal: di dalam
+ * OBB dan y <= hy * (z / hz) (slope naik ke +Z lokal, sama
+ * dengan wedgeSurfaceY/renderer). Interval OBB di-clip bidang
+ * slope; origin di dalam solid = 0.
+ */
+export function raycastWedge(
+  origin: Vec3,
+  dir: Vec3,
+  wedge: NonNullable<Collider['wedge']>,
+  maxDist: number,
+): number | null {
+  const { o, d, half } = toOrientedLocal(origin, dir, wedge);
+  if (half.z <= 0 || half.y <= 0) {
+    return raycastAabb(o, d, {
+      min: vec3(-half.x, -half.y, -half.z), max: half,
+    }, maxDist);
+  }
+  // Interval slab OBB tanpa clamp awal (enter bisa negatif).
+  let enter = -Infinity;
+  let exit = Infinity;
+  const axes = ['x', 'y', 'z'] as const;
+  for (const axis of axes) {
+    if (Math.abs(d[axis]) < 1e-9) {
+      if (o[axis] < -half[axis] || o[axis] > half[axis]) return null;
+      continue;
+    }
+    let t1 = (-half[axis] - o[axis]) / d[axis];
+    let t2 = (half[axis] - o[axis]) / d[axis];
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    enter = Math.max(enter, t1);
+    exit = Math.min(exit, t2);
+    if (enter > exit) return null;
+  }
+  // Bidang slope: y - (hy/hz) z <= 0.
+  const slope = half.y / half.z;
+  const f0 = o.y - slope * o.z;
+  const fd = d.y - slope * d.z;
+  if (Math.abs(fd) < 1e-12) {
+    if (f0 > 0) return null;
+  } else {
+    const t = -f0 / fd;
+    if (fd > 0) exit = Math.min(exit, t);
+    else enter = Math.max(enter, t);
+    if (enter > exit) return null;
+  }
+  if (exit < 0 || enter > maxDist) return null;
+  return Math.max(0, enter);
 }
 
 export function colliderBounds(colliders: readonly Collider[]): Aabb | null {

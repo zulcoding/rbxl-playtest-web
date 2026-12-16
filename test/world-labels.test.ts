@@ -136,11 +136,13 @@ describe('V8 world labels', () => {
     expect(selected.map((c) => c.id)).toEqual(['quest', 'near', 'dup1']);
   });
 
-  it('occlusion grid: dinding memblokir, adornee sendiri + non-collide tidak', () => {
+  it('occlusion grid: dinding memblokir, adornee sendiri + transparan tidak (ADR-0046 visual)', () => {
     const grid = new OcclusionGrid([
       collider('wall', [-5, 0, -1], [5, 10, 1]),
       collider('sign', [-1, 2, -11], [1, 4, -9]),
-      collider('ghost', [-5, 0, 4], [5, 10, 6], false),
+      // Transparan penuh: tidak memblokir walau di jalur sinar.
+      { ...collider('ghost', [-5, 0, 4], [5, 10, 6], false),
+        transparency: 1 },
     ]);
     // Kamera z=20 -> sign z=-10 melewati wall z=0: ter-occlude.
     expect(grid.isOccluded([0, 3, 20], [0, 3, -10], 'sign')).toBe(true);
@@ -232,8 +234,10 @@ describe('V8 world labels', () => {
     colliders[0] = collider('door', [-2, 0, -1], [2, 10, 1]);
     expect(cache.get(colliders)
       .isOccluded([0, 5, 20], [0, 5, -10])).toBe(true);
-    // Pintu dibuka lagi + CanCollide mati: bebas lagi.
-    colliders[0] = collider('door', [-2, 0, -1], [2, 10, 1], false);
+    // Pintu jadi transparan penuh: bebas lagi (opaque
+    // CanCollide=false tetap memblokir, ADR-0046).
+    colliders[0] = { ...collider('door', [-2, 0, -1], [2, 10, 1], false),
+      transparency: 1 };
     expect(cache.get(colliders)
       .isOccluded([0, 5, 20], [0, 5, -10])).toBe(false);
     // Collider hilang dari array: tidak memblokir dari kuburan.

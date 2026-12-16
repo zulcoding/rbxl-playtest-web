@@ -1,0 +1,1519 @@
+{
+ "schemaVersion": 1,
+ "meta": {
+  "gameName": "AerialBantenFixture",
+  "exportedAt": "2026-12-17T00:00:00Z",
+  "exporterVersion": "fixture"
+ },
+ "instances": [
+  {
+   "id": "game",
+   "className": "DataModel",
+   "name": "game",
+   "parentId": null,
+   "properties": {}
+  },
+  {
+   "id": "game/workspace",
+   "className": "Workspace",
+   "name": "Workspace",
+   "parentId": "game",
+   "properties": {}
+  },
+  {
+   "id": "game/lighting",
+   "className": "Lighting",
+   "name": "Lighting",
+   "parentId": "game",
+   "properties": {
+    "ClockTime": 14.5,
+    "Brightness": 3,
+    "GlobalShadows": true
+   }
+  },
+  {
+   "id": "game/workspace/baseplate",
+   "className": "Part",
+   "name": "Baseplate",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       0,
+       -1,
+       0
+      ],
+      "rotation": [
+       1.0,
+       0,
+       0.0,
+       0,
+       1,
+       0,
+       -0.0,
+       0,
+       1.0
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      900,
+      2,
+      900
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.35,
+      0.55,
+      0.3
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false
+   }
+  },
+  {
+   "id": "game/workspace/spawn",
+   "className": "SpawnLocation",
+   "name": "SpawnLocation",
+   "parentId": "game/workspace",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       0,
+       0.5,
+       140
+      ],
+      "rotation": [
+       1.0,
+       0,
+       0.0,
+       0,
+       1,
+       0,
+       -0.0,
+       0,
+       1.0
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      10,
+      1,
+      10
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.6,
+      0.6,
+      0.65
+     ]
+    },
+    "Anchored": true,
+    "Neutral": true
+   }
+  },
+  {
+   "id": "game/workspace/anjunganbanten",
+   "className": "Model",
+   "name": "AnjunganBanten",
+   "parentId": "game/workspace",
+   "properties": {}
+  },
+  {
+   "id": "game/workspace/anjunganbanten/tiangkiri",
+   "className": "Part",
+   "name": "TiangPapanBanten",
+   "parentId": "game/workspace/anjunganbanten",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       -15,
+       6.5,
+       -10.5
+      ],
+      "rotation": [
+       0.8191520442889918,
+       0,
+       0.573576436351046,
+       0,
+       1,
+       0,
+       -0.573576436351046,
+       0,
+       0.8191520442889918
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      2.4,
+      13,
+      2.4
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.55,
+      0.53,
+      0.5
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false
+   }
+  },
+  {
+   "id": "game/workspace/anjunganbanten/tiangkanan",
+   "className": "Part",
+   "name": "TiangPapanBanten2",
+   "parentId": "game/workspace/anjunganbanten",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       15,
+       6.5,
+       10.5
+      ],
+      "rotation": [
+       0.8191520442889918,
+       0,
+       0.573576436351046,
+       0,
+       1,
+       0,
+       -0.573576436351046,
+       0,
+       0.8191520442889918
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      2.4,
+      13,
+      2.4
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.55,
+      0.53,
+      0.5
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false
+   }
+  },
+  {
+   "id": "game/workspace/anjunganbanten/papangerbangbanten",
+   "className": "Part",
+   "name": "PapanGerbangBanten",
+   "parentId": "game/workspace/anjunganbanten",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       0,
+       11,
+       0
+      ],
+      "rotation": [
+       0.8191520442889918,
+       0,
+       0.573576436351046,
+       0,
+       1,
+       0,
+       -0.573576436351046,
+       0,
+       0.8191520442889918
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      32,
+      4.2,
+      0.6
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.25,
+      0.18,
+      0.12
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false,
+    "CanCollide": false
+   }
+  },
+  {
+   "id": "game/workspace/anjunganbanten/papangerbangbanten/surfacegui",
+   "className": "SurfaceGui",
+   "name": "SurfaceGui",
+   "parentId": "game/workspace/anjunganbanten/papangerbangbanten",
+   "properties": {
+    "Face": {
+     "$type": "Enum",
+     "value": {
+      "enum": "NormalId",
+      "name": "Back"
+     }
+    },
+    "MaxDistance": 140,
+    "CanvasSize": {
+     "$type": "Vector2",
+     "value": [
+      800,
+      105
+     ]
+    }
+   }
+  },
+  {
+   "id": "game/workspace/anjunganbanten/papangerbangbanten/surfacegui/textlabel",
+   "className": "TextLabel",
+   "name": "TextLabel",
+   "parentId": "game/workspace/anjunganbanten/papangerbangbanten/surfacegui",
+   "properties": {
+    "Text": "BANTEN",
+    "TextScaled": true,
+    "Size": {
+     "$type": "UDim2",
+     "value": [
+      1,
+      0,
+      1,
+      0
+     ]
+    },
+    "BackgroundColor3": {
+     "$type": "Color3",
+     "value": [
+      0.12,
+      0.1,
+      0.08
+     ]
+    },
+    "BackgroundTransparency": 0,
+    "TextColor3": {
+     "$type": "Color3",
+     "value": [
+      1,
+      0.85,
+      0.3
+     ]
+    }
+   }
+  },
+  {
+   "id": "game/workspace/anjunganbanten/papanbanten",
+   "className": "Part",
+   "name": "PapanBanten",
+   "parentId": "game/workspace/anjunganbanten",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       -12.778431880210768,
+       11,
+       11.389103506545768
+      ],
+      "rotation": [
+       0.8191520442889918,
+       0,
+       0.573576436351046,
+       0,
+       1,
+       0,
+       -0.573576436351046,
+       0,
+       0.8191520442889918
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      32,
+      4.2,
+      0.6
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.4,
+      0.3,
+      0.2
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false,
+    "CanCollide": false
+   }
+  },
+  {
+   "id": "game/workspace/anjunganbanten/papanbanten/surfacegui",
+   "className": "SurfaceGui",
+   "name": "SurfaceGui",
+   "parentId": "game/workspace/anjunganbanten/papanbanten",
+   "properties": {
+    "Face": {
+     "$type": "Enum",
+     "value": {
+      "enum": "NormalId",
+      "name": "Back"
+     }
+    },
+    "MaxDistance": 140,
+    "CanvasSize": {
+     "$type": "Vector2",
+     "value": [
+      800,
+      105
+     ]
+    }
+   }
+  },
+  {
+   "id": "game/workspace/anjunganbanten/papanbanten/surfacegui/textlabel",
+   "className": "TextLabel",
+   "name": "TextLabel",
+   "parentId": "game/workspace/anjunganbanten/papanbanten/surfacegui",
+   "properties": {
+    "Text": "GERBANG BANTEN",
+    "TextScaled": true,
+    "Size": {
+     "$type": "UDim2",
+     "value": [
+      1,
+      0,
+      1,
+      0
+     ]
+    },
+    "BackgroundColor3": {
+     "$type": "Color3",
+     "value": [
+      0.12,
+      0.1,
+      0.08
+     ]
+    },
+    "BackgroundTransparency": 0,
+    "TextColor3": {
+     "$type": "Color3",
+     "value": [
+      1,
+      0.85,
+      0.3
+     ]
+    }
+   }
+  },
+  {
+   "id": "game/workspace/anjunganbanten/pad",
+   "className": "Part",
+   "name": "PadBanten",
+   "parentId": "game/workspace/anjunganbanten",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       0,
+       1,
+       30
+      ],
+      "rotation": [
+       1.0,
+       0,
+       0.0,
+       0,
+       1,
+       0,
+       -0.0,
+       0,
+       1.0
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      8,
+      2,
+      8
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.7,
+      0.6,
+      0.4
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false,
+    "CanCollide": false
+   }
+  },
+  {
+   "id": "game/workspace/anjunganbanten/pad/billboardgui",
+   "className": "BillboardGui",
+   "name": "BillboardGui",
+   "parentId": "game/workspace/anjunganbanten/pad",
+   "properties": {
+    "Size": {
+     "$type": "UDim2",
+     "value": [
+      7,
+      0,
+      1.8,
+      0
+     ]
+    },
+    "MaxDistance": 0,
+    "AlwaysOnTop": true,
+    "StudsOffset": {
+     "$type": "Vector3",
+     "value": [
+      0,
+      6,
+      0
+     ]
+    }
+   }
+  },
+  {
+   "id": "game/workspace/anjunganbanten/pad/billboardgui/textlabel",
+   "className": "TextLabel",
+   "name": "TextLabel",
+   "parentId": "game/workspace/anjunganbanten/pad/billboardgui",
+   "properties": {
+    "Text": "ANJUNGAN BANTEN",
+    "TextScaled": true,
+    "Size": {
+     "$type": "UDim2",
+     "value": [
+      1,
+      0,
+      1,
+      0
+     ]
+    },
+    "BackgroundColor3": {
+     "$type": "Color3",
+     "value": [
+      0.1,
+      0.15,
+      0.25
+     ]
+    },
+    "BackgroundTransparency": 0.15,
+    "TextColor3": {
+     "$type": "Color3",
+     "value": [
+      1,
+      1,
+      1
+     ]
+    }
+   }
+  },
+  {
+   "id": "game/workspace/anjunganbali",
+   "className": "Model",
+   "name": "AnjunganBali",
+   "parentId": "game/workspace",
+   "properties": {}
+  },
+  {
+   "id": "game/workspace/anjunganbali/papan",
+   "className": "Part",
+   "name": "PapanBali",
+   "parentId": "game/workspace/anjunganbali",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       -260,
+       11,
+       -180
+      ],
+      "rotation": [
+       0.9396926207859084,
+       0,
+       0.3420201433256687,
+       0,
+       1,
+       0,
+       -0.3420201433256687,
+       0,
+       0.9396926207859084
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      30,
+      4.2,
+      0.6
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.25,
+      0.18,
+      0.12
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false,
+    "CanCollide": false
+   }
+  },
+  {
+   "id": "game/workspace/anjunganbali/papan/surfacegui",
+   "className": "SurfaceGui",
+   "name": "SurfaceGui",
+   "parentId": "game/workspace/anjunganbali/papan",
+   "properties": {
+    "Face": {
+     "$type": "Enum",
+     "value": {
+      "enum": "NormalId",
+      "name": "Back"
+     }
+    },
+    "MaxDistance": 140,
+    "CanvasSize": {
+     "$type": "Vector2",
+     "value": [
+      800,
+      105
+     ]
+    }
+   }
+  },
+  {
+   "id": "game/workspace/anjunganbali/papan/surfacegui/textlabel",
+   "className": "TextLabel",
+   "name": "TextLabel",
+   "parentId": "game/workspace/anjunganbali/papan/surfacegui",
+   "properties": {
+    "Text": "BALI",
+    "TextScaled": true,
+    "Size": {
+     "$type": "UDim2",
+     "value": [
+      1,
+      0,
+      1,
+      0
+     ]
+    },
+    "BackgroundColor3": {
+     "$type": "Color3",
+     "value": [
+      0.12,
+      0.1,
+      0.08
+     ]
+    },
+    "BackgroundTransparency": 0,
+    "TextColor3": {
+     "$type": "Color3",
+     "value": [
+      1,
+      0.85,
+      0.3
+     ]
+    }
+   }
+  },
+  {
+   "id": "game/workspace/anjunganbali/gedung",
+   "className": "Part",
+   "name": "Gedung",
+   "parentId": "game/workspace/anjunganbali",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       -260,
+       9,
+       -215
+      ],
+      "rotation": [
+       0.9396926207859084,
+       0,
+       0.3420201433256687,
+       0,
+       1,
+       0,
+       -0.3420201433256687,
+       0,
+       0.9396926207859084
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      46,
+      18,
+      30
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.75,
+      0.35,
+      0.2
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false
+   }
+  },
+  {
+   "id": "game/workspace/anjunganbali/plaza",
+   "className": "Part",
+   "name": "Plaza",
+   "parentId": "game/workspace/anjunganbali",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       -260,
+       0.25,
+       -162
+      ],
+      "rotation": [
+       0.9396926207859084,
+       0,
+       0.3420201433256687,
+       0,
+       1,
+       0,
+       -0.3420201433256687,
+       0,
+       0.9396926207859084
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      70,
+      0.5,
+      46
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.75,
+      0.72,
+      0.65
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false,
+    "CanCollide": false
+   }
+  },
+  {
+   "id": "game/workspace/anjunganjawabarat",
+   "className": "Model",
+   "name": "AnjunganJawaBarat",
+   "parentId": "game/workspace",
+   "properties": {}
+  },
+  {
+   "id": "game/workspace/anjunganjawabarat/papan",
+   "className": "Part",
+   "name": "PapanJawaBarat",
+   "parentId": "game/workspace/anjunganjawabarat",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       260,
+       11,
+       -160
+      ],
+      "rotation": [
+       0.9659258262890683,
+       0,
+       -0.25881904510252074,
+       0,
+       1,
+       0,
+       0.25881904510252074,
+       0,
+       0.9659258262890683
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      30,
+      4.2,
+      0.6
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.25,
+      0.18,
+      0.12
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false,
+    "CanCollide": false
+   }
+  },
+  {
+   "id": "game/workspace/anjunganjawabarat/papan/surfacegui",
+   "className": "SurfaceGui",
+   "name": "SurfaceGui",
+   "parentId": "game/workspace/anjunganjawabarat/papan",
+   "properties": {
+    "Face": {
+     "$type": "Enum",
+     "value": {
+      "enum": "NormalId",
+      "name": "Back"
+     }
+    },
+    "MaxDistance": 140,
+    "CanvasSize": {
+     "$type": "Vector2",
+     "value": [
+      800,
+      105
+     ]
+    }
+   }
+  },
+  {
+   "id": "game/workspace/anjunganjawabarat/papan/surfacegui/textlabel",
+   "className": "TextLabel",
+   "name": "TextLabel",
+   "parentId": "game/workspace/anjunganjawabarat/papan/surfacegui",
+   "properties": {
+    "Text": "JAWA BARAT",
+    "TextScaled": true,
+    "Size": {
+     "$type": "UDim2",
+     "value": [
+      1,
+      0,
+      1,
+      0
+     ]
+    },
+    "BackgroundColor3": {
+     "$type": "Color3",
+     "value": [
+      0.12,
+      0.1,
+      0.08
+     ]
+    },
+    "BackgroundTransparency": 0,
+    "TextColor3": {
+     "$type": "Color3",
+     "value": [
+      1,
+      0.85,
+      0.3
+     ]
+    }
+   }
+  },
+  {
+   "id": "game/workspace/anjunganjawabarat/gedung",
+   "className": "Part",
+   "name": "Gedung",
+   "parentId": "game/workspace/anjunganjawabarat",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       260,
+       9,
+       -195
+      ],
+      "rotation": [
+       0.9659258262890683,
+       0,
+       -0.25881904510252074,
+       0,
+       1,
+       0,
+       0.25881904510252074,
+       0,
+       0.9659258262890683
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      46,
+      18,
+      30
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.2,
+      0.45,
+      0.7
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false
+   }
+  },
+  {
+   "id": "game/workspace/anjunganjawabarat/plaza",
+   "className": "Part",
+   "name": "Plaza",
+   "parentId": "game/workspace/anjunganjawabarat",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       260,
+       0.25,
+       -142
+      ],
+      "rotation": [
+       0.9659258262890683,
+       0,
+       -0.25881904510252074,
+       0,
+       1,
+       0,
+       0.25881904510252074,
+       0,
+       0.9659258262890683
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      70,
+      0.5,
+      46
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.75,
+      0.72,
+      0.65
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false,
+    "CanCollide": false
+   }
+  },
+  {
+   "id": "game/workspace/anjunganriau",
+   "className": "Model",
+   "name": "AnjunganRiau",
+   "parentId": "game/workspace",
+   "properties": {}
+  },
+  {
+   "id": "game/workspace/anjunganriau/papan",
+   "className": "Part",
+   "name": "PapanRiau",
+   "parentId": "game/workspace/anjunganriau",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       -240,
+       11,
+       220
+      ],
+      "rotation": [
+       0.984807753012208,
+       0,
+       0.17364817766693033,
+       0,
+       1,
+       0,
+       -0.17364817766693033,
+       0,
+       0.984807753012208
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      30,
+      4.2,
+      0.6
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.25,
+      0.18,
+      0.12
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false,
+    "CanCollide": false
+   }
+  },
+  {
+   "id": "game/workspace/anjunganriau/papan/surfacegui",
+   "className": "SurfaceGui",
+   "name": "SurfaceGui",
+   "parentId": "game/workspace/anjunganriau/papan",
+   "properties": {
+    "Face": {
+     "$type": "Enum",
+     "value": {
+      "enum": "NormalId",
+      "name": "Back"
+     }
+    },
+    "MaxDistance": 140,
+    "CanvasSize": {
+     "$type": "Vector2",
+     "value": [
+      800,
+      105
+     ]
+    }
+   }
+  },
+  {
+   "id": "game/workspace/anjunganriau/papan/surfacegui/textlabel",
+   "className": "TextLabel",
+   "name": "TextLabel",
+   "parentId": "game/workspace/anjunganriau/papan/surfacegui",
+   "properties": {
+    "Text": "RIAU",
+    "TextScaled": true,
+    "Size": {
+     "$type": "UDim2",
+     "value": [
+      1,
+      0,
+      1,
+      0
+     ]
+    },
+    "BackgroundColor3": {
+     "$type": "Color3",
+     "value": [
+      0.12,
+      0.1,
+      0.08
+     ]
+    },
+    "BackgroundTransparency": 0,
+    "TextColor3": {
+     "$type": "Color3",
+     "value": [
+      1,
+      0.85,
+      0.3
+     ]
+    }
+   }
+  },
+  {
+   "id": "game/workspace/anjunganriau/gedung",
+   "className": "Part",
+   "name": "Gedung",
+   "parentId": "game/workspace/anjunganriau",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       -240,
+       9,
+       185
+      ],
+      "rotation": [
+       0.984807753012208,
+       0,
+       0.17364817766693033,
+       0,
+       1,
+       0,
+       -0.17364817766693033,
+       0,
+       0.984807753012208
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      46,
+      18,
+      30
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.25,
+      0.65,
+      0.4
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false
+   }
+  },
+  {
+   "id": "game/workspace/anjunganriau/plaza",
+   "className": "Part",
+   "name": "Plaza",
+   "parentId": "game/workspace/anjunganriau",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       -240,
+       0.25,
+       238
+      ],
+      "rotation": [
+       0.984807753012208,
+       0,
+       0.17364817766693033,
+       0,
+       1,
+       0,
+       -0.17364817766693033,
+       0,
+       0.984807753012208
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      70,
+      0.5,
+      46
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.75,
+      0.72,
+      0.65
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false,
+    "CanCollide": false
+   }
+  },
+  {
+   "id": "game/workspace/anjungansulawesi",
+   "className": "Model",
+   "name": "AnjunganSulawesi",
+   "parentId": "game/workspace",
+   "properties": {}
+  },
+  {
+   "id": "game/workspace/anjungansulawesi/papan",
+   "className": "Part",
+   "name": "PapanSulawesi",
+   "parentId": "game/workspace/anjungansulawesi",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       250,
+       11,
+       230
+      ],
+      "rotation": [
+       0.9063077870366499,
+       0,
+       -0.42261826174069944,
+       0,
+       1,
+       0,
+       0.42261826174069944,
+       0,
+       0.9063077870366499
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      30,
+      4.2,
+      0.6
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.25,
+      0.18,
+      0.12
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false,
+    "CanCollide": false
+   }
+  },
+  {
+   "id": "game/workspace/anjungansulawesi/papan/surfacegui",
+   "className": "SurfaceGui",
+   "name": "SurfaceGui",
+   "parentId": "game/workspace/anjungansulawesi/papan",
+   "properties": {
+    "Face": {
+     "$type": "Enum",
+     "value": {
+      "enum": "NormalId",
+      "name": "Back"
+     }
+    },
+    "MaxDistance": 140,
+    "CanvasSize": {
+     "$type": "Vector2",
+     "value": [
+      800,
+      105
+     ]
+    }
+   }
+  },
+  {
+   "id": "game/workspace/anjungansulawesi/papan/surfacegui/textlabel",
+   "className": "TextLabel",
+   "name": "TextLabel",
+   "parentId": "game/workspace/anjungansulawesi/papan/surfacegui",
+   "properties": {
+    "Text": "SULAWESI",
+    "TextScaled": true,
+    "Size": {
+     "$type": "UDim2",
+     "value": [
+      1,
+      0,
+      1,
+      0
+     ]
+    },
+    "BackgroundColor3": {
+     "$type": "Color3",
+     "value": [
+      0.12,
+      0.1,
+      0.08
+     ]
+    },
+    "BackgroundTransparency": 0,
+    "TextColor3": {
+     "$type": "Color3",
+     "value": [
+      1,
+      0.85,
+      0.3
+     ]
+    }
+   }
+  },
+  {
+   "id": "game/workspace/anjungansulawesi/gedung",
+   "className": "Part",
+   "name": "Gedung",
+   "parentId": "game/workspace/anjungansulawesi",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       250,
+       9,
+       195
+      ],
+      "rotation": [
+       0.9063077870366499,
+       0,
+       -0.42261826174069944,
+       0,
+       1,
+       0,
+       0.42261826174069944,
+       0,
+       0.9063077870366499
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      46,
+      18,
+      30
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.7,
+      0.55,
+      0.2
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false
+   }
+  },
+  {
+   "id": "game/workspace/anjungansulawesi/plaza",
+   "className": "Part",
+   "name": "Plaza",
+   "parentId": "game/workspace/anjungansulawesi",
+   "properties": {
+    "CFrame": {
+     "$type": "CFrame",
+     "value": {
+      "position": [
+       250,
+       0.25,
+       248
+      ],
+      "rotation": [
+       0.9063077870366499,
+       0,
+       -0.42261826174069944,
+       0,
+       1,
+       0,
+       0.42261826174069944,
+       0,
+       0.9063077870366499
+      ]
+     }
+    },
+    "Size": {
+     "$type": "Vector3",
+     "value": [
+      70,
+      0.5,
+      46
+     ]
+    },
+    "Color": {
+     "$type": "Color3",
+     "value": [
+      0.75,
+      0.72,
+      0.65
+     ]
+    },
+    "Material": {
+     "$type": "Enum",
+     "value": {
+      "enum": "Material",
+      "name": "SmoothPlastic"
+     }
+    },
+    "Anchored": true,
+    "CastShadow": false,
+    "CanCollide": false
+   }
+  }
+ ],
+ "scripts": [],
+ "assets": []
+}

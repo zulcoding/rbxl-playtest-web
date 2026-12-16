@@ -1880,7 +1880,12 @@ local runLocalScriptsIn -- forward T09, diisi runner script
 local DIRTY_KEYS = {
 	CFrame = true, Position = true, Size = true, Color = true,
 	Transparency = true, LocalTransparencyModifier = true,
-	CanCollide = true, CanTouch = true,
+	-- CanQuery ikut dirty (Dot PR76 P2): toggle CanQuery saja
+	-- tanpa CFrame harus sampai ke bridge, kalau tidak grid
+	-- occlusion label + kamera memakai nilai basi selamanya
+	-- (props drain sudah membawa CanQuery, tapi markDirty
+	-- memfilternya di sini).
+	CanCollide = true, CanTouch = true, CanQuery = true,
 	WalkSpeed = true, JumpHeight = true, Health = true, RigType = true,
 	-- PointLight runtime (V11 fix Dot PR49): host registry lampu
 	-- mengikuti create/update/reparent/destroy dari dirty queue.
@@ -5400,6 +5405,32 @@ local function partInWorkspace(record)
 end
 
 local function guiSnapshotJson()
+	-- ADR-0046: rantai ancestor adornee untuk
+	-- occlusion label DOM: part struktur milik sign sendiri (beton
+	-- gerbang Banten yang mengelilingi papan) tidak boleh
+	-- meng-occlude labelnya. Cycle-safe, dedupe, urutan walk ke atas.
+	-- Di dalam fungsi: chunk bootstrap dekat limit 200 local.
+	local function ancestorIdsOf(record, adornee)
+		local ids, seen = {}, {}
+		local function walk(start)
+			local cursor, guard = start, 0
+			while cursor ~= nil and guard < 128 do
+				guard += 1
+				if cursor.id ~= nil and not seen[cursor.id] then
+					seen[cursor.id] = true
+					table.insert(ids, cursor.id)
+				end
+				cursor = cursor.parent
+			end
+		end
+		-- Hanya rantai adornee: parent GUI bukan ancestor adornee
+		-- eksplisit tidak boleh ikut ter-exclude (dinding tempat
+		-- BillboardGui di-parent tetap menghalangi label Adornee
+		-- di belakangnya, review Sol slice9).
+		walk(adornee ~= nil and adornee.parent or nil)
+		return jsonArray(ids)
+	end
+
 	local screen = {}
 	for _, child in playerGuiRecord.children do
 		if child.className == "ScreenGui" and not child.destroyed then
@@ -5419,6 +5450,7 @@ local function guiSnapshotJson()
 				node.adorneeSize = jsonArray({ size.x, size.y, size.z })
 				node.adorneeRotation = jsonArray(table.clone(cf.r))
 				node.adorneeInWorkspace = partInWorkspace(adornee)
+				node.adorneeAncestorIds = ancestorIdsOf(record, adornee)
 				table.insert(world, node)
 			end
 		end
@@ -6103,6 +6135,7 @@ local function drainDirtyJson()
 					record, "LocalTransparencyModifier")
 				props.CanCollide = getPropertyValue(record, "CanCollide")
 				props.CanTouch = getPropertyValue(record, "CanTouch")
+				props.CanQuery = getPropertyValue(record, "CanQuery")
 			elseif record.className == "Humanoid" then
 				props.WalkSpeed = getPropertyValue(record, "WalkSpeed")
 				props.JumpHeight = getPropertyValue(record, "JumpHeight")

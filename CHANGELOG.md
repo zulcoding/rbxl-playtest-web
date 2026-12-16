@@ -5,7 +5,73 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Teardown server saat visual client hidden (Dot PR76 loop3,
+  89/100, P2): filter renderer untuk part yang salinan
+  client-nya di-Destroy / di-Parent keluar Workspace lokal
+  kini hanya menahan resurrection update (entry server hidup
+  in-Workspace: gerak/reparent-di-dalam). Teardown otoritatif
+  server (`Destroy()` / Parent keluar Workspace) diteruskan
+  ke renderer, jadi proxy + slot instanced/merged part yang
+  sudah mati benar-benar dibongkar/diputus, bukan tertinggal
+  sebagai handle basi yang visual lamanya bisa bangkit.
+  `Destroy()` server juga membersihkan generasi status
+  hidden-nya, jadi part baru berikutnya tidak tertekan status
+  generasi lama; collider dicabut dan label tetap suppressed
+  sampai reappearance sah. Regresi: parent-out lokal ->
+  gerak server terfilter -> server Destroy -> proxy/slot/
+  collider bersih -> Parent-back replica lama tidak
+  menghidupkan visual -> part baru server tampil segar.
+- Lifecycle visual client (Dot PR76 loop2, 89/100, P2):
+  salinan client part yang di-`Destroy()` / di-Parent keluar
+  Workspace oleh script lokal kini dicatat sebagai status
+  visual terpisah (`clientVisualHidden`) — grid occlusion
+  label + kamera tidak lagi terhalang dinding yang visualnya
+  sudah hilang, dan entry server berikutnya (gerak CFrame /
+  reparent di dalam Workspace / remove+create ter-coalesce
+  satu flush) tidak menghidupkan lagi proxy renderer-nya.
+  Collider fisik otoritas server dipertahankan persis
+  (box/CanCollide/CanTouch; avatar tetap terblokir), dan
+  hanya reappearance sah yang me-reset status: Parent client
+  kembali ke Workspace, atau transisi server keluar->masuk
+  Workspace di flush terpisah (remove+create replikasi,
+  termasuk reset override label destroyed). Renderer juga
+  menyembunyikan/menampilkan lagi proxy + slot
+  instanced/merged saat Parent keluar/masuk Workspace.
+- Occlusion label: `CanQuery` masuk dirty queue Luau (toggle
+  `CanQuery` saja tanpa CFrame kini sampai ke bridge/grid;
+  sebelumnya terfilter `DIRTY_KEYS` dan eligibility occlusion
+  basi selamanya), dan eligibility occluder memakai
+  transparansi efektif `Transparency` +
+  `LocalTransparencyModifier` — dinding yang di-fade lokal
+  client tidak lagi meng-occlude label normal
+  (non-AlwaysOnTop) dan atap `CanCollide=false` yang di-fade
+  tidak menarik kamera, tanpa mengubah collider fisik
+  (box/CanCollide/CanTouch tetap otoritas server; merge bridge
+  per-property supaya gerak CFrame server tidak menimpa
+  fade/CanQuery lokal). Fix Dot PR76 (88/100, 2 P2, ADR-0046).
+
 ### Added
+
+- Occlusion label Banten + capture aerial (ADR-0046): occlusion
+  Billboard/SurfaceGui DOM memakai OBB persis part (bukan AABB
+  papan rotated bertumpuk yang membuat papan gerbang Banten
+  `visible=0`), eligibility occluder visual (opaque
+  `CanCollide=false` memblokir seperti depth buffer;
+  transparan efektif >0/`CanQuery=false` tidak — perubahan semantik sadar
+  dari V8), dan adornee + ancestor sendiri diabaikan
+  (`adorneeAncestorIds` dari snapshot Luau). Sign 3D memakai
+  polygonOffset anti z-fight papan bertumpuk. Capture per shot
+  deterministik (URL + MCP): `fog=on|off|scale` (scale diskala
+  jarak kamera, aerial full-map tidak blank di fogFar 950),
+  preset `aerial` (hud/prompts/avatar off, billboards on, fog
+  scale, overlay on; override eksplisit menang), dan label
+  overlay nama sign dunia (bypass MaxDistance/backface/
+  occlusion, declutter deterministik cap 64) dengan state
+  `fogRange`/`aerialLabels`. Fixture regresi
+  `aerial-banten-bundle.json` + bukti piksel/benchmark
+  SwiftShader `npm run proof:aerial-occlusion`.
 
 - Rig R15 prosedural 15 part bersendi (Waist/Neck/Shoulder/Elbow/
   Wrist/Hip/Knee/Ankle, 180 segitiga, tinggi 5 stud) dengan pose

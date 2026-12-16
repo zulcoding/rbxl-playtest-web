@@ -8,7 +8,8 @@ import {
 import {
   OcclusionGridCache, billboardMetrics, distanceFade,
   faceNormalWorld, hasWorldContent, isBackface,
-  selectWorldLabels, surfaceMetrics, worldVisualIdentity,
+  selectAerialLabels, selectWorldLabels, surfaceMetrics,
+  worldContentText, worldVisualIdentity,
   type LabelMetrics, type OcclusionGrid,
 } from './worldLabels';
 import type { Collider } from '../character/aabb';
@@ -368,6 +369,18 @@ export class DomHud {
   private labelGuiAncestors: ReadonlySet<string> | undefined;
   private lastPlacedLabels: PlacedLabel[] = [];
   private lastWorldTotal = 0;
+  /** Overlay nama aerial (ADR-0046): chip DOM terpisah dari
+   *  label dunia authored; entries dari snapshot world walau
+   *  renderer 3D yang menggambar sign-nya. */
+  private aerialEnabled = false;
+  private aerialEntries: GuiNode[] = [];
+  private aerialOverrides: ReadonlyMap<string, GuiWorldOverride> =
+    new Map();
+  private readonly aerialElements = new Map<string, HTMLElement>();
+  private lastAerialLabels: Array<{
+    id: string; text: string; x: number; y: number;
+  }> = [];
+  private lastAerialTotal = 0;
 
   constructor(
     container: HTMLElement,
@@ -503,6 +516,103 @@ export class DomHud {
       overlaps,
       labels: this.lastPlacedLabels.map((l) => ({ ...l })),
     };
+  }
+
+  setAerialLabelsEnabled(enabled: boolean): void {
+    this.aerialEnabled = enabled;
+    if (!enabled) {
+      for (const el of this.aerialElements.values()) {
+        el.style.display = 'none';
+      }
+      this.lastAerialLabels = [];
+      this.root.dataset.aerialLabelsVisible = '0';
+    }
+  }
+
+  setAerialEntries(
+    nodes: readonly GuiNode[],
+    overrides: ReadonlyMap<string, GuiWorldOverride> = new Map(),
+  ): void {
+    this.aerialEntries = [...nodes];
+    this.aerialOverrides = overrides;
+  }
+
+  aerialReport(): {
+    enabled: boolean; total: number; visible: number;
+    labels: Array<{ id: string; text: string; x: number; y: number }>;
+  } {
+    return {
+      enabled: this.aerialEnabled,
+      total: this.lastAerialTotal,
+      visible: this.lastAerialLabels.length,
+      labels: this.lastAerialLabels.map((l) => ({ ...l })),
+    };
+  }
+
+  /**
+   * Chip nama aerial (ADR-0046): proyeksi anchor adornee tiap
+   * sign dunia, bypass MaxDistance/backface/occlusion, seleksi
+   * deterministik selectAerialLabels. Teks selalu textContent.
+   */
+  updateAerial(
+    camera: THREE.PerspectiveCamera,
+    viewport: HudViewport,
+  ): void {
+    this.lastAerialTotal = this.aerialEntries.length;
+    if (!this.aerialEnabled) {
+      this.lastAerialLabels = [];
+      this.root.dataset.aerialLabelsVisible = '0';
+      this.root.dataset.aerialLabelsTotal = String(this.lastAerialTotal);
+      return;
+    }
+    const candidates = [];
+    for (const node of this.aerialEntries) {
+      if (!bool(node.props.Enabled, true)) continue;
+      const override = node.adorneeId
+        ? this.aerialOverrides.get(node.adorneeId) : undefined;
+      if (override?.destroyed || override?.inWorkspace === false ||
+          (!override && node.adorneeInWorkspace === false)) continue;
+      const position = override?.position ?? node.adorneePosition;
+      if (!position) continue;
+      const text = worldContentText(node)
+        .split('\n').map((line) => line.trim())
+        .find((line) => line !== '') ?? node.name;
+      if (!text.trim()) continue;
+      const projected = projectWorldPoint(camera, position, viewport);
+      if (projected.behind) continue;
+      candidates.push({
+        id: node.id, text: text.trim(),
+        x: projected.x, y: projected.y,
+      });
+    }
+    const selected = selectAerialLabels(candidates, viewport);
+    this.lastAerialLabels = selected;
+    const selectedIds = new Set(selected.map((l) => l.id));
+    for (const [id, el] of this.aerialElements) {
+      if (!selectedIds.has(id)) el.style.display = 'none';
+    }
+    for (const label of selected) {
+      let el = this.aerialElements.get(label.id);
+      if (!el) {
+        el = document.createElement('div');
+        el.dataset.aerialLabel = label.id;
+        Object.assign(el.style, {
+          position: 'absolute', pointerEvents: 'none',
+          transform: 'translate(-50%,-100%)', zIndex: '950',
+          background: 'rgba(10,18,28,0.82)', color: '#fff',
+          font: '600 12px sans-serif', padding: '2px 7px',
+          borderRadius: '4px', whiteSpace: 'nowrap',
+        });
+        this.aerialElements.set(label.id, el);
+        this.root.appendChild(el);
+      }
+      el.textContent = label.text;
+      el.style.display = 'block';
+      el.style.left = `${label.x}px`;
+      el.style.top = `${label.y}px`;
+    }
+    this.root.dataset.aerialLabelsVisible = String(selected.length);
+    this.root.dataset.aerialLabelsTotal = String(this.lastAerialTotal);
   }
 
   /**
@@ -781,7 +891,14 @@ export class DomHud {
       if (
         !alwaysOnTop && colliders.length > 0 &&
         occlusionGrid().isOccluded(
-          cameraPos, point, node.adorneeId,
+          cameraPos, point,
+          // Adornee + ancestor sendiri (beton gerbang Banten)
+          // tidak meng-occlude labelnya (ADR-0046).
+          new Set([
+            node.id,
+            ...(node.adorneeId ? [node.adorneeId] : []),
+            ...(node.adorneeAncestorIds ?? []),
+          ]),
         )
       ) {
         hide();

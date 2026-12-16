@@ -315,6 +315,11 @@ export class WorldGui {
       const old = this.signs.get(node.id);
       const mesh = old?.mesh ?? new THREE.Mesh(this.geometry, new THREE.MeshBasicMaterial({
         transparent: true, depthWrite: false, toneMapped: false, fog: false, alphaTest: 0.005,
+        // Bias depth kecil (ADR-0046): sign di muka sendiri /
+        // papan bertumpuk coplanar tidak z-fight, geometri lain
+        // yang benar-benar di depan tetap menghalangi.
+        polygonOffset: true, polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       }));
       if (!old) { this.group.add(mesh); mesh.visible = false; }
       const existing = this.textures.get(key);

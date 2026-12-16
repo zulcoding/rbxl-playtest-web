@@ -492,6 +492,52 @@ export function horizonDisplayColor(): THREE.Color {
  * fog.color = ACES(horizon) (linear) makes both identical.
  * Near field (play view) stays unfogged.
  */
+/** Mode fog capture (ADR-0046); cermin CaptureFog captureModes
+ *  tanpa impor sirkular karakter->render. */
+export type CaptureFogMode = 'on' | 'off' | 'scale';
+
+/**
+ * Rentang fog efektif per shot capture, deterministik dari
+ * fog dasar bundle + jarak kamera ke subjek:
+ * - on: persis dasar (gameplay/capture lama tidak berubah).
+ * - off: near/far sangat jauh; objek Fog dipertahankan supaya
+ *   material tidak recompile, faktor fog praktis nol.
+ * - scale: near/far diskala jarak kamera — aerial full-map
+ *   dari >950 stud tidak blank biru, permukaan peta di sekitar
+ *   jarak kamera nyaris tanpa fog, horizon tetap berfog.
+ */
+export function captureFogRange(
+  baseNear: number,
+  baseFar: number,
+  mode: CaptureFogMode,
+  cameraDistance: number,
+): { near: number; far: number } {
+  if (mode === 'off') return { near: 1_000_000, far: 2_000_000 };
+  if (mode === 'scale') {
+    const d = Number.isFinite(cameraDistance)
+      ? Math.max(0, cameraDistance) : 0;
+    const near = Math.max(baseNear, d * 0.85);
+    const far = Math.max(baseFar, d * 2.2, near + 1);
+    return { near, far };
+  }
+  return { near: baseNear, far: baseFar };
+}
+
+/**
+ * Jarak kamera untuk fog scale: terbesar dari jarak ke pusat
+ * bounds dan ke lookAt. lookAt dekat kamera dengan arah pandang
+ * ke peta jauh tidak boleh mengecilkan scale (review Sol).
+ */
+export function captureCameraDistance(
+  camera: readonly [number, number, number],
+  lookAt: readonly [number, number, number] | null,
+  center: readonly [number, number, number],
+): number {
+  const dist = (p: readonly [number, number, number]) => Math.hypot(
+    camera[0] - p[0], camera[1] - p[1], camera[2] - p[2]);
+  return Math.max(dist(center), lookAt ? dist(lookAt) : 0);
+}
+
 export function createFog(config = resolveBundleLighting()): THREE.Fog {
   const fog = new THREE.Fog(0xffffff, config.fogNear, config.fogFar);
   fog.color.copy(config.fogColor);

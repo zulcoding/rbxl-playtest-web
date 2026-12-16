@@ -1,4 +1,7 @@
-import { raycastAabb, vec3, type Collider } from '../character/aabb';
+import {
+  effectiveTransparency, raycastAabb, raycastObb, raycastWedge,
+  vec3, type Collider,
+} from '../character/aabb';
 
 /**
  * worldLabels (V8, ADR-0027) — matematika murni paritas
@@ -18,8 +21,12 @@ import { raycastAabb, vec3, type Collider } from '../character/aabb';
  *   batas, dan soft-cap untuk yang tak terbatas (kecuali
  *   AlwaysOnTop: penanda quest tetap tampil).
  * - AlwaysOnTop=true tembus dinding (paritas Roblox);
- *   false ter-occlude AABB collider (grid spasial, bukan scan
- *   8.870 collider x label tiap frame).
+ *   false ter-occlude geometri visual (ADR-0046: OBB persis
+ *   part, opaque CanCollide=false ikut memblokir, transparan
+ *   efektif >0 (Transparency atau LocalTransparencyModifier,
+ *   selaras depthWrite renderer)/CanQuery=false tidak;
+ *   adornee + ancestor sendiri diabaikan)
+ *   lewat grid spasial, bukan scan 8.870 collider x label.
  * - SurfaceGui menempel muka part: ukuran fisik muka (stud)
  *   diproyeksikan perspektif, CanvasSize/PixelsPerStud jadi
  *   ruang layout; muka belakang (backface) tidak dirender.
@@ -312,7 +319,23 @@ export class OcclusionGrid {
    *  supaya grid tidak basi (Dot PR#46 P2-02). */
   upsert(collider: Collider): void {
     this.remove(collider.instanceId);
-    if (!collider.canCollide) return;
+    // Occluder visual (ADR-0046), bukan CanCollide: papan opaque
+    // CanCollide=false (Banten) memblokir label di belakangnya
+    // seperti depth buffer; dinding tak terlihat / CanQuery=false
+    // tidak pernah memblokir.
+    if (collider.canQuery === false) return;
+    // Salinan client di-Destroy / di-Parent keluar Workspace
+    // lokal (Dot PR76 loop2 P2): visualnya hilang dari
+    // renderer, jadi tidak meng-occlude label — walau
+    // collider fisik server-nya tetap ada untuk avatar.
+    if (collider.clientVisualHidden) return;
+    // Selaras depthWrite renderer (opacity>=1 saja): part
+    // transparan efektif berapa pun — Transparency authored
+    // ATAU LocalTransparencyModifier fade lokal client
+    // (Dot PR76 P2) — tidak menulis depth, jadi tidak
+    // meng-occlude label normal di belakangnya. Collider
+    // fisiknya tetap ada; yang berubah hanya eligibility ini.
+    if (effectiveTransparency(collider) > 0) return;
     const cs = this.cellSize;
     const { min, max } = collider.box;
     const x0 = Math.floor(min.x / cs), x1 = Math.floor(max.x / cs);
@@ -351,7 +374,8 @@ export class OcclusionGrid {
     }
   }
 
-  /** true bila ada collider (selain adornee sendiri) memblokir
+  /** true bila ada occluder visual (selain adornee + ancestor
+   *  sendiri di excludeId) memblokir
    *  garis kamera -> jangkar, toleransi 0.5 stud di ujung.
    *  Traversal voxel DDA eksak (Amanatides & Woo): setiap sel
    *  yang dipotong sinar dikunjungi, termasuk diagonal dan
@@ -360,7 +384,7 @@ export class OcclusionGrid {
   isOccluded(
     origin: Vec3Tuple,
     target: Vec3Tuple,
-    excludeId?: string,
+    excludeId?: string | ReadonlySet<string>,
   ): boolean {
     const dx = target[0] - origin[0];
     const dy = target[1] - origin[1];
@@ -371,10 +395,18 @@ export class OcclusionGrid {
     const eye = vec3(origin[0], origin[1], origin[2]);
     const tested = new Set<string>();
     const blockedBy = (collider: Collider): boolean => {
-      if (collider.instanceId === excludeId) return false;
+      if (typeof excludeId === 'string'
+        ? collider.instanceId === excludeId
+        : excludeId?.has(collider.instanceId)) return false;
       if (tested.has(collider.instanceId)) return false;
       tested.add(collider.instanceId);
-      const hit = raycastAabb(eye, dir, collider.box, dist);
+      // OBB persis bila ada: papan rotated bertumpuk hanya
+      // memblokir di badan papannya, bukan sudut AABB kosong.
+      const hit = collider.wedge
+        ? raycastWedge(eye, dir, collider.wedge, dist)
+        : collider.oriented
+          ? raycastObb(eye, dir, collider.oriented, dist)
+          : raycastAabb(eye, dir, collider.box, dist);
       return hit !== null && hit < dist - 0.5;
     };
     for (const collider of this.huge) {
@@ -495,18 +527,97 @@ export class OcclusionGridCache {
     prev: readonly number[],
     c: Collider,
   ): boolean {
+    // Signature ADR-0046: box + eligibility visual + OBB persis.
+    // Rotasi berubah tanpa box berubah (papan yaw di tempat)
+    // tetap harus meng-upsert grid. Slot transparansi menyimpan
+    // nilai EFEKTIF (Transparency+LTM): flip LTM saja tanpa
+    // CFrame/box berubah tetap terdeteksi (Dot PR76 P2). Slot
+    // terakhir status visual client (Destroy/Parent-out lokal,
+    // loop2 P2): flip-nya saja juga harus meng-upsert grid.
     const { min, max } = c.box;
-    return prev.length === 7 &&
+    const o = c.oriented;
+    const rot = o?.rotation;
+    return prev.length === 26 &&
       prev[0] === min.x && prev[1] === min.y && prev[2] === min.z &&
       prev[3] === max.x && prev[4] === max.y && prev[5] === max.z &&
-      prev[6] === (c.canCollide ? 1 : 0);
+      prev[6] === (c.canCollide ? 1 : 0) &&
+      prev[7] === (c.canQuery === false ? 0 : 1) &&
+      prev[8] === effectiveTransparency(c) &&
+      prev[9] === (o ? 1 : 0) &&
+      prev[10] === (o?.center.x ?? 0) &&
+      prev[11] === (o?.center.y ?? 0) &&
+      prev[12] === (o?.center.z ?? 0) &&
+      prev[13] === (o?.size.x ?? 0) &&
+      prev[14] === (o?.size.y ?? 0) &&
+      prev[15] === (o?.size.z ?? 0) &&
+      prev[16] === (rot?.[0] ?? 0) && prev[17] === (rot?.[1] ?? 0) &&
+      prev[18] === (rot?.[2] ?? 0) && prev[19] === (rot?.[3] ?? 0) &&
+      prev[20] === (rot?.[4] ?? 0) && prev[21] === (rot?.[5] ?? 0) &&
+      prev[22] === (rot?.[6] ?? 0) && prev[23] === (rot?.[7] ?? 0) &&
+      prev[24] === (rot?.[8] ?? 0) &&
+      prev[25] === (c.clientVisualHidden ? 1 : 0);
   }
 
   private static signature(c: Collider): readonly number[] {
     const { min, max } = c.box;
+    const o = c.oriented;
     return [
       min.x, min.y, min.z, max.x, max.y, max.z,
       c.canCollide ? 1 : 0,
+      c.canQuery === false ? 0 : 1,
+      effectiveTransparency(c),
+      o ? 1 : 0,
+      o?.center.x ?? 0, o?.center.y ?? 0, o?.center.z ?? 0,
+      o?.size.x ?? 0, o?.size.y ?? 0, o?.size.z ?? 0,
+      ...(o?.rotation ?? [0, 0, 0, 0, 0, 0, 0, 0, 0]),
+      c.clientVisualHidden ? 1 : 0,
     ];
   }
+}
+
+/** Kandidat label overlay aerial (ADR-0046): nama sign dunia
+ *  terproyeksi layar, bypass MaxDistance/backface/occlusion —
+ *  dari top-down SurfaceGui memang tidak terbaca (label 0/217
+ *  TMII), overlay ini alat QA capture, bukan paritas Studio. */
+export interface AerialLabelCandidate {
+  id: string;
+  text: string;
+  x: number;
+  y: number;
+}
+
+export const MAX_AERIAL_LABELS = 64;
+export const AERIAL_LABEL_MIN_GAP_PX = 48;
+
+/**
+ * Pilih label aerial deterministik: urut id stabil, dedupe
+ * teks+posisi layar bulat, declutter greedy (jarak layar ke
+ * label terpilih >=48px), cap 64. Input sama = output sama
+ * persis antar-shot/run (kontrak capture MCP).
+ */
+export function selectAerialLabels(
+  candidates: readonly AerialLabelCandidate[],
+  viewport: { width: number; height: number },
+  cap = MAX_AERIAL_LABELS,
+): AerialLabelCandidate[] {
+  const sorted = [...candidates]
+    .filter((c) => c.text.trim() !== '' &&
+      Number.isFinite(c.x) && Number.isFinite(c.y) &&
+      c.x >= 0 && c.x <= viewport.width &&
+      c.y >= 0 && c.y <= viewport.height)
+    .sort((a, b) => a.id.localeCompare(b.id) ||
+      a.text.localeCompare(b.text));
+  const seen = new Set<string>();
+  const kept: AerialLabelCandidate[] = [];
+  for (const candidate of sorted) {
+    if (kept.length >= cap) break;
+    const key = `${candidate.text.trim()}|${Math.round(candidate.x)},${Math.round(candidate.y)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const tooClose = kept.some((other) =>
+      Math.hypot(other.x - candidate.x, other.y - candidate.y) <
+        AERIAL_LABEL_MIN_GAP_PX);
+    if (!tooClose) kept.push(candidate);
+  }
+  return kept;
 }

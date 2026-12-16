@@ -113,6 +113,7 @@ export interface DirtyEntry {
     LocalTransparencyModifier?: number;
     CanCollide?: boolean;
     CanTouch?: boolean;
+    CanQuery?: boolean;
     WalkSpeed?: number;
     JumpHeight?: number;
     Health?: number;
@@ -206,6 +207,9 @@ export interface GuiNode {
    * kecuali override bridge (gerakan server) bilang sebaliknya.
    */
   adorneeInWorkspace?: boolean;
+  /** Rantai ancestor adornee (ADR-0046): occlusion
+   *  label DOM mengabaikan struktur milik sign sendiri. */
+  adorneeAncestorIds?: string[];
 }
 
 export interface GuiSnapshot {

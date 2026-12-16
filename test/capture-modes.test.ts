@@ -12,27 +12,27 @@ function layers(query: string) {
 
 describe('Capture layers (ADR-0033)', () => {
   it('tanpa mode: tidak mengubah gameplay atau kontrak frozen lama', () => {
-    expect(layers('')).toEqual({ mode: null, hud: true, prompts: true, avatar: true, billboards: 'on', post: true });
-    expect(layers('capture=1')).toEqual({ mode: null, hud: true, prompts: false, avatar: true, billboards: 'on', post: true });
+    expect(layers('')).toEqual({ mode: null, hud: true, prompts: true, avatar: true, billboards: 'on', post: true, fog: 'on', aerial: false, labelOverlay: false });
+    expect(layers('capture=1')).toEqual({ mode: null, hud: true, prompts: false, avatar: true, billboards: 'on', post: true, fog: 'on', aerial: false, labelOverlay: false });
   });
 
   it('preset dan override eksplisit tidak bergantung urutan query/freecam', () => {
     const cam = 'capture=1&freecam=1&cam=3,8,5&look=0,1,0';
     expect(parseFreeCam(new URLSearchParams(cam)).spec?.position).toEqual([3, 8, 5]);
     expect(layers(`${cam}&mode=clean-geometry`)).toEqual({
-      mode: 'clean-geometry', hud: false, prompts: false, avatar: false, billboards: 'off', post: true,
+      mode: 'clean-geometry', hud: false, prompts: false, avatar: false, billboards: 'off', post: true, fog: 'on', aerial: false, labelOverlay: false,
     });
     expect(layers('mode=clean-labels')).toEqual({
-      mode: 'clean-labels', hud: false, prompts: false, avatar: false, billboards: 'on', post: true,
+      mode: 'clean-labels', hud: false, prompts: false, avatar: false, billboards: 'on', post: true, fog: 'on', aerial: false, labelOverlay: false,
     });
     expect(layers('capture=1&mode=gameplay-hud')).toEqual({
-      mode: 'gameplay-hud', hud: true, prompts: true, avatar: true, billboards: 'on', post: true,
+      mode: 'gameplay-hud', hud: true, prompts: true, avatar: true, billboards: 'on', post: true, fog: 'on', aerial: false, labelOverlay: false,
     });
     expect(layers('hud=1&avatar=1&mode=clean-geometry&prompts=1&billboards=on')).toEqual({
-      mode: 'clean-geometry', hud: true, prompts: true, avatar: true, billboards: 'on', post: true,
+      mode: 'clean-geometry', hud: true, prompts: true, avatar: true, billboards: 'on', post: true, fog: 'on', aerial: false, labelOverlay: false,
     });
     expect(layers('prompts=0&avatar=0&hud=0&mode=gameplay-hud&billboards=off')).toEqual({
-      mode: 'gameplay-hud', hud: false, prompts: false, avatar: false, billboards: 'off', post: true,
+      mode: 'gameplay-hud', hud: false, prompts: false, avatar: false, billboards: 'off', post: true, fog: 'on', aerial: false, labelOverlay: false,
     });
     expect(layers('billboards=target&targetPath=AnjunganBali').billboards).toBe('target');
   });

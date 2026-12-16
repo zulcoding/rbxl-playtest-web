@@ -35,7 +35,26 @@ import type {
  *                             event Touched basi dibuang
  *
  * Server = otoritas world (Three + AABB). Dirty client diterapkan
- * ke visual saja sesudah server (efek lokal), tidak mengubah AABB.
+ * ke visual saja sesudah server (efek lokal), tidak mengubah
+ * AABB/fisika; pengecualian sempit (Dot PR76 P2): eligibility
+ * occlusion visual collider (CanQuery/Transparency/
+ * LocalTransparencyModifier) mengikuti dirty client per-property,
+ * karena label normal + kamera adalah visual lokal — dinding
+ * yang di-fade lokal (LTM) tidak boleh tetap meng-occlude label,
+ * tapi box/CanCollide/CanTouch-nya tetap otoritas server.
+ * Lifecycle visual client (loop2 P2): salinan client yang
+ * di-Destroy / di-Parent keluar Workspace lokal dicatat di
+ * status visual terpisah (clientVisualHiddenIds, dicerminkan
+ * ke Collider.clientVisualHidden untuk grid/kamera) — fisika
+ * collider server tetap dipertahankan, entry server berikutnya
+ * (gerak/reparent di dalam Workspace) tidak menghidupkan
+ * visual/grid/renderer-nya, dan hanya reappearance sah yang
+ * me-reset: Parent client kembali ke Workspace, atau transisi
+ * server keluar->masuk Workspace (remove+create replikasi).
+ * Teardown otoritatif server (Destroy / Parent keluar, loop3
+ * P2) tidak ikut terfilter dari renderer — hanya resurrection
+ * update in-Workspace yang difilter — dan Destroy server
+ * membersihkan generasi hidden-nya.
  */
 export interface BridgeStats {
   frames: number;
@@ -103,6 +122,41 @@ export class WorldBridge {
    * inWorkspace terbaru ditimpakan host saat refresh HUD.
    */
   readonly guiWorldOverrides = new Map<string, GuiWorldOverride>();
+  /**
+   * Key eligibility occlusion (CanQuery/Transparency/
+   * LocalTransparencyModifier) per part yang terakhir ditulis
+   * dirty client (Dot PR76 P2): entry server berikutnya yang
+   * tidak menulis key itu (mis. gerak CFrame saja) tidak boleh
+   * menimpa nilai lokal dengan props server yang basi; entry
+   * server yang benar-benar menulis key itu menang dan
+   * menghapus override-nya. Tanpa override client, props
+   * server selalu otoritatif apa adanya.
+   */
+  private readonly clientVisualOverrides =
+    new Map<string, Set<string>>();
+  /**
+   * Status visual lokal client terpisah dari fisika (Dot PR76
+   * loop2 P2): id yang salinan client-nya di-Destroy /
+   * di-Parent keluar Workspace oleh script lokal. Grid
+   * occlusion + kamera membaca cerminannya di
+   * Collider.clientVisualHidden; controller fisika
+   * mengabaikannya (collider server tetap solid). Entry
+   * server gerak/reparent-di-dalam tidak menghapus status
+   * ini; hanya reappearance sah yang me-reset (Parent client
+   * kembali masuk, atau transisi server keluar->masuk
+   * Workspace = remove+create replikasi).
+   */
+  private readonly clientVisualHiddenIds = new Set<string>();
+  /**
+   * Ancestry Workspace sisi server per id yang terakhir
+   * terlihat bridge, di-seed collider bundle (part Workspace
+   * saat load). Membedakan transisi sah keluar->masuk
+   * (remove+create, reset status visual client) dari
+   * reparent di dalam Workspace / remove+create ter-coalesce
+   * satu flush (replica client yang hancur tetap hancur,
+   * delta replikasi diabaikan — status visual dipertahankan).
+   */
+  private readonly serverInWorkspaceIds: Set<string>;
   avatar: AvatarState | null = null;
   private lastRespawnCount: number;
 
@@ -112,6 +166,8 @@ export class WorldBridge {
     readonly controller: CharacterController,
   ) {
     this.lastRespawnCount = controller.respawnCount;
+    this.serverInWorkspaceIds = new Set(
+      controller.colliders.map((c) => c.instanceId));
   }
 
   /**
@@ -124,7 +180,10 @@ export class WorldBridge {
    * storage / destroy. Destroy tidak pernah dibatalkan entry
    * non-destroyed berikutnya (part hancur tidak bisa dimutasi di
    * konteks asalnya; entry client sesudah destroy server adalah
-   * salinan client yang masih hidup, bukan kebangkitan).
+   * salinan client yang masih hidup, bukan kebangkitan) —
+   * satu-satunya reset adalah reappearance sah yang dideteksi
+   * applyCollider (transisi server keluar->masuk Workspace,
+   * loop2 P2) sebelum record ini berjalan.
    */
   private recordGuiWorldOverrides(entries: DirtyEntry[]): void {
     for (const entry of entries) {
@@ -198,13 +257,15 @@ export class WorldBridge {
     // collider awal sudah terfilter ancestry di collidersFromBundle,
     // dan mutasi sebelum syncInitial (mis. part ReplicatedStorage
     // dipindah ke Workspace) tetap konsisten. Dirty client visual
-    // dibuang supaya flush pertama bersih.
+    // dibuang supaya flush pertama bersih, kecuali eligibility
+    // occlusion visualnya (applyClientVisualState).
     const initialServer = await this.contexts.server.drainDirty();
     for (const entry of initialServer) {
       this.applyCollider(entry);
     }
     const initialClient = await this.contexts.client.drainDirty();
     this.recordGuiWorldOverrides(initialServer);
+    this.applyClientVisualState(initialClient);
     this.recordGuiWorldOverrides(initialClient);
     if (
       WorldBridge.needsGuiRefresh(initialServer) ||
@@ -220,12 +281,47 @@ export class WorldBridge {
   private applyCollider(entry: DirtyEntry): void {
     const colliders = this.controller.colliders;
     const index = colliders.findIndex((c) => c.instanceId === entry.id);
+    const wasServerInWorkspace =
+      this.serverInWorkspaceIds.has(entry.id);
     if (entry.destroyed || !entry.inWorkspace) {
       // Keluar Workspace (atau destroy): collider dicabut, part
       // unparented/ReplicatedStorage bukan dinding tak terlihat.
+      // Override visual lokal ikut dibuang: salinan client part
+      // ini hilang/terbuat ulang dari server saat masuk lagi.
+      // Status visual client (Destroy/Parent-out lokal) tidak
+      // dibuang pada parent-out: reset-nya hanya pada transisi
+      // masuk berikutnya di bawah, supaya urutan flush
+      // server-remove + client-destroy (replikasi remove) tetap
+      // ter-reset saat server create lagi (loop2 P2). Destroy
+      // otoritatif server beda (loop3 P2): generasi instance ini
+      // berakhir, jadi status hidden-nya dibersihkan di sini —
+      // kalau tidak, id yang sama dipakai part baru berikutnya
+      // tertekan status generasi lama, dan teardown-nya sendiri
+      // ikut terfilter dari renderer (lihat flushDirty).
+      if (entry.destroyed) {
+        this.clientVisualHiddenIds.delete(entry.id);
+      }
+      this.serverInWorkspaceIds.delete(entry.id);
       if (index >= 0) colliders.splice(index, 1);
+      this.clientVisualOverrides.delete(entry.id);
       return;
     }
+    // Reappearance sah (loop2 P2): transisi server
+    // keluar->masuk Workspace (Parent benar-benar berubah;
+    // entry tanpa `changed` = snapshot penuh) adalah
+    // remove+create replikasi — replica client terbuat ulang,
+    // jadi status Destroy/Parent-out lokal + override label
+    // destroyed di-reset. Gerak CFrame / reparent di dalam
+    // Workspace (wasServerInWorkspace) BUKAN reappearance:
+    // replica yang client hancurkan tetap hancur.
+    if (!wasServerInWorkspace &&
+      (!entry.changed || entry.changed.includes('Parent'))) {
+      this.clientVisualHiddenIds.delete(entry.id);
+      this.clientVisualOverrides.delete(entry.id);
+      const guiOverride = this.guiWorldOverrides.get(entry.id);
+      if (guiOverride) guiOverride.destroyed = false;
+    }
+    this.serverInWorkspaceIds.add(entry.id);
     if (entry.characterPart || entry.className === 'Humanoid') return;
     const cf = entry.props.CFrame;
     const size = entry.props.Size;
@@ -235,6 +331,26 @@ export class WorldBridge {
       vec3(size[0], size[1], size[2]),
       cf.rotation,
     );
+    // Props server otoritatif apa adanya, kecuali key
+    // eligibility yang sedang di-override visual lokal client
+    // dan tidak ditulis entry ini (Dot PR76 P2): entry gerak
+    // CFrame saja tidak boleh menghidupkan lagi occlusion
+    // dinding yang client fade lokal (LocalTransparencyModifier)
+    // / matikan CanQuery-nya, karena props server untuk key itu
+    // basi terhadap visual lokal. Key yang benar-benar ditulis
+    // server menang dan override lokalnya dihapus (replikasi
+    // server memang menimpa salinan client).
+    const existing = index >= 0 ? colliders[index] : undefined;
+    const changed = entry.changed ? new Set(entry.changed) : null;
+    const overrides = this.clientVisualOverrides.get(entry.id);
+    const preserveLocal = (key: string): boolean => {
+      if (!existing || !overrides?.has(key)) return false;
+      if (changed === null || changed.has(key)) {
+        overrides.delete(key);
+        return false;
+      }
+      return true;
+    };
     const collider: Collider = {
       instanceId: entry.id,
       name: entry.name,
@@ -242,7 +358,28 @@ export class WorldBridge {
       box,
       canCollide: entry.props.CanCollide ?? true,
       canTouch: entry.props.CanTouch ?? true,
+      canQuery: preserveLocal('CanQuery')
+        ? existing!.canQuery ?? true
+        : entry.props.CanQuery ?? true,
+      transparency: preserveLocal('Transparency')
+        ? existing!.transparency ?? 0
+        : entry.props.Transparency ?? 0,
+      localTransparencyModifier:
+        preserveLocal('LocalTransparencyModifier')
+          ? existing!.localTransparencyModifier ?? 0
+          : entry.props.LocalTransparencyModifier ?? 0,
+      // Cermin status visual client terpisah (loop2 P2):
+      // gerak/props server memperbarui fisika collider ini
+      // tanpa menghidupkan grid/kamera part yang salinan
+      // client-nya hancur/keluar Workspace lokal.
+      clientVisualHidden:
+        this.clientVisualHiddenIds.has(entry.id),
       rotated,
+      oriented: {
+        center: vec3(cf.position[0], cf.position[1], cf.position[2]),
+        size: vec3(size[0], size[1], size[2]),
+        rotation: cf.rotation,
+      },
       // P1: wedge slope surface follows runtime moves too.
       ...(entry.className === 'WedgePart'
         ? {
@@ -256,6 +393,97 @@ export class WorldBridge {
     };
     if (index >= 0) colliders[index] = collider;
     else colliders.push(collider);
+  }
+
+  /**
+   * Status + eligibility occlusion visual dari dirty client
+   * (Dot PR76 P2 + loop2 P2): LocalTransparencyModifier memang
+   * properti lokal client (fade quest), dan
+   * CanQuery/Transparency yang diubah script lokal mengubah
+   * apa yang client lihat/query — label normal dan kamera
+   * harus mengikuti, walau fisika collider (box/CanCollide/
+   * CanTouch) tetap otoritas server dan tidak disentuh di
+   * sini. Destroy / Parent keluar Workspace lokal mencatat
+   * status visual terpisah (clientVisualHiddenIds): grid +
+   * kamera bebas dan entry server berikutnya tidak
+   * menghidupkan renderer-nya, tapi collider fisik server
+   * dipertahankan persis. Parent kembali masuk Workspace
+   * client (atau snapshot penuh tanpa `changed`) adalah
+   * reappearance sah yang me-reset status itu. Merge
+   * eligibility per-property dari `changed`: entry
+   * Color/CFrame client saja membawa props basi dan tidak
+   * boleh menimpa eligibility server. Part yang baru masuk
+   * Workspace di client menerapkan nilai visual lokal
+   * terkininya sekaligus, karena toggle yang terjadi saat
+   * part di storage client tidak pernah sampai ke sini.
+   * Collider yang belum ada (part client-only) tidak dibuat:
+   * itu akan mengubah fisika avatar.
+   */
+  private applyClientVisualState(entries: DirtyEntry[]): void {
+    const colliders = this.controller.colliders;
+    for (const entry of entries) {
+      if (entry.characterPart) continue;
+      const index = colliders.findIndex(
+        (c) => c.instanceId === entry.id);
+      if (entry.destroyed || !entry.inWorkspace) {
+        // Visual lokal hilang: catat status terpisah, cerminkan
+        // ke collider untuk grid/kamera, buang override
+        // eligibility replica lama. Fisika tidak disentuh.
+        this.clientVisualHiddenIds.add(entry.id);
+        this.clientVisualOverrides.delete(entry.id);
+        if (index >= 0 &&
+          !colliders[index]!.clientVisualHidden) {
+          colliders[index] = {
+            ...colliders[index]!, clientVisualHidden: true,
+          };
+        }
+        continue;
+      }
+      const changed = entry.changed ? new Set(entry.changed) : null;
+      const reentered = changed === null || changed.has('Parent');
+      const wasHidden = this.clientVisualHiddenIds.has(entry.id);
+      if (reentered) this.clientVisualHiddenIds.delete(entry.id);
+      // Mutasi in-Workspace tanpa Parent berubah saat status
+      // visual masih hilang (snapshot basi / replica lama)
+      // bukan reappearance: jangan hidupkan eligibility-nya.
+      if (this.clientVisualHiddenIds.has(entry.id)) continue;
+      if (index < 0) continue;
+      const applies = (key: string): boolean =>
+        reentered || changed!.has(key);
+      const { CanQuery, Transparency, LocalTransparencyModifier } =
+        entry.props;
+      const next: Collider = {
+        ...colliders[index]!, clientVisualHidden: false,
+      };
+      const touchedKeys: string[] = [];
+      if (CanQuery !== undefined && applies('CanQuery')) {
+        next.canQuery = CanQuery;
+        touchedKeys.push('CanQuery');
+      }
+      if (Transparency !== undefined && applies('Transparency')) {
+        next.transparency = Transparency;
+        touchedKeys.push('Transparency');
+      }
+      if (LocalTransparencyModifier !== undefined &&
+        applies('LocalTransparencyModifier')) {
+        next.localTransparencyModifier = LocalTransparencyModifier;
+        touchedKeys.push('LocalTransparencyModifier');
+      }
+      if (touchedKeys.length > 0 || wasHidden) {
+        colliders[index] = next;
+      }
+      if (touchedKeys.length > 0) {
+        // Catat override lokal: entry server berikutnya yang
+        // tidak menulis key ini tidak boleh menimpanya dengan
+        // props server basi (lihat applyCollider).
+        let overrides = this.clientVisualOverrides.get(entry.id);
+        if (!overrides) {
+          overrides = new Set();
+          this.clientVisualOverrides.set(entry.id, overrides);
+        }
+        for (const key of touchedKeys) overrides.add(key);
+      }
+    }
   }
 
   /**
@@ -317,7 +545,25 @@ export class WorldBridge {
     );
     let applied = 0;
     if (this.renderer) {
-      applied += this.renderer.applyWorldDirty(serverEntries);
+      // Entry server in-Workspace untuk part yang visual
+      // client-nya hilang (Destroy/Parent-out lokal, loop2 P2)
+      // tidak diteruskan ke renderer: scene akan membuat ulang
+      // proxy runtime dari snapshot server dan menghidupkan
+      // visual yang client hancurkan. Fisika collider-nya sudah
+      // diterapkan applyCollider di atas; reappearance sah
+      // me-reset status di applyCollider sebelum filter ini,
+      // jadi entry create-nya tetap sampai renderer. Yang
+      // difilter hanya resurrection update itu (hidup +
+      // in-Workspace): teardown otoritatif (Destroy server /
+      // Parent keluar Workspace, loop3 P2) WAJIB diteruskan —
+      // kalau ikut terfilter, proxy + slot instanced/merged
+      // part yang sudah mati tertinggal selamanya di renderer
+      // dan visual lama bisa bangkit dari handle basi.
+      const visibleServerEntries = serverEntries.filter(
+        (entry) => !this.clientVisualHiddenIds.has(entry.id) ||
+          entry.destroyed || !entry.inWorkspace,
+      );
+      applied += this.renderer.applyWorldDirty(visibleServerEntries);
       applied += this.renderer.applyWorldDirty(liveClientEntries);
     } else {
       applied = serverEntries.filter(
@@ -325,6 +571,10 @@ export class WorldBridge {
       ).length;
     }
     this.stats.entriesApplied += applied;
+    // Eligibility occlusion visual client sesudah server:
+    // toggle lokal frame ini menang atas nilai server lama,
+    // fisika collider tidak berubah (Dot PR76 P2).
+    this.applyClientVisualState(liveClientEntries);
     this.recordGuiWorldOverrides(liveClientEntries);
     if (
       WorldBridge.needsGuiRefresh(serverEntries) ||

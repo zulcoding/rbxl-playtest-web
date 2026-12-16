@@ -2,6 +2,10 @@ import type { BundleInstance } from '../bundle/validateBundle';
 
 export type CaptureMode = 'clean-geometry' | 'clean-labels' | 'gameplay-hud';
 type Billboards = 'on' | 'off' | 'target';
+/** Fog capture (ADR-0046): on = fog bundle persis, off = tanpa
+ *  fog, scale = near/far diskala jarak kamera (aerial full-map
+ *  tidak blank di fogFar=950). Hanya capture, gameplay tetap. */
+export type CaptureFog = 'on' | 'off' | 'scale';
 export interface CaptureOptions {
   mode?: CaptureMode;
   hud?: boolean;
@@ -13,12 +17,19 @@ export interface CaptureOptions {
    *  shot deterministik terhadap bundle+tier; post=0 hanya untuk
    *  perbandingan geometri mentah eksplisit per shot. */
   post?: boolean;
+  fog?: CaptureFog;
+  /** Preset aerial: hud/prompts/avatar off, billboards on,
+   *  fog scale, label overlay on — override eksplisit menang. */
+  aerial?: boolean;
+  /** Chip nama sign dunia untuk aerial (bypass MaxDistance/
+   *  backface/occlusion); default mengikuti aerial. */
+  labelOverlay?: boolean;
 }
 
 /** Opsi URL tetap sparse: preset dulu, lalu override eksplisit per shot. */
 export function parseCaptureOptions(params: URLSearchParams): CaptureOptions {
   const options: CaptureOptions = {};
-  for (const key of ['mode', 'hud', 'prompts', 'avatar', 'billboards', 'targetPath', 'post'] as const) {
+  for (const key of ['mode', 'hud', 'prompts', 'avatar', 'billboards', 'targetPath', 'post', 'fog', 'aerial', 'labelOverlay'] as const) {
     const values = params.getAll(key);
     if (!values.length) continue;
     const value = values[0]!;
@@ -33,6 +44,11 @@ export function parseCaptureOptions(params: URLSearchParams): CaptureOptions {
         throw new Error('capture: billboards harus on/off/target');
       }
       options.billboards = value;
+    } else if (key === 'fog') {
+      if (value !== 'on' && value !== 'off' && value !== 'scale') {
+        throw new Error('capture: fog harus on/off/scale');
+      }
+      options.fog = value;
     } else if (key === 'targetPath') {
       if (!value.trim()) throw new Error('capture: targetPath kosong');
       options.targetPath = value;
@@ -48,14 +64,23 @@ export function parseCaptureOptions(params: URLSearchParams): CaptureOptions {
 export function captureLayers(options: CaptureOptions, frozen: boolean) {
   const mode = options.mode ?? null;
   const clean = mode === 'clean-geometry' || mode === 'clean-labels';
-  const labels = options.billboards ?? (mode !== 'clean-geometry');
+  const aerial = options.aerial ?? false;
+  const labels = options.billboards ??
+    (aerial ? true : mode !== 'clean-geometry');
   const billboards: Billboards = typeof labels === 'boolean'
     ? (labels ? 'on' : 'off') : labels;
   return {
-    mode, hud: options.hud ?? !clean, avatar: options.avatar ?? !clean,
+    mode,
+    hud: options.hud ?? (aerial ? false : !clean),
+    avatar: options.avatar ?? (aerial ? false : !clean),
     post: options.post ?? true,
     // Sebelum mode ada, loop frozen tidak pernah memproyeksikan prompt.
-    prompts: options.prompts ?? (mode ? !clean : !frozen), billboards,
+    prompts: options.prompts ??
+      (aerial ? false : mode ? !clean : !frozen),
+    billboards,
+    fog: options.fog ?? (aerial ? 'scale' : 'on') as CaptureFog,
+    aerial,
+    labelOverlay: options.labelOverlay ?? aerial,
   };
 }
 
