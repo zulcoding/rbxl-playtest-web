@@ -956,6 +956,10 @@ local function decodeTerrainProxy(grid: string)
 			-- saat agregasi.
 			local best = nil
 			local bestSurface = -math.huge
+			-- Support solid blok dipisah dari representatif visual:
+			-- blok campuran Grass + Water-over-void tidak boleh
+			-- kehilangan daratan nyata dari collision (Sol loop2).
+			local bestSolidY = nil
 			for bz = 0, factor - 1 do
 				for bx = 0, factor - 1 do
 					local byX = columns[minCellX + gx * factor + bx]
@@ -965,6 +969,10 @@ local function decodeTerrainProxy(grid: string)
 						if surface > bestSurface then
 							bestSurface = surface
 							best = col
+						end
+						if col.solidY ~= nil
+							and (bestSolidY == nil or col.solidY > bestSolidY) then
+							bestSolidY = col.solidY
 						end
 					end
 				end
@@ -979,15 +987,15 @@ local function decodeTerrainProxy(grid: string)
 			elseif best.waterY ~= nil and (best.solidY == nil or best.waterY > best.solidY) then
 				anyWater = true
 				waterCols += 1
-				local bed = best.solidY or best.waterBottomY or best.waterY
+				-- heights = solid tertinggi blok (bed nyata);
+				-- tanpa solid sama sekali heights hanya dasar
+				-- mesh dan solidMask=false (air menggantung).
+				local bed = bestSolidY or best.waterBottomY or best.waterY
 				table.insert(hRow, bed)
 				table.insert(mRow, "Water")
 				table.insert(wRow, best.waterY)
-				-- Air tanpa voxel solid di bawahnya (menggantung
-				-- di atas void) tidak punya lantai collision:
-				-- bed di heights hanya untuk mesh dasar.
-				table.insert(sRow, best.solidY ~= nil)
-				if best.solidY == nil then anyNonSolid = true end
+				table.insert(sRow, bestSolidY ~= nil)
+				if bestSolidY == nil then anyNonSolid = true end
 				if best.waterY > maxHeight then maxHeight = best.waterY end
 			else
 				table.insert(hRow, best.solidY)

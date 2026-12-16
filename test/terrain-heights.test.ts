@@ -287,6 +287,49 @@ describe('slice10 terrain heights: regresi review Sol', () => {
     expect(terrainHeightAt(terrain, 4, 4)).toBeCloseTo(0);
   });
 
+  it('fallback tanpa support terrain mendarat di platform collider', () => {
+    const bundle = terrainBundle();
+    bundle.instances = bundle.instances
+      .filter((i) => i.className !== 'SpawnLocation');
+    bundle.terrainProxy!.materials = bundle.terrainProxy!.materials!
+      .map((row) => row.map(() => 'Water'));
+    bundle.terrainProxy!.solidMask = bundle.terrainProxy!.heights!
+      .map((row) => row.map(() => false));
+    bundle.instances.push({
+      id: 'game/workspace/platform', className: 'Part', name: 'Platform',
+      parentId: 'game/workspace',
+      properties: {
+        Size: { $type: 'Vector3', value: [6, 1, 6] },
+        CFrame: {
+          $type: 'CFrame',
+          value: {
+            position: [24, 0, 24],
+            rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+          },
+        },
+        Anchored: true,
+      },
+    });
+    const c = new CharacterController(bundle);
+    expect(c.spawn.position.x).toBe(24);
+    expect(c.spawn.position.z).toBe(24);
+    run(c, IDLE_INPUT, 240);
+    expect(c.respawnCount).toBe(0);
+    expect(c.grounded).toBe(true);
+  });
+
+  it('sudut ragged tak terpakai tidak membatalkan segitiga valid', () => {
+    const bundle = terrainBundle();
+    bundle.terrainProxy = {
+      cellSize: 4,
+      bounds: { min: [0, 0, 0], max: [4, 16, 4] },
+      heights: [[0, 16], [16]],
+      materials: [['Grass', 'Grass'], ['Grass']],
+    };
+    const terrain = terrainFromBundle(bundle)!;
+    expect(terrainHeightAt(terrain, 1, 1)).toBeCloseTo(8);
+  });
+
   it('spawn terangkat terrain tidak masuk platform di atasnya', () => {
     const bundle = terrainBundle();
     bundle.terrainProxy!.heights![4]![0] = 5;

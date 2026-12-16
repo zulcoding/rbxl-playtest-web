@@ -441,6 +441,41 @@ do
 	end
 	check(ok4 and bundle4.terrainProxy == nil and headerWarned and not emptyWarned,
 		"E: header SmoothGrid tak didukung -> decode-failed, bukan empty")
+
+	-- Agregasi factor=2 (lebar 257 kolom): blok campuran Grass
+	-- permukaan 4 + Water-over-void permukaan 12 tidak boleh
+	-- menghapus support daratan (review Sol loop2).
+	local chunks = {}
+	for chunkIdx = 0, 8 do
+		local chunkCells = {}
+		for lx = 0, 31 do
+			chunkCells[cellIndex(lx, 0, 3)] = { mat = 2 }
+		end
+		if chunkIdx == 0 then
+			chunkCells[cellIndex(3, 0, 3)] = nil
+			chunkCells[cellIndex(3, 2, 3)] = { mat = 1 }
+		end
+		local encoded = encodeChunk(chunkCells)
+		if chunkIdx == 0 then
+			table.insert(chunks, encoded)
+		else
+			-- Delta chunk (1,0,0) ter-interleave + data chunk.
+			table.insert(chunks,
+				"\0\0\0\0\0\0\0\0\0\1\0\0" .. string.sub(encoded, 15))
+		end
+	end
+	local game5, workspace5 = newPlace()
+	local wide = roblox.Instance.new("Terrain")
+	wide.Name = "Terrain"
+	wide.SmoothGrid = table.concat(chunks)
+	wide.Parent = workspace5
+	local ok5, bundle5 = exportPlace(game5, "terrain-aggregate")
+	local proxy5 = if ok5 then bundle5.terrainProxy else nil
+	check(proxy5 ~= nil and proxy5.cellSize == 8
+		and proxy5.materials[1][2] == "Water"
+		and proxy5.heights[1][2] == 4
+		and proxy5.solidMask ~= nil and proxy5.solidMask[1][2] == true,
+		"E: agregasi blok campuran heights=solid tertinggi, support utuh")
 end
 
 -- Combined fixture for CI shape coverage: id collision + marker

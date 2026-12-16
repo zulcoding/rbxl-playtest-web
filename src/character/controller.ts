@@ -139,11 +139,31 @@ export function findSpawn(
     // Pusat bbox bisa kolom Air/void (terrain cincin): fallback
     // harus mendarat di support nyata, bukan respawn tanpa akhir
     // di titik yang sama (review Sol slice10).
-    if (terrain) {
-      const support = terrainSupportPoint(terrain, spawnX, spawnZ);
-      if (support) {
-        spawnX = support.x;
-        spawnZ = support.z;
+    const terrainSupport = terrain
+      ? terrainSupportPoint(terrain, spawnX, spawnZ) : null;
+    if (terrainSupport) {
+      spawnX = terrainSupport.x;
+      spawnZ = terrainSupport.z;
+    }
+    // Terrain tanpa support sama sekali (semua Air/water-over-
+    // void): darat di permukaan collider terdekat pusat bbox,
+    // bukan pusat bbox di luar platform (review Sol loop2).
+    if (!terrainSupport && colliders.length > 0) {
+      let bestCollider: Collider | null = null;
+      let bestDist = Infinity;
+      for (const collider of colliders) {
+        if (!collider.canCollide) continue;
+        const cx = (collider.box.min.x + collider.box.max.x) / 2;
+        const cz = (collider.box.min.z + collider.box.max.z) / 2;
+        const dist = (cx - spawnX) ** 2 + (cz - spawnZ) ** 2;
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestCollider = collider;
+        }
+      }
+      if (bestCollider) {
+        spawnX = (bestCollider.box.min.x + bestCollider.box.max.x) / 2;
+        spawnZ = (bestCollider.box.min.z + bestCollider.box.max.z) / 2;
       }
     }
     return {

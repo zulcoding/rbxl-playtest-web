@@ -407,8 +407,10 @@ export function terrainFromBundle(
   const rows = data.heights.length;
   // Ragged ditoleransi per sel: cols = baris terlebar, sel yang
   // hilang/NaN tidak memberi support (review Sol slice10).
-  const cols = Math.max(0, ...data.heights.map(
-    (row) => (Array.isArray(row) ? row.length : 0)));
+  let cols = 0;
+  for (const row of data.heights) {
+    if (Array.isArray(row) && row.length > cols) cols = row.length;
+  }
   if (cols === 0) return null;
   if (typeof data.cellSize !== 'number' || !(data.cellSize > 0)) return null;
   const min = data.bounds?.min;
@@ -488,12 +490,13 @@ export function terrainHeightAt(
   const h10 = cell(x1, z0);
   const h01 = cell(x0, z1);
   const h11 = cell(x1, z1);
-  if (h00 === null || h10 === null || h01 === null || h11 === null) {
-    return nearest;
-  }
+  // Pilih segitiga dulu: sudut ragged yang tidak dipakai
+  // segitiga terpilih tidak membatalkan interpolasi valid.
   if (tx + tz <= 1) {
+    if (h00 === null || h10 === null || h01 === null) return nearest;
     return h00 + tx * (h10 - h00) + tz * (h01 - h00);
   }
+  if (h11 === null || h01 === null || h10 === null) return nearest;
   return h11 + (1 - tx) * (h01 - h11) + (1 - tz) * (h10 - h11);
 }
 
