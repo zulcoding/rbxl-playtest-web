@@ -5,6 +5,8 @@ import { getColor3, getEnumName, getNumber, prop } from './typed';
 import { surfaceFace } from './worldGui';
 
 export const MAX_DECAL_PLANES = 64;
+export const MAX_CACHED_DECAL_TEXTURES = 32;
+export const MAX_CACHED_DECAL_BYTES = 32 * 1024 * 1024;
 export type DecalLayers = { enabled: boolean; subtree?: ReadonlySet<string> | undefined };
 export type LoadDecalImage = (url: string, signal: AbortSignal) => Promise<THREE.Texture>;
 export const loadDecalImage: LoadDecalImage = async (url, signal) => {
@@ -36,8 +38,9 @@ interface State {
   id: string; parentId: string | null | undefined; tiled: boolean; props: Props;
   mesh?: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   variant?: Variant; failedUrl?: string; distance: number; url?: string;
-  authored?: (code: string) => void;
+  authored?: (warning: string | null) => void;
   warning: string | null;
+  destroyed?: boolean;
 }
 
 export class DecalPlanes {
@@ -46,6 +49,7 @@ export class DecalPlanes {
   private readonly states = new Map<string, State>();
   private readonly bases = new Map<string, Base>();
   private readonly variants = new Map<string, Variant>();
+  private readonly cache = new Map<string, Variant>();
   private readonly candidates: State[] = [];
   private readonly selected = new Set<State>();
   private readonly eye = new THREE.Vector3();
@@ -75,7 +79,7 @@ export class DecalPlanes {
     return handle?.userData.baseSize instanceof THREE.Vector3 ? handle : undefined;
   }
 
-  seed(inst: BundleInstance, onFailure: (code: string) => void): string | null {
+  seed(inst: BundleInstance, onFailure: (code: string | null) => void): string | null {
     const texture = prop(inst, 'Texture');
     const color = getColor3(inst, 'Color3');
     const props: Props = { Texture: typeof texture === 'string' ? texture : '', Face: getEnumName(inst, 'Face') ?? 'Front' };
@@ -91,19 +95,23 @@ export class DecalPlanes {
     this.states.set(state.id, state);
     const warning = this.reconcile(state);
     state.warning = warning;
-    if (!warning) state.authored = onFailure;
+    state.authored = onFailure;
     return warning;
   }
 
   dirty(entry: DirtyEntry): void {
     let state = this.states.get(entry.id);
     if (entry.destroyed) {
-      if (state) { this.removeMesh(state); this.states.delete(entry.id); }
+      if (state?.authored) {
+        state.destroyed = true;
+        this.syncState(state);
+      } else if (state) { this.removeMesh(state); this.states.delete(entry.id); }
       return;
     }
-    const applies = (key: string) => !state || !entry.changed || entry.changed.includes(key);
+    const fresh = !state || state.destroyed;
+    const applies = (key: string) => fresh || !entry.changed || entry.changed.includes(key);
     const parentId = applies('Parent') ? entry.parentId : state?.parentId;
-    const props = state?.props ?? {};
+    const props = fresh ? {} : state!.props;
     for (const key of numberKeys) {
       const value = entry.props[key];
       if (applies(key) && value !== undefined) props[key] = value;
@@ -118,9 +126,22 @@ export class DecalPlanes {
       this.states.set(entry.id, state);
     }
     state.parentId = parentId;
+    state.props = props;
+    if (state.destroyed) delete state.failedUrl;
+    state.destroyed = false;
+  }
+
+  private syncState(state: State): void {
     const warning = this.reconcile(state);
-    if (warning && warning !== state.warning) this.warnings++;
+    if (warning === state.warning) return;
+    if (warning && warning !== 'destroyed') this.warnings++;
     state.warning = warning;
+    state.authored?.(warning);
+  }
+
+  syncValidity(): void {
+    for (const state of this.states.values()) this.syncState(state);
+    this.refresh();
   }
 
   private reconcile(state: State): string | null {
@@ -130,9 +151,11 @@ export class DecalPlanes {
       if (url) state.url = url; else delete state.url;
       delete state.failedUrl;
     }
-    const warning = !url ? 'decal-no-local-asset' : !this.parent(state) ? 'decal-no-part-parent' : null;
+    const parent = this.parent(state);
+    const warning = state.destroyed ? 'destroyed' : !url ? 'decal-no-local-asset'
+      : !parent || parent.userData.decalOutsideWorkspace ? 'decal-no-part-parent'
+      : state.failedUrl === url ? 'decal-image-load-failed' : null;
     if (warning) { this.removeMesh(state); return warning; }
-    if (state.failedUrl === url) return null;
     const mesh = state.mesh ?? new THREE.Mesh(this.geometry, new THREE.MeshBasicMaterial({
       transparent: true, depthWrite: false, alphaTest: 0.005, toneMapped: false, fog: false,
     }));
@@ -182,9 +205,15 @@ export class DecalPlanes {
       this.variants.set(key, created);
       variant = created;
     }
+    this.cache.delete(key);
     variant.refs++;
     this.release(state);
     state.variant = variant;
+    if (variant.texture) {
+      state.mesh!.material.map = variant.texture;
+      state.mesh!.material.needsUpdate = true;
+      return;
+    }
     const current = variant;
     void current.promise.then(() => {
       if (state.variant === current && state.mesh && current.texture) {
@@ -195,10 +224,7 @@ export class DecalPlanes {
     }, () => {
       if (state.variant !== current) return;
       state.failedUrl = url;
-      this.removeMesh(state);
-      this.warnings++;
-      state.authored?.('decal-image-load-failed');
-      delete state.authored;
+      this.syncState(state);
     });
   }
 
@@ -217,6 +243,33 @@ export class DecalPlanes {
     if (!variant) return;
     delete state.variant;
     if (--variant.refs !== 0) return;
+    if (variant.texture && !this.disposed) {
+      this.cache.set(variant.key, variant);
+      this.trimCache();
+    } else this.evict(variant);
+  }
+
+  private cachedBytes(): number {
+    const bases = new Set<Base>();
+    let bytes = 0;
+    for (const variant of this.cache.values()) {
+      const image = variant.texture?.image as { width?: number; height?: number; naturalWidth?: number; naturalHeight?: number } | undefined;
+      const w = image?.width || image?.naturalWidth || 0, h = image?.height || image?.naturalHeight || 0;
+      const size = Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 ? w * h * 4 : 0;
+      bytes += size;
+      if (!bases.has(variant.base)) { bases.add(variant.base); bytes += size; }
+    }
+    return bytes;
+  }
+
+  private trimCache(): void {
+    while (this.cache.size > MAX_CACHED_DECAL_TEXTURES || this.cachedBytes() > MAX_CACHED_DECAL_BYTES) {
+      this.evict(this.cache.values().next().value!);
+    }
+  }
+
+  private evict(variant: Variant): void {
+    this.cache.delete(variant.key);
     variant.texture?.dispose();
     this.variants.delete(variant.key);
     if (--variant.base.refs !== 0) return;
@@ -244,12 +297,11 @@ export class DecalPlanes {
     this.selected.clear();
     const { enabled, subtree } = this.layers;
     for (const state of this.states.values()) {
-      if (!state.mesh && state.url && state.failedUrl !== state.url && this.parent(state)) this.reconcile(state);
       const mesh = state.mesh;
       if (!mesh) continue;
       mesh.visible = false;
       const handle = this.parent(state);
-      if (!handle) { this.removeMesh(state); continue; }
+      if (!handle) { this.syncState(state); continue; }
       if (!enabled || (subtree && !subtree.has(state.id) && !subtree.has(state.parentId!)) || mesh.material.opacity <= 0) continue;
       if (handle.userData.distanceCulled || handle.userData.decalOutsideWorkspace) continue;
       const limb = (handle.userData.rigLimbMesh ?? handle.userData.decalRigLimb) as THREE.Mesh<THREE.BoxGeometry> | undefined;
@@ -283,8 +335,7 @@ export class DecalPlanes {
       this.acquire(state, mesh.scale.x, mesh.scale.y);
       mesh.visible = mesh.material.map !== null;
     }
-    // Cache hasil decode untuk perpindahan kamera/layer; batalkan hanya load pending yang tak dipilih.
-    for (const state of this.states.values()) if (state.variant && !state.variant.texture && !this.selected.has(state)) this.release(state);
+    for (const state of this.states.values()) if (state.variant && !this.selected.has(state)) this.release(state);
   }
 
   async ready(camera?: THREE.Camera): Promise<void> {
@@ -295,15 +346,14 @@ export class DecalPlanes {
         state.variant && !state.variant.texture ? [state.variant.promise] : []);
       if (!pending.length) return;
       const results = await Promise.allSettled(pending);
-      if (!results.some((result) => result.status === 'rejected')) return;
-      this.refresh();
+      if (results.some((result) => result.status === 'rejected')) this.refresh();
     }
   }
 
   stats() {
     let total = 0, visible = 0;
     for (const { mesh } of this.states.values()) if (mesh) { total++; if (mesh.visible) visible++; }
-    return { total, visible, textures: this.variants.size, warnings: this.warnings };
+    return { total, visible, textures: this.variants.size, warnings: this.warnings, cachedTextures: this.cache.size, cachedBytes: this.cachedBytes() };
   }
 
   dispose(): void {
@@ -311,6 +361,7 @@ export class DecalPlanes {
     this.disposed = true;
     this.group.removeFromParent();
     for (const state of this.states.values()) this.removeMesh(state);
+    for (const variant of this.cache.values()) this.evict(variant);
     this.states.clear(); this.selected.clear(); this.candidates.length = 0;
     this.geometry.dispose();
   }

@@ -260,7 +260,7 @@ export class ProxyRenderer {
 
   async whenDecalReady(): Promise<void> { await this.decals?.ready(this.camera); }
 
-  decalStats() { return this.decals?.stats() ?? { total: 0, visible: 0, textures: 0, warnings: 0 }; }
+  decalStats() { return this.decals?.stats() ?? { total: 0, visible: 0, textures: 0, warnings: 0, cachedTextures: 0, cachedBytes: 0 }; }
 
   async whenWorldGuiReady(): Promise<void> { await this.worldGui?.ready(); }
 

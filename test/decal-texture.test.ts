@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import fixture from './fixtures/decal-texture-bundle.json';
 import { validateBundleSemantics, type PlaytestBundle } from '../src/bundle/validateBundle';
 import { DataModelContext, type DirtyEntry } from '../src/luau/DataModel';
-import { decalUV, type DecalPlanes } from '../src/render/decal';
+import { serializeShots } from '../src/character/shotQueue';
+import { decalUV, MAX_CACHED_DECAL_TEXTURES, MAX_CACHED_DECAL_BYTES, type DecalPlanes } from '../src/render/decal';
 import { applyDirtyToScene, buildScene, disposeScene } from '../src/render/scene';
 import { surfaceFace } from '../src/render/worldGui';
 
@@ -186,6 +187,198 @@ describe('Decal dan Texture lokal', () => {
     decals.update(cam); await decals.ready();
     expect(decals.stats().visible).toBe(64);
     expect(built.report.warnings.filter((w) => w.code === 'decal-image-load-failed')).toHaveLength(1);
+    exact(built.report);
+    disposeScene(built.scene);
+  });
+
+  it('API shot FIFO menahan mutasi kamera kedua sampai hasil pertama siap; reject tidak memblokir', async () => {
+    const waiting: Array<(texture: THREE.Texture) => void> = [];
+    const started: Array<() => void> = [];
+    const input = bundle();
+    input.assets.push({ assetId: 'other', placeholder: false, localPath: '/other.png' });
+    input.instances[3]!.properties!.Texture = 'other';
+    const built = buildScene(input, { loadDecalImage: () => new Promise((resolve) => { waiting.push(resolve); started.shift()?.(); }) });
+    const decals = manager(built.scene);
+    const events: string[] = [];
+    let cameraId = '';
+    const shot = serializeShots(async (id: string) => {
+      cameraId = id; events.push(`set:${id}`);
+      if (id === 'reject') throw new Error('shot gagal');
+      decals.setLayers({ enabled: true, subtree: new Set([id]) });
+      await decals.ready(camera());
+      events.push(`render:${cameraId}`);
+      return { cameraId, visible: decals.stats().visible };
+    });
+    const firstStarted = new Promise<void>((resolve) => started.push(resolve));
+    const first = shot('left');
+    const second = shot('right');
+    await firstStarted;
+    expect(events).toEqual(['set:left']);
+    const secondStarted = new Promise<void>((resolve) => started.push(resolve));
+    waiting.shift()!(new THREE.Texture());
+    expect(await first).toEqual({ cameraId: 'left', visible: 1 });
+    await secondStarted;
+    expect(events).toEqual(['set:left', 'render:left', 'set:right']);
+    waiting.shift()!(new THREE.Texture());
+    expect(await second).toEqual({ cameraId: 'right', visible: 1 });
+    expect(events.at(-1)).toBe('render:right');
+    const bad = shot('reject'); const next = shot('left');
+    await expect(bad).rejects.toThrow('shot gagal');
+    await expect(next).resolves.toEqual({ cameraId: 'left', visible: 1 });
+    disposeScene(built.scene);
+  });
+
+  it('ready mengikuti seleksi baru walau batch awal sukses', async () => {
+    const input = bundle();
+    input.assets.push({ assetId: 'other', placeholder: false, localPath: '/other.png' });
+    input.instances[3]!.properties!.Texture = 'other';
+    const pending = new Map<string, (texture: THREE.Texture) => void>();
+    const built = buildScene(input, { loadDecalImage: (url) => new Promise((resolve) => pending.set(url, resolve)) });
+    const decals = manager(built.scene);
+    const cam = camera();
+    decals.setLayers({ enabled: true, subtree: new Set(['left']) });
+    let settled = false;
+    const ready = decals.ready(cam).then(() => { settled = true; });
+    await Promise.resolve();
+    pending.get(input.assets[0]!.localPath!)!(new THREE.Texture());
+    decals.setLayers({ enabled: true });
+    decals.update(cam);
+    // Tunggu satu putaran event loop agar batch pertama beserta microtask selesai.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+    pending.get('/other.png')!(new THREE.Texture());
+    await ready;
+    expect(decals.stats().visible).toBe(2);
+    disposeScene(built.scene);
+  });
+
+  it('cache inaktif LRU membatasi tur kamera dan menutup bitmap saat eviction', async () => {
+    const input = bundle();
+    input.instances.splice(2, 2);
+    const count = MAX_CACHED_DECAL_TEXTURES + 3;
+    const close = new Map<string, ReturnType<typeof vi.fn>>();
+    const load = vi.fn(async (url: string) => {
+      const fn = vi.fn(); close.set(url, fn);
+      return new THREE.Texture({ width: 32, height: 32, close: fn });
+    });
+    for (let i = 0; i < count; i++) {
+      const id = `p${i}`;
+      input.assets.push({ assetId: id, placeholder: false, localPath: `/${id}.png` });
+      input.instances.push({ id, name: id, className: 'Part', parentId: 'game/workspace', properties: {
+        CFrame: { $type: 'CFrame', value: { position: [i * 100, 3, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+      } }, { id: `d${i}`, name: id, className: 'Decal', parentId: id, properties: { Texture: id } });
+    }
+    const built = buildScene(input, { loadDecalImage: load });
+    const decals = manager(built.scene);
+    const view = (i: number) => {
+      const cam = camera(); cam.position.x = i * 100; cam.lookAt(i * 100, 3, 0); return cam;
+    };
+    await decals.ready(view(0));
+    const cloneDispose = vi.spyOn(mesh(decals, 0).material.map!, 'dispose');
+    for (let i = 1; i < count; i++) {
+      await decals.ready(view(i));
+      expect(decals.stats().visible).toBe(1);
+      expect(decals.stats().textures).toBeLessThanOrEqual(MAX_CACHED_DECAL_TEXTURES + 1);
+    }
+    expect(close.get('/p0.png')).toHaveBeenCalledTimes(1);
+    expect(cloneDispose).toHaveBeenCalledTimes(1);
+    expect(close.get(`/p${count - 2}.png`)).not.toHaveBeenCalled();
+    decals.update(view(count - 2));
+    expect(mesh(decals, count - 2).visible).toBe(true);
+    expect(load).toHaveBeenCalledTimes(count);
+    await decals.ready(view(0));
+    expect(load).toHaveBeenCalledTimes(count + 1);
+    const last = close.get('/p0.png');
+    disposeScene(built.scene);
+    expect(last).toHaveBeenCalledTimes(1);
+    expect(decals.stats().textures).toBe(0);
+  });
+
+  it('varian oversized tidak tinggal di cache inaktif', async () => {
+    const close = vi.fn();
+    const built = buildScene(bundle(), { loadDecalImage: async () => new THREE.Texture({ naturalWidth: 4096, naturalHeight: 4096, close }) });
+    const decals = manager(built.scene);
+    expect(MAX_CACHED_DECAL_BYTES).toBeLessThan(4096 * 4096 * 4 * 2);
+    decals.setLayers({ enabled: true, subtree: new Set(['left']) });
+    await decals.ready(camera());
+    expect(decals.stats().textures).toBe(1);
+    decals.setLayers({ enabled: false });
+    await decals.ready(camera());
+    expect(decals.stats()).toMatchObject({ textures: 0, cachedTextures: 0, cachedBytes: 0 });
+    expect(close).toHaveBeenCalledTimes(1);
+    disposeScene(built.scene);
+  });
+
+  it('bucket authored live pulih tanpa kamera, lalu decal benar-benar tampil', async () => {
+    const input = bundle();
+    input.instances[3]!.parentId = 'game/workspace';
+    input.instances[3]!.properties!.Texture = 'missing';
+    input.assets.push({ assetId: 'broken', placeholder: false, localPath: '/broken.png' });
+    const built = buildScene(input, { loadDecalImage: async (url) => {
+      if (url === '/broken.png') throw new Error('gagal decode');
+      return new THREE.Texture();
+    } });
+    const decals = manager(built.scene);
+    const patch = (entry: DirtyEntry) => applyDirtyToScene(built.scene, built.objectsById, [entry]);
+    const bucket = (rendered: number) => {
+      expect(built.report.byClass.Texture).toEqual({ rendered, fallback: 0, nonRendered: 1 - rendered });
+      exact(built.report);
+    };
+    bucket(0);
+    patch(textureEntry('tiled', { Texture: 'broken' }, ['Texture', 'Parent'], { parentId: 'right' })); bucket(1);
+    await decals.ready(camera()); bucket(0);
+    expect(built.report.warnings.filter((w) => w.code === 'decal-image-load-failed')).toHaveLength(1);
+    patch(textureEntry('tiled', { Texture: 'rbxassetid://424242' })); bucket(1);
+    await decals.ready(camera()); expect(decals.stats().visible).toBe(2);
+    patch(textureEntry('tiled', {}, ['Parent'], { parentId: 'game/workspace' })); bucket(0);
+    patch(textureEntry('tiled', {}, ['Parent'], { parentId: 'right' })); bucket(1);
+    patch(textureEntry('right', {}, ['Parent'], { className: 'Part', inWorkspace: false })); bucket(0);
+    patch(textureEntry('right', {}, ['Parent'], { className: 'Part', parentId: 'game/workspace' })); bucket(1);
+    patch(textureEntry('right', {}, [], { className: 'Part', destroyed: true })); bucket(0);
+    patch(textureEntry('right', { Size: [6, 4, 1] }, ['Parent'], { className: 'Part', parentId: 'game/workspace' })); bucket(1);
+    patch(textureEntry('tiled', {}, [], { destroyed: true })); bucket(0);
+    patch(textureEntry('tiled', { Texture: 'rbxassetid://424242' }, ['Parent'], { parentId: 'right' })); bucket(1);
+    disposeScene(built.scene);
+  });
+
+  it('promosi part instanced di luar Workspace tidak menghidupkan decal', async () => {
+    const built = buildScene(bundle(), { loadDecalImage: async () => new THREE.Texture() });
+    const decals = manager(built.scene);
+    const cam = camera();
+    decals.setLayers({ enabled: true, subtree: new Set(['left']) });
+    await decals.ready(cam);
+    expect(decals.stats().visible).toBe(1);
+    const initial = built.objectsById.get('left')!;
+    expect(initial.userData.instancedRef).toBeDefined();
+    const patch = (entry: DirtyEntry) => applyDirtyToScene(built.scene, built.objectsById, [entry]);
+    patch(textureEntry('left', {}, ['Parent'], { className: 'Part', inWorkspace: false }));
+    expect(built.report.byClass.Decal).toMatchObject({ rendered: 0, nonRendered: 1 });
+    exact(built.report);
+    patch(textureEntry('left', { Transparency: 0.5 }, ['Transparency'], { className: 'Part', inWorkspace: false }));
+    const promoted = built.objectsById.get('left')!;
+    expect(promoted).not.toBe(initial);
+    expect(promoted.userData.instancedRef).toBeUndefined();
+    expect(built.report.byClass.Decal).toMatchObject({ rendered: 0, nonRendered: 1 });
+    exact(built.report);
+    await decals.ready(cam);
+    expect(decals.stats().visible).toBe(0);
+    disposeScene(built.scene);
+  });
+
+  it('update kamera mencatat parent handle yang hilang tanpa warning berulang', async () => {
+    const built = buildScene(bundle(), { loadDecalImage: async () => new THREE.Texture() });
+    const decals = manager(built.scene);
+    const cam = camera();
+    await decals.ready(cam);
+    expect(decals.stats().visible).toBe(2);
+    built.objectsById.delete('left');
+    decals.update(cam);
+    expect(decals.stats().visible).toBe(1);
+    expect(built.report.byClass.Decal).toMatchObject({ rendered: 0, nonRendered: 1 });
+    exact(built.report);
+    decals.update(cam);
+    decals.syncValidity();
+    expect(built.report.warnings.filter((w) => w.code === 'decal-no-part-parent' && w.instanceId === 'stretched')).toHaveLength(1);
     exact(built.report);
     disposeScene(built.scene);
   });

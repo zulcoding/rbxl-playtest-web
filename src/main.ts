@@ -1,6 +1,7 @@
 import { ProxyRenderer, type PlayableState } from './render/ProxyRenderer';
 import { parseQualityParam } from './render/quality';
 import { parseWorldGuiParam } from './render/worldGui';
+import { serializeShots } from './character/shotQueue';
 import type { PlaytestBundle } from './bundle/validateBundle';
 import {
   dispatchPromptPhase,
@@ -1232,7 +1233,7 @@ try {
       });
       return captureState();
     },
-    setCamera: async (spec) => {
+    setCamera: serializeShots(async (spec: Parameters<RoPlayCaptureApi['setCamera']>[0]) => {
       visibility = resolveLayers(mergeCaptureOptions(urlOptions, spec));
       applyLayers(visibility);
       renderer.setFreeCam({
@@ -1249,7 +1250,7 @@ try {
       renderer.renderOnce();
       projectOverlays(0);
       return captureState();
-    },
+    }),
     frameNode: async (instanceId, options = {}) => {
       const byId = new Map(bundle.instances.map((i) => [i.id, i]));
       const root = resolveCaptureTarget(bundle.instances, instanceId);

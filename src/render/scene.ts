@@ -1436,20 +1436,33 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     if (path.split('?')[0]!.split('/').includes('..')) urls.delete(id);
     else if (options.resolveAssetUrl) urls.set(id, options.resolveAssetUrl(path));
   }
+  for (const [id, handle] of objectsById) {
+    if (handle.userData.baseSize && !registryInWorkspace(registry, id)) handle.userData.decalOutsideWorkspace = true;
+  }
   const decals = new DecalPlanes(objectsById, urls, options.loadDecalImage, options.decalAnisotropy);
   scene.userData.decals = decals;
   scene.add(decals.group);
   for (const inst of bundle.instances) {
     if (inst.className !== 'Decal' && inst.className !== 'Texture') continue;
+    // Bucket live hanya untuk instance authored; layer/cap tidak mengubah renderability.
+    let bucket: 'rendered' | 'nonRendered';
+    const warnDecal = (code: string | null) => {
+      if (code && code !== 'destroyed') warn(code, inst.id, 'Decal perlu gambar lokal yang dapat dimuat dan parent BasePart di Workspace');
+    };
     const warning = decals.seed(inst, (code) => {
-      report.rendered--;
-      report.byClass[inst.className]!.rendered--;
-      count(inst, 'nonRendered');
-      warn(code, inst.id, 'Gambar decal lokal gagal dimuat');
-      report.drawCallsApprox = countDrawCalls(scene);
+      const next = code ? 'nonRendered' : 'rendered';
+      if (next !== bucket) {
+        report[bucket]--;
+        report.byClass[inst.className]![bucket]--;
+        count(inst, next);
+        bucket = next;
+        report.drawCallsApprox = countDrawCalls(scene);
+      }
+      warnDecal(code);
     });
-    count(inst, warning ? 'nonRendered' : 'rendered');
-    if (warning) warn(warning, inst.id, 'Decal perlu aset lokal dan parent BasePart');
+    bucket = warning ? 'nonRendered' : 'rendered';
+    count(inst, bucket);
+    warnDecal(warning);
   }
   report.drawCallsApprox = countDrawCalls(scene);
 
@@ -1816,6 +1829,9 @@ function promoteInstanced(
   // tidak opacity efektif dihitung ulang dari 0 (0.5 bukan 0.25).
   if (handle.userData.transparency !== undefined) {
     mesh.userData.transparency = handle.userData.transparency;
+  }
+  if (handle.userData.decalOutsideWorkspace !== undefined) {
+    mesh.userData.decalOutsideWorkspace = handle.userData.decalOutsideWorkspace;
   }
   if (handle.userData.localTransparencyModifier !== undefined) {
     mesh.userData.localTransparencyModifier = handle.userData.localTransparencyModifier;
@@ -2252,6 +2268,6 @@ export function applyDirtyToScene(
       }
       applied++;
     }
-    decals?.refresh();
+    decals?.syncValidity();
     return applied;
   }
