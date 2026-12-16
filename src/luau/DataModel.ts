@@ -618,7 +618,13 @@ export class DataModelContext {
   /** Drain dirty queue mutasi Luau (coalesce per instance). */
   async drainDirty(): Promise<DirtyEntry[]> {
     const [json] = await this.#dispatch('drainDirty');
-    return JSON.parse(String(json)) as DirtyEntry[];
+    const entries = JSON.parse(String(json)) as DirtyEntry[];
+    // JSON Luau menghilangkan field nil: instance unparented
+    // datang tanpa parentId. Kontrak DirtyEntry adalah
+    // string | null, jadi normalisasi di batas ini (konsumen
+    // registry tidak boleh membedakan undefined vs null).
+    for (const entry of entries) entry.parentId ??= null;
+    return entries;
   }
 
   /**

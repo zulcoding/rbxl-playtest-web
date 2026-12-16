@@ -6,9 +6,10 @@ import { describe, expect, it, vi } from 'vitest';
 import type { PlaytestBundle } from '../src/bundle/validateBundle';
 import {
   bloomBlurStep, bloomBrightWeight, bloomStrength, blurRadiusPx,
+  canonicalLightingId, canonicalLightingInstance,
   depthOfFieldCoc, exposureFactor, fxaaBlendFactor, gradeColor,
   postEffectAppliedAtTier, PostEffects, PostPipeline,
-  sunRaysStrength,
+  sunRaysStrength, SYNTHETIC_LIGHTING_ID,
 } from '../src/render/post';
 import { QUALITY_TIERS } from '../src/render/quality';
 import { LIGHTING } from '../src/render/lighting';
@@ -260,6 +261,237 @@ describe('Root PostEffect tanpa Lighting (Dot PR73 P2)', () => {
     expect(resolved.blur).toBeNull();
     expect(resolved.sunRays).toBeNull();
     expect(post.statusOf('runtime-root-rays')).toBe('outside-lighting');
+  });
+});
+
+describe('Lighting service kanonik DataModel (Dot PR73 loop2 P2)', () => {
+  it('tanpa Lighting authored: unparented/arbitrer ineligible, anak service:Lighting terpilih', () => {
+    const b = bundle();
+    b.instances = b.instances.filter(
+      (i) => i.className !== 'Lighting' && !i.className.endsWith('Effect'));
+    expect(canonicalLightingInstance(b.instances)).toBeNull();
+    expect(canonicalLightingId(b.instances)).toBe(SYNTHETIC_LIGHTING_ID);
+    const post = new PostEffects(b.instances);
+    expect(post.lightingId).toBe('service:Lighting');
+    // Runtime unparented (Instance.new tanpa Parent) dan parent
+    // arbitrer bukan anak service kanonik.
+    post.applyDirty(dirty({
+      id: 'runtime-loose-bloom', className: 'BloomEffect',
+      parentId: null, changed: ['Intensity'],
+      props: { Enabled: true, Intensity: 2 },
+    }));
+    post.applyDirty(dirty({
+      id: 'runtime-arbitrary-rays', className: 'SunRaysEffect',
+      name: 'SunRays', parentId: 'game/workspace',
+      changed: ['Parent'], props: { Enabled: true, Intensity: 1 },
+    }));
+    post.applyDirty(dirty({
+      id: 'runtime-fake-parent-cc', className: 'ColorCorrectionEffect',
+      name: 'ColorCorrection', parentId: 'arbitrary-lighting',
+      changed: ['Parent'], props: { Enabled: true, Saturation: 1 },
+    }));
+    let resolved = post.resolve();
+    expect(resolved.selectedIds).toEqual({});
+    expect(resolved.bloom).toBeNull();
+    expect(resolved.sunRays).toBeNull();
+    expect(resolved.colorCorrection).toBeNull();
+    expect(post.statusOf('runtime-loose-bloom')).toBe('outside-lighting');
+    // Anak sungguhan GetService("Lighting") = service:Lighting.
+    post.applyDirty(dirty({
+      id: 'runtime-genuine-blur', className: 'BlurEffect', name: 'Blur',
+      parentId: SYNTHETIC_LIGHTING_ID, changed: ['Parent'],
+      props: { Enabled: true, EffectSize: 12 },
+    }));
+    resolved = post.resolve();
+    expect(resolved.blur?.size).toBe(12);
+    expect(resolved.selectedIds.BlurEffect).toBe('runtime-genuine-blur');
+    expect(post.statusOf('runtime-genuine-blur')).toBe('selected');
+    // Reparent keluar ke null mematikan; kembali menghidupkan.
+    post.applyDirty(dirty({
+      id: 'runtime-genuine-blur', className: 'BlurEffect', name: 'Blur',
+      parentId: null, changed: ['Parent'], props: {},
+    }));
+    expect(post.resolve().blur).toBeNull();
+    post.applyDirty(dirty({
+      id: 'runtime-genuine-blur', className: 'BlurEffect', name: 'Blur',
+      parentId: SYNTHETIC_LIGHTING_ID, changed: ['Parent'], props: {},
+    }));
+    expect(post.resolve().blur?.size).toBe(12);
+    // Exposure: Lighting liar arbitrer diabaikan, service
+    // sintetis GetService yang berlaku.
+    expect(post.applyDirty(dirty({
+      id: 'game/workspace/stray-lighting', className: 'Lighting',
+      name: 'Lighting', parentId: 'game/workspace',
+      changed: ['ExposureCompensation'],
+      props: { ExposureCompensation: -2 },
+    }))).toBe(false);
+    expect(post.resolve().exposureCompensation).toBe(0);
+    expect(post.applyDirty(dirty({
+      id: SYNTHETIC_LIGHTING_ID, className: 'Lighting',
+      name: 'Lighting', parentId: 'game',
+      changed: ['ExposureCompensation'],
+      props: { ExposureCompensation: 0.75 },
+    }))).toBe(true);
+    expect(post.resolve().exposureCompensation).toBeCloseTo(0.75, 12);
+  });
+
+  it('Lighting liar pertama di Workspace kalah dari anak DataModel; parentId null authored kanonik', () => {
+    const b = bundle();
+    // Lighting liar muncul LEBIH DULU di bundle (di Workspace)
+    // dengan anak Bloom + exposure sendiri; service kanonik
+    // tetap anak DataModel fixture.
+    b.instances.splice(2, 0,
+      {
+        id: 'game/workspace/stray-lighting', className: 'Lighting',
+        name: 'Lighting', parentId: 'game/workspace',
+        properties: { ExposureCompensation: -2, ClockTime: 0 },
+      },
+      {
+        id: 'game/workspace/stray-bloom', className: 'BloomEffect',
+        name: 'Bloom', parentId: 'game/workspace/stray-lighting',
+        properties: { Intensity: 2, Threshold: 0 },
+      });
+    expect(canonicalLightingId(b.instances)).toBe('game/lighting');
+    const post = new PostEffects(b.instances);
+    expect(post.statusOf('game/workspace/stray-bloom'))
+      .toBe('outside-lighting');
+    expect(post.resolve().bloom?.intensity).toBeCloseTo(1.1, 12);
+    expect(post.resolve().exposureCompensation).toBeCloseTo(0.3, 12);
+    // Dirty exposure Lighting liar tidak menimpa service.
+    expect(post.applyDirty(dirty({
+      id: 'game/workspace/stray-lighting', className: 'Lighting',
+      name: 'Lighting', parentId: 'game/workspace',
+      changed: ['ExposureCompensation'],
+      props: { ExposureCompensation: -2 },
+    }))).toBe(false);
+    expect(post.resolve().exposureCompensation).toBeCloseTo(0.3, 12);
+
+    // Bundle minimal: Lighting parentId null menjadi anak
+    // DataModel di bootstrap, jadi tetap service kanonik.
+    const minimal = bundle();
+    minimal.instances.find(
+      (i) => i.className === 'Lighting')!.parentId = null;
+    expect(canonicalLightingId(minimal.instances)).toBe('game/lighting');
+    expect(new PostEffects(minimal.instances).resolve().bloom?.intensity)
+      .toBeCloseTo(1.1, 12);
+  });
+
+  it('efek authored anak instance ber-id service:Lighting bukan anak service sampai reparent runtime', () => {
+    const b = bundle();
+    b.instances = b.instances.filter(
+      (i) => i.className !== 'Lighting' && !i.className.endsWith('Effect'));
+    b.instances.push(
+      {
+        id: SYNTHETIC_LIGHTING_ID, className: 'Folder', name: 'Fake',
+        parentId: 'game/workspace', properties: {},
+      },
+      {
+        id: 'game/workspace/fake-bloom', className: 'BloomEffect',
+        name: 'Bloom', parentId: SYNTHETIC_LIGHTING_ID,
+        properties: { Intensity: 2, Threshold: 0 },
+      });
+    const post = new PostEffects(b.instances);
+    expect(post.statusOf('game/workspace/fake-bloom'))
+      .toBe('outside-lighting');
+    expect(post.resolve().bloom).toBeNull();
+    // Reparent runtime sungguhan ke GetService Lighting:
+    // dirty Parent dengan parentId yang sama kini membuktikan
+    // keanggotaan service kanonik.
+    post.applyDirty(dirty({
+      id: 'game/workspace/fake-bloom', className: 'BloomEffect',
+      parentId: SYNTHETIC_LIGHTING_ID, changed: ['Parent'], props: {},
+    }));
+    expect(post.resolve().bloom?.intensity).toBeCloseTo(2, 12);
+    expect(post.statusOf('game/workspace/fake-bloom')).toBe('selected');
+  });
+
+  it('E2E GetService tanpa Lighting authored: dirty registry unparented vs anak sungguhan', async () => {
+    const b = bundle();
+    b.instances = b.instances.filter(
+      (i) => i.className !== 'Lighting' && !i.className.endsWith('Effect'));
+    b.instances.push({
+      id: 'game/workspace/script', className: 'Script', name: 'Script',
+      parentId: 'game/workspace', properties: {},
+    });
+    b.scripts = [{
+      instanceId: 'game/workspace/script', runContext: 'server',
+      source: `
+        local lighting = game:GetService("Lighting")
+        record("service", lighting.ClassName, lighting.Name,
+          lighting.Parent.ClassName)
+        local loose = Instance.new("BloomEffect")
+        loose.Name = "LooseBloom"
+        loose.Intensity = 2
+        local stray = Instance.new("SunRaysEffect")
+        stray.Name = "StrayRays"
+        stray.Intensity = 1
+        stray.Parent = workspace
+        local genuine = Instance.new("BlurEffect")
+        genuine.Name = "GenuineBlur"
+        genuine.Size = 12
+        genuine.Parent = lighting
+        __genuineBlur = genuine
+        lighting.ExposureCompensation = 0.75
+      `,
+    }];
+    const built = buildScene(b, { qualityTier: 'desktop' });
+    await built.ready;
+    const post = built.scene.userData.postEffects as PostEffects;
+    expect(post.lightingId).toBe(SYNTHETIC_LIGHTING_ID);
+    expect(post.resolve().selectedIds).toEqual({});
+    const records: unknown[][] = [];
+    const ctx = await DataModelContext.create(b, 'server', {
+      hostFunctions: { record: (...args: unknown[]) => records.push(args) },
+    });
+    try {
+      await ctx.runBundleScripts();
+      await ctx.step(0.1);
+      expect(records).toContainEqual(
+        ['service', 'Lighting', 'Lighting', 'DataModel']);
+      const entries = await ctx.drainDirty();
+      const loose = entries.find((e) => e.name === 'LooseBloom');
+      const stray = entries.find((e) => e.name === 'StrayRays');
+      const genuine = entries.find((e) => e.name === 'GenuineBlur');
+      const lighting = entries.find((e) => e.className === 'Lighting');
+      expect(loose?.parentId).toBeNull();
+      expect(stray?.parentId).toBe('game/workspace');
+      expect(genuine?.parentId).toBe(SYNTHETIC_LIGHTING_ID);
+      expect(lighting?.id).toBe(SYNTHETIC_LIGHTING_ID);
+      applyDirtyToScene(built.scene, built.objectsById, entries);
+      let resolved = post.resolve();
+      expect(resolved.bloom).toBeNull();
+      expect(resolved.sunRays).toBeNull();
+      expect(resolved.blur?.size).toBe(12);
+      expect(resolved.selectedIds.BlurEffect).toBe(genuine?.id);
+      expect(resolved.exposureCompensation).toBeCloseTo(0.75, 12);
+      expect(post.statusOf(loose!.id)).toBe('outside-lighting');
+      expect(post.statusOf(genuine!.id)).toBe('selected');
+
+      // Reparent anak sungguhan ke nil: seleksi mati lewat
+      // dirty E2E yang sama; parent kembali: hidup lagi.
+      await ctx.run('__genuineBlur.Parent = nil', 'genuine-unparent');
+      await ctx.step(0.1);
+      const unparented = await ctx.drainDirty();
+      expect(unparented.find((e) => e.name === 'GenuineBlur')?.parentId)
+        .toBeNull();
+      applyDirtyToScene(built.scene, built.objectsById, unparented);
+      resolved = post.resolve();
+      expect(resolved.blur).toBeNull();
+      expect(resolved.selectedIds).toEqual({});
+      await ctx.run(
+        '__genuineBlur.Parent = game:GetService("Lighting")',
+        'genuine-reparent');
+      await ctx.step(0.1);
+      const reparented = await ctx.drainDirty();
+      expect(reparented.find((e) => e.name === 'GenuineBlur')?.parentId)
+        .toBe(SYNTHETIC_LIGHTING_ID);
+      applyDirtyToScene(built.scene, built.objectsById, reparented);
+      expect(post.resolve().blur?.size).toBe(12);
+      expect(post.statusOf(genuine!.id)).toBe('selected');
+    } finally {
+      ctx.destroy();
+      disposeScene(built.scene);
+    }
   });
 });
 

@@ -22,10 +22,26 @@ membayar multi-pass, dan capture MCP harus deterministik.
    runtime) yang `Enabled` terpilih; duplikat/di luar Lighting
    = `nonRendered` + warning `post-effect-inactive`, `Enabled`
    false = `nonRendered` tanpa warning (maksud authored).
-   Tanpa instance `Lighting`, efek root (`parentId` null) bukan
-   anak Lighting dan tidak terpilih — `null === null` bukan
-   keanggotaan (Dot PR73 P2, regresi teruji sebelum/sesudah
-   dirty runtime).
+   `Lighting` yang dimaksud adalah service kanonik DataModel,
+   identitas yang sama dengan `game:GetService("Lighting")`
+   (cermin bootstrap: anak `Lighting` pertama `DataModel` —
+   `parentId` null/dangling menjadi anak DataModel — atau
+   service sintetis `service:Lighting` bila bundle tidak
+   membawanya). Tanpa `Lighting` authored, efek runtime anak
+   sungguhan service sintetis terpilih, sedangkan efek
+   unparented/root (`parentId` null), anak `Lighting` liar di
+   luar DataModel, duplikat anak DataModel kedua, dan
+   `parentId` arbitrer lain tidak terpilih; dirty
+   `ExposureCompensation`/lingkungan juga hanya dari service
+   kanonik. Efek authored anak instance lain yang kebetulan
+   ber-id `service:Lighting` bukan anak service sampai dirty
+   `Parent` runtime membuktikan reparent ke `GetService`
+   (Dot PR73 P2 loop1+loop2; E2E DataModel `GetService` ->
+   dirty -> registry teruji unparented vs anak sungguhan
+   termasuk reparent keluar-masuk, dan `drainDirty`
+   menormalisasi `parentId` nil JSON menjadi `null` sesuai
+   kontrak `DirtyEntry`). Seleksi Sky/Atmosphere + props
+   lingkungan memakai identitas kanonik yang sama.
    Registry hidup (`PostEffects`) menerima dirty Luau
    prop/`Parent`/`Enabled`/`Destroy` dengan merge per-property:
    snapshot basi tidak menimpa nilai terbaru, entri runtime baru

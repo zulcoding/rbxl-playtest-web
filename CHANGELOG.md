@@ -24,8 +24,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   minimum fallback+warning). Capture post default on semua mode
   (`post=0` eksplisit per shot, tidak bocor antar-shot),
   `renderStats.post` melaporkan passes/targets/efek (ADR-0044).
-  Tanpa `Lighting`, efek root (`parentId` null) tidak terpilih
-  (bukan anak Lighting; teruji sebelum/sesudah dirty). Proof
+  Seleksi memakai Lighting service kanonik DataModel
+  (`GetService`): tanpa Lighting authored, efek runtime anak
+  service sintetis `service:Lighting` terpilih, sedangkan
+  efek unparented/root, anak Lighting liar di luar DataModel,
+  dan parent arbitrer tidak terpilih (E2E dirty registry
+  teruji; `parentId` nil dirty dinormalisasi ke `null`).
+  Proof
   piksel menambah varian terisolasi DOF-only dan SunRays-only
   (ClockTime 17,5 menghadap matahari) vs baseline semua-off
   dengan label asersi + hitungan lulus/total di laporan.

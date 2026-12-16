@@ -30,7 +30,13 @@ import type { QualityTier } from './quality';
  *
  * Seleksi efek deterministik: per kelas, anak Lighting pertama
  * (urutan bundle, lalu urutan runtime) yang Enabled terpilih.
- * Tanpa Lighting, efek root (parentId null) bukan anak Lighting.
+ * Lighting yang dimaksud adalah service kanonik DataModel
+ * (identitas yang sama dengan game:GetService("Lighting")):
+ * anak Lighting pertama DataModel, atau service sintetis
+ * `service:Lighting` bila bundle tidak membawanya. Efek
+ * unparented (parentId null), anak Lighting liar di luar
+ * DataModel, dan parentId arbitrer lain bukan anak service
+ * kanonik dan tidak terpilih.
  * Duplikat/di luar Lighting/disabled tidak diterapkan dan
  * ter-account di report buildScene. Registry hidup menerima
  * dirty Luau (prop/Parent/Enabled/Destroy) dengan merge
@@ -236,6 +242,43 @@ export type PostSelectionStatus =
   | 'selected' | 'disabled' | 'duplicate' | 'outside-lighting';
 
 /**
+ * Id service Lighting sintetis DataModel bila bundle tidak
+ * membawa anak Lighting DataModel (cermin bootstrap
+ * datamodel.luau: `service:{serviceName}`).
+ */
+export const SYNTHETIC_LIGHTING_ID = 'service:Lighting';
+
+/**
+ * Instance Lighting authored yang menjadi service kanonik
+ * DataModel, atau null bila service-nya sintetis. Cermin
+ * persis bootstrap datamodel.luau: gameRecord = DataModel
+ * pertama (sintetis id "game" bila tidak ada); instance
+ * ber-parentId null / dangling menjadi anak gameRecord;
+ * service = anak gameRecord pertama berkelas Lighting.
+ * Lighting di Workspace/Folder dan Lighting anak DataModel
+ * kedua adalah instance liar, bukan service GetService.
+ */
+export function canonicalLightingInstance(
+  instances: readonly BundleInstance[],
+): BundleInstance | null {
+  const game = instances.find((i) => i.className === 'DataModel');
+  const ids = new Set(instances.map((i) => i.id));
+  const isGameChild = (inst: BundleInstance): boolean =>
+    inst !== game && (inst.parentId === null
+      || !ids.has(inst.parentId)
+      || (game !== undefined && inst.parentId === game.id));
+  return instances.find(
+    (i) => i.className === 'Lighting' && isGameChild(i)) ?? null;
+}
+
+/** Id Lighting kanonik: authored anak DataModel, else sintetis. */
+export function canonicalLightingId(
+  instances: readonly BundleInstance[],
+): string {
+  return canonicalLightingInstance(instances)?.id ?? SYNTHETIC_LIGHTING_ID;
+}
+
+/**
  * Registry efek hidup satu scene: di-seed dari bundle, menerima
  * dirty Luau, dan me-resolve konfigurasi terpilih secara
  * deterministik. Tidak memiliki resource GPU (pipeline yang
@@ -244,21 +287,35 @@ export type PostSelectionStatus =
 export class PostEffects {
   private entries = new Map<string, PostEntry>();
   private nextOrder = 0;
-  private lightingId: string | null;
+  /**
+   * Id Lighting service kanonik DataModel (authored anak
+   * DataModel, atau `service:Lighting` sintetis). Hanya anak
+   * langsung id ini yang terpilih; scene memakai id yang sama
+   * untuk gate dirty Lighting lingkungan.
+   */
+  readonly lightingId: string;
   exposureCompensation: number;
   /** Naik tiap mutasi nyata; pipeline/stats membaca versi ini. */
   version = 0;
 
   constructor(instances: readonly BundleInstance[]) {
-    const lighting = instances.find((i) => i.className === 'Lighting');
-    this.lightingId = lighting?.id ?? null;
+    const lighting = canonicalLightingInstance(instances);
+    this.lightingId = lighting?.id ?? SYNTHETIC_LIGHTING_ID;
     this.exposureCompensation = lighting
       ? getNumber(lighting, 'ExposureCompensation') ?? 0 : 0;
     for (const inst of instances) {
       if (!isPostEffectClass(inst.className)) continue;
       const entry: PostEntry = {
         id: inst.id, className: inst.className,
-        parentId: inst.parentId, order: this.nextOrder++,
+        // Service sintetis tidak ada di bundle: efek authored
+        // ber-parentId `service:Lighting` adalah anak instance
+        // lain ber-id sama (atau dangling), bukan anak service
+        // GetService. Normalisasi ke null (ineligible) sampai
+        // dirty Parent runtime membuktikan reparent sungguhan
+        // ke service kanonik.
+        parentId: !lighting && inst.parentId === SYNTHETIC_LIGHTING_ID
+          ? null : inst.parentId,
+        order: this.nextOrder++,
         enabled: getBoolean(inst, 'Enabled') !== false,
         props: {},
       };
@@ -280,13 +337,12 @@ export class PostEffects {
   }
 
   /**
-   * Anak Lighting terpilih saja. Tanpa instance Lighting
-   * (lightingId null), efek root parentId null BUKAN anak
-   * Lighting — null === null tidak boleh lolos seleksi
-   * (Dot PR73 P2).
+   * Anak Lighting service kanonik saja. Efek unparented/root
+   * (parentId null), anak Lighting liar, dan parentId arbitrer
+   * lain tidak lolos seleksi (Dot PR73 P2 loop1+loop2).
    */
   private isLightingChild(entry: PostEntry): boolean {
-    return this.lightingId !== null && entry.parentId === this.lightingId;
+    return entry.parentId === this.lightingId;
   }
 
   /** Status seleksi satu instance bundle (accounting report). */
@@ -321,6 +377,10 @@ export class PostEffects {
     props: Record<string, unknown>;
   }): boolean {
     if (entry.className === 'Lighting') {
+      // Hanya service kanonik yang menggerakkan exposure:
+      // Lighting liar (di luar DataModel / duplikat) tidak
+      // boleh menimpa ExposureCompensation GetService.
+      if (entry.id !== this.lightingId || entry.destroyed) return false;
       const changed = !entry.changed
         || entry.changed.includes('ExposureCompensation');
       const value = entry.props.ExposureCompensation;

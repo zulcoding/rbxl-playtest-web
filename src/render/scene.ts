@@ -20,7 +20,8 @@ import {
   type QualityTier, type ShadowCasterClass,
 } from './quality';
 import {
-  isPostEffectClass, postEffectAppliedAtTier, PostEffects,
+  canonicalLightingInstance, isPostEffectClass,
+  postEffectAppliedAtTier, PostEffects,
 } from './post';
 import { cframeToMatrix4, getBoolean, getBrickColorNumber, getCFrame, getColor3, getEnumName, getNumber, getString, getVector3 } from './typed';
 import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from './terrain';
@@ -1655,10 +1656,13 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     }
   };
 
-  // Sky/Atmosphere terpilih: anak Lighting pertama masing-masing
-  // (ADR-0043). Duplikat / di luar Lighting = nonRendered+warning,
-  // sama seperti Roblox yang hanya memakai satu di Lighting.
-  const lightingInstEarly = bundle.instances.find((i) => i.className === 'Lighting');
+  // Sky/Atmosphere terpilih: anak Lighting service kanonik
+  // DataModel pertama masing-masing (ADR-0043/0044). Lighting
+  // liar di luar DataModel bukan service GetService: props dan
+  // anaknya tidak dipakai. Duplikat / di luar Lighting =
+  // nonRendered+warning, sama seperti Roblox yang hanya memakai
+  // satu di Lighting.
+  const lightingInstEarly = canonicalLightingInstance(bundle.instances);
   const selectedSky = lightingInstEarly
     ? bundle.instances.find((i) => i.className === 'Sky' && i.parentId === lightingInstEarly.id) ?? null
     : null;
@@ -2818,6 +2822,15 @@ export function applyDirtyToScene(
       }
       if (entry.className === 'Lighting' || entry.className === 'Sky'
         || entry.className === 'Atmosphere') {
+        // Hanya Lighting service kanonik (authored anak DataModel
+        // atau sintetis `service:Lighting` dari GetService) yang
+        // menggerakkan exposure + lingkungan; Lighting liar
+        // arbitrer diabaikan, bukan menimpa service.
+        if (entry.className === 'Lighting'
+          && entry.id !== (scene.userData.postEffects as
+            PostEffects | undefined)?.lightingId) {
+          continue;
+        }
         if (entry.className === 'Lighting' && !entry.destroyed) {
           // ExposureCompensation hidup di registry post, bukan
           // config langit; terapkan walau environment tidak ada.
