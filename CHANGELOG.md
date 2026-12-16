@@ -43,7 +43,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   destroy, Handle pindah/tergantikan) membatalkan race job mesh
   aksesori di `ready` dengan bucket fallback ter-account tepat
   sekali dan hasil terlambat di-dispose tanpa dipublish (Dot
-  PR65 loop4).
+  PR65 loop4). Parent otoritatif Handle yang sudah dikenal
+  dipertahankan termasuk saat detach tanpa pemilik: entry props
+  saja hanya men-seed parent Handle yang belum pernah terlihat,
+  snapshot basi yang menyebut Accessory pending tidak
+  memindahkan Handle detach Workspace dari proxy generiknya
+  (material ter-update hanya dari key yang berubah, Accessory
+  tetap kosong) dan tidak menghidupkan Handle yang detach
+  keluar Workspace/tergantikan/pemiliknya hancur (Dot PR65
+  loop5).
 
 - Material prosedural mengulang pola per stud pada muka besar tanpa menambah
   draw call; decal mengikuti lighting, fog dan bayangan scene. Capture

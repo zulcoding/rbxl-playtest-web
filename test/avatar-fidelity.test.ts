@@ -918,6 +918,89 @@ it('Handle pending pindah/detach dan penggantian attached: satu pemilik, yang te
   expect(p2Geo).toHaveBeenCalledTimes(1);
 });
 
+it('Handle dikenal yang detach: snapshot parent basi props-saja tidak men-seed Accessory, proxy generik tetap ter-update (Dot PR65 loop5)', async () => {
+  const built = buildScene(bundle(), {
+    loadDecalImage: async () => new THREE.Texture(),
+    loadMeshObject: async () => new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()),
+  });
+  await built.ready;
+  const npc1 = rigOf(built.objectsById.get('npc1Torso')!)!;
+  const npc2 = rigOf(built.objectsById.get('npc2Torso')!)!;
+  const patch = (...entries: DirtyEntry[]) => applyDirtyToScene(built.scene, built.objectsById, entries);
+  const handle = (id: string, parentId: string, props: DirtyEntry['props'] = {}, changed = ['Parent']) =>
+    ({ ...dirty(id, 'Part', parentId, props, false, changed), name: 'Handle' });
+  const holders = (name: string) => [npc1, npc2]
+    .map((npc) => npc.group.getObjectByName(name)).filter(Boolean);
+  // Detach eksplisit ke Workspace: Handle tampil sekali sebagai
+  // proxy generik; Accessory A pending masih kosong.
+  patch(dirty('accA', 'Accessory', 'npc2', { AccessoryType: 'Hat' }));
+  patch(handle('hat-handle', 'game/workspace', {
+    Size: [2, 1, 1], Color: [0, 1, 0], Transparency: 0.25,
+    CFrame: { position: [10, 3, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+  }));
+  expect(holders('AccessoryHandle:hat')).toEqual([]);
+  expect(holders('AccessoryHandle:accA')).toEqual([]);
+  const generic = built.objectsById.get('hat-handle') as THREE.Mesh;
+  expect(generic).toBeInstanceOf(THREE.Mesh);
+  expect(generic.parent).toBe(built.scene);
+  expect(generic.position.x).toBe(10);
+  expect(standard(generic).color.g).toBe(1);
+  expect(standard(generic).opacity).toBe(0.75);
+  // Snapshot basi props-saja menyebut A: parent dikenal
+  // (Workspace) menang — proxy yang sama tetap tampil dan hanya
+  // Color yang benar-benar berubah yang ter-update; Size/
+  // Transparency/CFrame basi tidak ikut, A tetap kosong.
+  patch(handle('hat-handle', 'accA', {
+    Size: [9, 9, 9], Color: [0, 0, 1], Transparency: 0.5,
+    CFrame: { position: [-99, 3, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+  }, ['Color']));
+  expect(built.objectsById.get('hat-handle')).toBe(generic);
+  expect(generic.parent).toBe(built.scene);
+  expect(generic.position.x).toBe(10);
+  expect(generic.scale.toArray()).toEqual([1, 1, 1]);
+  expect(standard(generic).color.b).toBe(1);
+  expect(standard(generic).color.g).toBe(0);
+  expect(standard(generic).opacity).toBe(0.75);
+  expect(holders('AccessoryHandle:accA')).toEqual([]);
+  patch(dirty('accA', 'Accessory', 'npc1', {}, false, ['Parent']));
+  expect(holders('AccessoryHandle:accA')).toEqual([]);
+  expect(generic.parent).toBe(built.scene);
+  // Parent yang benar-benar berubah tetap memindahkan Handle
+  // dikenal itu ke A: proxy bersih tepat sekali, satu holder.
+  const genericGeo = vi.spyOn(generic.geometry, 'dispose');
+  patch(handle('hat-handle', 'accA', { Size: [2, 1, 1], Color: [0, 0, 1], Transparency: 0.25 }));
+  expect(generic.parent).toBeNull();
+  expect(genericGeo).toHaveBeenCalledTimes(1);
+  const holderA = npc1.group.getObjectByName('AccessoryHandle:accA')!;
+  expect(holderA).toBeDefined();
+  expect(holders('AccessoryHandle:accA')).toEqual([holderA]);
+  expect(standard(holderA.children[0] as THREE.Mesh).color.b).toBe(1);
+  // Detach eksplisit keluar Workspace: tidak ada proxy; snapshot
+  // basi props-saja menyebut pending B tidak menghidupkannya.
+  patch(dirty('accB', 'Accessory', 'npc2', { AccessoryType: 'Back' }));
+  patch({ ...handle('back-handle', 'server-storage', {
+    Size: [0.9, 1.3, 0.5], Color: [0, 1, 0],
+    CFrame: { position: [-10, 3, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+  }), className: 'MeshPart', inWorkspace: false });
+  expect(holders('AccessoryHandle:backpack')).toEqual([]);
+  expect(built.objectsById.get('back-handle')).toBeUndefined();
+  patch({ ...handle('back-handle', 'accB', { Color: [1, 0, 0] }, ['Color']),
+    className: 'MeshPart' });
+  expect(holders('AccessoryHandle:accB')).toEqual([]);
+  expect(built.objectsById.get('back-handle')).toBeUndefined();
+  // Handle yang belum pernah terlihat tetap boleh seed parent
+  // dari entry props-saja ke pending kosong.
+  patch(dirty('accC', 'Accessory', 'npc2', { AccessoryType: 'Hat' }));
+  patch(handle('unseen-handle', 'accC',
+    { Size: [1, 2, 1], Color: [1, 0, 0] }, ['Color']));
+  const holderC = npc2.group.getObjectByName('AccessoryHandle:accC')!;
+  expect(holderC).toBeDefined();
+  expect(holders('AccessoryHandle:accC')).toEqual([holderC]);
+  expect(standard(holderC.children[0] as THREE.Mesh).color.r).toBe(1);
+  disposeScene(built.scene);
+  expect(genericGeo).toHaveBeenCalledTimes(1);
+});
+
 it('mesh aksesori tertunda: Handle pindah/teardown membatalkan race ready, publish terlambat dibuang tepat sekali (Dot PR65 loop4)', async () => {
   const build = () => {
     let resolveMesh!: (obj: THREE.Object3D) => void;

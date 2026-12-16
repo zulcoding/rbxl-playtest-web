@@ -896,6 +896,19 @@ interface SceneAvatarAssets {
    * pemilik adalah part biasa (proxy generik di Workspace).
    */
   handleOwners: Map<string, string>;
+  /**
+   * Parent otoritatif Handle yang sudah dikenal (Dot PR65 loop5):
+   * handleId -> parentId terakhir yang benar-benar diketahui,
+   * termasuk detach ke Workspace / luar Workspace / nil, Handle
+   * yang tergantikan, dan Accessory pemilik yang hancur. Hanya
+   * entry Parent yang benar-benar berubah (atau seed pertama
+   * Handle yang belum pernah terlihat) yang menulisnya; entry
+   * props saja tidak pernah menimpa parent ini dengan snapshot
+   * basi, jadi Handle dikenal yang detach tidak men-seed
+   * Accessory yang disebut snapshot-nya. Kepemilikan
+   * (handleOwners) boleh kosong sementara parent ini tetap ada.
+   */
+  handleParents: Map<string, string | null>;
   /** Job load pakaian yang sedang berjalan; snapshot `ready` mengambilnya. */
   pendingJobs: Set<Promise<unknown>>;
   nextGarmentSeq: number;
@@ -1340,6 +1353,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   const avatarAssets: SceneAvatarAssets = { urls: avatarUrls, load: options.loadDecalImage ?? loadDecalImage,
     rigs: new Map(), garments: new Map(), faces: new Map(),
     accessories: new Map(), pendingAccessories: new Map(), handleOwners: new Map(),
+    handleParents: new Map(),
     pendingJobs: new Set(),
     nextGarmentSeq: 0 };
   scene.userData.avatarAssets = avatarAssets;
@@ -1408,6 +1422,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         currentSize: spec.size.clone(), color: null, transparency: spec.transparency ?? 0 };
       avatarAssets.accessories.set(inst.id, state);
       avatarAssets.handleOwners.set(handle.id, inst.id);
+      avatarAssets.handleParents.set(handle.id, inst.id);
       for (const id of [inst.id, handle.id]) {
         const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = state;
         dummy.userData.rigAccessoryMesh = state.holder; objectsById.set(id, dummy);
@@ -2077,6 +2092,12 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   const registry = pointLightRegistry(scene);
   for (const inst of bundle.instances) {
     registry.parents.set(inst.id, inst.parentId);
+    // Handle authored di luar rig karakter (part Workspace biasa)
+    // juga Handle dikenal: parent bundle-nya otoritatif (loop5).
+    if (inst.name === 'Handle' && MESH_CLASSES.has(inst.className)
+      && !avatarAssets.handleParents.has(inst.id)) {
+      avatarAssets.handleParents.set(inst.id, inst.parentId);
+    }
     if (inst.className === 'Workspace') registry.workspaceId = inst.id;
     if (inst.className === 'Attachment') {
       registry.attachments.set(inst.id, attachmentStateFromInstance(inst));
@@ -2223,6 +2244,7 @@ export function disposeScene(root: THREE.Object3D): void {
   }
   avatarAssets?.pendingAccessories.clear();
   avatarAssets?.handleOwners.clear();
+  avatarAssets?.handleParents.clear();
   // Lepas rig lebih dulu; texture pakaian dapat dibagi antar anggota.
   const rigs: THREE.Object3D[] = [];
   root.traverse((obj) => { if (rigOf(obj)) rigs.push(obj); });
@@ -2798,15 +2820,33 @@ export function applyDirtyToScene(
       // kedua props-saja di Accessory yang sudah ber-Handle bukan
       // pemilik. Destroy Handle membersihkan kepemilikan saja;
       // Accessory-nya hidup sebagai pending untuk pengganti.
+      // Parent otoritatif Handle dikenal (loop5) dipertahankan
+      // termasuk saat detach tanpa pemilik: entry props saja
+      // hanya boleh men-seed parent untuk Handle yang belum
+      // pernah terlihat; Handle dikenal yang detach ke Workspace
+      // meng-update proxy generiknya (material dari key yang
+      // benar-benar berubah), yang detach keluar Workspace /
+      // tergantikan / pemiliknya hancur tidak menghidupkan
+      // Accessory yang disebut snapshot basi.
       if (assets && !entry.characterPart
-        && (entry.name === 'Handle' || assets.handleOwners.has(entry.id))
+        && (entry.name === 'Handle' || assets.handleOwners.has(entry.id)
+          || assets.handleParents.has(entry.id))
         && MESH_CLASSES.has(entry.className)) {
         const parentChanged = !entry.changed || entry.changed.includes('Parent');
-        if (parentChanged && !entry.destroyed) {
+        const seenHandle = assets.handleParents.has(entry.id);
+        if (!entry.destroyed && (parentChanged || !seenHandle)) {
+          // Parent benar-benar berubah = otoritatif; seed pertama
+          // Handle belum terlihat memakai parent snapshot-nya.
+          // Entry props saja Handle dikenal tidak menulis apa pun.
+          assets.handleParents.set(entry.id, entry.parentId);
           const registry = pointLightRegistry(scene);
           const ancestryChanged = registry.parents.get(entry.id) !== entry.parentId;
           registry.parents.set(entry.id, entry.parentId);
           if (ancestryChanged && registry.lights.size > 0) syncPointLights(scene, objectsById);
+        } else if (!seenHandle) {
+          // Destroy pertama: catat sebagai dikenal supaya entry
+          // props saja susulan tidak menghidupkannya lagi.
+          assets.handleParents.set(entry.id, entry.parentId);
         }
         let ownerId = assets.handleOwners.get(entry.id);
         if (ownerId
@@ -2852,6 +2892,18 @@ export function applyDirtyToScene(
             attachPendingAccessory(assets, ownerId, pending, objectsById);
           }
           applied++; continue;
+        } else if (!parentChanged && seenHandle && !ownerId) {
+          // Handle dikenal tanpa pemilik (detach / tergantikan /
+          // Accessory pemilik hancur): snapshot parent entry
+          // props saja basi dan tidak pernah men-seed Accessory
+          // yang disebutnya (loop5). Proxy generik yang tampil
+          // (detach Workspace) tetap menerima update key yang
+          // benar-benar berubah lewat jalur generik di bawah;
+          // tanpa proxy tidak ada yang dirender / dihidupkan.
+          const obj = objectsById.get(entry.id);
+          if (!obj || obj.userData.clothingEntry || obj.userData.pendingAccessory) {
+            applied++; continue;
+          }
         } else {
           const destId = entry.parentId;
           const destState = destId ? assets.accessories.get(destId) : undefined;
