@@ -3,6 +3,7 @@ import type { PlaytestBundle } from '../src/bundle/validateBundle';
 import { validateBundleSemantics } from '../src/bundle/validateBundle';
 import {
   terrainFromBundle, terrainHeightAt, terrainMaterialAt,
+  terrainSupportPoint,
 } from '../src/character/aabb';
 import {
   CharacterController, IDLE_INPUT, type CharacterInput,
@@ -490,6 +491,75 @@ describe('slice10 terrain heights: regresi Dot PR#77 (88, 2 P2)', () => {
     expect(sampledTerrain.sampled).toBe(true);
     expect(terrainHeightAt(sampledTerrain, 12, 4)).toBeCloseTo(0);
     expect(sampledTerrain.maxY).toBeCloseTo(0);
+  });
+
+  it('loop2: sampel ragged di atas cap tanpa solidMask = tanpa support, tetangga tetap support', () => {
+    // P2 loop2 (Dot 89): jalur ter-sample dulu mengubah sel
+    // heights hilang (baris pendek ragged) menjadi 0 — fallback
+    // visual mesh — lalu collision memberi lantai palsu y=0 di
+    // sel yang tidak punya data, apalagi tanpa solidMask yang
+    // menandainya false. Fallback visual dan mask support kini
+    // terpisah: vertex mesh tetap 0, sampel hilang tanpa support.
+    const bundle = terrainBundle();
+    const cols = 512; // rawSegX 511 > cap 256 -> ter-sample
+    const heights = Array.from(
+      { length: 3 }, () => Array<number>(cols).fill(6));
+    // Baris tengah pendek: gx >= 10 hilang. Indeks ter-sample
+    // ix=4 -> gx=8 (ada), ix=5 -> gx=10 (hilang pertama).
+    heights[1] = Array<number>(10).fill(6);
+    bundle.terrainProxy = {
+      cellSize: 4,
+      bounds: { min: [0, 0, 0], max: [(cols - 1) * 4, 6, 8] },
+      heights,
+      materials: Array.from(
+        { length: 3 }, () => Array<string>(cols).fill('Grass')),
+      // Sengaja tanpa solidMask: mask support harus diturunkan
+      // dari keberadaan sampel, bukan mengandalkan field bundle.
+    };
+    const terrain = terrainFromBundle(bundle)!;
+    expect(terrain.sampled).toBe(true);
+    // Jarak vertex efektif 2044/256; ix=5 -> x sampel hilang,
+    // ix=4 -> tetangga kiri yang ada; z tengah = 4.
+    const missingX = 5 * (2044 / 256);
+    const adjacentX = 4 * (2044 / 256);
+    expect(terrainHeightAt(terrain, missingX, 4)).toBeNull();
+    expect(terrainHeightAt(terrain, adjacentX, 4)).toBeCloseTo(6);
+    // Interpolasi menuju sel hilang tidak meluncur ke fallback
+    // visual 0: sudut hilang berbobot -> tinggi tetangga
+    // terdekat, persis ragged tidak ter-sample. Bounds Y juga
+    // tidak memuat 0 palsu.
+    expect(terrainHeightAt(
+      terrain, adjacentX + 0.4 * (2044 / 256), 4)).toBeCloseTo(6);
+    expect(terrain.minY).toBeCloseTo(6);
+    expect(terrain.maxY).toBeCloseTo(6);
+    // Tetangga baris atas/bawah pada x yang sama tetap support.
+    expect(terrainHeightAt(terrain, missingX, 0)).toBeCloseTo(6);
+    expect(terrainHeightAt(terrain, missingX, 8)).toBeCloseTo(6);
+    // Mask support ter-sample eksplisit walau bundle tanpa
+    // solidMask; heights hilang tidak menyamar jadi 0 finite.
+    expect(terrain.solidMask?.[1]?.[5]).toBe(false);
+    expect(terrain.solidMask?.[1]?.[4]).toBe(true);
+    expect(Number.isFinite(terrain.heights[1]![5])).toBe(false);
+    // Fallback spawn tidak memilih sel hilang sebagai support.
+    const support = terrainSupportPoint(terrain, missingX, 4)!;
+    expect(support).not.toBeNull();
+    expect(support.y).toBeCloseTo(6);
+    expect(support.x === missingX && support.z === 4).toBe(false);
+    // Visual mesh tetap fallback 0 di vertex sampel hilang
+    // (bidang kontinu), terpisah dari support collision.
+    const built = buildScene(bundle);
+    const ground = built.scene.getObjectByName('__terrainProxy')!
+      .getObjectByName('__terrainGround') as THREE.Mesh;
+    const pos = ground.geometry.getAttribute('position');
+    let visualY: number | null = null;
+    for (let i = 0; i < pos.count; i++) {
+      // Lokal mesh: x digeser -width/2, z -depth/2 dari dunia.
+      if (Math.abs(pos.getX(i) - (missingX - 2044 / 2)) < 1e-3
+        && Math.abs(pos.getZ(i)) < 1e-3) {
+        visualY = pos.getY(i);
+      }
+    }
+    expect(visualY).toBeCloseTo(0);
   });
 
   it('save-back: Terrain dihapus/diduplikat/di-reparent walau terrainProxy disalin utuh ditolak', () => {

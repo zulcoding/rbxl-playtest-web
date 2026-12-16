@@ -87,10 +87,21 @@ sendiri dari fakta format tersebut.
    (aproksimasi tercatat; slide Roblox belum dimodelkan).
    Grid di atas cap segmen mesh memakai subgrid ter-sample yang
    sama persis dengan vertex mesh (`terrainGridSampling`:
-   heights/materials/solidMask di indeks ter-sample, jarak
-   vertex efektif per sumbu), jadi kolom terlewat sampling —
+   heights/materials di indeks ter-sample, jarak vertex
+   efektif per sumbu), jadi kolom terlewat sampling —
    termasuk puncak — hilang dari mesh dan collision sekaligus,
-   bukan lantai tak terlihat.
+   bukan lantai tak terlihat. Indeks sama bukan fallback sama
+   (fix Dot PR#77 loop2, 89/100 P2): sampel yang sel
+   `heights`-nya hilang (baris pendek ragged) tergambar
+   fallback visual 0 di mesh supaya bidang kontinu, tapi
+   collision mempertahankannya NaN dengan mask support
+   diturunkan eksplisit per sampel (heights finite + material
+   bukan `Air` + `solidMask` bundle bukan `false`) — sampel
+   hilang tanpa support walau bundle tanpa `solidMask`,
+   tetangga yang ada tetap support, persis ragged tidak
+   ter-sample. Entri `solidMask` bundle yang hilang tapi
+   `heights`-nya ada tetap support (hanya `false` eksplisit
+   mencabut support, paritas ragged lama).
 4. **Save-back dirty + preservasi strict.** `diffBundles`
    menolak `terrainProxy` yang berubah dengan error jelas
    (heightfield tidak bisa ditulis balik menjadi voxel; dulu
@@ -132,7 +143,12 @@ sendiri dari fakta format tersebut.
   keduanya), Terrain dihapus/diduplikat/di-reparent dengan
   terrainProxy tersalin ditolak, compare strict vs lossy, dan
   pipeline `exportBundleDiff` (Lune palsu) gagal saat reimpor
-  kehilangan terrainProxy. Tes lama character fixture
+  kehilangan terrainProxy. Regresi loop2: grid 512 kolom
+  baris tengah pendek tanpa `solidMask` — sampel hilang
+  `terrainHeightAt` null + mask support false + heights NaN,
+  tetangga kiri/atas/bawah tetap support 6, interpolasi ke
+  sel hilang tidak meluncur ke 0, fallback spawn melewati sel
+  hilang, vertex mesh visual tetap fallback 0. Tes lama character fixture
   disesuaikan: terrain fixture kini permukaan collision
   (avatar tidak lagi respawn jatuh ke timur).
 - Proof piksel `tools/terrain-heights-proof.mjs` + fixture

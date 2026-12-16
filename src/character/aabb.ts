@@ -384,6 +384,9 @@ export function raycastWedge(
  * (src/bundle/terrainGrid.ts, fix Dot PR#77 P2): collision dan
  * mesh satu permukaan ter-sample, kolom terlewat (termasuk
  * puncak) hilang dari keduanya — bukan lantai tak terlihat.
+ * Sampel yang sel heights-nya hilang (ragged) tetap tanpa
+ * support (loop2): fallback 0 hanya visual mesh, mask support
+ * collision diturunkan terpisah per sampel.
  */
 export interface TerrainHeightfield {
   /** Id instance Terrain untuk event Touched, atau null. */
@@ -402,8 +405,17 @@ export interface TerrainHeightfield {
   maxZ: number;
   minY: number;
   maxY: number;
+  /** Grid ter-sample: sel heights hilang/non-finite tetap NaN
+   *  (tanpa support), BUKAN fallback visual mesh 0 — keduanya
+   *  terpisah (Dot PR#77 loop2). Grid tidak ter-sample apa
+   *  adanya dari bundle (ragged per sel). */
   heights: readonly (readonly number[])[];
   materials: readonly (readonly string[])[] | null;
+  /** Mask support. Grid ter-sample selalu eksplisit (diturunkan
+   *  per sampel: heights finite + material bukan Air +
+   *  solidMask bundle bukan false), walau bundle tanpa
+   *  solidMask; grid tidak ter-sample apa adanya (null = tidak
+   *  ada mask, sel hilang tetap tanpa support lewat heights). */
   solidMask: readonly (readonly boolean[])[] | null;
   rows: number;
   cols: number;
@@ -442,12 +454,19 @@ export function terrainFromBundle(
     : null;
   // Sampling bersama mesh (fix Dot PR#77 P2): grid di atas cap
   // segmen memakai subgrid vertex mesh yang sama persis —
-  // heights/materials/solidMask di indeks ter-sample, jarak
-  // vertex efektif width/segX x depth/segZ. Sel heights
-  // hilang/non-finite di jalur ter-sample menjadi 0, persis
-  // vertex mesh renderer (heightAt defensifnya), supaya kedua
-  // permukaan tidak berbeda; Air/solidMask=false tetap tanpa
-  // support. Grid tidak ter-sample: perilaku ragged lama utuh.
+  // heights/materials di indeks ter-sample, jarak vertex
+  // efektif width/segX x depth/segZ. Fallback visual dan mask
+  // support terpisah (loop2): sel heights hilang/non-finite
+  // (baris pendek ragged) di mesh tergambar 0 supaya bidang
+  // kontinu, tapi di collision ia BUKAN lantai y=0 — heights
+  // ter-sample mempertahankannya NaN dan mask support
+  // diturunkan eksplisit per sampel (finite + bukan Air +
+  // solidMask bundle bukan false), jadi sampel hilang tanpa
+  // support walau bundle tidak membawa solidMask sama sekali,
+  // persis perilaku ragged grid tidak ter-sample. Entri
+  // solidMask bundle yang hilang tapi heights-nya ada tetap
+  // support (paritas ragged lama: hanya false eksplisit yang
+  // mencabut support). Grid tidak ter-sample: perilaku lama utuh.
   const sampling = terrainGridSampling(
     min[0]!, max[0]!, min[2]!, max[2]!, data.cellSize);
   let heights: readonly (readonly number[])[] = data.heights;
@@ -460,16 +479,17 @@ export function terrainFromBundle(
   if (sampling.sampled) {
     heights = sampling.indicesZ.map((gz) => sampling.indicesX.map((gx) => {
       const h = data.heights![gz]?.[gx];
-      return typeof h === 'number' && Number.isFinite(h) ? h : 0;
+      return typeof h === 'number' && Number.isFinite(h) ? h : Number.NaN;
     }));
     materials = rawMaterials
       ? sampling.indicesZ.map((gz) => sampling.indicesX.map(
         (gx) => rawMaterials[gz]?.[gx] as string))
       : null;
-    solidMask = rawSolidMask
-      ? sampling.indicesZ.map((gz) => sampling.indicesX.map(
-        (gx) => rawSolidMask[gz]?.[gx] as boolean))
-      : null;
+    solidMask = sampling.indicesZ.map((gz, iz) =>
+      sampling.indicesX.map((gx, ix) =>
+        Number.isFinite(heights[iz]![ix]!)
+        && materials?.[iz]?.[ix] !== 'Air'
+        && rawSolidMask?.[gz]?.[gx] !== false));
     effRows = sampling.indicesZ.length;
     effCols = sampling.indicesX.length;
     cellSizeX = sampling.width / sampling.segX;

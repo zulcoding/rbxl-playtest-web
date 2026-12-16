@@ -106,6 +106,10 @@ export function buildTerrainProxy(
   const sampling = terrainGridSampling(minX, maxX, minZ, maxZ, cell);
   const { width, depth, rawSegX, rawSegZ, segX, segZ } = sampling;
 
+  // Fallback 0 murni visual (bidang mesh kontinu di sel
+  // heights hilang/ragged); ia bukan support collision —
+  // mask support terpisah di terrainFromBundle (Dot PR#77
+  // loop2): sampel hilang tanpa support walau tergambar 0.
   const heightAt = (gx: number, gz: number): number => {
     const h = heights[gz]?.[gx];
     return typeof h === 'number' && Number.isFinite(h) ? h : 0;

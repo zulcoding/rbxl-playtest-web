@@ -12,7 +12,10 @@
  * di-sample dengan indeks yang sama persis untuk vertex mesh
  * dan heightfield collision, jadi kolom yang terlewat hilang
  * dari keduanya (tidak ada lantai tak terlihat, tidak ada
- * mesh tanpa collision).
+ * mesh tanpa collision). Indeks yang sama bukan berarti nilai
+ * fallback yang sama (Dot PR#77 loop2): sampel yang sel
+ * heights-nya hilang (ragged) tergambar fallback visual 0 di
+ * mesh, tapi mask support collision-nya false — tanpa lantai.
  */
 
 /** Cap segmen mesh per sumbu; >= segmen grid maksimum exporter. */

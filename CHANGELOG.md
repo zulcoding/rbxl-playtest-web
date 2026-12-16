@@ -7,6 +7,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Sampel terrain ragged di atas cap tanpa support (Dot PR#77
+  loop2, 89/100, P2, ADR-0047): jalur grid ter-sample dulu
+  mengubah sel `heights` hilang (baris pendek ragged) menjadi
+  0 — fallback visual mesh — sehingga collision memberi
+  lantai palsu y=0 di sel tanpa data, terutama bila bundle
+  tidak membawa `solidMask`. Fallback visual dan mask support
+  kini terpisah: vertex mesh tetap tergambar 0 (bidang
+  kontinu), tapi `heights` ter-sample mempertahankan sel
+  hilang sebagai NaN dan mask support diturunkan eksplisit
+  per sampel (heights finite + material bukan `Air` +
+  `solidMask` bundle bukan `false`), jadi sampel hilang
+  tanpa support dan tetangga yang ada tetap support, persis
+  perilaku ragged grid tidak ter-sample. Regresi: grid 512
+  kolom, baris tengah pendek, tanpa `solidMask` — sampel
+  hilang `null`, tetangga kiri/atas/bawah tetap 6, fallback
+  spawn tidak memilih sel hilang, vertex visual tetap 0.
 - Terrain mesh/collision + save-back strict (Dot PR#77, 88/100,
   2 P2, ADR-0047): cap segmen mesh naik 192 -> 256/sumbu dengan
   definisi sampling bersama (`src/bundle/terrainGrid.ts`)
