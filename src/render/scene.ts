@@ -1672,8 +1672,9 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     (i) => i.id === skyAtmosphere.selectedId('Sky')) ?? null;
   const selectedAtmosphere = bundle.instances.find(
     (i) => i.id === skyAtmosphere.selectedId('Atmosphere')) ?? null;
-  // Id Sky build pemilik kubus muka skybox: seleksi hidup yang
-  // pindah dari id ini menyembunyikan kubus (gradien tampil).
+  // Id Sky build pemilik kubus muka + tekstur cakram: seleksi
+  // hidup yang pindah dari id ini menyembunyikan kubus (gradien
+  // tampil) dan melepas cakram ke prosedural (loop4 P2).
   scene.userData.buildSkyId = selectedSky?.id ?? null;
   // PostEffect anak Lighting (ADR-0044): registry hidup untuk
   // dirty runtime; seleksi per kelas deterministik (pertama yang
@@ -2842,9 +2843,11 @@ export function applyDirtyToScene(
         const resolved = selection.resolve();
         if (env && entry.className === 'Sky') {
           env.updateSkyProps(resolved.sky);
-          // Kubus muka milik Sky build: seleksi yang pindah
-          // menyembunyikannya (gradien), kembali menampilkannya.
-          env.setSkyboxActive(
+          // Visual milik Sky build (kubus muka + tekstur cakram
+          // matahari/bulan, loop4 P2): seleksi yang pindah
+          // menyembunyikan kubus (gradien) dan melepas cakram ke
+          // prosedural, kembali menampilkannya persis.
+          env.setBuildSkySelected(
             resolved.skyId !== null
             && resolved.skyId === scene.userData.buildSkyId);
         } else if (env) {

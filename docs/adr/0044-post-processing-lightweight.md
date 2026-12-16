@@ -57,9 +57,13 @@ membayar multi-pass, dan capture MCP harus deterministik.
    dilacak untuk promosi tapi dirty-nya tidak diterapkan,
    destroy/reparent keluar pemenang mempromosikan pengganti
    dengan props terakhirnya atau reset Sky ke default /
-   Atmosphere ke netral, dan kubus muka Sky build
-   disembunyikan (gradien tampil) selama Sky build tidak
-   terpilih.
+   Atmosphere ke netral, kubus muka Sky build disembunyikan
+   (gradien tampil), dan visual tekstur cakram matahari/bulan
+   build dilepas ke prosedural selama Sky build tidak terpilih
+   (Dot PR73 loop4 P2; load cakram yang settle saat seleksi
+   pergi disimpan detach dan tampil lagi persis saat Sky build
+   kembali, hasil sesudah timeout tetap dibuang — detail
+   ADR-0043).
    Registry hidup (`PostEffects`) menerima dirty Luau
    prop/`Parent`/`Enabled`/`Destroy` dengan merge per-property:
    snapshot basi tidak menimpa nilai terbaru, entri runtime baru

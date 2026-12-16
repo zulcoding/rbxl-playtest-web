@@ -42,6 +42,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   luar Lighting dilacak untuk promosi saat pemenang
   destroy/reparent keluar (tanpa pengganti: Sky default,
   Atmosphere netral, kubus muka Sky build disembunyikan).
+  Fix Dot PR73 loop4: visual tekstur cakram matahari/bulan Sky
+  build ikut lepas ke prosedural selama Sky build tidak
+  terpilih (termasuk duplikat promosi) — tidak basi tampil;
+  load cakram yang settle saat seleksi pergi disimpan detach
+  dan tampil lagi persis tanpa reload saat Sky build kembali,
+  hasil sesudah timeout tetap dibuang, dan visual detach
+  dilepas tepat sekali saat teardown.
   Proof
   piksel menambah varian terisolasi DOF-only dan SunRays-only
   (ClockTime 17,5 menghadap matahari) vs baseline semua-off

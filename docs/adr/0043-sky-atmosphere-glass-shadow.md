@@ -57,8 +57,20 @@ pernah di-fetch (aturan repo).
    controller per cakram (cakram lain tidak ikut batal), dan
    tekstur yang resolve terlambat dibuang + di-dispose tepat
    sekali, tidak dipasang sesudah ready. Cakram yang settle
-   sebelum batas terpasang normal dan timer-nya dibersihkan;
-   diameter dari `SunAngularSize`/`MoonAngularSize` (clamp 0–60,
+   sebelum batas terpasang normal dan timer-nya dibersihkan.
+   Visual tekstur cakram milik Sky build (fix Dot PR73 loop4
+   P2): selama Sky build tidak terpilih hidup (destroy/reparent
+   keluar/duplikat promosi/tanpa pengganti) cakram tampil
+   prosedural dengan props Sky terpilih terkini — tekstur Sky
+   lama tidak basi tampil; load yang settle sebelum batas saat
+   seleksi sudah pergi disimpan detach (bukan dipasang, bukan
+   dibuang) dan tampil lagi persis tanpa reload saat Sky build
+   terpilih kembali, sedangkan hasil sesudah timeout tetap
+   dibuang dan kembali seleksi tetap prosedural. Kedua material
+   (prosedural + bertekstur) dimiliki environment: yang detach
+   dilepas dispose environment tepat sekali (tidak terjangkau
+   traversal scene), yang terpasang dilepas traversal biasa.
+   Diameter dari `SunAngularSize`/`MoonAngularSize` (clamp 0–60,
    default Lune 21/11), skala matahari dikali glare Atmosphere.
    Arah dari ClockTime: jangkar 14,5 = arah cahaya V2 persis,
    azimut berputar 15°/jam, elevasi sinus siang tanpa lantai
@@ -119,7 +131,8 @@ pernah di-fetch (aturan repo).
    duplikat/di luar Lighting dilacak untuk promosi saat
    pemenang destroy/reparent keluar, tanpa pengganti Sky
    kembali default dan Atmosphere netral, kubus muka Sky
-   build disembunyikan selama Sky build tidak terpilih.
+   build disembunyikan dan cakram matahari/bulan build lepas
+   ke prosedural selama Sky build tidak terpilih (loop4 P2).
    Save-back: `CLASS_DEFAULTS`
    Sky/Atmosphere/Lighting (ShadowSoftness, ExposureCompensation);
    `TimeOfDay` sengaja tidak diekspor (konflik ClockTime) dan
@@ -134,9 +147,10 @@ pernah di-fetch (aturan repo).
   belum diverifikasi piksel terhadap Studio PC.
 - Perubahan `Skybox*`/tekstur matahari-bulan runtime tidak memuat
   ulang muka; perlu rebuild scene berikutnya. Pergantian Sky
-  terpilih hidup hanya memperbarui props celestial dan
-  menyembunyikan kubus muka Sky build (gradien tampil) sampai
-  Sky build terpilih lagi; muka Sky pengganti tidak dimuat.
+  terpilih hidup hanya memperbarui props celestial,
+  menyembunyikan kubus muka Sky build (gradien tampil), dan
+  melepas cakram bertekstur build ke prosedural sampai Sky
+  build terpilih lagi; muka/tekstur Sky pengganti tidak dimuat.
   PMREM tidak dibangun
   ulang saat dirty ClockTime/Atmosphere (refleksi kaca memakai
   lingkungan saat load).

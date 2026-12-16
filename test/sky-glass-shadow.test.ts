@@ -716,6 +716,197 @@ describe('ClockTime + benda langit', () => {
     expect(built.scene.getObjectByName('__skybox')!.visible).toBe(true);
     disposeScene(built.scene);
   });
+
+  it('cakram terpasang Sky build lepas saat duplikat promosi: prosedural, kembali utuh (Dot PR73 loop4 P2)', async () => {
+    const b = celestialBundle();
+    // Duplikat di Lighting: promosi saat Sky build pindah keluar,
+    // props celestial-nya yang menggerakkan cakram prosedural.
+    b.instances.push({
+      id: 'game/lighting/sky2', className: 'Sky', name: 'Sky2',
+      parentId: 'game/lighting',
+      properties: { SunAngularSize: 5, MoonAngularSize: 3 },
+    });
+    const sun = countedTexture('sun');
+    const moon = countedTexture('moon');
+    const built = buildScene(b, {
+      loadDecalImage: (url) => {
+        if (url.endsWith('sun.png')) return Promise.resolve(sun.texture);
+        if (url.endsWith('moon.png')) return Promise.resolve(moon.texture);
+        return stubLoader(url);
+      },
+    });
+    await built.ready;
+    const env = built.scene.userData.skyEnvironment as SkyEnvironment;
+    const discOf = (name: string) => built.scene.getObjectByName(name) as
+      THREE.Mesh<THREE.CircleGeometry, THREE.ShaderMaterial>;
+    expect(discTextureName(built.scene, '__sunDisc')).toBe('sun');
+    expect(discTextureName(built.scene, '__moonDisc')).toBe('moon');
+    const texturedSun = discOf('__sunDisc').material;
+    const texturedMoon = discOf('__moonDisc').material;
+    const texturedSunDispose = vi.spyOn(texturedSun, 'dispose');
+    const texturedMoonDispose = vi.spyOn(texturedMoon, 'dispose');
+    const sunScaleBefore = discOf('__sunDisc').scale.x;
+    const skyDirty = (parentId: string) => ({
+      id: 'game/lighting/sky', className: 'Sky', name: 'Sky',
+      parentId, destroyed: false, characterPart: false,
+      inWorkspace: false, positionChanged: false,
+      changed: ['Parent'], gui: false, props: {},
+    });
+    // Sky build pergi, duplikat promosi: visual tekstur Sky lama
+    // tidak boleh basi tampil — cakram prosedural (uniform
+    // color/halo, tanpa map) dengan angular duplikat.
+    expect(applyDirtyToScene(
+      built.scene, built.objectsById, [skyDirty('game/workspace')]))
+      .toBe(1);
+    expect(env.skyboxVisible).toBe(false);
+    expect(discTextureName(built.scene, '__sunDisc')).toBeUndefined();
+    expect(discTextureName(built.scene, '__moonDisc')).toBeUndefined();
+    expect(discOf('__sunDisc').material.uniforms.color).toBeDefined();
+    expect(discOf('__sunDisc').material.uniforms.halo).toBeDefined();
+    expect(discOf('__sunDisc').visible).toBe(true);
+    expect(discOf('__sunDisc').scale.x).toBeLessThan(sunScaleBefore);
+    const proceduralSun = discOf('__sunDisc').material;
+    const proceduralSunDispose = vi.spyOn(proceduralSun, 'dispose');
+    // Detach bukan dispose: kepemilikan visual lama dipertahankan
+    // untuk kembali, tidak bocor dan tidak dilepas dini.
+    expect(sun.dispose).not.toHaveBeenCalled();
+    expect(moon.dispose).not.toHaveBeenCalled();
+    expect(texturedSunDispose).not.toHaveBeenCalled();
+    expect(texturedMoonDispose).not.toHaveBeenCalled();
+    // Sky build terpilih lagi: material tekstur yang sama kembali
+    // persis (tanpa reload), skala angular build pulih.
+    expect(applyDirtyToScene(
+      built.scene, built.objectsById, [skyDirty('game/lighting')]))
+      .toBe(1);
+    expect(env.skyboxVisible).toBe(true);
+    expect(discOf('__sunDisc').material).toBe(texturedSun);
+    expect(discOf('__moonDisc').material).toBe(texturedMoon);
+    expect(discTextureName(built.scene, '__sunDisc')).toBe('sun');
+    expect(discTextureName(built.scene, '__moonDisc')).toBe('moon');
+    expect(discOf('__sunDisc').scale.x).toBeCloseTo(sunScaleBefore, 10);
+    expect(sun.dispose).not.toHaveBeenCalled();
+    expect(moon.dispose).not.toHaveBeenCalled();
+    // Pergi lagi lalu teardown saat visual tekstur detach (tidak
+    // terjangkau traversal scene): tekstur + kedua material
+    // dilepas tepat sekali, dispose berulang idempoten.
+    expect(applyDirtyToScene(
+      built.scene, built.objectsById, [skyDirty('game/workspace')]))
+      .toBe(1);
+    expect(discOf('__sunDisc').material).toBe(proceduralSun);
+    disposeScene(built.scene);
+    disposeScene(built.scene);
+    expect(sun.dispose).toHaveBeenCalledTimes(1);
+    expect(moon.dispose).toHaveBeenCalledTimes(1);
+    expect(texturedSunDispose).toHaveBeenCalledTimes(1);
+    expect(texturedMoonDispose).toHaveBeenCalledTimes(1);
+    expect(proceduralSunDispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('cakram tertunda resolve saat Sky build tidak terpilih: tidak basi terpasang, kembali tampil (Dot PR73 loop4 P2)', async () => {
+    const sun = countedTexture('sun');
+    const moon = countedTexture('moon');
+    const gate = deferred<THREE.Texture>();
+    const built = buildScene(celestialBundle(), {
+      loadDecalImage: (url) => {
+        if (url.endsWith('sun.png')) return gate.promise;
+        if (url.endsWith('moon.png')) return Promise.resolve(moon.texture);
+        return stubLoader(url);
+      },
+    });
+    await flush();
+    // Bulan sudah terpasang, matahari masih tertunda.
+    expect(discTextureName(built.scene, '__moonDisc')).toBe('moon');
+    expect(discTextureName(built.scene, '__sunDisc')).toBeUndefined();
+    const skyDirty = (parentId: string) => ({
+      id: 'game/lighting/sky', className: 'Sky', name: 'Sky',
+      parentId, destroyed: false, characterPart: false,
+      inWorkspace: false, positionChanged: false,
+      changed: ['Parent'], gui: false, props: {},
+    });
+    // Seleksi pergi sebelum load matahari settle: bulan terpasang
+    // ikut lepas ke prosedural.
+    expect(applyDirtyToScene(
+      built.scene, built.objectsById, [skyDirty('game/workspace')]))
+      .toBe(1);
+    expect(discTextureName(built.scene, '__moonDisc')).toBeUndefined();
+    expect(discTextureName(built.scene, '__sunDisc')).toBeUndefined();
+    // Load terlambat resolve saat Sky build tidak terpilih:
+    // tidak dipasang basi, tapi kepemilikannya dipertahankan
+    // (bukan dibuang/di-dispose) untuk saat seleksi kembali.
+    gate.resolve(sun.texture);
+    await flush();
+    await built.ready;
+    expect(discTextureName(built.scene, '__sunDisc')).toBeUndefined();
+    expect(discTextureName(built.scene, '__moonDisc')).toBeUndefined();
+    expect(sun.dispose).not.toHaveBeenCalled();
+    expect(moon.dispose).not.toHaveBeenCalled();
+    // Seleksi kembali: kedua tekstur tampil tanpa reload.
+    expect(applyDirtyToScene(
+      built.scene, built.objectsById, [skyDirty('game/lighting')]))
+      .toBe(1);
+    expect(discTextureName(built.scene, '__sunDisc')).toBe('sun');
+    expect(discTextureName(built.scene, '__moonDisc')).toBe('moon');
+    expect(sun.dispose).not.toHaveBeenCalled();
+    expect(moon.dispose).not.toHaveBeenCalled();
+    // Pergi + teardown: visual detach dilepas tepat sekali.
+    expect(applyDirtyToScene(
+      built.scene, built.objectsById, [skyDirty('game/workspace')]))
+      .toBe(1);
+    expect(discTextureName(built.scene, '__sunDisc')).toBeUndefined();
+    disposeScene(built.scene);
+    disposeScene(built.scene);
+    expect(sun.dispose).toHaveBeenCalledTimes(1);
+    expect(moon.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('cakram timeout saat Sky build pergi: terlambat dibuang, kembali tetap prosedural (Dot PR73 loop4 P2)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const sun = countedTexture('sun-late');
+      const moon = countedTexture('moon');
+      const gate = deferred<THREE.Texture>();
+      const built = buildScene(celestialBundle(), {
+        loadDecalImage: (url) => {
+          if (url.endsWith('sun.png')) return gate.promise;
+          if (url.endsWith('moon.png')) {
+            return Promise.resolve(moon.texture);
+          }
+          return stubLoader(url);
+        },
+      });
+      await flush();
+      const skyDirty = (parentId: string) => ({
+        id: 'game/lighting/sky', className: 'Sky', name: 'Sky',
+        parentId, destroyed: false, characterPart: false,
+        inWorkspace: false, positionChanged: false,
+        changed: ['Parent'], gui: false, props: {},
+      });
+      expect(applyDirtyToScene(
+        built.scene, built.objectsById, [skyDirty('game/workspace')]))
+        .toBe(1);
+      // Batas tunggu lewat saat seleksi pergi: ready settle
+      // prosedural, bukan menunggu load macet.
+      await vi.advanceTimersByTimeAsync(CELESTIAL_DISC_LOAD_TIMEOUT_MS);
+      await built.ready;
+      gate.resolve(sun.texture);
+      await flush();
+      // Hasil sesudah timeout dibuang (bukan disimpan detach):
+      // kembali seleksi tidak menghidupkan tekstur ter-dispose,
+      // sedangkan bulan yang settle sehat kembali bertekstur.
+      expect(sun.dispose).toHaveBeenCalledTimes(1);
+      expect(applyDirtyToScene(
+        built.scene, built.objectsById, [skyDirty('game/lighting')]))
+        .toBe(1);
+      expect(discTextureName(built.scene, '__sunDisc')).toBeUndefined();
+      expect(discTextureName(built.scene, '__moonDisc')).toBe('moon');
+      expect(moon.dispose).not.toHaveBeenCalled();
+      disposeScene(built.scene);
+      expect(sun.dispose).toHaveBeenCalledTimes(1);
+      expect(moon.dispose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('Glass fidelity', () => {

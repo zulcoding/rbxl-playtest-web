@@ -466,6 +466,21 @@ export interface EnvironmentOptions {
 }
 
 /**
+ * Visual satu cakram matahari/bulan (Dot PR73 loop4 P2):
+ * material prosedural selalu ada sebagai fallback; material
+ * bertekstur milik Sky build hanya terpasang selama Sky build
+ * terpilih hidup. Keduanya dimiliki environment — yang sedang
+ * detach tidak terjangkau traversal scene, jadi dispose
+ * environment yang melepasnya tepat sekali, sedangkan yang
+ * terpasang dilepas traversal disposeScene seperti biasa.
+ */
+interface DiscVisual {
+  disc: THREE.Mesh<THREE.CircleGeometry, THREE.ShaderMaterial>;
+  procedural: THREE.ShaderMaterial;
+  textured: THREE.ShaderMaterial | null;
+}
+
+/**
  * Keadaan lingkungan hidup: gradien/skybox + matahari/bulan/bintang
  * + fog + cahaya matahari, bisa diperbarui dirty Luau
  * (ClockTime/Sky/Atmosphere berubah runtime) tanpa rebuild scene.
@@ -480,6 +495,7 @@ export class SkyEnvironment {
   private cube: THREE.Mesh<THREE.BoxGeometry, THREE.MeshBasicMaterial[]> | null = null;
   private readonly sunDisc: THREE.Mesh<THREE.CircleGeometry, THREE.ShaderMaterial>;
   private readonly moonDisc: THREE.Mesh<THREE.CircleGeometry, THREE.ShaderMaterial>;
+  private readonly discVisuals: DiscVisual[];
   private stars: THREE.Points | null = null;
   private skyProps: SkyProps;
   private lightingProps: BundleLightingProps;
@@ -503,13 +519,15 @@ export class SkyEnvironment {
   faceTextures: THREE.Texture[] | null = null;
   skyboxVisible = false;
   /**
-   * Sky build masih terpilih hidup (Dot PR73 loop3 P3): false
-   * sesudah Sky terpilih di-destroy/reparent keluar/diganti
-   * duplikat — kubus muka build disembunyikan (gradien tampil)
-   * karena muka Sky pengganti tidak dimuat ulang runtime
-   * (batasan ADR-0043), bukan menampilkan muka Sky lama.
+   * Sky build masih terpilih hidup (Dot PR73 loop3 P3 + loop4
+   * P2): false sesudah Sky terpilih di-destroy/reparent
+   * keluar/diganti duplikat — kubus muka build disembunyikan
+   * (gradien tampil) dan visual tekstur cakram matahari/bulan
+   * build dilepas ke prosedural, karena muka/tekstur Sky
+   * pengganti tidak dimuat ulang runtime (batasan ADR-0043),
+   * bukan menampilkan visual Sky lama yang basi.
    */
-  private skyboxActive = true;
+  private buildSkySelected = true;
 
   constructor(
     private readonly options: EnvironmentOptions,
@@ -528,12 +546,18 @@ export class SkyEnvironment {
     });
     this.group.add(this.gradient);
     const discDistance = radius * 0.92;
+    const sunProcedural = discMaterial(0xffe9b0, 0.55);
+    const moonProcedural = discMaterial(0xcdd8ee, 0.22);
     this.sunDisc = new THREE.Mesh(
-      new THREE.CircleGeometry(0.5, 40), discMaterial(0xffe9b0, 0.55));
+      new THREE.CircleGeometry(0.5, 40), sunProcedural);
     this.sunDisc.name = '__sunDisc';
     this.moonDisc = new THREE.Mesh(
-      new THREE.CircleGeometry(0.5, 40), discMaterial(0xcdd8ee, 0.22));
+      new THREE.CircleGeometry(0.5, 40), moonProcedural);
     this.moonDisc.name = '__moonDisc';
+    this.discVisuals = [
+      { disc: this.sunDisc, procedural: sunProcedural, textured: null },
+      { disc: this.moonDisc, procedural: moonProcedural, textured: null },
+    ];
     for (const disc of [this.sunDisc, this.moonDisc]) {
       disc.frustumCulled = false;
       disc.renderOrder = -997;
@@ -703,8 +727,10 @@ export class SkyEnvironment {
    * timeout, atau saat environment di-dispose — mana yang duluan.
    * Sesudah timeout/dispose cakram tetap prosedural; tekstur yang
    * resolve terlambat (loader mengabaikan abort) dibuang dan
-   * di-dispose tepat sekali, tidak pernah dipasang. Cakram lain
-   * dan muka skybox tidak ikut dibatalkan (controller per cakram).
+   * di-dispose tepat sekali, tidak pernah dipasang. Resolve
+   * sebelum batas tapi sesudah seleksi Sky build pergi disimpan
+   * detach (loop4 P2), bukan dipasang basi. Cakram lain dan
+   * muka skybox tidak ikut dibatalkan (controller per cakram).
    */
   private loadCelestialTexture(which: 'sun' | 'moon'): Promise<void> {
     const assetId = which === 'sun'
@@ -757,12 +783,18 @@ export class SkyEnvironment {
           texture.dispose();
           return;
         }
-        let installed = false;
+        const visual = which === 'sun'
+          ? this.discVisuals[0]! : this.discVisuals[1]!;
+        if (visual.textured) {
+          // Satu load per cakram; hasil kedua tidak menimpa visual
+          // yang sudah dimiliki (yang lama akan bocor).
+          texture.dispose();
+          return;
+        }
+        let stored = false;
         try {
           texture.colorSpace = THREE.SRGBColorSpace;
           texture.needsUpdate = true;
-          const disc = which === 'sun' ? this.sunDisc : this.moonDisc;
-          const old = disc.material;
           const material = new THREE.ShaderMaterial({
             transparent: true, depthWrite: false, fog: false,
             uniforms: { map: { value: texture }, opacity: { value: 1 } },
@@ -776,14 +808,18 @@ export class SkyEnvironment {
               '}',
             ].join('\n'),
           });
-          disc.material = material;
-          installed = true;
-          old.dispose();
-          this.refreshCelestial();
+          // Kepemilikan berpindah ke visual cakram (loop4 P2):
+          // terpasang hanya bila Sky build masih terpilih; bila
+          // seleksi sudah pergi, tekstur disimpan detach (tidak
+          // basi tampil, tidak dibuang) dan tampil lagi persis
+          // saat Sky build terpilih kembali, tanpa reload.
+          visual.textured = material;
+          stored = true;
+          this.syncDiscVisuals();
         } catch {
-          // Pemasangan gagal sebelum terpasang: jangan bocorkan
-          // tekstur; prosedural lama tetap tampil.
-          if (!installed) texture.dispose();
+          // Pembuatan visual gagal sebelum tersimpan: jangan
+          // bocorkan tekstur; prosedural lama tetap tampil.
+          if (!stored) texture.dispose();
         }
       }, () => {
         // Gagal/abort: cakram prosedural tetap tampil; bukan
@@ -909,21 +945,46 @@ export class SkyEnvironment {
   }
 
   private syncSkyboxVisibility(): void {
-    const showCube = this.cube !== null && this.skyboxActive;
+    const showCube = this.cube !== null && this.buildSkySelected;
     if (this.cube) this.cube.visible = showCube;
     this.skyboxVisible = showCube;
     this.gradient.visible = !showCube;
   }
 
   /**
-   * Sky build masih/tidak lagi terpilih hidup. Tidak aktif =
-   * kubus muka build disembunyikan dan gradien prosedural
-   * tampil (muka Sky pengganti tidak dimuat ulang runtime);
-   * aktif lagi = kubus yang sama tampil kembali.
+   * Pasang visual cakram sesuai seleksi Sky build (loop4 P2):
+   * terpilih = material bertekstur build (bila sudah settle),
+   * tidak terpilih = prosedural. Swap saja, tanpa dispose —
+   * kedua material dipertahankan supaya pergi/kembali berulang
+   * tampil persis tanpa reload. Sesudah dispose tidak memasang
+   * lagi visual detach yang sudah dilepas.
    */
-  setSkyboxActive(active: boolean): void {
-    this.skyboxActive = active;
+  private syncDiscVisuals(): void {
+    if (this.disposed) return;
+    for (const visual of this.discVisuals) {
+      const desired = this.buildSkySelected && visual.textured
+        ? visual.textured : visual.procedural;
+      if (visual.disc.material !== desired) {
+        visual.disc.material = desired;
+      }
+    }
+    // Halo/opacity material yang baru terpasang mengikuti config
+    // + props Sky terpilih terkini, bukan nilai saat detach.
+    this.refreshCelestial();
+  }
+
+  /**
+   * Sky build masih/tidak lagi terpilih hidup. Tidak terpilih =
+   * kubus muka build disembunyikan (gradien prosedural tampil)
+   * dan visual tekstur cakram build dilepas ke prosedural
+   * (muka/tekstur Sky pengganti tidak dimuat ulang runtime);
+   * terpilih lagi = kubus + visual cakram yang sama tampil
+   * kembali persis.
+   */
+  setBuildSkySelected(selected: boolean): void {
+    this.buildSkySelected = selected;
     this.syncSkyboxVisibility();
+    this.syncDiscVisuals();
   }
 
   dispose(): void {
@@ -934,6 +995,32 @@ export class SkyEnvironment {
     // yang resolve terlambat dilepas wrapper load-nya (sekali).
     this.faceJobAbort?.abort();
     this.releaseFaceJobTextures();
+    // Visual cakram yang detach tidak terjangkau traversal
+    // disposeScene: lepas material + teksturnya di sini tepat
+    // sekali. Yang sedang terpasang milik traversal scene
+    // (tidak dilepas dua kali di sini).
+    const activeTextures = new Set<THREE.Texture>();
+    for (const visual of this.discVisuals) {
+      const texture = visual.disc.material.uniforms.map?.value as
+        THREE.Texture | undefined;
+      if (texture) activeTextures.add(texture);
+    }
+    const detachedMaterials = new Set<THREE.ShaderMaterial>();
+    const detachedTextures = new Set<THREE.Texture>();
+    for (const visual of this.discVisuals) {
+      for (const material of [visual.procedural, visual.textured]) {
+        if (!material || material === visual.disc.material) continue;
+        detachedMaterials.add(material);
+        const texture = material.uniforms.map?.value as
+          THREE.Texture | undefined;
+        if (texture && !activeTextures.has(texture)) {
+          detachedTextures.add(texture);
+        }
+      }
+      visual.textured = null;
+    }
+    for (const texture of detachedTextures) texture.dispose();
+    for (const material of detachedMaterials) material.dispose();
     this.resolveDisposed();
   }
 }
