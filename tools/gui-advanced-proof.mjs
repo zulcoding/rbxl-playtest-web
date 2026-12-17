@@ -250,6 +250,9 @@ try {
     };
     const scroll = q('ScrollList');
     const box = q('NameBox');
+    // TextBox = wrapper div + editor native saudara anak
+    // GuiObject (Dot PR84); value/placeholder milik editor.
+    const boxEditor = box?.querySelector('[data-text-editor]');
     const button = q('PlayButton');
     const badge = q('Badge');
     const preview = q('Preview');
@@ -285,8 +288,11 @@ try {
       item3Display: q('Item3')?.style.display ?? null,
       item4: rect(q('Item4')),
       cell9: rect(q('Cell9')),
-      box: box ? { tag: box.tagName.toLowerCase(), value: box.value,
-        placeholder: box.placeholder, readOnly: box.readOnly } : null,
+      box: box ? { tag: boxEditor?.tagName.toLowerCase(),
+        wrapperTag: box.tagName.toLowerCase(),
+        value: boxEditor?.value,
+        placeholder: boxEditor?.placeholder,
+        readOnly: boxEditor?.readOnly } : null,
       buttonImage: button?.dataset.image ?? null,
       buttonFilter: button?.style.filter ?? null,
       badgeTransform: badge?.style.transform ?? null,
@@ -356,9 +362,10 @@ try {
   await cdp.send('Input.insertText', { text: 'rizky' });
   await sleep(300);
   report.textBoxStep = await cdp.evaluate(`(() => {
-    const box = document.querySelector('[data-name="NameBox"]');
+    const box = document.querySelector('[data-name="NameBox"]')
+      ?.querySelector('[data-text-editor]');
     return { focused: document.activeElement === box,
-      value: box.value,
+      value: box?.value,
       hudStats: window.__playtest?.hud?.stats ?? null };
   })()`);
   await cdp.send('Input.dispatchKeyEvent', {
@@ -420,8 +427,9 @@ try {
       init.cell9?.y > init.panel?.y + 150
         && init.badgeTransform === 'scale(1.15)',
       `cell9 y=${f(init.cell9?.y)} badge=${init.badgeTransform}`],
-    ['TextBox input asli value/placeholder editable',
-      init.box?.tag === 'input' && init.box?.value === 'halo'
+    ['TextBox wrapper+input asli value/placeholder editable',
+      init.box?.wrapperTag === 'div'
+        && init.box?.tag === 'input' && init.box?.value === 'halo'
         && init.box?.placeholder === 'ketik nama…'
         && init.box?.readOnly === false,
       JSON.stringify(init.box)],

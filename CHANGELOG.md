@@ -28,12 +28,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   hover/scrollbar, Studio create 19 kelas GUI, save-back
   Rojo (CurrentCamera tidak terbaca refleksi Lune =
   warning jujur + fallback Camera descendant pertama).
-  Bukti: 21 tes baru termasuk benchmark layout 500 anak
+  Bukti: 25 tes baru termasuk benchmark layout 500 anak
   median ~7 ms dan poligon viewport 256 part median
   ~1,1 ms (shared-machine) + round-trip Rojo+Lune,
   exporter Lune kasus L, `npm run proof:gui-advanced`
-  10/10 assertion (SwiftShader median ~2,4 FPS, bukan GPU
-  asli), full suite 48 file / 976 tes PASS.
+  10/10 assertion (SwiftShader, bukan GPU asli), full
+  suite 48 file / 980 tes PASS. Loop Dot PR #84
+  (80/100, 3 P2): extent spacer ScrollingFrame
+  dimaterialisasi sebelum scroll/retry (ter-clamp extent
+  atau tersembunyi = pending retry, dibatalkan scroll
+  pengguna; extent AutomaticCanvasSize dari konten
+  anak), seq authored script terpisah dari seq ack
+  pengguna untuk CanvasPosition/TextBox.Text (reset
+  same-turn sesudah ack diterapkan, ack
+  basi/superseded tidak me-rewind, tulis nilai sama
+  menaikkan seq + dirty GUI), dan TextBox wrapper div
+  dengan editor input/textarea native sebagai saudara
+  anak GuiObject bersarang (label ter-render, klik
+  tembus ke editor, MultiLine mengganti editor saja
+  menjaga fokus/nilai/seleksi).
 - Constraint physics lokal (slice16, ADR-0053): solver
   rigid-body deterministik fixed-step 1/60 (2 substep, XPBD-ish)
   untuk WeldConstraint, HingeConstraint, SpringConstraint,

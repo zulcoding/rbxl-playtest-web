@@ -751,8 +751,12 @@ describe('slice17 DomHud advanced', () => {
       }),
     ]);
     hud.update(make({}), { width: 960, height: 640 });
-    let el = hud.elementFor('box') as unknown as FakeElement;
+    let el = hud.textEditorFor('box') as unknown as FakeElement;
     expect(el.tagName).toBe('input');
+    // Wrapper div TextBox, editor saudara anak GuiObject.
+    const wrapper = hud.elementFor('box') as unknown as FakeElement;
+    expect(wrapper.tagName).toBe('div');
+    expect(el.parent).toBe(wrapper);
     expect(el.value).toBe('halo');
     expect(el.placeholder).toBe('ketik…');
     expect(el.readOnly).toBe(false);
@@ -779,7 +783,7 @@ describe('slice17 DomHud advanced', () => {
       Text: 'multi', MultiLine: true, TextEditable: false,
       ClearTextOnFocus: false,
     }), { width: 960, height: 640 });
-    el = hud.elementFor('box') as unknown as FakeElement;
+    el = hud.textEditorFor('box') as unknown as FakeElement;
     expect(el.tagName).toBe('textarea');
     expect(el.readOnly).toBe(true);
     hud.update(make({
@@ -1185,7 +1189,7 @@ describe('slice17 regresi review Sol', () => {
     });
     hud.update(make({ FocusSeq: 1, FocusAction: 'capture' }, false),
       { width: 960, height: 640 });
-    const el = hud.elementFor('box') as unknown as FakeElement;
+    const el = hud.textEditorFor('box') as unknown as FakeElement;
     expect(events).toEqual([]);
     hud.update(make({ FocusSeq: 1, FocusAction: 'capture' }, true),
       { width: 960, height: 640 });
@@ -1334,5 +1338,287 @@ describe('slice17 regresi review Sol', () => {
       };
     const all = [...project.files.values()].join('\n');
     expect(all).toContain('CurrentCamera');
+  });
+});
+
+describe('slice17 regresi Dot PR84 (3 P2)', () => {
+  function screen(children: GuiNode[]): GuiSnapshot {
+    return {
+      screen: [node('gui', 'ScreenGui', 'Gui',
+        { Enabled: true, DisplayOrder: 0 }, children)],
+      world: [],
+    };
+  }
+  const scrollNode = (props: GuiNode['props']) =>
+    node('scroll', 'ScrollingFrame', 'Scroll', {
+      ...baseProps, Position: udim2(0, 0, 0, 0),
+      Size: udim2(0, 200, 0, 100),
+      CanvasSize: udim2(0, 0, 2, 0),
+      AutomaticCanvasSize: enumV('None'),
+      CanvasPosition: vec2(0, 40),
+      ScrollingEnabled: true, ScrollingDirection: enumV('XY'),
+      ElasticBehavior: enumV('WhenScrollable'),
+      ScrollBarThickness: 12, ...props,
+    }, [
+      node('content', 'Frame', 'Content', {
+        ...baseProps, Position: udim2(0, 0, 0, 0),
+        Size: udim2(0, 180, 0, 300),
+      }),
+    ]);
+  const boxNode = (props: GuiNode['props'], children: GuiNode[] = []) =>
+    node('box', 'TextBox', 'Box', {
+      ...baseProps, Position: udim2(0, 0, 0, 0),
+      Size: udim2(0, 240, 0, 44), Text: 'awal',
+      PlaceholderText: '', TextColor3: color(1, 1, 1),
+      TextSize: 18, ClearTextOnFocus: false,
+      TextEditable: true, MultiLine: false,
+      CursorPosition: -1, SelectionStart: -1,
+      FocusSeq: 0, FocusAction: '', ...props,
+    }, children);
+
+  it('Luau: reset script same-turn sesudah ack scroll/text = authored seq', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "Gui"
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local sf = Instance.new("ScrollingFrame")
+      sf.Name = "Scroll"
+      sf.CanvasPosition = Vector2.new(0, 40)
+      sf.Parent = gui
+      sf:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+        if sf.CanvasPosition.Y == 90 then
+          sf.CanvasPosition = Vector2.new(0, 40)
+        end
+      end)
+      local box = Instance.new("TextBox")
+      box.Name = "Box"
+      box.Text = "awal"
+      box.Parent = gui
+      box:GetPropertyChangedSignal("Text"):Connect(function()
+        if box.Text == "baru" then box.Text = "awal" end
+      end)
+    `, 'gui-advanced');
+    let snapshot = await ctx.client.guiSnapshot();
+    const scroll = findNode(snapshot.screen, 'Scroll')!;
+    const box = findNode(snapshot.screen, 'Box')!;
+    const scrollAuthored0 = scroll.props.CanvasAuthoredSeq as number;
+    const textAuthored0 = box.props.TextAuthoredSeq as number;
+    expect(scrollAuthored0).toBeGreaterThan(0);
+    expect(textAuthored0).toBeGreaterThan(0);
+    // Ack pengguna memicu handler reset ke nilai authored lama
+    // pada turn yang sama.
+    expect(await ctx.client.fireGuiScroll(scroll.id, 0, 90)).toBe(true);
+    expect(await ctx.client.fireGuiTextBox(
+      box.id, 'focused', 'awal', false, 5, -1)).toBe(true);
+    expect(await ctx.client.fireGuiTextBox(
+      box.id, 'text', 'baru', false, 5, -1)).toBe(true);
+    snapshot = await ctx.client.guiSnapshot();
+    const scroll2 = findNode(snapshot.screen, 'Scroll')!;
+    const box2 = findNode(snapshot.screen, 'Box')!;
+    expect(scroll2.props.CanvasPosition).toEqual(vec2(0, 40));
+    expect(scroll2.props.ScrollSeq).toBe(1);
+    expect(scroll2.props.CanvasAuthoredSeq)
+      .toBe(scrollAuthored0 + 1);
+    expect(scroll2.props.CanvasAuthoredAtAck).toBe(1);
+    expect(box2.props.Text).toBe('awal');
+    expect(box2.props.TextAuthoredSeq).toBe(textAuthored0 + 1);
+    // AtAck = ack laporan text terakhir (focused + text).
+    expect(box2.props.TextAuthoredAtAck).toBe(box2.props.TextSeq);
+    // Tulis nilai sama eksplisit tetap menaikkan seq authored
+    // dan menandai dirty GUI supaya snapshot membawanya.
+    await ctx.client.drainDirty();
+    await ctx.client.run(`
+      local gui = game:GetService("Players").LocalPlayer.PlayerGui.Gui
+      gui.Scroll.CanvasPosition = Vector2.new(0, 40)
+      gui.Box.Text = "awal"
+    `, 'gui-advanced');
+    const dirty = await ctx.client.drainDirty();
+    expect(dirty.some((entry) => entry.gui)).toBe(true);
+    snapshot = await ctx.client.guiSnapshot();
+    expect(findNode(snapshot.screen, 'Scroll')!
+      .props.CanvasAuthoredSeq).toBe(scrollAuthored0 + 2);
+    expect(findNode(snapshot.screen, 'Box')!
+      .props.TextAuthoredSeq).toBe(textAuthored0 + 2);
+  });
+
+  it('DomHud: reset authored same-turn menang, ack basi/superseded tidak rewind', () => {
+    const container = installFakeDom();
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {}, onScroll: () => {},
+      onTextBox: () => {},
+    });
+    hud.update(screen([scrollNode({
+      ScrollSeq: 0, CanvasAuthoredSeq: 1, CanvasAuthoredAtAck: 0,
+    })]), { width: 960, height: 640 });
+    const el = hud.elementFor('scroll') as unknown as FakeElement;
+    expect(el.scrollTop).toBe(40);
+    el.scrollTop = 90;
+    el.dispatch('scroll'); // pengguna, reported=1
+    // Reset script ke 40 pada turn ack yang sama: nilai sama
+    // dengan authored lama, seq authored baru yang bicara.
+    hud.update(screen([scrollNode({
+      ScrollSeq: 1, CanvasAuthoredSeq: 2, CanvasAuthoredAtAck: 1,
+    })]), { width: 960, height: 640 });
+    expect(el.scrollTop).toBe(40);
+    el.scrollTop = 110;
+    el.dispatch('scroll'); // pengguna lagi, reported=2
+    // Ack basi posisi 90 (ScrollSeq tertinggal) tidak rewind.
+    hud.update(screen([scrollNode({
+      CanvasPosition: vec2(0, 90),
+      ScrollSeq: 1, CanvasAuthoredSeq: 2, CanvasAuthoredAtAck: 1,
+    })]), { width: 960, height: 640 });
+    expect(el.scrollTop).toBe(110);
+    // Authored yang ditulis sebelum scroll pengguna terakhir
+    // sudah dilewati ack-nya: konsumsi tanpa rewind.
+    hud.update(screen([scrollNode({
+      CanvasPosition: vec2(0, 110),
+      ScrollSeq: 2, CanvasAuthoredSeq: 3, CanvasAuthoredAtAck: 1,
+    })]), { width: 960, height: 640 });
+    expect(el.scrollTop).toBe(110);
+    // Reset authored berikutnya sesudah ack tetap diterapkan.
+    hud.update(screen([scrollNode({
+      ScrollSeq: 2, CanvasAuthoredSeq: 4, CanvasAuthoredAtAck: 2,
+    })]), { width: 960, height: 640 });
+    expect(el.scrollTop).toBe(40);
+
+    // TextBox: pola yang sama.
+    hud.update(screen([boxNode({
+      TextSeq: 0, TextAuthoredSeq: 1, TextAuthoredAtAck: 0,
+    })]), { width: 960, height: 640 });
+    const input = hud.textEditorFor('box') as unknown as FakeElement;
+    expect(input.value).toBe('awal');
+    input.focus(); // reported=1
+    input.value = 'baru';
+    input.dispatch('input'); // reported=2
+    hud.update(screen([boxNode({
+      TextSeq: 2, TextAuthoredSeq: 2, TextAuthoredAtAck: 2,
+    })]), { width: 960, height: 640 });
+    expect(input.value).toBe('awal');
+    input.value = 'lagi';
+    input.dispatch('input'); // reported=3
+    hud.update(screen([boxNode({
+      TextSeq: 2, TextAuthoredSeq: 2, TextAuthoredAtAck: 2,
+    })]), { width: 960, height: 640 });
+    expect(input.value).toBe('lagi');
+  });
+
+  it('extent spacer termaterialisasi sebelum scroll; clamp -> pending retry', () => {
+    const container = installFakeDom();
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {}, onScroll: () => {},
+    });
+    hud.update(screen([scrollNode({
+      CanvasPosition: vec2(0, 0),
+      ScrollSeq: 0, CanvasAuthoredSeq: 1, CanvasAuthoredAtAck: 0,
+    })]), { width: 960, height: 640 });
+    const el = hud.elementFor('scroll') as unknown as FakeElement;
+    // Browser asli meng-clamp scrollTo ke extent spacer yang
+    // sudah termaterialisasi saat panggilan terjadi.
+    const extentsAtScroll: string[] = [];
+    el.scrollTo = (x: number, y: number) => {
+      const spacer = el.children.find((c) => c.dataset.scrollSpacer);
+      extentsAtScroll.push(spacer?.dataset.extent ?? 'none');
+      const extentH = Number(
+        (spacer?.dataset.extent ?? '0x0').split('x')[1]);
+      el.scrollLeft = x;
+      el.scrollTop = Math.min(y, Math.max(0, extentH - 100));
+    };
+    // Kanvas kecil (extent = tinggi frame): target 80 ter-clamp.
+    hud.update(screen([scrollNode({
+      CanvasSize: udim2(0, 0, 0, 0),
+      CanvasPosition: vec2(0, 80),
+      ScrollSeq: 0, CanvasAuthoredSeq: 2, CanvasAuthoredAtAck: 0,
+    })]), { width: 960, height: 640 });
+    expect(extentsAtScroll.at(-1)).toBe('200x100');
+    expect(el.scrollTop).toBe(0);
+    // Kanvas tumbuh: pending retry sesudah extent baru
+    // termaterialisasi mencapai target tanpa authored baru.
+    hud.update(screen([scrollNode({
+      CanvasPosition: vec2(0, 80),
+      ScrollSeq: 0, CanvasAuthoredSeq: 2, CanvasAuthoredAtAck: 0,
+    })]), { width: 960, height: 640 });
+    expect(extentsAtScroll.at(-1)).toBe('200x200');
+    expect(el.scrollTop).toBe(80);
+    // AutomaticCanvasSize: extent konten anak (300) ikut
+    // termaterialisasi sebelum scroll pertama ke 150.
+    const hud2 = new DomHud(
+      installFakeDom() as unknown as HTMLElement, {
+        onButtonClick: () => {}, onScroll: () => {},
+      });
+    hud2.update(screen([scrollNode({
+      CanvasSize: udim2(0, 0, 0, 0),
+      AutomaticCanvasSize: enumV('Y'),
+      CanvasPosition: vec2(0, 0),
+      ScrollSeq: 0, CanvasAuthoredSeq: 1, CanvasAuthoredAtAck: 0,
+    })]), { width: 960, height: 640 });
+    const el2 = hud2.elementFor('scroll') as unknown as FakeElement;
+    const spacer2 = el2.children.find((c) => c.dataset.scrollSpacer);
+    expect(spacer2?.dataset.extent).toBe('200x300');
+  });
+
+  it('TextBox wrapper: label bersarang sibling editor, MultiLine jaga fokus', () => {
+    const container = installFakeDom();
+    const events: unknown[][] = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+      onTextBox: (...args) => events.push(args),
+    });
+    const label = node('label', 'TextLabel', 'Hint', {
+      ...baseProps, Position: udim2(0, 8, 0, 8),
+      Size: udim2(0, 80, 0, 20), Text: 'nama',
+      TextColor3: color(1, 1, 1), TextSize: 14,
+      BackgroundTransparency: 1,
+    });
+    hud.update(screen([boxNode({
+      TextSeq: 0, TextAuthoredSeq: 1, TextAuthoredAtAck: 0,
+    }, [label])]), { width: 960, height: 640 });
+    const wrapper = hud.elementFor('box') as unknown as FakeElement;
+    const labelEl = hud.elementFor('label') as unknown as FakeElement;
+    let editor = hud.textEditorFor('box') as unknown as FakeElement;
+    expect(wrapper.tagName).toBe('div');
+    expect(editor.tagName).toBe('input');
+    // Label bersarang saudara editor di wrapper, bukan anak
+    // input (tidak ter-render di browser asli).
+    expect(editor.parent).toBe(wrapper);
+    expect(labelEl.parent).toBe(wrapper);
+    expect(editor.children).not.toContain(labelEl);
+    expect(wrapper.children[0]).toBe(editor);
+    // Label non-interaktif tembus klik ke editor di bawahnya.
+    expect(labelEl.style.pointerEvents).toBe('none');
+    expect(editor.style.pointerEvents).toBe('auto');
+    expect(labelEl.textContent).toBe('nama');
+    editor.focus();
+    editor.value = 'rizky';
+    editor.selectionStart = 1;
+    editor.selectionEnd = 4;
+    editor.selectionDirection = 'forward';
+    editor.dispatch('input');
+    const eventsBefore = events.length;
+    // MultiLine berubah saat fokus: hanya editor diganti,
+    // wrapper + label elemen yang sama, fokus/nilai/seleksi
+    // diteruskan tanpa Focused/FocusLost baru.
+    hud.update(screen([boxNode({
+      MultiLine: true,
+      TextSeq: 2, TextAuthoredSeq: 1, TextAuthoredAtAck: 0,
+    }, [label])]), { width: 960, height: 640 });
+    expect(hud.elementFor('box')).toBe(
+      wrapper as unknown as HTMLElement);
+    expect(hud.elementFor('label')).toBe(
+      labelEl as unknown as HTMLElement);
+    editor = hud.textEditorFor('box') as unknown as FakeElement;
+    expect(editor.tagName).toBe('textarea');
+    expect(editor.parent).toBe(wrapper);
+    expect(labelEl.parent).toBe(wrapper);
+    expect(editor.value).toBe('rizky');
+    expect([editor.selectionStart, editor.selectionEnd])
+      .toEqual([1, 4]);
+    expect(events.length).toBe(eventsBefore);
+    // Ketik lanjut di textarea tetap laporan text biasa.
+    editor.value = 'rizky\nbaru';
+    editor.dispatch('input');
+    expect(events.at(-1)?.[1]).toBe('text');
+    expect(events.at(-1)?.[2]).toBe('rizky\nbaru');
   });
 });

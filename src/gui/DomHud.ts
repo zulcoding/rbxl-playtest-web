@@ -618,8 +618,25 @@ export class DomHud {
     expectedEcho: [number, number] | null;
     preservedOldText: string; preservePending: boolean;
     viewportKey: string; lastReportedText: string;
+    /** Seq authored script terakhir yang sudah diterapkan/
+     *  dilewati host (Dot PR84): terpisah dari seq ack laporan
+     *  pengguna, supaya reset script ke nilai authored lama
+     *  pada turn yang sama dengan ack tetap diterapkan. */
+    appliedCanvasAuthoredSeq: number | null;
+    appliedTextAuthoredSeq: number | null;
+    /** CanvasPosition authored yang belum tercapai (hidden/
+     *  ter-clamp extent): dicoba lagi sesudah extent spacer
+     *  dimaterialisasi pada layout berikutnya; scroll
+     *  pengguna membatalkannya (pengguna mengambil alih). */
+    pendingCanvas: [number, number] | null;
+    preservedSelection: [number | null, number | null, string | null];
   }>();
   private readonly viewportCanvases = new Map<string, HTMLElement>();
+  /** Editor native TextBox (input/textarea) sebagai saudara
+   *  anak GuiObject di dalam wrapper div TextBox (Dot PR84):
+   *  input/textarea tidak bisa menampung anak ter-render,
+   *  jadi label bersarang harus sibling editor, bukan anaknya. */
+  private readonly textEditors = new Map<string, HTMLElement>();
 
   private stateFor(id: string) {
     let state = this.guiState.get(id);
@@ -632,6 +649,10 @@ export class DomHud {
         preserveFocus: false, preservedValue: '', expectedEcho: null,
         preservedOldText: '', preservePending: false,
         viewportKey: '', lastReportedText: '',
+        appliedCanvasAuthoredSeq: null,
+        appliedTextAuthoredSeq: null,
+        pendingCanvas: null,
+        preservedSelection: [null, null, null],
       };
       this.guiState.set(id, state);
     }
@@ -678,6 +699,12 @@ export class DomHud {
 
   elementFor(instanceId: string): HTMLElement | undefined {
     return this.elements.get(instanceId)?.el;
+  }
+
+  /** Editor native (input/textarea) di dalam wrapper TextBox;
+   *  elementFor TextBox adalah wrapper div-nya. */
+  textEditorFor(instanceId: string): HTMLElement | undefined {
+    return this.textEditors.get(instanceId);
   }
 
   /**
@@ -970,6 +997,7 @@ export class DomHud {
         this.worldLayoutSize.delete(id);
         this.guiState.delete(id);
         this.viewportCanvases.delete(id);
+        this.textEditors.delete(id);
         this.stats.removed++;
       }
     }
@@ -1292,35 +1320,133 @@ export class DomHud {
     ];
   }
 
+  /** Buat editor native TextBox + listener-nya. Editor adalah
+   *  saudara anak GuiObject di dalam wrapper (Dot PR84), bukan
+   *  elemen TextBox itu sendiri. Node terkini dibaca dari
+   *  record wrapper supaya listener tidak basi sesudah swap
+   *  MultiLine/snapshot baru. */
+  private createTextEditor(node: GuiNode): HTMLElement {
+    const state = this.stateFor(node.id);
+    const currentNode = () =>
+      this.elements.get(node.id)?.node ?? node;
+    const el = document.createElement(
+      bool(node.props.MultiLine, false) ? 'textarea' : 'input');
+    el.dataset.textEditor = '1';
+    const input = el as HTMLInputElement;
+    const report = (
+      phase: 'focused' | 'text' | 'focusLost' | 'selection',
+      enterPressed = false,
+    ) => {
+      state.lastReportedText = input.value ?? '';
+      state.reportedTextCount++;
+      state.reportedTexts.push(input.value ?? '');
+      if (state.reportedTexts.length > 16) {
+        state.reportedTexts.shift();
+      }
+      this.stats.textBoxEvents++;
+      const toCodepoint = (offset: number | null) =>
+        offset === null ? null
+          : [...(input.value ?? '').slice(0, offset)].length;
+      const selStart = toCodepoint(input.selectionStart);
+      const selEnd = toCodepoint(input.selectionEnd);
+      const hasRange = typeof selStart === 'number' &&
+        typeof selEnd === 'number' && selEnd > selStart;
+      const backward = input.selectionDirection === 'backward';
+      this.options.onTextBox?.(
+        node.id, phase, input.value ?? '', enterPressed,
+        typeof selStart === 'number'
+          ? (hasRange && !backward
+              ? (selEnd as number) + 1 : selStart + 1)
+          : -1,
+        hasRange
+          ? (backward
+              ? (selEnd as number) + 1 : (selStart as number) + 1)
+          : -1,
+      );
+    };
+    const onFocus = () => {
+      if (state.focused) return;
+      state.focused = true;
+      state.enterBlur = false;
+      if (state.preserveFocus) {
+        // Pengganti MultiLine: bukan fokus baru, jangan
+        // ClearTextOnFocus / Focused ulang.
+        state.preserveFocus = false;
+        if (str(currentNode().props.Text) ===
+            state.preservedOldText) {
+          input.value = state.preservedValue;
+        }
+        const [selStart, selEnd, selDir] = state.preservedSelection;
+        if (typeof selStart === 'number' &&
+            typeof selEnd === 'number' &&
+            typeof input.setSelectionRange === 'function') {
+          try {
+            input.setSelectionRange(selStart, selEnd,
+              selDir === 'backward' ? 'backward' : 'forward');
+          } catch { /* seleksi tidak didukung tag ini */ }
+        }
+        return;
+      }
+      const current = currentNode();
+      report('focused');
+      if (bool(current.props.ClearTextOnFocus, true) &&
+          bool(current.props.TextEditable, true) &&
+          input.value !== '') {
+        input.value = '';
+        report('text');
+      }
+    };
+    // focus+focusin: sebagian browser/headless hanya
+    // mengirim salah satu; guard state mencegah dobel.
+    el.addEventListener('focus', onFocus);
+    el.addEventListener('focusin', onFocus);
+    el.addEventListener('input', () => report('text'));
+    el.addEventListener('select', () => {
+      if (state.focused) report('selection');
+    });
+    el.addEventListener('keydown', (event) => {
+      const key = (event as KeyboardEvent).key;
+      if (key === 'Enter' &&
+          !bool(currentNode().props.MultiLine, false)) {
+        state.enterBlur = true;
+        if (typeof input.blur === 'function') input.blur();
+        else report('focusLost', true);
+      } else if (key === 'Escape') {
+        if (typeof input.blur === 'function') input.blur();
+      }
+      event.stopPropagation();
+    });
+    const onBlur = () => {
+      // Swap editor MultiLine: blur elemen lama bukan
+      // FocusLost logis; fokus diteruskan ke pengganti.
+      if (state.preservePending) return;
+      if (!state.focused) return;
+      state.focused = false;
+      report('focusLost', state.enterBlur);
+      state.enterBlur = false;
+    };
+    el.addEventListener('blur', onBlur);
+    el.addEventListener('focusout', onBlur);
+    el.addEventListener('click', (event) => {
+      event.stopPropagation();
+    });
+    return el;
+  }
+
   private ensure(node: GuiNode, seen: Set<string>): HTMLElement {
     seen.add(node.id);
-    // TextBox = input/textarea asli (ADR-0054); MultiLine
-    // berubah -> elemen dibuat ulang dengan tag yang benar.
-    const desiredTag = BUTTONS.has(node.className) ? 'button'
-      : node.className === 'TextBox'
-        ? (bool(node.props.MultiLine, false) ? 'textarea' : 'input')
-        : 'div';
+    // TextBox = wrapper div + editor input/textarea asli
+    // sebagai saudara anak GuiObject (ADR-0054, Dot PR84);
+    // MultiLine berubah -> hanya editor yang diganti, wrapper
+    // dan anak bersarang (label dsb.) tetap elemen yang sama.
+    const desiredTag = BUTTONS.has(node.className) ? 'button' : 'div';
     let record = this.elements.get(node.id);
+    const previousText = record ? str(record.node.props.Text) : '';
     if (record && record.el.tagName.toLowerCase() !== desiredTag) {
-      const wasFocused = this.stateFor(node.id).focused;
-      if (wasFocused) {
-        this.stateFor(node.id).preservedValue =
-          (record.el as HTMLInputElement).value ?? '';
-        this.stateFor(node.id).preservedOldText =
-          str(record.node.props.Text);
-      }
       record.el.remove();
       this.elements.delete(node.id);
+      this.textEditors.delete(node.id);
       record = undefined;
-      if (wasFocused) {
-        // Elemen pengganti mewarisi fokus logis: fokuskan
-        // ulang sesudah terpasang (style/layout pass berikut
-        // memanggil ensure lagi; tandai lewat focusSeq -1).
-        const state = this.stateFor(node.id);
-        state.focused = false;
-        state.preserveFocus = true;
-        state.preservePending = true;
-      }
     }
     if (!record) {
       const el = document.createElement(desiredTag);
@@ -1391,94 +1517,6 @@ export class DomHud {
           if (BUTTONS.has(node.className)) pointer('up');
         });
       }
-      if (node.className === 'TextBox') {
-        const input = el as HTMLInputElement;
-        const report = (
-          phase: 'focused' | 'text' | 'focusLost' | 'selection',
-          enterPressed = false,
-        ) => {
-          state.lastReportedText = input.value ?? '';
-          state.reportedTextCount++;
-          state.reportedTexts.push(input.value ?? '');
-          if (state.reportedTexts.length > 16) {
-            state.reportedTexts.shift();
-          }
-          this.stats.textBoxEvents++;
-          const toCodepoint = (offset: number | null) =>
-            offset === null ? null
-              : [...(input.value ?? '').slice(0, offset)].length;
-          const selStart = toCodepoint(input.selectionStart);
-          const selEnd = toCodepoint(input.selectionEnd);
-          const hasRange = typeof selStart === 'number' &&
-            typeof selEnd === 'number' && selEnd > selStart;
-          const backward = input.selectionDirection === 'backward';
-          this.options.onTextBox?.(
-            node.id, phase, input.value ?? '', enterPressed,
-            typeof selStart === 'number'
-              ? (hasRange && !backward
-                  ? (selEnd as number) + 1 : selStart + 1)
-              : -1,
-            hasRange
-              ? (backward
-                  ? (selEnd as number) + 1 : (selStart as number) + 1)
-              : -1,
-          );
-        };
-        const onFocus = () => {
-          if (state.focused) return;
-          state.focused = true;
-          state.enterBlur = false;
-          if (state.preserveFocus) {
-            // Pengganti MultiLine: bukan fokus baru, jangan
-            // ClearTextOnFocus / Focused ulang.
-            state.preserveFocus = false;
-            if (str((record?.node ?? node).props.Text) ===
-                state.preservedOldText) {
-              input.value = state.preservedValue;
-            }
-            return;
-          }
-          const current = record?.node ?? node;
-          report('focused');
-          if (bool(current.props.ClearTextOnFocus, true) &&
-              bool(current.props.TextEditable, true) &&
-              input.value !== '') {
-            input.value = '';
-            report('text');
-          }
-        };
-        // focus+focusin: sebagian browser/headless hanya
-        // mengirim salah satu; guard state mencegah dobel.
-        el.addEventListener('focus', onFocus);
-        el.addEventListener('focusin', onFocus);
-        el.addEventListener('input', () => report('text'));
-        el.addEventListener('select', () => {
-          if (state.focused) report('selection');
-        });
-        el.addEventListener('keydown', (event) => {
-          const key = (event as KeyboardEvent).key;
-          if (key === 'Enter' &&
-              !bool((record?.node ?? node).props.MultiLine, false)) {
-            state.enterBlur = true;
-            if (typeof input.blur === 'function') input.blur();
-            else report('focusLost', true);
-          } else if (key === 'Escape') {
-            if (typeof input.blur === 'function') input.blur();
-          }
-          event.stopPropagation();
-        });
-        const onBlur = () => {
-          if (!state.focused) return;
-          state.focused = false;
-          report('focusLost', state.enterBlur);
-          state.enterBlur = false;
-        };
-        el.addEventListener('blur', onBlur);
-        el.addEventListener('focusout', onBlur);
-        el.addEventListener('click', (event) => {
-          event.stopPropagation();
-        });
-      }
       if (node.className === 'ScrollingFrame') {
         el.addEventListener('scroll', () => {
           const x = el.scrollLeft ?? 0;
@@ -1493,6 +1531,9 @@ export class DomHud {
             return;
           }
           state.expectedEcho = null;
+          // Scroll pengguna mengambil alih: retry authored
+          // yang ter-clamp/hidden dibatalkan.
+          state.pendingCanvas = null;
           // authoredCanvas TIDAK ditimpa posisi pengguna: ia
           // penanda CanvasPosition snapshot terakhir, supaya
           // snapshot basi yang sama tidak melawan scroll user
@@ -1514,6 +1555,49 @@ export class DomHud {
     record.el.dataset.instanceId = node.id;
     record.el.dataset.className = node.className;
     record.el.dataset.name = node.name;
+    if (node.className === 'TextBox') {
+      // Editor native saudara anak GuiObject: anak bersarang
+      // ter-render di wrapper, klik label non-interaktif
+      // tembus ke editor (pointerEvents none) dan memfokuskan.
+      const desiredEditor = bool(node.props.MultiLine, false)
+        ? 'textarea' : 'input';
+      let editor = this.textEditors.get(node.id);
+      if (editor && editor.tagName.toLowerCase() !== desiredEditor) {
+        const state = this.stateFor(node.id);
+        const old = editor as HTMLInputElement;
+        if (state.focused) {
+          state.preservedValue = old.value ?? '';
+          state.preservedOldText = previousText;
+          state.preservedSelection = [
+            old.selectionStart, old.selectionEnd,
+            old.selectionDirection,
+          ];
+          // Tandai SEBELUM editor lama dilepas: blur akibat
+          // pelepasan bukan FocusLost logis.
+          state.focused = false;
+          state.preserveFocus = true;
+          state.preservePending = true;
+        }
+        editor.remove();
+        this.textEditors.delete(node.id);
+        editor = undefined;
+      }
+      if (!editor) {
+        editor = this.createTextEditor(node);
+        this.textEditors.set(node.id, editor);
+      }
+      // Editor selalu anak pertama wrapper (di bawah anak
+      // GuiObject ber-ZIndex); jangan appendChild ulang bila
+      // sudah di posisi itu — memindahkan node mem-blur fokus.
+      const first = record.el.children?.[0] as HTMLElement | undefined;
+      if (first !== editor) {
+        if (typeof record.el.insertBefore === 'function') {
+          record.el.insertBefore(editor, first ?? null);
+        } else {
+          record.el.appendChild(editor);
+        }
+      }
+    }
     return record.el;
   }
 
@@ -1982,6 +2066,8 @@ export class DomHud {
     const paintOrder = [...objects].sort(
       (a, b) => num(a.props.ZIndex, 1) - num(b.props.ZIndex, 1),
     );
+    let childExtentW = 0;
+    let childExtentH = 0;
     paintOrder.forEach((child, index) => {
       const el = this.ensure(child, seen);
       const siblings = [...(parentEl.children ?? [])]
@@ -2011,21 +2097,78 @@ export class DomHud {
       const box = boxes.has(child.id)
         ? rawBox
         : this.applySizeModifiers(child, rawBox, contentW, contentH);
+      if (bool(child.props.Visible, true)) {
+        childExtentW = Math.max(childExtentW, box.left + box.width);
+        childExtentH = Math.max(childExtentH, box.top + box.height);
+      }
       this.styleObject(child, el, box);
       this.layoutChildren(child, el, box.width, box.height, seen);
     });
     if (parent.className === 'ScrollingFrame') {
-      // Hanya CanvasPosition authored yang BERUBAH yang
+      // Materialisasi extent SEBELUM scroll/retry (Dot PR84):
+      // spacer kanvas authored (atau extent konten pada sumbu
+      // AutomaticCanvasSize) harus sudah di DOM saat scrollTo
+      // pertama, kalau tidak browser meng-clamp posisi ke
+      // extent lama dan authored terlanjur terkonsumsi.
+      const canvas = udim2(parent.props.CanvasSize, [0, 0, 2, 0]);
+      const autoCanvas = enumName(
+        parent.props.AutomaticCanvasSize, 'None');
+      const extentW = autoCanvas === 'X' || autoCanvas === 'XY'
+        ? Math.max(parentWidth, childExtentW + pad.right)
+        : Math.max(parentWidth,
+            canvas[0] * parentWidth + canvas[1]);
+      const extentH = autoCanvas === 'Y' || autoCanvas === 'XY'
+        ? Math.max(parentHeight, childExtentH + pad.bottom)
+        : Math.max(parentHeight,
+            canvas[2] * parentHeight + canvas[3]);
+      let spacer = [...(parentEl.children ?? [])].find(
+        (childEl) => (childEl as HTMLElement).dataset
+          ?.scrollSpacer) as HTMLElement | undefined;
+      if (!spacer && typeof document !== 'undefined') {
+        spacer = document.createElement('div');
+        spacer.dataset.scrollSpacer = '1';
+        parentEl.appendChild(spacer);
+      }
+      if (spacer) {
+        Object.assign(spacer.style, {
+          position: 'absolute', left: '0', top: '0',
+          width: `${extentW}px`, height: `${extentH}px`,
+          pointerEvents: 'none', visibility: 'hidden',
+        });
+        spacer.dataset.extent = `${extentW}x${extentH}`;
+      }
+      // Hanya CanvasPosition authored yang berubah yang
       // menggeser DOM (ADR-0054): snapshot refresh berkala
-      // tidak lagi melawan scroll pengguna.
+      // tidak lagi melawan scroll pengguna. Perubahan
+      // authored dikenali dari seq authored script (Dot
+      // PR84), bukan hanya beda nilai: reset script ke nilai
+      // authored lama pada turn yang sama dengan ack scroll
+      // pengguna tetap perintah, bukan ack basi.
       const pos = vec2(parent.props.CanvasPosition);
       const state = this.stateFor(parent.id);
       const authored = state.authoredCanvas;
+      const scrollSeq = typeof parent.props.ScrollSeq === 'number'
+        ? parent.props.ScrollSeq : null;
+      const authoredSeq =
+        typeof parent.props.CanvasAuthoredSeq === 'number'
+          ? parent.props.CanvasAuthoredSeq : null;
+      const authoredAtAck =
+        typeof parent.props.CanvasAuthoredAtAck === 'number'
+          ? parent.props.CanvasAuthoredAtAck : null;
+      const authoredChanged = authoredSeq !== null &&
+        authoredSeq !== state.appliedCanvasAuthoredSeq;
+      // Authored yang ditulis sebelum laporan pengguna yang
+      // belum ter-ack sudah dilewati scroll pengguna itu
+      // (ack-nya menimpa CanvasPosition di Luau): jangan
+      // rewinding DOM, konsumsi seq-nya sesudah ack menyusul.
+      const authoredSuperseded = authoredChanged &&
+        authoredAtAck !== null &&
+        authoredAtAck < state.reportedScrollCount;
+      const authoredApplicable = authoredChanged &&
+        !authoredSuperseded;
       // Snapshot yang mengakui posisi scroll pengguna lama
       // (pengguna sudah scroll lebih jauh) bukan perintah
       // script: jangan rewinding DOM ke posisi basi itu.
-      const scrollSeq = typeof parent.props.ScrollSeq === 'number'
-        ? parent.props.ScrollSeq : null;
       const staleAck = scrollSeq !== null
         ? scrollSeq < state.reportedScrollCount
         : state.reportedCanvas.some(([x, y]) =>
@@ -2038,47 +2181,61 @@ export class DomHud {
         if (scrollCursor.style?.display === 'none') scrollHidden = true;
         scrollCursor = scrollCursor.parentElement;
       }
-      if (staleAck) {
+      const pendingRetry = state.pendingCanvas !== null &&
+        Math.abs(state.pendingCanvas[0] - pos[0]) < 0.5 &&
+        Math.abs(state.pendingCanvas[1] - pos[1]) < 0.5;
+      const valueChanged = !authored ||
+        Math.abs(authored[0] - pos[0]) >= 0.5 ||
+        Math.abs(authored[1] - pos[1]) >= 0.5;
+      const shouldApply = authoredApplicable || pendingRetry ||
+        (authoredSeq === null && valueChanged);
+      if (authoredSuperseded && !staleAck) {
+        state.appliedCanvasAuthoredSeq = authoredSeq;
+        state.authoredCanvas = [pos[0], pos[1]];
+        state.pendingCanvas = null;
+      } else if (staleAck && !authoredApplicable) {
         // authoredCanvas tetap posisi terapan terakhir; ack
         // basi tidak boleh menyamar jadi perintah script.
       } else if (scrollHidden) {
         // Belum bisa scroll (ScreenGui nonaktif): jangan
-        // konsumsi posisi, coba lagi saat terlihat.
-      } else if (!authored || Math.abs(authored[0] - pos[0]) >= 0.5 ||
-          Math.abs(authored[1] - pos[1]) >= 0.5) {
+        // konsumsi seq/posisi, coba lagi saat terlihat
+        // (extent spacer di atas sudah termaterialisasi).
+        if (shouldApply) state.pendingCanvas = [pos[0], pos[1]];
+      } else if (shouldApply) {
         state.authoredCanvas = [pos[0], pos[1]];
-        state.expectedEcho = [pos[0], pos[1]];
+        if (authoredSeq !== null) {
+          state.appliedCanvasAuthoredSeq = authoredSeq;
+        }
         if (typeof parentEl.scrollTo === 'function') {
           parentEl.scrollTo(pos[0], pos[1]);
         } else {
           parentEl.scrollLeft = pos[0];
           parentEl.scrollTop = pos[1];
         }
+        const actual: [number, number] = [
+          parentEl.scrollLeft ?? 0, parentEl.scrollTop ?? 0,
+        ];
+        // Echo yang ditekan adalah posisi aktual sesudah
+        // clamp browser, bukan target authored.
+        state.expectedEcho = actual;
+        const scrollableX = bool(parent.props.ScrollingEnabled, true) &&
+          enumName(parent.props.ScrollingDirection, 'XY') !== 'Y';
+        const scrollableY = bool(parent.props.ScrollingEnabled, true) &&
+          enumName(parent.props.ScrollingDirection, 'XY') !== 'X';
+        const clampedX = scrollableX &&
+          Math.abs(actual[0] - pos[0]) >= 0.5 &&
+          pos[0] > Math.max(0, extentW - parentWidth);
+        const clampedY = scrollableY &&
+          Math.abs(actual[1] - pos[1]) >= 0.5 &&
+          pos[1] > Math.max(0, extentH - parentHeight);
+        // Ter-clamp extent: simpan pending, retry pada layout
+        // berikutnya sesudah extent dimaterialisasi ulang
+        // (kanvas/konten bisa tumbuh); scroll pengguna
+        // membatalkannya di listener scroll.
+        state.pendingCanvas = clampedX || clampedY
+          ? [pos[0], pos[1]] : null;
       }
       parentEl.dataset.canvasPosition = `${pos[0]},${pos[1]}`;
-      // Spacer extent kanvas authored: scroll range native
-      // walau anak kecil (dataset untuk proof/test).
-      let spacer = [...(parentEl.children ?? [])].find(
-        (childEl) => (childEl as HTMLElement).dataset
-          ?.scrollSpacer) as HTMLElement | undefined;
-      if (!spacer && typeof document !== 'undefined') {
-        spacer = document.createElement('div');
-        spacer.dataset.scrollSpacer = '1';
-        parentEl.appendChild(spacer);
-      }
-      if (spacer) {
-        const canvas = udim2(parent.props.CanvasSize, [0, 0, 2, 0]);
-        const extentW = Math.max(parentWidth,
-          canvas[0] * parentWidth + canvas[1]);
-        const extentH = Math.max(parentHeight,
-          canvas[2] * parentHeight + canvas[3]);
-        Object.assign(spacer.style, {
-          position: 'absolute', left: '0', top: '0',
-          width: `${extentW}px`, height: `${extentH}px`,
-          pointerEvents: 'none', visibility: 'hidden',
-        });
-        spacer.dataset.extent = `${extentW}x${extentH}`;
-      }
     }
   }
 
@@ -2237,28 +2394,54 @@ export class DomHud {
       // XSS: hanya textContent (span RichText pun textContent),
       // markup Luau tidak pernah jadi HTML.
       if (isTextBox) {
-        const input = el as HTMLInputElement;
+        const input = (this.textEditors.get(node.id) ?? el) as
+          HTMLInputElement;
         const state = this.stateFor(node.id);
         // Value authored menang, kecuali echo ketikan pengguna
         // yang sedang fokus (snapshot refresh tidak menimpa
-        // kursor/ketikan; script yang menimpa Text tetap menang
-        // karena beda dari laporan terakhir host).
+        // kursor/ketikan). Tulis script dikenali dari seq
+        // authored terpisah dari seq ack pengguna (Dot PR84):
+        // reset script ke teks lama pada turn yang sama dengan
+        // ack ketikan tetap diterapkan, sedangkan authored
+        // yang sudah dilewati ketikan lebih baru tidak
+        // me-rewind editor.
         const textSeq = typeof props.TextSeq === 'number'
           ? props.TextSeq : null;
+        const authoredSeq =
+          typeof props.TextAuthoredSeq === 'number'
+            ? props.TextAuthoredSeq : null;
+        const authoredAtAck =
+          typeof props.TextAuthoredAtAck === 'number'
+            ? props.TextAuthoredAtAck : null;
+        const authoredChanged = authoredSeq !== null &&
+          authoredSeq !== state.appliedTextAuthoredSeq;
+        const authoredSuperseded = authoredChanged &&
+          authoredAtAck !== null &&
+          authoredAtAck < state.reportedTextCount;
+        const authoredApplicable = authoredChanged &&
+          !authoredSuperseded;
         const staleAck = state.focused && text !== input.value &&
+          !authoredApplicable &&
           (textSeq !== null
             ? textSeq < state.reportedTextCount
             : state.reportedTexts.includes(text));
-        if (!staleAck &&
-            (!state.focused || text !== state.lastReportedText)) {
+        if (authoredApplicable ||
+            (!staleAck &&
+              (!state.focused || text !== state.lastReportedText))) {
           if (input.value !== text) input.value = text;
           state.lastReportedText = text;
+        }
+        if (authoredChanged && authoredSeq !== null &&
+            (authoredApplicable ||
+              textSeq === null ||
+              textSeq >= state.reportedTextCount)) {
+          state.appliedTextAuthoredSeq = authoredSeq;
         }
         input.placeholder = str(props.PlaceholderText);
         input.readOnly = !bool(props.TextEditable, true);
         el.dataset.placeholderColor =
           colorCss(props.PlaceholderColor3, 0.7);
-        el.style.setProperty?.('--placeholder-color',
+        input.style.setProperty?.('--placeholder-color',
           colorCss(props.PlaceholderColor3, 0.7));
         el.dataset.textEditable =
           bool(props.TextEditable, true) ? '1' : '0';
@@ -2419,7 +2602,11 @@ export class DomHud {
         strokeWidth = num(stroke.props.Thickness, 1);
       }
       const font = enumName(props.Font, 'Legacy');
-      Object.assign(el.style, {
+      // TextBox: gaya teks milik editor native, wrapper hanya
+      // kotak/latar/border + anak GuiObject bersarang.
+      const textEl = isTextBox
+        ? (this.textEditors.get(node.id) ?? el) : el;
+      Object.assign(textEl.style, {
         color: colorCss(props.TextColor3, textAlpha),
         fontFamily: fontFamilyCss(font),
         // V7 kontras: tanpa TextStroke pun teks HUD tetap terbaca
@@ -2443,11 +2630,27 @@ export class DomHud {
         lineHeight: String(num(props.LineHeight, 1)),
       });
       if (isTextBox) {
-        // Input asli: blok, bukan flex; outline fokus bawaan
-        // browser dimatikan supaya UIStroke authored yang bicara.
+        // Wrapper blok (bukan flex: anak absolut + editor
+        // inset-0); editor transparan tanpa border/outline
+        // bawaan supaya latar/UIStroke wrapper yang bicara.
+        // Editor di bawah anak GuiObject (anak pertama +
+        // zIndex 0), label non-interaktif tembus klik ke
+        // editor sehingga fokus tetap tercapai.
         Object.assign(el.style, {
           display: visible ? 'block' : 'none',
-          outline: 'none',
+        });
+        Object.assign(textEl.style, {
+          position: 'absolute', inset: '0',
+          width: '100%', height: '100%',
+          display: visible ? 'block' : 'none',
+          boxSizing: 'border-box',
+          backgroundColor: 'transparent',
+          backgroundImage: '',
+          border: 'none', borderRadius: '0',
+          margin: '0', padding: '0',
+          outline: 'none', resize: 'none',
+          zIndex: '0',
+          pointerEvents: 'auto',
           caretColor: colorCss(props.TextColor3, textAlpha),
         });
       }

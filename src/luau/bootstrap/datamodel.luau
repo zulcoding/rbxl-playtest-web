@@ -2594,6 +2594,13 @@ local function assertRecord(value, api)
 end
 
 local function setPropertyValue(record, key, value)
+	-- Tulis ack host (scroll/ketikan pengguna) ditandai
+	-- _hostWriteKey dan dikonsumsi di pintu masuk, SEBELUM
+	-- sinyal Changed fire: handler script yang me-reset
+	-- CanvasPosition/Text di dalam sinyal ack adalah tulis
+	-- authored baru, bukan bagian ack (Dot PR84).
+	local hostWrite = record._hostWriteKey == key
+	if hostWrite then record._hostWriteKey = nil end
 	record._computedOldValue = getPropertyValue(record, key)
 	if record.destroyed then
 		error(`{record.className}.{key}: instance is destroyed`, 3)
@@ -2697,6 +2704,25 @@ local function setPropertyValue(record, key, value)
 		and isAClass(record.className, "Constraint")
 		and (key == "MaxForce" or key == "MotorMaxAcceleration") then
 		value = 1e12
+	end
+	-- Seq authored script terpisah dari seq ack pengguna
+	-- (Dot PR84): naik pada setiap tulis script TextBox.Text /
+	-- ScrollingFrame.CanvasPosition, termasuk tulis nilai
+	-- sama (reset eksplisit), beserta posisi ack terakhir
+	-- saat tulis itu terjadi. Host memakai pasangan ini untuk
+	-- membedakan reset same-turn sesudah ack dari ack basi /
+	-- authored yang sudah dilewati laporan pengguna lebih baru.
+	if suppressDirty == 0 and not hostWrite then
+		if record.className == "TextBox" and key == "Text" then
+			record._textAuthoredSeq =
+				(record._textAuthoredSeq or 0) + 1
+			record._textAuthoredAtAck = record._textSeq or 0
+		elseif record.className == "ScrollingFrame"
+			and key == "CanvasPosition" then
+			record._canvasAuthoredSeq =
+				(record._canvasAuthoredSeq or 0) + 1
+			record._canvasAuthoredAtAck = record._scrollSeq or 0
+		end
 	end
 	local old = getPropertyValue(record, key)
 	-- Alias BodyColors (Dot PR75 P2 loop2): nilai kanonis
@@ -2847,6 +2873,15 @@ local function setPropertyValue(record, key, value)
 			record._animOps = record._animOps or {}
 			table.insert(record._animOps, "Seek:" .. tostring(value))
 			markDirty(record, "TimePosition")
+		end
+		-- Reset authored nilai sama (Dot PR84): seq authored
+		-- sudah naik di atas; dirty wajib supaya snapshot
+		-- membawa seq baru itu ke host DOM.
+		if suppressDirty == 0 and not hostWrite
+			and ((record.className == "TextBox" and key == "Text")
+				or (record.className == "ScrollingFrame"
+					and key == "CanvasPosition")) then
+			markDirty(record, key)
 		end
 		return
 	end
@@ -7380,9 +7415,14 @@ local function guiNode(record)
 		props.FocusSeq = record._focusSeq or 0
 		props.FocusAction = record._focusAction or ""
 		props.TextSeq = record._textSeq or 0
+		props.TextAuthoredSeq = record._textAuthoredSeq or 0
+		props.TextAuthoredAtAck = record._textAuthoredAtAck or 0
 	end
 	if record.className == "ScrollingFrame" then
 		props.ScrollSeq = record._scrollSeq or 0
+		props.CanvasAuthoredSeq = record._canvasAuthoredSeq or 0
+		props.CanvasAuthoredAtAck =
+			record._canvasAuthoredAtAck or 0
 	end
 	if record.className == "ViewportFrame" then
 		-- Scene viewport (ADR-0054): descendant BasePart
@@ -10058,6 +10098,7 @@ return function(action, ...)
 			if type(text) == "string"
 				and getPropertyValue(record, "TextEditable") ~= false
 				and getPropertyValue(record, "Text") ~= text then
+				record._hostWriteKey = "Text"
 				setPropertyValue(record, "Text", text)
 			end
 			if type(cursor) == "number" then
@@ -10179,6 +10220,7 @@ return function(action, ...)
 			and math.abs(current.y - ny) < 0.5 then
 			return true
 		end
+		record._hostWriteKey = "CanvasPosition"
 		setPropertyValue(record, "CanvasPosition",
 			makeTyped("Vector2", { x = nx, y = ny }))
 		return true

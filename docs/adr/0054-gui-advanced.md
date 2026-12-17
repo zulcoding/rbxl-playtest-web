@@ -44,17 +44,38 @@ properti advanced.
    (default terverifikasi Lune). DomHud memetakan arah ke
    overflow, elastic ke overscroll, warna/ketebalan ke
    scrollbar CSS, sisanya dataset. Hanya `CanvasPosition`
-   authored yang berubah dari snapshot terakhir yang
-   menggeser DOM; scroll pengguna dilaporkan ke Luau
-   (`fireGuiScroll`, clamp >= 0, abaikan < 0,5 px) tanpa
-   echo loop.
-3. **TextBox editable**: elemen `<input>`/`<textarea>` asli
-   (MultiLine mengganti tag), placeholder + warna, readOnly
+   authored yang berubah yang menggeser DOM; perubahan
+   dikenali dari seq authored script
+   (`CanvasAuthoredSeq`/`CanvasAuthoredAtAck`, terpisah
+   dari seq ack scroll pengguna) sehingga reset script ke
+   nilai authored lama pada turn yang sama dengan ack
+   tetap diterapkan, sedangkan ack basi dan authored yang
+   sudah dilewati scroll pengguna lebih baru tidak
+   me-rewind DOM. Extent spacer kanvas (atau extent
+   konten pada sumbu `AutomaticCanvasSize`) dimaterialisasi
+   sebelum `scrollTo`/retry; posisi ter-clamp extent atau
+   tersembunyi disimpan pending dan dicoba lagi pada
+   layout berikutnya, dibatalkan scroll pengguna. Scroll
+   pengguna dilaporkan ke Luau (`fireGuiScroll`, clamp
+   >= 0, abaikan < 0,5 px) tanpa echo loop.
+3. **TextBox editable**: wrapper div + editor
+   `<input>`/`<textarea>` asli sebagai saudara anak
+   GuiObject bersarang (label di dalam TextBox ter-render
+   di wrapper, klik label non-interaktif tembus ke editor;
+   MultiLine mengganti hanya editor, wrapper/anak tetap,
+   fokus+nilai+seleksi diteruskan tanpa Focused/FocusLost
+   baru), placeholder + warna, readOnly
    dari `TextEditable`, `ClearTextOnFocus`, Enter
    (single-line) = blur `enterPressed=true`, Escape = blur,
    kursor/seleksi 1-based. Snapshot tidak menimpa ketikan
    yang sedang fokus (echo), tetapi script yang menimpa
-   `Text` tetap menang. Reconcile DOM tidak `appendChild`
+   `Text` tetap menang — dikenali dari seq authored
+   (`TextAuthoredSeq`/`TextAuthoredAtAck`) terpisah dari
+   seq ack ketikan, termasuk reset same-turn sesudah ack
+   dan tulis nilai sama eksplisit (dirty GUI). Tulis ack
+   host ditandai dan dikonsumsi sebelum sinyal Changed
+   fire, jadi reset di handler ack adalah authored baru.
+   Reconcile DOM tidak `appendChild`
    ulang elemen yang parent-nya sama — memindahkan node
    mem-blur input fokus. Luau: `Focused`/`FocusLost(enter,
    inputObject)` tepat sekali per transisi, `Text` hanya
@@ -116,7 +137,7 @@ properti advanced.
 
 ## Bukti
 
-- `test/gui-advanced.test.ts`: 21 tes (default/enum Lune,
+- `test/gui-advanced.test.ts`: 25 tes (default/enum Lune,
   computed AbsoluteContent/Canvas/Window + TextBounds/Fits
   read-only, grid fit + wraps/Stretch/tie-break, TextBox
   dispatch sekali + editable + kursor, pointer/scroll
@@ -144,7 +165,7 @@ properti advanced.
   screenshot overview + interacted diperiksa visual
   (scroll bergeser, TextBox `rizky`, kubus viewport hijau
   sesudah mutasi).
-- Full suite 48 file / 976 tes PASS; `npm run build` PASS
+- Full suite 48 file / 980 tes PASS; `npm run build` PASS
   (di dalam proof produksi).
 - Review Sol CCS putaran pertama 42/100 (1 P1 + 7 P2 + 2 P3):
   overflow longhand eksplisit, ack scroll/TextBox basi tidak
@@ -198,10 +219,24 @@ properti advanced.
   ack TextSeq ditolak, ReleaseFocus lama tidak replay,
   kursor codepoint, sinyal computed GUI-saja, constraint
   di pengukuran konten, lock flock stdin — diperbaiki
-  sebagian; sisa: spacer sebelum scroll awal, TextBox
-  wrapper anak, proof klik fisik, PlaceholderColor3
-  render. Gate merge >=90 belum terpenuhi; branch
-  di-push tanpa PR/merge sesuai tugas.
+  sebagian; sisa saat itu: spacer sebelum scroll awal,
+  TextBox wrapper anak, proof klik fisik,
+  PlaceholderColor3 render.
+- Review Dot PR #84 80/100 (3 P2): extent spacer
+  dimaterialisasi sebelum scroll/retry + pending retry
+  saat ter-clamp extent/tersembunyi (extent
+  AutomaticCanvasSize dari konten anak ikut), seq
+  authored script terpisah dari seq ack pengguna untuk
+  CanvasPosition/Text (reset same-turn sesudah ack
+  diterapkan; ack basi/superseded tidak rewind; tulis
+  nilai sama menaikkan seq + dirty), dan TextBox wrapper
+  div dengan editor native saudara anak GuiObject
+  bersarang (label ter-render, MultiLine swap editor
+  saja menjaga fokus/nilai/seleksi) — diperbaiki dengan
+  4 tes regresi baru (total 25 tes slice17), proof
+  gui-advanced 10/10 assertion (wrapper div + input),
+  full suite 48 file / 980 tes PASS. Gate merge >=90
+  belum terpenuhi sampai review ulang Dot.
 
 ## Batasan
 
