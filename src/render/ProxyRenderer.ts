@@ -30,6 +30,9 @@ import { QUALITY_TIERS, type QualityTier } from './quality';
 import { PostPipeline, type PostEffects } from './post';
 import { isFormTarget } from '../gui/keyboardRouting';
 import {
+  JumpPulseLatch, type GamepadMovement,
+} from '../input/hostInput';
+import {
   matrixToQuaternion, quaternionToMatrix,
   type GizmoMode, type PartTransform, type SnapConfig,
 } from '../studio/gizmo';
@@ -101,6 +104,41 @@ export class ProxyRenderer {
   externalFrame: ((dt: number, input: CharacterInput) => void) | null = null;
   private avatar: THREE.Group | null = null;
   private keys = new Set<string>();
+  /** Level gamepad analog host, replaceable (ADR-0055). */
+  private gamepadInput = { forward: 0, right: 0, jump: false };
+  /**
+   * Latch pulsa lompat diskret per pemilik (Dot PR85
+   * loop4): terpisah dari level replaceable di atas,
+   * publish gerak berikutnya tidak menghapusnya; hanya
+   * fixed step avatar yang mengonsumsi (capture di
+   * currentInput), cancel pemilik/fokus yang membuang.
+   */
+  private jumpPulses = new JumpPulseLatch();
+  // Identitas penekanan Space terakhir + press yang ack
+  // CAS-nya Pass. Level Space fisik yang belum ter-ack
+  // TIDAK masuk input avatar sama sekali (Dot PR85 88
+  // P2-1): frame segar sesudah keydown tapi sebelum ack
+  // tidak boleh takeoff duluan lalu Sink datang terlambat.
+  // Hanya press yang sama yang sudah Pass yang menjadi
+  // level ditahan; tap yang lepas sebelum ack tetap
+  // di-latch sebagai pulsa saat Pass tiba.
+  private spacePressSeq = 0;
+  private spaceApprovedSeqs = new Set<number>();
+  // Identitas press yang terakhir disampaikan tick
+  // sebagai level: press segar berikutnya = edge buffer
+  // walau level agregat tidak pernah turun.
+  private spaceLevelSeq = 0;
+  // Identitas press gamepad per pemilik yang sedang
+  // ditahan (transisi publish) + yang terakhir
+  // disampaikan tick: level dan pulsa press yang sama
+  // berbagi tag, jadi tick memensiunkan pulsanya.
+  private gamepadHeldPressIds = new Map<string, number>();
+  private gamepadLevelPressIds = new Set<string>();
+  // Level jumpApproved agregat tick sebelumnya: rising
+  // edge-nya mempersenjatai buffer controller, jadi
+  // pulsa terlambat press yang sama harus dipensiunkan
+  // tick itu juga, bukan memperpanjang buffer berikutnya.
+  private lastApprovedJump = false;
   /** Konsol diagnostik terbuka: ketikan bukan input avatar. */
   private inputSuspended = false;
   private playableListeners = false;
@@ -744,7 +782,10 @@ export class ProxyRenderer {
 
     if (!this.playableListeners) {
       this.playableListeners = true;
-      window.addEventListener('keydown', this.onKeyDown);
+      // Capture: seq penekanan Space naik sebelum handler
+      // host main (capture juga, terdaftar belakangan)
+      // membaca identitas penekanan ini untuk ack CAS-nya.
+      window.addEventListener('keydown', this.onKeyDown, true);
       window.addEventListener('keyup', this.onKeyUp);
       window.addEventListener('blur', this.onBlur);
       const canvas = this.renderer.domElement;
@@ -790,27 +831,156 @@ export class ProxyRenderer {
     // saat konsol dibuka/ditutup atau fokus hilang.
     (this.scene?.userData.localSounds as LocalSounds | undefined)?.unlock();
     if (this.inputSuspended || isFormTarget(e.target) || e.repeat) return;
-    if (e.code === 'Space') e.preventDefault();
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (!this.keys.has('Space')) {
+        // Press baru = identitas baru yang belum disetujui:
+        // levelnya ditahan dari avatar sampai ack Pass
+        // press ini (latchKeyboardJumpPulse).
+        this.spacePressSeq += 1;
+      }
+    }
     this.keys.add(e.code);
   };
   private onKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
+    if (e.code === 'Space') {
+      this.spaceApprovedSeqs.delete(this.spacePressSeq);
+    }
   };
   /** Focus loss swallows keyup — clear held keys so the avatar does
    *  not keep walking/jumping while the window is unfocused. */
   private onBlur = (): void => {
     this.keys.clear();
+    this.gamepadInput = { forward: 0, right: 0, jump: false };
+    this.gamepadHeldPressIds.clear();
+    this.spaceApprovedSeqs.clear();
+    // Pulsa belum terkonsumsi ikut batal saat fokus
+    // hilang (loop4), bukan melompat sesudah refocus.
+    this.jumpPulses.clear();
   };
 
   /** Lepas semua tombol avatar aktif (transisi konsol F2/Escape). */
   releaseKeys(): void {
     this.keys.clear();
+    this.gamepadInput = { forward: 0, right: 0, jump: false };
+    this.gamepadHeldPressIds.clear();
+    this.spaceApprovedSeqs.clear();
+    this.jumpPulses.clear();
+  }
+
+  /**
+   * Batalkan pulsa lompat belum terkonsumsi satu pemilik
+   * (disconnect pad pemiliknya, loop4). Pulsa pemilik
+   * lain dan level ditahan tidak disentuh; reconnect
+   * index sama tidak menghidupkan pulsa yang dibatalkan.
+   */
+  cancelJumpPulses(owner: string): void {
+    this.jumpPulses.cancelOwner(owner);
+    this.gamepadHeldPressIds.delete(owner);
+  }
+
+  /**
+   * Ack CAS Pass untuk satu press Space (Dot PR85 88
+   * P2-1): baru di sini press itu boleh melompat. Bila
+   * masih ditahan, press yang sama menjadi level
+   * disetujui (held re-jump saat mendarat); pulsa diskret
+   * di-latch juga supaya tap yang sudah lepas sebelum
+   * ack — atau ack yang tiba sesudah mendarat — tetap
+   * tepat satu lompat/buffer. Tick yang menyampaikan
+   * level press ini memensiunkan pulsanya (consume),
+   * jadi level+pulsa tidak dobel. Sink/processed/cancel
+   * tidak pernah sampai sini; blur/konsol sebelum ack
+   * membatalkan token host, sesudah latch dibersihkan
+   * releaseKeys/setInputSuspended.
+   */
+  /** Identitas penekanan Space terakhir (0 = belum ada). */
+  currentSpacePressSeq(): number {
+    return this.spacePressSeq;
+  }
+
+  latchKeyboardJumpPulse(pressSeq?: number): void {
+    const seq = pressSeq ?? this.spacePressSeq;
+    if (this.inputSuspended) return;
+    if (seq > 0 && seq === this.spacePressSeq
+      && this.keys.has('Space')) {
+      this.spaceApprovedSeqs.add(seq);
+    }
+    this.jumpPulses.latch('Keyboard', seq > 0 ? seq : undefined);
+  }
+
+  /**
+   * Ack Space bukan Pass (Sink/processed/cancel/gagal):
+   * press itu tidak pernah disetujui, jadi tidak ada
+   * level/pulsa yang perlu dibatalkan — cukup pastikan
+   * tidak ada persetujuan basi untuk identitasnya.
+   * Press baru identitas lain tidak disentuh.
+   */
+  resolveSpacePress(pressSeq: number): void {
+    this.spaceApprovedSeqs.delete(pressSeq);
+  }
+
+  /** Lepas satu tombol: ContextAction Sink menahan gerak/lompat
+   *  core untuk tombol itu (ADR-0055). */
+  releaseKey(code: string): void {
+    this.keys.delete(code);
+  }
+
+  /** Batalkan drag orbit: MouseButton1 di-Sink CAS (ADR-0055).
+   *  Hanya drag milik pointer itu: Sink pointer lain tidak
+   *  membatalkan drag pointer yang sedang berjalan. */
+  cancelPointerDrag(pointerId?: number): void {
+    if (pointerId === undefined || this.dragging?.id === pointerId) {
+      this.dragging = null;
+    }
+  }
+
+  /** Wheel di-gate host: zoom hanya bila tidak di-Sink CAS. */
+  wheelSuspended = false;
+  zoomBy(deltaY: number): void {
+    if (!this.freeCam) this.thirdPerson?.zoom(deltaY);
+  }
+
+  /**
+   * Terbitan gerak gamepad host (ADR-0055): level ditahan
+   * menggantikan level sebelumnya, pulsa diskret
+   * jumpPulses di-latch per pemilik dan bertahan melewati
+   * publish berikutnya sampai tick mengonsumsi atau
+   * cancel pemilik/fokus (Dot PR85 loop4). Suspend =
+   * level netral dan pulsa terbitan ini dibuang.
+   */
+  setGamepadInput(input: GamepadMovement): void {
+    if (this.inputSuspended) {
+      this.gamepadInput = { forward: 0, right: 0, jump: false };
+      this.gamepadHeldPressIds.clear();
+      return;
+    }
+    this.gamepadInput = {
+      forward: input.forward, right: input.right,
+      jump: input.jump,
+    };
+    // Identitas press dari ack Begin host: End+Begin
+    // repress pemilik sama dalam satu terbitan membawa
+    // pressId baru walau keanggotaan ditahan tidak
+    // berubah, jadi edge-nya tidak tertelan tag lama.
+    this.gamepadHeldPressIds = new Map(
+      input.jumpHeldOwners.map((p) => [p.owner, p.pressId]));
+    for (const pulse of input.jumpPulses) {
+      this.jumpPulses.latch(pulse.owner, pulse.pressId);
+    }
   }
 
   /** Suspend input avatar selama konsol diagnostik terbuka. */
   setInputSuspended(suspended: boolean): void {
     this.inputSuspended = suspended;
-    if (suspended) this.keys.clear();
+    if (suspended) {
+      this.keys.clear();
+      this.gamepadInput = { forward: 0, right: 0, jump: false };
+      this.gamepadHeldPressIds.clear();
+      this.spaceApprovedSeqs.clear();
+      // Konsol sebelum tick membatalkan latch (loop4).
+      this.jumpPulses.clear();
+    }
   }
   private onPointerDown = (e: PointerEvent): void => {
     (this.scene?.userData.localSounds as LocalSounds | undefined)?.unlock();
@@ -849,18 +1019,111 @@ export class ProxyRenderer {
   };
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault();
+    if (this.wheelSuspended) return;
     if (!this.freeCam) this.thirdPerson?.zoom(e.deltaY);
   };
 
   private currentInput(): CharacterInput {
     const k = this.keys;
+    // Capture pulsa pending frame ini tanpa mengonsumsi
+    // (loop4): konsumsi hanya di fixed step pertama yang
+    // benar-benar jalan (controller.step), jadi frame
+    // 0-step/async terbuang tidak menghilangkan press dan
+    // cancel pemilik/blur sebelum step tetap menang atas
+    // capture ini. Pulsa pemilik baru yang datang sesudah
+    // capture menunggu frame berikut; pemilik sama
+    // coalesce ke entri tertangkapnya.
+    const capture = this.jumpPulses.capture();
+    // Gate ack per press (Dot PR85 88 P2-1): Space fisik
+    // yang ditahan tapi ack CAS press-nya belum Pass
+    // bukan level jump — frame segar yang menangkap
+    // sesudah keydown sebelum ack tidak takeoff, berapa
+    // pun frame lewat sebelum Sink/Pass tiba. Dibaca
+    // live saat tick mengakses: ack Pass sesudah capture
+    // tapi sebelum step mengaktifkan press yang sama di
+    // frame ini, blur/konsol/release sesudah capture
+    // membatalkannya.
+    const spaceEligible = (): boolean => this.keys.has('Space')
+      && this.spaceApprovedSeqs.has(this.spacePressSeq);
+    let edge = false;
+    const gamepadJumpHeld = (): boolean => this.gamepadInput.jump;
     return {
-      forward: (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0),
-      right: (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0),
-      jump: k.has('Space'),
+      forward: Math.max(-1, Math.min(1,
+        (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0)
+        - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0)
+        + this.gamepadInput.forward)),
+      right: Math.max(-1, Math.min(1,
+        (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0)
+        - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0)
+        + this.gamepadInput.right)),
+      // Level jump dibaca saat tick mengaksesnya, bukan
+      // snapshot capture: disconnect pemilik/blur/konsol
+      // sesudah capture tapi sebelum step membatalkan
+      // level basi itu (publish survivors/releaseKeys
+      // menetralkan state), pulsa latch tetap jalur
+      // diskretnya sendiri.
+      get jump(): boolean {
+        return spaceEligible() || gamepadJumpHeld();
+      },
+      get jumpApproved(): boolean {
+        // Level jump kini seluruhnya sudah disetujui CAS
+        // (Space per press di atas, ButtonA per ack poll),
+        // jadi jumpApproved = jump; dipertahankan sebagai
+        // kontrak controller untuk rising edge buffer.
+        return spaceEligible() || gamepadJumpHeld();
+      },
+      jumpPulse: {
+        get pending(): boolean { return capture.pending; },
+        get edge(): boolean { return edge; },
+        consume: (canJump = false): boolean => {
+          // Edge satu kali per capture: substep berikutnya
+          // frame yang sama tidak mempersenjatai ulang
+          // buffer (Sol loop4).
+          edge = false;
+          const approvedNow = this.gamepadHeldPressIds.size > 0
+            || (k.has('Space')
+              && this.spaceApprovedSeqs.has(this.spacePressSeq));
+          const aggregateRising = approvedNow
+            && !this.lastApprovedJump;
+          this.lastApprovedJump = approvedNow;
+          // Tick menyampaikan press Space yang sudah Pass
+          // sebagai level: press segar = edge buffer walau
+          // level agregat tidak pernah turun, dan pulsa
+          // ack press yang sama yang datang sesudah
+          // capture dipensiunkan supaya tidak terkirim
+          // kedua kali sesudah level/edge tick ini. Press
+          // belum ter-ack tidak sampai sini sama sekali:
+          // tidak ada level, edge, maupun buffer untuk
+          // press yang mungkin di-Sink.
+          if (spaceEligible()) {
+            const seq = this.spacePressSeq;
+            const fresh = seq !== this.spaceLevelSeq;
+            if (fresh) edge = true;
+            this.spaceLevelSeq = seq;
+            if (fresh || canJump || aggregateRising) {
+              capture.retire('Keyboard', seq);
+            }
+          } else {
+            this.spaceLevelSeq = 0;
+          }
+          const delivered = new Set<string>();
+          for (const [owner, tag] of this.gamepadHeldPressIds) {
+            const key = `${owner}:${tag}`;
+            delivered.add(key);
+            const fresh = !this.gamepadLevelPressIds.has(key);
+            if (fresh) edge = true;
+            if (fresh || canJump || aggregateRising) {
+              capture.retire(owner, tag);
+            }
+          }
+          this.gamepadLevelPressIds = delivered;
+          return capture.consume();
+        },
+      },
       yaw: this.thirdPerson?.yaw ?? 0,
     };
   }
+
 
   private syncPlayable(dt: number): void {
     if (!this.controller || !this.thirdPerson || !this.avatar) return;
@@ -1363,7 +1626,7 @@ export class ProxyRenderer {
     this.raf = 0;
     this.resizeObserver?.disconnect();
     window.removeEventListener('resize', this.resize);
-    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keydown', this.onKeyDown, true);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
     const canvas = this.renderer.domElement;

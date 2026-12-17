@@ -193,6 +193,7 @@ local CLASS_PARENT = {
 	HttpService = "Instance",
 	ContentProvider = "Instance",
 	UserInputService = "Instance",
+	ContextActionService = "Instance",
 }
 
 local function classChain(className)
@@ -260,6 +261,8 @@ local SERVICES = {
 	-- sinyal+props (wiring input host = main/coordinator).
 	"DataStoreService", "HttpService", "ContentProvider",
 	"UserInputService",
+	-- Slice18 (ADR-0055): binding aksi kontekstual client.
+	"ContextActionService",
 }
 local SERVICE_SET = {}
 for _, name in SERVICES do
@@ -303,18 +306,41 @@ local ENUM_SUBSET = {
 		StoneCorridor = 14, Alley = 15, Forest = 16, City = 17,
 		Mountains = 18, Quarry = 19, Plain = 20, ParkingLot = 21,
 		SewerPipe = 22, UnderWater = 23 },
+	-- Nilai KeyCode terverifikasi Lune (ADR-0055); Unknown =
+	-- alias kompatibilitas lama untuk None (0), bukan item
+	-- refleksi Lune saat ini.
 	KeyCode = { A = 97, B = 98, C = 99, D = 100, E = 101, F = 102,
 		G = 103, H = 104, I = 105, J = 106, K = 107, L = 108, M = 109,
 		N = 110, O = 111, P = 112, Q = 113, R = 114, S = 115, T = 116,
 		U = 117, V = 118, W = 119, X = 120, Y = 121, Z = 122,
 		Space = 32, LeftShift = 304, RightShift = 303,
 		LeftControl = 306, RightControl = 305, LeftAlt = 308,
+		RightAlt = 307, LeftSuper = 311, RightSuper = 312,
 		Tab = 9, Return = 13, Escape = 27, Backspace = 8,
 		Up = 273, Down = 274, Left = 276, Right = 275,
 		One = 49, Two = 50, Three = 51, Four = 52, Five = 53,
 		Six = 54, Seven = 55, Eight = 56, Nine = 57, Zero = 48,
-		Unknown = 0,
-		ButtonX = 1203, ButtonY = 1204, ButtonA = 1200, ButtonB = 1201 },
+		F1 = 282, F2 = 283, F3 = 284, F4 = 285, F5 = 286, F6 = 287,
+		F7 = 288, F8 = 289, F9 = 290, F10 = 291, F11 = 292, F12 = 293,
+		Minus = 45, Equals = 61, LeftBracket = 91, RightBracket = 93,
+		BackSlash = 92, Semicolon = 59, Quote = 39, Comma = 44,
+		Period = 46, Slash = 47, Backquote = 96,
+		Insert = 277, Delete = 127, Home = 278, End = 279,
+		PageUp = 280, PageDown = 281, CapsLock = 301,
+		NumLock = 300, ScrollLock = 302, Pause = 19, Print = 316,
+		Menu = 319, KeypadZero = 256, KeypadOne = 257,
+		KeypadTwo = 258, KeypadThree = 259, KeypadFour = 260,
+		KeypadFive = 261, KeypadSix = 262, KeypadSeven = 263,
+		KeypadEight = 264, KeypadNine = 265, KeypadPeriod = 266,
+		KeypadDivide = 267, KeypadMultiply = 268,
+		KeypadMinus = 269, KeypadPlus = 270, KeypadEnter = 271,
+		KeypadEquals = 272, None = 0, Unknown = 0,
+		ButtonX = 1000, ButtonY = 1001, ButtonA = 1002,
+		ButtonB = 1003, ButtonR1 = 1004, ButtonL1 = 1005,
+		ButtonR2 = 1006, ButtonL2 = 1007, ButtonR3 = 1008,
+		ButtonL3 = 1009, ButtonStart = 1010, ButtonSelect = 1011,
+		DPadLeft = 1012, DPadRight = 1013, DPadUp = 1014,
+		DPadDown = 1015, Thumbstick1 = 1016, Thumbstick2 = 1017 },
 	UserInputState = { Begin = 0, Change = 1, End = 2, Cancel = 3,
 		None = 4 },
 	EasingStyle = { Linear = 0, Sine = 1, Back = 2, Quad = 3, Quart = 4,
@@ -333,7 +359,21 @@ local ENUM_SUBSET = {
 		Nunito = 39 },
 	UserInputType = { MouseButton1 = 0, MouseButton2 = 1,
 		MouseButton3 = 2, MouseWheel = 3, MouseMovement = 4,
-		Touch = 7, Keyboard = 8, Focus = 9, Gamepad1 = 12 },
+		Touch = 7, Keyboard = 8, Focus = 9, Accelerometer = 10,
+		Gyro = 11, Gamepad1 = 12, Gamepad2 = 13, Gamepad3 = 14,
+		Gamepad4 = 15, Gamepad5 = 16, Gamepad6 = 17,
+		Gamepad7 = 18, Gamepad8 = 19, TextInput = 20,
+		InputMethod = 21, None = 22 },
+	-- Enum input slice18 (ADR-0055; nilai terverifikasi Lune).
+	ContextActionResult = { Sink = 0, Pass = 1 },
+	ContextActionPriority = { Low = 1000, Medium = 2000,
+		High = 3000 },
+	MouseBehavior = { Default = 0, LockCenter = 1,
+		LockCurrentPosition = 2 },
+	PreferredInput = { KeyboardAndMouse = 0, Gamepad = 1,
+		Touch = 2, MicroGamepad = 3 },
+	OverrideMouseIconBehavior = { None = 0, ForceShow = 1,
+		ForceHide = 2 },
 	CoreGuiType = { PlayerList = 0, Health = 1, Backpack = 2,
 		Chat = 3, All = 4, EmotesMenu = 5 },
 	RaycastFilterType = { Include = 0, Exclude = 1 },
@@ -1856,8 +1896,14 @@ local PROPERTY_SCHEMA = {
 	},
 	WorldModel = {},
 	UserInputService = {
-		-- T11: props statis desktop; sinyal InputBegan/Ended/
-		-- Changed di-fire host lewat dispatch fireUserInput.
+		-- Slice18 (ADR-0055): kapabilitas diisi host lewat
+		-- setInputCapabilities (read-only untuk script, kecuali
+		-- MouseBehavior/MouseDeltaSensitivity/MouseIcon/
+		-- MouseIconEnabled/OverrideMouseIconBehavior yang
+		-- memang ditulis script dan masuk dirty input host).
+		-- Default Lune tidak terbaca refleksi (missing default
+		-- value) — default di bawah pilihan runner desktop,
+		-- dicatat ADR, bukan klaim paritas Studio.
 		TouchEnabled = P("boolean", false),
 		KeyboardEnabled = P("boolean", true),
 		MouseEnabled = P("boolean", true),
@@ -1865,7 +1911,19 @@ local PROPERTY_SCHEMA = {
 		AccelerometerEnabled = P("boolean", false),
 		GyroscopeEnabled = P("boolean", false),
 		VREnabled = P("boolean", false),
+		MouseBehavior = P("Enum", TV("Enum",
+			{ enum = "MouseBehavior", name = "Default" })),
+		MouseDeltaSensitivity = P("number", 1),
+		MouseIcon = P("string", ""),
+		MouseIconEnabled = P("boolean", true),
+		OverrideMouseIconBehavior = P("Enum", TV("Enum",
+			{ enum = "OverrideMouseIconBehavior", name = "None" })),
+		PreferredInput = P("Enum", TV("Enum",
+			{ enum = "PreferredInput", name = "KeyboardAndMouse" })),
+		OnScreenKeyboardVisible = P("boolean", false),
+		ModalEnabled = P("boolean", false),
 	},
+	ContextActionService = {},
 }
 
 local schemaCache = {}
@@ -2006,6 +2064,13 @@ local EVENT_NAMES = {
 	Heartbeat = true, RenderStepped = true, Stepped = true,
 	Event = true,
 	InputBegan = true, InputEnded = true, InputChanged = true,
+	-- Event input slice18 (ADR-0055), semua UserInputService.
+	TouchStarted = true, TouchMoved = true, TouchEnded = true,
+	TouchTap = true, TouchTapInWorld = true,
+	LastInputTypeChanged = true, GamepadConnected = true,
+	GamepadDisconnected = true, WindowFocused = true,
+	WindowFocusReleased = true, TextBoxFocused = true,
+	TextBoxFocusReleased = true, JumpRequest = true,
 	-- Event Sound (ADR-0051).
 	Ended = true, Loaded = true, Paused = true, Played = true,
 	Resumed = true, Stopped = true, DidLoop = true,
@@ -2032,6 +2097,19 @@ local EVENT_CLASS = {
 	KeyframeReached = "AnimationTrack",
 	Heartbeat = "RunService", RenderStepped = "RunService",
 	Stepped = "RunService", Event = "BindableEvent",
+	TouchStarted = "UserInputService",
+	TouchMoved = "UserInputService",
+	TouchEnded = "UserInputService",
+	TouchTap = "UserInputService",
+	TouchTapInWorld = "UserInputService",
+	LastInputTypeChanged = "UserInputService",
+	GamepadConnected = "UserInputService",
+	GamepadDisconnected = "UserInputService",
+	WindowFocused = "UserInputService",
+	WindowFocusReleased = "UserInputService",
+	TextBoxFocused = "UserInputService",
+	TextBoxFocusReleased = "UserInputService",
+	JumpRequest = "UserInputService",
 }
 local function eventAllowed(record, key)
 	if not EVENT_NAMES[key] then return false end
@@ -2145,11 +2223,22 @@ end
 -- Origin flag: tulis dari controller/avatar host (suppressDirty>0)
 -- tidak masuk antrean, jadi tidak ada echo flush.
 local dirtySet = {}
--- State input fisik host (T11 UserInputService): diisi dispatch
--- fireUserInput dari main.ts, dibaca IsKeyDown/GetMouseLocation.
-local keysDown = {}
-local mouseButtonsDown = {}
-local mousePosition = { x = 0, y = 0 }
+-- State input fisik host (slice18 ADR-0055): satu tabel
+-- (chunk dekat batas 200 local), diisi dispatch fireUserInput
+-- dari main.ts. keys/mouseButtons/gamepadButtons = set nama
+-- yang sedang ditahan; held = urutan deterministik input
+-- aktif untuk Cancel saat blur/unbind; actions = binding
+-- ContextActionService per nama; dirtySeq naik tiap mutasi
+-- yang host harus terapkan (cursor/capture/tombol sentuh).
+local inputState = {
+	keys = {}, mouseButtons = {}, gamepadButtons = {},
+	mouse = { x = 0, y = 0 }, delta = { x = 0, y = 0 },
+	lastType = "None", preferred = "KeyboardAndMouse",
+	actions = {}, actionSeq = 0, dirtySeq = 0, bindingGen = 0,
+	held = {}, heldByKey = {}, touches = {},
+	gamepads = {}, focusedTextBox = nil, windowFocused = true,
+}
+local inputApi = {}
 local dirtyOrder = {}
 local suppressDirty = 0
 -- Alias BodyColors per grup (Dot PR75 P2): *Color (BrickColor)
@@ -2502,6 +2591,12 @@ local function markDirty(record, key)
 		-- Gravitasi solver hidup (ADR-0053).
 	elseif record.className == "Model" and key == "PrimaryPart" then
 		-- Jangkar lampu Model berubah.
+	elseif record.className == "UserInputService"
+		or record.className == "ContextActionService" then
+		-- Input hidup host (ADR-0055): MouseBehavior/icon/
+		-- kapabilitas/binding berubah -> host snapshot input.
+		-- dirtySeq dinaikkan pemanggil (setPropertyValue /
+		-- bind/unbind) supaya snapshot basi terdeteksi.
 	else
 		return
 	end
@@ -2705,6 +2800,43 @@ local function setPropertyValue(record, key, value)
 		and (key == "MaxForce" or key == "MotorMaxAcceleration") then
 		value = 1e12
 	end
+	-- Input slice18 (ADR-0055): kapabilitas/preferred/fokus
+	-- adalah fakta host, read-only untuk script (host menulis
+	-- dengan suppressDirty>0). Enum salah jenis ditolak di
+	-- sini karena skema Enum generik tidak membedakan enum.
+	if record.className == "UserInputService" then
+		if suppressDirty == 0 and (key == "TouchEnabled"
+			or key == "KeyboardEnabled" or key == "MouseEnabled"
+			or key == "GamepadEnabled"
+			or key == "AccelerometerEnabled"
+			or key == "GyroscopeEnabled" or key == "VREnabled"
+			or key == "PreferredInput"
+			or key == "OnScreenKeyboardVisible") then
+			error(`UserInputService.{key} is read-only`, 3)
+		end
+		if key == "MouseDeltaSensitivity"
+			and (value ~= value or value == math.huge
+				or value == -math.huge or value < 0) then
+			error("UserInputService.MouseDeltaSensitivity "
+				.. "harus angka finite >= 0", 3)
+		end
+		if key == "MouseBehavior" or key == "PreferredInput"
+			or key == "OverrideMouseIconBehavior" then
+			local data = type(value) == "table"
+				and typedData[value] or nil
+			if data == nil or data.kind ~= "EnumItem"
+				or data.enumName ~= key then
+				error(`UserInputService.{key} harus Enum.{key}`, 3)
+			end
+		end
+		-- Tulis script yang sah = dirty input host (cursor/
+		-- capture), termasuk nilai sama sebagai perintah
+		-- eksplisit (mis. LockCenter sesudah pointer-lock
+		-- dilepas pengguna).
+		if suppressDirty == 0 then
+			inputState.dirtySeq += 1
+		end
+	end
 	-- Seq authored script terpisah dari seq ack pengguna
 	-- (Dot PR84): naik pada setiap tulis script TextBox.Text /
 	-- ScrollingFrame.CanvasPosition, termasuk tulis nilai
@@ -2881,6 +3013,12 @@ local function setPropertyValue(record, key, value)
 			and ((record.className == "TextBox" and key == "Text")
 				or (record.className == "ScrollingFrame"
 					and key == "CanvasPosition")) then
+			markDirty(record, key)
+		end
+		-- Tulis UIS nilai sama = perintah capture/cursor
+		-- eksplisit (ADR-0055), dirtySeq sudah naik di atas.
+		if suppressDirty == 0
+			and record.className == "UserInputService" then
 			markDirty(record, key)
 		end
 		return
@@ -3320,6 +3458,13 @@ destroyRecord = function(record, replicaRemoved)
 	-- hancur (ADR-0052); track hancur lepas dari Animator.
 	if animationApi.onDestroy then
 		animationApi.onDestroy(record)
+	end
+	-- Input slice18: tombol sentuh ContextAction yang
+	-- di-Destroy script meng-unbind aksinya (Cancel bila
+	-- sedang ditahan); TextBox fokus yang hancur melepas
+	-- fokus logis supaya keyboard tidak macet processed.
+	if inputApi.onDestroy then
+		inputApi.onDestroy(record)
 	end
 	-- Waiter WaitForChild pada instance ini: resume nil + warn,
 	-- tidak ada thread bocor (stats childWaiters kembali 0).
@@ -6047,33 +6192,115 @@ local SERVICE_METHODS = {
 		end,
 	},
 	UserInputService = {
-		-- Sinyal InputBegan/Ended/Changed di-fire host (main.ts
-		-- keydown/keyup/pointer -> dispatch fireUserInput).
+		-- Slice18 (ADR-0055): implementasi di inputApi (diisi
+		-- sesudah PlayerGui ada, untuk tombol sentuh CAS).
 		IsKeyDown = function(self, keyCode)
 			assertRecord(self, "UserInputService:IsKeyDown")
-			local data = type(keyCode) == "table" and typedData[keyCode] or nil
-			return data ~= nil and keysDown[data.name] == true
+			return inputApi.isKeyDown(keyCode)
 		end,
 		IsMouseButtonPressed = function(self, button)
-			assertRecord(self, "UserInputService:IsMouseButtonPressed")
-			local data = type(button) == "table" and typedData[button] or nil
-			return data ~= nil and mouseButtonsDown[data.name] == true
+			assertRecord(self,
+				"UserInputService:IsMouseButtonPressed")
+			return inputApi.isMouseButtonPressed(button)
 		end,
 		GetMouseLocation = function(self)
 			assertRecord(self, "UserInputService:GetMouseLocation")
 			return makeTyped("Vector2",
-				{ x = mousePosition.x, y = mousePosition.y })
+				{ x = inputState.mouse.x, y = inputState.mouse.y })
+		end,
+		GetMouseDelta = function(self)
+			assertRecord(self, "UserInputService:GetMouseDelta")
+			return makeTyped("Vector2",
+				{ x = inputState.delta.x, y = inputState.delta.y })
 		end,
 		GetKeysPressed = function(self)
 			assertRecord(self, "UserInputService:GetKeysPressed")
-			local out = {}
-			for name in keysDown do
-				table.insert(out, enumItem("KeyCode", name))
-			end
-			table.sort(out, function(a, b)
-				return typedData[a].name < typedData[b].name
-			end)
-			return out
+			return inputApi.keysPressed()
+		end,
+		GetMouseButtonsPressed = function(self)
+			assertRecord(self,
+				"UserInputService:GetMouseButtonsPressed")
+			return inputApi.mouseButtonsPressed()
+		end,
+		GetLastInputType = function(self)
+			assertRecord(self, "UserInputService:GetLastInputType")
+			return enumItem("UserInputType", inputState.lastType)
+		end,
+		GetConnectedGamepads = function(self)
+			assertRecord(self,
+				"UserInputService:GetConnectedGamepads")
+			return inputApi.connectedGamepads()
+		end,
+		GetGamepadState = function(self, gamepad)
+			assertRecord(self, "UserInputService:GetGamepadState")
+			return inputApi.gamepadState(gamepad)
+		end,
+		IsGamepadButtonDown = function(self, gamepad, keyCode)
+			assertRecord(self,
+				"UserInputService:IsGamepadButtonDown")
+			return inputApi.isGamepadButtonDown(gamepad, keyCode)
+		end,
+		GetFocusedTextBox = function(self)
+			assertRecord(self, "UserInputService:GetFocusedTextBox")
+			local record = inputState.focusedTextBox
+			if record == nil or record.destroyed then return nil end
+			return record.proxy
+		end,
+	},
+	ContextActionService = {
+		BindAction = function(self, name, fn, createTouchButton, ...)
+			assertRecord(self, "ContextActionService:BindAction")
+			return inputApi.bind(name, fn, createTouchButton,
+				2000, { ... })
+		end,
+		BindActionAtPriority = function(self, name, fn,
+			createTouchButton, priority, ...)
+			assertRecord(self,
+				"ContextActionService:BindActionAtPriority")
+			return inputApi.bind(name, fn, createTouchButton,
+				priority, { ... })
+		end,
+		UnbindAction = function(self, name)
+			assertRecord(self, "ContextActionService:UnbindAction")
+			return inputApi.unbind(name)
+		end,
+		UnbindAllActions = function(self)
+			assertRecord(self,
+				"ContextActionService:UnbindAllActions")
+			return inputApi.unbindAll()
+		end,
+		GetBoundActionInfo = function(self, name)
+			assertRecord(self,
+				"ContextActionService:GetBoundActionInfo")
+			return inputApi.boundInfo(name)
+		end,
+		GetAllBoundActionInfo = function(self)
+			assertRecord(self,
+				"ContextActionService:GetAllBoundActionInfo")
+			return inputApi.allBoundInfo()
+		end,
+		SetTitle = function(self, name, title)
+			assertRecord(self, "ContextActionService:SetTitle")
+			return inputApi.setButtonField(name, "title", title)
+		end,
+		SetDescription = function(self, name, description)
+			assertRecord(self,
+				"ContextActionService:SetDescription")
+			return inputApi.setButtonField(name, "description",
+				description)
+		end,
+		SetImage = function(self, name, image)
+			assertRecord(self, "ContextActionService:SetImage")
+			return inputApi.setButtonField(name, "image", image)
+		end,
+		SetPosition = function(self, name, position)
+			assertRecord(self, "ContextActionService:SetPosition")
+			return inputApi.setButtonField(name, "position",
+				position)
+		end,
+		GetButton = function(self, name)
+			assertRecord(self, "ContextActionService:GetButton")
+			return inputApi.getButton(name)
 		end,
 	},
 	StarterGui = {
@@ -7277,6 +7504,1187 @@ resetGuiOnSpawn = function()
 				end
 			end
 		end
+	end
+end
+
+
+-- Input slice18 (ADR-0055): UserInputService +
+-- ContextActionService. Satu blok do: local helper tidak
+-- menambah local chunk utama (batas 200). Urutan dispatch
+-- deterministik: CAS priority desc, tie seq bind asc, lalu
+-- UIS InputBegan/Changed/Ended dengan gameProcessed =
+-- hostProcessed/TextBox fokus ATAU ada aksi yang Sink.
+-- Input processed tidak memanggil CAS. Error fungsi aksi
+-- dicatat Output dan diperlakukan Pass (aksi bawah tetap
+-- jalan), bukan membunuh dispatch host.
+do
+	local function finite(value, fallback)
+		if type(value) == "number" and value == value
+			and value ~= math.huge and value ~= -math.huge then
+			return value
+		end
+		return fallback or 0
+	end
+	local function enumData(value, enumName, label)
+		local data = type(value) == "table" and typedData[value]
+			or nil
+		if data == nil or data.kind ~= "EnumItem"
+			or data.enumName ~= enumName
+			or ENUM_SUBSET[enumName][data.name] == nil then
+			error(`{label} harus Enum.{enumName}`, 3)
+		end
+		return data
+	end
+	local function markInputDirty(key)
+		inputState.dirtySeq += 1
+		local service = serviceRecords.ContextActionService
+		if service ~= nil then markDirty(service, key) end
+	end
+	local function makeInputObject(stateName, keyName, typeName,
+		x, y, z, dx, dy, dz)
+		return {
+			UserInputType = enumItem("UserInputType", typeName),
+			UserInputState = enumItem("UserInputState", stateName),
+			KeyCode = enumItem("KeyCode",
+				keyName ~= "" and keyName or "Unknown"),
+			Position = makeTyped("Vector3",
+				{ x = x, y = y, z = z }),
+			Delta = makeTyped("Vector3",
+				{ x = dx, y = dy, z = dz }),
+		}
+	end
+	local function sortedActions()
+		local out = {}
+		for _, action in inputState.actions do
+			table.insert(out, action)
+		end
+		table.sort(out, function(a, b)
+			if a.priority ~= b.priority then
+				return a.priority > b.priority
+			end
+			return a.seq < b.seq
+		end)
+		return out
+	end
+	local function actionMatches(action, keyName, typeName)
+		if keyName ~= ""
+			and action.bindingSet["KeyCode:" .. keyName] then
+			return true
+		end
+		return action.bindingSet["UserInputType:" .. typeName]
+			== true
+	end
+	local function callAction(action, stateName, inputObject)
+		local ok, result = pcall(action.fn, action.name,
+			enumItem("UserInputState", stateName), inputObject)
+		if not ok then
+			__outputError(
+				`ContextAction "{action.name}": {tostring(result)}`)
+			return false
+		end
+		local data = type(result) == "table"
+			and typedData[result] or nil
+		return data ~= nil and data.kind == "EnumItem"
+			and data.enumName == "ContextActionResult"
+			and data.name == "Sink"
+	end
+	-- Instans binding masih yang terdaftar untuk namanya?
+	-- Rebind/unbind di dalam callback mengganti/menghapus
+	-- instans: instans lama tidak boleh menerima event
+	-- berikutnya, pengganti tidak menerima terminal lama.
+	local function isRegistered(action)
+		return inputState.actions[action.name] == action
+	end
+	local function touchGui(create)
+		for _, child in playerGuiRecord.children do
+			if child.className == "ScreenGui"
+				and child.name == "ContextActionGui"
+				and not child.destroyed then
+				return child
+			end
+		end
+		if not create or playerGuiRecord.destroyed then
+			return nil
+		end
+		local gui = newRecord(nextRuntimeId(), "ScreenGui",
+			"ContextActionGui")
+		suppressDirty += 1
+		setPropertyValue(gui, "ResetOnSpawn", false)
+		setPropertyValue(gui, "DisplayOrder", 10)
+		suppressDirty -= 1
+		setParent(gui, playerGuiRecord)
+		return gui
+	end
+	local function repositionButtons()
+		local index = 0
+		for _, action in sortedActions() do
+			if action.button ~= nil
+				and not action.button.destroyed
+				and action.position == nil then
+				suppressDirty += 1
+				setPropertyValue(action.button, "AnchorPoint",
+					makeTyped("Vector2", { x = 1, y = 1 }))
+				setPropertyValue(action.button, "Position",
+					makeTyped("UDim2", {
+						xs = 1, xo = -16 - index * 72,
+						ys = 1, yo = -16,
+					}))
+				suppressDirty -= 1
+				markDirty(action.button, "Position")
+				index += 1
+			elseif action.button ~= nil then
+				index += 1
+			end
+		end
+	end
+	local function destroyButton(action)
+		if action.button ~= nil and not action.button.destroyed then
+			action.button._inputSuppressDestroy = true
+			destroyRecord(action.button)
+		end
+		action.button = nil
+		action.titleLabel = nil
+	end
+	local function cancelActionHeld(action, reason)
+		-- Aksi yang sedang menerima Begin menerima Cancel
+		-- tepat sekali saat unbind/rebind/button destroy;
+		-- End fisik sesudahnya tidak memanggilnya lagi.
+		-- held.actions menyimpan instans binding, bukan nama:
+		-- binding pengganti nama sama tidak pernah menerima
+		-- terminal press lama (Dot PR85 P2).
+		-- Snapshot baris held + revalidasi keanggotaan sebelum
+		-- tiap callback (Dot PR85 loop2 P2): handler Cancel
+		-- boleh meng-unbind/rebind aksi lain yang barisnya
+		-- belum dikunjungi (mis. tahan tombol B lalu A,
+		-- unbind A, Cancel A meng-unbind B) — iterasi array
+		-- live lama men-deref nil dan melewatkan cleanup
+		-- tombol A. Baris yang terminalnya sudah terkirim
+		-- jalur bersarang dilewati; binding/tombol pengganti
+		-- yang dibuat di dalam Cancel tidak masuk snapshot
+		-- dan bertahan.
+		local targets = {}
+		for hi = #inputState.held, 1, -1 do
+			local held = inputState.held[hi]
+			for _, heldAction in held.actions do
+				if heldAction == action then
+					table.insert(targets, held)
+					break
+				end
+			end
+		end
+		for _, held in targets do
+			local present = false
+			for i, heldAction in held.actions do
+				if heldAction == action then
+					table.remove(held.actions, i)
+					present = true
+					break
+				end
+			end
+			if present then
+				-- Entri fisik tombol CAS dibersihkan sebelum
+				-- callback Cancel: rebind nama sama tidak
+				-- tertahan duplikat/End yatim (Sol P2).
+				-- Hapus by identity, bukan index snapshot:
+				-- callback sebelumnya bisa menggeser array.
+				local isButton = held.buttonAction == action
+				if isButton then
+					if inputState.heldByKey[held.key] == held then
+						inputState.heldByKey[held.key] = nil
+					end
+					for i, entry in inputState.held do
+						if entry == held then
+							table.remove(inputState.held, i)
+							break
+						end
+					end
+				end
+				local obj = makeInputObject("Cancel",
+					held.keyName, held.typeName,
+					held.x, held.y, held.z, 0, 0, 0)
+				callAction(action, "Cancel", obj)
+				if isButton then
+					-- Pasangkan UIS InputBegan tombol
+					-- yang sudah ter-fire saat down.
+					fireSignal(
+						serviceRecords.UserInputService,
+						"InputEnded", obj, true)
+				end
+			end
+		end
+		if reason ~= nil then markInputDirty(reason) end
+	end
+	-- Rekonsiliasi penerima Begin press yang belum masuk
+	-- held registry sampai stabil (Dot PR85 loop3 P2-1).
+	-- Invariant: saat held didaftarkan, setiap instans di
+	-- calledActions masih terdaftar untuk namanya; instans
+	-- yang ter-unbind/ter-rebind di callback mana pun
+	-- (Begin sendiri, Begin penerima lain, atau Cancel
+	-- cleanup penerima lain) menerima Cancel tepat sekali
+	-- dan tidak pernah End press ini, pengganti nama sama
+	-- tidak ikut press ini. Satu sapuan tidak cukup:
+	-- Cancel cleanup bisa meng-unbind penerima yang sudah
+	-- diperiksa sapuan itu (A Begin Pass, B Begin unbind
+	-- diri, Cancel B unbind A) dan cancelActionHeld tidak
+	-- menemukan A karena held belum terdaftar. Ulangi dari
+	-- awal sesudah tiap Cancel: instans basi tidak pernah
+	-- terdaftar lagi (rebind membuat instans baru), jadi
+	-- tiap putaran membuang tepat satu penerima dan loop
+	-- pasti berhenti. Penerima yang belum Begin tidak ada
+	-- di calledActions; loop dispatch melewatinya lewat
+	-- isRegistered bila Cancel cleanup meng-unbind/
+	-- me-rebindnya.
+	local function reconcileBeginRecipients(calledActions,
+		keyName, typeName, x, y, z)
+		while true do
+			local staleIndex = nil
+			for i, called in calledActions do
+				if not isRegistered(called) then
+					staleIndex = i
+					break
+				end
+			end
+			if staleIndex == nil then return end
+			local stale = calledActions[staleIndex]
+			table.remove(calledActions, staleIndex)
+			callAction(stale, "Cancel",
+				makeInputObject("Cancel", keyName, typeName,
+					x, y, z, 0, 0, 0))
+		end
+	end
+	local function createButton(action)
+		if CONTEXT_NAME ~= "client" then return end
+		local gui = touchGui(true)
+		if gui == nil then return end
+		local button = newRecord(nextRuntimeId(), "ImageButton",
+			action.name)
+		button._contextActionName = action.name
+		suppressDirty += 1
+		setPropertyValue(button, "Size", makeTyped("UDim2",
+			{ xs = 0, xo = 64, ys = 0, yo = 64 }))
+		setPropertyValue(button, "BackgroundColor3",
+			makeTyped("Color3", { r = 0.08, g = 0.12, b = 0.2 }))
+		setPropertyValue(button, "BackgroundTransparency", 0.15)
+		setPropertyValue(button, "Image", action.image)
+		if action.position ~= nil then
+			setPropertyValue(button, "Position", action.position)
+		end
+		suppressDirty -= 1
+		local label = newRecord(nextRuntimeId(), "TextLabel",
+			"Title")
+		suppressDirty += 1
+		setPropertyValue(label, "Size", makeTyped("UDim2",
+			{ xs = 1, xo = 0, ys = 1, yo = 0 }))
+		setPropertyValue(label, "BackgroundTransparency", 1)
+		setPropertyValue(label, "Text",
+			action.title ~= "" and action.title or action.name)
+		setPropertyValue(label, "TextColor3",
+			makeTyped("Color3", { r = 1, g = 1, b = 1 }))
+		setPropertyValue(label, "TextSize", 14)
+		suppressDirty -= 1
+		setParent(label, button)
+		setParent(button, gui)
+		action.button = button
+		action.titleLabel = label
+		repositionButtons()
+	end
+
+	function inputApi.bind(name, fn, createTouchButton, priority,
+		inputs)
+		if type(name) ~= "string" or name == "" then
+			error("ContextActionService:BindAction: "
+				.. "actionName harus string non-kosong", 3)
+		end
+		if type(fn) ~= "function" then
+			error("ContextActionService:BindAction: "
+				.. "functionToBind harus function", 3)
+		end
+		if type(createTouchButton) ~= "boolean" then
+			error("ContextActionService:BindAction: "
+				.. "createTouchButton harus boolean", 3)
+		end
+		if type(priority) ~= "number" or priority ~= priority
+			or priority == math.huge or priority == -math.huge then
+			error("ContextActionService:BindActionAtPriority: "
+				.. "priority harus angka finite", 3)
+		end
+		if #inputs == 0 then
+			error("ContextActionService:BindAction: "
+				.. "minimal satu Enum.KeyCode/UserInputType", 3)
+		end
+		-- Validasi semua binding dulu: bind gagal tidak
+		-- mengubah binding lama (atomik).
+		local bindings, bindingSet = {}, {}
+		for _, input in inputs do
+			local data = type(input) == "table"
+				and typedData[input] or nil
+			if data == nil or data.kind ~= "EnumItem"
+				or (data.enumName ~= "KeyCode"
+					and data.enumName ~= "UserInputType")
+				or ENUM_SUBSET[data.enumName][data.name] == nil then
+				error("ContextActionService:BindAction: input "
+					.. "harus Enum.KeyCode atau "
+					.. "Enum.UserInputType", 3)
+			end
+			local key = data.enumName .. ":" .. data.name
+			if not bindingSet[key] then
+				bindingSet[key] = true
+				table.insert(bindings, input)
+			end
+		end
+		if inputState.actions[name] == nil then
+			local count = 0
+			for _ in inputState.actions do count += 1 end
+			if count >= 256 then
+				error("ContextActionService:BindAction: "
+					.. "cap 256 aksi tercapai", 3)
+			end
+		end
+		-- Lepas instans lama dari registry sebelum Cancel.
+		-- Handler Cancel yang me-rebind nama sama memasang
+		-- instans antara; bind luar ini yang menang
+		-- deterministik, jadi instans antara ikut dilepas
+		-- (tanpa terminal: ia tidak menerima Begin press
+		-- lama) dan tombolnya tidak bocor.
+		local existing = inputState.actions[name]
+		while existing ~= nil do
+			inputState.actions[name] = nil
+			cancelActionHeld(existing)
+			destroyButton(existing)
+			existing = inputState.actions[name]
+		end
+		inputState.actionSeq += 1
+		local action = {
+			name = name, fn = fn,
+			createTouchButton = createTouchButton,
+			priority = priority, seq = inputState.actionSeq,
+			bindings = bindings, bindingSet = bindingSet,
+			title = "", description = "", image = "",
+			position = nil, button = nil, titleLabel = nil,
+		}
+		inputState.actions[name] = action
+		-- bindingGen naik pada setiap mutasi registry
+		-- (bind di sini, unbind di inputApi.unbind; destroy
+		-- tombol lewat unbind): dispatch Begin memakainya
+		-- untuk tahu rekonsiliasi penerima perlu jalan.
+		inputState.bindingGen += 1
+		if createTouchButton then createButton(action) end
+		markInputDirty("BindAction")
+		return nil
+	end
+
+	function inputApi.unbind(name)
+		if type(name) ~= "string" then
+			error("ContextActionService:UnbindAction: "
+				.. "actionName harus string", 3)
+		end
+		local action = inputState.actions[name]
+		if action == nil then return false end
+		-- Lepas dari registry dulu: handler Cancel yang
+		-- me-rebind nama sama tidak ikut terhapus.
+		inputState.actions[name] = nil
+		inputState.bindingGen += 1
+		cancelActionHeld(action)
+		destroyButton(action)
+		repositionButtons()
+		markInputDirty("UnbindAction")
+		return true
+	end
+
+	function inputApi.unbindAll()
+		-- Snapshot instans, bukan nama saja (Dot PR85 loop2):
+		-- handler Cancel yang me-rebind nama yang belum
+		-- dikunjungi memasang instans baru yang harus
+		-- bertahan; hanya instans snapshot yang dilepas.
+		local snapshot = {}
+		for name, action in inputState.actions do
+			table.insert(snapshot, { name = name, action = action })
+		end
+		table.sort(snapshot, function(a, b)
+			return a.name < b.name
+		end)
+		for _, entry in snapshot do
+			if inputState.actions[entry.name] == entry.action then
+				inputApi.unbind(entry.name)
+			end
+		end
+		return nil
+	end
+
+	local function boundInfo(action)
+		local inputTypes = {}
+		for _, input in action.bindings do
+			table.insert(inputTypes, input)
+		end
+		return {
+			name = action.name,
+			title = action.title,
+			description = action.description,
+			image = action.image,
+			position = action.position,
+			inputTypes = inputTypes,
+			priority = action.priority,
+			createTouchButton = action.createTouchButton,
+		}
+	end
+	function inputApi.boundInfo(name)
+		local action = inputState.actions[name]
+		if action == nil then return nil end
+		return boundInfo(action)
+	end
+	function inputApi.allBoundInfo()
+		local out = {}
+		for name, action in inputState.actions do
+			out[name] = boundInfo(action)
+		end
+		return out
+	end
+	function inputApi.setButtonField(name, field, value)
+		local action = inputState.actions[name]
+		if action == nil then
+			error(`ContextActionService: aksi "{tostring(name)}" `
+				.. "tidak ter-bind", 3)
+		end
+		if field == "position" then
+			local data = type(value) == "table"
+				and typedData[value] or nil
+			if data == nil or data.kind ~= "UDim2" then
+				error("ContextActionService:SetPosition: "
+					.. "position harus UDim2", 3)
+			end
+			action.position = value
+			if action.button ~= nil then
+				setPropertyValue(action.button, "Position", value)
+			end
+		else
+			if type(value) ~= "string" then
+				error(`ContextActionService:Set{field}: `
+					.. "nilai harus string", 3)
+			end
+			action[field] = value
+			if field == "title" and action.titleLabel ~= nil then
+				setPropertyValue(action.titleLabel, "Text",
+					value ~= "" and value or action.name)
+			elseif field == "image" and action.button ~= nil then
+				setPropertyValue(action.button, "Image", value)
+			end
+		end
+		markInputDirty("SetButton")
+		return nil
+	end
+	function inputApi.getButton(name)
+		local action = inputState.actions[name]
+		if action == nil or action.button == nil
+			or action.button.destroyed then
+			return nil
+		end
+		return action.button.proxy
+	end
+
+	function inputApi.isKeyDown(keyCode)
+		local data = enumData(keyCode, "KeyCode",
+			"UserInputService:IsKeyDown")
+		return inputState.keys[data.name] == true
+			or inputState.gamepadButtons[data.name] == true
+	end
+	function inputApi.isMouseButtonPressed(button)
+		local data = enumData(button, "UserInputType",
+			"UserInputService:IsMouseButtonPressed")
+		return inputState.mouseButtons[data.name] == true
+	end
+	function inputApi.keysPressed()
+		local out = {}
+		for name in inputState.keys do
+			table.insert(out, enumItem("KeyCode", name))
+		end
+		table.sort(out, function(a, b)
+			return typedData[a].name < typedData[b].name
+		end)
+		return out
+	end
+	function inputApi.mouseButtonsPressed()
+		local names = {}
+		for name in inputState.mouseButtons do
+			table.insert(names, name)
+		end
+		table.sort(names)
+		local out = {}
+		for _, name in names do
+			table.insert(out, makeInputObject("Begin", "", name,
+				inputState.mouse.x, inputState.mouse.y, 0, 0, 0, 0))
+		end
+		return out
+	end
+	function inputApi.connectedGamepads()
+		local names = {}
+		for name, pad in inputState.gamepads do
+			if pad.connected then table.insert(names, name) end
+		end
+		table.sort(names)
+		local out = {}
+		for _, name in names do
+			table.insert(out, enumItem("UserInputType", name))
+		end
+		return out
+	end
+	local function gamepadRecord(gamepad, label)
+		local data = enumData(gamepad, "UserInputType", label)
+		if not string.match(data.name, "^Gamepad%d$") then
+			error(`{label}: argumen harus Enum.UserInputType.Gamepad*`, 3)
+		end
+		return data.name, inputState.gamepads[data.name]
+	end
+	function inputApi.gamepadState(gamepad)
+		local typeName, pad = gamepadRecord(gamepad,
+			"UserInputService:GetGamepadState")
+		local out = {}
+		if pad == nil or not pad.connected then return out end
+		local names = {}
+		for name in pad.buttons do table.insert(names, name) end
+		for name in pad.axes do table.insert(names, name) end
+		table.sort(names)
+		for _, name in names do
+			local axis = pad.axes[name]
+			if axis ~= nil then
+				table.insert(out, makeInputObject(
+					(axis.x ~= 0 or axis.y ~= 0)
+						and "Change" or "None",
+					name, typeName, axis.x, axis.y, 0, 0, 0, 0))
+			else
+				local value = pad.buttons[name] or 0
+				table.insert(out, makeInputObject(
+					value > 0 and "Begin" or "None",
+					name, typeName, 0, 0, value, 0, 0, 0))
+			end
+		end
+		return out
+	end
+	function inputApi.isGamepadButtonDown(gamepad, keyCode)
+		local _, pad = gamepadRecord(gamepad,
+			"UserInputService:IsGamepadButtonDown")
+		local data = enumData(keyCode, "KeyCode",
+			"UserInputService:IsGamepadButtonDown")
+		return pad ~= nil and pad.connected
+			and (pad.buttons[data.name] or 0) > 0
+	end
+
+	local function setHostProperty(key, value)
+		local service = serviceRecords.UserInputService
+		if service == nil then return false end
+		if getPropertyValue(service, key) == value then
+			return false
+		end
+		suppressDirty += 1
+		local ok, err = pcall(setPropertyValue, service, key, value)
+		suppressDirty -= 1
+		if not ok then error(err, 2) end
+		return true
+	end
+	function inputApi.setCapabilities(payload)
+		local changed = false
+		for _, field in {
+			"TouchEnabled", "KeyboardEnabled", "MouseEnabled",
+			"GamepadEnabled", "AccelerometerEnabled",
+			"GyroscopeEnabled", "VREnabled",
+			"OnScreenKeyboardVisible",
+		} do
+			if type(payload[field]) == "boolean" then
+				changed = setHostProperty(field, payload[field])
+					or changed
+			end
+		end
+		if changed then
+			inputState.dirtySeq += 1
+			markDirty(serviceRecords.UserInputService,
+				"Capabilities")
+		end
+		return changed
+	end
+	local function noteLastInput(typeName)
+		local preferred = nil
+		if typeName == "Touch" then
+			preferred = "Touch"
+		elseif string.match(typeName, "^Gamepad") then
+			preferred = "Gamepad"
+		elseif typeName ~= "None" and typeName ~= "Focus" then
+			preferred = "KeyboardAndMouse"
+		end
+		if preferred ~= nil
+			and inputState.preferred ~= preferred then
+			inputState.preferred = preferred
+			setHostProperty("PreferredInput",
+				enumItem("PreferredInput", preferred))
+		end
+		if inputState.lastType ~= typeName then
+			inputState.lastType = typeName
+			fireSignal(serviceRecords.UserInputService,
+				"LastInputTypeChanged",
+				enumItem("UserInputType", typeName))
+		end
+	end
+
+	local function heldKeyFor(payload)
+		if payload.type == "Touch" then
+			return "Touch:" .. tostring(payload.touchId or 0)
+		end
+		if string.match(payload.type, "^Gamepad") then
+			return payload.type .. ":" .. payload.key
+		end
+		if payload.type == "Keyboard" then
+			return "Keyboard:" .. payload.key
+		end
+		return payload.type
+	end
+	local function updateHeldSets(payload, began)
+		if payload.type == "Keyboard" and payload.key ~= "" then
+			inputState.keys[payload.key] = began or nil
+		elseif payload.type == "MouseButton1"
+			or payload.type == "MouseButton2"
+			or payload.type == "MouseButton3" then
+			inputState.mouseButtons[payload.type] = began or nil
+		elseif string.match(payload.type, "^Gamepad")
+			and payload.key ~= ""
+			and payload.key ~= "Thumbstick1"
+			and payload.key ~= "Thumbstick2" then
+			local pad = inputState.gamepads[payload.type]
+			if pad ~= nil then
+				pad.buttons[payload.key] =
+					began and finite(payload.z, 1) or 0
+				if began and pad.buttons[payload.key] == 0 then
+					pad.buttons[payload.key] = 1
+				end
+			end
+			-- Agregat IsKeyDown dari semua pad: lepas satu
+			-- pad tidak mematikan tombol pad lain (Sol P2).
+			local anyDown = false
+			for _, other in inputState.gamepads do
+				if (other.buttons[payload.key] or 0) > 0 then
+					anyDown = true
+					break
+				end
+			end
+			inputState.gamepadButtons[payload.key] =
+				anyDown or nil
+		end
+	end
+
+	-- Dispatch satu input fisik host. Return sunk, processed.
+	function inputApi.dispatch(payload)
+		local phase, keyName, typeName =
+			payload.phase, payload.key or "", payload.type
+		if phase ~= "InputBegan" and phase ~= "InputEnded"
+			and phase ~= "InputChanged"
+			and phase ~= "InputCancelled" then
+			return false, false
+		end
+		if ENUM_SUBSET.UserInputType[typeName] == nil then
+			return false, false
+		end
+		if keyName ~= ""
+			and ENUM_SUBSET.KeyCode[keyName] == nil then
+			return false, false
+		end
+		local x = finite(payload.x, inputState.mouse.x)
+		local y = finite(payload.y, inputState.mouse.y)
+		local z = finite(payload.z, 0)
+		local sensitivity = getPropertyValue(
+			serviceRecords.UserInputService,
+			"MouseDeltaSensitivity") or 1
+		local dx = finite(payload.dx, 0)
+		local dy = finite(payload.dy, 0)
+		local dz = finite(payload.dz, 0)
+		if typeName == "MouseMovement" then
+			dx, dy = dx * sensitivity, dy * sensitivity
+			inputState.mouse.x, inputState.mouse.y = x, y
+			inputState.delta.x, inputState.delta.y = dx, dy
+		elseif string.match(typeName, "^Mouse") then
+			inputState.mouse.x, inputState.mouse.y = x, y
+		end
+		if string.match(typeName, "^Gamepad")
+			and (keyName == "Thumbstick1"
+				or keyName == "Thumbstick2") then
+			local pad = inputState.gamepads[typeName]
+			if pad == nil then
+				pad = { connected = true, buttons = {}, axes = {} }
+				inputState.gamepads[typeName] = pad
+			end
+			pad.axes[keyName] = { x = x, y = y }
+		end
+		local stateName = phase == "InputBegan" and "Begin"
+			or phase == "InputEnded" and "End"
+			or phase == "InputCancelled" and "Cancel"
+			or "Change"
+		local continuous = typeName == "MouseMovement"
+			or typeName == "MouseWheel"
+			or keyName == "Thumbstick1"
+			or keyName == "Thumbstick2"
+		local heldKey = heldKeyFor(payload)
+		local held = inputState.heldByKey[heldKey]
+		if phase == "InputBegan" and held ~= nil then
+			-- Repeat/duplikat host: tidak fire dua kali.
+			return held.sunk, held.processed or held.sunk
+		end
+		if (phase == "InputEnded"
+			or phase == "InputCancelled")
+			and held == nil and not continuous then
+			-- End yatim (down tertelan GUI/konsol): diam.
+			return false, payload.processed == true
+		end
+		local processed = payload.processed == true
+			or (typeName == "Keyboard"
+				and inputState.focusedTextBox ~= nil
+				and not inputState.focusedTextBox.destroyed)
+		-- Routing CAS terminal mengikuti Begin, tetapi status
+		-- processed event ini (host/TextBox) tidak dibuang:
+		-- End processed=true tetap gameProcessed (Sol P2).
+		local routingProcessed = processed
+		if held ~= nil and phase ~= "InputBegan" then
+			routingProcessed = held.processed
+		end
+		noteLastInput(typeName)
+		local obj = makeInputObject(stateName, keyName, typeName,
+			x, y, z, dx, dy, dz)
+		local sunk = false
+		local calledActions = {}
+		if not routingProcessed then
+			if held ~= nil and phase ~= "InputBegan" then
+				-- End/Change hanya ke instans yang menerima
+				-- Begin (urutan priority saat Begin), bukan
+				-- binding pengganti nama sama. Snapshot +
+				-- cek keanggotaan: callback yang me-rebind/
+				-- unbind penerima lain meng-Cancel instans
+				-- itu lewat cancelActionHeld, loop ini lalu
+				-- melewatinya (terminal tepat sekali).
+				local recipients = table.clone(held.actions)
+				for _, action in recipients do
+					local present = false
+					for _, heldAction in held.actions do
+						if heldAction == action then
+							present = true
+							break
+						end
+					end
+					if present then
+						if stateName == "End"
+							or stateName == "Cancel" then
+							-- Lepas sebelum callback: rebind
+							-- di dalam End/Cancel tidak
+							-- mengirim terminal kedua.
+							for i, heldAction in held.actions do
+								if heldAction == action then
+									table.remove(held.actions, i)
+									break
+								end
+							end
+						end
+						if callAction(action, stateName, obj) then
+							sunk = true
+							-- Terminal wajib sampai semua penerima
+							-- Begin; Sink hanya menghentikan
+							-- Begin/Change (Sol P2).
+							if stateName ~= "End"
+								and stateName ~= "Cancel" then
+								break
+							end
+						end
+					end
+				end
+			else
+				for _, action in sortedActions() do
+					-- Instans basi (di-rebind/unbind callback
+					-- sebelumnya) dilewati; penggantinya
+					-- terdaftar sesudah press mulai, jadi
+					-- tidak menerima Begin press ini.
+					if isRegistered(action)
+						and actionMatches(action, keyName, typeName) then
+						table.insert(calledActions, action)
+						local genBefore = inputState.bindingGen
+						local actionSunk =
+							callAction(action, stateName, obj)
+						if phase == "InputBegan"
+							and inputState.bindingGen ~= genBefore then
+							-- Registry berubah selama Begin
+							-- ini (bindingGen naik pada tiap
+							-- bind/unbind/destroy tombol):
+							-- rekonsiliasi penerima sampai
+							-- stabil sebelum held didaftarkan
+							-- (reconcileBeginRecipients, Dot
+							-- PR85 loop3). Tanpa mutasi, semua
+							-- penerima sebelumnya sudah stabil
+							-- dari rekonsiliasi Begin mereka
+							-- dan penerima ini terdaftar saat
+							-- dipanggil, jadi sapuan ulang
+							-- tidak perlu (dispatch 200 aksi
+							-- tetap linear).
+							reconcileBeginRecipients(
+								calledActions, keyName, typeName,
+								x, y, z)
+						end
+						if actionSunk then
+							sunk = true
+							break
+						end
+					end
+				end
+			end
+		end
+		if phase == "InputBegan" and not continuous then
+			held = {
+				key = heldKey, keyName = keyName,
+				typeName = typeName, x = x, y = y, z = z,
+				actions = calledActions, sunk = sunk,
+				-- processed = host/TextBox saja; Sink terpisah
+				-- supaya End/Cancel tetap sampai aksi Begin.
+				processed = processed,
+				startedAt = virtualTime,
+				startX = x, startY = y, moved = false,
+			}
+			inputState.heldByKey[heldKey] = held
+			table.insert(inputState.held, held)
+			updateHeldSets(payload, true)
+		elseif phase == "InputChanged" and held ~= nil then
+			held.x, held.y = x, y
+			if math.abs(x - held.startX) > 12
+				or math.abs(y - held.startY) > 12 then
+				held.moved = true
+			end
+		elseif phase == "InputEnded"
+			or phase == "InputCancelled" then
+			if held ~= nil then
+				inputState.heldByKey[heldKey] = nil
+				for i, entry in inputState.held do
+					if entry == held then
+						table.remove(inputState.held, i)
+						break
+					end
+				end
+			end
+			updateHeldSets(payload, false)
+		end
+		local gameProcessed = processed or sunk
+			or (held ~= nil and held.sunk == true
+				and phase ~= "InputBegan")
+		local service = serviceRecords.UserInputService
+		if typeName == "Touch" then
+			if phase == "InputBegan" then
+				fireSignal(service, "TouchStarted", obj,
+					gameProcessed)
+			elseif phase == "InputChanged" then
+				fireSignal(service, "TouchMoved", obj,
+					gameProcessed)
+			elseif phase == "InputEnded"
+				or phase == "InputCancelled" then
+				fireSignal(service, "TouchEnded", obj,
+					gameProcessed)
+				if phase == "InputEnded" and held ~= nil
+					and not held.moved
+					and virtualTime - held.startedAt <= 0.5 then
+					local positions = { makeTyped("Vector2",
+						{ x = x, y = y }) }
+					fireSignal(service, "TouchTap", positions,
+						gameProcessed)
+					fireSignal(service, "TouchTapInWorld",
+						positions[1], gameProcessed)
+				end
+			end
+		end
+		fireSignal(service, phase == "InputCancelled"
+			and "InputEnded" or phase, obj, gameProcessed)
+		if phase == "InputBegan" and not gameProcessed
+			and (keyName == "Space" or keyName == "ButtonA") then
+			fireSignal(service, "JumpRequest")
+		end
+		return sunk, gameProcessed
+	end
+
+	-- Sumbu thumbstick terdefleksi tidak punya entri held
+	-- (Change kontinu), jadi Cancel tombol saja meninggalkan
+	-- GetGamepadState basi bila stick dilepas saat blur/
+	-- disconnect. Pasangkan Change ke nol tepat sekali per
+	-- sumbu terdefleksi (snapshot urut deterministik;
+	-- callback boleh unbind/rebind di tengahnya).
+	local function zeroGamepadAxes(onlyType)
+		local targets = {}
+		for typeName, pad in inputState.gamepads do
+			if pad.connected
+				and (onlyType == nil or typeName == onlyType) then
+				for keyName, axis in pad.axes do
+					if axis.x ~= 0 or axis.y ~= 0 then
+						table.insert(targets, {
+							typeName = typeName,
+							keyName = keyName,
+						})
+					end
+				end
+			end
+		end
+		table.sort(targets, function(a, b)
+			if a.typeName ~= b.typeName then
+				return a.typeName < b.typeName
+			end
+			return a.keyName < b.keyName
+		end)
+		for _, target in targets do
+			local pad = inputState.gamepads[target.typeName]
+			local axis = pad ~= nil and pad.axes[target.keyName]
+				or nil
+			-- Sumbu yang sudah dinolkan jalur bersarang
+			-- tidak di-Change kedua kali.
+			if axis ~= nil and (axis.x ~= 0 or axis.y ~= 0) then
+				inputApi.dispatch({
+					phase = "InputChanged",
+					key = target.keyName, type = target.typeName,
+					x = 0, y = 0, dx = -axis.x, dy = -axis.y,
+				})
+			end
+		end
+	end
+	function inputApi.cancelAll()
+		local heldList = table.clone(inputState.held)
+		for _, held in heldList do
+			if held.buttonRecord ~= nil then
+				-- Record tombol pemilik press ini, bukan
+				-- tombol binding pengganti nama sama.
+				inputApi.buttonPress(held.buttonRecord,
+					"cancel", held.typeName, held.x, held.y,
+					held.pointerId)
+			else
+			inputApi.dispatch({
+				phase = "InputCancelled", key = held.keyName,
+				type = held.typeName, x = held.x, y = held.y,
+				z = held.z,
+				touchId = string.match(held.key, "^Touch:(.+)$"),
+			})
+			end
+		end
+		zeroGamepadAxes(nil)
+		return #heldList
+	end
+	function inputApi.setWindowFocused(focused)
+		if inputState.windowFocused == focused then
+			return false
+		end
+		inputState.windowFocused = focused
+		if focused then
+			fireSignal(serviceRecords.UserInputService,
+				"WindowFocused")
+		else
+			inputApi.cancelAll()
+			fireSignal(serviceRecords.UserInputService,
+				"WindowFocusReleased")
+		end
+		return true
+	end
+	function inputApi.setGamepadConnected(typeName, connected)
+		if ENUM_SUBSET.UserInputType[typeName] == nil
+			or not string.match(typeName, "^Gamepad%d$") then
+			return false
+		end
+		local pad = inputState.gamepads[typeName]
+		if connected then
+			if pad ~= nil and pad.connected then return false end
+			inputState.gamepads[typeName] = {
+				connected = true, buttons = {}, axes = {},
+			}
+			setHostProperty("GamepadEnabled", true)
+			fireSignal(serviceRecords.UserInputService,
+				"GamepadConnected",
+				enumItem("UserInputType", typeName))
+		else
+			if pad == nil or not pad.connected then
+				return false
+			end
+			-- Cancel input gamepad yang ditahan dulu, baru
+			-- tandai putus (handler Cancel masih bisa baca
+			-- GetGamepadState terakhir).
+			local heldList = table.clone(inputState.held)
+			for _, held in heldList do
+				if held.typeName == typeName then
+					inputApi.dispatch({
+						phase = "InputCancelled",
+						key = held.keyName, type = typeName,
+						x = held.x, y = held.y, z = held.z,
+					})
+				end
+			end
+			-- Hanya pad ini: sumbu pad lain yang bertahan
+			-- tidak disentuh (Dot PR85 loop2 P2).
+			zeroGamepadAxes(typeName)
+			pad.connected = false
+			pad.buttons, pad.axes = {}, {}
+			local anyConnected = false
+			for _, other in inputState.gamepads do
+				if other.connected then anyConnected = true end
+			end
+			setHostProperty("GamepadEnabled", anyConnected)
+			fireSignal(serviceRecords.UserInputService,
+				"GamepadDisconnected",
+				enumItem("UserInputType", typeName))
+		end
+		inputState.dirtySeq += 1
+		markDirty(serviceRecords.UserInputService, "Gamepad")
+		return true
+	end
+	function inputApi.setTextBoxFocused(record)
+		local previous = inputState.focusedTextBox
+		if previous == record then return end
+		inputState.focusedTextBox = record
+		if previous ~= nil and not previous.destroyed then
+			fireSignal(serviceRecords.UserInputService,
+				"TextBoxFocusReleased", previous.proxy)
+		end
+		if record ~= nil then
+			fireSignal(serviceRecords.UserInputService,
+				"TextBoxFocused", record.proxy)
+		end
+	end
+	function inputApi.buttonPress(record, phase, typeName, x, y, pointerId)
+		local name = record._contextActionName
+		if name == nil then return false end
+		local action = inputState.actions[name]
+		local heldKey = "ContextButton:" .. name .. ":"
+			.. tostring(pointerId or 0)
+		if phase == "down" then
+			if action == nil or action.button ~= record then
+				return false
+			end
+			if inputState.heldByKey[heldKey] ~= nil then
+				return true
+			end
+			local obj = makeInputObject("Begin", "",
+				typeName or "Touch", x or 0, y or 0, 0, 0, 0, 0)
+			callAction(action, "Begin", obj)
+			-- Self-rebind/unbind di dalam Begin tombol:
+			-- instans lama Cancel tepat sekali, pengganti
+			-- tidak menerima terminal press ini. Tombol
+			-- lama ter-destroy, jadi up fisik tidak akan
+			-- sampai: UIS Began/Ended(Cancel) dipasangkan
+			-- sekarang dan tidak ada entri held yang
+			-- memblokir press tombol pengganti.
+			if not isRegistered(action) then
+				local cancelObj = makeInputObject("Cancel", "",
+					typeName or "Touch", x or 0, y or 0,
+					0, 0, 0, 0)
+				callAction(action, "Cancel", cancelObj)
+				fireSignal(serviceRecords.UserInputService,
+					"InputBegan", obj, true)
+				fireSignal(serviceRecords.UserInputService,
+					"InputEnded", cancelObj, true)
+				return true
+			end
+			local held = {
+				key = heldKey, keyName = "",
+				typeName = typeName or "Touch",
+				x = x or 0, y = y or 0, z = 0,
+				actions = { action },
+				sunk = true,
+				buttonAction = action, buttonRecord = record,
+				pointerId = pointerId or 0,
+				processed = true, startedAt = virtualTime,
+				startX = x or 0, startY = y or 0, moved = false,
+			}
+			inputState.heldByKey[heldKey] = held
+			table.insert(inputState.held, held)
+			fireSignal(serviceRecords.UserInputService,
+				"InputBegan", obj, true)
+		elseif phase == "up" or phase == "cancel" then
+			-- Terminal mengikuti instans pemilik press,
+			-- bukan binding/tombol pengganti nama sama.
+			local held = inputState.heldByKey[heldKey]
+			if held == nil or held.buttonRecord ~= record then
+				if action ~= nil and action.button == record then
+					return true
+				end
+				return false
+			end
+			inputState.heldByKey[heldKey] = nil
+			for i, entry in inputState.held do
+				if entry == held then
+					table.remove(inputState.held, i)
+					break
+				end
+			end
+			local stateName = phase == "up" and "End" or "Cancel"
+			local obj = makeInputObject(stateName, "",
+				held.typeName, x or held.x, y or held.y,
+				0, 0, 0, 0)
+			for _, heldAction in table.clone(held.actions) do
+				callAction(heldAction, stateName, obj)
+			end
+			fireSignal(serviceRecords.UserInputService,
+				"InputEnded", obj, true)
+		end
+		return true
+	end
+	function inputApi.onDestroy(record)
+		if record._contextActionName ~= nil
+			and not record._inputSuppressDestroy then
+			local action =
+				inputState.actions[record._contextActionName]
+			if action ~= nil and action.button == record then
+				inputApi.unbind(action.name)
+			end
+		end
+		if inputState.focusedTextBox == record then
+			inputState.focusedTextBox = nil
+			fireSignal(serviceRecords.UserInputService,
+				"TextBoxFocusReleased", record.proxy)
+		end
+	end
+	function inputApi.snapshotJson()
+		local service = serviceRecords.UserInputService
+		local actions = {}
+		for _, action in sortedActions() do
+			local inputs = {}
+			for _, input in action.bindings do
+				local data = typedData[input]
+				table.insert(inputs,
+					data.enumName .. ":" .. data.name)
+			end
+			local position = nil
+			if action.position ~= nil then
+				local data = typedData[action.position]
+				position = jsonArray(
+					{ data.xs, data.xo, data.ys, data.yo })
+			end
+			table.insert(actions, {
+				name = action.name, priority = action.priority,
+				seq = action.seq,
+				createTouchButton = action.createTouchButton,
+				title = action.title,
+				description = action.description,
+				image = action.image, position = position,
+				inputTypes = jsonArray(inputs),
+				buttonId = action.button ~= nil
+					and action.button.id or nil,
+			})
+		end
+		local held = {}
+		for _, entry in inputState.held do
+			table.insert(held, entry.key)
+		end
+		local gamepads = {}
+		for _, pad in inputApi.connectedGamepads() do
+			table.insert(gamepads, typedData[pad].name)
+		end
+		return jsonEncodePlain({
+			seq = inputState.dirtySeq,
+			mouseBehavior = typedData[getPropertyValue(service,
+				"MouseBehavior")].name,
+			mouseIcon = getPropertyValue(service, "MouseIcon"),
+			mouseIconEnabled = getPropertyValue(service,
+				"MouseIconEnabled"),
+			overrideMouseIconBehavior = typedData[
+				getPropertyValue(service,
+					"OverrideMouseIconBehavior")].name,
+			mouseDeltaSensitivity = getPropertyValue(service,
+				"MouseDeltaSensitivity"),
+			preferredInput = inputState.preferred,
+			lastInputType = inputState.lastType,
+			actions = jsonArray(actions),
+			held = jsonArray(held),
+			gamepads = jsonArray(gamepads),
+		})
 	end
 end
 
@@ -8749,7 +10157,9 @@ local function drainDirtyJson()
 			positionChanged = flags ~= nil and flags.positionChanged or false,
 			changed = jsonArray(flags ~= nil and flags.changed or {}),
 			gui = isGuiClass(record.className)
-				or inViewportFrame(record),
+				or inViewportFrame(record)
+				or record.className == "UserInputService"
+				or record.className == "ContextActionService",
 			props = props,
 		})
 	end
@@ -8794,13 +10204,57 @@ end
 -- Revalidasi sebelum aktivasi (Dot PR#10 B1): prompt yang server
 -- pindahkan ke storage / disable / destroy di tengah hold tidak
 -- boleh Triggered, walau snapshot overlay host belum refresh.
-local function promptActivatable(record)
-	return record ~= nil
-		and record.className == "ProximityPrompt"
-		and not record.destroyed
-		and getPropertyValue(record, "Enabled") == true
-		and isInWorkspace(record)
-		and promptAnchor(record) ~= nil
+-- Dengan fingerprintJson (Dot PR85 loop7 P2-2), field kualifikasi
+-- aktivasi yang diterima host (Enabled/tombol/durasi/jarak/LOS/
+-- klik/eksklusivitas/parent jangkar/posisi, persis
+-- promptActivationAgree host) dicek ulang terhadap keadaan
+-- terkini di sini, dalam dispatch yang sama tepat sebelum
+-- Triggered di-emit: snapshot host yang basi oleh update normal
+-- selama host menunggu snapshot konteks lain tidak meng-emit
+-- aktivasi konfigurasi lama. Fingerprint rusak = tolak
+-- (fail closed). Tanpa fingerprint (panggil langsung/tes
+-- lama) hanya Enabled/Workspace/jangkar.
+local function promptActivatable(record, fingerprintJson)
+	if record == nil or record.className ~= "ProximityPrompt"
+		or record.destroyed
+		or getPropertyValue(record, "Enabled") ~= true
+		or not isInWorkspace(record) then
+		return false
+	end
+	local part, offset = promptAnchor(record)
+	if part == nil then return false end
+	if fingerprintJson == nil or fingerprintJson == "" then
+		return true
+	end
+	local ok, fp = pcall(jsonDecode, fingerprintJson)
+	if not ok or type(fp) ~= "table"
+		or type(fp.position) ~= "table" then
+		return false
+	end
+	local cf = typedData[getPropertyValue(part, "CFrame")]
+	local keyData = typedData[
+		getPropertyValue(record, "KeyboardKeyCode")]
+	local exclData = typedData[
+		getPropertyValue(record, "Exclusivity")]
+	return fp.enabled == true
+		and fp.keyboardKeyCode == (keyData and keyData.name or "E")
+		and fp.holdDuration
+			== getPropertyValue(record, "HoldDuration")
+		and fp.maxActivationDistance
+			== getPropertyValue(record, "MaxActivationDistance")
+		and fp.requiresLineOfSight
+			== getPropertyValue(record, "RequiresLineOfSight")
+		and fp.clickablePrompt
+			== getPropertyValue(record, "ClickablePrompt")
+		and fp.exclusivity
+			== (exclData and exclData.name or "OnePerButton")
+		and fp.parentId == part.id
+		and type(fp.position[1]) == "number"
+		and type(fp.position[2]) == "number"
+		and type(fp.position[3]) == "number"
+		and math.abs(fp.position[1] - (cf.x + offset[1])) <= 1e-6
+		and math.abs(fp.position[2] - (cf.y + offset[2])) <= 1e-6
+		and math.abs(fp.position[3] - (cf.z + offset[3])) <= 1e-6
 end
 
 local function promptSnapshotJson()
@@ -9918,12 +11372,16 @@ return function(action, ...)
 		getSignal(record, phase):Fire(hrpRecord.proxy)
 		return true
 	elseif action == "firePrompt" then
-		local instanceId = ...
+		local instanceId, fingerprintJson = ...
 		local record = recordsById[instanceId]
-		-- Revalidasi Enabled + Workspace + jangkar tepat sebelum
-		-- aktivasi (B1): server otoritatif untuk prompt bundle,
-		-- konteks pemilik untuk prompt runtime.
-		if not promptActivatable(record) then return false end
+		-- Revalidasi Enabled + Workspace + jangkar + fingerprint
+		-- konfigurasi aktivasi yang diterima, tepat sebelum emit
+		-- dalam dispatch yang sama (B1 + Dot PR85 loop7 P2-2):
+		-- server otoritatif untuk prompt bundle, konteks pemilik
+		-- untuk prompt runtime, salinan client untuk emit client.
+		if not promptActivatable(record, fingerprintJson) then
+			return false
+		end
 		getSignal(record, "Triggered"):Fire(playerRecord.proxy)
 		return true
 	elseif action == "guiSnapshot" then
@@ -10117,6 +11575,7 @@ return function(action, ...)
 			record._focusPending = false
 			if record._guiFocused ~= true then
 				record._guiFocused = true
+				inputApi.setTextBoxFocused(record)
 				getSignal(record, "Focused"):Fire()
 			end
 			return true
@@ -10137,6 +11596,9 @@ return function(action, ...)
 			setPropertyValue(record, "SelectionStart", -1)
 			if record._guiFocused == true then
 				record._guiFocused = false
+				if inputState.focusedTextBox == record then
+					inputApi.setTextBoxFocused(nil)
+				end
 				getSignal(record, "FocusLost"):Fire(
 					enterPressed == true, {
 						UserInputType = enumItem(
@@ -10147,8 +11609,8 @@ return function(action, ...)
 							enterPressed == true and "Return"
 								or "Unknown"),
 						Position = makeTyped("Vector3",
-							{ x = mousePosition.x,
-								y = mousePosition.y, z = 0 }),
+							{ x = inputState.mouse.x,
+								y = inputState.mouse.y, z = 0 }),
 						Delta = makeTyped("Vector3",
 							{ x = 0, y = 0, z = 0 }),
 					})
@@ -10225,10 +11687,14 @@ return function(action, ...)
 			makeTyped("Vector2", { x = nx, y = ny }))
 		return true
 	elseif action == "fireGuiPointer" then
-		-- Pointer host (ADR-0054): enter/leave/down/up untuk
-		-- GuiObject, click = MouseButton1Click+Activated saja
-		-- (Down/Up sudah di-fire fase pointer, tanpa dobel).
-		local id, phase = ...
+		-- Pointer host (ADR-0054/0055): enter/leave/down/up
+		-- untuk GuiObject, click = MouseButton1Click+Activated
+		-- saja (Down/Up sudah di-fire fase pointer, tanpa
+		-- dobel). Down/up di GuiButton juga input fisik
+		-- processed=true ke UIS (host pointerdown tertelan
+		-- DomHud stopPropagation); tombol ContextAction
+		-- memanggil aksinya Begin/End/Cancel.
+		local id, phase, inputTypeName, px, py, pointerId = ...
 		local record = recordsById[id]
 		if record == nil or record.destroyed
 			or not isAClass(record.className, "GuiObject") then
@@ -10269,20 +11735,69 @@ return function(action, ...)
 				end
 				cursor = cursor.parent
 			end
-			if not eligible and phase ~= "leave" then return false end
+			-- Terminal mengikuti ownership down, bukan
+			-- eligibility saat release (Sol P2).
+			if not eligible and phase ~= "leave"
+				and phase ~= "cancel" and phase ~= "up"
+				then return false end
 		end
+		if type(px) == "number" then inputState.mouse.x = px end
+		if type(py) == "number" then inputState.mouse.y = py end
+		local pointerType = inputTypeName == "Touch"
+			and "Touch" or "MouseButton1"
 		if phase == "enter" then
 			getSignal(record, "MouseEnter"):Fire(
-				mousePosition.x, mousePosition.y)
+				inputState.mouse.x, inputState.mouse.y)
 		elseif phase == "leave" then
 			getSignal(record, "MouseLeave"):Fire(
-				mousePosition.x, mousePosition.y)
-		elseif phase == "down"
-			and isAClass(record.className, "GuiButton") then
-			getSignal(record, "MouseButton1Down"):Fire()
-		elseif phase == "up"
-			and isAClass(record.className, "GuiButton") then
-			getSignal(record, "MouseButton1Up"):Fire()
+				inputState.mouse.x, inputState.mouse.y)
+			inputApi.buttonPress(record, "cancel", pointerType,
+				inputState.mouse.x, inputState.mouse.y, pointerId)
+		elseif phase == "cancel" then
+			if not inputApi.buttonPress(record, "cancel",
+				pointerType, inputState.mouse.x,
+				inputState.mouse.y, pointerId) then
+				inputApi.dispatch({
+					phase = "InputCancelled", key = "",
+					type = pointerType, processed = true,
+					x = inputState.mouse.x,
+					y = inputState.mouse.y,
+					touchId = "gui:" .. record.id .. ":"
+						.. tostring(pointerId or 0),
+				})
+			end
+		elseif phase == "down" then
+			if isAClass(record.className, "GuiButton") then
+				getSignal(record, "MouseButton1Down"):Fire()
+			end
+			if not inputApi.buttonPress(record, "down",
+				pointerType, inputState.mouse.x,
+				inputState.mouse.y, pointerId) then
+				inputApi.dispatch({
+					phase = "InputBegan", key = "",
+					type = pointerType, processed = true,
+					x = inputState.mouse.x,
+					y = inputState.mouse.y,
+					touchId = "gui:" .. record.id .. ":"
+						.. tostring(pointerId or 0),
+				})
+			end
+		elseif phase == "up" then
+			if isAClass(record.className, "GuiButton") then
+				getSignal(record, "MouseButton1Up"):Fire()
+			end
+			if not inputApi.buttonPress(record, "up",
+				pointerType, inputState.mouse.x,
+				inputState.mouse.y, pointerId) then
+				inputApi.dispatch({
+					phase = "InputEnded", key = "",
+					type = pointerType, processed = true,
+					x = inputState.mouse.x,
+					y = inputState.mouse.y,
+					touchId = "gui:" .. record.id .. ":"
+						.. tostring(pointerId or 0),
+				})
+			end
 		elseif phase == "click"
 			and isAClass(record.className, "GuiButton") then
 			getSignal(record, "MouseButton1Click"):Fire()
@@ -10292,46 +11807,34 @@ return function(action, ...)
 		end
 		return true
 	elseif action == "fireUserInput" then
-		-- Input fisik host (T11): phase InputBegan/InputEnded/
-		-- InputChanged, keyName KeyCode ("" bila bukan keyboard),
-		-- inputTypeName UserInputType, x/y posisi pointer.
-		-- gameProcessedEvent selalu false (host tidak menelan
-		-- input untuk core GUI; prompt E tetap jalan paralel).
-		local phase, keyName, inputTypeName, x, y = ...
-		local service = serviceRecords.UserInputService
-		if service == nil then return false end
-		if phase ~= "InputBegan" and phase ~= "InputEnded"
-			and phase ~= "InputChanged" then
-			return false
+		-- Input fisik host (slice18 ADR-0055): payload JSON
+		-- {phase,key,type,x,y,z,dx,dy,dz,processed,touchId}.
+		-- Return sunk, gameProcessed supaya host menahan
+		-- prompt/avatar untuk input yang di-Sink.
+		local payloadJson = ...
+		if type(payloadJson) ~= "string" then
+			return false, false
 		end
-		mousePosition.x = type(x) == "number" and x or mousePosition.x
-		mousePosition.y = type(y) == "number" and y or mousePosition.y
-		if keyName ~= nil and keyName ~= "" then
-			if phase == "InputBegan" then keysDown[keyName] = true
-			elseif phase == "InputEnded" then keysDown[keyName] = nil end
-		end
-		if inputTypeName == "MouseButton1"
-			or inputTypeName == "MouseButton2"
-			or inputTypeName == "Touch" then
-			if phase == "InputBegan" then
-				mouseButtonsDown[inputTypeName] = true
-			elseif phase == "InputEnded" then
-				mouseButtonsDown[inputTypeName] = nil
-			end
-		end
-		local stateName = phase == "InputBegan" and "Begin"
-			or phase == "InputEnded" and "End" or "Change"
-		local inputObject = {
-			UserInputType = enumItem("UserInputType", inputTypeName),
-			UserInputState = enumItem("UserInputState", stateName),
-			KeyCode = enumItem("KeyCode",
-				(keyName ~= nil and keyName ~= "") and keyName or "Unknown"),
-			Position = makeTyped("Vector3",
-				{ x = mousePosition.x, y = mousePosition.y, z = 0 }),
-			Delta = makeTyped("Vector3", { x = 0, y = 0, z = 0 }),
-		}
-		getSignal(service, phase):Fire(inputObject, false)
-		return true
+		local payload = jsonDecode(payloadJson)
+		payload.key = payload.key or ""
+		return inputApi.dispatch(payload)
+	elseif action == "inputSnapshot" then
+		return inputApi.snapshotJson()
+	elseif action == "setInputCapabilities" then
+		local payloadJson = ...
+		if type(payloadJson) ~= "string" then return false end
+		return inputApi.setCapabilities(jsonDecode(payloadJson))
+	elseif action == "cancelAllInput" then
+		-- Suspend host tanpa blur jendela (konsol diagnostik):
+		-- Cancel semua held + sumbu nol, tanpa sinyal fokus.
+		return inputApi.cancelAll()
+	elseif action == "setWindowFocused" then
+		local focused = ...
+		return inputApi.setWindowFocused(focused == true)
+	elseif action == "setGamepadConnected" then
+		local typeName, connected = ...
+		return inputApi.setGamepadConnected(typeName,
+			connected == true)
 	elseif action == "getPropertyText" then
 		local instanceId, property = ...
 		local record = recordsById[instanceId]

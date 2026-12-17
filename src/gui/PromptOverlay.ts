@@ -1,6 +1,8 @@
 import type * as THREE from 'three';
 import { raycastAabb, vec3, type Collider, type Vec3 } from '../character/aabb';
-import type { PromptEntry } from '../luau/DataModel';
+import {
+  promptActivationAgree, type PromptEntry,
+} from '../luau/DataModel';
 import { projectWorldPoint, type HudViewport } from './DomHud';
 import {
   resolveLabelLayout, type LabelBox, type PlacedLabel,
@@ -18,25 +20,69 @@ import {
  * kamera tersembunyi (tidak flip). Teks Luau selalu textContent.
  *
  * Interaksi: tombol keyboard (default E, repeat diabaikan) atau
- * klik/tahan elemen (ClickablePrompt) — pointerdown/up
+ * klik/tahan elemen (ClickablePrompt) — target keyboard dipin
+ * per press saat keydown (pinKeyTarget) dan replay sesudah ack
+ * CAS hanya mengaktifkan target pin itu sesudah revalidasi,
+ * tidak pernah prompt lain yang kini terdekat (Dot PR85 88
+ * P2-2). Pointerdown/up
  * stopPropagation supaya tidak memutar kamera orbit. HoldDuration
  * > 0 menampilkan progress; lepas tombol/klik, keluar jarak,
  * Enabled=false, atau Destroy me-reset hold tanpa Triggered.
  * Selesai hold / tekan sesaat = Triggered tepat sekali; tombol
  * harus dilepas dulu sebelum bisa memicu lagi.
+ *
+ * Aktivasi yang diterima membawa snapshot entry-nya sampai
+ * selesai (Dot PR85 loop6 P2-2): field kualifikasi aktivasi
+ * (`promptActivationAgree`: Enabled/tombol/durasi/jarak/LOS/
+ * klik/eksklusivitas/parent/posisi) yang berubah di tengah
+ * hold — termasuk perubahan server yang tereplikasi sehingga
+ * kedua salinan sepakat nilai baru — me-reset hold dan
+ * menuntut press baru, bukan menyelesaikan hold dengan
+ * konfigurasi basi. Snapshot yang sama diteruskan ke
+ * onTrigger supaya dispatch menolak perubahan yang terjadi
+ * sesudah overlay selesai. Teks/nama/uiOffset bukan field
+ * kualifikasi. Frame pertama sesudah aktivasi hanya
+ * mengkredit irisan interval sejak aktivasi (P2-1), bukan
+ * seluruh dt sejak render sebelumnya. Ujung irisan itu
+ * timestamp batas frame yang sama dengan yang menghasilkan
+ * dt (loop7 P2-1), bukan jam sesudah proyeksi: proyeksi
+ * lambat tidak boleh mengkredit waktu yang juga terkandung
+ * di dt frame berikutnya (overlap), jadi total kredit hold
+ * tidak pernah melebihi waktu sejak aktivasi pada batas
+ * frame yang dinilai.
  */
 
 export interface PromptOverlayOptions {
-  onTrigger: (instanceId: string) => void;
+  /** Snapshot aktivasi yang diterima diteruskan supaya
+   *  dispatch bisa menolak konfigurasi yang berubah
+   *  sesudah overlay menyelesaikan aktivasi ini. */
+  onTrigger: (instanceId: string, accepted: PromptEntry) => void;
   onHoldPhase?: (
     instanceId: string,
     phase: 'PromptButtonHoldBegan' | 'PromptButtonHoldEnded',
   ) => void;
+  /** Jam ms saat aktivasi diterima; default
+   *  performance.now, diinjeksi tes deterministik. Ujung
+   *  clamp frame pertama adalah timestamp batas frame dari
+   *  update(), bukan jam ini sesudah proyeksi (loop7). */
+  now?: () => number;
 }
 
 export interface VisiblePrompt {
   entry: PromptEntry;
   distance: number;
+}
+
+/** Keadaan prompt terkini untuk revalidasi replay ack:
+ *  snapshot segar host sesudah dispatch CAS, bukan frame
+ *  render terakhir (callback CAS bisa mengubah prompt
+ *  sebelum overlay update berikutnya, Sol PR85). */
+export interface PromptRevalidation {
+  entries: readonly PromptEntry[];
+  avatar: Vec3;
+  colliders: readonly Collider[];
+  camera?: THREE.PerspectiveCamera;
+  viewport?: HudViewport;
 }
 
 /** Detail prompt terlihat untuk telemetry proof: identitas +
@@ -160,6 +206,27 @@ interface HoldState {
   source: 'key' | 'pointer';
   code: string;
   elapsed: number;
+  /** Snapshot entry saat aktivasi diterima: frame berikut
+   *  harus sepakat field kualifikasinya, dan snapshot ini
+   *  yang diteruskan ke dispatch saat hold selesai
+   *  (Dot PR85 loop6 P2-2). */
+  accepted: PromptEntry;
+  /** Waktu aktivasi (ms) sampai frame dt>0 pertama
+   *  mengkredit irisan sejak aktivasi saja; null sesudah
+   *  frame itu — interval berikutnya kedua ujungnya
+   *  sesudah aktivasi (Dot PR85 loop6 P2-1). Update dt=0
+   *  (refresh snapshot) tidak menghabiskan clamp ini. */
+  activatedAtMs: number | null;
+}
+
+/** Salinan entry aktivasi; posisi/uiOffset tidak berbagi
+ *  array dengan snapshot pemanggil. */
+function clonePromptEntry(entry: PromptEntry): PromptEntry {
+  return {
+    ...entry,
+    position: [...entry.position],
+    uiOffset: [...entry.uiOffset],
+  };
 }
 
 export class PromptOverlay {
@@ -214,12 +281,13 @@ export class PromptOverlay {
   }
 
   get holdProgress(): number {
-    if (!this.hold) return 0;
-    const entry = this.visible.find(
-      (v) => v.entry.id === this.hold!.id,
-    )?.entry;
-    if (!entry || entry.holdDuration <= 0) return 0;
-    return Math.min(1, this.hold.elapsed / entry.holdDuration);
+    if (!this.hold || this.hold.accepted.holdDuration <= 0) return 0;
+    return Math.min(
+      1, this.hold.elapsed / this.hold.accepted.holdDuration);
+  }
+
+  private nowMs(): number {
+    return this.options.now?.() ?? performance.now();
   }
 
   elementFor(instanceId: string): HTMLElement | undefined {
@@ -230,6 +298,12 @@ export class PromptOverlay {
    * Reconcile + posisikan elemen, majukan hold sebesar dt.
    * Hold yang prompt-nya hilang dari daftar terlihat (keluar
    * jarak/disable/destroy/LOS) di-reset tanpa Triggered.
+   * `frameTimestampMs` = batas frame yang menghasilkan dt
+   * (ujung interval dt); host wajib meneruskannya untuk
+   * frame dt>0 supaya clamp frame pertama memakai ujung
+   * yang sama, bukan jam sesudah proyeksi overlay ini
+   * (Dot PR85 loop7 P2-1). Tanpa timestamp (pemanggil
+   * langsung/tes) ujungnya jam evaluasi sekarang.
    */
   update(
     entries: readonly PromptEntry[],
@@ -239,6 +313,7 @@ export class PromptOverlay {
     colliders: readonly Collider[],
     dt: number,
     obstacles: readonly Omit<LabelBox, 'id'>[] = [],
+    frameTimestampMs?: number,
   ): PlacedLabel[] {
     this.visible = selectVisiblePrompts(
       this.enabled ? entries : [], avatar, colliders, camera, viewport,
@@ -312,14 +387,52 @@ export class PromptOverlay {
       const record = this.elements.get(this.hold.id);
       if (!current || record?.el.dataset.behind === '1') {
         this.resetHold();
+      } else if (!promptActivationAgree(
+        current.entry, this.hold.accepted)) {
+        // Konfigurasi kualifikasi berubah di tengah hold
+        // (mis. server HoldDuration 0,2->1 lalu tereplikasi
+        // ke client, kedua salinan sepakat nilai baru):
+        // aktivasi basi ditolak, bukan diselesaikan dengan
+        // snapshot lama; press yang sama tidak boleh
+        // memulai ulang di bawah konfigurasi baru sebelum
+        // dilepas (Dot PR85 loop6 P2-2).
+        const { code, source } = this.hold;
+        this.resetHold();
+        if (source === 'key') this.consumedCodes.add(code);
       } else {
-        this.hold.elapsed += Math.max(0, dt);
-        if (this.hold.elapsed >= current.entry.holdDuration) {
-          const { id, code, source } = this.hold;
+        // Hanya frame terpantau target terlihat yang
+        // mengkredit hold; frame target hilang me-reset
+        // di cabang atas (Dot PR85 loop5 P2-2). Frame
+        // dt>0 pertama sesudah aktivasi hanya mengkredit
+        // irisan sejak aktivasi: replay di ujung interval
+        // render 100 ms tidak mengkredit 100 ms penuh
+        // untuk prompt 50 ms (loop6 P2-1); tanpa kredit
+        // interval ack->snapshot, elapsed mulai 0 di
+        // replay. Update dt=0 tidak menghabiskan clamp.
+        // Ujung irisan = timestamp batas frame yang sama
+        // dengan dt (loop7 P2-1): aktivasi 97, batas frame
+        // 100, proyeksi baru selesai 130 mengkredit 3 ms,
+        // bukan 33 ms yang tumpang tindih dt frame
+        // berikutnya (batas 132, dt 32 ms) sampai hold
+        // 50 ms selesai pada elapsed nyata 36 ms. Batas
+        // frame sebelum aktivasi tidak menghabiskan clamp:
+        // frame berikutnya tetap di-clamp sejak aktivasi.
+        let step = Math.max(0, dt);
+        if (this.hold.activatedAtMs !== null && dt > 0) {
+          const frameEndMs = frameTimestampMs ?? this.nowMs();
+          step = Math.min(step, Math.max(
+            0, (frameEndMs - this.hold.activatedAtMs) / 1000));
+          if (frameEndMs > this.hold.activatedAtMs) {
+            this.hold.activatedAtMs = null;
+          }
+        }
+        this.hold.elapsed += step;
+        if (this.hold.elapsed >= this.hold.accepted.holdDuration) {
+          const { id, code, source, accepted } = this.hold;
           this.hold = null;
           if (source === 'key') this.consumedCodes.add(code);
           this.options.onHoldPhase?.(id, 'PromptButtonHoldEnded');
-          this.fire(id);
+          this.fire(id, accepted);
         }
       }
     }
@@ -332,19 +445,139 @@ export class PromptOverlay {
     return placed;
   }
 
-  /** Keydown host: repeat diabaikan; prompt terdekat per tombol. */
-  keyDown(code: string, repeat = false): boolean {
-    if (repeat || this.consumedCodes.has(code)) return false;
+  /**
+   * Pin target prompt untuk satu press keyboard pada saat
+   * keydown fisik (Dot PR85 88 P2-2): identitas prompt
+   * yang terpilih untuk tombol itu sekarang, atau null
+   * bila tidak ada prompt / press ini tidak akan memicu
+   * (repeat teronsumsi/hold tombol sama). Host menyimpan
+   * pin ini bersama token press selama ack CAS pending;
+   * replay sesudah ack hanya boleh mengaktifkan target
+   * yang dipin ini, bukan prompt terdekat saat replay.
+   */
+  pinKeyTarget(code: string): string | null {
+    if (this.consumedCodes.has(code)) return null;
     if (this.hold?.source === 'key' && this.hold.code === code) {
-      return false;
+      return null;
     }
     const target = this.visible.find(
       (v) => keyCodeToCode(v.entry.keyboardKeyCode) === code &&
         this.elements.get(v.entry.id)?.el.dataset.behind !== '1',
     );
+    return target?.entry.id ?? null;
+  }
+
+  /**
+   * Aktifkan prompt yang dipin saat keydown, sesudah ack
+   * CAS Pass press itu. Target direvalidasi pada keadaan
+   * sekarang: masih terlihat terpilih (Enabled, dalam
+   * jarak, LOS, eksklusivitas, tidak di belakang kamera)
+   * dan KeyboardKeyCode-nya masih tombol press ini.
+   * Target hilang/destroy/disable/keluar jarak/kalah
+   * eksklusivitas/ganti tombol = tidak ada aktivasi, dan
+   * TIDAK ada fallback ke prompt lain yang kini terdekat
+   * (pin null juga tidak mengaktifkan apa pun). Identitas
+   * pin adalah id instance, jadi rebuild elemen overlay
+   * di antara keydown dan ack tidak mengalihkan target.
+   */
+  /** Target pin ter-revalidasi keadaan terkini, atau
+   *  undefined; tanpa fallback prompt lain. */
+  private findPinnedTarget(
+    code: string,
+    pinnedId: string | null,
+    fresh?: PromptRevalidation,
+  ): VisiblePrompt | undefined {
+    if (!pinnedId) return undefined;
+    // Revalidasi terhadap keadaan terkini, bukan frame
+    // render terakhir: callback CAS Begin bisa mengubah
+    // KeyboardKeyCode/Enabled/jarak prompt pin sebelum
+    // overlay update berikutnya (Sol PR85). Host memberi
+    // snapshot segar sesudah dispatch; pilihan terlihat
+    // dihitung ulang dari snapshot itu (tanpa fallback).
+    const visible = fresh
+      ? selectVisiblePrompts(
+        this.enabled ? fresh.entries : [],
+        fresh.avatar, fresh.colliders,
+        fresh.camera, fresh.viewport,
+      )
+      : this.visible;
+    // Pilihan segar lokal replay saja: this.visible tetap
+    // pilihan ter-render yang dilihat pemain dan dipakai
+    // pinKeyTarget press berikutnya sampai update()
+    // berikutnya menerbitkannya (Sol PR85).
+    return visible.find(
+      (v) => v.entry.id === pinnedId &&
+        keyCodeToCode(v.entry.keyboardKeyCode) === code &&
+        (fresh?.camera
+          || this.elements.get(v.entry.id)?.el.dataset.behind !== '1'),
+    );
+  }
+
+  keyDownPinned(
+    code: string,
+    pinnedId: string | null,
+    fresh?: PromptRevalidation,
+  ): boolean {
+    if (!pinnedId || this.consumedCodes.has(code)) return false;
+    if (this.hold?.source === 'key' && this.hold.code === code) {
+      return false;
+    }
+    const target = this.findPinnedTarget(code, pinnedId, fresh);
     if (!target) return false;
     this.beginActivation(target.entry, 'key', code);
     return true;
+  }
+
+  /**
+   * Replay ack satu press: aktivasi pin + cleanup lepas
+   * hanya bila press INI yang mengaktifkan. Tap lama yang
+   * ack-nya tiba sesudah press baru tombol sama mulai hold
+   * (ack urutan terbalik) ditolak keyDownPinned dan tidak
+   * boleh keyUp membatalkan hold press baru itu (Sol PR85).
+   *
+   * Hold dihitung mulai replay ini, sesudah revalidasi —
+   * tanpa kredit interval ack->snapshot (Dot PR85 loop5
+   * P2-2): selama snapshot pending target bisa keluar-masuk
+   * jarak/disable tanpa terpantau, jadi waktu itu tidak
+   * membuktikan hold valid berkelanjutan. Frame pertama
+   * sesudah replay di-clamp ke irisan sejak replay sampai
+   * timestamp batas frame itu (loop6/loop7 P2-1). Press
+   * yang sudah lepas saat replay
+   * hanya mengaktifkan prompt instan; hold-nya reset
+   * tanpa Triggered.
+   */
+  replayPinned(
+    code: string,
+    pinnedId: string | null,
+    released: boolean,
+    fresh?: PromptRevalidation,
+  ): boolean {
+    const blockedByNewerPress = this.consumedCodes.has(code)
+      || (this.hold?.source === 'key' && this.hold.code === code)
+      // Replay press yang sudah lepas tidak boleh
+      // menggantikan slot hold aktif tombol lain (Sol).
+      || (released && this.hold !== null);
+    if (blockedByNewerPress) {
+      // State consumed/hold per tombol milik press baru
+      // tidak menekan tap lama yang valid (ack terbalik,
+      // Sol PR85): press lama yang sudah lepas tetap
+      // trigger sekali bila target pinnya instan dan
+      // ter-revalidasi, tanpa menyentuh state press baru.
+      // Hold press lama tidak dikreditkan interval pending.
+      const target = this.findPinnedTarget(code, pinnedId, fresh);
+      if (!target || target.entry.holdDuration > 0) return false;
+      this.fire(target.entry.id, clonePromptEntry(target.entry));
+      return true;
+    }
+    const activated = this.keyDownPinned(code, pinnedId, fresh);
+    if (released && activated) this.keyUp(code);
+    return activated;
+  }
+
+  /** Keydown host langsung: pin + aktifkan target yang sama. */
+  keyDown(code: string, repeat = false): boolean {
+    if (repeat) return false;
+    return this.keyDownPinned(code, this.pinKeyTarget(code));
   }
 
   keyUp(code: string): void {
@@ -365,15 +598,19 @@ export class PromptOverlay {
     source: 'key' | 'pointer',
     code: string,
   ): void {
+    const accepted = clonePromptEntry(entry);
     if (entry.holdDuration > 0) {
       if (this.hold?.id === entry.id) return;
       if (this.hold) this.resetHold();
-      this.hold = { id: entry.id, source, code, elapsed: 0 };
+      this.hold = {
+        id: entry.id, source, code, elapsed: 0,
+        accepted, activatedAtMs: this.nowMs(),
+      };
       this.stats.holdsStarted++;
       this.options.onHoldPhase?.(entry.id, 'PromptButtonHoldBegan');
     } else {
       if (source === 'key') this.consumedCodes.add(code);
-      this.fire(entry.id);
+      this.fire(entry.id, accepted);
     }
   }
 
@@ -385,9 +622,9 @@ export class PromptOverlay {
     this.options.onHoldPhase?.(id, 'PromptButtonHoldEnded');
   }
 
-  private fire(id: string): void {
+  private fire(id: string, accepted: PromptEntry): void {
     this.stats.triggers++;
-    this.options.onTrigger(id);
+    this.options.onTrigger(id, accepted);
   }
 
   private ensure(entry: PromptEntry): ElementRecord {

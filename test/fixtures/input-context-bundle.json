@@ -1,0 +1,532 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "InputContextFixture",
+    "exportedAt": "1970-01-01T00:00:00Z",
+    "exporterVersion": "fixture-generator-1",
+    "sourceRbxl": "synthetic (tools/fixtures/make-input-context-fixture.mjs)"
+  },
+  "instances": [
+    {
+      "id": "game",
+      "className": "DataModel",
+      "name": "DataModel",
+      "parentId": null
+    },
+    {
+      "id": "game/workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": "game",
+      "properties": {
+        "Gravity": 196.2
+      }
+    },
+    {
+      "id": "game/lighting",
+      "className": "Lighting",
+      "name": "Lighting",
+      "parentId": "game",
+      "properties": {
+        "ClockTime": 12,
+        "Brightness": 2,
+        "Ambient": {
+          "$type": "Color3",
+          "value": [
+            0.4,
+            0.4,
+            0.45
+          ]
+        },
+        "OutdoorAmbient": {
+          "$type": "Color3",
+          "value": [
+            0.4,
+            0.4,
+            0.45
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui",
+      "className": "StarterGui",
+      "name": "StarterGui",
+      "parentId": "game"
+    },
+    {
+      "id": "game/workspace/floor",
+      "className": "Part",
+      "name": "Lantai",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              -0.4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            40,
+            0.8,
+            24
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.11764705882352941,
+            0.13333333333333333,
+            0.18823529411764706
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/spawn",
+      "className": "SpawnLocation",
+      "name": "SpawnLocation",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0.5,
+              6
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            1,
+            6
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.35294117647058826,
+            0.39215686274509803
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui",
+      "className": "ScreenGui",
+      "name": "InputGui",
+      "parentId": "game/startergui",
+      "properties": {
+        "ResetOnSpawn": false,
+        "DisplayOrder": 5
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel",
+      "className": "Frame",
+      "name": "Panel",
+      "parentId": "game/startergui/gui",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            16,
+            0,
+            8
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            700,
+            0,
+            300
+          ]
+        },
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.07058823529411765,
+            0.09411764705882353,
+            0.17254901960784313
+          ]
+        },
+        "BackgroundTransparency": 0.08,
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            18
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/stroke",
+      "className": "UIStroke",
+      "name": "Stroke",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Enabled": true,
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.8235294117647058,
+            1
+          ]
+        },
+        "Thickness": 2,
+        "Transparency": 0,
+        "ApplyStrokeMode": {
+          "$type": "Enum",
+          "value": {
+            "enum": "ApplyStrokeMode",
+            "name": "Border"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/title",
+      "className": "TextLabel",
+      "name": "Title",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            20,
+            0,
+            14
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            660,
+            0,
+            42
+          ]
+        },
+        "Text": "INPUT CONTEXT",
+        "TextSize": 34,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "FredokaOne"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/status",
+      "className": "TextLabel",
+      "name": "Status",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            20,
+            0,
+            66
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            660,
+            0,
+            36
+          ]
+        },
+        "Text": "status: siap",
+        "TextSize": 22,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.5490196078431373,
+            1,
+            0.7450980392156863
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/detail",
+      "className": "TextLabel",
+      "name": "Detail",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            20,
+            0,
+            108
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            660,
+            0,
+            32
+          ]
+        },
+        "Text": "detail: -",
+        "TextSize": 18,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.7450980392156863,
+            0.803921568627451,
+            0.9215686274509803
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/hint",
+      "className": "TextLabel",
+      "name": "Hint",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            20,
+            0,
+            150
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            660,
+            0,
+            64
+          ]
+        },
+        "Text": "E = Sink prioritas tinggi  •  Q = Pass  •  M = capture\nKlik kanan = Sink  •  tombol Lompat = ContextAction sentuh",
+        "TextSize": 18,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.8627450980392157,
+            0.9019607843137255,
+            0.9803921568627451
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/box",
+      "className": "TextBox",
+      "name": "NameBox",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            20,
+            0,
+            226
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            320,
+            0,
+            44
+          ]
+        },
+        "Text": "",
+        "PlaceholderText": "Ketik E di sini (processed)",
+        "TextSize": 18,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.047058823529411764,
+            0.07058823529411765,
+            0.13333333333333333
+          ]
+        },
+        "BorderSizePixel": 0,
+        "ClearTextOnFocus": false,
+        "TextEditable": true,
+        "AnchorPoint": {
+          "$type": "Vector2",
+          "value": [
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/client",
+      "className": "LocalScript",
+      "name": "InputClient",
+      "parentId": "game/startergui/gui"
+    }
+  ],
+  "scripts": [
+    {
+      "instanceId": "game/startergui/gui/client",
+      "runContext": "client",
+      "source": "\nlocal CAS = game:GetService(\"ContextActionService\")\nlocal UIS = game:GetService(\"UserInputService\")\nlocal panel = script.Parent:WaitForChild(\"Panel\")\nlocal status = panel:WaitForChild(\"Status\")\nlocal detail = panel:WaitForChild(\"Detail\")\nlocal counts = {}\nlocal function bump(name, state)\n  counts[name] = (counts[name] or 0) + 1\n  status.Text = \"status: \" .. name .. \":\" .. state.Name\n    .. \":\" .. counts[name]\nend\nCAS:BindActionAtPriority(\"InteractHigh\", function(_, state)\n  bump(\"E-high\", state)\n  return Enum.ContextActionResult.Sink\nend, false, Enum.ContextActionPriority.High.Value, Enum.KeyCode.E)\nCAS:BindActionAtPriority(\"InteractLow\", function(_, state)\n  bump(\"E-low\", state)\n  return Enum.ContextActionResult.Pass\nend, false, Enum.ContextActionPriority.Low.Value, Enum.KeyCode.E)\nCAS:BindAction(\"QuestQ\", function(_, state)\n  bump(\"Q-pass\", state)\n  return Enum.ContextActionResult.Pass\nend, false, Enum.KeyCode.Q)\nCAS:BindAction(\"RightClick\", function(_, state)\n  bump(\"RMB-sink\", state)\n  return Enum.ContextActionResult.Sink\nend, false, Enum.UserInputType.MouseButton2)\nCAS:BindAction(\"JumpTouch\", function(_, state)\n  bump(\"Lompat\", state)\n  return Enum.ContextActionResult.Pass\nend, true, Enum.KeyCode.Space, Enum.KeyCode.ButtonA)\nCAS:SetTitle(\"JumpTouch\", \"Lompat\")\nCAS:SetDescription(\"JumpTouch\", \"Lompat (Space/ButtonA/sentuh)\")\nlocal captured = false\nCAS:BindAction(\"CaptureToggle\", function(_, state)\n  if state == Enum.UserInputState.Begin then\n    captured = not captured\n    UIS.MouseBehavior = captured\n      and Enum.MouseBehavior.LockCenter\n      or Enum.MouseBehavior.Default\n    UIS.MouseIconEnabled = not captured\n    bump(captured and \"capture-on\" or \"capture-off\", state)\n  end\n  return Enum.ContextActionResult.Sink\nend, false, Enum.KeyCode.M)\nUIS.InputBegan:Connect(function(input, processed)\n  detail.Text = \"detail: UIS \" .. input.UserInputType.Name\n    .. \" \" .. input.KeyCode.Name\n    .. \" processed=\" .. tostring(processed)\n    .. \" last=\" .. UIS:GetLastInputType().Name\n    .. \" pref=\" .. UIS.PreferredInput.Name\nend)\nUIS.TouchTap:Connect(function(positions, processed)\n  detail.Text = \"detail: TouchTap \" .. #positions\n    .. \" processed=\" .. tostring(processed)\nend)\nUIS.JumpRequest:Connect(function()\n  detail.Text = \"detail: JumpRequest\"\nend)\nprint(\"input-context-fixture\", CAS:GetBoundActionInfo(\"InteractHigh\").priority,\n  CAS:GetButton(\"JumpTouch\") ~= nil, UIS.MouseBehavior.Name)\n"
+    }
+  ],
+  "assets": [],
+  "warnings": []
+}

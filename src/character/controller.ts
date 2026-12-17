@@ -46,12 +46,52 @@ export const COYOTE_TIME = 0.1;
 /** P1 jump buffer: a press this long before landing fires on land. */
 export const JUMP_BUFFER_TIME = 0.12;
 
+/**
+ * Pulsa lompat diskret yang ditangkap satu frame input
+ * (Dot PR85 loop4): `pending` hanya mengintip (cancel
+ * pemilik/blur sebelum tick membuatnya false), `consume()`
+ * dipanggil tepat di fixed step pertama yang benar-benar
+ * jalan dan mengembalikan true paling banyak sekali untuk
+ * semua pulsa yang tertangkap frame itu (coalesce satu
+ * lompat per tick). Frame tanpa step (dt kecil, frame
+ * async terbuang) tidak mengonsumsi apa pun.
+ */
+export interface JumpPulseCapture {
+  readonly pending: boolean;
+  /** canJump = grounded/coyote di awal step ini. */
+  consume(canJump?: boolean): boolean;
+  /**
+   * Press segar yang disampaikan tick ini sebagai level
+   * ditahan (identitas press baru walau level agregat
+   * tidak pernah turun antar-press): mempersenjatai jump
+   * buffer seperti pulsa. Dibaca sesudah consume().
+   */
+  readonly edge?: boolean;
+}
+
 export interface CharacterInput {
   /** -1..1, +1 = forward (away from camera). */
   forward: number;
   /** -1..1, +1 = right. */
   right: number;
+  /**
+   * Level jump ditahan yang SUDAH disetujui CAS
+   * (ButtonA Pass ter-ack poll / Space ack Pass untuk
+   * press yang sama, Dot PR85 88 P2-1). Produsen input
+   * tidak boleh memasukkan tombol fisik yang ack-nya
+   * belum Pass: controller takeoff dari level ini, jadi
+   * level belum ter-ack = lompat sebelum keputusan Sink.
+   */
   jump: boolean;
+  /**
+   * Rising edge level disetujui ini mempersenjatai
+   * buffer. Produsen renderer kini membuat jump seluruhnya
+   * disetujui, jadi jumpApproved = jump; field dipertahankan
+   * untuk kontrak buffer + input lama/tes (default = jump).
+   */
+  jumpApproved?: boolean;
+  /** Pulsa diskret Begin+End sebelum tick; lihat di atas. */
+  jumpPulse?: JumpPulseCapture;
   /** Camera yaw (rad). 0 = camera behind at +Z, forward = -Z. */
   yaw: number;
 }
@@ -215,7 +255,7 @@ export class CharacterController {
   private accumulator = 0;
   private coyoteTimer = 0;
   private jumpBufferTimer = 0;
-  private prevJump = false;
+  private prevApprovedJump = false;
   private touching = new Set<string>();
   /** Nama part saat Touched, supaya TouchEnded tetap bernama benar
    *  walau collider-nya sudah dicabut (Destroy/reparent). */
@@ -315,10 +355,26 @@ export class CharacterController {
     // so pressing just before landing fires on touchdown. Holding
     // jump re-jumps on landing (Roblox-like). Pressing mid-air
     // after the coyote window does nothing (no double jump).
-    if (input.jump && !this.prevJump) this.jumpBufferTimer = JUMP_BUFFER_TIME;
-    this.prevJump = input.jump;
+    // Pulsa diskret dikonsumsi di tick ini juga walau jump
+    // ditahan sedang true: keduanya coalesce jadi satu
+    // lompat tick ini, pulsa tidak bertahan melewati lepas
+    // tombol lalu melompat kedua kali (Dot PR85 loop4).
+    const pulse = input.jumpPulse?.consume(
+      this.grounded || this.coyoteTimer > 0) ?? false;
+    const jump = input.jump || pulse;
+    // Buffer dipersenjatai tiap pulsa segar atau rising
+    // edge level ditahan (Sol PR85 loop4): tap pad lain
+    // sesaat sebelum mendarat sesudah jump ditahan dilepas
+    // tetap buffer, walau level gabungan tidak pernah
+    // turun di antara kedua press.
+    const approved = input.jumpApproved ?? input.jump;
+    if (pulse || (input.jumpPulse?.edge ?? false)
+      || (approved && !this.prevApprovedJump)) {
+      this.jumpBufferTimer = JUMP_BUFFER_TIME;
+    }
+    this.prevApprovedJump = approved;
     const canJump = this.grounded || this.coyoteTimer > 0;
-    if (canJump && (input.jump || this.jumpBufferTimer > 0)) {
+    if (canJump && (jump || this.jumpBufferTimer > 0)) {
       this.velocity.y = Math.sqrt(2 * GRAVITY * Math.max(this.jumpHeight, 0));
       this.grounded = false;
       this.coyoteTimer = 0;

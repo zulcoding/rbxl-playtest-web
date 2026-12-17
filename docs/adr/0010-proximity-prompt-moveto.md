@@ -37,15 +37,44 @@ kamera tersembunyi, orphan DOM 0.
    client bundle selalu dibuang, jadi prompt yang server
    pindahkan ke storage/destroy/disable di tengah hold tidak
    tetap terpilih dari salinan basi; prompt runtime client
-   tetap tampil. Id runtime ter-namespace per konteks
+   tetap tampil. Pengecualian revalidasi replay/dispatch
+   (Dot PR85 loop5 P2-1): sesudah `syncReplication`, merge
+   `requireClientAgreement` menuntut salinan client bundle
+   ada dan sepakat field aktivasi dengan server —
+   divergensi lokal client (tombol/disable/durasi/jarak/
+   LOS/klik/eksklusivitas/parent/posisi) menolak pin dan
+   dispatch, bukan ditutup salinan server. Hold replay
+   dihitung mulai revalidasi tanpa kredit interval
+   ack->snapshot (loop5 P2-2); frame target hilang me-reset.
+   Loop6 (Dot PR85 88/100, 2 P2): frame dt>0 pertama sesudah
+   aktivasi hanya mengkredit irisan sejak aktivasi (clamp
+   frame pertama, tanpa kredit ack; refresh dt=0 tidak
+   menghabiskannya), dan snapshot aktivasi yang diterima
+   dibawa sampai dispatch selesai — field kualifikasi yang
+   berubah di tengah hold (termasuk perubahan server yang
+   tereplikasi konvergen ke client) me-reset hold + menuntut
+   press baru, dispatch menolak konfigurasi terkini yang
+   berbeda dari snapshot itu. Loop7 (Dot PR85 88/100, 2 P2):
+   ujung clamp frame pertama adalah timestamp batas frame
+   yang sama dengan yang menghasilkan dt (host meneruskannya
+   ke overlay), bukan jam sesudah proyeksi, jadi kredit antar
+   frame tidak tumpang tindih dan total kredit tidak melebihi
+   elapsed sejak aktivasi pada batas frame yang dinilai; dan
+   fingerprint konfigurasi aktivasi yang diterima dicek ulang
+   otoritas Luau dalam dispatch yang sama tepat sebelum
+   `Triggered` di-emit, bukan hanya dibandingkan antar
+   snapshot host yang bisa basi selama await snapshot konteks
+   lain. Id runtime ter-namespace per konteks
    (`runtime:server:N` / `runtime:client:N`, B2) untuk
    `Instance.new` + Clone, jadi counter sama tidak tabrakan.
    `Triggered` prompt bundle di-revalidasi server dulu
-   (Enabled + descendant Workspace + jangkar part Workspace di
-   `firePrompt`) dan client hanya di-fire bila server lolos —
-   gagal = nol `Triggered` dua konteks; prompt runtime hanya
-   ke konteks pemilik. Plus `PromptButtonHoldBegan/Ended` dan
-   `TriggerEnded` (hanya sesudah Triggered terkirim).
+   (Enabled + descendant Workspace + jangkar part Workspace +
+   fingerprint aktivasi di `firePrompt`) dan client hanya
+   di-fire bila server lolos — gagal cek server = nol
+   `Triggered`/`TriggerEnded` dua konteks; prompt runtime
+   hanya ke konteks pemilik dengan cek fingerprint yang sama.
+   Plus `PromptButtonHoldBegan/Ended` dan `TriggerEnded`
+   (hanya sesudah Triggered terkirim, per konteks).
 2. **Seleksi + overlay HTML host** (`src/gui/PromptOverlay.ts`):
    Enabled + jarak avatar <= MaxActivationDistance + LOS AABB
    (raycast collider `CanCollide`, part jangkar dikecualikan,
@@ -62,10 +91,17 @@ kamera tersembunyi, orphan DOM 0.
    `pointer-events: none`.
 3. **Hold state machine host**: `HoldDuration > 0` menampilkan
    progress; lepas tombol/pointer, keluar jarak, `Enabled=false`,
-   LOS hilang, belakang kamera, atau Destroy me-reset hold
-   tanpa `Triggered`. Selesai hold / tekan sesaat = `Triggered`
-   tepat sekali; `event.repeat` diabaikan dan tombol harus
-   dilepas dulu sebelum bisa memicu lagi (anti spam tahan E).
+   LOS hilang, belakang kamera, Destroy, atau perubahan field
+   kualifikasi dari snapshot aktivasi yang diterima me-reset
+   hold tanpa `Triggered` (perubahan kualifikasi juga
+   menuntut press baru). Frame pertama sesudah aktivasi
+   di-clamp ke irisan sejak aktivasi sampai timestamp batas
+   frame itu (loop7). Selesai hold / tekan
+   sesaat = `Triggered` tepat sekali dengan snapshot aktivasi
+   diteruskan ke dispatch dan fingerprint-nya dicek ulang
+   otoritas tepat sebelum emit (loop7); `event.repeat`
+   diabaikan dan tombol harus dilepas dulu sebelum bisa
+   memicu lagi (anti spam tahan E).
 4. **MoveTo = niat Luau, simulasi host**: `Humanoid:MoveTo(point
    [, part])` di bootstrap hanya memvalidasi (Vector3 finite,
    root part ada) dan mengantre request (satu per Humanoid;
@@ -103,6 +139,18 @@ kamera tersembunyi, orphan DOM 0.
 
 ## Konsekuensi / keterbatasan jujur
 
+- Posisi jangkar adalah field kualifikasi snapshot aktivasi:
+  prompt di part yang bergerak >1e-6 stud di tengah hold
+  me-reset konservatif dan menuntut press baru (loop6);
+  paritas prompt bergerak dengan Studio belum diverifikasi.
+- Cek fingerprint + emit `Triggered` atomik per konteks,
+  bukan antar dua konteks bundle (loop7): perubahan sebelum
+  cek server = nol `Triggered`/`TriggerEnded` kedua
+  konteks; perubahan salinan client sesudah server meng-emit
+  tapi sebelum cek client = `Triggered`+`TriggerEnded`
+  server saja, client nol. `TriggerEnded` tetap dikirim ke
+  konteks yang `Triggered`-nya terkirim walau konfigurasi
+  berubah sesudahnya.
 - NPC adalah proxy AABB 2x5x2 seperti avatar player; tidak ada
   animasi, pathfinding (garis lurus saja, sesuai cut list),
   lompat otomatis, atau `MoveTo` naik tangga/slope — terblokir
@@ -140,3 +188,13 @@ kamera tersembunyi, orphan DOM 0.
   `t10-prompt-triggered-chromium.png` sesudah E nyata via CDP
   (Skor 10, triggers=1, NPC MoveToFinished true + patroli lagi,
   telemetry=0), diinspeksi visual.
+- Loop7 (Dot PR85): tes timing jam proyeksi terpisah
+  (aktivasi 97, batas frame 100/132, evaluasi 130/133,
+  kredit total 35 ms <= elapsed, prompt 50 ms belum
+  trigger) + regresi deterministik snapshot ditahan/update
+  normal HoldDuration bundle+runtime = nol
+  Triggered/TriggerEnded, kontrol positif, batas
+  non-atomik server-saja. `test/prompt-npc.test.ts` 31 tes,
+  `test/input-context.test.ts` 33 tes; full suite lokal
+  49 file 1024 passed, 0 skipped; build produksi lulus.
+  Paritas Studio PC belum diverifikasi.

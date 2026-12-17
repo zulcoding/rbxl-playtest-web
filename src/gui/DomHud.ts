@@ -49,7 +49,11 @@ export interface DomHudOptions {
    * up/click tanpa dobel Down/Up dari klik keyboard. */
   onGuiPointer?: (
     instanceId: string,
-    phase: 'enter' | 'leave' | 'down' | 'up' | 'click',
+    phase: 'enter' | 'leave' | 'down' | 'up' | 'click' | 'cancel',
+    inputTypeName?: string,
+    x?: number,
+    y?: number,
+    pointerId?: number,
   ) => void;
   /** TextBox editable (ADR-0054). */
   onTextBox?: (
@@ -613,7 +617,8 @@ export class DomHud {
     reportedCanvas: Array<[number, number]>;
     reportedTexts: string[];
     reportedScrollCount: number; reportedTextCount: number;
-    pointerDown: boolean; preserveFocus: boolean;
+    pointerDown: boolean; pointerIds: Set<number>;
+    preserveFocus: boolean;
     preservedValue: string;
     expectedEcho: [number, number] | null;
     preservedOldText: string; preservePending: boolean;
@@ -646,6 +651,7 @@ export class DomHud {
         focused: false, enterBlur: false, focusSeq: 0,
         authoredCanvas: null, reportedCanvas: [], reportedTexts: [],
         reportedScrollCount: 0, reportedTextCount: 0, pointerDown: false,
+        pointerIds: new Set(),
         preserveFocus: false, preservedValue: '', expectedEcho: null,
         preservedOldText: '', preservePending: false,
         viewportKey: '', lastReportedText: '',
@@ -1454,10 +1460,17 @@ export class DomHud {
       const el = document.createElement(desiredTag);
       const state = this.stateFor(node.id);
       const pointer = (
-        phase: 'enter' | 'leave' | 'down' | 'up' | 'click',
+        phase: 'enter' | 'leave' | 'down' | 'up' | 'click'
+          | 'cancel',
+        event?: PointerEvent,
       ) => {
         this.stats.pointerEvents++;
-        this.options.onGuiPointer?.(node.id, phase);
+        this.options.onGuiPointer?.(
+          node.id, phase,
+          event?.pointerType === 'touch' || event?.pointerType === 'pen'
+            ? 'Touch' : 'MouseButton1',
+          event?.clientX ?? 0, event?.clientY ?? 0,
+          event?.pointerId ?? 0);
       };
       if (BUTTONS.has(node.className)) {
         (el as HTMLButtonElement).type = 'button';
@@ -1474,49 +1487,83 @@ export class DomHud {
           } else {
             state.pointerSeq = false;
             state.pointerDown = false;
+            // Klik keyboard tidak mengubah ownership pointer.
             this.options.onButtonClick(node.id);
           }
         });
       }
       if (GUI_OBJECTS.has(node.className)) {
-        el.addEventListener('pointerenter', () => {
+        el.addEventListener('pointerenter', (event) => {
           state.hover = true;
           this.restyle(node.id);
-          if (this.isInteractive(record?.node ?? node)) pointer('enter');
+          if (this.isInteractive(record?.node ?? node)) pointer('enter', event as PointerEvent);
         });
-        el.addEventListener('pointerleave', () => {
+        el.addEventListener('pointerleave', (event) => {
           state.hover = false;
           state.pressed = false;
           // Urutan pointer batal (drag keluar): klik keyboard
           // berikutnya wajib urutan penuh lagi.
           state.pointerSeq = false;
           this.restyle(node.id);
-          if (this.isInteractive(record?.node ?? node)) pointer('leave');
+          if (this.isInteractive(record?.node ?? node)) pointer('leave', event as PointerEvent);
         });
-        el.addEventListener('pointercancel', () => {
-          state.pressed = false;
+        el.addEventListener('pointercancel', (event) => {
+          // Ownership per pointerId: dua jari satu tombol
+          // masing-masing dapat terminalnya (Sol P2).
+          const wasDown = state.pointerIds.delete(
+            (event as PointerEvent).pointerId);
+          state.pressed = state.pointerIds.size > 0;
           state.pointerSeq = false;
-          state.pointerDown = false;
+          state.pointerDown = state.pointerIds.size > 0;
           this.restyle(node.id);
+          // Cancel tombol ContextAction/GUI held (ADR-0055):
+          // tanpa ini Begin tanpa End/Cancel.
+          if (wasDown) {
+            pointer('cancel', event as PointerEvent);
+          }
         });
         el.addEventListener('pointerdown', (event) => {
           if ((event as PointerEvent).button !== undefined &&
               (event as PointerEvent).button !== 0) return;
           event.stopPropagation();
+          if (state.pointerIds.has(
+            (event as PointerEvent).pointerId)) return;
           state.pressed = true;
-          state.pointerDown = true;
           this.restyle(node.id);
-          if (BUTTONS.has(node.className)) pointer('down');
+          // Capture: up/cancel selalu sampai elemen ini walau
+          // pointer keluar, jadi held GUI/CAS tidak macet.
+          try {
+            el.setPointerCapture?.(
+              (event as PointerEvent).pointerId);
+          } catch { /* pointer sudah lepas */ }
+          if (BUTTONS.has(node.className)
+            || this.isInteractive(record?.node ?? node)) {
+            // Catat hanya down yang benar-benar diteruskan:
+            // terminal mengikuti catatan ini, bukan
+            // isInteractive saat release (Sol P2).
+            state.pointerIds.add((event as PointerEvent).pointerId);
+            state.pointerDown = true;
+            pointer('down', event as PointerEvent);
+          }
         });
         el.addEventListener('pointerup', (event) => {
-          if ((event as PointerEvent).button !== undefined &&
+          // Chord mouse: pointerup terakhir bisa button=2;
+          // ownership pointerId dicek sebelum filter button
+          // supaya terminal tetap terkirim (Sol P2).
+          const wasDown = state.pointerIds.delete(
+            (event as PointerEvent).pointerId);
+          if (!wasDown && (event as PointerEvent).button !== undefined &&
               (event as PointerEvent).button !== 0) return;
           event.stopPropagation();
-          state.pressed = false;
-          if (state.pointerDown) state.pointerSeq = true;
-          state.pointerDown = false;
+          state.pressed = state.pointerIds.size > 0;
+          if (wasDown && state.pointerIds.size === 0) {
+            state.pointerSeq = true;
+          }
+          state.pointerDown = state.pointerIds.size > 0;
           this.restyle(node.id);
-          if (BUTTONS.has(node.className)) pointer('up');
+          if (wasDown) {
+            pointer('up', event as PointerEvent);
+          }
         });
       }
       if (node.className === 'ScrollingFrame') {

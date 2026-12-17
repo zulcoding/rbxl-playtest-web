@@ -69,6 +69,65 @@ export interface ScriptError {
   message: string;
 }
 
+/** Satu input fisik host -> Luau (slice18 ADR-0055). */
+export interface UserInputPayload {
+  phase: 'InputBegan' | 'InputEnded' | 'InputChanged'
+    | 'InputCancelled';
+  /** Enum.KeyCode name, '' bila bukan tombol bernama. */
+  key: string;
+  /** Enum.UserInputType name. */
+  type: string;
+  x?: number;
+  y?: number;
+  z?: number;
+  dx?: number;
+  dy?: number;
+  dz?: number;
+  /** Input sudah ditelan GUI/host (gameProcessedEvent). */
+  processed?: boolean;
+  /** Identitas sentuhan multi-touch (deterministik per pointer). */
+  touchId?: string | number;
+}
+export interface UserInputResult {
+  sunk: boolean;
+  gameProcessed: boolean;
+}
+/** Snapshot dirty input host: cursor/capture + binding CAS. */
+export interface InputSnapshot {
+  seq: number;
+  mouseBehavior: string;
+  mouseIcon: string;
+  mouseIconEnabled: boolean;
+  overrideMouseIconBehavior: string;
+  mouseDeltaSensitivity: number;
+  preferredInput: string;
+  lastInputType: string;
+  actions: Array<{
+    name: string;
+    priority: number;
+    seq: number;
+    createTouchButton: boolean;
+    title: string;
+    description: string;
+    image: string;
+    position?: [number, number, number, number];
+    inputTypes: string[];
+    buttonId?: string;
+  }>;
+  held: string[];
+  gamepads: string[];
+}
+export interface InputCapabilities {
+  TouchEnabled?: boolean;
+  KeyboardEnabled?: boolean;
+  MouseEnabled?: boolean;
+  GamepadEnabled?: boolean;
+  AccelerometerEnabled?: boolean;
+  GyroscopeEnabled?: boolean;
+  VREnabled?: boolean;
+  OnScreenKeyboardVisible?: boolean;
+}
+
 /** Pesan Remote dari satu konteks ke konteks lain (T08). */
 export interface RemoteMessage {
   from: ContextName;
@@ -522,18 +581,90 @@ export function promptRuntimeOwner(id: string): ContextName | null {
 }
 
 /**
+ * Dua entry prompt sepakat soal field yang menentukan
+ * aktivasi (Dot PR85 loop5 P2-1): izin server (Enabled/ada di
+ * Workspace) saja tidak cukup — perubahan relevan pada salinan
+ * client (mis. callback CAS Begin mengganti KeyboardKeyCode
+ * E->F, disable, pindah parent, ubah durasi/jarak/LOS) membuat
+ * pin basi. Audit field kualifikasi (loop6 P2-2): Enabled,
+ * KeyboardKeyCode, HoldDuration, MaxActivationDistance,
+ * RequiresLineOfSight, ClickablePrompt, Exclusivity, parent,
+ * dan posisi jangkar — semuanya menentukan apakah/bagaimana
+ * aktivasi yang diterima boleh selesai. Nama/teks tampilan/
+ * uiOffset/instancePath tidak menentukan aktivasi; owner
+ * berbeda antar salinan bundle menurut desain (id yang sama
+ * sudah mengikat identitasnya). Fungsi yang sama menilai
+ * salinan server vs client, entry terkini vs snapshot
+ * aktivasi yang diterima di overlay, dan dispatch vs
+ * snapshot itu, supaya daftar fieldnya tidak drift.
+ */
+export function promptActivationAgree(
+  a: PromptEntry,
+  b: PromptEntry,
+): boolean {
+  return a.enabled === b.enabled
+    && a.keyboardKeyCode === b.keyboardKeyCode
+    && a.holdDuration === b.holdDuration
+    && a.maxActivationDistance === b.maxActivationDistance
+    && a.requiresLineOfSight === b.requiresLineOfSight
+    && a.clickablePrompt === b.clickablePrompt
+    && a.exclusivity === b.exclusivity
+    && a.parentId === b.parentId
+    && a.position.every((v, i) => Math.abs(v - b.position[i]!) <= 1e-6);
+}
+
+/**
+ * Fingerprint konfigurasi aktivasi yang diterima, untuk
+ * cek ulang otoritas Luau tepat sebelum Triggered di-emit
+ * (Dot PR85 loop7 P2-2). Fieldnya persis field kualifikasi
+ * promptActivationAgree di atas — daftar yang sama dinilai
+ * host antar snapshot dan otoritas saat emit, supaya tidak
+ * drift. Nama/teks/uiOffset/owner/instancePath bukan
+ * kualifikasi dan tidak ikut.
+ */
+function promptActivationFingerprintJson(entry: PromptEntry): string {
+  return JSON.stringify({
+    enabled: entry.enabled,
+    keyboardKeyCode: entry.keyboardKeyCode,
+    holdDuration: entry.holdDuration,
+    maxActivationDistance: entry.maxActivationDistance,
+    requiresLineOfSight: entry.requiresLineOfSight,
+    clickablePrompt: entry.clickablePrompt,
+    exclusivity: entry.exclusivity,
+    parentId: entry.parentId,
+    position: entry.position,
+  });
+}
+
+/**
  * Gabung snapshot prompt server+client (Dot PR#10 B1): server
  * otoritatif untuk prompt bundle — salinan client bundle selalu
  * dibuang, jadi prompt yang server pindahkan ke storage /
  * destroy / disable tidak tetap terpilih dari salinan client
  * yang basi. Prompt runtime client (LocalScript) tetap tampil;
  * prompt runtime server datang dari snapshot server.
+ *
+ * `requireClientAgreement` (revalidasi replay/dispatch sesudah
+ * syncReplication, Dot PR85 loop5 P2-1): prompt bundle hanya
+ * lolos bila salinan client ada DAN sepakat field aktivasi —
+ * sesudah replikasi, divergensi tersisa adalah perubahan lokal
+ * client, jadi pin/dispatch ditolak, bukan ditutup salinan
+ * server. Merge render biasa tidak memakai opsi ini: perubahan
+ * server yang belum tereplikasi tetap tampil dari server (B1).
  */
 export function mergePromptEntries(
   server: readonly PromptEntry[],
   client: readonly PromptEntry[],
+  options: { requireClientAgreement?: boolean } = {},
 ): PromptEntry[] {
-  const merged = [...server];
+  const clientById = options.requireClientAgreement
+    ? new Map(client.map((entry) => [entry.id, entry]))
+    : null;
+  const merged = server.filter((entry) => {
+    if (!clientById || promptRuntimeOwner(entry.id)) return true;
+    const copy = clientById.get(entry.id);
+    return copy !== undefined && promptActivationAgree(entry, copy);
+  });
   for (const entry of client) {
     if (promptRuntimeOwner(entry.id) === 'client') merged.push(entry);
   }
@@ -548,14 +679,58 @@ export function mergePromptEntries(
  * prompt ke storage/destroy/disable di tengah hold = nol
  * Triggered di kedua konteks. TriggerEnded hanya sesudah
  * Triggered yang benar-benar terkirim.
+ *
+ * `accepted` = snapshot aktivasi yang diterima overlay,
+ * dibawa sampai dispatch selesai (Dot PR85 loop6 P2-2):
+ * konfigurasi kualifikasi terkini harus masih sepakat
+ * dengannya — perubahan server yang tereplikasi sehingga
+ * kedua salinan sepakat nilai baru (mis. HoldDuration
+ * 0,2->1 sesudah hold selesai di overlay, sebelum dispatch)
+ * tetap menolak, bukan hanya divergensi antar salinan.
+ * Tanpa `accepted` (dispatch langsung/tes lama) hanya
+ * kesepakatan antar salinan + revalidasi firePrompt yang
+ * dinilai; jalur produksi selalu meneruskannya.
+ *
+ * Snapshot host saja tidak cukup (loop7 P2-2): host bundle
+ * menunggu snapshot client sesudah snapshot server, dan
+ * update server normal di celah itu mengubah HoldDuration
+ * sementara perbandingan memakai entry lama. Karena itu
+ * fingerprint konfigurasi `accepted` diteruskan ke
+ * firePrompt otoritas (server bundle / konteks pemilik
+ * runtime / salinan client), yang mengecek ulang field
+ * kualifikasi terhadap keadaan Luau terkini dalam dispatch
+ * yang sama tepat sebelum meng-emit Triggered — tidak ada
+ * await antara cek dan emit di konteks itu.
+ *
+ * Jaminan persisnya atomik per konteks, BUKAN atomik antar
+ * dua konteks bundle: perubahan sebelum cek server =
+ * nol Triggered/TriggerEnded di kedua konteks; perubahan
+ * salinan client sesudah server meng-emit tapi sebelum cek
+ * client = Triggered+TriggerEnded server saja, client nol
+ * (server yang sudah ter-emit tidak bisa ditarik). Begitu
+ * juga TriggerEnded tetap dikirim ke konteks yang
+ * Triggered-nya terkirim walau konfigurasi berubah
+ * sesudahnya.
  */
 export async function dispatchPromptTrigger(
   contexts: PlaytestContexts,
   instanceId: string,
+  accepted?: PromptEntry,
 ): Promise<boolean> {
+  if (accepted && accepted.id !== instanceId) return false;
   const owner = promptRuntimeOwner(instanceId);
   if (owner) {
-    const ok = await contexts[owner].firePrompt(instanceId);
+    if (accepted) {
+      const current = (await contexts[owner].promptSnapshot())
+        .find((entry) => entry.id === instanceId);
+      if (!current || !promptActivationAgree(current, accepted)) {
+        return false;
+      }
+    }
+    // Fingerprint accepted dicek ulang di konteks pemilik
+    // tepat sebelum emit (loop7 P2-2): snapshot di atas
+    // bisa basi oleh update normal selama await.
+    const ok = await contexts[owner].firePrompt(instanceId, accepted);
     if (ok) {
       await contexts[owner].firePromptPhase(instanceId, 'TriggerEnded');
     }
@@ -565,13 +740,38 @@ export async function dispatchPromptTrigger(
   // prompt yang server kembalikan ke Workspace di antara frame
   // tereplikasi dulu, bukan ditolak dari salinan basi.
   await contexts.syncReplication();
-  const ok = await contexts.server.firePrompt(instanceId);
+  // Divergensi salinan client sesudah replikasi = perubahan
+  // lokal client pada field aktivasi (Dot PR85 loop5 P2-1):
+  // tolak sebelum konteks mana pun di-fire, bukan hanya
+  // mengandalkan izin server. Kesepakatan antar salinan
+  // saja juga tidak cukup bila keduanya sudah berubah dari
+  // snapshot aktivasi yang diterima (loop6 P2-2).
+  const serverEntry = (await contexts.server.promptSnapshot())
+    .find((entry) => entry.id === instanceId);
+  const clientEntry = (await contexts.client.promptSnapshot())
+    .find((entry) => entry.id === instanceId);
+  if (!serverEntry || !clientEntry
+    || !promptActivationAgree(serverEntry, clientEntry)
+    || (accepted
+      && (!promptActivationAgree(serverEntry, accepted)
+        || !promptActivationAgree(clientEntry, accepted)))) {
+    return false;
+  }
+  // Otoritas server mengecek ulang fingerprint accepted
+  // tepat sebelum emit (loop7 P2-2): update server normal
+  // selama host menunggu snapshot client di atas membuat
+  // perbandingan entry lama tidak cukup. Gagal di sini =
+  // nol Triggered/TriggerEnded kedua konteks.
+  const ok = await contexts.server.firePrompt(instanceId, accepted);
   if (!ok) return false;
   // TriggerEnded hanya ke konteks yang Triggered-nya benar-benar
   // terkirim (Dot T10 nonblocking): salinan client yang gagal
-  // revalidasi (mis. prompt client sudah pindah/destroy) tidak
-  // menerima TriggerEnded yatim.
-  const clientOk = await contexts.client.firePrompt(instanceId);
+  // revalidasi (mis. prompt client sudah pindah/destroy, atau
+  // konfigurasinya berubah sesudah server meng-emit — batas
+  // non-atomik antar konteks, loop7) tidak menerima
+  // TriggerEnded yatim. Cek client juga fingerprint accepted
+  // tepat sebelum emit client.
+  const clientOk = await contexts.client.firePrompt(instanceId, accepted);
   await contexts.server.firePromptPhase(instanceId, 'TriggerEnded');
   if (clientOk) {
     await contexts.client.firePromptPhase(instanceId, 'TriggerEnded');
@@ -976,8 +1176,25 @@ export class DataModelContext {
     return ok as boolean;
   }
 
-  async firePrompt(instanceId: string): Promise<boolean> {
-    const [ok] = await this.#dispatch('firePrompt', instanceId);
+  /**
+   * Emit Triggered di konteks ini. Dengan `accepted`,
+   * fingerprint konfigurasi aktivasi yang diterima dicek
+   * ulang di Luau terhadap keadaan terkini dalam dispatch
+   * yang sama tepat sebelum emit (loop7 P2-2) — snapshot
+   * host yang basi oleh update normal selama await tidak
+   * bisa meng-emit aktivasi konfigurasi lama. Tanpa
+   * `accepted` (panggil langsung/tes lama) hanya
+   * revalidasi Enabled/Workspace/jangkar.
+   */
+  async firePrompt(
+    instanceId: string,
+    accepted?: PromptEntry,
+  ): Promise<boolean> {
+    if (accepted && accepted.id !== instanceId) return false;
+    const [ok] = await this.#dispatch(
+      'firePrompt', instanceId,
+      accepted ? promptActivationFingerprintJson(accepted) : '',
+    );
     return ok as boolean;
   }
 
@@ -1061,26 +1278,99 @@ export class DataModelContext {
     return ok as boolean;
   }
 
-  /** Pointer host -> sinyal GuiObject/GuiButton (ADR-0054). */
+  /** Pointer host -> sinyal GuiObject/GuiButton (ADR-0054).
+   * Down/up GuiButton juga UIS processed + tombol CAS (0055). */
   async fireGuiPointer(
     instanceId: string,
-    phase: 'enter' | 'leave' | 'down' | 'up' | 'click',
+    phase: 'enter' | 'leave' | 'down' | 'up' | 'click' | 'cancel',
+    inputTypeName = 'MouseButton1',
+    x = 0,
+    y = 0,
+    pointerId = 0,
   ): Promise<boolean> {
-    const [ok] = await this.#dispatch('fireGuiPointer', instanceId, phase);
+    const [ok] = await this.#dispatch(
+      'fireGuiPointer', instanceId, phase, inputTypeName, x, y,
+      pointerId);
     return ok as boolean;
   }
 
-  /** Input fisik host -> UserInputService client (T11). */
+  /**
+   * Input fisik host -> UserInputService + ContextActionService
+   * client (slice18 ADR-0055). Bentuk payload penuh, atau
+   * bentuk lama (phase, key, type, x, y) untuk pemanggil T11.
+   * Return sunk/gameProcessed: host menahan prompt/avatar
+   * untuk input yang di-Sink aksi prioritas lebih tinggi.
+   */
   async fireUserInput(
-    phase: 'InputBegan' | 'InputEnded' | 'InputChanged',
+    payload: UserInputPayload,
+  ): Promise<UserInputResult>;
+  async fireUserInput(
+    phase: UserInputPayload['phase'],
     keyName: string,
     inputTypeName: string,
     x: number,
     y: number,
+  ): Promise<UserInputResult>;
+  async fireUserInput(
+    payloadOrPhase: UserInputPayload | UserInputPayload['phase'],
+    keyName = '',
+    inputTypeName = 'Keyboard',
+    x = 0,
+    y = 0,
+  ): Promise<UserInputResult> {
+    const payload: UserInputPayload =
+      typeof payloadOrPhase === 'object'
+        ? payloadOrPhase
+        : {
+          phase: payloadOrPhase, key: keyName,
+          type: inputTypeName, x, y,
+        };
+    const [sunk, gameProcessed] = await this.#dispatch(
+      'fireUserInput', JSON.stringify(payload));
+    return {
+      sunk: sunk as boolean,
+      gameProcessed: gameProcessed as boolean,
+    };
+  }
+
+  /** Snapshot dirty input (cursor/capture/binding) host. */
+  async inputSnapshot(): Promise<InputSnapshot> {
+    const [json] = await this.#dispatch('inputSnapshot');
+    return JSON.parse(String(json)) as InputSnapshot;
+  }
+
+  /** Kapabilitas perangkat host -> UIS read-only props. */
+  async setInputCapabilities(
+    capabilities: InputCapabilities,
   ): Promise<boolean> {
     const [ok] = await this.#dispatch(
-      'fireUserInput', phase, keyName, inputTypeName, x, y,
-    );
+      'setInputCapabilities', JSON.stringify(capabilities));
+    return ok as boolean;
+  }
+
+  /**
+   * Suspend input host tanpa blur jendela (konsol
+   * diagnostik buka/tutup): Cancel semua held Luau +
+   * thumbstick ke nol, tanpa sinyal WindowFocus*.
+   * Return jumlah entri held yang di-Cancel.
+   */
+  async cancelAllInput(): Promise<number> {
+    const [count] = await this.#dispatch('cancelAllInput');
+    return count as number;
+  }
+
+  /** Fokus jendela host: blur = Cancel semua input ditahan. */
+  async setWindowFocused(focused: boolean): Promise<boolean> {
+    const [ok] = await this.#dispatch('setWindowFocused', focused);
+    return ok as boolean;
+  }
+
+  /** Gamepad host terhubung/putus (Enum.UserInputType name). */
+  async setGamepadConnected(
+    typeName: string, connected: boolean,
+  ): Promise<boolean> {
+    const [ok] = await this.#dispatch(
+      'setGamepadConnected', typeName, connected);
     return ok as boolean;
   }
 

@@ -1188,6 +1188,44 @@ do
 	end
 end
 
+-- ------------------------------------------------------------ case M
+-- Input slice18 (ADR-0055): UserInputService +
+-- ContextActionService adalah service runtime client tanpa
+-- properti authored; exporter mengenalnya (bukan
+-- unknown-class) dan tidak mengarang properti.
+do
+	local game, workspace = newPlace()
+	addPart(workspace, "Part", "input")
+	for _, className in
+		{ "UserInputService", "ContextActionService" } do
+		local service = roblox.Instance.new(className)
+		service.Name = className
+		service.Parent = game
+	end
+	local ok, bundle, _, stderr = exportPlace(game, "input-context")
+	check(ok, "M: input services diekspor"
+		.. (if ok then "" else " (stderr: " .. tostring(stderr) .. ")"))
+	if ok then
+		local classes, unknown = {}, {}
+		for _, inst in bundle.instances do
+			classes[inst.className] = inst
+		end
+		for _, warning in bundle.warnings or {} do
+			if warning.code == "unknown-class"
+				or warning.code == "unsupported-class" then
+				unknown[warning.instanceId] = true
+			end
+		end
+		local uis = classes.UserInputService
+		local cas = classes.ContextActionService
+		check(uis ~= nil and cas ~= nil
+			and not unknown[uis.id] and not unknown[cas.id],
+			"M: UIS/CAS bukan unknown/unsupported")
+		check(uis.properties == nil and cas.properties == nil,
+			"M: UIS/CAS tanpa properti authored karangan")
+	end
+end
+
 -- Combined fixture for CI shape coverage: id collision + marker
 -- attributes in one bundle (schema + TS validator run in CI).
 if fixturePath ~= nil then

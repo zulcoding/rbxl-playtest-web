@@ -431,6 +431,9 @@ local KNOWN_CLASSES = {
 	StarterPack = true, StarterPlayer = true, StarterCharacterScripts = true,
 	StarterPlayerScripts = true, Players = true, Teams = true, SoundService = true,
 	CollectionService = true, TweenService = true, Folder = true, Model = true,
+	-- Input slice18 (ADR-0055): service runtime client, tanpa
+	-- properti authored yang diekspor.
+	UserInputService = true, ContextActionService = true,
 	RemoteEvent = true, RemoteFunction = true, BindableEvent = true,
 	BindableFunction = true, ModuleScript = true, Configuration = true,
 	Shirt = true, Pants = true, ShirtGraphic = true, BodyColors = true,

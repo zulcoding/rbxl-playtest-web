@@ -7,6 +7,196 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Input ContextAction/UserInput lokal (slice18, ADR-0055):
+  ContextActionService BindAction/BindActionAtPriority/
+  Unbind/UnbindAll/GetBoundActionInfo/GetAllBoundActionInfo/
+  SetTitle/SetDescription/SetImage/SetPosition/GetButton,
+  dispatch deterministik priority desc + tie FIFO, Sink
+  menghentikan aksi bawah + UIS gameProcessed, error aksi
+  = Pass, bind atomik cap 256, Cancel tepat sekali pada
+  unbind/rebind/blur/disconnect, tombol sentuh CAS 64x64
+  di PlayerGui (destroy = unbind). UserInputService enum
+  lengkap Lune (KeyCode gamepad diperbaiki, MouseBehavior/
+  PreferredInput/OverrideMouseIconBehavior), mouse
+  movement/wheel/buttons + MouseDeltaSensitivity,
+  multi-touch + TouchTap, gamepad 1-8 state/stick/connect,
+  TextBox fokus processed tanpa CAS, JumpRequest,
+  LastInputType/PreferredInput, WindowFocused/Released,
+  capture LockCenter/LockCurrentPosition + cursor/icon
+  lokal saja (cloud tidak di-fetch), snapshot dirty seq
+  ke host; Sink menahan prompt/avatar/zoom/drag core.
+  Exporter mengenal UIS/CAS tanpa properti karangan.
+  Loop Dot PR #85 (80/100, 3 P2): held CAS menyimpan
+  instans binding (self-rebind di Begin/Cancel/End +
+  tombol CAS, pengganti tanpa terminal press lama),
+  pagar generasi poll gamepad (invalidate saat blur/
+  visibility/konsol/disconnect, rekonsiliasi ButtonA
+  yang masih ditahan sesudah refocus/reconnect sebagai
+  Begin baru), dan identitas per-penekanan pointer +
+  ownership drag (Sink terlambat tidak membatalkan drag
+  penekanan baru pointerId sama).
+  Loop2 Dot PR #85 (88/100, 2 P2; Sink pointer + docs
+  tertutup): `cancelActionHeld` snapshot baris held +
+  revalidasi keanggotaan sebelum callback (Cancel A yang
+  meng-unbind tombol B yang ditahan tidak lagi deref nil/
+  melewatkan cleanup; rebind di Cancel bertahan,
+  UnbindAll snapshot instans), dan disconnect gamepad
+  hanya mereset pad yang putus (`invalidatePad` rollback
+  poll in-flight ke state terkirim + ack per payload,
+  termasuk ack basi payload ter-dispatch pad bertahan),
+  jadi pad bertahan yang dilepas sebelum poll berikut —
+  atau End antreannya terbuang pagar generasi — tetap
+  menerima End/sumbu-nol tepat sekali tanpa Begin
+  duplikat/Sink macet; gerak avatar dari state terkirim,
+  thumbstick terdefleksi dipasangkan Change ke nol saat
+  disconnect/blur/suspend konsol (`cancelAllInput`).
+  Loop3 fix Dot PR #85 loop2 (88/100, 2 P2 sekelas;
+  repro sebelumnya tertutup): rekonsiliasi penerima
+  Begin CAS sampai stabil sebelum held didaftarkan —
+  Cancel cleanup yang meng-unbind/me-rebind/men-Destroy
+  tombol penerima lain (sudah Begin, belum Begin, rantai
+  tiga penerima, penerima Sink) kini Cancel tepat sekali
+  untuk instans basi dan pengganti tidak ikut press lama,
+  bukan End yatim ke instans ter-unbind; dan pulsa lompat
+  ButtonA Pass dimiliki per pad pemiliknya —
+  `invalidatePad` membuang pulsa pad yang putus saja,
+  blur/konsol membuang semuanya, movement hanya
+  menghormati pulsa poll ini yang pemiliknya masih
+  connected, jadi survivors-only movement sesudah
+  disconnect tidak melompat dari pad putus sedangkan
+  pulsa pad bertahan (termasuk ack basi/replay
+  Begin+End) tetap tepat sekali.
+  Loop4 fix Dot PR #85 (89/100 CHANGES REQUESTED, 1 P2
+  end-to-end; CAS + disconnected-owner pulse tertutup,
+  exact-head CI sebelumnya 1009 passed + 1 skipped):
+  pulsa lompat diskret tidak lagi hidup di snapshot
+  gerak replaceable — `movement()` mengalihkan pulsa
+  per pemilik (`jumpPulses`, level ditahan terpisah di
+  `jump`) ke `JumpPulseLatch` renderer, publish
+  berikutnya (survivors-only disconnect pad lain, poll
+  netral) tidak menimpanya, dan hanya fixed step avatar
+  yang mengonsumsi capture frame itu tepat sekali
+  (frame 0-step/async terbuang tidak mengonsumsi;
+  coalesce semua pulsa tertangkap jadi satu lompat per
+  tick, pulsa pemilik baru sesudah capture menunggu
+  frame berikut, pemilik sama coalesce entri tertangkap).
+  Cancel pemilik disconnect/blur/konsol sebelum tick
+  membuang latch pemilik itu/semuanya, reconnect index
+  sama tidak menghidupkan id lama, held jump tidak
+  berubah. Audit kelas yang sama: satu-satunya one-shot
+  yang menyeberangi snapshot replaceable adalah pulsa
+  ini; Space tap yang lepas sebelum tick/ack CAS Pass
+  ikut di-latch dan prompt tap sebelum ack di-replay
+  berpasangan keyDown+keyUp, sedangkan
+  wheel/pointer/mouse-move adalah event langsung/
+  delta terakumulasi, bukan snapshot.
+  Fix lanjutan Dot PR #85 (88/100 CHANGES REQUESTED,
+  2 P2 independen; latch pulsa loop4 tertutup,
+  exact-head CI sebelumnya 50047949982 hijau 1012
+  passed + 1 skipped, 31 tes input): Space di-gate per
+  press sampai ack CAS press yang sama — level fisik
+  belum ter-ack tidak masuk avatar (capture segar
+  sesudah keydown sebelum ack tidak takeoff, ditahan
+  banyak frame sebelum Sink tetap nol), Pass press
+  yang sama = level disetujui + pulsa coalesce tepat
+  satu lompat (termasuk ack sesudah mendarat dan tap
+  lepas sebelum ack), Sink/processed/cancel blur/
+  konsol/ack gagal = nol, tanpa binding CAS ack Pass
+  jadi lompat default sesudah ack, binding muncul/
+  hilang di tengah press hanya menilai press
+  berikutnya, ketik TextBox processed bukan press
+  avatar; dan target prompt keyboard dipin saat
+  keydown lalu direvalidasi saat ack Pass tanpa
+  fallback prompt lain (tap A lalu B terdekat saat ack
+  = B nol trigger, tanpa prompt saat press lalu B
+  muncul = nol, target destroy/disable/keluar jarak/
+  ganti tombol = nol, identitas pin stabil melewati
+  rebuild overlay, hold dihitung dari ack dan hold
+  lepas sebelum ack nol, prompt tombol Space berbagi
+  gate ack yang sama dengan lompat).
+  Bukti: 33 tes input (2 regresi gate/ack Dot 88) +
+  25 tes prompt (3 regresi pin replay) termasuk
+  benchmark dispatch 200 aksi median ~13 ms
+  (shared-machine), exporter Lune kasus M,
+  `npm run proof:input-context` 10/10 assertion
+  (SwiftShader, bukan GPU asli), full suite lokal 49
+  file: 1018 passed, 0 skipped, 1018 total; build
+  produksi lulus. Paritas Studio PC belum diverifikasi.
+  Loop5 fix Dot PR #85 (88/100, 2 P2): (P2-1) revalidasi
+  replay prompt tidak lagi membuang salinan client bundle
+  begitu saja — jalur bersama `replayPinnedPromptAfterCas`
+  mereplikasi server->client, snapshot server lalu client
+  terakhir, lalu merge `requireClientAgreement`: prompt
+  bundle hanya lolos bila salinan client ada dan sepakat
+  field aktivasi (Enabled/tombol/durasi/jarak/LOS/klik/
+  eksklusivitas/parent/posisi), jadi callback CAS Begin
+  yang mengganti tombol client E->F + Pass membuat pin E
+  basi = nol Triggered walau server tetap E; dispatch
+  Triggered bundle menolak divergensi yang sama sebelum
+  konteks mana pun di-fire. Merge render biasa tetap
+  server-otoritatif (B1). (P2-2) kredit hold interval
+  ack->snapshot dihapus: hold dihitung mulai replay
+  sesudah revalidasi, hanya frame terpantau target
+  terlihat yang mengkredit, frame tengah target hilang
+  me-reset, press hold yang lepas selama snapshot pending
+  tidak trigger. Bukti terpisah: 33 tes input, 27 tes
+  prompt (2 regresi loop5: merge agreement + integrasi
+  dua konteks CAS E->F/disable/storage + kontrol positif;
+  regresi hold frame-tengah di tes pin), full suite lokal
+  49 file: 1020 passed, 0 skipped; build produksi lulus.
+  Paritas Studio PC belum diverifikasi.
+  Loop6 fix Dot PR #85 (88/100, 2 P2): (P2-1) clamp frame
+  pertama hold dipulihkan tanpa kredit ack — frame dt>0
+  pertama sesudah aktivasi (replay/keyboard/pointer) hanya
+  mengkredit irisan interval sejak aktivasi, bukan seluruh
+  dt sejak render sebelumnya, jadi replay di ujung interval
+  100 ms tidak menyelesaikan prompt 50 ms pada frame
+  berikutnya; update refresh dt=0 tidak menghabiskan clamp,
+  interval frame sesudahnya mengkredit dt penuh. (P2-2)
+  snapshot aktivasi yang diterima dibawa sampai selesai:
+  field kualifikasi (Enabled/tombol/durasi/jarak/LOS/klik/
+  eksklusivitas/parent/posisi) yang berubah di tengah hold
+  me-reset hold + menuntut press baru, termasuk perubahan
+  server HoldDuration 0,2->1 yang tereplikasi sehingga
+  kedua salinan sepakat nilai baru; snapshot yang sama
+  diteruskan overlay ke dispatch, yang menolak konfigurasi
+  terkini yang berbeda darinya (bundle + runtime) walau
+  antar salinan sepakat. Nama/teks/uiOffset bukan field
+  kualifikasi. Bukti terpisah: 33 tes input, 30 tes prompt
+  (3 regresi loop6: snapshot lambat ujung interval 100 ms,
+  audit field kualifikasi, integrasi dua konteks perubahan
+  konvergen tengah hold + dispatch snapshot basi + kontrol
+  positif tak berubah + runtime), full suite lokal 49 file:
+  1023 passed, 0 skipped; build produksi lulus. Paritas
+  Studio PC belum diverifikasi; jangkar prompt yang bergerak
+  >1e-6 stud di tengah hold me-reset konservatif.
+  Loop7 fix Dot PR #85 (88/100, 2 P2): (P2-1) ujung clamp
+  frame pertama hold adalah timestamp batas frame yang sama
+  dengan yang menghasilkan dt, bukan jam sesudah proyeksi —
+  aktivasi 97, batas frame 100, proyeksi selesai 130 kini
+  mengkredit 3 ms (bukan 33 ms), frame berikutnya batas 132
+  total 35 ms <= elapsed sejak aktivasi, prompt 50 ms tidak
+  selesai pada elapsed nyata 36 ms; kredit antar frame tidak
+  tumpang tindih. (P2-2) fingerprint konfigurasi aktivasi
+  yang diterima dibawa ke otoritas dan dicek ulang di Luau
+  dalam dispatch yang sama tepat sebelum Triggered di-emit
+  (server bundle, pemilik runtime, salinan client), jadi
+  update normal yang mengubah HoldDuration selama host
+  menunggu snapshot konteks lain tidak meng-emit aktivasi
+  konfigurasi lama dari perbandingan entry basi. Jaminan
+  persis: atomik per konteks, bukan antar dua konteks
+  bundle — perubahan sebelum cek server = nol
+  Triggered/TriggerEnded kedua konteks; perubahan salinan
+  client sesudah server meng-emit tapi sebelum cek client =
+  Triggered+TriggerEnded server saja, client nol. Bukti
+  terpisah: 33 tes input, 31 tes prompt (tes timing loop6
+  diperluas jam proyeksi terpisah 130/133 vs batas frame
+  100/132; 1 regresi loop7 deterministik: respons snapshot
+  ditahan sementara update normal mengubah HoldDuration
+  bundle + runtime = nol Triggered/TriggerEnded, kontrol
+  positif tak berubah, batas non-atomik server-saja), full
+  suite lokal 49 file: 1024 passed, 0 skipped; build
+  produksi lulus. Paritas Studio PC belum diverifikasi.
 - GUI advanced lokal (slice17, ADR-0054): layout mirror
   Luau=DomHud (flow hanya GuiObject Visible, UIPadding ikut
   AutomaticSize/canvas, UIGrid fit, UIList Wraps +
@@ -127,7 +317,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   termasuk end-to-end Luau dan round-trip Rojo+Lune, exporter
   Lune kasus I, `npm run proof:sound-local` 6/6 assertion
   (SwiftShader median 1,3 FPS, bukan GPU asli), full suite
-  45 file / 917 tes PASS.
+  45 file / 918 tes PASS.
 - MeshPart + SpecialMesh FileMesh lokal (slice13, ADR-0050):
   registry mesh renderer untuk MeshPart authored/runtime dan
   SpecialMesh/BlockMesh/CylinderMesh (FileMesh OBJ/glTF lokal
@@ -159,7 +349,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Attachment/efek, dan save-back sequence Rojo. Texture bawaan
   memakai sprite prosedural, texture kustom tanpa aset lokal dan
   flipbook menjadi fallback ber-warning; Fire/Smoke/Sparkles tetap
-  tidak dirender. Bukti: 16 tes baru termasuk end-to-end Luau,
+  tidak dirender. Bukti: 18 tes baru termasuk end-to-end Luau,
   exporter Lune kasus G, round-trip Rojo+Lune, dan
   `npm run proof:particles-beams` 7/7 assertion piksel
   (SwiftShader, bukan GPU asli).
@@ -254,7 +444,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tetap mempertahankan riwayat sebagai segmen panjang; kalah
   cap ribbon juga bukan gap binding. Rekonsiliasi berjalan di
   dirty sync dan langkah simulasi. Regresi: 1 tes baru di
-  `test/particles-beams.test.ts` (16 tes; vertex + `drawRange`
+  `test/particles-beams.test.ts` (18 tes; vertex + `drawRange`
   sesudah reattach/gerak baru untuk Ref hilang, ganti endpoint,
   disable, Trail keluar Workspace, attachment pindah part,
   `PrimaryPart` storage, dan ganti `PrimaryPart`, plus teleport
@@ -1446,7 +1636,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tanpa Touched basi), sinyal Touched/Triggered host-fired.
   Demo SpikeGame satu bundle renderer+bridge: prompt otomatis ->
   skor 10 label client + CoinPad tween naik/hijau, screenshot
-  Chromium. 117/117 tests.
+  Chromium. 117/118 tests.
 
 ### Added
 
