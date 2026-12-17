@@ -7652,31 +7652,63 @@ do
 		-- held.actions menyimpan instans binding, bukan nama:
 		-- binding pengganti nama sama tidak pernah menerima
 		-- terminal press lama (Dot PR85 P2).
+		-- Snapshot baris held + revalidasi keanggotaan sebelum
+		-- tiap callback (Dot PR85 loop2 P2): handler Cancel
+		-- boleh meng-unbind/rebind aksi lain yang barisnya
+		-- belum dikunjungi (mis. tahan tombol B lalu A,
+		-- unbind A, Cancel A meng-unbind B) — iterasi array
+		-- live lama men-deref nil dan melewatkan cleanup
+		-- tombol A. Baris yang terminalnya sudah terkirim
+		-- jalur bersarang dilewati; binding/tombol pengganti
+		-- yang dibuat di dalam Cancel tidak masuk snapshot
+		-- dan bertahan.
+		local targets = {}
 		for hi = #inputState.held, 1, -1 do
 			local held = inputState.held[hi]
+			for _, heldAction in held.actions do
+				if heldAction == action then
+					table.insert(targets, held)
+					break
+				end
+			end
+		end
+		for _, held in targets do
+			local present = false
 			for i, heldAction in held.actions do
 				if heldAction == action then
 					table.remove(held.actions, i)
-					-- Entri fisik tombol CAS dibersihkan sebelum
-					-- callback Cancel: rebind nama sama tidak
-					-- tertahan duplikat/End yatim (Sol P2).
-					local isButton = held.buttonAction == action
-					if isButton then
-						inputState.heldByKey[held.key] = nil
-						table.remove(inputState.held, hi)
-					end
-					local obj = makeInputObject("Cancel",
-						held.keyName, held.typeName,
-						held.x, held.y, held.z, 0, 0, 0)
-					callAction(action, "Cancel", obj)
-					if isButton then
-						-- Pasangkan UIS InputBegan tombol
-						-- yang sudah ter-fire saat down.
-						fireSignal(
-							serviceRecords.UserInputService,
-							"InputEnded", obj, true)
-					end
+					present = true
 					break
+				end
+			end
+			if present then
+				-- Entri fisik tombol CAS dibersihkan sebelum
+				-- callback Cancel: rebind nama sama tidak
+				-- tertahan duplikat/End yatim (Sol P2).
+				-- Hapus by identity, bukan index snapshot:
+				-- callback sebelumnya bisa menggeser array.
+				local isButton = held.buttonAction == action
+				if isButton then
+					if inputState.heldByKey[held.key] == held then
+						inputState.heldByKey[held.key] = nil
+					end
+					for i, entry in inputState.held do
+						if entry == held then
+							table.remove(inputState.held, i)
+							break
+						end
+					end
+				end
+				local obj = makeInputObject("Cancel",
+					held.keyName, held.typeName,
+					held.x, held.y, held.z, 0, 0, 0)
+				callAction(action, "Cancel", obj)
+				if isButton then
+					-- Pasangkan UIS InputBegan tombol
+					-- yang sudah ter-fire saat down.
+					fireSignal(
+						serviceRecords.UserInputService,
+						"InputEnded", obj, true)
 				end
 			end
 		end
@@ -7818,12 +7850,22 @@ do
 	end
 
 	function inputApi.unbindAll()
-		local names = {}
-		for name in inputState.actions do
-			table.insert(names, name)
+		-- Snapshot instans, bukan nama saja (Dot PR85 loop2):
+		-- handler Cancel yang me-rebind nama yang belum
+		-- dikunjungi memasang instans baru yang harus
+		-- bertahan; hanya instans snapshot yang dilepas.
+		local snapshot = {}
+		for name, action in inputState.actions do
+			table.insert(snapshot, { name = name, action = action })
 		end
-		table.sort(names)
-		for _, name in names do inputApi.unbind(name) end
+		table.sort(snapshot, function(a, b)
+			return a.name < b.name
+		end)
+		for _, entry in snapshot do
+			if inputState.actions[entry.name] == entry.action then
+				inputApi.unbind(entry.name)
+			end
+		end
 		return nil
 	end
 
@@ -8317,6 +8359,48 @@ do
 		return sunk, gameProcessed
 	end
 
+	-- Sumbu thumbstick terdefleksi tidak punya entri held
+	-- (Change kontinu), jadi Cancel tombol saja meninggalkan
+	-- GetGamepadState basi bila stick dilepas saat blur/
+	-- disconnect. Pasangkan Change ke nol tepat sekali per
+	-- sumbu terdefleksi (snapshot urut deterministik;
+	-- callback boleh unbind/rebind di tengahnya).
+	local function zeroGamepadAxes(onlyType)
+		local targets = {}
+		for typeName, pad in inputState.gamepads do
+			if pad.connected
+				and (onlyType == nil or typeName == onlyType) then
+				for keyName, axis in pad.axes do
+					if axis.x ~= 0 or axis.y ~= 0 then
+						table.insert(targets, {
+							typeName = typeName,
+							keyName = keyName,
+						})
+					end
+				end
+			end
+		end
+		table.sort(targets, function(a, b)
+			if a.typeName ~= b.typeName then
+				return a.typeName < b.typeName
+			end
+			return a.keyName < b.keyName
+		end)
+		for _, target in targets do
+			local pad = inputState.gamepads[target.typeName]
+			local axis = pad ~= nil and pad.axes[target.keyName]
+				or nil
+			-- Sumbu yang sudah dinolkan jalur bersarang
+			-- tidak di-Change kedua kali.
+			if axis ~= nil and (axis.x ~= 0 or axis.y ~= 0) then
+				inputApi.dispatch({
+					phase = "InputChanged",
+					key = target.keyName, type = target.typeName,
+					x = 0, y = 0, dx = -axis.x, dy = -axis.y,
+				})
+			end
+		end
+	end
 	function inputApi.cancelAll()
 		local heldList = table.clone(inputState.held)
 		for _, held in heldList do
@@ -8335,6 +8419,7 @@ do
 			})
 			end
 		end
+		zeroGamepadAxes(nil)
 		return #heldList
 	end
 	function inputApi.setWindowFocused(focused)
@@ -8384,6 +8469,9 @@ do
 					})
 				end
 			end
+			-- Hanya pad ini: sumbu pad lain yang bertahan
+			-- tidak disentuh (Dot PR85 loop2 P2).
+			zeroGamepadAxes(typeName)
 			pad.connected = false
 			pad.buttons, pad.axes = {}, {}
 			local anyConnected = false
@@ -11650,6 +11738,10 @@ return function(action, ...)
 		local payloadJson = ...
 		if type(payloadJson) ~= "string" then return false end
 		return inputApi.setCapabilities(jsonDecode(payloadJson))
+	elseif action == "cancelAllInput" then
+		-- Suspend host tanpa blur jendela (konsol diagnostik):
+		-- Cancel semua held + sumbu nol, tanpa sinyal fokus.
+		return inputApi.cancelAll()
 	elseif action == "setWindowFocused" then
 		local focused = ...
 		return inputApi.setWindowFocused(focused == true)

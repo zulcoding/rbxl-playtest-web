@@ -384,6 +384,8 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       ['pad', 'Change', 'Thumbstick1', 0.5, -0.25],
       ['state', 'ButtonA:Begin,Thumbstick1:Change', true, true],
       ['pad', 'Cancel', 'ButtonA', 0, 0],
+      // Sumbu terdefleksi dipasangkan Change ke nol.
+      ['pad', 'Change', 'Thumbstick1', 0, 0],
       ['disconnected', 'Gamepad1', false],
       ['after', false, 0, 0],
     ]);
@@ -907,6 +909,453 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       ['jump-new', 'End'], ['uis-ended', 'End', true],
     ]);
   });
+
+  it('Cancel bersarang: unbind A meng-unbind B yang ditahan (Dot PR85 loop2)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local UIS = game:GetService("UserInputService")
+      UIS.InputEnded:Connect(function(input, processed)
+        record("uis-ended", input.UserInputState.Name, processed)
+      end)
+      CAS:BindAction("Bee", function(_, state)
+        record("bee", state.Name)
+        return Enum.ContextActionResult.Pass
+      end, true, Enum.KeyCode.B)
+      CAS:BindAction("Aye", function(_, state)
+        record("aye", state.Name)
+        if state == Enum.UserInputState.Cancel then
+          CAS:UnbindAction("Bee")
+        end
+        return Enum.ContextActionResult.Pass
+      end, true, Enum.KeyCode.A)
+    `, 'input');
+    const findButton = async (name: string) => {
+      const snapshot = await ctx.client.guiSnapshot();
+      const walk = (
+        nodes: typeof snapshot.screen,
+      ): typeof snapshot.screen[number] | undefined => {
+        for (const node of nodes) {
+          if (node.name === name
+            && node.className === 'ImageButton') return node;
+          const inner = walk(node.children);
+          if (inner) return inner;
+        }
+        return undefined;
+      };
+      return walk(snapshot.screen);
+    };
+    const bee = (await findButton('Bee'))!;
+    const aye = (await findButton('Aye'))!;
+    // Tahan B dulu, lalu A: held = [B, A]. Unbind A; handler
+    // Cancel A meng-unbind B (baris held belum dikunjungi
+    // loop luar) — tidak boleh deref nil / skip cleanup.
+    await ctx.client.fireGuiPointer(bee.id, 'down', 'Touch', 40, 500, 1);
+    await ctx.client.fireGuiPointer(aye.id, 'down', 'Touch', 120, 500, 2);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      CAS:UnbindAction("Aye")
+      record("after", CAS:GetBoundActionInfo("Aye"),
+        CAS:GetBoundActionInfo("Bee"), CAS:GetButton("Aye"),
+        CAS:GetButton("Bee"), CAS:UnbindAction("Aye"),
+        CAS:UnbindAction("Bee"))
+    `, 'input');
+    expect(await findButton('Aye')).toBeUndefined();
+    expect(await findButton('Bee')).toBeUndefined();
+    // Release fisik sesudahnya = no-op, tanpa terminal kedua.
+    await ctx.client.fireGuiPointer(aye.id, 'up', 'Touch', 120, 500, 2);
+    await ctx.client.fireGuiPointer(bee.id, 'up', 'Touch', 40, 500, 1);
+    expect(records).toEqual([
+      ['bee', 'Begin'], ['aye', 'Begin'],
+      ['aye', 'Cancel'], ['bee', 'Cancel'],
+      ['uis-ended', 'Cancel', true],
+      ['uis-ended', 'Cancel', true],
+      ['after', null, null, null, null, false, false],
+    ]);
+    expect(ctx.client.scriptErrors()).toEqual([]);
+    const input = await ctx.client.inputSnapshot();
+    expect(input.actions).toEqual([]);
+    expect(input.held).toEqual([]);
+  });
+
+  it('rebind di Cancel bertahan + UnbindAll snapshot instans (Dot PR85 loop2)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local function pass() return Enum.ContextActionResult.Pass end
+      CAS:BindAction("Second", function(_, state)
+        record("second", state.Name)
+        return pass()
+      end, true, Enum.KeyCode.S)
+      CAS:BindAction("First", function(_, state)
+        record("first-old", state.Name)
+        if state == Enum.UserInputState.Cancel then
+          CAS:BindAction("First", function(_, s2)
+            record("first-new", s2.Name)
+            return pass()
+          end, true, Enum.KeyCode.F)
+          CAS:UnbindAction("Second")
+        end
+        return pass()
+      end, true, Enum.KeyCode.F)
+      -- UnbindAll: Cancel Aaa me-rebind Zzz (belum dikunjungi
+      -- urutan nama); instans Zzz baru harus bertahan, Zzz
+      -- lama tepat satu Cancel dari rebind itu.
+      CAS:BindAction("Aaa", function(_, state)
+        record("aaa", state.Name)
+        if state == Enum.UserInputState.Cancel then
+          CAS:BindAction("Zzz", function(_, s2)
+            record("zzz-new", s2.Name)
+            return pass()
+          end, false, Enum.KeyCode.Z)
+        end
+        return pass()
+      end, false, Enum.KeyCode.E)
+      CAS:BindAction("Zzz", function(_, state)
+        record("zzz-old", state.Name)
+        return pass()
+      end, false, Enum.KeyCode.Z)
+    `, 'input');
+    const findButton = async (name: string) => {
+      const snapshot = await ctx.client.guiSnapshot();
+      const walk = (
+        nodes: typeof snapshot.screen,
+      ): typeof snapshot.screen[number] | undefined => {
+        for (const node of nodes) {
+          if (node.name === name
+            && node.className === 'ImageButton') return node;
+          const inner = walk(node.children);
+          if (inner) return inner;
+        }
+        return undefined;
+      };
+      return walk(snapshot.screen);
+    };
+    const second = (await findButton('Second'))!;
+    const firstOld = (await findButton('First'))!;
+    await ctx.client.fireGuiPointer(
+      second.id, 'down', 'Touch', 40, 500, 1);
+    await ctx.client.fireGuiPointer(
+      firstOld.id, 'down', 'Touch', 120, 500, 2);
+    await ctx.client.run(
+      'game:GetService("ContextActionService"):UnbindAction("First")',
+      'input');
+    const firstNew = (await findButton('First'))!;
+    expect(firstNew.id).not.toBe(firstOld.id);
+    expect(await findButton('Second')).toBeUndefined();
+    await ctx.client.fireGuiPointer(
+      firstNew.id, 'down', 'Touch', 120, 500, 2);
+    await ctx.client.fireGuiPointer(
+      firstNew.id, 'up', 'Touch', 120, 500, 2);
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'E', type: 'Keyboard',
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'Z', type: 'Keyboard',
+    });
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      CAS:UnbindAllActions()
+      record("zzz-bound", CAS:GetBoundActionInfo("Zzz") ~= nil,
+        CAS:GetBoundActionInfo("Aaa"))
+    `, 'input');
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: 'E', type: 'Keyboard',
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: 'Z', type: 'Keyboard',
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'Z', type: 'Keyboard',
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: 'Z', type: 'Keyboard',
+    });
+    expect(records).toEqual([
+      ['second', 'Begin'], ['first-old', 'Begin'],
+      ['first-old', 'Cancel'], ['second', 'Cancel'],
+      ['first-new', 'Begin'], ['first-new', 'End'],
+      ['aaa', 'Begin'], ['zzz-old', 'Begin'],
+      ['aaa', 'Cancel'], ['zzz-old', 'Cancel'],
+      ['zzz-bound', true, null],
+      ['zzz-new', 'Begin'], ['zzz-new', 'End'],
+    ]);
+    expect(ctx.client.scriptErrors()).toEqual([]);
+  });
+
+  it('disconnect pad1: pad2 ditahan lalu lepas tetap End tepat sekali (Dot PR85 loop2)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local sinkOnce = true
+      CAS:BindAction("Pad", function(_, state, input)
+        record("pad", state.Name, input.KeyCode.Name,
+          input.UserInputType.Name, input.Position.X,
+          input.Position.Y)
+        if sinkOnce
+          and state == Enum.UserInputState.Begin
+          and input.KeyCode == Enum.KeyCode.ButtonA then
+          sinkOnce = false
+          return Enum.ContextActionResult.Sink
+        end
+        return Enum.ContextActionResult.Pass
+      end, false, Enum.KeyCode.ButtonA, Enum.KeyCode.ButtonB,
+        Enum.KeyCode.Thumbstick1)
+    `, 'input');
+    await ctx.client.setGamepadConnected('Gamepad1', true);
+    await ctx.client.setGamepadConnected('Gamepad2', true);
+    const poll = new GamepadPollState();
+    const pad = (
+      index: number, pressed: number[], axes: number[],
+    ) => ({
+      index, connected: true,
+      buttons: Array.from({ length: 16 }, (_, i) => ({
+        pressed: pressed.includes(i),
+        value: pressed.includes(i) ? 1 : 0,
+      })),
+      axes,
+    });
+    const neutral1 = pad(0, [], [0, 0, 0, 0]);
+    const held2 = pad(1, [0, 1], [1, -1, 0, 0]);
+    const neutral2 = pad(1, [], [0, 0, 0, 0]);
+    const dispatchPoll = async (
+      pads: Array<ReturnType<typeof pad> | null>,
+    ) => {
+      const current = poll.beginPoll(pads);
+      for (const payload of current.payloads) {
+        if (!poll.isCurrent(current.generation)) break;
+        const result = await ctx.client.fireUserInput(payload);
+        if (!poll.recordResult(
+          current.generation, payload, result.sunk)) break;
+      }
+      return current;
+    };
+    // Pad2 ButtonA (Sink sekali) + ButtonB + stick ditahan
+    // dan terkirim ke Luau.
+    const first = await dispatchPoll([neutral1, held2]);
+    expect(first.payloads.map((p) => [p.phase, p.key, p.type]))
+      .toEqual([
+        ['InputBegan', 'ButtonA', 'Gamepad2'],
+        ['InputBegan', 'ButtonB', 'Gamepad2'],
+        ['InputChanged', 'Thumbstick1', 'Gamepad2'],
+      ]);
+    expect(poll.movement(first.generation, [neutral1, held2]))
+      .toEqual({ forward: 1, right: 1, jump: false });
+    // Pad1 disconnect: hanya pad1 yang di-Cancel Luau dan
+    // direset host; pad2 tidak Begin ulang, Sink-nya tidak
+    // hilang (jump tetap tertahan), gerak stick bertahan.
+    poll.invalidatePad(0);
+    await ctx.client.setGamepadConnected('Gamepad1', false);
+    expect(poll.movement(poll.generation, [null, held2]))
+      .toEqual({ forward: 1, right: 1, jump: false });
+    const stillHeld = await dispatchPoll([null, held2]);
+    expect(stillHeld.payloads).toEqual([]);
+    // Pad2 dilepas sebelum poll berikutnya: End ButtonA/B +
+    // stick ke nol wajib sampai tepat sekali.
+    const release = await dispatchPoll([null, neutral2]);
+    expect(release.payloads.map((p) => [p.phase, p.key, p.type]))
+      .toEqual([
+        ['InputEnded', 'ButtonA', 'Gamepad2'],
+        ['InputEnded', 'ButtonB', 'Gamepad2'],
+        ['InputChanged', 'Thumbstick1', 'Gamepad2'],
+      ]);
+    expect(release.payloads[2]).toMatchObject({ x: 0, y: 0 });
+    expect(poll.movement(release.generation, [null, neutral2]))
+      .toEqual({ forward: 0, right: 0, jump: false });
+    expect((await dispatchPoll([null, neutral2])).payloads)
+      .toEqual([]);
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      local state = UIS:GetGamepadState(
+        Enum.UserInputType.Gamepad2)
+      local names = {}
+      for _, input in state do
+        table.insert(names, input.KeyCode.Name .. ":"
+          .. input.UserInputState.Name .. ":"
+          .. input.Position.X .. "," .. input.Position.Y)
+      end
+      record("cleared", UIS:IsKeyDown(Enum.KeyCode.ButtonA),
+        UIS:IsKeyDown(Enum.KeyCode.ButtonB),
+        UIS:IsGamepadButtonDown(Enum.UserInputType.Gamepad2,
+          Enum.KeyCode.ButtonA), table.concat(names, "|"))
+    `, 'input');
+    // Tekan lagi: Begin baru Pass (Sink lama tidak macet).
+    const repress = await dispatchPoll([null, pad(1, [0], [0, 0, 0, 0])]);
+    expect(poll.movement(
+      repress.generation, [null, pad(1, [0], [0, 0, 0, 0])]))
+      .toEqual({ forward: 0, right: 0, jump: true });
+    await dispatchPoll([null, neutral2]);
+
+    // Varian queued End terbuang pagar: poll lepas terhitung
+    // tapi belum ter-dispatch saat pad1 disconnect lagi.
+    await ctx.client.setGamepadConnected('Gamepad1', true);
+    await dispatchPoll([neutral1, held2]);
+    const queued = poll.beginPoll([neutral1, neutral2]);
+    expect(queued.payloads.map((p) => [p.phase, p.key])).toEqual([
+      ['InputEnded', 'ButtonA'], ['InputEnded', 'ButtonB'],
+      ['InputChanged', 'Thumbstick1'],
+    ]);
+    poll.invalidatePad(0);
+    await ctx.client.setGamepadConnected('Gamepad1', false);
+    expect(poll.isCurrent(queued.generation)).toBe(false);
+    const redelivered = await dispatchPoll([null, neutral2]);
+    expect(redelivered.payloads.map((p) => [p.phase, p.key]))
+      .toEqual([
+        ['InputEnded', 'ButtonA'], ['InputEnded', 'ButtonB'],
+        ['InputChanged', 'Thumbstick1'],
+      ]);
+    expect((await dispatchPoll([null, neutral2])).payloads)
+      .toEqual([]);
+    // Varian ack basi (Sol loop2): Begin pad2 sudah
+    // ter-dispatch + terdaftar di Luau, pad1 disconnect
+    // sebelum ack recordResult, pad2 dilepas sebelum poll
+    // berikut — End tetap wajib terkirim tepat sekali.
+    await ctx.client.setGamepadConnected('Gamepad1', true);
+    const staleAck = poll.beginPoll(
+      [neutral1, pad(1, [0], [0, 0, 0, 0])]);
+    expect(staleAck.payloads.map((p) => [p.phase, p.key]))
+      .toEqual([['InputBegan', 'ButtonA']]);
+    const staleResult = await ctx.client.fireUserInput(
+      staleAck.payloads[0]!);
+    poll.invalidatePad(0);
+    await ctx.client.setGamepadConnected('Gamepad1', false);
+    expect(poll.recordResult(
+      staleAck.generation, staleAck.payloads[0]!,
+      staleResult.sunk)).toBe(false);
+    const staleRelease = await dispatchPoll([null, neutral2]);
+    expect(staleRelease.payloads.map((p) => [p.phase, p.key]))
+      .toEqual([['InputEnded', 'ButtonA']]);
+    expect((await dispatchPoll([null, neutral2])).payloads)
+      .toEqual([]);
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      record("stale-cleared", UIS:IsKeyDown(Enum.KeyCode.ButtonA))
+    `, 'input');
+    // End tersampel terbuang pagar lalu tekan lagi sebelum
+    // poll berikut (Sol loop2): pending End + Begin baru
+    // terkirim urut, bukan menyatu press lama.
+    await ctx.client.setGamepadConnected('Gamepad1', true);
+    await dispatchPoll([neutral1, pad(1, [0], [0, 0, 0, 0])]);
+    const queuedEnd = poll.beginPoll([neutral1, neutral2]);
+    expect(queuedEnd.payloads.map((p) => [p.phase, p.key]))
+      .toEqual([['InputEnded', 'ButtonA']]);
+    poll.invalidatePad(0);
+    await ctx.client.setGamepadConnected('Gamepad1', false);
+    const repress2 = await dispatchPoll(
+      [null, pad(1, [0], [0, 0, 0, 0])]);
+    expect(repress2.payloads.map((p) => [p.phase, p.key]))
+      .toEqual([
+        ['InputEnded', 'ButtonA'], ['InputBegan', 'ButtonA'],
+      ]);
+    expect(poll.movement(
+      repress2.generation, [null, pad(1, [0], [0, 0, 0, 0])]))
+      .toEqual({ forward: 0, right: 0, jump: true });
+    await dispatchPoll([null, neutral2]);
+    // Begin antre terbuang pagar lalu dilepas sebelum poll
+    // berikut (Sol loop2): replay Begin+End satu batch
+    // tetap satu pulsa lompat Pass, lalu netral.
+    await ctx.client.setGamepadConnected('Gamepad1', true);
+    const queuedBegin = poll.beginPoll(
+      [neutral1, pad(1, [0], [0, 0, 0, 0])]);
+    expect(queuedBegin.payloads.map((p) => [p.phase, p.key]))
+      .toEqual([['InputBegan', 'ButtonA']]);
+    poll.invalidatePad(0);
+    await ctx.client.setGamepadConnected('Gamepad1', false);
+    const replay = await dispatchPoll([null, neutral2]);
+    expect(replay.payloads.map((p) => [p.phase, p.key]))
+      .toEqual([
+        ['InputBegan', 'ButtonA'], ['InputEnded', 'ButtonA'],
+      ]);
+    expect(poll.movement(replay.generation, [null, neutral2]))
+      .toEqual({ forward: 0, right: 0, jump: true });
+    expect(poll.movement(replay.generation, [null, neutral2]))
+      .toEqual({ forward: 0, right: 0, jump: false });
+    expect(records).toEqual([
+      ['pad', 'Begin', 'ButtonA', 'Gamepad2', 0, 0],
+      ['pad', 'Begin', 'ButtonB', 'Gamepad2', 0, 0],
+      ['pad', 'Change', 'Thumbstick1', 'Gamepad2', 1, 1],
+      ['pad', 'End', 'ButtonA', 'Gamepad2', 0, 0],
+      ['pad', 'End', 'ButtonB', 'Gamepad2', 0, 0],
+      ['pad', 'Change', 'Thumbstick1', 'Gamepad2', 0, 0],
+      ['cleared', false, false, false,
+        'ButtonA:None:0,0|ButtonB:None:0,0'
+        + '|Thumbstick1:None:0,0'],
+      ['pad', 'Begin', 'ButtonA', 'Gamepad2', 0, 0],
+      ['pad', 'End', 'ButtonA', 'Gamepad2', 0, 0],
+      ['pad', 'Begin', 'ButtonA', 'Gamepad2', 0, 0],
+      ['pad', 'Begin', 'ButtonB', 'Gamepad2', 0, 0],
+      ['pad', 'Change', 'Thumbstick1', 'Gamepad2', 1, 1],
+      ['pad', 'End', 'ButtonA', 'Gamepad2', 0, 0],
+      ['pad', 'End', 'ButtonB', 'Gamepad2', 0, 0],
+      ['pad', 'Change', 'Thumbstick1', 'Gamepad2', 0, 0],
+      ['pad', 'Begin', 'ButtonA', 'Gamepad2', 0, 0],
+      ['pad', 'End', 'ButtonA', 'Gamepad2', 0, 0],
+      ['stale-cleared', false],
+      ['pad', 'Begin', 'ButtonA', 'Gamepad2', 0, 0],
+      ['pad', 'End', 'ButtonA', 'Gamepad2', 0, 0],
+      ['pad', 'Begin', 'ButtonA', 'Gamepad2', 0, 0],
+      ['pad', 'End', 'ButtonA', 'Gamepad2', 0, 0],
+      ['pad', 'Begin', 'ButtonA', 'Gamepad2', 0, 0],
+      ['pad', 'End', 'ButtonA', 'Gamepad2', 0, 0],
+    ]);
+    expect(ctx.client.scriptErrors()).toEqual([]);
+  });
+
+  it('suspend/blur: Cancel held + thumbstick nol tepat sekali (Dot PR85 loop2)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local UIS = game:GetService("UserInputService")
+      CAS:BindAction("Pad", function(_, state, input)
+        record("pad", state.Name, input.KeyCode.Name,
+          input.Position.X, input.Position.Y)
+        return Enum.ContextActionResult.Pass
+      end, false, Enum.KeyCode.ButtonA, Enum.KeyCode.Thumbstick1)
+      UIS.WindowFocusReleased:Connect(function()
+        record("focus-released")
+      end)
+    `, 'input');
+    await ctx.client.setGamepadConnected('Gamepad1', true);
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'ButtonA', type: 'Gamepad1', z: 1,
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputChanged', key: 'Thumbstick1', type: 'Gamepad1',
+      x: 0.5, y: 0.25, dx: 0.5, dy: 0.25,
+    });
+    // Suspend konsol (tanpa blur): held Cancel + sumbu nol,
+    // tanpa sinyal fokus. Sapuan kedua no-op.
+    expect(await ctx.client.cancelAllInput()).toBe(1);
+    expect(await ctx.client.cancelAllInput()).toBe(0);
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      local state = UIS:GetGamepadState(
+        Enum.UserInputType.Gamepad1)
+      local names = {}
+      for _, input in state do
+        table.insert(names, input.KeyCode.Name .. ":"
+          .. input.UserInputState.Name)
+      end
+      record("cleared", UIS:IsKeyDown(Enum.KeyCode.ButtonA),
+        table.concat(names, "|"))
+    `, 'input');
+    // Blur sesudahnya: tidak ada Cancel/Change kedua.
+    await ctx.client.setWindowFocused(false);
+    await ctx.client.setWindowFocused(true);
+    expect(records).toEqual([
+      ['pad', 'Begin', 'ButtonA', 0, 0],
+      ['pad', 'Change', 'Thumbstick1', 0.5, 0.25],
+      ['pad', 'Cancel', 'ButtonA', 0, 0],
+      ['pad', 'Change', 'Thumbstick1', 0, 0],
+      ['cleared', false, 'ButtonA:None|Thumbstick1:None'],
+      ['focus-released'],
+    ]);
+    expect(ctx.client.scriptErrors()).toEqual([]);
+  });
 });
 
 describe('slice18 host input murni', () => {
@@ -987,11 +1436,40 @@ describe('slice18 host input murni', () => {
     expect(tracker.movement(pad(true, [1, -1, 0, 0]))).toEqual({
       forward: 1, right: 1, jump: true,
     });
+    // Pad hilang: End tombol + sumbu ke nol.
     expect(tracker.poll([null])).toEqual([
       expect.objectContaining({
         phase: 'InputEnded', key: 'ButtonA',
       }),
+      expect.objectContaining({
+        phase: 'InputChanged', key: 'Thumbstick1', x: 0, y: 0,
+      }),
     ]);
+    // Baseline diff = posisi terkirim terakhir (Sol
+    // loop2): kembali ke nol sub-epsilon tetap di-emit,
+    // drift sub-epsilon bertahap tidak hilang kumulatif.
+    const gradual = new GamepadTracker();
+    const raw = (adjusted: number) => 0.15 + 0.85 * adjusted;
+    const stick = (adjusted: number) => [{
+      index: 0, connected: true,
+      buttons: Array.from({ length: 16 }, () => ({
+        pressed: false, value: 0,
+      })),
+      axes: [adjusted === 0 ? 0 : raw(adjusted), 0, 0, 0],
+    }];
+    expect(gradual.poll(stick(0.0018))[0]?.x)
+      .toBeCloseTo(0.0018, 10);
+    expect(gradual.poll(stick(0.0007))[0]?.x)
+      .toBeCloseTo(0.0007, 10);
+    expect(gradual.poll(stick(0))).toEqual([
+      expect.objectContaining({
+        phase: 'InputChanged', key: 'Thumbstick1', x: 0, y: 0,
+      }),
+    ]);
+    expect(gradual.poll(stick(0.01))[0]?.x).toBeCloseTo(0.01, 10);
+    expect(gradual.poll(stick(0.0092))).toEqual([]);
+    expect(gradual.poll(stick(0.0084))[0]?.x)
+      .toBeCloseTo(0.0084, 10);
   });
 
   it('cursorDecision capture/icon lokal vs cloud', () => {
@@ -1120,10 +1598,10 @@ describe('slice18 host input murni', () => {
       refocus.generation, refocus.payloads[0]!, false)).toBe(true);
     expect(poll.movement(refocus.generation, pad(true)))
       .toEqual({ forward: 0, right: 0, jump: true });
-    // Disconnect: poll kosong tidak menghasilkan End basi
-    // (Luau sudah Cancel), reconnect tombol ditahan =
-    // Begin baru lagi.
-    poll.invalidate();
+    // Disconnect pad ini: poll kosong tidak menghasilkan
+    // End basi (Luau sudah Cancel pad ini), reconnect
+    // tombol ditahan = Begin baru lagi.
+    poll.invalidatePad(0);
     expect(poll.beginPoll([null]).payloads).toEqual([]);
     const reconnect = poll.beginPoll(pad(true));
     expect(reconnect.payloads).toEqual([
@@ -1144,5 +1622,109 @@ describe('slice18 host input murni', () => {
       release.generation, release.payloads[0]!, true);
     expect(poll.movement(release.generation, pad(false)))
       .toEqual({ forward: 0, right: 0, jump: false });
+  });
+
+  it('invalidatePad rollback parsial: terkirim tidak diulang, sisa dihitung ulang (Dot PR85 loop2)', () => {
+    const poll = new GamepadPollState();
+    const pad = (index: number, pressed: number[]) => ({
+      index, connected: true,
+      buttons: Array.from({ length: 16 }, (_, i) => ({
+        pressed: pressed.includes(i),
+        value: pressed.includes(i) ? 1 : 0,
+      })),
+      axes: [0, 0, 0, 0],
+    });
+    const held2 = pad(1, [0, 1]);
+    const neutral2 = pad(1, []);
+    // Poll Begin ButtonA+ButtonB pad2; hanya ButtonA yang
+    // terkirim (recordResult) sebelum pad1 disconnect
+    // meng-invalidate generasi.
+    const queued = poll.beginPoll([pad(0, []), held2]);
+    expect(queued.payloads.map((p) => [p.phase, p.key])).toEqual([
+      ['InputBegan', 'ButtonA'], ['InputBegan', 'ButtonB'],
+    ]);
+    expect(poll.recordResult(
+      queued.generation, queued.payloads[0]!, false)).toBe(true);
+    poll.invalidatePad(0);
+    expect(poll.isCurrent(queued.generation)).toBe(false);
+    // Poll berikut masih ditahan: hanya ButtonB Begin
+    // (ButtonA sudah terkirim, tidak Begin duplikat).
+    const next = poll.beginPoll([null, held2]);
+    expect(next.payloads.map((p) => [p.phase, p.key, p.type]))
+      .toEqual([['InputBegan', 'ButtonB', 'Gamepad2']]);
+    poll.recordResult(next.generation, next.payloads[0]!, false);
+    // Lepas: kedua End tepat sekali, lalu diam.
+    const release = poll.beginPoll([null, neutral2]);
+    expect(release.payloads.map((p) => [p.phase, p.key])).toEqual([
+      ['InputEnded', 'ButtonA'], ['InputEnded', 'ButtonB'],
+    ]);
+    for (const payload of release.payloads) {
+      poll.recordResult(release.generation, payload, false);
+    }
+    expect(poll.beginPoll([null, neutral2]).payloads).toEqual([]);
+    // Queued Begin terbuang pagar penuh juga dihitung ulang.
+    const queuedBegin = poll.beginPoll([pad(0, []), held2]);
+    expect(queuedBegin.payloads).toHaveLength(2);
+    poll.invalidatePad(0);
+    // Begin belum terkirim = belum ada keputusan Sink:
+    // avatar tidak boleh lompat dari fisik mentah.
+    expect(poll.movement(poll.generation, [null, held2]))
+      .toEqual({ forward: 0, right: 0, jump: false });
+    const redelivered = poll.beginPoll([null, held2]);
+    expect(redelivered.payloads.map((p) => [p.phase, p.key]))
+      .toEqual([
+        ['InputBegan', 'ButtonA'], ['InputBegan', 'ButtonB'],
+      ]);
+    for (const payload of redelivered.payloads) {
+      poll.recordResult(redelivered.generation, payload, false);
+    }
+    const cleared = poll.beginPoll([null, neutral2]);
+    for (const payload of cleared.payloads) {
+      poll.recordResult(cleared.generation, payload, false);
+    }
+    // Ack basi payload ter-dispatch (Sol loop2): Begin
+    // ButtonA sudah sampai Luau + Sink, ack sesudah pagar
+    // disconnect pad1 direkonsiliasi — masih ditahan tanpa
+    // Begin duplikat, jump tertahan Sink, lepas = End.
+    const stale = poll.beginPoll([pad(0, []), pad(1, [0])]);
+    poll.invalidatePad(0);
+    expect(poll.recordResult(
+      stale.generation, stale.payloads[0]!, true)).toBe(false);
+    const stillHeld = poll.beginPoll([null, pad(1, [0])]);
+    expect(stillHeld.payloads).toEqual([]);
+    expect(poll.movement(stillHeld.generation, [null, pad(1, [0])]))
+      .toEqual({ forward: 0, right: 0, jump: false });
+    const staleRelease = poll.beginPoll([null, neutral2]);
+    expect(staleRelease.payloads.map((p) => [p.phase, p.key]))
+      .toEqual([['InputEnded', 'ButtonA']]);
+    poll.recordResult(
+      staleRelease.generation, staleRelease.payloads[0]!, true);
+    // Disconnect pad itu sendiri sebelum ack basi:
+    // rekonsiliasi dibatalkan (Luau Cancel pad itu),
+    // reconnect tombol ditahan = Begin baru.
+    const stale2 = poll.beginPoll([pad(0, []), pad(1, [0])]);
+    poll.invalidatePad(0);
+    poll.invalidatePad(1);
+    expect(poll.recordResult(
+      stale2.generation, stale2.payloads[0]!, false)).toBe(false);
+    expect(poll.beginPoll([null, pad(1, [0])]).payloads
+      .map((p) => [p.phase, p.key]))
+      .toEqual([['InputBegan', 'ButtonA']]);
+    // Replay Begin Sink + End satu batch: nol pulsa lompat.
+    const sinkPoll = new GamepadPollState();
+    const sinkQueued = sinkPoll.beginPoll([pad(0, []), pad(1, [0])]);
+    sinkPoll.invalidatePad(0);
+    const sinkReplay = sinkPoll.beginPoll([null, neutral2]);
+    expect(sinkReplay.payloads.map((p) => [p.phase, p.key]))
+      .toEqual([
+        ['InputBegan', 'ButtonA'], ['InputEnded', 'ButtonA'],
+      ]);
+    sinkPoll.recordResult(
+      sinkReplay.generation, sinkReplay.payloads[0]!, true);
+    sinkPoll.recordResult(
+      sinkReplay.generation, sinkReplay.payloads[1]!, true);
+    expect(sinkPoll.movement(sinkReplay.generation, [null, neutral2]))
+      .toEqual({ forward: 0, right: 0, jump: false });
+    expect(sinkQueued.payloads).toHaveLength(1);
   });
 });

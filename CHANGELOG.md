@@ -35,11 +35,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Begin baru), dan identitas per-penekanan pointer +
   ownership drag (Sink terlambat tidak membatalkan drag
   penekanan baru pointerId sama).
-  Bukti: 22 tes baru termasuk benchmark dispatch 200 aksi
-  median ~11 ms (shared-machine), exporter Lune kasus M,
+  Loop2 Dot PR #85 (88/100, 2 P2; Sink pointer + docs
+  tertutup): `cancelActionHeld` snapshot baris held +
+  revalidasi keanggotaan sebelum callback (Cancel A yang
+  meng-unbind tombol B yang ditahan tidak lagi deref nil/
+  melewatkan cleanup; rebind di Cancel bertahan,
+  UnbindAll snapshot instans), dan disconnect gamepad
+  hanya mereset pad yang putus (`invalidatePad` rollback
+  poll in-flight ke state terkirim + ack per payload,
+  termasuk ack basi payload ter-dispatch pad bertahan),
+  jadi pad bertahan yang dilepas sebelum poll berikut —
+  atau End antreannya terbuang pagar generasi — tetap
+  menerima End/sumbu-nol tepat sekali tanpa Begin
+  duplikat/Sink macet; gerak avatar dari state terkirim,
+  thumbstick terdefleksi dipasangkan Change ke nol saat
+  disconnect/blur/suspend konsol (`cancelAllInput`).
+  Bukti: 27 tes baru termasuk benchmark dispatch 200 aksi
+  median ~12 ms (shared-machine), exporter Lune kasus M,
   `npm run proof:input-context` 10/10 assertion
-  (SwiftShader, bukan GPU asli), full suite 49 file /
-  1003 tes PASS. Paritas Studio PC belum diverifikasi.
+  (SwiftShader, bukan GPU asli), full suite lokal 49
+  file: 1008 passed, 0 skipped, 1008 total; build
+  produksi lulus. Paritas Studio PC belum diverifikasi.
 - GUI advanced lokal (slice17, ADR-0054): layout mirror
   Luau=DomHud (flow hanya GuiObject Visible, UIPadding ikut
   AutomaticSize/canvas, UIGrid fit, UIList Wraps +

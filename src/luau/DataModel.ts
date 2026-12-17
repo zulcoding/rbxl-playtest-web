@@ -1190,6 +1190,17 @@ export class DataModelContext {
     return ok as boolean;
   }
 
+  /**
+   * Suspend input host tanpa blur jendela (konsol
+   * diagnostik buka/tutup): Cancel semua held Luau +
+   * thumbstick ke nol, tanpa sinyal WindowFocus*.
+   * Return jumlah entri held yang di-Cancel.
+   */
+  async cancelAllInput(): Promise<number> {
+    const [count] = await this.#dispatch('cancelAllInput');
+    return count as number;
+  }
+
   /** Fokus jendela host: blur = Cancel semua input ditahan. */
   async setWindowFocused(focused: boolean): Promise<boolean> {
     const [ok] = await this.#dispatch('setWindowFocused', focused);

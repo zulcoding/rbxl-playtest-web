@@ -36,8 +36,17 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
    self-rebind di Begin memasangkan UIS Began/Ended(Cancel)
    langsung (tombol lama ter-destroy). End/Change hanya ke
    instans penerima Begin, urutan Begin. Begin duplikat dan
-   End yatim ditekan. Blur/visibility/disconnect gamepad
-   meng-Cancel semua held.
+   End yatim ditekan. Blur/visibility/suspend konsol
+   meng-Cancel semua held; disconnect gamepad hanya held
+   pad itu. `cancelActionHeld` men-snapshot baris held dan
+   merevalidasi keanggotaan instans sebelum tiap callback
+   (Dot PR85 loop2): handler Cancel yang meng-unbind aksi
+   lain yang barisnya belum dikunjungi, me-rebind nama
+   sama, atau UnbindAll tidak mengkorupsi iterasi,
+   melewatkan cleanup tombol, atau memberi terminal
+   kedua; binding/tombol pengganti yang dibuat di dalam
+   Cancel bertahan. UnbindAll men-snapshot instans, jadi
+   rebind nama yang belum dikunjungi juga bertahan.
 3. **Tombol sentuh CAS**: client saja, ScreenGui
    `ContextActionGui` di PlayerGui (ResetOnSpawn=false,
    DisplayOrder=10), ImageButton 64x64 + label Title, posisi
@@ -65,14 +74,38 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
    delta tracker (coalesce per frame, total tidak hilang),
    wheel normalisasi deltaMode + tanda Z positif ke atas,
    GamepadTracker standar W3C (deadzone 0,15 rescale,
-   epsilon axis, urutan tombol lalu thumbstick, disconnect
-   = End tombol ditahan). Polling 50 ms dengan pagar
-   generasi `GamepadPollState` (Dot PR85): blur/visibility/
-   konsol/disconnect meng-invalidate poll in-flight (payload
-   sisa, hasil Sink terlambat, dan vektor gerak poll lama
-   dibuang) + mereset tracker/Sink, jadi poll sesudah
-   refocus/reconnect merekonsiliasi ButtonA yang masih
+   epsilon axis, urutan tombol lalu thumbstick, pad hilang
+   dari polling = End tombol ditahan + sumbu ke nol).
+   Polling 50 ms dengan pagar generasi `GamepadPollState`
+   (Dot PR85): blur/visibility/konsol meng-invalidate poll
+   in-flight (payload sisa, hasil Sink terlambat, dan
+   vektor gerak poll lama dibuang) + mereset tracker/Sink
+   semua pad sejalan Cancel semua held di Luau, jadi poll
+   sesudah refocus merekonsiliasi ButtonA yang masih
    ditahan sebagai Begin baru dengan Sink segar.
+   Disconnect satu pad memakai `invalidatePad` (loop2):
+   hanya pad itu yang direset, poll in-flight di-rollback
+   ke state sebelum poll + payload yang sudah terkirim
+   (`recordResult` = ack), dan state diff + Sink pad yang
+   bertahan dipertahankan — masih ditahan tanpa Begin
+   duplikat, dilepas sebelum poll berikut (termasuk End
+   antrean yang terbuang pagar) tetap End/sumbu-nol tepat
+   sekali, reconnect pad yang putus dengan tombol ditahan
+   = Begin baru. Ack basi payload yang sudah ter-dispatch
+   ke Luau sebelum pagar disconnect direkonsiliasi untuk
+   pad bertahan (bukan untuk invalidate menyeluruh, yang
+   Cancel semua held di Luau) dan gerak avatar diterbitkan
+   ulang dari state terekonsiliasi itu. Transisi tersampel
+   yang belum terkirim dipertahankan sebagai antrean
+   pending sebelum diff poll berikut (End tersampel lalu
+   tekan lagi = End + Begin baru, bukan press menyatu).
+   Baseline epsilon thumbstick = posisi terkirim terakhir,
+   kembali ke nol selalu di-emit. Vektor avatar dihitung
+   dari state terkirim + Sink, bukan fisik mentah yang
+   Begin/Change-nya belum terkirim; Begin ButtonA Pass
+   yang ter-ack memberi pulsa lompat satu kali untuk
+   movement poll yang sama (replay Begin+End tetap
+   melompat, Sink nol).
    ButtonA/Thumbstick1 yang di-Sink menahan jump/gerak
    avatar core; E yang di-Sink menahan prompt; wheel Sink
    menahan zoom; klik kiri Sink membatalkan drag orbit
@@ -97,7 +130,11 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
    FocusReleased hanya transisi; blur Cancel dulu.
    JumpRequest pada Begin Space/ButtonA tidak processed.
    LastInputTypeChanged + PreferredInput mengikuti jenis
-   input terakhir.
+   input terakhir. Thumbstick terdefleksi dipasangkan
+   Change ke nol saat disconnect pad itu, blur/visibility,
+   dan suspend konsol (`cancelAllInput` host: Cancel semua
+   held Luau tanpa sinyal fokus), supaya GetGamepadState
+   tidak basi bila stick dilepas saat tidak fokus.
 8. **Exporter**: UIS/CAS dikenal sebagai service runtime
    client tanpa properti authored karangan (kasus M Lune).
    Studio/save-back tidak ditambah: keduanya bukan kelas
@@ -120,12 +157,16 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
 
 ## Bukti
 
-- `test/input-context.test.ts`: 22 tes (enum/readonly,
+- `test/input-context.test.ts`: 27 tes (enum/readonly,
   priority/tie/Sink, Pass/JumpRequest/preferred, mouse,
   touch/TextBox, gamepad, bind atomik/info, lifecycle
   Cancel, tombol CAS, dirty snapshot, fixture, benchmark
-  dispatch 200 aksi median ~11 ms per 20 pasang Begin/End
-  + PointerTracker 10k move, shared-machine).
+  dispatch 200 aksi median ~12 ms per 20 pasang Begin/End
+  + PointerTracker 10k move, shared-machine; loop2:
+  Cancel bersarang antar-tombol, rebind-di-Cancel +
+  UnbindAll snapshot instans, disconnect pad lain dengan
+  pad bertahan ditahan/dilepas + queued End terbuang
+  pagar, suspend/blur sumbu nol, rollback parsial poll).
 - Fixture `input-context-bundle.json` (16 instance,
   generator `make-input-context-fixture.mjs`).
 - Exporter Lune: semua PASS termasuk kasus M.
@@ -135,8 +176,8 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
   kontrol Enabled=false), benchmark SwiftShader median
   ~2,2 FPS (bukan GPU asli), screenshot overview/capture/
   interacted/disabled diperiksa visual.
-- Full suite 49 file / 1003 tes PASS; build produksi PASS
-  (di dalam proof).
+- Full suite lokal 49 file: 1008 passed, 0 skipped, 1008
+  total; build produksi lulus (juga di dalam proof).
 - Loop Sol CCS (Max disconnect 2x ~271 dtk, lalu High
   79/100, 1 P1 + 7 P2 + 1 P3; loop lanjut 85/85/88/89, fix pointerId bridge, terminal fan-out, agregat gamepad per pad, token penekanan, chord mouse, magnitude Euclidean; re-review akhir tanpa blocker pada blok agregasi): hover tidak lagi memblokir
   klik, hasil CAS terlambat sesudah release diabaikan,
@@ -152,3 +193,16 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
   refocus), identitas per-penekanan pointer + ownership
   drag untuk Sink terlambat. Tes regresi keempatnya di
   `test/input-context.test.ts`.
+- Loop2 Dot PR #85 (88/100, 2 P2; Sink pointer + docs
+  tertutup, exact-head CI 1002 passed + 1 skipped):
+  `cancelActionHeld` snapshot + revalidasi (Cancel A
+  meng-unbind tombol B yang ditahan tidak deref nil/
+  skip cleanup; rebind di Cancel + UnbindAll instans
+  baru bertahan) dan disconnect per-pad `invalidatePad`
+  dengan rollback state terkirim (pad bertahan dilepas
+  sebelum poll berikut / queued End terbuang pagar tetap
+  terminal tepat sekali, masih ditahan tanpa Begin
+  duplikat/Sink macet). Varian sekelas: sumbu nol
+  disconnect/blur/suspend konsol, gerak avatar dari
+  state terkirim. Tes regresi loop2 di
+  `test/input-context.test.ts` (27 tes input).

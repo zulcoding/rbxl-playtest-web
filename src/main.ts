@@ -511,6 +511,16 @@ try {
     for (const payload of pointerTracker.cancelAll()) {
       void contexts.client.fireUserInput(payload);
     }
+    // Held gamepad + tombol CAS hanya diketahui Luau:
+    // Cancel otoritatif di sana (sumbu thumbstick ke nol
+    // juga), bukan hanya reset tracker host — tanpa ini
+    // buka konsol meninggalkan held gamepad macet bila
+    // dilepas saat konsol terbuka (Dot PR85 loop2).
+    // Blur/visibility sesudahnya setWindowFocused(false):
+    // sapuan kedua no-op. Urutan dispatch dipertahankan.
+    if (dispatchAllowed) {
+      void contexts.client.cancelAllInput();
+    }
   };
   const diagnostics = new DiagnosticsConsole(viewEl, {
     initiallyOpen: params.get('console') === '1' && dispatchAllowed,
@@ -718,6 +728,16 @@ try {
     if (dispatchAllowed) event.preventDefault();
   });
   // Gamepad: event connect/disconnect + polling diff tracker.
+  const gamepadSnapshots = (): Array<GamepadSnapshot | null> =>
+    typeof navigator.getGamepads === 'function'
+      ? [...navigator.getGamepads()].map((pad) => pad && {
+        index: pad.index, connected: pad.connected,
+        buttons: pad.buttons.map((b) => ({
+          pressed: b.pressed, value: b.value,
+        })),
+        axes: [...pad.axes],
+      })
+      : [];
   window.addEventListener('gamepadconnected', (event) => {
     if (!dispatchAllowed) return;
     void contexts.client.setGamepadConnected(
@@ -726,11 +746,24 @@ try {
   });
   window.addEventListener('gamepaddisconnected', (event) => {
     if (!dispatchAllowed) return;
-    // Pagar poll in-flight + reset tracker/Sink: reconnect
-    // dengan ButtonA masih ditahan merekonsiliasi Begin
-    // baru, bukan jump dari Sink basi (Dot PR85 P2).
-    gamepadPoll.invalidate();
-    renderer.setGamepadInput({ forward: 0, right: 0, jump: false });
+    // Pagar poll in-flight + reset pad ini saja (Dot PR85
+    // loop2 P2): Luau hanya Cancel pad yang putus, jadi
+    // state terkirim + Sink pad lain dipertahankan — pad
+    // bertahan yang dilepas sebelum poll berikut tetap
+    // menerima End tepat sekali, yang masih ditahan tidak
+    // Begin ulang. Reconnect pad ini dengan ButtonA masih
+    // ditahan merekonsiliasi Begin baru, bukan jump dari
+    // Sink basi.
+    const generation = gamepadPoll.invalidatePad(
+      event.gamepad.index);
+    // Gerak avatar dari pad yang bertahan dihitung ulang
+    // segera (tanpa pad putus), bukan dinetralkan buta
+    // sampai poll berikutnya.
+    const survivors = gamepadSnapshots().map((pad) =>
+      pad && pad.index !== event.gamepad.index ? pad : null);
+    const move = gamepadPoll.movement(generation, survivors);
+    renderer.setGamepadInput(
+      move ?? { forward: 0, right: 0, jump: false });
     void contexts.client.setGamepadConnected(
       `Gamepad${event.gamepad.index + 1}`, false)
       .then(refreshInputSoon);
@@ -744,14 +777,7 @@ try {
     window.setInterval(() => {
       if (polling || diagnostics.isOpen || document.hidden
         || !document.hasFocus()) return;
-      const pads: Array<GamepadSnapshot | null> =
-        [...navigator.getGamepads()].map((pad) => pad && {
-          index: pad.index, connected: pad.connected,
-          buttons: pad.buttons.map((b) => ({
-            pressed: b.pressed, value: b.value,
-          })),
-          axes: [...pad.axes],
-        });
+      const pads = gamepadSnapshots();
       // Poll kosong tetap rekonsiliasi tracker (disconnect
       // tanpa event): End tombol ditahan + avatar netral.
       polling = true;
@@ -760,12 +786,29 @@ try {
         try {
           for (const payload of poll.payloads) {
             // Blur/disconnect di tengah poll meng-invalidate
-            // generasi: payload sisa tidak di-dispatch.
+            // generasi: payload sisa tidak di-dispatch poll
+            // ini (pad bertahan: pending poll berikut).
             if (!gamepadPoll.isCurrent(poll.generation)) return;
             const result =
               await contexts.client.fireUserInput(payload);
             if (!gamepadPoll.recordResult(
-              poll.generation, payload, result.sunk)) return;
+              poll.generation, payload, result.sunk)) {
+              // Ack basi payload ter-dispatch pad bertahan
+              // sudah direkonsiliasi recordResult: terbitkan
+              // gerak dari state terkirim terbaru sekarang,
+              // jangan tunggu poll berikut (Begin Pass yang
+              // dilepas sebelum poll berikut tetap jump).
+              // Generasi lama tetap tidak dispatch payload
+              // sisa. Blur/konsol/hidden: gerak tidak
+              // dihidupkan lagi.
+              if (!diagnostics.isOpen && !document.hidden
+                && document.hasFocus()) {
+                const move = gamepadPoll.movement(
+                  gamepadPoll.generation, gamepadSnapshots());
+                if (move) renderer.setGamepadInput(move);
+              }
+              return;
+            }
           }
           const move = gamepadPoll.movement(poll.generation, pads);
           if (move) renderer.setGamepadInput(move);

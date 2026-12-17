@@ -264,25 +264,45 @@ export class GamepadTracker {
       ];
       // Sumbu Y gamepad browser positif ke bawah; Roblox
       // Thumbstick Position.Y positif ke atas.
-      const sticks: Array<[string, number, number, number, number]> = [
-        ['Thumbstick1', axes[0], -axes[1], prev.axes[0], -prev.axes[1]],
-        ['Thumbstick2', axes[2], -axes[3], prev.axes[2], -prev.axes[3]],
+      const flipY = (value: number) => (value === 0 ? 0 : -value);
+      // Baseline diff = posisi terakhir yang terkirim ke
+      // Luau, bukan sampel terakhir (Sol PR85 loop2):
+      // drift sub-epsilon bertahap tidak hilang kumulatif,
+      // dan kembali ke nol sesudah defleksi terkirim
+      // selalu di-emit walau langkah terakhir sub-epsilon.
+      const emittedAxes = [...prev.axes] as
+        [number, number, number, number];
+      const sticks: Array<
+        [string, number, number, number, number, number]
+      > = [
+        ['Thumbstick1', axes[0], flipY(axes[1]),
+          prev.axes[0], flipY(prev.axes[1]), 0],
+        ['Thumbstick2', axes[2], flipY(axes[3]),
+          prev.axes[2], flipY(prev.axes[3]), 2],
       ];
-      for (const [key, x, y, px, py] of sticks) {
-        if (Math.abs(x - px) < 0.001 && Math.abs(y - py) < 0.001) {
+      for (const [key, x, y, px, py, base] of sticks) {
+        const returnedToZero = x === 0 && y === 0
+          && (px !== 0 || py !== 0);
+        if (!returnedToZero
+          && Math.abs(x - px) < 0.001
+          && Math.abs(y - py) < 0.001) {
           continue;
         }
         out.push({
           phase: 'InputChanged', key, type, x, y,
           dx: x - px, dy: y - py,
         });
+        emittedAxes[base] = axes[base]!;
+        emittedAxes[base + 1] = axes[base + 1]!;
       }
-      this.#previous.set(pad.index, { buttons, axes });
+      this.#previous.set(pad.index, { buttons, axes: emittedAxes });
     }
     // Gamepad hilang dari polling = tombol ditahan dilepas
     // deterministik (disconnect event host juga Cancel di Luau;
     // payload End di sini menjaga tracker konsisten bila
-    // event disconnect tidak sampai).
+    // event disconnect tidak sampai). Sumbu terdefleksi
+    // dipasangkan Change ke nol supaya GetGamepadState Luau
+    // tidak basi.
     for (const [index, prev] of [...this.#previous]) {
       if (seen.has(index)) continue;
       const type = `Gamepad${index + 1}`;
@@ -293,19 +313,106 @@ export class GamepadTracker {
           });
         }
       });
+      const sticks: Array<[string, number, number]> = [
+        ['Thumbstick1', prev.axes[0], prev.axes[1]],
+        ['Thumbstick2', prev.axes[2], prev.axes[3]],
+      ];
+      for (const [key, rawX, rawY] of sticks) {
+        if (rawX !== 0 || rawY !== 0) {
+          out.push({
+            phase: 'InputChanged', key, type, x: 0, y: 0,
+            dx: -rawX, dy: rawY,
+          });
+        }
+      }
       this.#previous.delete(index);
     }
     return out;
   }
 
   /**
-   * Lupakan state polling sebelumnya (blur/disconnect):
-   * poll berikutnya diff dari netral, jadi tombol yang
-   * masih ditahan fisik menghasilkan Begin baru yang
+   * Lupakan state polling sebelumnya (blur): poll
+   * berikutnya diff dari netral, jadi tombol yang masih
+   * ditahan fisik menghasilkan Begin baru yang
    * merekonsiliasi held Luau yang sudah di-Cancel.
    */
   reset(): void {
     this.#previous.clear();
+  }
+
+  /** Lupakan satu pad saja (disconnect pad itu). */
+  resetPad(index: number): void {
+    this.#previous.delete(index);
+  }
+
+  /** Salinan dalam state diff terakhir (untuk rollback). */
+  snapshot(): Map<number, {
+    buttons: boolean[]; axes: [number, number, number, number];
+  }> {
+    const out = new Map<number, {
+      buttons: boolean[]; axes: [number, number, number, number];
+    }>();
+    for (const [index, state] of this.#previous) {
+      out.set(index, {
+        buttons: [...state.buttons],
+        axes: [...state.axes] as [number, number, number, number],
+      });
+    }
+    return out;
+  }
+
+  /** Pulihkan state diff dari snapshot(). */
+  restore(state: Map<number, {
+    buttons: boolean[]; axes: [number, number, number, number];
+  }>): void {
+    this.#previous.clear();
+    for (const [index, entry] of state) {
+      this.#previous.set(index, {
+        buttons: [...entry.buttons],
+        axes: [...entry.axes] as [number, number, number, number],
+      });
+    }
+  }
+
+  /**
+   * Terapkan satu payload yang benar-benar terkirim ke
+   * Luau ke state diff: rollback poll ter-invalidate
+   * berhenti di state terkirim terakhir, jadi transisi
+   * yang belum terkirim dihitung ulang poll berikutnya
+   * dan yang sudah terkirim tidak diulang.
+   */
+  applyDelivered(payload: UserInputPayload): void {
+    const match = /^Gamepad([1-8])$/.exec(payload.type);
+    if (!match) return;
+    const index = Number(match[1]) - 1;
+    let state = this.#previous.get(index);
+    if (!state) {
+      state = {
+        buttons: GAMEPAD_BUTTONS.map(() => false),
+        axes: [0, 0, 0, 0],
+      };
+      this.#previous.set(index, state);
+    }
+    const button = (GAMEPAD_BUTTONS as readonly string[])
+      .indexOf(payload.key);
+    if (button >= 0) {
+      if (payload.phase === 'InputBegan') {
+        state.buttons[button] = true;
+      } else if (payload.phase === 'InputEnded'
+        || payload.phase === 'InputCancelled') {
+        state.buttons[button] = false;
+      }
+      return;
+    }
+    if (payload.key === 'Thumbstick1'
+      || payload.key === 'Thumbstick2') {
+      const base = payload.key === 'Thumbstick1' ? 0 : 2;
+      state.axes[base] = payload.x ?? 0;
+      // Payload Y positif ke atas; state axes mentah
+      // browser positif ke bawah.
+      const y = payload.y ?? 0;
+      state.axes[base + 1] = y === 0 ? 0 : -y;
+    }
   }
 
   /** Vektor gerak avatar dari stick kiri + lompat ButtonA. */
@@ -314,8 +421,9 @@ export class GamepadTracker {
   } {
     const pad = pads.find((p) => p?.connected);
     if (!pad) return { forward: 0, right: 0, jump: false };
+    const forward = applyDeadzone(pad.axes[1] ?? 0);
     return {
-      forward: -applyDeadzone(pad.axes[1] ?? 0),
+      forward: forward === 0 ? 0 : -forward,
       right: applyDeadzone(pad.axes[0] ?? 0),
       jump: pad.buttons[0]?.pressed === true,
     };
@@ -323,36 +431,142 @@ export class GamepadTracker {
 }
 
 /**
- * State polling gamepad host + pagar generasi (Dot PR85 P2).
+ * State polling gamepad host + pagar generasi (Dot PR85).
  * Poll berjalan async (dispatch Luau per payload); blur,
  * visibility hidden, konsol, atau disconnect di tengah poll
  * meng-invalidate generasi itu: payload sisa tidak boleh
  * di-dispatch, hasil Sink terlambat tidak boleh dicatat, dan
  * vektor gerak poll lama tidak boleh menghidupkan avatar
- * sesudah Cancel. Invalidate juga mereset tracker + Sink,
- * jadi poll pertama sesudah refocus/reconnect merekonsiliasi
- * kontrol yang masih ditahan fisik (mis. ButtonA) sebagai
- * Begin baru dengan keputusan Sink segar, bukan jump dari
- * state basi tanpa Begin. Reset menyeluruh (bukan per pad)
- * supaya payload pad lain yang terlanjur terhitung diff-nya
- * tapi belum ter-dispatch tidak hilang: poll berikutnya
- * menghitung ulang, dan Begin duplikat pad yang tidak
- * ter-Cancel ditekan di Luau.
+ * sesudah Cancel.
+ *
+ * Dua bentuk invalidate, mengikuti apa yang Luau Cancel:
+ * - invalidate() (blur/visibility/konsol): Luau Cancel
+ *   semua held, jadi tracker + Sink direset menyeluruh;
+ *   poll sesudah refocus merekonsiliasi kontrol yang masih
+ *   ditahan fisik sebagai Begin baru dengan Sink segar.
+ * - invalidatePad(index) (disconnect satu pad): Luau hanya
+ *   Cancel pad itu, jadi hanya pad itu yang direset. Pad
+ *   lain yang bertahan mempertahankan state diff terkirim
+ *   + Sink-nya: masih ditahan = tanpa Begin duplikat,
+ *   dilepas sebelum poll berikut = End/sumbu-nol tetap
+ *   terkirim tepat sekali (Dot PR85 loop2 P2; reset
+ *   menyeluruh lama menghilangkan End itu dan held Luau
+ *   macet). Poll in-flight yang belum selesai di-rollback
+ *   ke state sebelum poll + payload yang sudah terkirim
+ *   (recordResult = ack terkirim), jadi transisi pad
+ *   bertahan yang terbuang pagar dihitung ulang, bukan
+ *   hilang dan bukan diulang. Payload yang sudah
+ *   ter-dispatch ke Luau tapi ack-nya datang sesudah
+ *   pagar disconnect tetap direkonsiliasi bila padnya
+ *   bertahan (Sol PR85 loop2): Begin yang sudah terdaftar
+ *   di Luau tidak boleh hilang dari tracker hanya karena
+ *   ack-nya basi, kalau tidak lepas sebelum poll berikut
+ *   tidak menghasilkan End. Transisi pad bertahan yang
+ *   sudah tersampel tapi belum terkirim dipertahankan
+ *   sebagai antrean pending dan dikirim sebelum diff poll
+ *   berikut: End tersampel lalu tekan lagi sebelum poll
+ *   berikut tetap End + Begin baru (keputusan Sink baru),
+ *   bukan menyatu jadi satu press lama.
  */
 export class GamepadPollState {
   readonly #tracker = new GamepadTracker();
   readonly #sink = new Map<string, boolean>();
   #generation = 0;
+  #pollSeq = 0;
+  #inflight: {
+    generation: number;
+    seq: number;
+    before: ReturnType<GamepadTracker['snapshot']>;
+    payloads: UserInputPayload[];
+    delivered: UserInputPayload[];
+  } | null = null;
+  // Payload poll ter-invalidate disconnect yang mungkin
+  // sudah ter-dispatch ke Luau tapi ack-nya belum datang:
+  // ack basi untuk payload ini direkonsiliasi (pad
+  // bertahan saja), payload antre yang tidak pernah
+  // ter-dispatch tidak akan pernah ack. Kedaluwarsa di
+  // beginPoll berikut (loop poll lama sudah selesai).
+  #staleAcks: {
+    generation: number;
+    seq: number;
+    payloads: UserInputPayload[];
+  } | null = null;
+  // Transisi pad bertahan yang sudah tersampel tapi belum
+  // terkirim saat pagar disconnect: dikirim urut sebelum
+  // diff poll berikut, bukan dihitung ulang dari sampel
+  // segar (tekan-lepas-tekan tidak menyatu).
+  #pending: UserInputPayload[] = [];
+  // Pulsa lompat satu kali dari Begin ButtonA Pass yang
+  // sudah ter-ack (seq poll ack-nya): Begin+End replay
+  // dalam satu batch poll tetap membuat avatar melompat
+  // sekali walau movement() baru dipanggil sesudah End
+  // (Sol PR85 loop2). Hanya movement poll yang sama
+  // (termasuk refresh ack basi sebelum poll berikut) yang
+  // mengonsumsi; pulsa poll lebih tua kedaluwarsa.
+  #jumpPulse: number | null = null;
 
   get generation(): number {
     return this.#generation;
   }
 
-  /** Pagar poll in-flight + reset tracker/Sink. */
+  /** Pagar poll in-flight + reset tracker/Sink semua pad. */
   invalidate(): number {
     this.#generation += 1;
     this.#tracker.reset();
     this.#sink.clear();
+    this.#inflight = null;
+    // Luau Cancel semua held: ack basi + antrean pending
+    // tidak boleh menghidupkan lagi state tracker.
+    this.#staleAcks = null;
+    this.#pending = [];
+    this.#jumpPulse = null;
+    return this.#generation;
+  }
+
+  /**
+   * Pagar poll in-flight + reset pad yang disconnect saja.
+   * State terkirim pad lain dipertahankan (lihat doc kelas).
+   */
+  invalidatePad(index: number): number {
+    this.#generation += 1;
+    const inflight = this.#inflight;
+    this.#inflight = null;
+    if (inflight
+      && inflight.delivered.length < inflight.payloads.length) {
+      this.#tracker.restore(inflight.before);
+      for (const payload of inflight.delivered) {
+        if (payload.type !== `Gamepad${index + 1}`) {
+          this.#tracker.applyDelivered(payload);
+        }
+      }
+      const undelivered = inflight.payloads
+        .slice(inflight.delivered.length)
+        .filter((payload) =>
+          payload.type !== `Gamepad${index + 1}`);
+      this.#staleAcks = {
+        generation: inflight.generation,
+        seq: inflight.seq,
+        payloads: [...undelivered],
+      };
+      this.#pending = undelivered;
+    } else {
+      // Disconnect berikutnya sebelum poll/ack basi:
+      // pad yang sekarang putus ikut di-Cancel Luau, jadi
+      // antrean + ack-nya tidak boleh direkonsiliasi lagi.
+      this.#pending = this.#pending.filter((payload) =>
+        payload.type !== `Gamepad${index + 1}`);
+      if (this.#staleAcks) {
+        this.#staleAcks.payloads = this.#staleAcks.payloads
+          .filter((payload) =>
+            payload.type !== `Gamepad${index + 1}`);
+        if (this.#staleAcks.payloads.length === 0) {
+          this.#staleAcks = null;
+        }
+      }
+    }
+    this.#tracker.resetPad(index);
+    this.#sink.delete(`Gamepad${index + 1}:Thumbstick1`);
+    this.#sink.delete(`Gamepad${index + 1}:ButtonA`);
     return this.#generation;
   }
 
@@ -363,48 +577,132 @@ export class GamepadPollState {
   beginPoll(pads: Array<GamepadSnapshot | null>): {
     generation: number; payloads: UserInputPayload[];
   } {
-    return {
-      generation: this.#generation,
-      payloads: this.#tracker.poll(pads),
+    // Poll sebelumnya yang belum tuntas terkirim (tanpa
+    // invalidate) di-rollback ke state terkirim dulu;
+    // transisi tersampel yang belum terkirim dipertahankan
+    // sebagai pending, bukan hilang/menyatu dengan sampel
+    // segar.
+    this.#staleAcks = null;
+    const previous = this.#inflight;
+    if (previous
+      && previous.delivered.length < previous.payloads.length) {
+      this.#tracker.restore(previous.before);
+      for (const payload of previous.delivered) {
+        this.#tracker.applyDelivered(payload);
+      }
+      this.#pending = previous.payloads
+        .slice(previous.delivered.length);
+    }
+    const pending = this.#pending;
+    this.#pending = [];
+    const before = this.#tracker.snapshot();
+    // Baseline diff segar = state sesudah pending, jadi
+    // payload = pending urut + transisi berikutnya.
+    for (const payload of pending) {
+      this.#tracker.applyDelivered(payload);
+    }
+    const payloads = [...pending, ...this.#tracker.poll(pads)];
+    this.#pollSeq += 1;
+    this.#inflight = {
+      generation: this.#generation, seq: this.#pollSeq,
+      before, payloads, delivered: [],
     };
+    return { generation: this.#generation, payloads };
   }
 
   /**
-   * Catat hasil CAS satu payload. Return false bila poll
-   * sudah ter-invalidate: hasil terlambat dibuang.
+   * Catat hasil CAS satu payload terkirim (ack). Return
+   * false bila poll sudah ter-invalidate (loop dispatch +
+   * gerak generasi lama wajib berhenti). Khusus pagar
+   * disconnect pad lain, ack basi payload yang sudah
+   * ter-dispatch ke Luau tetap direkonsiliasi ke tracker
+   * + Sink pad bertahan sebelum return false: Luau sudah
+   * mendaftarkan transisi itu, jadi lepas sebelum poll
+   * berikut wajib menghasilkan End, dan masih ditahan
+   * tidak Begin duplikat. Ack basi sesudah invalidate
+   * menyeluruh (blur/konsol) dibuang: Luau sudah Cancel
+   * semua held.
    */
   recordResult(
     generation: number, payload: UserInputPayload, sunk: boolean,
   ): boolean {
-    if (!this.isCurrent(generation)) return false;
-    if (payload.key === 'Thumbstick1'
-      || payload.key === 'ButtonA') {
-      const terminal = payload.phase === 'InputEnded'
-        || payload.phase === 'InputCancelled';
-      // Per (pad, kontrol): End pad lain tidak mereset
-      // Sink pad yang masih ditahan.
-      this.#sink.set(`${payload.type}:${payload.key}`,
-        terminal ? false : sunk);
+    const recordSink = (seq: number) => {
+      if (payload.key === 'ButtonA'
+        && payload.phase === 'InputBegan' && !sunk) {
+        this.#jumpPulse = seq;
+      }
+      if (payload.key === 'Thumbstick1'
+        || payload.key === 'ButtonA') {
+        const terminal = payload.phase === 'InputEnded'
+          || payload.phase === 'InputCancelled';
+        // Per (pad, kontrol): End pad lain tidak mereset
+        // Sink pad yang masih ditahan.
+        this.#sink.set(`${payload.type}:${payload.key}`,
+          terminal ? false : sunk);
+      }
+    };
+    if (!this.isCurrent(generation)) {
+      const stale = this.#staleAcks;
+      if (stale?.generation === generation) {
+        const index = stale.payloads.indexOf(payload);
+        if (index >= 0) {
+          stale.payloads.splice(index, 1);
+          const pendingIndex = this.#pending.indexOf(payload);
+          if (pendingIndex >= 0) {
+            this.#pending.splice(pendingIndex, 1);
+          }
+          this.#tracker.applyDelivered(payload);
+          recordSink(stale.seq);
+        }
+      }
+      return false;
     }
+    if (this.#inflight?.generation === generation) {
+      this.#inflight.delivered.push(payload);
+    }
+    recordSink(this.#inflight?.seq ?? this.#pollSeq);
     return true;
   }
 
   /**
    * Vektor avatar sesudah filter Sink per pad; null bila
    * poll ter-invalidate (host tidak boleh menerapkannya).
+   * Dihitung dari state yang sudah terkirim ke Luau, bukan
+   * fisik mentah: Begin/Change yang masih antre di poll
+   * in-flight belum punya keputusan Sink, jadi tidak boleh
+   * menggerakkan avatar; End yang masih antre berarti Luau
+   * masih menganggap kontrol ditahan sampai terkirim.
    */
   movement(
     generation: number, pads: Array<GamepadSnapshot | null>,
   ): { forward: number; right: number; jump: boolean } | null {
     if (!this.isCurrent(generation)) return null;
+    let effective = this.#tracker.snapshot();
+    const inflight = this.#inflight;
+    if (inflight
+      && inflight.delivered.length < inflight.payloads.length) {
+      const deliveredTracker = new GamepadTracker();
+      deliveredTracker.restore(inflight.before);
+      for (const payload of inflight.delivered) {
+        deliveredTracker.applyDelivered(payload);
+      }
+      effective = deliveredTracker.snapshot();
+    }
     // Agregasi per pad: Sink pad1 tidak memblokir Pass pad2.
     let forward = 0;
     let right = 0;
     let jump = false;
     for (const pad of pads) {
       if (!pad?.connected) continue;
+      const state = effective.get(pad.index);
+      if (!state) continue;
       const type = `Gamepad${pad.index + 1}`;
-      const move = this.#tracker.movement([pad]);
+      const rawForward = state.axes[1];
+      const move = {
+        forward: rawForward === 0 ? 0 : -rawForward,
+        right: state.axes[0],
+        jump: state.buttons[0] === true,
+      };
       if (!this.#sink.get(`${type}:Thumbstick1`)
         && move.forward ** 2 + move.right ** 2
           > forward ** 2 + right ** 2) {
@@ -414,6 +712,15 @@ export class GamepadPollState {
       if (move.jump && !this.#sink.get(`${type}:ButtonA`)) {
         jump = true;
       }
+    }
+    // Pulsa Begin Pass terkonsumsi movement pertama
+    // sesudah ack, walau End sudah terkirim dalam batch
+    // yang sama (replay pending).
+    if (this.#jumpPulse !== null) {
+      if (this.#pollSeq === this.#jumpPulse) {
+        jump = true;
+      }
+      this.#jumpPulse = null;
     }
     return { forward, right, jump };
   }
