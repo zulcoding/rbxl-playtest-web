@@ -5677,40 +5677,59 @@ makeProxy = function(record)
 				pivotTo(record, value)
 			elseif (key == "Axis" or key == "SecondaryAxis")
 				and record.className == "Attachment" then
-				-- Tulis sumbu lokal: bangun basis ortonormal baru
-				-- yang memuat sumbu diminta, posisi CFrame tetap.
-				local v = typedData[value]
-				if v == nil then
+				-- Tulis sumbu lokal (Dot PR83): sumbu TERTULIS
+				-- dipertahankan persis (termasuk oblique terhadap
+				-- sumbu lain), sumbu lain dibangun ulang ortonormal,
+				-- translasi CFrame tetap. Nilai invalid ditolak
+				-- sebelum mutasi apa pun.
+				local v = type(value) == "table" and typedData[value] or nil
+				if v == nil or v.kind ~= "Vector3" then
 					error(`Attachment.{key} harus Vector3`, 2)
 				end
-				local len = math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
-				if len < 1e-9 or len == math.huge then
+				for _, n in { v.x, v.y, v.z } do
+					if n ~= n or math.abs(n) == math.huge then
+						error(`Attachment.{key} harus finite non-nol`, 2)
+					end
+				end
+				-- Normalisasi skala-max dulu: komponen raksasa finite
+				-- tidak overflow ke inf saat dikuadratkan.
+				local scale = math.max(math.abs(v.x), math.abs(v.y),
+					math.abs(v.z))
+				if scale < 1e-12 then
 					error(`Attachment.{key} harus finite non-nol`, 2)
 				end
+				local sx, sy, sz = v.x / scale, v.y / scale, v.z / scale
+				local len = math.sqrt(sx * sx + sy * sy + sz * sz)
+				local given = { sx / len, sy / len, sz / len }
 				local cf = typedData[getPropertyValue(record, "CFrame")]
 				local xAxis = { cf.r[1], cf.r[4], cf.r[7] }
 				local yAxis = { cf.r[2], cf.r[5], cf.r[8] }
-				local given = { v.x / len, v.y / len, v.z / len }
-				if key == "Axis" then xAxis = given else yAxis = given end
 				local function cross(a, b)
 					return { a[2] * b[3] - a[3] * b[2],
 						a[3] * b[1] - a[1] * b[3],
 						a[1] * b[2] - a[2] * b[1] }
 				end
-				local zAxis = cross(xAxis, yAxis)
-				local zLen = math.sqrt(zAxis[1] ^ 2 + zAxis[2] ^ 2
-					+ zAxis[3] ^ 2)
-				if zLen < 1e-9 then
-					-- Sumbu sejajar: pilih helper tegak lurus.
-					local helper = math.abs(xAxis[2]) < 0.9
-						and { 0, 1, 0 } or { 1, 0, 0 }
-					zAxis = cross(xAxis, helper)
-					zLen = math.sqrt(zAxis[1] ^ 2 + zAxis[2] ^ 2
-						+ zAxis[3] ^ 2)
+				local function normalized(a)
+					local n = math.sqrt(a[1] ^ 2 + a[2] ^ 2 + a[3] ^ 2)
+					if n < 1e-9 then return nil end
+					return { a[1] / n, a[2] / n, a[3] / n }
 				end
-				zAxis = { zAxis[1] / zLen, zAxis[2] / zLen,
-					zAxis[3] / zLen }
-				yAxis = cross(zAxis, xAxis)
+				local function helperFor(axis)
+					return math.abs(axis[2]) < 0.9
+						and { 0, 1, 0 } or { 1, 0, 0 }
+				end
+				local zAxis
+				if key == "Axis" then
+					xAxis = given
+					zAxis = normalized(cross(xAxis, yAxis))
+						or normalized(cross(xAxis, helperFor(xAxis)))
+					yAxis = cross(zAxis, xAxis)
+				else
+					yAxis = given
+					zAxis = normalized(cross(xAxis, yAxis))
+						or normalized(cross(helperFor(yAxis), yAxis))
+					xAxis = cross(yAxis, zAxis)
+				end
 				setPropertyValue(record, "CFrame", makeTyped("CFrame", {
 					x = cf.x, y = cf.y, z = cf.z,
 					r = { xAxis[1], yAxis[1], zAxis[1],

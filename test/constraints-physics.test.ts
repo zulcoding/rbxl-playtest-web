@@ -247,6 +247,115 @@ describe('Constraint physics lokal (ADR-0053)', () => {
     expect(body(physics, 'b').position[1]).toBeLessThan(3.1);
   });
 
+  it('metadata assembly: antre pose-independent old/new/split/anchored (Dot PR83)', () => {
+    // Semua anchored: tidak ada langkah/pose yang bisa menyeret
+    // readback; Mass/AssemblyMass/AssemblyRootPart harus tetap
+    // diterbitkan ulang tiap topologi/massa berubah.
+    const physics = new ConstraintPhysics(bundle(
+      part('a', [0, 6, 0], [2, 2, 2], true),
+      part('b', [0, 9, 0], [2, 2, 4], true),
+      part('c', [5, 6, 0], [2, 2, 2], true),
+      node('weld', 'WeldConstraint', WS, 'weld', {
+        Enabled: true, Part0: ref('a'), Part1: ref('b'),
+      }),
+    ));
+    const byId = (sync: ReturnType<ConstraintPhysics['drainSync']>) =>
+      new Map(sync.bodies.map((entry) => [entry.id, entry]));
+    let sync = byId(physics.drainSync());
+    expect(sync.get('a')!.assemblyMass).toBeCloseTo(16.8);
+    expect(sync.get('a')!.assemblyRootId).toBe('a');
+    expect(sync.get('b')!.assemblyMass).toBeCloseTo(16.8);
+    expect(sync.get('c')!.assemblyMass).toBeCloseTo(5.6);
+    expect(physics.drainSync().bodies).toEqual([]);
+    // Endpoint diganti b -> c: member lama (b) DAN baru (a,c)
+    // sama-sama antre, tanpa pose (position absen).
+    physics.applyDirty([dirty('weld', 'WeldConstraint', WS, {
+      Constraint: { part1Id: 'c' },
+    }, ['Part1'])]);
+    sync = byId(physics.drainSync());
+    expect([...sync.keys()].sort()).toEqual(['a', 'b', 'c']);
+    for (const entry of sync.values()) {
+      expect(entry.position).toBeUndefined();
+      expect(entry.rotation).toBeUndefined();
+    }
+    expect(sync.get('a')!.assemblyMass).toBeCloseTo(11.2);
+    expect(sync.get('a')!.assemblyRootId).toBe('a');
+    expect(sync.get('b')!.mass).toBeCloseTo(11.2);
+    expect(sync.get('b')!.assemblyMass).toBeCloseTo(11.2);
+    expect(sync.get('b')!.assemblyRootId).toBe('b');
+    expect(sync.get('c')!.assemblyMass).toBeCloseTo(11.2);
+    expect(sync.get('c')!.assemblyRootId).toBe('a');
+    // Split saat keduanya anchored: tidak ada pose dinamis,
+    // metadata tetap harus sampai.
+    physics.applyDirty([dirty('weld', 'WeldConstraint', WS, {
+      Constraint: { enabled: false },
+    }, ['Enabled'])]);
+    sync = byId(physics.drainSync());
+    expect([...sync.keys()].sort()).toEqual(['a', 'c']);
+    expect(sync.get('a')!.assemblyMass).toBeCloseTo(5.6);
+    expect(sync.get('a')!.assemblyRootId).toBe('a');
+    expect(sync.get('c')!.assemblyMass).toBeCloseTo(5.6);
+    expect(sync.get('c')!.assemblyRootId).toBe('c');
+    // Weld hidup lagi + a unanchor satu batch: root pindah ke
+    // member anchored (c) untuk kedua member, sebelum langkah.
+    physics.applyDirty([
+      dirty('weld', 'WeldConstraint', WS, {
+        Constraint: { enabled: true },
+      }, ['Enabled']),
+      dirty('a', 'Part', WS, {
+        Physics: { anchored: false },
+      }, ['Anchored']),
+    ]);
+    sync = byId(physics.drainSync());
+    expect([...sync.keys()].sort()).toEqual(['a', 'c']);
+    expect(sync.get('a')!.assemblyRootId).toBe('c');
+    expect(sync.get('c')!.assemblyRootId).toBe('c');
+    expect(sync.get('a')!.assemblyMass).toBeCloseTo(11.2);
+    // Re-anchor + split satu batch: kembali assembly sendiri.
+    physics.applyDirty([
+      dirty('a', 'Part', WS, {
+        Physics: { anchored: true },
+      }, ['Anchored']),
+      dirty('weld', 'WeldConstraint', WS, {
+        Constraint: { enabled: false },
+      }, ['Enabled']),
+    ]);
+    sync = byId(physics.drainSync());
+    expect([...sync.keys()].sort()).toEqual(['a', 'c']);
+    expect(sync.get('a')!.assemblyMass).toBeCloseTo(5.6);
+    expect(sync.get('a')!.assemblyRootId).toBe('a');
+    expect(sync.get('c')!.assemblyRootId).toBe('c');
+    // Body anchored runtime baru: metadata terbit tanpa pose.
+    physics.applyDirty([dirty('d', 'Part', WS, {
+      CFrame: { position: [9, 6, 0], rotation: IDENTITY },
+      Size: [2, 2, 2], Physics: { anchored: true },
+    }, ['Parent', 'CFrame', 'Size', 'Anchored'])]);
+    sync = byId(physics.drainSync());
+    expect([...sync.keys()]).toEqual(['d']);
+    expect(sync.get('d')!.position).toBeUndefined();
+    expect(sync.get('d')!.mass).toBeCloseTo(5.6);
+    expect(sync.get('d')!.assemblyRootId).toBe('d');
+    // Massa berubah (Size): member sendiri antre ulang.
+    physics.applyDirty([dirty('b', 'Part', WS, {
+      Size: [4, 2, 4],
+    }, ['Size'])]);
+    sync = byId(physics.drainSync());
+    expect([...sync.keys()]).toEqual(['b']);
+    expect(sync.get('b')!.mass).toBeCloseTo(22.4);
+    expect(sync.get('b')!.assemblyMass).toBeCloseTo(22.4);
+    // Destroy weld aktif: kedua member lama antre sebagai split.
+    physics.applyDirty([dirty('weld', 'WeldConstraint', WS, {
+      Constraint: { enabled: true },
+    }, ['Enabled'])]);
+    physics.drainSync();
+    physics.applyDirty([dirty('weld', 'WeldConstraint', null, {},
+      ['Destroyed'], true)]);
+    sync = byId(physics.drainSync());
+    expect([...sync.keys()].sort()).toEqual(['a', 'c']);
+    expect(sync.get('a')!.assemblyMass).toBeCloseTo(5.6);
+    expect(sync.get('c')!.assemblyRootId).toBe('c');
+  });
+
   it('hinge motor + limit, spring cap/limit, rope slack+winch, rod limit', () => {
     const hinge = new ConstraintPhysics(bundle(
       part('base', [0, 6, -2], [1, 1, 1], true),
@@ -694,5 +803,167 @@ it('Luau constraint runtime → WorldBridge → solver → readback Current*/vel
     assert(ball.AssemblyRootPart == ball, "AssemblyRootPart")
     assert(ball.Position.Y < 12, "CFrame readback jatuh")
   `, 'constraint-readback');
+  expect(output).toEqual([]);
+});
+
+it('Luau assembly readback dua konteks + SecondaryAxis preserve (Dot PR83)', async () => {
+  const input = bundle(
+    part('a', [0, 6, 0], [2, 2, 2], true),
+    part('b', [0, 8.2, 0], [2, 2, 2], true),
+    node('a/att', 'Attachment', 'a', 'att', {
+      CFrame: cf([0, 0, 0]), Position: v3([0, 0, 0]),
+      Visible: false,
+    }),
+    node('weld', 'WeldConstraint', WS, 'weld', {
+      Enabled: true, Part0: ref('a'), Part1: ref('b'),
+    }),
+  );
+  const built = buildScene(input);
+  scenes.push(built.scene);
+  await built.ready;
+  const physics = built.scene.userData
+    .constraintPhysics as ConstraintPhysics;
+  const output: string[] = [];
+  const contexts = await PlaytestContexts.create(input, {
+    onOutput: (entry) => {
+      if (entry.level === 'error') output.push(entry.message);
+    },
+  });
+  const sink = {
+    applyWorldDirty: (entries: readonly DirtyEntry[]) =>
+      applyDirtyToScene(built.scene, built.objectsById, entries),
+    stepPhysics: (dt: number) => physics.update(dt),
+    drainPhysicsSync: () => physics.drainSync(),
+  };
+  const bridge = new WorldBridge(
+    contexts,
+    sink as unknown as WorldBridge['renderer'],
+    new CharacterController(input));
+  await bridge.syncInitial();
+  const frame = () => bridge.frame(1 / 60, {
+    move: { x: 0, z: 0 }, jump: false,
+  } as never);
+  const assertBoth = async (source: string, label: string) => {
+    await contexts.server.run(source, `${label}-server`);
+    await contexts.client.run(source, `${label}-client`);
+    expect(output).toEqual([]);
+  };
+  await frame();
+  await assertBoth(`
+    local a, b = workspace.a, workspace.b
+    assert(math.abs(a.Mass - 5.6) < 0.001, "Mass a")
+    assert(math.abs(a.AssemblyMass - 11.2) < 0.001,
+      "AssemblyMass weld a " .. tostring(a.AssemblyMass))
+    assert(math.abs(b.AssemblyMass - 11.2) < 0.001,
+      "AssemblyMass weld b")
+    assert(a.AssemblyRootPart == a, "root weld a")
+    assert(b.AssemblyRootPart == a, "root weld b")
+  `, 'assembly-welded');
+  // Split saat keduanya anchored: tanpa pose dinamis, readback
+  // kedua konteks tetap harus segar sesudah satu frame.
+  await contexts.server.run(
+    'workspace.weld.Enabled = false', 'assembly-split');
+  await frame();
+  await assertBoth(`
+    local a, b = workspace.a, workspace.b
+    assert(math.abs(a.AssemblyMass - 5.6) < 0.001,
+      "AssemblyMass split a " .. tostring(a.AssemblyMass))
+    assert(math.abs(b.AssemblyMass - 5.6) < 0.001,
+      "AssemblyMass split b " .. tostring(b.AssemblyMass))
+    assert(a.AssemblyRootPart == a, "root split a")
+    assert(b.AssemblyRootPart == b, "root split b")
+  `, 'assembly-split-check');
+  // Weld lagi + a unanchor: root pindah ke member anchored b.
+  await contexts.server.run(`
+    workspace.weld.Enabled = true
+    workspace.a.Anchored = false
+  `, 'assembly-anchor');
+  await frame();
+  await assertBoth(`
+    local a, b = workspace.a, workspace.b
+    assert(math.abs(a.AssemblyMass - 11.2) < 0.001,
+      "AssemblyMass anchor a")
+    assert(a.AssemblyRootPart == b, "root anchor a")
+    assert(b.AssemblyRootPart == b, "root anchor b")
+  `, 'assembly-anchor-check');
+  // Re-anchor + split satu batch: kembali sendiri-sendiri.
+  await contexts.server.run(`
+    workspace.a.Anchored = true
+    workspace.weld.Enabled = false
+  `, 'assembly-resplit');
+  await frame();
+  await assertBoth(`
+    local a, b = workspace.a, workspace.b
+    assert(math.abs(a.AssemblyMass - 5.6) < 0.001,
+      "AssemblyMass resplit a")
+    assert(math.abs(b.AssemblyMass - 5.6) < 0.001,
+      "AssemblyMass resplit b")
+    assert(a.AssemblyRootPart == a, "root resplit a")
+    assert(b.AssemblyRootPart == b, "root resplit b")
+  `, 'assembly-resplit-check');
+  // SecondaryAxis: sumbu tertulis dipertahankan persis
+  // (oblique), sumbu lain dibangun ulang ortonormal, translasi
+  // CFrame tetap; parallel tidak degenerat; invalid ditolak
+  // tanpa mutasi.
+  await contexts.server.run(`
+    local att = workspace.a.att
+    att.CFrame = CFrame.new(1, 2, 3)
+    att.SecondaryAxis = Vector3.new(1, 1, 0)
+    local s = att.SecondaryAxis
+    assert(math.abs(s.X - 0.707107) < 0.0001
+      and math.abs(s.Y - 0.707107) < 0.0001
+      and math.abs(s.Z) < 0.0001,
+      "SecondaryAxis oblique dipertahankan " .. tostring(s))
+    local x = att.Axis
+    assert(math.abs(x.X - 0.707107) < 0.0001
+      and math.abs(x.Y + 0.707107) < 0.0001
+      and math.abs(x.Z) < 0.0001,
+      "Axis dibangun ulang " .. tostring(x))
+    assert(math.abs(x:Dot(s)) < 0.0001, "basis ortonormal")
+    assert(att.CFrame.Position == Vector3.new(1, 2, 3),
+      "translasi tetap")
+    -- Parallel dengan Axis saat ini: SecondaryAxis tertulis
+    -- menang, Axis dibangun ulang tegak lurus.
+    local before = att.Axis
+    att.SecondaryAxis = before
+    assert(att.SecondaryAxis == before,
+      "SecondaryAxis parallel dipertahankan")
+    assert(math.abs(att.Axis:Dot(att.SecondaryAxis)) < 0.0001,
+      "Axis parallel ortonormal")
+    assert(math.abs(att.Axis.Magnitude - 1) < 0.0001,
+      "Axis parallel unit")
+    assert(att.CFrame.Position == Vector3.new(1, 2, 3),
+      "translasi parallel tetap")
+    -- Axis oblique juga dipertahankan, Secondary dibangun ulang.
+    att.Axis = Vector3.new(0, 1, 1)
+    local ax = att.Axis
+    assert(math.abs(ax.X) < 0.0001
+      and math.abs(ax.Y - 0.707107) < 0.0001
+      and math.abs(ax.Z - 0.707107) < 0.0001,
+      "Axis oblique dipertahankan " .. tostring(ax))
+    assert(math.abs(ax:Dot(att.SecondaryAxis)) < 0.0001,
+      "Secondary dibangun ulang ortonormal")
+    -- Invalid: ditolak tanpa mutasi CFrame.
+    local cfBefore = att.CFrame
+    assert(not pcall(function()
+      att.SecondaryAxis = Vector3.zero end), "nol ditolak")
+    assert(not pcall(function()
+      att.SecondaryAxis = Vector3.new(math.huge, 0, 0) end),
+      "inf ditolak")
+    assert(not pcall(function()
+      att.SecondaryAxis = Vector3.new(0 / 0, 0, 0) end),
+      "nan ditolak")
+    assert(not pcall(function()
+      att.SecondaryAxis = CFrame.new() end), "CFrame ditolak")
+    assert(not pcall(function()
+      att.Axis = "x" end), "string ditolak")
+    assert(att.CFrame == cfBefore, "invalid tanpa mutasi")
+  `, 'secondary-axis');
+  // Tulis sumbu masuk dirty CFrame ke host (bukan hanya lokal).
+  const dirtyEntries = await contexts.server.drainDirty();
+  const attEntry = dirtyEntries.find(
+    (entry) => entry.id === 'a/att');
+  expect(attEntry).toBeDefined();
+  expect(attEntry!.changed).toContain('CFrame');
   expect(output).toEqual([]);
 });

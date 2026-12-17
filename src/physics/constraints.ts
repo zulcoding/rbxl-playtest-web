@@ -212,8 +212,11 @@ interface ConstraintState {
 
 export interface PhysicsSyncBody {
   id: string;
-  position: [number, number, number];
-  rotation: number[];
+  /** Absen pada entry metadata-saja (pose-independent, Dot
+   * PR83): Mass/AssemblyMass/AssemblyRootPart/velocity segar
+   * tanpa menimpa CFrame Luau member anchored/terpisah. */
+  position?: [number, number, number];
+  rotation?: number[];
   velocity: [number, number, number];
   angularVelocity: [number, number, number];
   mass: number;
@@ -365,6 +368,15 @@ export class ConstraintPhysics {
   private captureAdvanced = false;
   private disposed = false;
   private readonly syncBodies = new Set<string>();
+  /** Antre metadata assembly terpisah dari pose (Dot PR83):
+   * member lama+baru/anchored/terpisah tidak boleh menunggu
+   * emitTransform body dinamis untuk readback segar. */
+  private readonly syncMetadata = new Set<string>();
+  /** Signature metadata terakhir yang benar-benar ter-drain ke
+   * Luau per body; selisihnya yang diantrekan ulang. */
+  private readonly publishedMetadata = new Map<string, string>();
+  private readonly assemblyMetadataCache =
+    new WeakMap<Body[], { assemblyMass: number; rootId: string }>();
   private readonly syncConstraints = new Set<string>();
   private readonly accounted = new Map<string, string | null>();
 
@@ -731,6 +743,8 @@ export class ConstraintPhysics {
       this.parents.delete(id);
       this.classById.delete(id);
       this.syncBodies.delete(id);
+      this.syncMetadata.delete(id);
+      this.publishedMetadata.delete(id);
       this.syncConstraints.delete(id);
     }
   }
@@ -955,6 +969,55 @@ export class ConstraintPhysics {
       const body = this.bodies.get(id);
       if (body?.dynamic) this.emitTransform(body);
     }
+    this.queueMetadataChanges();
+  }
+
+  /** Metadata assembly satu body: massa sendiri, massa komponen
+   * weld aktif, root (member anchored pertama, else id terkecil).
+   * Jumlah/root di-cache per array komponen agar antre metadata
+   * assembly besar tidak O(n^2). */
+  private assemblyMetadata(body: Body): {
+    mass: number; assemblyMass: number; rootId: string;
+  } {
+    const assembly = this.assemblyOf(body);
+    let cached = this.assemblyMetadataCache.get(assembly);
+    if (!cached) {
+      const root = assembly.find((b) => b.anchored)
+        ?? [...assembly].sort((a, b) => a.id < b.id ? -1 : 1)[0]!;
+      cached = {
+        assemblyMass: assembly.reduce(
+          (sum, b) => sum + this.massOf(b), 0),
+        rootId: root.id,
+      };
+      this.assemblyMetadataCache.set(assembly, cached);
+    }
+    return {
+      mass: this.massOf(body),
+      assemblyMass: cached.assemblyMass,
+      rootId: cached.rootId,
+    };
+  }
+
+  private metadataSignature(body: Body): string {
+    const meta = this.assemblyMetadata(body);
+    return [
+      round6(meta.mass), round6(meta.assemblyMass), meta.rootId,
+      ...vec3Out(body.velocity), ...vec3Out(body.angularVelocity),
+    ].join('|');
+  }
+
+  /** Antrekan setiap body yang metadata-nya beda dari yang
+   * terakhir ter-drain: member lama yang keluar assembly,
+   * member baru yang masuk, split anchored, toggle Anchored,
+   * massa berubah, body runtime baru, velocity assembly.
+   * Pose-independent: tidak menunggu langkah/emitTransform. */
+  private queueMetadataChanges(): void {
+    for (const body of this.bodies.values()) {
+      if (this.publishedMetadata.get(body.id)
+        !== this.metadataSignature(body)) {
+        this.syncMetadata.add(body.id);
+      }
+    }
   }
 
   /** Komponen weld aktif yang memuat body (assembly).
@@ -1032,6 +1095,7 @@ export class ConstraintPhysics {
     for (let i = 0; i < PHYSICS_CAPTURE_ADVANCE_SECONDS / FIXED_DT; i++) {
       this.stepFixed(FIXED_DT);
     }
+    this.queueMetadataChanges();
     this.emitAllTransforms();
   }
 
@@ -1050,7 +1114,12 @@ export class ConstraintPhysics {
       // Catch-up live dibatasi: sisa waktu dibuang, bukan spiral.
       this.accumulator = 0;
     }
-    if (steps > 0) this.emitAllTransforms();
+    if (steps > 0) {
+      // Fallen memutus weld: member anchored yang tertinggal
+      // ikut antre metadata, bukan hanya body dinamis berpose.
+      this.queueMetadataChanges();
+      this.emitAllTransforms();
+    }
   }
 
   private emitTransform(body: Body): void {
@@ -1072,31 +1141,33 @@ export class ConstraintPhysics {
    * terakhir per id menang; queue dibersihkan tepat sekali. */
   drainSync(): PhysicsSync {
     const bodies: PhysicsSyncBody[] = [];
-    for (const id of this.syncBodies) {
+    const ids = new Set([...this.syncBodies, ...this.syncMetadata]);
+    for (const id of ids) {
       const body = this.bodies.get(id);
       if (!body) continue;
-      const assembly = this.assemblyOf(body);
-      const root = assembly.find((b) => b.anchored)
-        ?? [...assembly].sort((a, b) => a.id < b.id ? -1 : 1)[0]!;
-      const rotation = new THREE.Matrix4()
-        .makeRotationFromQuaternion(body.quaternion).elements;
-      bodies.push({
+      const meta = this.assemblyMetadata(body);
+      const entry: PhysicsSyncBody = {
         id: body.id,
-        position: vec3Out(body.position),
+        velocity: vec3Out(body.velocity),
+        angularVelocity: vec3Out(body.angularVelocity),
+        mass: round6(meta.mass),
+        assemblyMass: round6(meta.assemblyMass),
+        assemblyRootId: meta.rootId,
+        fallen: body.fallen,
+      };
+      if (this.syncBodies.has(id)) {
+        const rotation = new THREE.Matrix4()
+          .makeRotationFromQuaternion(body.quaternion).elements;
+        entry.position = vec3Out(body.position);
         // Matrix4.elements column-major -> CFrame row-major.
-        rotation: [
+        entry.rotation = [
           rotation[0]!, rotation[4]!, rotation[8]!,
           rotation[1]!, rotation[5]!, rotation[9]!,
           rotation[2]!, rotation[6]!, rotation[10]!,
-        ].map(round6),
-        velocity: vec3Out(body.velocity),
-        angularVelocity: vec3Out(body.angularVelocity),
-        mass: round6(this.massOf(body)),
-        assemblyMass: round6(assembly.reduce(
-          (sum, b) => sum + this.massOf(b), 0)),
-        assemblyRootId: root.id,
-        fallen: body.fallen,
-      });
+        ].map(round6);
+      }
+      bodies.push(entry);
+      this.publishedMetadata.set(id, this.metadataSignature(body));
     }
     const constraints: PhysicsSyncConstraint[] = [];
     for (const id of this.syncConstraints) {
@@ -1110,6 +1181,7 @@ export class ConstraintPhysics {
       });
     }
     this.syncBodies.clear();
+    this.syncMetadata.clear();
     this.syncConstraints.clear();
     return { bodies, constraints };
   }
@@ -1140,8 +1212,8 @@ export class ConstraintPhysics {
           velocity: vec3Out(b.velocity),
           angularVelocity: vec3Out(b.angularVelocity),
           anchored: b.anchored, dynamic: b.dynamic,
-          assemblyMass: round6(this.assemblyOf(b).reduce(
-            (sum, m) => sum + this.massOf(m), 0)),
+          assemblyMass: round6(
+            this.assemblyMetadata(b).assemblyMass),
         })),
       constraintList: constraints.map((c) => ({
         id: c.id, name: c.name, className: c.className,
@@ -1159,6 +1231,8 @@ export class ConstraintPhysics {
     this.attachments.clear();
     this.constraints.clear();
     this.syncBodies.clear();
+    this.syncMetadata.clear();
+    this.publishedMetadata.clear();
     this.syncConstraints.clear();
   }
 

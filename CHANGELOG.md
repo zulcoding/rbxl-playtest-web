@@ -23,11 +23,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sembilan kelas, Studio create sembilan kelas, dan save-back
   Rojo (Weld/Motor6D tetap cut-list; refleksi Lune
   MaxFrictionTorque/Weld Enabled/Attachment.Position memberi
-  warning jujur). Bukti: 13 tes baru termasuk end-to-end Luau,
+  warning jujur). Loop Dot PR83 (86/100, 2 P2): metadata
+  assembly (Mass/AssemblyMass/AssemblyRootPart/velocity)
+  diantrekan terpisah dari pose — member lama+baru, split
+  anchored, toggle Anchored, massa berubah, dan body runtime
+  baru terbaca segar di server+client tanpa menunggu langkah
+  solver; tulis Attachment.Axis/SecondaryAxis mempertahankan
+  sumbu tertulis persis (oblique/parallel), membangun ulang
+  sumbu lain ortonormal, translasi tetap, nilai invalid
+  ditolak tanpa mutasi dan tetap masuk dirty CFrame.
+  Bukti: 15 tes baru termasuk end-to-end Luau,
   benchmark solver CPU, dan round-trip Rojo+Lune, exporter
   Lune kasus K, `npm run proof:constraints-physics` 7/7
   assertion (SwiftShader median 2,4 FPS, bukan GPU asli),
-  full suite 47 file / 953 tes PASS.
+  full suite 47 file / 955 tes PASS.
 - Animation + Animator keyframe lokal (slice15, ADR-0052):
   registry animasi untuk Animation/Animator/AnimationTrack/
   KeyframeSequence authored/runtime (klip manifest JSON lokal

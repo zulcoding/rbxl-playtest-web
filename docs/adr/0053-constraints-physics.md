@@ -81,6 +81,20 @@ pegas, tali, slider, atau weld tidak bergerak sama sekali.
    `RotVelocity`<->`AssemblyAngularVelocity` (tulis satu
    mengkanonisasi pasangan, assembly-wide lewat weld aktif),
    `Attachment.Axis`/`SecondaryAxis`/`WorldCFrame` computed.
+   Tulis `Axis`/`SecondaryAxis` mempertahankan sumbu tertulis
+   persis (termasuk oblique/parallel terhadap sumbu lain),
+   membangun ulang sumbu lain ortonormal, translasi CFrame
+   tetap, dan menolak Vector3 nol/non-finite/bukan-Vector3
+   sebelum mutasi; hasilnya masuk dirty `CFrame` biasa.
+   Metadata assembly (`Mass`/`AssemblyMass`/
+   `AssemblyRootPart`/velocity) diantrekan terpisah dari pose
+   berdasarkan selisih signature terhadap yang terakhir
+   ter-drain: member lama yang keluar dan member baru yang
+   masuk assembly, split saat anchored, toggle `Anchored`,
+   perubahan massa, body runtime baru, dan member tertinggal
+   sesudah fallen/destroy terbaca segar di server+client
+   tanpa menunggu langkah solver atau pose body dinamis, dan
+   entry metadata-saja tidak menimpa CFrame Luau.
    Writeback physics tidak masuk authored dirty dan tidak
    mem-fire `Changed` (menghindari banjir callback/reentrancy).
    Nilai tak-hingga cap (`MaxForce`/`MotorMaxAcceleration`)
@@ -100,17 +114,20 @@ pegas, tali, slider, atau weld tidak bergerak sama sekali.
 
 ## Bukti
 
-- `test/constraints-physics.test.ts`: 13 tes (fixture sembilan
+- `test/constraints-physics.test.ts`: 15 tes (fixture sembilan
   constraint aktif + capture 1 detik deterministik dua registry
   sama persis, accounting scene + warning runtime, gravitasi/
   lantai/anchored/fallen, weld relatif + disable + assembly
   mass, hinge motor/limit + spring limit + rope winch,
   ballsocket swing limit + prismatic motor limit + torque
   RelativeTo, lifecycle late-ref/reparent/destroy/per-property
-  merge, eksklusi karakter/storage + cap 512 body, benchmark
-  solver CPU, Studio create sembilan kelas, save-back
-  Rojo+Lune round-trip, end-to-end Luau runtime constraint ->
-  WorldBridge -> solver -> readback Current*/velocity).
+  merge, metadata assembly pose-independent old/new/split/
+  anchored, eksklusi karakter/storage + cap 512 body,
+  benchmark solver CPU, Studio create sembilan kelas,
+  save-back Rojo+Lune round-trip, end-to-end Luau runtime
+  constraint -> WorldBridge -> solver -> readback
+  Current*/velocity, assembly readback server+client +
+  SecondaryAxis oblique/parallel/invalid/dirty).
 - Benchmark solver CPU (mesin VM bersama, label shared-machine):
   fixture 9 constraint median ~0,7 ms/fixed-step, kontak
   200 body median ~22,7 ms, dirty toggle weld median
@@ -126,7 +143,11 @@ pegas, tali, slider, atau weld tidak bergerak sama sekali.
   cylindrical, torque + pose kontrol berbeda, tanpa script
   error), benchmark SwiftShader median 2,4 FPS (bukan GPU
   asli), screenshot overview + disabled diperiksa visual.
-- Full suite 47 file / 953 tes PASS; `npm run build` PASS.
+- Full suite 47 file / 955 tes PASS; `npm run build` PASS.
+- Review Dot PR83: 86/100 dengan 2 P2 (readback assembly basi
+  untuk member anchored/terpisah; tulis `SecondaryAxis`
+  oblique tidak mempertahankan sumbu tertulis); keduanya
+  diperbaiki + regresi di atas, belum di-regate.
 - Review Sol Max CCS (effort max gagal RemoteDisconnected,
   retry effort high): 36/100 dengan 1 P1 + 8 P2 + 2 P3;
   temuan yang valid diperbaiki + regresi (rod raksasa hang,
