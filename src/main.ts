@@ -15,6 +15,12 @@ import { PromptOverlay } from './gui/PromptOverlay';
 import { DiagnosticsConsole } from './gui/DiagnosticsConsole';
 import { isDebugToggleKey, parseDebugParam } from './gui/debugToggle';
 import { isFormTarget, routeConsoleKey } from './gui/keyboardRouting';
+import {
+  cursorDecision, GamepadTracker, initialCapabilities,
+  keyCodeName, PointerTracker, wheelPayload,
+  type GamepadSnapshot,
+} from './input/hostInput';
+import type { InputSnapshot } from './luau/DataModel';
 import { bundleFingerprint } from './diagnostics/diagnostics';
 import type { PromptEntry } from './luau/DataModel';
 import {
@@ -395,9 +401,10 @@ try {
     },
     // GUI advanced (ADR-0054): pointer/TextBox/scroll host
     // masuk konteks client yang sama dengan klik tombol.
-    onGuiPointer: (id, phase) => {
+    onGuiPointer: (id, phase, inputTypeName, x, y, pointerId) => {
       if (!dispatchAllowed) return;
-      void contexts.client.fireGuiPointer(id, phase);
+      void contexts.client.fireGuiPointer(
+        id, phase, inputTypeName, x, y, pointerId);
     },
     onTextBox: (id, phase, text, enterPressed, cursor, selection) => {
       if (!dispatchAllowed) return;
@@ -449,15 +456,56 @@ try {
   // Tombol UserInput yang sedang ditahan; dilepas saat konsol
   // buka/tutup supaya tidak ada InputBegan tanpa InputEnded dan
   // avatar/prompt tidak macet oleh keyup yang tertelan fokus.
-  const heldUserKeys = new Map<string, string>(); // code -> keyName
+  // code -> token unik per penekanan (hasil CAS lama tidak
+  // boleh diterapkan ke penekanan baru kode sama, Sol P2).
+  const heldUserKeys = new Map<string, { keyName: string }>();
+  const pointerTracker = new PointerTracker();
+  const gamepadTracker = new GamepadTracker();
+  let inputSnapshotCache: InputSnapshot | null = null;
+  let inputSeqApplied = -1;
+  // Snapshot dirty input Luau -> cursor/capture host (ADR-0055).
+  // Pointer lock hanya diminta dari gesture pointerdown (syarat
+  // browser); di sini hanya melepas lock bila perilaku berubah.
+  const applyInputSnapshot = async (): Promise<void> => {
+    if (!dispatchAllowed) return;
+    const snapshot = await contexts.client.inputSnapshot();
+    inputSnapshotCache = snapshot;
+    if (snapshot.seq === inputSeqApplied) return;
+    inputSeqApplied = snapshot.seq;
+    const decision = cursorDecision(snapshot);
+    viewEl.style.cursor = decision.cursor;
+    document.body.dataset.inputSeq = String(snapshot.seq);
+    document.body.dataset.mouseBehavior = snapshot.mouseBehavior;
+    document.body.dataset.preferredInput = snapshot.preferredInput;
+    document.body.dataset.lastInputType = snapshot.lastInputType;
+    document.body.dataset.inputActions = snapshot.actions
+      .map((a) => a.name).join(',');
+    if (!decision.pointerLock && document.pointerLockElement) {
+      document.exitPointerLock();
+    }
+  };
+  const refreshInputSoon = () => {
+    void applyInputSnapshot().catch(() => {});
+  };
+  if (dispatchAllowed) {
+    void contexts.client.setInputCapabilities(initialCapabilities({
+      maxTouchPoints: navigator.maxTouchPoints ?? 0,
+      hasGamepad: typeof navigator.getGamepads === 'function'
+        && [...navigator.getGamepads()].some(Boolean),
+    })).then(refreshInputSoon);
+  }
   const releaseActiveKeys = () => {
     renderer.releaseKeys();
     promptOverlay.blur();
-    for (const keyName of heldUserKeys.values()) {
-      void contexts.client.fireUserInput(
-        'InputEnded', keyName, 'Keyboard', 0, 0);
+    for (const { keyName } of heldUserKeys.values()) {
+      void contexts.client.fireUserInput({
+        phase: 'InputCancelled', key: keyName, type: 'Keyboard',
+      });
     }
     heldUserKeys.clear();
+    for (const payload of pointerTracker.cancelAll()) {
+      void contexts.client.fireUserInput(payload);
+    }
   };
   const diagnostics = new DiagnosticsConsole(viewEl, {
     initiallyOpen: params.get('console') === '1' && dispatchAllowed,
@@ -509,39 +557,46 @@ try {
       diagnostics.close();
     }
   });
-  // UserInputService (T11): input fisik host -> sinyal Luau client.
-  const keyNameFor = (code: string): string => {
-    if (/^Key[A-Z]$/.test(code)) return code.slice(3);
-    if (/^Digit[0-9]$/.test(code)) {
-      return ['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six',
-        'Seven', 'Eight', 'Nine'][Number(code.slice(5))]!;
-    }
-    const map: Record<string, string> = {
-      Space: 'Space', ShiftLeft: 'LeftShift', ShiftRight: 'RightShift',
-      ControlLeft: 'LeftControl', ControlRight: 'RightControl',
-      AltLeft: 'LeftAlt', Tab: 'Tab', Enter: 'Return',
-      Escape: 'Escape', Backspace: 'Backspace',
-      ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left',
-      ArrowRight: 'Right',
-    };
-    return map[code] ?? '';
-  };
+  // UserInputService + ContextActionService (slice18 ADR-0055):
+  // input fisik host -> CAS priority/sink -> UIS, hasil sunk
+  // menahan prompt/avatar/kamera core untuk input yang sama.
+  renderer.wheelSuspended = dispatchAllowed;
+  // Capture: editor TextBox stopPropagation keydown (ADR-0054)
+  // supaya ketikan tidak jadi input game; UIS tetap harus
+  // menerima Begin processed=true sebelum editor menelannya.
   window.addEventListener('keydown', (event) => {
-    // Routing konsol: ketikan konsol/form bukan input game.
+    if (!dispatchAllowed || event.repeat) return;
     const route = routeConsoleKey({
       code: event.code,
       consoleOpen: diagnostics.isOpen,
       formTarget: isFormTarget(event.target),
       repeat: event.repeat,
     });
-    if (route.route !== 'game' || !dispatchAllowed) return;
-    promptOverlay.keyDown(event.code, event.repeat);
-    const keyName = keyNameFor(event.code);
-    if (keyName && !event.repeat) {
-      heldUserKeys.set(event.code, keyName);
-      void contexts.client.fireUserInput('InputBegan', keyName, 'Keyboard', 0, 0);
-    }
-  });
+    const keyName = keyCodeName(event.code);
+    if (!keyName || heldUserKeys.has(event.code)) return;
+    // Ketik di TextBox game = UIS processed=true (CAS tidak
+    // dipanggil); ketik di konsol/form host bukan input game.
+    const textEditor = event.target instanceof HTMLElement
+      && event.target.dataset.textEditor === '1';
+    if (route.route !== 'game' && !textEditor) return;
+    const pressToken = { keyName };
+    heldUserKeys.set(event.code, pressToken);
+    void contexts.client.fireUserInput({
+      phase: 'InputBegan', key: keyName, type: 'Keyboard',
+      processed: textEditor,
+    }).then((result) => {
+      // Hasil CAS terlambat sesudah keyup tidak boleh
+      // menghidupkan prompt tanpa pasangan release (Sol P2).
+      if (heldUserKeys.get(event.code) === pressToken) {
+        if (result.gameProcessed) {
+          renderer.releaseKey(event.code);
+        } else {
+          promptOverlay.keyDown(event.code, false);
+        }
+      }
+      refreshInputSoon();
+    });
+  }, true);
   window.addEventListener('keyup', (event) => {
     // Keyup selalu melepas tombol yang tercatat ditahan, walau
     // fokus sudah pindah ke konsol/form; tombol yang tidak
@@ -551,7 +606,9 @@ try {
     if (held) {
       heldUserKeys.delete(event.code);
       promptOverlay.keyUp(event.code);
-      void contexts.client.fireUserInput('InputEnded', held, 'Keyboard', 0, 0);
+      void contexts.client.fireUserInput({
+        phase: 'InputEnded', key: held.keyName, type: 'Keyboard',
+      });
       return;
     }
     if (diagnostics.isOpen || isFormTarget(event.target)) return;
@@ -559,21 +616,193 @@ try {
   });
   viewEl.addEventListener('pointerdown', (event) => {
     if (!dispatchAllowed) return;
-    void contexts.client.fireUserInput(
-      'InputBegan', '',
-      event.pointerType === 'touch' ? 'Touch' : 'MouseButton1',
-      event.clientX, event.clientY,
-    );
+    const payload = pointerTracker.down({
+      pointerId: event.pointerId, pointerType: event.pointerType,
+      button: event.button, x: event.clientX, y: event.clientY,
+    });
+    if (!payload) return;
+    // Capture MouseBehavior LockCenter/LockCurrentPosition:
+    // gesture ini satu-satunya kesempatan meminta pointer lock.
+    if (inputSnapshotCache
+      && cursorDecision(inputSnapshotCache).pointerLock
+      && !document.pointerLockElement) {
+      try {
+        void viewEl.requestPointerLock();
+      } catch { /* browser menolak: cursor tetap none */ }
+    }
+    void contexts.client.fireUserInput(payload).then((result) => {
+      if (result.sunk && pointerTracker.isDown(event.pointerId)) {
+        renderer.cancelPointerDrag();
+      }
+      refreshInputSoon();
+    });
   });
-  viewEl.addEventListener('pointerup', (event) => {
+  let pendingMouseMove: ReturnType<PointerTracker['move']> | null =
+    null;
+  let mouseMoveQueued = false;
+  viewEl.addEventListener('pointermove', (event) => {
     if (!dispatchAllowed) return;
-    void contexts.client.fireUserInput(
-      'InputEnded', '',
-      event.pointerType === 'touch' ? 'Touch' : 'MouseButton1',
-      event.clientX, event.clientY,
-    );
+    // Pointer lock nyata: clientX/Y diam, delta dari
+    // movementX/Y diakumulasi ke posisi virtual tracker.
+    const locked = document.pointerLockElement === viewEl;
+    const payload = pointerTracker.move({
+      pointerId: event.pointerId, pointerType: event.pointerType,
+      x: locked
+        ? (pointerTracker.hoverX ?? event.clientX)
+          + event.movementX
+        : event.clientX,
+      y: locked
+        ? (pointerTracker.hoverY ?? event.clientY)
+          + event.movementY
+        : event.clientY,
+    });
+    if (payload.type === 'Touch') {
+      void contexts.client.fireUserInput(payload);
+      return;
+    }
+    // MouseMovement di-coalesce per frame: delta diakumulasi
+    // supaya total gerakan tidak hilang, dispatch tidak banjir.
+    if (pendingMouseMove) {
+      payload.dx = (payload.dx ?? 0) + (pendingMouseMove.dx ?? 0);
+      payload.dy = (payload.dy ?? 0) + (pendingMouseMove.dy ?? 0);
+    }
+    pendingMouseMove = payload;
+    if (!mouseMoveQueued) {
+      mouseMoveQueued = true;
+      requestAnimationFrame(() => {
+        mouseMoveQueued = false;
+        const latest = pendingMouseMove;
+        pendingMouseMove = null;
+        if (latest) void contexts.client.fireUserInput(latest);
+      });
+    }
   });
-  window.addEventListener('blur', () => releaseActiveKeys());
+  const pointerRelease = (event: PointerEvent, cancelled: boolean) => {
+    if (!dispatchAllowed) return;
+    const payload = pointerTracker.up({
+      pointerId: event.pointerId, x: event.clientX,
+      y: event.clientY, cancelled,
+    });
+    if (payload) void contexts.client.fireUserInput(payload);
+  };
+  viewEl.addEventListener('pointerup', (event) => {
+    pointerRelease(event, false);
+  });
+  viewEl.addEventListener('pointercancel', (event) => {
+    pointerRelease(event, true);
+  });
+  viewEl.addEventListener('wheel', (event) => {
+    if (!dispatchAllowed) return;
+    const wheel = wheelPayload({
+      deltaY: event.deltaY, deltaMode: event.deltaMode,
+      x: event.clientX, y: event.clientY,
+    });
+    void contexts.client.fireUserInput(wheel).then((result) => {
+      // Zoom core hanya bila tidak Sink, unit sama dengan
+      // UIS (ternormalisasi deltaMode), bukan deltaY mentah.
+      if (!result.sunk) renderer.zoomBy(-(wheel.z ?? 0) * 100);
+      refreshInputSoon();
+    });
+  }, { passive: true });
+  viewEl.addEventListener('contextmenu', (event) => {
+    if (dispatchAllowed) event.preventDefault();
+  });
+  // Gamepad: event connect/disconnect + polling diff tracker.
+  window.addEventListener('gamepadconnected', (event) => {
+    if (!dispatchAllowed) return;
+    void contexts.client.setGamepadConnected(
+      `Gamepad${event.gamepad.index + 1}`, true)
+      .then(refreshInputSoon);
+  });
+  window.addEventListener('gamepaddisconnected', (event) => {
+    if (!dispatchAllowed) return;
+    renderer.setGamepadInput({ forward: 0, right: 0, jump: false });
+    void contexts.client.setGamepadConnected(
+      `Gamepad${event.gamepad.index + 1}`, false)
+      .then(refreshInputSoon);
+  });
+  if (dispatchAllowed
+    && typeof navigator.getGamepads === 'function') {
+    let polling = false;
+    // Keputusan Sink bertahan selama kontrol ditahan, bukan
+    // hanya poll saat payload berubah (Sol P2).
+    const gamepadSink = new Map<string, boolean>();
+    window.setInterval(() => {
+      if (polling || diagnostics.isOpen || document.hidden
+        || !document.hasFocus()) return;
+      const pads: Array<GamepadSnapshot | null> =
+        [...navigator.getGamepads()].map((pad) => pad && {
+          index: pad.index, connected: pad.connected,
+          buttons: pad.buttons.map((b) => ({
+            pressed: b.pressed, value: b.value,
+          })),
+          axes: [...pad.axes],
+        });
+      // Poll kosong tetap rekonsiliasi tracker (disconnect
+      // tanpa event): End tombol ditahan + avatar netral.
+      polling = true;
+      void (async () => {
+        try {
+          for (const payload of gamepadTracker.poll(pads)) {
+            const result =
+              await contexts.client.fireUserInput(payload);
+            const terminal = payload.phase === 'InputEnded'
+              || payload.phase === 'InputCancelled';
+            if (payload.key === 'Thumbstick1'
+              || payload.key === 'ButtonA') {
+              // Per (pad, kontrol): End pad lain tidak
+              // mereset Sink pad yang masih ditahan.
+              gamepadSink.set(`${payload.type}:${payload.key}`,
+                terminal ? false : result.sunk);
+            }
+          }
+          // Agregasi per pad sesudah filter Sink pad itu:
+          // Sink pad1 tidak memblokir Pass pad2 (Sol P2).
+          let forward = 0;
+          let right = 0;
+          let jump = false;
+          for (const pad of pads) {
+            if (!pad?.connected) continue;
+            const type = `Gamepad${pad.index + 1}`;
+            const move = gamepadTracker.movement([pad]);
+            if (!gamepadSink.get(`${type}:Thumbstick1`)
+              && move.forward ** 2 + move.right ** 2
+                > forward ** 2 + right ** 2) {
+              forward = move.forward;
+              right = move.right;
+            }
+            if (move.jump
+              && !gamepadSink.get(`${type}:ButtonA`)) {
+              jump = true;
+            }
+          }
+          renderer.setGamepadInput({ forward, right, jump });
+        } finally {
+          polling = false;
+        }
+      })();
+    }, 50);
+  }
+  window.addEventListener('blur', () => {
+    releaseActiveKeys();
+    if (dispatchAllowed) {
+      void contexts.client.setWindowFocused(false);
+    }
+  });
+  window.addEventListener('focus', () => {
+    if (dispatchAllowed) {
+      void contexts.client.setWindowFocused(true);
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!dispatchAllowed) return;
+    if (document.hidden) {
+      releaseActiveKeys();
+      void contexts.client.setWindowFocused(false);
+    } else {
+      void contexts.client.setWindowFocused(true);
+    }
+  });
   let promptEntries: PromptEntry[] = [];
   // Cache atribut Player untuk telemetry proof (refresh bersama
   // snapshot HUD/prompt <=4x/detik). Server = otoritatif in-process;
@@ -679,7 +908,10 @@ try {
       }, wait);
     }
   };
-  bridge.onGuiDirty = refreshHud;
+  bridge.onGuiDirty = () => {
+    refreshHud();
+    refreshInputSoon();
+  };
   // V9: resize view (jendela/panel) -> viewport Luau diperbarui
   // (sinyal AbsoluteSize fire, layout responsif jalan lagi)
   // lalu HUD di-refresh dengan ukuran yang sama.
@@ -710,6 +942,9 @@ try {
     : 'menjalankan script bundle…';
   const scriptsRun = !studioEditing;
   if (scriptsRun) await contexts.runBundleScripts();
+  // Binding/capture yang dibuat script awal harus langsung
+  // tercermin di cursor/dataset host, bukan menunggu input.
+  refreshInputSoon();
   if (isSpikeGame && !studioEditing) {
   // Demo world mutation dari server Luau: prompt -> tween pad.
   await contexts.server.run(

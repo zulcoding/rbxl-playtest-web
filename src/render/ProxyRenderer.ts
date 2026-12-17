@@ -101,6 +101,8 @@ export class ProxyRenderer {
   externalFrame: ((dt: number, input: CharacterInput) => void) | null = null;
   private avatar: THREE.Group | null = null;
   private keys = new Set<string>();
+  /** Input gamepad analog host (ADR-0055). */
+  private gamepadInput = { forward: 0, right: 0, jump: false };
   /** Konsol diagnostik terbuka: ketikan bukan input avatar. */
   private inputSuspended = false;
   private playableListeners = false;
@@ -805,6 +807,33 @@ export class ProxyRenderer {
   /** Lepas semua tombol avatar aktif (transisi konsol F2/Escape). */
   releaseKeys(): void {
     this.keys.clear();
+    this.gamepadInput = { forward: 0, right: 0, jump: false };
+  }
+
+  /** Lepas satu tombol: ContextAction Sink menahan gerak/lompat
+   *  core untuk tombol itu (ADR-0055). */
+  releaseKey(code: string): void {
+    this.keys.delete(code);
+  }
+
+  /** Batalkan drag orbit: MouseButton1 di-Sink CAS (ADR-0055). */
+  cancelPointerDrag(): void {
+    this.dragging = null;
+  }
+
+  /** Wheel di-gate host: zoom hanya bila tidak di-Sink CAS. */
+  wheelSuspended = false;
+  zoomBy(deltaY: number): void {
+    if (!this.freeCam) this.thirdPerson?.zoom(deltaY);
+  }
+
+  /** Vektor gamepad analog dari polling host (ADR-0055). */
+  setGamepadInput(input: {
+    forward: number; right: number; jump: boolean;
+  }): void {
+    this.gamepadInput = this.inputSuspended
+      ? { forward: 0, right: 0, jump: false }
+      : { ...input };
   }
 
   /** Suspend input avatar selama konsol diagnostik terbuka. */
@@ -849,15 +878,22 @@ export class ProxyRenderer {
   };
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault();
+    if (this.wheelSuspended) return;
     if (!this.freeCam) this.thirdPerson?.zoom(e.deltaY);
   };
 
   private currentInput(): CharacterInput {
     const k = this.keys;
     return {
-      forward: (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0),
-      right: (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0),
-      jump: k.has('Space'),
+      forward: Math.max(-1, Math.min(1,
+        (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0)
+        - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0)
+        + this.gamepadInput.forward)),
+      right: Math.max(-1, Math.min(1,
+        (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0)
+        - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0)
+        + this.gamepadInput.right)),
+      jump: k.has('Space') || this.gamepadInput.jump,
       yaw: this.thirdPerson?.yaw ?? 0,
     };
   }

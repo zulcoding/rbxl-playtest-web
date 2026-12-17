@@ -7,6 +7,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Input ContextAction/UserInput lokal (slice18, ADR-0055):
+  ContextActionService BindAction/BindActionAtPriority/
+  Unbind/UnbindAll/GetBoundActionInfo/GetAllBoundActionInfo/
+  SetTitle/SetDescription/SetImage/SetPosition/GetButton,
+  dispatch deterministik priority desc + tie FIFO, Sink
+  menghentikan aksi bawah + UIS gameProcessed, error aksi
+  = Pass, bind atomik cap 256, Cancel tepat sekali pada
+  unbind/rebind/blur/disconnect, tombol sentuh CAS 64x64
+  di PlayerGui (destroy = unbind). UserInputService enum
+  lengkap Lune (KeyCode gamepad diperbaiki, MouseBehavior/
+  PreferredInput/OverrideMouseIconBehavior), mouse
+  movement/wheel/buttons + MouseDeltaSensitivity,
+  multi-touch + TouchTap, gamepad 1-8 state/stick/connect,
+  TextBox fokus processed tanpa CAS, JumpRequest,
+  LastInputType/PreferredInput, WindowFocused/Released,
+  capture LockCenter/LockCurrentPosition + cursor/icon
+  lokal saja (cloud tidak di-fetch), snapshot dirty seq
+  ke host; Sink menahan prompt/avatar/zoom/drag core.
+  Exporter mengenal UIS/CAS tanpa properti karangan.
+  Bukti: 18 tes baru termasuk benchmark dispatch 200 aksi
+  median ~11 ms (shared-machine), exporter Lune kasus M,
+  `npm run proof:input-context` 10/10 assertion
+  (SwiftShader, bukan GPU asli), full suite 49 file /
+  999 tes PASS. Paritas Studio PC belum diverifikasi.
 - GUI advanced lokal (slice17, ADR-0054): layout mirror
   Luau=DomHud (flow hanya GuiObject Visible, UIPadding ikut
   AutomaticSize/canvas, UIGrid fit, UIList Wraps +
@@ -127,7 +151,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   termasuk end-to-end Luau dan round-trip Rojo+Lune, exporter
   Lune kasus I, `npm run proof:sound-local` 6/6 assertion
   (SwiftShader median 1,3 FPS, bukan GPU asli), full suite
-  45 file / 917 tes PASS.
+  45 file / 918 tes PASS.
 - MeshPart + SpecialMesh FileMesh lokal (slice13, ADR-0050):
   registry mesh renderer untuk MeshPart authored/runtime dan
   SpecialMesh/BlockMesh/CylinderMesh (FileMesh OBJ/glTF lokal
@@ -159,7 +183,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Attachment/efek, dan save-back sequence Rojo. Texture bawaan
   memakai sprite prosedural, texture kustom tanpa aset lokal dan
   flipbook menjadi fallback ber-warning; Fire/Smoke/Sparkles tetap
-  tidak dirender. Bukti: 16 tes baru termasuk end-to-end Luau,
+  tidak dirender. Bukti: 18 tes baru termasuk end-to-end Luau,
   exporter Lune kasus G, round-trip Rojo+Lune, dan
   `npm run proof:particles-beams` 7/7 assertion piksel
   (SwiftShader, bukan GPU asli).
@@ -254,7 +278,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tetap mempertahankan riwayat sebagai segmen panjang; kalah
   cap ribbon juga bukan gap binding. Rekonsiliasi berjalan di
   dirty sync dan langkah simulasi. Regresi: 1 tes baru di
-  `test/particles-beams.test.ts` (16 tes; vertex + `drawRange`
+  `test/particles-beams.test.ts` (18 tes; vertex + `drawRange`
   sesudah reattach/gerak baru untuk Ref hilang, ganti endpoint,
   disable, Trail keluar Workspace, attachment pindah part,
   `PrimaryPart` storage, dan ganti `PrimaryPart`, plus teleport
@@ -1446,7 +1470,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tanpa Touched basi), sinyal Touched/Triggered host-fired.
   Demo SpikeGame satu bundle renderer+bridge: prompt otomatis ->
   skor 10 label client + CoinPad tween naik/hijau, screenshot
-  Chromium. 117/117 tests.
+  Chromium. 117/118 tests.
 
 ### Added
 

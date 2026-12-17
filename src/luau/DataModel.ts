@@ -69,6 +69,65 @@ export interface ScriptError {
   message: string;
 }
 
+/** Satu input fisik host -> Luau (slice18 ADR-0055). */
+export interface UserInputPayload {
+  phase: 'InputBegan' | 'InputEnded' | 'InputChanged'
+    | 'InputCancelled';
+  /** Enum.KeyCode name, '' bila bukan tombol bernama. */
+  key: string;
+  /** Enum.UserInputType name. */
+  type: string;
+  x?: number;
+  y?: number;
+  z?: number;
+  dx?: number;
+  dy?: number;
+  dz?: number;
+  /** Input sudah ditelan GUI/host (gameProcessedEvent). */
+  processed?: boolean;
+  /** Identitas sentuhan multi-touch (deterministik per pointer). */
+  touchId?: string | number;
+}
+export interface UserInputResult {
+  sunk: boolean;
+  gameProcessed: boolean;
+}
+/** Snapshot dirty input host: cursor/capture + binding CAS. */
+export interface InputSnapshot {
+  seq: number;
+  mouseBehavior: string;
+  mouseIcon: string;
+  mouseIconEnabled: boolean;
+  overrideMouseIconBehavior: string;
+  mouseDeltaSensitivity: number;
+  preferredInput: string;
+  lastInputType: string;
+  actions: Array<{
+    name: string;
+    priority: number;
+    seq: number;
+    createTouchButton: boolean;
+    title: string;
+    description: string;
+    image: string;
+    position?: [number, number, number, number];
+    inputTypes: string[];
+    buttonId?: string;
+  }>;
+  held: string[];
+  gamepads: string[];
+}
+export interface InputCapabilities {
+  TouchEnabled?: boolean;
+  KeyboardEnabled?: boolean;
+  MouseEnabled?: boolean;
+  GamepadEnabled?: boolean;
+  AccelerometerEnabled?: boolean;
+  GyroscopeEnabled?: boolean;
+  VREnabled?: boolean;
+  OnScreenKeyboardVisible?: boolean;
+}
+
 /** Pesan Remote dari satu konteks ke konteks lain (T08). */
 export interface RemoteMessage {
   from: ContextName;
@@ -1061,26 +1120,88 @@ export class DataModelContext {
     return ok as boolean;
   }
 
-  /** Pointer host -> sinyal GuiObject/GuiButton (ADR-0054). */
+  /** Pointer host -> sinyal GuiObject/GuiButton (ADR-0054).
+   * Down/up GuiButton juga UIS processed + tombol CAS (0055). */
   async fireGuiPointer(
     instanceId: string,
-    phase: 'enter' | 'leave' | 'down' | 'up' | 'click',
+    phase: 'enter' | 'leave' | 'down' | 'up' | 'click' | 'cancel',
+    inputTypeName = 'MouseButton1',
+    x = 0,
+    y = 0,
+    pointerId = 0,
   ): Promise<boolean> {
-    const [ok] = await this.#dispatch('fireGuiPointer', instanceId, phase);
+    const [ok] = await this.#dispatch(
+      'fireGuiPointer', instanceId, phase, inputTypeName, x, y,
+      pointerId);
     return ok as boolean;
   }
 
-  /** Input fisik host -> UserInputService client (T11). */
+  /**
+   * Input fisik host -> UserInputService + ContextActionService
+   * client (slice18 ADR-0055). Bentuk payload penuh, atau
+   * bentuk lama (phase, key, type, x, y) untuk pemanggil T11.
+   * Return sunk/gameProcessed: host menahan prompt/avatar
+   * untuk input yang di-Sink aksi prioritas lebih tinggi.
+   */
   async fireUserInput(
-    phase: 'InputBegan' | 'InputEnded' | 'InputChanged',
+    payload: UserInputPayload,
+  ): Promise<UserInputResult>;
+  async fireUserInput(
+    phase: UserInputPayload['phase'],
     keyName: string,
     inputTypeName: string,
     x: number,
     y: number,
+  ): Promise<UserInputResult>;
+  async fireUserInput(
+    payloadOrPhase: UserInputPayload | UserInputPayload['phase'],
+    keyName = '',
+    inputTypeName = 'Keyboard',
+    x = 0,
+    y = 0,
+  ): Promise<UserInputResult> {
+    const payload: UserInputPayload =
+      typeof payloadOrPhase === 'object'
+        ? payloadOrPhase
+        : {
+          phase: payloadOrPhase, key: keyName,
+          type: inputTypeName, x, y,
+        };
+    const [sunk, gameProcessed] = await this.#dispatch(
+      'fireUserInput', JSON.stringify(payload));
+    return {
+      sunk: sunk as boolean,
+      gameProcessed: gameProcessed as boolean,
+    };
+  }
+
+  /** Snapshot dirty input (cursor/capture/binding) host. */
+  async inputSnapshot(): Promise<InputSnapshot> {
+    const [json] = await this.#dispatch('inputSnapshot');
+    return JSON.parse(String(json)) as InputSnapshot;
+  }
+
+  /** Kapabilitas perangkat host -> UIS read-only props. */
+  async setInputCapabilities(
+    capabilities: InputCapabilities,
   ): Promise<boolean> {
     const [ok] = await this.#dispatch(
-      'fireUserInput', phase, keyName, inputTypeName, x, y,
-    );
+      'setInputCapabilities', JSON.stringify(capabilities));
+    return ok as boolean;
+  }
+
+  /** Fokus jendela host: blur = Cancel semua input ditahan. */
+  async setWindowFocused(focused: boolean): Promise<boolean> {
+    const [ok] = await this.#dispatch('setWindowFocused', focused);
+    return ok as boolean;
+  }
+
+  /** Gamepad host terhubung/putus (Enum.UserInputType name). */
+  async setGamepadConnected(
+    typeName: string, connected: boolean,
+  ): Promise<boolean> {
+    const [ok] = await this.#dispatch(
+      'setGamepadConnected', typeName, connected);
     return ok as boolean;
   }
 

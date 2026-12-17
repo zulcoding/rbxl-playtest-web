@@ -1,0 +1,868 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import type {
+  BundleInstance, BundleScript, PlaytestBundle,
+} from '../src/bundle/validateBundle';
+import { PlaytestContexts } from '../src/luau/DataModel';
+import {
+  applyDeadzone, cursorDecision, GamepadTracker,
+  initialCapabilities, keyCodeName, mouseButtonType,
+  PointerTracker, wheelPayload,
+} from '../src/input/hostInput';
+import fixture from './fixtures/input-context-bundle.json';
+
+/**
+ * Slice18 input ContextAction/UserInput (ADR-0055):
+ * binding/priority/sink, keyboard/mouse/touch/gamepad,
+ * capture MouseBehavior, dirty snapshot, lifecycle
+ * unbind/rebind/blur/destroy, fixture, benchmark dispatch.
+ */
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()?.();
+});
+
+const root: BundleInstance[] = [
+  { id: 'game', className: 'DataModel', name: 'DataModel', parentId: null },
+  { id: 'game/workspace', className: 'Workspace', name: 'Workspace', parentId: 'game' },
+  { id: 'game/startergui', className: 'StarterGui', name: 'StarterGui', parentId: 'game' },
+];
+
+function bundle(
+  instances: BundleInstance[] = root,
+  scripts: BundleScript[] = [],
+): PlaytestBundle {
+  return {
+    schemaVersion: 1,
+    meta: {
+      gameName: 'InputContextTest',
+      exportedAt: '2026-12-17T00:00:00Z',
+      exporterVersion: '0.1.0',
+    },
+    instances, scripts, assets: [],
+  };
+}
+
+async function contexts(
+  records: unknown[][],
+  instances: BundleInstance[] = root,
+  scripts: BundleScript[] = [],
+): Promise<PlaytestContexts> {
+  const ctx = await PlaytestContexts.create(bundle(instances, scripts), {
+    guiViewport: { width: 960, height: 640 },
+    hostFunctions: {
+      record: (...args: unknown[]) => records.push(args),
+    },
+  });
+  cleanups.push(() => ctx.destroy());
+  return ctx;
+}
+
+describe('slice18 Luau ContextAction/UserInput', () => {
+  it('enum/default/readonly UIS + CAS service', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      local CAS = game:GetService("ContextActionService")
+      record("defaults", UIS.TouchEnabled, UIS.KeyboardEnabled,
+        UIS.MouseEnabled, UIS.GamepadEnabled, UIS.MouseBehavior.Name,
+        UIS.MouseDeltaSensitivity, UIS.MouseIcon,
+        UIS.MouseIconEnabled, UIS.PreferredInput.Name,
+        UIS.OnScreenKeyboardVisible, UIS:GetLastInputType().Name,
+        UIS:GetFocusedTextBox(), CAS.ClassName)
+      record("enums", Enum.ContextActionResult.Sink.Value,
+        Enum.ContextActionResult.Pass.Value,
+        Enum.ContextActionPriority.Low.Value,
+        Enum.ContextActionPriority.Medium.Value,
+        Enum.ContextActionPriority.High.Value,
+        Enum.MouseBehavior.LockCenter.Value,
+        Enum.PreferredInput.Touch.Value,
+        Enum.KeyCode.ButtonA.Value, Enum.KeyCode.ButtonX.Value,
+        Enum.KeyCode.DPadUp.Value, Enum.KeyCode.Thumbstick1.Value,
+        Enum.KeyCode.F12.Value, Enum.KeyCode.KeypadEnter.Value,
+        Enum.UserInputType.Gamepad8.Value,
+        Enum.UserInputType.None.Value)
+      record("readonly",
+        pcall(function() UIS.TouchEnabled = true end),
+        pcall(function()
+          UIS.PreferredInput = Enum.PreferredInput.Touch end),
+        pcall(function()
+          UIS.MouseBehavior = Enum.KeyCode.E end),
+        pcall(function() UIS.MouseDeltaSensitivity = -1 end),
+        pcall(function() UIS:IsKeyDown(Enum.UserInputType.Touch) end))
+    `, 'input');
+    expect(records[0]).toEqual([
+      'defaults', false, true, true, false, 'Default', 1, '',
+      true, 'KeyboardAndMouse', false, 'None', null,
+      'ContextActionService',
+    ]);
+    expect(records[1]).toEqual([
+      'enums', 0, 1, 1000, 2000, 3000, 1, 2, 1002, 1000, 1014,
+      1016, 293, 271, 19, 22,
+    ]);
+    expect(records[2]?.slice(1, 6)).toEqual(
+      [false, false, false, false, false]);
+    expect(ctx.telemetry()).toEqual([]);
+  });
+
+  it('priority desc + tie seq asc + Sink berhenti + UIS processed', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local UIS = game:GetService("UserInputService")
+      local function bind(name, priority, result)
+        CAS:BindActionAtPriority(name, function(action, state, input)
+          record("action", action, state.Name, input.KeyCode.Name,
+            input.UserInputType.Name)
+          return result
+        end, false, priority, Enum.KeyCode.E)
+      end
+      bind("Low", 1000, Enum.ContextActionResult.Pass)
+      bind("HighFirst", 3000, Enum.ContextActionResult.Pass)
+      bind("HighSecond", 3000, Enum.ContextActionResult.Sink)
+      bind("Mid", 2000, Enum.ContextActionResult.Pass)
+      UIS.InputBegan:Connect(function(input, processed)
+        record("uis-began", input.KeyCode.Name, processed,
+          UIS:IsKeyDown(Enum.KeyCode.E), #UIS:GetKeysPressed())
+      end)
+      UIS.InputEnded:Connect(function(input, processed)
+        record("uis-ended", input.KeyCode.Name, processed,
+          UIS:IsKeyDown(Enum.KeyCode.E))
+      end)
+    `, 'input');
+    const began = await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'E', type: 'Keyboard',
+    });
+    expect(began).toEqual({ sunk: true, gameProcessed: true });
+    // Duplikat Begin (repeat host) tidak fire dua kali.
+    expect(await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'E', type: 'Keyboard',
+    })).toEqual({ sunk: true, gameProcessed: true });
+    const ended = await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: 'E', type: 'Keyboard',
+    });
+    expect(ended.gameProcessed).toBe(true);
+    // End yatim diam.
+    expect(await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: 'E', type: 'Keyboard',
+    })).toEqual({ sunk: false, gameProcessed: false });
+    expect(records).toEqual([
+      ['action', 'HighFirst', 'Begin', 'E', 'Keyboard'],
+      ['action', 'HighSecond', 'Begin', 'E', 'Keyboard'],
+      ['uis-began', 'E', true, true, 1],
+      ['action', 'HighFirst', 'End', 'E', 'Keyboard'],
+      ['action', 'HighSecond', 'End', 'E', 'Keyboard'],
+      ['uis-ended', 'E', true, false],
+    ]);
+  });
+
+  it('Pass semua + JumpRequest + LastInputType/PreferredInput', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local UIS = game:GetService("UserInputService")
+      CAS:BindAction("Jump", function(_, state)
+        record("jump-action", state.Name)
+        return Enum.ContextActionResult.Pass
+      end, false, Enum.KeyCode.Space, Enum.KeyCode.ButtonA)
+      UIS.JumpRequest:Connect(function() record("jump-request") end)
+      UIS.LastInputTypeChanged:Connect(function(t)
+        record("last", t.Name, UIS.PreferredInput.Name)
+      end)
+      UIS.InputBegan:Connect(function(input, processed)
+        record("uis", input.KeyCode.Name, processed)
+      end)
+    `, 'input');
+    expect(await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'Space', type: 'Keyboard',
+    })).toEqual({ sunk: false, gameProcessed: false });
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: 'Space', type: 'Keyboard',
+    });
+    await ctx.client.setGamepadConnected('Gamepad1', true);
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'ButtonA', type: 'Gamepad1', z: 1,
+    });
+    expect(records).toEqual([
+      ['last', 'Keyboard', 'KeyboardAndMouse'],
+      ['jump-action', 'Begin'],
+      ['uis', 'Space', false],
+      ['jump-request'],
+      ['jump-action', 'End'],
+      ['last', 'Gamepad1', 'Gamepad'],
+      ['jump-action', 'Begin'],
+      ['uis', 'ButtonA', false],
+      ['jump-request'],
+    ]);
+  });
+
+  it('mouse movement/wheel/buttons + delta sensitivity + lokasi', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local UIS = game:GetService("UserInputService")
+      UIS.MouseDeltaSensitivity = 2
+      CAS:BindAction("Wheel", function(_, state, input)
+        record("wheel", state.Name, input.Position.Z, input.Delta.Z)
+        return Enum.ContextActionResult.Sink
+      end, false, Enum.UserInputType.MouseWheel)
+      UIS.InputChanged:Connect(function(input, processed)
+        record("changed", input.UserInputType.Name,
+          input.Position.X, input.Position.Y, input.Delta.X,
+          input.Delta.Y, processed, UIS:GetMouseLocation().X,
+          UIS:GetMouseDelta().X)
+      end)
+      UIS.InputBegan:Connect(function(input, processed)
+        record("began", input.UserInputType.Name, processed,
+          UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2),
+          #UIS:GetMouseButtonsPressed())
+      end)
+    `, 'input');
+    await ctx.client.fireUserInput({
+      phase: 'InputChanged', key: '', type: 'MouseMovement',
+      x: 100, y: 50, dx: 10, dy: -5,
+    });
+    expect(await ctx.client.fireUserInput({
+      phase: 'InputChanged', key: '', type: 'MouseWheel',
+      x: 100, y: 50, z: 1, dz: 1,
+    })).toEqual({ sunk: true, gameProcessed: true });
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: '', type: 'MouseButton2',
+      x: 100, y: 50,
+    });
+    expect(records).toEqual([
+      ['changed', 'MouseMovement', 100, 50, 20, -10, false, 100, 20],
+      ['wheel', 'Change', 1, 1],
+      ['changed', 'MouseWheel', 100, 50, 0, 0, true, 100, 20],
+      ['began', 'MouseButton2', false, true, 1],
+    ]);
+  });
+
+  it('touch multi + tap + processed GUI/TextBox', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local UIS = game:GetService("UserInputService")
+      CAS:BindAction("Tap", function(_, state)
+        record("tap-action", state.Name)
+        return Enum.ContextActionResult.Pass
+      end, false, Enum.UserInputType.Touch)
+      CAS:BindAction("KeyE", function(_, state)
+        record("key-action", state.Name)
+        return Enum.ContextActionResult.Sink
+      end, false, Enum.KeyCode.E)
+      UIS.TouchStarted:Connect(function(input, processed)
+        record("touch-started", input.Position.X, processed)
+      end)
+      UIS.TouchTap:Connect(function(positions, processed)
+        record("touch-tap", #positions, positions[1].X, processed)
+      end)
+      UIS.InputBegan:Connect(function(input, processed)
+        record("uis", input.UserInputType.Name,
+          input.KeyCode.Name, processed)
+      end)
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local box = Instance.new("TextBox")
+      box.Name = "Box"
+      box.Parent = gui
+      UIS.TextBoxFocused:Connect(function(tb)
+        record("textbox-focused", tb.Name,
+          UIS:GetFocusedTextBox().Name)
+      end)
+      UIS.TextBoxFocusReleased:Connect(function(tb)
+        record("textbox-released", tb.Name, UIS:GetFocusedTextBox())
+      end)
+    `, 'input');
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: '', type: 'Touch',
+      x: 10, y: 20, touchId: 1,
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: '', type: 'Touch',
+      x: 100, y: 20, touchId: 2,
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: '', type: 'Touch',
+      x: 12, y: 21, touchId: 1,
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputCancelled', key: '', type: 'Touch',
+      x: 100, y: 20, touchId: 2,
+    });
+    const snapshot = await ctx.client.guiSnapshot();
+    const find = (nodes: typeof snapshot.screen, name: string): typeof snapshot.screen[number] | undefined => {
+      for (const node of nodes) {
+        if (node.name === name) return node;
+        const inner = find(node.children, name);
+        if (inner) return inner;
+      }
+      return undefined;
+    };
+    const box = find(snapshot.screen, 'Box')!;
+    await ctx.client.fireGuiTextBox(box.id, 'focused', '', false, 1, -1);
+    // E saat TextBox fokus: processed, CAS tidak dipanggil.
+    expect(await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'E', type: 'Keyboard',
+    })).toEqual({ sunk: false, gameProcessed: true });
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: 'E', type: 'Keyboard',
+    });
+    await ctx.client.fireGuiTextBox(box.id, 'focusLost', '', false, -1, -1);
+    expect(records).toEqual([
+      ['tap-action', 'Begin'],
+      ['touch-started', 10, false],
+      ['uis', 'Touch', 'Unknown', false],
+      ['tap-action', 'Begin'],
+      ['touch-started', 100, false],
+      ['uis', 'Touch', 'Unknown', false],
+      ['tap-action', 'End'],
+      ['touch-tap', 1, 12, false],
+      ['tap-action', 'Cancel'],
+      ['textbox-focused', 'Box', 'Box'],
+      ['uis', 'Keyboard', 'E', true],
+      ['textbox-released', 'Box', null],
+    ]);
+  });
+
+  it('gamepad state/stick/connect-disconnect cancel', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local UIS = game:GetService("UserInputService")
+      CAS:BindAction("Pad", function(_, state, input)
+        record("pad", state.Name, input.KeyCode.Name,
+          input.Position.X, input.Position.Y)
+        return Enum.ContextActionResult.Pass
+      end, false, Enum.KeyCode.ButtonA, Enum.KeyCode.Thumbstick1)
+      UIS.GamepadConnected:Connect(function(pad)
+        record("connected", pad.Name, UIS.GamepadEnabled,
+          #UIS:GetConnectedGamepads())
+      end)
+      UIS.GamepadDisconnected:Connect(function(pad)
+        record("disconnected", pad.Name, UIS.GamepadEnabled)
+      end)
+    `, 'input');
+    await ctx.client.setGamepadConnected('Gamepad1', true);
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'ButtonA', type: 'Gamepad1', z: 1,
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputChanged', key: 'Thumbstick1', type: 'Gamepad1',
+      x: 0.5, y: -0.25, dx: 0.5, dy: -0.25,
+    });
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      local state = UIS:GetGamepadState(Enum.UserInputType.Gamepad1)
+      local names = {}
+      for _, input in state do
+        table.insert(names, input.KeyCode.Name .. ":"
+          .. input.UserInputState.Name)
+      end
+      record("state", table.concat(names, ","),
+        UIS:IsGamepadButtonDown(Enum.UserInputType.Gamepad1,
+          Enum.KeyCode.ButtonA), UIS:IsKeyDown(Enum.KeyCode.ButtonA))
+    `, 'input');
+    // Disconnect saat ButtonA ditahan = Cancel tepat sekali.
+    await ctx.client.setGamepadConnected('Gamepad1', false);
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      record("after", UIS:IsKeyDown(Enum.KeyCode.ButtonA),
+        #UIS:GetConnectedGamepads(),
+        #UIS:GetGamepadState(Enum.UserInputType.Gamepad1))
+    `, 'input');
+    expect(records).toEqual([
+      ['connected', 'Gamepad1', true, 1],
+      ['pad', 'Begin', 'ButtonA', 0, 0],
+      ['pad', 'Change', 'Thumbstick1', 0.5, -0.25],
+      ['state', 'ButtonA:Begin,Thumbstick1:Change', true, true],
+      ['pad', 'Cancel', 'ButtonA', 0, 0],
+      ['disconnected', 'Gamepad1', false],
+      ['after', false, 0, 0],
+    ]);
+  });
+
+  it('bind atomik/info/unbind-all/error aksi Pass', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      CAS:BindAction("Boom", function()
+        error("ledak")
+      end, false, Enum.KeyCode.F)
+      CAS:BindActionAtPriority("After", function(_, state)
+        record("after", state.Name)
+        return Enum.ContextActionResult.Sink
+      end, false, 1000, Enum.KeyCode.F)
+      record("bind-invalid",
+        pcall(function()
+          CAS:BindAction("After", function() end, false,
+            Enum.Material.Plastic)
+        end),
+        CAS:GetBoundActionInfo("After").priority,
+        pcall(function()
+          CAS:BindAction("", function() end, false, Enum.KeyCode.E)
+        end),
+        pcall(function()
+          CAS:BindAction("NoInput", function() end, false)
+        end),
+        CAS:GetBoundActionInfo("TidakAda"))
+      local info = CAS:GetBoundActionInfo("After")
+      record("info", info.name, info.priority,
+        info.createTouchButton, #info.inputTypes,
+        info.inputTypes[1].Name)
+      local all = CAS:GetAllBoundActionInfo()
+      record("all", all.Boom ~= nil, all.After ~= nil)
+    `, 'input');
+    expect(await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'F', type: 'Keyboard',
+    })).toEqual({ sunk: true, gameProcessed: true });
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      CAS:UnbindAllActions()
+      record("unbound", CAS:GetBoundActionInfo("Boom"),
+        CAS:UnbindAction("Boom"))
+    `, 'input');
+    expect(records[0]?.slice(0, 2)).toEqual(['bind-invalid', false]);
+    expect(records[0]?.slice(2)).toEqual([1000, false, false, null]);
+    expect(records.slice(1)).toEqual([
+      ['info', 'After', 1000, false, 1, 'F'],
+      ['all', true, true],
+      ['after', 'Begin'],
+      ['after', 'Cancel'],
+      ['unbound', null, false],
+    ]);
+    expect(ctx.client.scriptErrors()).toEqual([]);
+  });
+
+  it('lifecycle unbind/rebind/blur Cancel tepat sekali', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local UIS = game:GetService("UserInputService")
+      CAS:BindAction("Old", function(_, state)
+        record("old", state.Name)
+        return Enum.ContextActionResult.Pass
+      end, false, Enum.KeyCode.G)
+      UIS.WindowFocusReleased:Connect(function()
+        record("focus-released")
+      end)
+      UIS.WindowFocused:Connect(function() record("focused") end)
+      UIS.InputEnded:Connect(function(input)
+        record("uis-ended", input.KeyCode.Name,
+          input.UserInputState.Name)
+      end)
+    `, 'input');
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'G', type: 'Keyboard',
+    });
+    // Unbind saat ditahan: Cancel, End fisik tidak memanggil lagi.
+    await ctx.client.run(
+      'game:GetService("ContextActionService"):UnbindAction("Old")',
+      'input');
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: 'G', type: 'Keyboard',
+    });
+    // Rebind nama sama saat ditahan: lama Cancel, baru tidak End.
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      CAS:BindAction("Swap", function(_, state)
+        record("swap-old", state.Name)
+        return Enum.ContextActionResult.Pass
+      end, false, Enum.KeyCode.H)
+    `, 'input');
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'H', type: 'Keyboard',
+    });
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      CAS:BindAction("Swap", function(_, state)
+        record("swap-new", state.Name)
+        return Enum.ContextActionResult.Pass
+      end, false, Enum.KeyCode.H)
+    `, 'input');
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: 'H', type: 'Keyboard',
+    });
+    // Blur: semua held Cancel + WindowFocusReleased.
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'H', type: 'Keyboard',
+    });
+    await ctx.client.setWindowFocused(false);
+    await ctx.client.setWindowFocused(false);
+    await ctx.client.setWindowFocused(true);
+    expect(records).toEqual([
+      ['old', 'Begin'],
+      ['old', 'Cancel'],
+      ['uis-ended', 'G', 'End'],
+      ['swap-old', 'Begin'],
+      ['swap-old', 'Cancel'],
+      ['uis-ended', 'H', 'End'],
+      ['swap-new', 'Begin'],
+      ['swap-new', 'Cancel'],
+      ['uis-ended', 'H', 'Cancel'],
+      ['focus-released'],
+      ['focused'],
+    ]);
+  });
+
+  it('tombol sentuh CAS: buat/title/position/press/destroy unbind', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      CAS:BindAction("Jump", function(_, state, input)
+        record("jump", state.Name, input.UserInputType.Name)
+        return Enum.ContextActionResult.Pass
+      end, true, Enum.KeyCode.Space)
+      CAS:SetTitle("Jump", "Lompat")
+      CAS:SetDescription("Jump", "Lompat jauh")
+      CAS:SetPosition("Jump", UDim2.new(0, 20, 1, -90))
+      local button = CAS:GetButton("Jump")
+      record("button", button.ClassName, button.Name,
+        button.Position.X.Offset, button.Position.Y.Offset,
+        button:FindFirstChild("Title").Text,
+        CAS:GetBoundActionInfo("Jump").title,
+        CAS:GetBoundActionInfo("Jump").description)
+    `, 'input');
+    const snapshot = await ctx.client.guiSnapshot();
+    const find = (nodes: typeof snapshot.screen, name: string): typeof snapshot.screen[number] | undefined => {
+      for (const node of nodes) {
+        if (node.name === name) return node;
+        const inner = find(node.children, name);
+        if (inner) return inner;
+      }
+      return undefined;
+    };
+    const gui = find(snapshot.screen, 'ContextActionGui');
+    const button = find(snapshot.screen, 'Jump')!;
+    expect(gui?.className).toBe('ScreenGui');
+    expect(button.className).toBe('ImageButton');
+    await ctx.client.fireGuiPointer(button.id, 'down', 'Touch', 50, 500);
+    await ctx.client.fireGuiPointer(button.id, 'up', 'Touch', 50, 500);
+    await ctx.client.fireGuiPointer(button.id, 'down', 'Touch', 50, 500);
+    // Destroy tombol saat ditahan = Cancel + unbind.
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      CAS:GetButton("Jump"):Destroy()
+      record("after-destroy", CAS:GetBoundActionInfo("Jump"),
+        CAS:GetButton("Jump"))
+    `, 'input');
+    expect(records).toEqual([
+      ['button', 'ImageButton', 'Jump', 20, -90, 'Lompat',
+        'Lompat', 'Lompat jauh'],
+      ['jump', 'Begin', 'Touch'],
+      ['jump', 'End', 'Touch'],
+      ['jump', 'Begin', 'Touch'],
+      ['jump', 'Cancel', 'Touch'],
+      ['after-destroy', null, null],
+    ]);
+    const input = await ctx.client.inputSnapshot();
+    expect(input.actions).toEqual([]);
+  });
+
+  it('dirty snapshot MouseBehavior/icon/capabilities + drain gui', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.drainDirty();
+    const before = await ctx.client.inputSnapshot();
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      local CAS = game:GetService("ContextActionService")
+      UIS.MouseBehavior = Enum.MouseBehavior.LockCenter
+      UIS.MouseIconEnabled = false
+      UIS.MouseIcon = "rbxassetid://123"
+      CAS:BindAction("Act", function() end, true, Enum.KeyCode.R)
+    `, 'input');
+    const dirty = await ctx.client.drainDirty();
+    expect(dirty.some((e) =>
+      e.className === 'UserInputService' && e.gui)).toBe(true);
+    expect(dirty.some((e) =>
+      e.className === 'ContextActionService' && e.gui)).toBe(true);
+    await ctx.client.setInputCapabilities({
+      TouchEnabled: true, GamepadEnabled: true,
+    });
+    const after = await ctx.client.inputSnapshot();
+    expect(after.seq).toBeGreaterThan(before.seq);
+    expect(after.mouseBehavior).toBe('LockCenter');
+    expect(after.mouseIconEnabled).toBe(false);
+    expect(after.mouseIcon).toBe('rbxassetid://123');
+    expect(after.actions.map((a) => a.name)).toEqual(['Act']);
+    expect(after.actions[0]?.inputTypes).toEqual(['KeyCode:R']);
+    expect(after.actions[0]?.buttonId).toBeTruthy();
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      record("caps", UIS.TouchEnabled, UIS.GamepadEnabled)
+    `, 'input');
+    expect(records).toEqual([['caps', true, true]]);
+  });
+
+  it('fixture bundle: script bind + snapshot + dispatch E sink', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(
+      records,
+      fixture.instances as unknown as BundleInstance[],
+      fixture.scripts as unknown as BundleScript[],
+    );
+    await ctx.runBundleScripts();
+    await ctx.step(0.1);
+    const input = await ctx.client.inputSnapshot();
+    expect(input.actions.map((a) => a.name)).toEqual([
+      'InteractHigh', 'QuestQ', 'RightClick', 'JumpTouch',
+      'CaptureToggle', 'InteractLow',
+    ]);
+    expect(input.actions.find((a) => a.name === 'JumpTouch')
+      ?.title).toBe('Lompat');
+    expect(await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'E', type: 'Keyboard',
+    })).toEqual({ sunk: true, gameProcessed: true });
+    const snapshot = await ctx.client.guiSnapshot();
+    const texts: string[] = [];
+    const walk = (nodes: typeof snapshot.screen) => {
+      for (const node of nodes) {
+        if (typeof node.props.Text === 'string') {
+          texts.push(node.props.Text);
+        }
+        walk(node.children);
+      }
+    };
+    walk(snapshot.screen);
+    expect(texts).toContain('status: E-high:Begin:1');
+    expect(texts.some((t) => t.includes('E-low'))).toBe(false);
+    expect(ctx.scriptErrors()).toEqual([]);
+  });
+
+  it('benchmark dispatch 200 aksi + host tracker (shared-machine)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      for i = 1, 200 do
+        CAS:BindActionAtPriority("Bench" .. i, function()
+          return Enum.ContextActionResult.Pass
+        end, false, i, Enum.KeyCode.E)
+      end
+    `, 'input');
+    const samples: number[] = [];
+    for (let round = 0; round < 5; round++) {
+      const start = performance.now();
+      for (let i = 0; i < 20; i++) {
+        await ctx.client.fireUserInput({
+          phase: 'InputBegan', key: 'E', type: 'Keyboard',
+        });
+        await ctx.client.fireUserInput({
+          phase: 'InputEnded', key: 'E', type: 'Keyboard',
+        });
+      }
+      samples.push(performance.now() - start);
+    }
+    samples.sort((a, b) => a - b);
+    const median = samples[2]!;
+    // 20 pasang Begin/End x 200 aksi = 8000 panggilan aksi.
+    console.log(
+      `benchmark input dispatch median ${median.toFixed(1)}ms `
+      + '(20 pasang x 200 aksi, shared-machine)');
+    expect(median).toBeLessThan(5000);
+    const tracker = new PointerTracker();
+    const hostStart = performance.now();
+    for (let i = 0; i < 10000; i++) {
+      tracker.move({
+        pointerId: 1, pointerType: 'mouse', x: i, y: i,
+      });
+    }
+    expect(performance.now() - hostStart).toBeLessThan(1000);
+  });
+
+  it('terminal Sink sampai semua penerima Begin + agregat 2 pad', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local UIS = game:GetService("UserInputService")
+      CAS:BindActionAtPriority("Top", function(_, state)
+        record("top", state.Name)
+        if state == Enum.UserInputState.End then
+          return Enum.ContextActionResult.Sink
+        end
+        return Enum.ContextActionResult.Pass
+      end, false, 3000, Enum.KeyCode.E)
+      CAS:BindActionAtPriority("Low", function(_, state)
+        record("low", state.Name)
+        return Enum.ContextActionResult.Pass
+      end, false, 1000, Enum.KeyCode.E)
+      record("ready", UIS:IsKeyDown(Enum.KeyCode.ButtonA))
+    `, 'input');
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'E', type: 'Keyboard',
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: 'E', type: 'Keyboard',
+      processed: true,
+    });
+    await ctx.client.setGamepadConnected('Gamepad1', true);
+    await ctx.client.setGamepadConnected('Gamepad2', true);
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'ButtonA', type: 'Gamepad1', z: 1,
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'ButtonA', type: 'Gamepad2', z: 1,
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: 'ButtonA', type: 'Gamepad1',
+    });
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      record("still-down", UIS:IsKeyDown(Enum.KeyCode.ButtonA),
+        UIS:IsGamepadButtonDown(Enum.UserInputType.Gamepad2,
+          Enum.KeyCode.ButtonA))
+    `, 'input');
+    expect(records).toEqual([
+      ['ready', false],
+      ['top', 'Begin'], ['low', 'Begin'],
+      ['top', 'End'], ['low', 'End'],
+      ['still-down', true, true],
+    ]);
+  });
+});
+
+describe('slice18 host input murni', () => {
+  it('mapping keyboard/mouse/wheel/capabilities', () => {
+    expect(keyCodeName('KeyE')).toBe('E');
+    expect(keyCodeName('Digit3')).toBe('Three');
+    expect(keyCodeName('Numpad7')).toBe('KeypadSeven');
+    expect(keyCodeName('F12')).toBe('F12');
+    expect(keyCodeName('BracketLeft')).toBe('LeftBracket');
+    expect(keyCodeName('ShiftRight')).toBe('RightShift');
+    expect(keyCodeName('UnknownCode')).toBe('');
+    expect(mouseButtonType(0)).toBe('MouseButton1');
+    expect(mouseButtonType(2)).toBe('MouseButton2');
+    expect(mouseButtonType(1)).toBe('MouseButton3');
+    expect(wheelPayload({
+      deltaY: -100, deltaMode: 0, x: 1, y: 2,
+    })).toMatchObject({ type: 'MouseWheel', z: 1, dz: 1 });
+    expect(wheelPayload({
+      deltaY: 3, deltaMode: 1, x: 1, y: 2,
+    })).toMatchObject({ z: -3 });
+    expect(initialCapabilities({
+      maxTouchPoints: 5, hasGamepad: false,
+    })).toEqual({
+      TouchEnabled: true, KeyboardEnabled: true,
+      MouseEnabled: true, GamepadEnabled: false,
+    });
+  });
+
+  it('PointerTracker multi-touch/delta/orphan/cancel', () => {
+    const tracker = new PointerTracker();
+    expect(tracker.down({
+      pointerId: 1, pointerType: 'touch', button: 0, x: 0, y: 0,
+    })).toMatchObject({ phase: 'InputBegan', type: 'Touch' });
+    expect(tracker.down({
+      pointerId: 1, pointerType: 'touch', button: 0, x: 0, y: 0,
+    })).toBeNull();
+    expect(tracker.move({
+      pointerId: 1, pointerType: 'touch', x: 10, y: 5,
+    })).toMatchObject({ dx: 10, dy: 5 });
+    expect(tracker.move({
+      pointerId: 2, pointerType: 'mouse', x: 100, y: 100,
+    })).toMatchObject({ type: 'MouseMovement', dx: 0, dy: 0 });
+    expect(tracker.move({
+      pointerId: 2, pointerType: 'mouse', x: 110, y: 90,
+    })).toMatchObject({ dx: 10, dy: -10 });
+    expect(tracker.up({ pointerId: 99, x: 0, y: 0 })).toBeNull();
+    expect(tracker.cancelAll()).toEqual([
+      expect.objectContaining({
+        phase: 'InputCancelled', type: 'Touch', touchId: 1,
+      }),
+    ]);
+    expect(tracker.activeCount).toBe(0);
+  });
+
+  it('GamepadTracker diff/deadzone/movement/disconnect', () => {
+    expect(applyDeadzone(0.1)).toBe(0);
+    expect(applyDeadzone(1)).toBe(1);
+    expect(applyDeadzone(-1)).toBe(-1);
+    const tracker = new GamepadTracker();
+    const pad = (pressed: boolean, axes: number[]) => [{
+      index: 0, connected: true,
+      buttons: Array.from({ length: 16 }, (_, i) => ({
+        pressed: i === 0 && pressed, value: i === 0 && pressed ? 1 : 0,
+      })),
+      axes,
+    }];
+    expect(tracker.poll(pad(false, [0, 0, 0, 0]))).toEqual([]);
+    expect(tracker.poll(pad(true, [1, -1, 0, 0]))).toEqual([
+      expect.objectContaining({
+        phase: 'InputBegan', key: 'ButtonA', type: 'Gamepad1',
+      }),
+      expect.objectContaining({
+        phase: 'InputChanged', key: 'Thumbstick1', x: 1, y: 1,
+      }),
+    ]);
+    // Poll sama = tidak ada payload duplikat.
+    expect(tracker.poll(pad(true, [1, -1, 0, 0]))).toEqual([]);
+    expect(tracker.movement(pad(true, [1, -1, 0, 0]))).toEqual({
+      forward: 1, right: 1, jump: true,
+    });
+    expect(tracker.poll([null])).toEqual([
+      expect.objectContaining({
+        phase: 'InputEnded', key: 'ButtonA',
+      }),
+    ]);
+  });
+
+  it('cursorDecision capture/icon lokal vs cloud', () => {
+    const base = {
+      mouseBehavior: 'Default', mouseIcon: '',
+      mouseIconEnabled: true, overrideMouseIconBehavior: 'None',
+    };
+    expect(cursorDecision(base)).toEqual({
+      cursor: 'default', pointerLock: false, iconRejected: false,
+    });
+    expect(cursorDecision({
+      ...base, mouseBehavior: 'LockCenter',
+    })).toEqual({
+      cursor: 'none', pointerLock: true, iconRejected: false,
+    });
+    expect(cursorDecision({
+      ...base, mouseIconEnabled: false,
+      overrideMouseIconBehavior: 'ForceShow',
+    }).cursor).toBe('default');
+    expect(cursorDecision({
+      ...base, mouseIcon: 'rbxassetid://123',
+    })).toEqual({
+      cursor: 'default', pointerLock: false, iconRejected: true,
+    });
+    expect(cursorDecision({
+      ...base, mouseIcon: '/assets/cursor.png',
+    }).cursor).toContain('/assets/cursor.png');
+    expect(cursorDecision({
+      ...base, mouseIcon: 'https://evil.example/x.png',
+    }).iconRejected).toBe(true);
+    // Protocol-relative //host bukan lokal (Sol P2).
+    expect(cursorDecision({
+      ...base, mouseIcon: '//evil.example/x.png',
+    }).iconRejected).toBe(true);
+  });
+  it('hover mouse tidak memblokir klik pointer sama (Sol P1)', () => {
+    const tracker = new PointerTracker();
+    expect(tracker.move({
+      pointerId: 1, pointerType: 'mouse', x: 10, y: 10,
+    }).type).toBe('MouseMovement');
+    expect(tracker.move({
+      pointerId: 1, pointerType: 'mouse', x: 20, y: 15,
+    })).toMatchObject({ dx: 10, dy: 5 });
+    expect(tracker.down({
+      pointerId: 1, pointerType: 'mouse', button: 0, x: 20, y: 15,
+    })).toMatchObject({ phase: 'InputBegan', type: 'MouseButton1' });
+    expect(tracker.isDown(1)).toBe(true);
+    expect(tracker.up({ pointerId: 1, x: 20, y: 15 }))
+      .toMatchObject({ phase: 'InputEnded', type: 'MouseButton1' });
+  });
+});

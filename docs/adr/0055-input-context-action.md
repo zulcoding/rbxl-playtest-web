@@ -1,0 +1,131 @@
+# ADR-0055: Input ContextAction/UserInput lokal
+
+Status: Diimplementasikan dan diuji lokal (slice18). Paritas
+Studio PC belum diverifikasi.
+
+## Konteks
+
+`UserInputService` T11 hanya keyboard terbatas + pointer
+kiri/touch satu, `gameProcessedEvent` selalu `false`, dan
+`ContextActionService` belum ada. Game yang memakai binding
+aksi (interaksi E, tombol sentuh, klik kanan, capture mouse)
+tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
+(ButtonA 1200; refleksi Lune: 1002).
+
+## Keputusan
+
+1. **Urutan dispatch deterministik**: ContextAction priority
+   descending, tie = urutan bind (FIFO, pilihan runner),
+   lalu UIS `InputBegan/InputChanged/InputEnded`.
+   `gameProcessed` = host/TextBox fokus ATAU ada aksi Sink.
+   Input yang sudah processed tidak memanggil CAS. Return
+   `Enum.ContextActionResult.Sink` menghentikan aksi lebih
+   rendah; return lain/`Pass` melanjutkan. Error fungsi aksi
+   ditangkap, dilaporkan ke Output, diperlakukan `Pass`
+   supaya dispatch host tidak mati.
+2. **Binding atomik**: hanya `Enum.KeyCode`/`Enum.UserInputType`,
+   divalidasi penuh sebelum state berubah; bind gagal tidak
+   mengubah binding lama. Cap 256 aksi. Rebind/unbind aksi
+   yang sedang ditahan mengirim `Cancel` tepat sekali; aksi
+   baru tidak menerima `End` press lama. End/Change hanya ke
+   aksi penerima Begin, urutan Begin. Begin duplikat dan
+   End yatim ditekan. Blur/visibility/disconnect gamepad
+   meng-Cancel semua held.
+3. **Tombol sentuh CAS**: client saja, ScreenGui
+   `ContextActionGui` di PlayerGui (ResetOnSpawn=false,
+   DisplayOrder=10), ImageButton 64x64 + label Title, posisi
+   default deterministik kanan-bawah urutan priority/seq,
+   `SetPosition` UDim2 override, `SetTitle/SetDescription/
+   SetImage` tersimpan walau tanpa tombol (superset).
+   Press = hanya aksi pemilik + UIS processed=true. Destroy
+   tombol oleh script meng-unbind + Cancel bila ditahan.
+   Server bind tidak membuat tombol.
+4. **UIS**: enum lengkap terverifikasi Lune
+   (ContextActionResult/Priority, MouseBehavior,
+   PreferredInput, OverrideMouseIconBehavior, UserInputType
+   Gamepad1-8, KeyCode gamepad/F1-F12/keypad).
+   `Enum.KeyCode.Unknown=0` alias kompatibilitas lama;
+   refleksi Lune hanya punya `None=0`. Default property UIS
+   tidak terbaca Lune, jadi default runner desktop
+   (Keyboard/Mouse true, Touch/Gamepad dari host) adalah
+   pilihan runner, bukan klaim Studio. Capability +
+   PreferredInput + OnScreenKeyboardVisible read-only untuk
+   script; host menulisnya. `MouseDeltaSensitivity` finite
+   >= 0; enum property divalidasi tipe enum-nya.
+5. **Host murni** (`src/input/hostInput.ts`): mapping
+   `KeyboardEvent.code` -> KeyCode, mouse button 1/2/3,
+   PointerTracker multi-touch per pointerId, MouseMovement
+   delta tracker (coalesce per frame, total tidak hilang),
+   wheel normalisasi deltaMode + tanda Z positif ke atas,
+   GamepadTracker standar W3C (deadzone 0,15 rescale,
+   epsilon axis, urutan tombol lalu thumbstick, disconnect
+   = End tombol ditahan). Polling 50 ms; ButtonA/Thumbstick1
+   yang di-Sink menahan jump/gerak avatar core; E yang
+   di-Sink menahan prompt; wheel Sink menahan zoom; klik
+   kiri Sink membatalkan drag orbit.
+6. **Capture/cursor**: snapshot dirty JSON (seq, MouseBehavior,
+   icon, sensitivity, preferred/last input, aksi terurut,
+   held keys, gamepad terhubung) dari Luau ke host; drain
+   dirty UIS/CAS ditandai gui=true. LockCenter/
+   LockCurrentPosition = cursor none + pointer lock diminta
+   hanya dari gesture pointerdown; ForceHide/icon disabled
+   = none kecuali ForceShow. MouseIcon cloud/eksternal/
+   rbxassetid tidak di-fetch (cursor default); icon lokal
+   hanya path `/`, `./`, `data:image/` aman.
+7. **Touch/TextBox/fokus**: multi-touch per touchId,
+   TouchStarted/Moved/Ended, TouchTap (<=12 px, <=0,5 dtk
+   virtual), TouchTapInWorld tanpa raycast dunia.
+   Ketik di TextBox game = UIS processed=true, CAS tidak
+   dipanggil (handler host capture-phase karena editor
+   stopPropagation); IsKeyDown tetap true. WindowFocused/
+   FocusReleased hanya transisi; blur Cancel dulu.
+   JumpRequest pada Begin Space/ButtonA tidak processed.
+   LastInputTypeChanged + PreferredInput mengikuti jenis
+   input terakhir.
+8. **Exporter**: UIS/CAS dikenal sebagai service runtime
+   client tanpa properti authored karangan (kasus M Lune).
+   Studio/save-back tidak ditambah: keduanya bukan kelas
+   authored yang dibuat di Studio.
+
+## Batasan jujur
+
+- InputObject masih plain table (UserInputType/State,
+  KeyCode, Position, Delta), bukan Instance.
+- `GetBoundActionInfo` superset (name/title/description/
+  image/position/inputTypes/priority/createTouchButton).
+- Sensor accelerometer/gyro/VR dan OnScreenKeyboard tidak
+  nyata; property ada, event tidak di-fire host.
+- TouchTapInWorld tanpa raycast; posisi = posisi tap.
+- Pointer lock nyata bergantung gesture+izin browser;
+  proof headless hanya membuktikan dataset/cursor.
+- Gamepad dibuktikan tracker/unit + Luau, bukan hardware.
+- Paritas Studio PC (urutan tie, error aksi, default UIS)
+  belum diverifikasi.
+
+## Bukti
+
+- `test/input-context.test.ts`: 18 tes (enum/readonly,
+  priority/tie/Sink, Pass/JumpRequest/preferred, mouse,
+  touch/TextBox, gamepad, bind atomik/info, lifecycle
+  Cancel, tombol CAS, dirty snapshot, fixture, benchmark
+  dispatch 200 aksi median ~11 ms per 20 pasang Begin/End
+  + PointerTracker 10k move, shared-machine).
+- Fixture `input-context-bundle.json` (16 instance,
+  generator `make-input-context-fixture.mjs`).
+- Exporter Lune: semua PASS termasuk kasus M.
+- `npm run proof:input-context`: 10/10 assertion (E Sink
+  priority, Q Pass, klik kanan Sink, tombol Lompat,
+  TextBox processed, M capture LockCenter->Default,
+  kontrol Enabled=false), benchmark SwiftShader median
+  ~2,2 FPS (bukan GPU asli), screenshot overview/capture/
+  interacted/disabled diperiksa visual.
+- Full suite 49 file / 999 tes PASS; build produksi PASS
+  (di dalam proof).
+- Loop Sol CCS (Max disconnect 2x ~271 dtk, lalu High
+  79/100, 1 P1 + 7 P2 + 1 P3; loop lanjut 85/85/88/89, fix pointerId bridge, terminal fan-out, agregat gamepad per pad, token penekanan, chord mouse, magnitude Euclidean; re-review akhir tanpa blocker pada blok agregasi): hover tidak lagi memblokir
+  klik, hasil CAS terlambat sesudah release diabaikan,
+  Sink gamepad bertahan selama ditahan, poll kosong
+  rekonsiliasi disconnect + blur tidak menulis gerak,
+  ownership pointer GUI per pointerId, delta pointer-lock
+  dari movementX/Y, processed terminal tidak hilang,
+  MouseIcon `//host` ditolak, zoom wheel unit ternormalisasi.
