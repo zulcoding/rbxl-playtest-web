@@ -32,7 +32,8 @@ Responsiveness 10, Rigidity/Reaction/ApplyAtCenterOfMass/
 PrimaryAxisOnly false, AlignType AllAxes),
 `LinearVelocity` (VectorVelocity 0, PlaneVelocity 0,
 LineVelocity 0, VelocityConstraintMode Vector, MaxForce
-1000, ForceLimitsEnabled true, ForceLimitMode Magnitude,
+1000, MaxAxesForce 1000³, MaxPlanarAxesForce 1000,1000,
+ForceLimitsEnabled true, ForceLimitMode Magnitude,
 RelativeTo World, LineDirection/PrimaryTangentAxis 1,0,0,
 SecondaryTangentAxis 0,1,0, ReactionForceEnabled true),
 dan `AngularVelocity` (AngularVelocity 0, MaxTorque 0,
@@ -84,9 +85,17 @@ Attachment0/1.
    (World/Attachment0/Attachment1), error diproyeksikan ke
    subruang mode; `AngularVelocity` target ω dalam frame
    RelativeTo. Impuls J = m·(vTarget−vTitik) di-cap
-   MaxForce·h (Magnitude, atau PerAxis dalam frame untuk
-   LinearVelocity; ForceLimitsEnabled=false = tanpa cap),
-   torsi analog MaxTorque·h. Urutan ini membuat kecepatan
+   per mode limit LinearVelocity (ForceLimitsEnabled=false
+   = tanpa cap): Magnitude dan Line memakai scalar
+   MaxForce·h; PerAxis+Vector memakai MaxAxesForce·h per
+   komponen dalam basis RelativeTo (komponen nol = sumbu
+   itu tanpa gaya, scalar MaxForce diabaikan);
+   PerAxis+Plane memakai MaxPlanarAxesForce·h sepanjang
+   basis tangen ortonormal Primary/SecondaryTangentAxis
+   dan impuls direkonstruksi hanya dari dua komponen
+   tangen itu, jadi komponen normal persis nol walau
+   bidang miring (clamp komponen frame akan membocorkan
+   gaya keluar bidang). Torsi analog MaxTorque·h. Urutan ini membuat kecepatan
    gerak substep = target servo tanpa sag gravitasi buatan
    g·h; MaxForce kecil tetap kalah dari gravitasi secara
    jujur. Gaya diterapkan di titik Attachment0 (lever arm
@@ -97,14 +106,25 @@ Attachment0/1.
    180 + cap gaya/torsi 1e9 (bukan constraint rigid
    sejati). `PrimaryAxisOnly` dan `AlignType` selain
    AllAxes diaproksimasi penyelarasan sumbu primer (X
-   attachment) saja.
+   attachment) saja, dengan error busur terpendek bertanda
+   (magnitudo sudut [0,π], arah cross persis selama cross
+   tak-nol teresolusi — cross terkompensasi anti-kanselasi
+   + normalisasi berskala anti-underflow, sumbu hasil
+   tegak lurus sumbu kini — jadi tanda dan bidang busur
+   mengikuti geometri bahkan pada π−5e-13): hanya cross
+   persis nol yang memakai fallback — berlawanan persis
+   dipilih sumbu tegak lurus deterministik cross(sumbu
+   kini, sumbu dunia paling tidak sejajar, ikat X<Y<Z
+   dengan toleransi) bermagnitudo π supaya opposed tidak
+   stall; sejajar persis = error nol, tanpa torsi.
 4. **Datamodel/exporter/studio/save-back**: hierarki
    `BodyMover` + empat legacy dan empat modern di bawah
    `Constraint`, enum `PositionAlignmentMode`/
    `OrientationAlignmentMode`/`VelocityConstraintMode`/
    `ForceLimitMode`/`AlignType` (nilai Lune), skema +
    default Lune, `Instance.new`/`Clone` bisa, dirty mover
-   per properti (termasuk Vector2 PlaneVelocity dan CFrame
+   per properti (termasuk Vector2 PlaneVelocity/
+   MaxPlanarAxesForce, Vector3 MaxAxesForce, dan CFrame
    BodyGyro/AlignOrientation). Cap inf MaxVelocity/
    MaxAngularVelocity disimpan 1e12 (JSON tanpa inf).
    Exporter allowlist properti authored delapan kelas dan
@@ -114,24 +134,35 @@ Attachment0/1.
 
 ## Bukti
 
-- `test/movers.test.ts` (14 tes): fixture delapan mover
+- `test/movers.test.ts` (16 tes): fixture delapan mover
   aktif + capture 1 detik deterministik dua registry sama
   persis, accounting scene + warning runtime + destroy,
   BodyForce hover persis, BodyVelocity cap MaxForce per
   sumbu, BodyPosition hover + BodyGyro level + MaxTorque
   Y=0 memblokir yaw, AlignPosition TwoAttachment
   MaxVelocity + MaxForce lemah kalah gravitasi,
-  AlignOrientation MaxAngularVelocity, LinearVelocity
-  Vector/Plane/Line + ForceLimitMode PerAxis,
+  AlignOrientation MaxAngularVelocity + PrimaryAxisOnly
+  setengah putaran persis (torsi tegak lurus deterministik,
+  nyaris-berlawanan ±179°, π−5e-10, dan target rotY
+  ±(π−5e-13) bertanda busur
+  terpendek,
+  sejajar tanpa torsi, opposed konvergen, dua registry
+  sama persis), LinearVelocity Vector/Plane/Line +
+  ForceLimitMode PerAxis authored (MaxAxesForce campuran
+  nol-Y tanpa gaya vertikal, basis Attachment0 rotZ90,
+  MaxPlanarAxesForce bidang miring komponen normal nol,
+  dirty limit baru langsung cap),
   AngularVelocity target + MaxTorque 0 diam + cap torsi,
   lifecycle anchored diam/reparent storage berhenti/
   kembali aktif/destroy ancestor/invalid parent/disabled,
   dirty per-property merge, cap 1024 + endpoint karakter
   ditolak, Studio create delapan kelas, save-back
   Rojo+Lune round-trip fixture dibuka lagi Lune (nilai
-  authored persis), end-to-end Luau `Instance.new`
-  BodyVelocity/AlignPosition/LinearVelocity + default +
-  IsA + Clone + mutasi MaxForce/Enabled + Destroy →
+  authored persis termasuk MaxAxesForce/MaxPlanarAxesForce
+  fixture), end-to-end Luau `Instance.new`
+  BodyVelocity/AlignPosition/LinearVelocity + default
+  (termasuk MaxAxesForce/MaxPlanarAxesForce) + IsA + Clone
+  + mutasi MaxForce/MaxAxesForce/Enabled + Destroy →
   WorldBridge → solver.
 - Exporter Lune kasus N: properti non-default delapan
   mover ikut ekspor (enum/Ref/Vector2), tanpa warning
@@ -147,9 +178,17 @@ Attachment0/1.
   di lantai balok miring). Benchmark SwiftShader median
   2,5 FPS, bukan GPU asli; proof working-tree symlink
   node_modules = `build-working-tree-unverified`.
-- Full suite: 51 file, 1051 tes PASS. Build produksi PASS.
+- Full suite: 51 file, 1053 tes PASS. Build produksi PASS.
 
 ## Batasan
+
+- Bundle lama (diekspor sebelum MaxAxesForce/
+  MaxPlanarAxesForce ikut exporter) tidak membawa kedua
+  properti itu: mover PerAxis lama memakai default
+  1000/1000,1000, bukan limit authored yang dulu terbuang
+  (mis. MaxForce scalar 10 tidak lagi jadi cap PerAxis).
+  Ekspor ulang dari place sumber atau tulis ulang limitnya
+  sebelum memutar bundle PerAxis lama.
 
 - Angka servo adalah aproksimasi terdokumentasi, bukan
   paritas solver Roblox: Responsiveness dipetakan linear

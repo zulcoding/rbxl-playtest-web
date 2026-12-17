@@ -921,6 +921,21 @@
           }
         },
         "MaxForce": 10000,
+        "MaxAxesForce": {
+          "$type": "Vector3",
+          "value": [
+            111,
+            222,
+            333
+          ]
+        },
+        "MaxPlanarAxesForce": {
+          "$type": "Vector2",
+          "value": [
+            44,
+            55
+          ]
+        },
         "ForceLimitsEnabled": true,
         "ForceLimitMode": {
           "$type": "Enum",

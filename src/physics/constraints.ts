@@ -226,7 +226,9 @@ export const MOVER_DEFAULTS: Record<string, MoverDirtyProps> = {
     enabled: true, visible: false,
     vectorVelocity: [0, 0, 0], planeVelocity: [0, 0],
     lineVelocity: 0, velocityConstraintMode: 'Vector',
-    maxForce: 1000, forceLimitsEnabled: true,
+    maxForce: 1000, maxAxesForce: [1000, 1000, 1000],
+    maxPlanarAxesForce: [1000, 1000],
+    forceLimitsEnabled: true,
     forceLimitMode: 'Magnitude', relativeTo: 'World',
     lineDirection: [1, 0, 0], primaryTangentAxis: [1, 0, 0],
     secondaryTangentAxis: [0, 1, 0], reactionForceEnabled: true,
@@ -256,6 +258,8 @@ export const MOVER_PROP_FIELDS: Record<string, keyof MoverDirtyProps> = {
   VectorVelocity: 'vectorVelocity',
   PlaneVelocity: 'planeVelocity', LineVelocity: 'lineVelocity',
   VelocityConstraintMode: 'velocityConstraintMode',
+  MaxAxesForce: 'maxAxesForce',
+  MaxPlanarAxesForce: 'maxPlanarAxesForce',
   ForceLimitsEnabled: 'forceLimitsEnabled',
   ForceLimitMode: 'forceLimitMode',
   LineDirection: 'lineDirection',
@@ -488,14 +492,15 @@ function moverPropsFromInstance(inst: BundleInstance): MoverDirtyProps {
     } else if (name === 'CFrame') {
       const cf = getCFrame(inst, 'CFrame');
       if (cf) props.cframe = cf;
-    } else if (name === 'PlaneVelocity') {
-      const raw = inst.properties?.PlaneVelocity as
+    } else if (name === 'PlaneVelocity'
+      || name === 'MaxPlanarAxesForce') {
+      const raw = inst.properties?.[name] as
         { $type?: unknown; value?: unknown } | undefined;
       if (raw?.$type === 'Vector2' && Array.isArray(raw.value)
         && raw.value.length === 2
         && raw.value.every((n) => typeof n === 'number'
           && Number.isFinite(n))) {
-        props.planeVelocity = raw.value as [number, number];
+        target[field] = raw.value as [number, number];
       }
     } else if (Array.isArray(defaults[field])) {
       const v = getVector3(inst, name);
@@ -545,15 +550,31 @@ function sanitizeMoverProps(props: MoverDirtyProps): void {
   assign('lineDirection', 1e6);
   assign('primaryTangentAxis', 1e6);
   assign('secondaryTangentAxis', 1e6);
+  // Cap per sumbu: komponen inf authored = cap raksasa 1e12
+  // (bukan 0); NaN = 0 (sumbu itu tidak digerakkan).
+  const capVec = (value: number[] | undefined) =>
+    value?.map((n) => n === Infinity ? 1e12
+      : n === -Infinity ? -1e12
+        : Number.isFinite(n) ? clamp(n, -1e12, 1e12) : 0);
   if (Array.isArray(props.maxForce)) {
-    props.maxForce = vec(props.maxForce, 1e12)!;
+    props.maxForce = capVec(props.maxForce) as
+      [number, number, number];
   } else if (typeof props.maxForce === 'number') {
     props.maxForce = clamp(props.maxForce, -1e12, 1e12);
   }
   if (Array.isArray(props.maxTorque)) {
-    props.maxTorque = vec(props.maxTorque, 1e12)!;
+    props.maxTorque = capVec(props.maxTorque) as
+      [number, number, number];
   } else if (typeof props.maxTorque === 'number') {
     props.maxTorque = clamp(props.maxTorque, -1e12, 1e12);
+  }
+  if (props.maxAxesForce) {
+    props.maxAxesForce = capVec(props.maxAxesForce) as
+      [number, number, number];
+  }
+  if (props.maxPlanarAxesForce) {
+    props.maxPlanarAxesForce = capVec(
+      props.maxPlanarAxesForce) as [number, number];
   }
   if (props.planeVelocity) {
     props.planeVelocity = props.planeVelocity.map((n) =>
@@ -2177,7 +2198,7 @@ export class ConstraintPhysics {
           .applyQuaternion(target.quaternion);
         const targetAxis = new THREE.Vector3(1, 0, 0)
           .applyQuaternion(targetQ);
-        error = currentAxis.cross(targetAxis);
+        error = primaryAxisError(currentAxis, targetAxis);
       } else {
         error = quaternionRotvec(targetQ.clone()
           .multiply(target.quaternion.clone().invert()));
@@ -2271,19 +2292,45 @@ export class ConstraintPhysics {
     }
     let impulse = error.multiplyScalar(this.massOf(body));
     if (props.forceLimitsEnabled !== false) {
-      const cap = Math.abs(
+      const scalarCap = Math.abs(
         typeof props.maxForce === 'number'
           ? props.maxForce : 1000) * h;
-      if (props.forceLimitMode === 'PerAxis') {
+      if (props.forceLimitMode === 'PerAxis' && mode === 'Vector') {
+        // Cap MaxAxesForce per komponen dalam basis RelativeTo
+        // (bukan scalar MaxForce): komponen nol = sumbu itu
+        // tidak digerakkan sama sekali.
+        const limits = props.maxAxesForce ?? [1000, 1000, 1000];
         const local = impulse.clone()
           .applyQuaternion(frameQ.clone().invert());
         local.set(
-          clamp(local.x, -cap, cap),
-          clamp(local.y, -cap, cap),
-          clamp(local.z, -cap, cap));
+          clamp(local.x, -Math.abs(limits[0] ?? 1000) * h,
+            Math.abs(limits[0] ?? 1000) * h),
+          clamp(local.y, -Math.abs(limits[1] ?? 1000) * h,
+            Math.abs(limits[1] ?? 1000) * h),
+          clamp(local.z, -Math.abs(limits[2] ?? 1000) * h,
+            Math.abs(limits[2] ?? 1000) * h));
         impulse = local.applyQuaternion(frameQ);
+      } else if (props.forceLimitMode === 'PerAxis'
+        && mode === 'Plane' && axes) {
+        // Cap MaxPlanarAxesForce sepanjang basis tangen
+        // ortonormal (primary/secondary): rekonstruksi hanya
+        // dari dua komponen tangen, jadi impuls tetap di
+        // bidang — komponen normal persis nol walau bidang
+        // miring. Clamp komponen frame dunia/attachment
+        // akan membocorkan gaya keluar bidang.
+        const limits = props.maxPlanarAxesForce ?? [1000, 1000];
+        impulse = new THREE.Vector3()
+          .addScaledVector(axes[0]!, clamp(
+            impulse.dot(axes[0]!),
+            -Math.abs(limits[0] ?? 1000) * h, Math.abs(limits[0] ?? 1000) * h))
+          .addScaledVector(axes[1]!, clamp(
+            impulse.dot(axes[1]!),
+            -Math.abs(limits[1] ?? 1000) * h, Math.abs(limits[1] ?? 1000) * h));
       } else {
-        impulse.clampLength(0, cap);
+        // Magnitude (semua mode) dan Line+PerAxis: scalar
+        // MaxForce membatasi magnitudo impuls sepanjang
+        // arah yang sudah diproyeksikan mode.
+        impulse.clampLength(0, scalarCap);
       }
     }
     this.applyImpulse(body, impulse, target.point);
@@ -3088,6 +3135,115 @@ function perpendicularBasis(axis: THREE.Vector3): THREE.Vector3[] {
   const u = axis.clone().cross(helper).normalize();
   const v = axis.clone().cross(u).normalize();
   return [u, v];
+}
+
+/** Cross terkompensasi (Dekker two-product + two-sum):
+ * komponen a*b-c*d dihitung nyaris eksak untuk input
+ * double, jadi arah cross sumbu nyaris berlawanan tidak
+ * rusak kanselasi (cross naif bisa miring ~0,13 dot
+ * terhadap sumbu kini pada contoh adversarial). Input
+ * sumbu satuan: tidak ada overflow split Dekker. */
+function crossCompensated(
+  a: THREE.Vector3, b: THREE.Vector3,
+): THREE.Vector3 {
+  const prodErr = (x: number, y: number, p: number) => {
+    const split = (v: number) => {
+      const c = 134217729 * v;
+      const hi = c - (c - v);
+      return [hi, v - hi] as const;
+    };
+    const [xHi, xLo] = split(x);
+    const [yHi, yLo] = split(y);
+    return ((xHi * yHi - p) + xHi * yLo + xLo * yHi)
+      + xLo * yLo;
+  };
+  const comp = (x1: number, y1: number,
+    x2: number, y2: number) => {
+    const p1 = x1 * y1;
+    const p2 = x2 * y2;
+    const sum = p1 - p2;
+    const bb = sum - p1;
+    const sumErr = (p1 - (sum - bb)) + (-p2 - bb);
+    return sum + (sumErr
+      + (prodErr(x1, y1, p1) - prodErr(x2, y2, p2)));
+  };
+  return new THREE.Vector3(
+    comp(a.y, b.z, a.z, b.y),
+    comp(a.z, b.x, a.x, b.z),
+    comp(a.x, b.y, a.y, b.x));
+}
+
+/** Error rotvec penyelarasan sumbu primer: busur terpendek
+ * bertanda dari sumbu kini ke sumbu target (magnitudo sudut
+ * [0, pi], sumbu tegak lurus sumbu kini). Selama cross
+ * tak-nol teresolusi — dihitung terkompensasi dan
+ * dinormalisasi dengan skala komponen terbesar supaya
+ * tidak underflow (komponen 1e-170 tetap menentukan arah)
+ * — arah error adalah arah cross persis, jadi tanda dan
+ * bidang busur mengikuti geometri bahkan pada pi-5e-13.
+ * Hanya cross persis nol yang memakai fallback: sejajar =
+ * vektor nol (tanpa torsi); berlawanan persis (servo lama
+ * stall selamanya di sini) dipilih sumbu tegak lurus
+ * deterministik cross(sumbu kini, sumbu dunia paling tidak
+ * sejajar, ikat X<Y<Z dengan toleransi komponen ~1e-16)
+ * bermagnitudo pi. */
+export function primaryAxisError(
+  current: THREE.Vector3, target: THREE.Vector3,
+): THREE.Vector3 {
+  // Cross/dot dari input mentah, BUKAN sesudah normalisasi
+  // per sumbu: normalisasi bisa membulatkan komponen kecil
+  // penentu tanda busur nyaris setengah putaran sampai
+  // hilang, lalu fallback mengambil arah berlawanan.
+  // Panjang berskala komponen terbesar (anti over/underflow);
+  // sumbu kini ternormalisasi hanya untuk proyeksi/fallback.
+  const scaledLength = (v: THREE.Vector3) => {
+    const m = Math.max(Math.abs(v.x), Math.abs(v.y),
+      Math.abs(v.z));
+    if (m === 0) return 0;
+    const x = v.x / m;
+    const y = v.y / m;
+    const z = v.z / m;
+    return m * Math.sqrt(x * x + y * y + z * z);
+  };
+  const lenC = scaledLength(current);
+  const lenT = scaledLength(target);
+  if (lenC === 0 || lenT === 0) return new THREE.Vector3();
+  const c = new THREE.Vector3(
+    current.x / lenC, current.y / lenC, current.z / lenC);
+  const cross = crossCompensated(current, target);
+  const cos = clamp(
+    (current.dot(target) / lenC) / lenT, -1, 1);
+  const maxComp = Math.max(
+    Math.abs(cross.x), Math.abs(cross.y), Math.abs(cross.z));
+  if (maxComp > 0) {
+    // Bagi per komponen, bukan divideScalar: Three.js
+    // mengalikan resiprokal, yang jadi Infinity untuk
+    // maxComp subnormal (mis. 1e-310) dan meng-NaN-kan
+    // komponen nol.
+    const scaled = new THREE.Vector3(
+      cross.x / maxComp, cross.y / maxComp,
+      cross.z / maxComp);
+    const scaledLen = scaled.length();
+    const sin = ((maxComp / lenC) / lenT) * scaledLen;
+    const dir = scaled.divideScalar(scaledLen);
+    // Proyeksikan tegak lurus sumbu kini persis (sisa
+    // rounding pembagian tidak boleh jadi torsi twist).
+    dir.addScaledVector(c, -dir.dot(c));
+    const dirLen = dir.length();
+    if (dirLen > 0.5) dir.divideScalar(dirLen);
+    return dir.multiplyScalar(Math.atan2(sin, cos));
+  }
+  if (cos > 0) return new THREE.Vector3();
+  // Toleransi ikat: komponen ~1e-16 (sin pi) tidak boleh
+  // menggeser pilihan sumbu fallback.
+  const abs = [Math.abs(c.x), Math.abs(c.y), Math.abs(c.z)];
+  const min = Math.min(...abs);
+  const ref = abs[0]! <= min + 1e-9
+    ? new THREE.Vector3(1, 0, 0)
+    : abs[1]! <= min + 1e-9
+      ? new THREE.Vector3(0, 1, 0)
+      : new THREE.Vector3(0, 0, 1);
+  return c.cross(ref).normalize().multiplyScalar(Math.PI);
 }
 
 function quaternionRotvec(q: THREE.Quaternion): THREE.Vector3 {

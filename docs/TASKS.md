@@ -210,7 +210,9 @@ wajib ada di body PR.
   solver deterministik ADR-0053 yang sama — accounting/
   warning/cap 1024, lifecycle reparent/destroy/anchored,
   karakter ditolak.
-- **Bukti**: 14 tes `movers` termasuk end-to-end Luau,
+- **Bukti**: 16 tes `movers` (termasuk PerAxis authored
+  MaxAxesForce/MaxPlanarAxesForce per basis dan
+  PrimaryAxisOnly setengah putaran persis) + end-to-end Luau,
   exporter Lune kasus N, round-trip save-back Rojo+Lune,
   dan `npm run proof:movers` 7/7 assertion dengan kontrol
   modern Enabled=false + legacy gaya dinolkan (legacy

@@ -16,8 +16,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Attachment0/1, servo impuls kecepatan sesudah gravitasi
   sebelum integrasi: target Align error·Responsiveness/2
   cap MaxVelocity/MaxAngularVelocity, LinearVelocity
-  Vector/Plane/Line + ForceLimitMode Magnitude/PerAxis +
-  RelativeTo, AngularVelocity cap MaxTorque, reaction ke
+  Vector/Plane/Line + ForceLimitMode Magnitude/PerAxis
+  (MaxAxesForce basis RelativeTo, MaxPlanarAxesForce basis
+  tangen tanpa komponen normal; komponen nol = sumbu diam)
+  + AlignOrientation PrimaryAxisOnly setengah putaran
+  persis deterministik (tidak stall), RelativeTo, AngularVelocity cap MaxTorque, reaction ke
   Attachment1, ApplyAtCenterOfMass, Rigidity/AlignType
   aproksimasi terdokumentasi) masuk solver deterministik
   ADR-0053 yang sama. Accounting nonRendered tepat sekali
@@ -28,8 +31,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   exporter allowlist authored (kasus N), Studio create,
   save-back default round-trip Rojo+Lune (cap inf
   MaxVelocity/MaxAngularVelocity sebagai NonFinite).
-  Bukti: 14 tes movers (fixture deterministik, limit
-  gaya/kecepatan/orientasi, lifecycle, end-to-end Luau) +
+  Bukti: 16 tes movers (fixture deterministik, limit
+  gaya/kecepatan/orientasi termasuk PerAxis authored per
+  basis + setengah putaran persis, lifecycle, end-to-end
+  Luau) +
   exporter Lune kasus N + save-back fixture dibuka lagi
   Lune, proof:movers 7/7 assertion (hover bp/ap y 7,7/7,8
   vs kontrol 1,0; benchmark SwiftShader median 2,5 FPS,
@@ -37,7 +42,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   = build-working-tree-unverified). Batasan: angka servo
   aproksimasi bukan paritas solver Roblox, VectorForce/
   BodyAngularVelocity tetap Tier 3, paritas Studio PC
-  belum diverifikasi. Full suite 51 file/1051 tes PASS,
+  belum diverifikasi. Full suite 51 file/1053 tes PASS,
   build produksi PASS.
 
 - Fire/Smoke/Sparkles preset lokal (slice19, ADR-0056):

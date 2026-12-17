@@ -1314,6 +1314,8 @@ do
 		VelocityConstraintMode =
 			roblox.Enum.VelocityConstraintMode.Plane,
 		ForceLimitMode = roblox.Enum.ForceLimitMode.PerAxis,
+		MaxAxesForce = roblox.Vector3.new(111, 0, 333),
+		MaxPlanarAxesForce = roblox.Vector2.new(44, 55),
 	})
 	mk("AngularVelocity", "AV", workspace, {
 		Attachment0 = att,
@@ -1352,8 +1354,13 @@ do
 		check(lv.VectorVelocity.value[2] == 5
 			and lv.PlaneVelocity.value[1] == 1
 			and lv.VelocityConstraintMode.value.name == "Plane"
-			and lv.ForceLimitMode.value.name == "PerAxis",
-			"N: LinearVelocity props/enum/Vector2")
+			and lv.ForceLimitMode.value.name == "PerAxis"
+			and lv.MaxAxesForce.value[1] == 111
+			and lv.MaxAxesForce.value[2] == 0
+			and lv.MaxAxesForce.value[3] == 333
+			and lv.MaxPlanarAxesForce.value[1] == 44
+			and lv.MaxPlanarAxesForce.value[2] == 55,
+			"N: LinearVelocity props/enum/Vector2/PerAxis limits")
 		local av = props("game/workspace/av")
 		check(av.AngularVelocity.value[3] == 3
 			and av.MaxTorque == 10000,

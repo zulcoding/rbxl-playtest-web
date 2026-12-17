@@ -12,7 +12,7 @@ import { CharacterController } from '../src/character/controller';
 import { PlaytestContexts, type DirtyEntry } from '../src/luau/DataModel';
 import { WorldBridge } from '../src/luau/WorldBridge';
 import {
-  ConstraintPhysics, MOVER_CLASSES,
+  ConstraintPhysics, MOVER_CLASSES, primaryAxisError,
 } from '../src/physics/constraints';
 import {
   applyDirtyToScene, buildScene, disposeScene,
@@ -344,6 +344,157 @@ describe('Mover lokal (ADR-0057)', () => {
     expect(load.rotation![0]).toBeGreaterThan(0.9);
   });
 
+  it('AlignOrientation PrimaryAxisOnly: setengah putaran persis tidak stall', () => {
+    const mkAlign = (id: string, x: number, rotation: number[],
+      targetRotation = IDENTITY) => [
+      part(id, [x, 500, 0], [4, 1, 1], false, WS, rotation),
+      att(`${id}/att`, id),
+      node(`${id}-align`, 'AlignOrientation', WS, `${id}-align`, {
+        Enabled: true, Visible: false,
+        Attachment0: ref(`${id}/att`), Attachment1: ref(null),
+        Mode: en('OrientationAlignmentMode', 'OneAttachment'),
+        CFrame: cf([0, 0, 0], targetRotation), MaxTorque: 10000,
+        MaxAngularVelocity: 100, Responsiveness: 10,
+        RigidityEnabled: false, ReactionTorqueEnabled: false,
+        PrimaryAxisOnly: true,
+        AlignType: en('AlignType', 'AllAxes'),
+      }),
+    ];
+    // Regresi numerik langsung di batas helper: cross
+    // persis nol tiap sumbu, kanselasi adversarial, dan
+    // underflow subnormal dua tanda.
+    const v = (x: number, y: number, z: number) =>
+      new THREE.Vector3(x, y, z);
+    expect(primaryAxisError(v(1, 0, 0), v(1, 0, 0))
+      .length()).toBe(0);
+    for (const axis of [v(1, 0, 0), v(0, 1, 0), v(0, 0, 1)]) {
+      const err = primaryAxisError(
+        axis, axis.clone().negate());
+      expect(err.length()).toBeCloseTo(Math.PI, 12);
+      expect(Math.abs(err.clone().normalize().dot(axis)))
+        .toBeLessThan(1e-12);
+    }
+    const cCancel = v(0.5, 0.5, Math.SQRT1_2);
+    const errCancel = primaryAxisError(cCancel,
+      v(-0.5 + 2 ** -54, -0.5, -Math.SQRT1_2));
+    expect(Math.abs(errCancel.clone().normalize()
+      .dot(cCancel.clone().normalize()))).toBeLessThan(1e-12);
+    expect(errCancel.y).toBeGreaterThan(0);
+    expect(errCancel.z).toBeLessThan(0);
+    // Bidang busur analitik, bukan sekadar tanda/dot.
+    const analytic = v(0, Math.SQRT1_2, -0.5).normalize();
+    const cancelDir = errCancel.clone().normalize();
+    expect(cancelDir.distanceTo(analytic)).toBeLessThan(1e-12);
+    // Normalisasi per sumbu tidak boleh membalik busur:
+    // cross mentah Z = -2^-94, hasil harus sekitar -Z*pi.
+    const a = 1.25 * 2 ** -40;
+    const errNorm = primaryAxisError(
+      v(1, a, 0), v(-1 + 2 ** -52, -a + 2 ** -92, 0));
+    expect(errNorm.z).toBeCloseTo(-Math.PI, 12);
+    expect(Math.abs(errNorm.x)).toBeLessThan(1e-12);
+    expect(Math.abs(errNorm.y)).toBeLessThan(1e-12);
+    for (const sign of [1, -1]) {
+      const err = primaryAxisError(
+        v(1, 0, 0), v(-1, 0, sign * 1e-310));
+      expect(Number.isFinite(err.x)).toBe(true);
+      expect(Number.isFinite(err.y)).toBe(true);
+      expect(Number.isFinite(err.z)).toBe(true);
+      // cross (1,0,0)x(-1,0,sign*eps) = (0,-sign*eps,0)
+      expect(err.y * sign).toBeLessThan(0);
+      expect(Math.abs(err.y)).toBeCloseTo(Math.PI, 12);
+      expect(Math.abs(err.x)).toBeLessThan(1e-12);
+      expect(Math.abs(err.z)).toBeLessThan(1e-12);
+    }
+    const build = () => new ConstraintPhysics(bundle(
+      floor(),
+      ...mkAlign('opposed', -20, rotZ(180)),
+      ...mkAlign('near-pos', -10, rotZ(179)),
+      ...mkAlign('near-neg', 10, rotZ(-179)),
+      // pi - 5e-10 rad: di dalam ambang lama 1e-9, tanda
+      // busur harus tetap mengikuti cross geometri.
+      ...mkAlign('near-exact-pos', -30,
+        rotZ(180 - 5e-10 * 180 / Math.PI)),
+      ...mkAlign('near-exact-neg', 30,
+        rotZ(-180 + 5e-10 * 180 / Math.PI)),
+      ...mkAlign('aligned', 20, IDENTITY),
+      // Target rotY +/-(pi-5e-13): cross ~5e-13 sepanjang
+      // +/-Y, tegak lurus sumbu fallback +Z; arah busur
+      // harus mengikuti cross, bukan fallback.
+      ...mkAlign('below-pos', -40, IDENTITY,
+        rotY(180 - 5e-13 * 180 / Math.PI)),
+      ...mkAlign('below-neg', 40, IDENTITY,
+        rotY(-180 + 5e-13 * 180 / Math.PI)),
+      // Cross persis nol sumbu primer Z dan Y (matriks
+      // entri 0/+/-1 eksak): fallback harus tegak lurus
+      // sumbu itu, bukan sumbu tetap -Z (yang akan spin
+      // mengelilingi sumbu primer Z dan stall).
+      ...mkAlign('exact-z', -50,
+        [0, 0, -1, 0, 1, 0, 1, 0, 0],
+        [0, 0, 1, 0, 1, 0, -1, 0, 0]),
+      ...mkAlign('exact-y', 50,
+        [0, -1, 0, 1, 0, 0, 0, 0, 1],
+        [0, 1, 0, -1, 0, 0, 0, 0, 1]),
+    ));
+    const physics = build();
+    physics.update(1 / 60);
+    // Cross sumbu berlawanan persis = 0: torsi harus tetap
+    // muncul dari sumbu tegak lurus deterministik (di sini
+    // -Z), searah busur terpendek kasus nyaris berlawanan.
+    // Torsi substep terakhir adalah damping servo; arah
+    // gerak dibaca dari kecepatan sudut yang dihasilkan.
+    const opposedW = body(physics, 'opposed').angularVelocity;
+    expect(opposedW[2]).toBeLessThan(-10);
+    expect(Math.abs(opposedW[0])).toBeLessThan(1e-6);
+    expect(Math.abs(opposedW[1])).toBeLessThan(1e-6);
+    expect(body(physics, 'near-pos').angularVelocity[2])
+      .toBeLessThan(-10);
+    expect(body(physics, 'near-neg').angularVelocity[2])
+      .toBeGreaterThan(10);
+    expect(body(physics, 'near-exact-pos').angularVelocity[2])
+      .toBeLessThan(-10);
+    expect(body(physics, 'near-exact-neg').angularVelocity[2])
+      .toBeGreaterThan(10);
+    expect(body(physics, 'below-pos').angularVelocity[1])
+      .toBeGreaterThan(10);
+    expect(body(physics, 'below-neg').angularVelocity[1])
+      .toBeLessThan(-10);
+    const exactZW = body(physics, 'exact-z').angularVelocity;
+    expect(Math.abs(exactZW[2])).toBeLessThan(1e-6);
+    expect(Math.hypot(...exactZW)).toBeGreaterThan(10);
+    const exactYW = body(physics, 'exact-y').angularVelocity;
+    expect(Math.abs(exactYW[1])).toBeLessThan(1e-6);
+    expect(Math.hypot(...exactYW)).toBeGreaterThan(10);
+    // Sejajar persis: tanpa torsi sama sekali.
+    expect(mover(physics, 'aligned-align').torque)
+      .toEqual([0, 0, 0]);
+    expect(body(physics, 'aligned').angularVelocity)
+      .toEqual([0, 0, 0]);
+    // Deterministik: dua registry sama persis.
+    const again = build();
+    run(physics, 0.5);
+    run(again, 0.5);
+    // Samakan langkah pertama physics di atas.
+    again.update(1 / 60);
+    expect(again.stats()).toEqual(physics.stats());
+    // Opposed konvergen ke sejajar, bukan stall di pi.
+    run(physics, 1.5);
+    const sync = physics.drainSync();
+    const load = sync.bodies.find((b) => b.id === 'opposed')!;
+    expect(load.rotation![0]).toBeGreaterThan(0.9);
+    expect(Math.hypot(...body(physics, 'opposed')
+      .angularVelocity)).toBeLessThan(0.5);
+    // Sumbu primer exact-z/y konvergen ke sumbu target
+    // (kolom X matriks rotasi row-major = r0,r3,r6).
+    const exactZ = sync.bodies.find((b) => b.id === 'exact-z')!;
+    expect(exactZ.rotation![0]).toBeCloseTo(0, 1);
+    expect(exactZ.rotation![3]).toBeCloseTo(0, 1);
+    expect(exactZ.rotation![6]).toBeCloseTo(-1, 1);
+    const exactY = sync.bodies.find((b) => b.id === 'exact-y')!;
+    expect(exactY.rotation![0]).toBeCloseTo(0, 1);
+    expect(exactY.rotation![3]).toBeCloseTo(-1, 1);
+    expect(exactY.rotation![6]).toBeCloseTo(0, 1);
+  });
+
   it('LinearVelocity: Vector/Plane/Line + PerAxis + RelativeTo attachment', () => {
     const mk = (id: string, x: number,
       props: Record<string, unknown>) => [
@@ -379,7 +530,10 @@ describe('Mover lokal (ADR-0057)', () => {
         LineVelocity: 4, LineDirection: v3([0, 1, 0]),
       }),
       ...mk('peraxis', 10, {
-        VectorVelocity: v3([100, 100, 0]), MaxForce: 300,
+        // PerAxis+Vector memakai MaxAxesForce authored;
+        // scalar MaxForce kecil harus diabaikan mode ini.
+        VectorVelocity: v3([100, 100, 0]), MaxForce: 1,
+        MaxAxesForce: v3([300, 300, 0]),
         ForceLimitMode: en('ForceLimitMode', 'PerAxis'),
       }),
     ));
@@ -395,8 +549,149 @@ describe('Mover lokal (ADR-0057)', () => {
     expect(Math.abs(body(physics, 'line').velocity[0]))
       .toBeLessThan(0.5);
     const pa = mover(physics, 'peraxis-lv');
-    expect(Math.abs(pa.force[0])).toBeLessThanOrEqual(300);
-    expect(Math.abs(pa.force[1])).toBeLessThanOrEqual(300);
+    expect(pa.force[0]).toBeCloseTo(300, 0);
+    expect(pa.force[1]).toBeCloseTo(300, 0);
+    expect(pa.force[2]).toBe(0);
+  });
+
+  it('LinearVelocity PerAxis: limit authored per basis, nol diam, bidang miring tanpa normal', () => {
+    const lvNode = (id: string, attId: string,
+      props: Record<string, unknown>) => node(
+      id, 'LinearVelocity', WS, id, {
+        Enabled: true, Visible: false,
+        Attachment0: ref(attId), Attachment1: ref(null),
+        VectorVelocity: v3([0, 0, 0]), PlaneVelocity: v2([0, 0]),
+        LineVelocity: 0,
+        VelocityConstraintMode: en('VelocityConstraintMode', 'Vector'),
+        // Scalar kecil: harus diabaikan PerAxis Vector/Plane.
+        MaxForce: 1, ForceLimitsEnabled: true,
+        ForceLimitMode: en('ForceLimitMode', 'PerAxis'),
+        RelativeTo: en('ActuatorRelativeTo', 'World'),
+        LineDirection: v3([1, 0, 0]),
+        PrimaryTangentAxis: v3([1, 0, 0]),
+        SecondaryTangentAxis: v3([0, 1, 0]),
+        ReactionForceEnabled: false,
+        ...props,
+      });
+    // Basis bidang miring yang sama dengan solver:
+    // a1 ternormalisasi, a2 ortogonalisasi Gram-Schmidt.
+    const a1 = new THREE.Vector3(1, 1, 0).normalize();
+    const a2raw = new THREE.Vector3(0, 1, 1);
+    const a2 = a2raw.clone()
+      .addScaledVector(a1, -a2raw.dot(a1)).normalize();
+    const normal = a1.clone().cross(a2).normalize();
+    const planeProps = {
+      VelocityConstraintMode: en('VelocityConstraintMode', 'Plane'),
+      PlaneVelocity: v2([100, 100]),
+      PrimaryTangentAxis: v3([1, 1, 0]),
+      SecondaryTangentAxis: v3([0, 1, 1]),
+      MaxAxesForce: v3([1, 1, 1]),
+    };
+    const physics = new ConstraintPhysics(bundle(
+      floor(),
+      part('mixed', [-30, 60, 0]), att('mixed/att', 'mixed'),
+      lvNode('mixed-lv', 'mixed/att', {
+        VectorVelocity: v3([100, 100, 100]),
+        MaxAxesForce: v3([300, 0, 120]),
+      }),
+      part('basis', [-15, 60, 0]),
+      node('basis/att', 'Attachment', 'basis', 'att', {
+        CFrame: cf([0, 0, 0], rotZ(90)),
+        Position: v3([0, 0, 0]), Visible: false,
+      }),
+      lvNode('basis-lv', 'basis/att', {
+        RelativeTo: en('ActuatorRelativeTo', 'Attachment0'),
+        VectorVelocity: v3([100, 100, 0]),
+        MaxAxesForce: v3([300, 0, 0]),
+      }),
+      part('basis1', [-45, 60, 0]), att('basis1/att', 'basis1'),
+      part('basis1-anchor', [-45, 70, 0], [2, 2, 2], true),
+      node('basis1-anchor/att', 'Attachment', 'basis1-anchor',
+        'att', {
+          CFrame: cf([0, 0, 0], rotZ(90)),
+          Position: v3([0, 0, 0]), Visible: false,
+        }),
+      lvNode('basis1-lv', 'basis1/att', {
+        Attachment1: ref('basis1-anchor/att'),
+        RelativeTo: en('ActuatorRelativeTo', 'Attachment1'),
+        VectorVelocity: v3([100, 100, 0]),
+        MaxAxesForce: v3([300, 0, 0]),
+      }),
+      part('plane', [0, 60, 0]), att('plane/att', 'plane'),
+      lvNode('plane-lv', 'plane/att', {
+        ...planeProps, MaxPlanarAxesForce: v2([200, 50]),
+      }),
+      part('plane-zero', [15, 60, 0]),
+      att('plane-zero/att', 'plane-zero'),
+      lvNode('plane-zero-lv', 'plane-zero/att', {
+        ...planeProps, MaxPlanarAxesForce: v2([0, 180]),
+      }),
+      part('line-diag', [30, 60, 0]),
+      att('line-diag/att', 'line-diag'),
+      lvNode('line-diag-lv', 'line-diag/att', {
+        VelocityConstraintMode: en('VelocityConstraintMode', 'Line'),
+        LineVelocity: 100, LineDirection: v3([1, 1, 0]),
+        // Line+PerAxis: scalar MaxForce membatasi magnitudo
+        // sepanjang garis diagonal, bukan komponen frame.
+        MaxForce: 100, MaxAxesForce: v3([10000, 10000, 10000]),
+      }),
+    ));
+    run(physics, 0.25);
+    // Campuran Vector dunia: X/Z jenuh cap authored, Y nol
+    // persis (tanpa gaya vertikal, body tetap jatuh).
+    const mixed = mover(physics, 'mixed-lv').force;
+    expect(mixed[0]).toBeCloseTo(300, 0);
+    expect(mixed[1]).toBe(0);
+    expect(mixed[2]).toBeCloseTo(120, 0);
+    expect(body(physics, 'mixed').velocity[1]).toBeLessThan(-5);
+    // Basis Attachment0 rotZ90: cap sumbu lokal X menjadi
+    // gaya dunia +Y murni, sumbu lokal Y nol tidak bocor
+    // ke dunia X.
+    const basis = mover(physics, 'basis-lv').force;
+    expect(Math.abs(basis[0])).toBeLessThan(1e-6);
+    expect(basis[1]).toBeCloseTo(300, 0);
+    expect(Math.abs(basis[2])).toBeLessThan(1e-6);
+    // Basis Attachment1 rotZ90 sama: cap lokal X = +Y dunia.
+    const basis1 = mover(physics, 'basis1-lv').force;
+    expect(Math.abs(basis1[0])).toBeLessThan(1e-6);
+    expect(basis1[1]).toBeCloseTo(300, 0);
+    expect(Math.abs(basis1[2])).toBeLessThan(1e-6);
+    // Bidang miring: komponen tangen jenuh MaxPlanarAxesForce,
+    // komponen normal persis nol.
+    const plane = new THREE.Vector3(
+      ...mover(physics, 'plane-lv').force);
+    expect(plane.dot(a1)).toBeCloseTo(200, 0);
+    expect(plane.dot(a2)).toBeCloseTo(50, 0);
+    expect(Math.abs(plane.dot(normal))).toBeLessThan(1e-4);
+    const planeZero = new THREE.Vector3(
+      ...mover(physics, 'plane-zero-lv').force);
+    expect(Math.abs(planeZero.dot(a1))).toBeLessThan(1e-4);
+    expect(planeZero.dot(a2)).toBeCloseTo(180, 0);
+    expect(Math.abs(planeZero.dot(normal))).toBeLessThan(1e-4);
+    const lineDiag = mover(physics, 'line-diag-lv').force;
+    expect(Math.hypot(...lineDiag)).toBeCloseTo(100, 0);
+    expect(lineDiag[0]).toBeCloseTo(100 / Math.SQRT2, 0);
+    expect(lineDiag[1]).toBeCloseTo(100 / Math.SQRT2, 0);
+    expect(lineDiag[2]).toBe(0);
+    // Dirty per properti: limit authored baru langsung cap.
+    physics.applyDirty([
+      dirty('mixed-lv', 'LinearVelocity', WS,
+        { Mover: { maxAxesForce: [0, 400, 0] } },
+        ['MaxAxesForce'], false, 'mixed-lv'),
+      dirty('plane-lv', 'LinearVelocity', WS,
+        { Mover: { maxPlanarAxesForce: [0, 90] } },
+        ['MaxPlanarAxesForce'], false, 'plane-lv'),
+    ]);
+    run(physics, 0.1);
+    const mixed2 = mover(physics, 'mixed-lv').force;
+    expect(mixed2[0]).toBe(0);
+    expect(mixed2[1]).toBeCloseTo(400, 0);
+    expect(mixed2[2]).toBe(0);
+    const plane2 = new THREE.Vector3(
+      ...mover(physics, 'plane-lv').force);
+    expect(Math.abs(plane2.dot(a1))).toBeLessThan(1e-4);
+    expect(plane2.dot(a2)).toBeCloseTo(90, 0);
+    expect(Math.abs(plane2.dot(normal))).toBeLessThan(1e-4);
   });
 
   it('AngularVelocity: target tercapai, MaxTorque 0 = diam, cap torsi', () => {
@@ -560,6 +855,12 @@ describe('Mover lokal (ADR-0057)', () => {
       Velocity: { $type: 'Vector3', value: [0, 2, 0] }, P: 1250,
     });
     expect(bv.properties).not.toHaveProperty('Enabled');
+    const lv = model.bundle.instances
+      .find((i) => i.className === 'LinearVelocity')!;
+    expect(lv.properties).toMatchObject({
+      MaxAxesForce: { $type: 'Vector3', value: [1000, 1000, 1000] },
+      MaxPlanarAxesForce: { $type: 'Vector2', value: [1000, 1000] },
+    });
     const align = model.bundle.instances
       .find((i) => i.className === 'AlignPosition')!;
     expect(align.properties).toMatchObject({
@@ -595,6 +896,8 @@ assert(ws.AlignPositionHover.Mode.Name == "OneAttachment")
 assert(ws.AlignPositionHover.MaxVelocity == 6)
 assert(ws.AlignOrientationLevel.AlignType.Name == "AllAxes")
 assert(ws.LinearVelocityUp.VectorVelocity.Y == 5)
+assert(ws.LinearVelocityUp.MaxAxesForce == roblox.Vector3.new(111, 222, 333))
+assert(ws.LinearVelocityUp.MaxPlanarAxesForce == roblox.Vector2.new(44, 55))
 assert(ws.AngularVelocitySpin.AngularVelocity.Z == 3)
 assert(ws.AngularVelocitySpin.MaxTorque == 10000)
 print("mover-saveback-ok")
@@ -658,27 +961,98 @@ print("mover-saveback-ok")
         == Enum.VelocityConstraintMode.Vector, "default LV mode")
       assert(lv.ForceLimitMode == Enum.ForceLimitMode.Magnitude,
         "default ForceLimitMode")
-      lv:Destroy()
+      assert(lv.MaxAxesForce == Vector3.new(1000, 1000, 1000),
+        "default MaxAxesForce")
+      assert(lv.MaxPlanarAxesForce == Vector2.new(1000, 1000),
+        "default MaxPlanarAxesForce")
+      lv.Name = "RuntimeLV"
+      lv.VectorVelocity = Vector3.new(0, 100, 0)
+      lv.ForceLimitMode = Enum.ForceLimitMode.PerAxis
+      lv.MaxAxesForce = Vector3.new(0, 10, 0)
+      lv.MaxPlanarAxesForce = Vector2.new(7, 9)
+      lv.Attachment0 = att
+      lv.Parent = workspace
+      local lvClone = lv:Clone()
+      assert(lvClone.MaxAxesForce == lv.MaxAxesForce,
+        "Clone MaxAxesForce")
+      assert(lvClone.MaxPlanarAxesForce == lv.MaxPlanarAxesForce,
+        "Clone MaxPlanarAxesForce")
+      lvClone:Destroy()
       local clone = bv:Clone()
       assert(clone.Velocity == bv.Velocity, "Clone Velocity")
       clone:Destroy()
     `, 'mover-runtime');
     await bridge.flushDirty();
     expect(output).toEqual([]);
-    expect(physics.stats().movers).toBe(2);
-    expect(physics.stats().activeMovers).toBe(1);
+    expect(physics.stats().movers).toBe(3);
+    expect(physics.stats().activeMovers).toBe(2);
     for (let i = 0; i < 60; i++) {
       await bridge.frame(1 / 60, {
         move: { x: 0, z: 0 }, jump: false,
       } as never);
     }
     expect(output).toEqual([]);
+    // PerAxis authored dari Luau: gaya Y ter-cap 10 walau
+    // target 100, X/Z nol persis.
+    const runtimeLv = physics.stats().moverList
+      .find((m) => m.name === 'RuntimeLV')!;
+    expect(runtimeLv.force[0]).toBe(0);
+    expect(runtimeLv.force[1]).toBeCloseTo(10, 0);
+    expect(runtimeLv.force[2]).toBe(0);
+    await contexts.server.run(`
+      workspace.RuntimeLV.MaxAxesForce = Vector3.new(0, 20, 0)
+    `, 'mover-lv-mutate');
+    for (let i = 0; i < 2; i++) {
+      await bridge.frame(1 / 60, {
+        move: { x: 0, z: 0 }, jump: false,
+      } as never);
+    }
+    expect(output).toEqual([]);
+    expect(physics.stats().moverList
+      .find((m) => m.name === 'RuntimeLV')!.force[1])
+      .toBeCloseTo(20, 0);
+    // Dirty MaxPlanarAxesForce hidup lewat encode Luau:
+    // Plane XZ, cap tangen (30,0) lalu mutasi (0,40).
+    await contexts.server.run(`
+      local lv = workspace.RuntimeLV
+      lv.VelocityConstraintMode = Enum.VelocityConstraintMode.Plane
+      lv.PlaneVelocity = Vector2.new(100, 100)
+      lv.PrimaryTangentAxis = Vector3.new(1, 0, 0)
+      lv.SecondaryTangentAxis = Vector3.new(0, 0, 1)
+      lv.MaxPlanarAxesForce = Vector2.new(30, 0)
+    `, 'mover-lv-plane');
+    for (let i = 0; i < 2; i++) {
+      await bridge.frame(1 / 60, {
+        move: { x: 0, z: 0 }, jump: false,
+      } as never);
+    }
+    expect(output).toEqual([]);
+    let planeForce = physics.stats().moverList
+      .find((m) => m.name === 'RuntimeLV')!.force;
+    expect(planeForce[0]).toBeCloseTo(30, 0);
+    expect(planeForce[1]).toBe(0);
+    expect(planeForce[2]).toBe(0);
+    await contexts.server.run(`
+      workspace.RuntimeLV.MaxPlanarAxesForce = Vector2.new(0, 40)
+    `, 'mover-lv-plane-mutate');
+    for (let i = 0; i < 2; i++) {
+      await bridge.frame(1 / 60, {
+        move: { x: 0, z: 0 }, jump: false,
+      } as never);
+    }
+    expect(output).toEqual([]);
+    planeForce = physics.stats().moverList
+      .find((m) => m.name === 'RuntimeLV')!.force;
+    expect(planeForce[0]).toBe(0);
+    expect(planeForce[1]).toBe(0);
+    expect(planeForce[2]).toBeCloseTo(40, 0);
     await contexts.server.run(`
       local part = workspace.base
       assert(part.Position.Y > 6,
         "BodyVelocity mengangkat " .. tostring(part.Position.Y))
       -- Matikan legacy lewat MaxForce nol, nyalakan Align.
       part.RuntimeBV.MaxForce = Vector3.zero
+      workspace.RuntimeLV:Destroy()
       workspace.RuntimeAlign.Enabled = true
     `, 'mover-mutate');
     for (let i = 0; i < 60; i++) {

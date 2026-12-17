@@ -392,6 +392,13 @@ export interface MoverDirtyProps {
   velocityConstraintMode?: string;
   forceLimitsEnabled?: boolean;
   forceLimitMode?: string;
+  /** LinearVelocity PerAxis+Vector: cap gaya per sumbu
+   * basis RelativeTo (Vector3, default 1000^3). */
+  maxAxesForce?: [number, number, number];
+  /** LinearVelocity PerAxis+Plane: cap gaya sepanjang
+   * Primary/SecondaryTangentAxis (Vector2, default
+   * 1000,1000). */
+  maxPlanarAxesForce?: [number, number];
   lineDirection?: [number, number, number];
   primaryTangentAxis?: [number, number, number];
   secondaryTangentAxis?: [number, number, number];
