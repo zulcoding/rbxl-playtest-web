@@ -138,6 +138,7 @@ local CLASS_PARENT = {
 	UISizeConstraint = "Instance",
 	UITextSizeConstraint = "Instance",
 	Sound = "Instance",
+	SoundGroup = "Instance",
 	PointLight = "Instance",
 	SpotLight = "Instance",
 	SurfaceLight = "Instance",
@@ -213,7 +214,7 @@ for _, name in {
 	"TextButton", "TextBox", "ImageLabel", "ImageButton",
 	"ScrollingFrame", "ViewportFrame", "UICorner", "UIStroke",
 	"UIPadding", "UIListLayout", "UIGridLayout", "UIAspectRatioConstraint",
-	"UISizeConstraint", "UITextSizeConstraint", "Sound", "PointLight",
+	"UISizeConstraint", "UITextSizeConstraint", "Sound", "SoundGroup", "PointLight",
 	"SpotLight", "SurfaceLight", "WeldConstraint", "Weld", "Motor6D",
 	"Team", "Sky", "Atmosphere", "ColorCorrectionEffect",
 	"BloomEffect", "BlurEffect", "DepthOfFieldEffect", "SunRaysEffect",
@@ -266,6 +267,15 @@ local ENUM_SUBSET = {
 		Brick = 6, Prism = 7, Pyramid = 8, ParallelRamp = 9, RightAngleRamp = 10, CornerWedge = 11 },
 	CollisionFidelity = { Default = 0, Hull = 1, Box = 2, PreciseConvexDecomposition = 3, Tunable = 4 },
 	RenderFidelity = { Automatic = 0, Precise = 1, Performance = 2 },
+	-- Enum audio (ADR-0051; nilai terverifikasi Lune Instance.new).
+	RollOffMode = { Inverse = 0, Linear = 1, LinearSquare = 2, InverseTapered = 3 },
+	ReverbType = { NoReverb = 0, GenericReverb = 1, PaddedCell = 2,
+		Room = 3, Bathroom = 4, LivingRoom = 5, StoneRoom = 6,
+		Auditorium = 7, ConcertHall = 8, Cave = 9, Arena = 10,
+		Hangar = 11, CarpettedHallway = 12, Hallway = 13,
+		StoneCorridor = 14, Alley = 15, Forest = 16, City = 17,
+		Mountains = 18, Quarry = 19, Plain = 20, ParkingLot = 21,
+		SewerPipe = 22, UnderWater = 23 },
 	KeyCode = { A = 97, B = 98, C = 99, D = 100, E = 101, F = 102,
 		G = 103, H = 104, I = 105, J = 106, K = 107, L = 108, M = 109,
 		N = 110, O = 111, P = 112, Q = 113, R = 114, S = 115, T = 116,
@@ -1270,17 +1280,33 @@ local PROPERTY_SCHEMA = {
 		HorizontalAlignment = P("Enum", TV("Enum", { enum = "HorizontalAlignment", name = "Left" })),
 		VerticalAlignment = P("Enum", TV("Enum", { enum = "VerticalAlignment", name = "Top" })),
 	},
+	-- Audio lokal (ADR-0051): default terverifikasi Lune
+	-- Instance.new. IsLoaded/TimeLength/IsPaused diisi host
+	-- sesudah decode lokal; tanpa aset lokal tetap false/0.
 	Sound = {
 		Volume = P("number", 0.5),
 		PlaybackSpeed = P("number", 1),
 		SoundId = P("string", ""),
 		Looped = P("boolean", false),
 		Playing = P("boolean", false),
-		-- T11 stub: aset audio tidak dimuat; safePlay script
-		-- mengecek IsLoaded/TimeLength sebelum Play.
+		IsPaused = P("boolean", false),
 		IsLoaded = P("boolean", false),
 		TimeLength = P("number", 0),
 		TimePosition = P("number", 0),
+		RollOffMode = P("Enum", TV("Enum", { enum = "RollOffMode", name = "Inverse" })),
+		RollOffMinDistance = P("number", 10),
+		RollOffMaxDistance = P("number", 10000),
+		SoundGroup = P("Ref", nil),
+	},
+	SoundGroup = {
+		Volume = P("number", 0.5),
+	},
+	SoundService = {
+		AmbientReverb = P("Enum", TV("Enum", { enum = "ReverbType", name = "NoReverb" })),
+		DistanceFactor = P("number", 3.33),
+		DopplerScale = P("number", 1),
+		RolloffScale = P("number", 1),
+		RespectFilteringEnabled = P("boolean", false),
 	},
 	PointLight = {
 		Color = P("Color3", TV("Color3", { 1, 1, 1 })),
@@ -1704,6 +1730,9 @@ local EVENT_NAMES = {
 	Heartbeat = true, RenderStepped = true, Stepped = true,
 	Event = true,
 	InputBegan = true, InputEnded = true, InputChanged = true,
+	-- Event Sound (ADR-0051).
+	Ended = true, Loaded = true, Paused = true, Played = true,
+	Resumed = true, Stopped = true, DidLoop = true,
 	MouseEnter = true, MouseLeave = true, MouseMoved = true,
 }
 local EVENT_CLASS = {
@@ -1718,6 +1747,8 @@ local EVENT_CLASS = {
 	Touched = "BasePart", TouchEnded = "BasePart",
 	MouseButton1Click = "GuiButton", MouseButton1Down = "GuiButton",
 	MouseButton1Up = "GuiButton", Activated = "GuiButton",
+	Ended = "Sound", Paused = "Sound", Played = "Sound",
+	Resumed = "Sound", Stopped = "Sound", DidLoop = "Sound",
 	Heartbeat = "RunService", RenderStepped = "RunService",
 	Stepped = "RunService", Event = "BindableEvent",
 }
@@ -1731,6 +1762,10 @@ local function eventAllowed(record, key)
 	if key == "MouseEnter" or key == "MouseLeave"
 		or key == "MouseMoved" then
 		return isAClass(record.className, "GuiObject")
+	end
+	if key == "Loaded" then
+		return record.className == "Sound"
+			or record.className == "DataModel"
 	end
 	local cls = EVENT_CLASS[key]
 	return cls == nil or isAClass(record.className, cls)
@@ -1989,6 +2024,14 @@ local DIRTY_KEYS = {
 	TextureSpeed = true, TextureMode = true, FaceCamera = true,
 	MinLength = true, MaxLength = true, WidthScale = true,
 	Emit = true,
+	-- Audio lokal (ADR-0051): properti + perintah Play/Stop/
+	-- Pause/Resume sebagai key changed eksplisit.
+	SoundId = true, Volume = true, PlaybackSpeed = true,
+	Looped = true, Playing = true, TimePosition = true,
+	RollOffMode = true, RollOffMinDistance = true,
+	RollOffMaxDistance = true, SoundGroup = true,
+	RolloffScale = true,
+	Play = true, Stop = true, Pause = true, Resume = true,
 }
 -- key opsional: Position/CFrame menandai positionChanged eksplisit
 -- pada entry ter-coalesce (Dot PR#8 B1) — mutasi visual saja
@@ -2085,6 +2128,11 @@ local function markDirty(record, key)
 			Parent = true, Destroyed = true,
 		}
 		if key ~= nil and not allowed[key] then return end
+	elseif record.className == "Sound"
+		or record.className == "SoundGroup"
+		or record.className == "SoundService" then
+		-- Audio hidup host (ADR-0051).
+		if key ~= nil and not DIRTY_KEYS[key] then return end
 	elseif record.className == "Model" and key == "PrimaryPart" then
 		-- Jangkar lampu Model berubah.
 	else
@@ -2230,7 +2278,10 @@ local function setPropertyValue(record, key, value)
 				or record.className == "SurfaceLight")
 			or (record.className == "ParticleEmitter"
 				or record.className == "Beam"
-				or record.className == "Trail")) then
+				or record.className == "Trail")
+			or record.className == "Sound"
+			or record.className == "SoundGroup"
+			or record.className == "SoundService") then
 		error(`{record.className}.{key}: angka harus finite`, 3)
 	end
 	local old = getPropertyValue(record, key)
@@ -2252,6 +2303,24 @@ local function setPropertyValue(record, key, value)
 			and typedEquals(oldAlias, aliasValue))
 	end
 	if old == value and not aliasChanged then
+		-- TimePosition sama = seek eksplisit ke posisi itu.
+		if record.className == "Sound" and key == "TimePosition"
+			and suppressDirty == 0 and not record._soundMethod then
+			record._soundOps = record._soundOps or {}
+			table.insert(record._soundOps, "Seek:" .. tostring(value))
+			markDirty(record, "TimePosition")
+		end
+		-- Set ulang SoundId sama = retry decode/announce host.
+		if record.className == "Sound" and key == "SoundId"
+			and suppressDirty == 0 then
+			markDirty(record, "SoundId")
+			if getPropertyValue(record, "IsLoaded") then
+				setPropertyValue(record, "IsLoaded", false)
+			end
+			if getPropertyValue(record, "TimeLength") ~= 0 then
+				setPropertyValue(record, "TimeLength", 0)
+			end
+		end
 		return
 	end
 	-- Position menulis CFrame.Position, rotasi dipertahankan;
@@ -2315,6 +2384,35 @@ local function setPropertyValue(record, key, value)
 			if isGuiClass(descendant.className) then
 				fireAbsolute(descendant)
 			end
+		end
+	end
+	if record.className == "Sound" and key == "TimePosition"
+		and suppressDirty == 0 and not record._soundMethod then
+		record._soundOps = record._soundOps or {}
+		table.insert(record._soundOps, "Seek:" .. tostring(value))
+		markDirty(record, "TimePosition")
+	end
+	if record.className == "Sound" and key == "Playing"
+		and not record._soundMethod and suppressDirty == 0 then
+		-- Tulis Playing langsung adalah operasi dalam urutan batch.
+		record._soundOps = record._soundOps or {}
+		table.insert(record._soundOps,
+			if value then "PlayingTrue" else "PlayingFalse")
+		markDirty(record, "Playing")
+	end
+	if record.className == "Sound" and key == "Playing" and value == true then
+		-- Tulis Playing langsung = resume/start: IsPaused sinkron.
+		if getPropertyValue(record, "IsPaused") then
+			setPropertyValue(record, "IsPaused", false)
+		end
+	end
+	if record.className == "Sound" and key == "SoundId" then
+		-- Aset baru belum termuat sampai host decode lokal selesai.
+		if getPropertyValue(record, "IsLoaded") then
+			setPropertyValue(record, "IsLoaded", false)
+		end
+		if getPropertyValue(record, "TimeLength") ~= 0 then
+			setPropertyValue(record, "TimeLength", 0)
 		end
 	end
 	if record.className == "Humanoid" and key == "Health" then
@@ -4032,32 +4130,79 @@ local CLASS_METHODS = {
 			return record._onInvoke(...)
 		end,
 	},
-	-- Sound Tier 2 (T11): tidak ada audio; Play/Stop/Pause/Resume
-	-- tercatat sekali per instance+method, Playing ikut berubah.
+	-- Sound lokal (ADR-0051): perintah masuk dirty host sebagai
+	-- key Play/Stop/Pause/Resume; Playing/IsPaused/TimePosition
+	-- adalah state Luau yang terlihat script. Tanpa aset lokal
+	-- host mencatat placeholder, perintah tetap tidak error.
 	Sound = {
 		Play = function(self)
 			local record = assertRecord(self, "Sound:Play")
-			logTier2Once(`Sound:Play:{record.id}`, "Sound:Play",
-				"stub Tier 2, audio tidak dimuat/diputar")
+			record._soundMethod = true
+			if record.destroyed then
+				error("Sound:Play: instance is destroyed", 2)
+			end
+			setPropertyValue(record, "IsPaused", false)
 			setPropertyValue(record, "Playing", true)
+			record._soundMethod = nil
+			record._soundOps = record._soundOps or {}
+			table.insert(record._soundOps, "Play")
+			markDirty(record, "Play")
+			fireSignal(record, "Played",
+				getPropertyValue(record, "SoundId"))
 		end,
 		Stop = function(self)
 			local record = assertRecord(self, "Sound:Stop")
-			logTier2Once(`Sound:Stop:{record.id}`, "Sound:Stop",
-				"stub Tier 2, audio tidak dimuat/diputar")
+			record._soundMethod = true
+			if record.destroyed then
+				error("Sound:Stop: instance is destroyed", 2)
+			end
 			setPropertyValue(record, "Playing", false)
+			setPropertyValue(record, "IsPaused", false)
+			setPropertyValue(record, "TimePosition", 0)
+			record._soundMethod = nil
+			record._soundOps = record._soundOps or {}
+			table.insert(record._soundOps, "Stop")
+			markDirty(record, "Stop")
+			fireSignal(record, "Stopped",
+				getPropertyValue(record, "SoundId"))
 		end,
 		Pause = function(self)
 			local record = assertRecord(self, "Sound:Pause")
-			logTier2Once(`Sound:Pause:{record.id}`, "Sound:Pause",
-				"stub Tier 2, audio tidak dimuat/diputar")
+			record._soundMethod = true
+			if record.destroyed then
+				error("Sound:Pause: instance is destroyed", 2)
+			end
+			if not getPropertyValue(record, "Playing") then
+				record._soundMethod = nil
+				return
+			end
+			setPropertyValue(record, "IsPaused", true)
 			setPropertyValue(record, "Playing", false)
+			record._soundMethod = nil
+			record._soundOps = record._soundOps or {}
+			table.insert(record._soundOps, "Pause")
+			markDirty(record, "Pause")
+			fireSignal(record, "Paused",
+				getPropertyValue(record, "SoundId"))
 		end,
 		Resume = function(self)
 			local record = assertRecord(self, "Sound:Resume")
-			logTier2Once(`Sound:Resume:{record.id}`, "Sound:Resume",
-				"stub Tier 2, audio tidak dimuat/diputar")
+			record._soundMethod = true
+			if record.destroyed then
+				error("Sound:Resume: instance is destroyed", 2)
+			end
+			if not getPropertyValue(record, "IsPaused") then
+				record._soundMethod = nil
+				return
+			end
+			setPropertyValue(record, "IsPaused", false)
 			setPropertyValue(record, "Playing", true)
+			record._soundMethod = nil
+			record._soundOps = record._soundOps or {}
+			table.insert(record._soundOps, "Resume")
+			markDirty(record, "Resume")
+			fireSignal(record, "Resumed",
+				getPropertyValue(record, "SoundId"))
 		end,
 	},
 	ParticleEmitter = {
@@ -6526,6 +6671,38 @@ local function drainDirtyJson()
 						props.TintColor = jsonArray({ c.r, c.g, c.b })
 					end
 				end
+			elseif record.className == "Sound" then
+				local group = getPropertyValue(record, "SoundGroup")
+				local groupRecord = type(group) == "table"
+					and proxyToRecord[group] or nil
+				props.Sound = {
+					soundId = getPropertyValue(record, "SoundId"),
+					volume = getPropertyValue(record, "Volume"),
+					playbackSpeed = getPropertyValue(record, "PlaybackSpeed"),
+					looped = getPropertyValue(record, "Looped"),
+					playing = getPropertyValue(record, "Playing"),
+					paused = getPropertyValue(record, "IsPaused"),
+					timePosition = getPropertyValue(record, "TimePosition"),
+					rollOffMode = typedData[getPropertyValue(record, "RollOffMode")].name,
+					rollOffMinDistance = getPropertyValue(record, "RollOffMinDistance"),
+					rollOffMaxDistance = getPropertyValue(record, "RollOffMaxDistance"),
+				}
+				if groupRecord ~= nil then
+					props.Sound.soundGroupId = groupRecord.id
+				end
+				-- Perintah terakhir satu flush menang (Stop->Play
+				-- restart, Pause->Resume lanjut): `changed` adalah
+				-- himpunan dan tidak membawa urutan.
+				if record._soundOps ~= nil and #record._soundOps > 0 then
+					props.Sound.commands = jsonArray(record._soundOps)
+					record._soundOps = nil
+				end
+			elseif record.className == "SoundGroup" then
+				props.Sound = { volume = getPropertyValue(record, "Volume") }
+			elseif record.className == "SoundService" then
+				props.Sound = {
+					rolloffScale = getPropertyValue(record, "RolloffScale"),
+				}
 			elseif record.className == "Model" then
 				-- PrimaryPart nil = field absen; host membacanya
 				-- bersama `changed` (PrimaryPart berubah + absen
@@ -7409,6 +7586,61 @@ return function(action, ...)
 		end
 		return CONTEXT_NAME, liveCount, #serviceRecords.Workspace.children,
 			tagged, table.concat(serviceNames, ",")
+	elseif action == "fireSoundEvent" then
+		-- Event audio host (ADR-0051) tanpa dirty echo: state
+		-- IsLoaded/TimeLength/Playing mengikuti hasil decode dan
+		-- akhir playback WebAudio lokal.
+		local id, kind, timeLength, loopCount, soundId, endPosition = ...
+		local record = recordsById[id]
+		if record == nil or record.destroyed
+			or record.className ~= "Sound" then
+			return false
+		end
+		-- Event basi (SoundId sudah berganti sebelum flush)
+		-- tidak boleh menandai aset baru sebagai termuat/berakhir.
+		if soundId ~= nil
+			and getPropertyValue(record, "SoundId") ~= soundId then
+			-- Ended aset lama: rekonsiliasi Playing tanpa
+			-- mem-fire Ended untuk aset baru.
+			if kind == "ended" then
+				suppressDirty += 1
+				setPropertyValue(record, "Playing", false)
+				setPropertyValue(record, "IsPaused", false)
+				setPropertyValue(record, "TimePosition", endPosition or 0)
+				suppressDirty -= 1
+				return true
+			end
+			return false
+		end
+		suppressDirty += 1
+		if kind == "unloaded" then
+			setPropertyValue(record, "TimeLength", 0)
+			setPropertyValue(record, "IsLoaded", false)
+			suppressDirty -= 1
+		elseif kind == "loaded" then
+			setPropertyValue(record, "TimeLength", timeLength or 0)
+			setPropertyValue(record, "TimePosition", endPosition or 0)
+			setPropertyValue(record, "IsLoaded", true)
+			suppressDirty -= 1
+			fireSignal(record, "Loaded",
+				getPropertyValue(record, "SoundId"))
+		elseif kind == "ended" then
+			setPropertyValue(record, "Playing", false)
+			setPropertyValue(record, "IsPaused", false)
+			-- Seek sesudah natural end tetap berlaku.
+			setPropertyValue(record, "TimePosition", endPosition or 0)
+			suppressDirty -= 1
+			fireSignal(record, "Ended",
+				getPropertyValue(record, "SoundId"))
+		elseif kind == "didLoop" then
+			suppressDirty -= 1
+			fireSignal(record, "DidLoop",
+				getPropertyValue(record, "SoundId"), loopCount or 0)
+		else
+			suppressDirty -= 1
+			return false
+		end
+		return true
 	elseif action == "drainDirty" then
 		return drainDirtyJson()
 	elseif action == "setGuiViewport" then

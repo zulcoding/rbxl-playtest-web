@@ -364,7 +364,9 @@ local ALLOWLIST: { [string]: { string } } = {
 	Frame = { "Style" },
 	Script = { "Disabled", "RunContext" },
 	LocalScript = { "Disabled" },
-	Sound = { "SoundId", "Volume", "Looped", "PlaybackSpeed", "Playing" },
+	Sound = { "SoundId", "Volume", "Looped", "PlaybackSpeed", "Playing", "TimePosition", "RollOffMode", "RollOffMinDistance", "RollOffMaxDistance", "SoundGroup" },
+	SoundGroup = { "Volume" },
+	SoundService = { "AmbientReverb", "DistanceFactor", "DopplerScale", "RolloffScale", "RespectFilteringEnabled" },
 	-- Attachment CFrame lokal wajib ikut: PointLight/prompt di
 	-- bawahnya berposisi dunia part x offset ini (Dot PR49).
 	Attachment = { "CFrame", "Position", "Visible" },
@@ -415,7 +417,7 @@ local KNOWN_CLASSES = {
 	DepthOfFieldEffect = true, SunRaysEffect = true,
 	MeshPart = true, SpecialMesh = true, Decal = true, Texture = true,
 	DataModelMesh = true, BevelMesh = true, BlockMesh = true, CylinderMesh = true,
-	Sound = true, Humanoid = true, ProximityPrompt = true, ScreenGui = true,
+	Sound = true, SoundGroup = true, Humanoid = true, ProximityPrompt = true, ScreenGui = true,
 	BillboardGui = true, SurfaceGui = true,
 }
 
@@ -648,7 +650,7 @@ for _, entry in ordered do
 		-- unset) still matter for Ref-typed props: encodeValue(nil)
 		-- returns nil, so store explicit Ref null for known Ref props.
 		if encoded == nil and value == nil then
-			if prop == "Value" and className == "ObjectValue" or prop == "PrimaryPart" or prop == "Part0" or prop == "Part1" or prop == "Attachment0" or prop == "Attachment1" then
+			if prop == "Value" and className == "ObjectValue" or prop == "PrimaryPart" or prop == "Part0" or prop == "Part1" or prop == "Attachment0" or prop == "Attachment1" or prop == "SoundGroup" then
 				properties[prop] = { ["$type"] = "Ref", value = NULL }
 				hasProperties = true
 			end
@@ -745,9 +747,14 @@ local function validLocalPath(path, kind)
 	for segment in string.gmatch(path, "[^/]+") do
 		if segment == ".." then return false end
 	end
-	if kind ~= "mesh" then return true end
 	local ext = string.lower(string.match(path, "%.(%w+)$") or "")
-	return ext == "obj" or ext == "gltf" or ext == "glb"
+	if kind == "mesh" then
+		return ext == "obj" or ext == "gltf" or ext == "glb"
+	end
+	if kind == "sound" then
+		return ext == "wav" or ext == "mp3" or ext == "ogg"
+	end
+	return true
 end
 local assetsOut = {}
 for _, assetId in assetIds do

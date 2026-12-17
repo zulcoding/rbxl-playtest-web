@@ -29,6 +29,7 @@ export const CREATABLE_CLASSES = [
   'TextButton', 'Frame', 'PointLight', 'SpotLight', 'SurfaceLight', 'Humanoid',
   'Attachment', 'ParticleEmitter', 'Beam', 'Trail',
   'MeshPart', 'SpecialMesh', 'BlockMesh', 'CylinderMesh',
+  'Sound', 'SoundGroup',
 ] as const;
 
 const clone = <T>(value: T): T => structuredClone(value);
@@ -70,6 +71,16 @@ function defaultProperties(className: string): Record<string, unknown> {
           MeshType: { $type: 'Enum', value: { enum: 'MeshType', name: 'Sphere' } } }
           : { Bevel: 0, Bulge: 0 }),
       };
+    case 'Sound':
+      return {
+        SoundId: '', Volume: 0.5, PlaybackSpeed: 1, Looped: false,
+        Playing: false, TimePosition: 0,
+        RollOffMode: { $type: 'Enum', value: { enum: 'RollOffMode', name: 'Inverse' } },
+        RollOffMinDistance: 10, RollOffMaxDistance: 10000,
+        SoundGroup: { $type: 'Ref', value: null },
+      };
+    case 'SoundGroup':
+      return { Volume: 0.5 };
     case 'ProximityPrompt':
       return { ActionText: 'Interaksi', ObjectText: '', MaxActivationDistance: 10 };
     case 'TextLabel': case 'TextButton':

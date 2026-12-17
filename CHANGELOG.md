@@ -7,6 +7,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Sound + SoundGroup lokal spasial (slice14, ADR-0051): registry
+  audio WebAudio untuk Sound authored/runtime (manifest lokal
+  `.wav`/`.mp3`/`.ogg` saja, URL cloud/traversal ditolak
+  placeholder tanpa fetch, buffer cache per URL), spasial
+  deterministik gain rolloff empat `RollOffMode` x Volume x
+  SoundGroup.Volume x `SoundService.RolloffScale` + pan stereo
+  kamera, global di SoundService/GUI, ditahan di storage sampai
+  reparent masuk Workspace, Play/Stop/Pause/Resume sebagai
+  perintah dirty eksplisit, loop/pitch/volume/seek dirty tanpa
+  restart yang tidak perlu, event host Loaded/Ended/DidLoop ke
+  Luau (`IsLoaded`/`TimeLength` nyata), capture/proof mute
+  deterministik dengan statistik gain/pan, datamodel Luau
+  menambah SoundGroup + skema/enum audio terverifikasi Lune,
+  exporter allowlist penuh + Ref SoundGroup, Studio create
+  Sound/SoundGroup, dan save-back Rojo. Bukti: 10 tes baru
+  termasuk end-to-end Luau dan round-trip Rojo+Lune, exporter
+  Lune kasus I, `npm run proof:sound-local` 6/6 assertion
+  (SwiftShader median 1,3 FPS, bukan GPU asli), full suite
+  45 file / 917 tes PASS.
 - MeshPart + SpecialMesh FileMesh lokal (slice13, ADR-0050):
   registry mesh renderer untuk MeshPart authored/runtime dan
   SpecialMesh/BlockMesh/CylinderMesh (FileMesh OBJ/glTF lokal
@@ -25,7 +44,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   bentuk dasar fallback ber-warning. Bukti: 11 tes baru termasuk
   end-to-end Luau dan round-trip Rojo+Lune, exporter Lune kasus H,
   `npm run proof:meshpart-local` 6/6 assertion piksel
-  (SwiftShader median 2,1 FPS, bukan GPU asli), full suite
+  (SwiftShader median 1,3 FPS, bukan GPU asli), full suite
   44 file / 907 tes PASS.
 - ParticleEmitter, Beam, dan Trail runtime (slice12, ADR-0049):
   exporter membawa properti penuh tiga kelas (keluar cut-list),

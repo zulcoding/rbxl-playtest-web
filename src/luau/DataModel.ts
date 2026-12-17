@@ -149,6 +149,26 @@ export interface MeshDirtyProps {
   Bulge?: number;
 }
 
+/** Spesifikasi Sound/SoundGroup/SoundService runtime (ADR-0051). */
+export interface SoundDirtyProps {
+  soundId?: string;
+  volume?: number;
+  playbackSpeed?: number;
+  looped?: boolean;
+  playing?: boolean;
+  paused?: boolean;
+  timePosition?: number;
+  rollOffMode?: 'Inverse' | 'Linear' | 'LinearSquare' | 'InverseTapered';
+  rollOffMinDistance?: number;
+  rollOffMaxDistance?: number;
+  /** Absen + `changed` memuat "SoundGroup" berarti di-set nil. */
+  soundGroupId?: string;
+  /** SoundService.RolloffScale. */
+  rolloffScale?: number;
+  /** Operasi berurutan dalam satu flush (Stop->Play, Playing=false). */
+  commands?: string[];
+}
+
 export interface DirtyEntry {
   id: string;
   className: string;
@@ -251,6 +271,8 @@ export interface DirtyEntry {
     Spread?: number;
     /** ParticleEmitter/Beam/Trail runtime (ADR-0049). */
     Effect?: EffectDirtyProps;
+    /** Sound/SoundGroup/SoundService runtime (ADR-0051). */
+    Sound?: SoundDirtyProps;
     ShirtTemplate?: string;
     PantsTemplate?: string;
     Graphic?: string;
@@ -868,6 +890,21 @@ export class DataModelContext {
     const [ok] = await this.#dispatch(
       'fireUserInput', phase, keyName, inputTypeName, x, y,
     );
+    return ok as boolean;
+  }
+
+  /** Event audio host -> Luau (ADR-0051): Loaded/Ended/DidLoop. */
+  async fireSoundEvent(
+    instanceId: string,
+    kind: 'loaded' | 'ended' | 'didLoop' | 'unloaded',
+    timeLength: number,
+    loopCount = 0,
+    soundId?: string,
+    endPosition = 0,
+  ): Promise<boolean> {
+    const [ok] = await this.#dispatch(
+      'fireSoundEvent', instanceId, kind, timeLength, loopCount, soundId,
+      endPosition);
     return ok as boolean;
   }
 
