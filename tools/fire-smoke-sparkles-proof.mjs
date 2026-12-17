@@ -2,8 +2,12 @@
 /**
  * Bukti piksel slice 19 (ADR-0056), melalui build produksi dan
  * capture API. Fire/Smoke/Sparkles memakai capture deterministik
- * (maju sekali 1,5 detik). Semua kontrol memakai kamera/geometri
- * yang sama; hanya Enabled preset sasaran diubah.
+ * (maju sekali 1,5 detik). Kontrol on/off adalah authored
+ * Enabled=true/false pada muat bundle terpisah (kamera/geometri
+ * sama) — BUKAN live-disable satu sesi: capture beku tidak
+ * memajukan decay partikel hidup. Decay sesudah Enabled=false
+ * live dibuktikan tes unit dirty (fire-smoke-sparkles.test.ts),
+ * bukan proof piksel ini.
  * Benchmark = biaya render SwiftShader (dt efek 0 saat ukur).
  * Pakai: npm run proof:fire-smoke-sparkles [-- --out <dir>] [--skip-build]
  */
@@ -55,11 +59,11 @@ const shotsSpecs = {
 const takes = [
   ['overview', 'overview', 'fixture'],
   ['fire', 'fire', 'fixture'],
-  ['fire-off', 'fire', 'fire-off'],
+  ['fire-authored-off', 'fire', 'fire-authored-off'],
   ['smoke', 'smoke', 'fixture'],
-  ['smoke-off', 'smoke', 'smoke-off'],
+  ['smoke-authored-off', 'smoke', 'smoke-authored-off'],
   ['sparkles', 'sparkles', 'fixture'],
-  ['sparkles-off', 'sparkles', 'sparkles-off'],
+  ['sparkles-authored-off', 'sparkles', 'sparkles-authored-off'],
 ];
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
@@ -198,8 +202,8 @@ try {
   const fixture = source.get(fixturePath);
   report.bundleSha256 = sha256(fixture);
   const bundles = new Map([['fixture', fixture]]);
-  for (const [label, kind, prop] of [['fire-off', 'Fire', 'Enabled'],
-    ['smoke-off', 'Smoke', 'Enabled'], ['sparkles-off', 'Sparkles', 'Enabled']]) {
+  for (const [label, kind, prop] of [['fire-authored-off', 'Fire', 'Enabled'],
+    ['smoke-authored-off', 'Smoke', 'Enabled'], ['sparkles-authored-off', 'Sparkles', 'Enabled']]) {
     const bundle = JSON.parse(fixture);
     const targets = bundle.instances.filter((inst) => inst.className === kind);
     if (targets.length !== 1 || targets[0].properties[prop] !== true) {
@@ -208,6 +212,7 @@ try {
     targets[0].properties[prop] = false;
     bundles.set(label, Buffer.from(JSON.stringify(bundle)));
   }
+  report.controlMode = 'authored-enabled-on-off-separate-loads (bukan live-disable decay; decay live = tes unit dirty)';
   report.bundles = Object.fromEntries([...bundles].map(([name, bytes]) => [name, sha256(bytes)]));
   const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
     '.json': 'application/json', '.wasm': 'application/wasm' };
@@ -319,21 +324,21 @@ try {
 
   const o = report.shots.overview.pixels;
   const fShot = report.shots.fire.pixels;
-  const fOff = report.shots['fire-off'].pixels;
+  const fOff = report.shots['fire-authored-off'].pixels;
   const sShot = report.shots.smoke.pixels;
-  const sOff = report.shots['smoke-off'].pixels;
+  const sOff = report.shots['smoke-authored-off'].pixels;
   const kShot = report.shots.sparkles.pixels;
-  const kOff = report.shots['sparkles-off'].pixels;
+  const kOff = report.shots['sparkles-authored-off'].pixels;
   const f = (n) => n.toFixed(1);
   const fx = report.shots.overview.effects;
   report.assertions = [
-    ['Fire: piksel oranye di ROI, hilang saat Enabled=false',
+    ['Fire: piksel oranye di ROI, tidak ada pada authored Enabled=false (muat terpisah)',
       fShot.fire.orange > 120 && fOff.fire.orange < fShot.fire.orange * 0.15,
       `oranye ${fShot.fire.orange} -> ${fOff.fire.orange} px`],
-    ['Smoke: piksel abu terang di ROI, hilang saat Enabled=false',
+    ['Smoke: piksel abu terang di ROI, tidak ada pada authored Enabled=false (muat terpisah)',
       sShot.smoke.grey > 120 && sOff.smoke.grey < sShot.smoke.grey * 0.2,
       `abu ${sShot.smoke.grey} -> ${sOff.smoke.grey} px`],
-    ['Sparkles: piksel cyan di ROI, hilang saat Enabled=false',
+    ['Sparkles: piksel cyan di ROI, tidak ada pada authored Enabled=false (muat terpisah)',
       kShot.sparkles.cyan > 60 && kOff.sparkles.cyan < kShot.sparkles.cyan * 0.2,
       `cyan ${kShot.sparkles.cyan} -> ${kOff.sparkles.cyan} px`],
     ['Overview: tiga preset terbaca bersamaan',

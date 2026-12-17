@@ -82,7 +82,12 @@ dan tidak punya `LightEmission`/`LightInfluence` authored.
    `SparkleColor`; bundle lama ber-`Color` tetap diterima
    renderer sebagai fallback) dan tiga kelas keluar cut-list.
    Studio bisa membuat ketiganya; save-back default kelas
-   untuk round-trip Rojo+Lune.
+   untuk round-trip Rojo+Lune. Save-back menormalisasi alias
+   sebelum tulis proyek/diff/banding round-trip
+   (`canonicalProperties`): `Color` legacy-only menjadi
+   `SparkleColor`, dual konflik `SparkleColor` menang dan
+   `Color` dibuang — tanpa mismatch palsu lawan reimpor
+   kanonis, dan diff tidak me-reset `SparkleColor`.
 5. **Stats**: `EffectsStats` menambah `fires`/`smokes`/
    `sparkles` terpisah dari `emitters`; `particlesAlive`
    gabungan semua kelas partikel.
@@ -103,15 +108,22 @@ dan tidak punya `LightEmission`/`LightInfluence` authored.
 - Exporter Lune kasus G diperluas: properti non-default
   Fire/Smoke/Sparkles ikut ekspor, tanpa warning cut-list.
 - Save-back Rojo+Lune: fixture preset round-trip `.rbxl`
-  bersih.
+  bersih; 2 tes regresi alias Sparkles (Dot PR86 P2):
+  normalisasi tulis proyek/diff/banding (legacy-only, dual
+  konflik, beda warna nyata tetap error) + save-back asli
+  legacy-only hijau dan dual konflik biru dibuka lagi Lune
+  warna kanonis persis, tanpa mismatch palsu.
 - `npm run proof:fire-smoke-sparkles`: 6/6 assertion piksel
   PASS (Fire oranye 3086→0, Smoke abu 491→0, Sparkles cyan
-  123→0 saat Enabled=false; overview ketiganya terbaca;
+  123→0 pada authored `Enabled=false` muat bundle terpisah —
+  bukan live-disable satu sesi; decay partikel hidup sesudah
+  `Enabled=false` live dibuktikan tes unit dirty di atas,
+  bukan proof piksel; overview ketiganya terbaca;
   capture alive=80 simTime 1,5), screenshot overview
-  diinspeksi visual. Benchmark SwiftShader median 2,0 FPS,
+  diinspeksi visual. Benchmark SwiftShader median 1,9 FPS,
   bukan GPU asli; proof working-tree symlink node_modules =
   `build-working-tree-unverified`.
-- Full suite: 50 file, 1035 tes PASS. Build produksi PASS.
+- Full suite: 50 file, 1037 tes PASS. Build produksi PASS.
 
 ## Batasan
 
@@ -120,7 +132,11 @@ dan tidak punya `LightEmission`/`LightInfluence` authored.
   pilihan runner; tekstur partikel bawaan Roblox diganti
   sprite prosedural lembut.
 - `SparkleColor` adalah sumber kanonis exporter/save-back;
-  alias `Color` hanya diterima dari Luau/bundle lama.
+  alias `Color` hanya diterima dari Luau/bundle lama dan
+  dinormalisasi/dibuang sebelum tulis save-back.
+- Proof piksel tidak membuktikan decay live-disable (capture
+  beku); itu cakupan tes unit dirty, label proof authored
+  on/off muat terpisah.
 - Efek pada attachment karakter player (rig avatar) belum
   didukung, sama seperti ADR-0049: jangkar harus part
   authored/runtime di Workspace.

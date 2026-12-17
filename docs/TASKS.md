@@ -211,9 +211,12 @@ wajib ada di body PR.
   tier hanya mengurangi jumlah (siluet tetap), sprite
   prosedural lokal tanpa aset cloud.
 - **Bukti**: 10 tes `fire-smoke-sparkles` termasuk end-to-end
-  Luau, exporter Lune kasus G diperluas, round-trip save-back
-  Rojo+Lune, dan `npm run proof:fire-smoke-sparkles` assertion
-  piksel dengan kontrol Enabled=false per preset.
+  Luau + 2 tes regresi save-back alias Sparkles
+  (legacy-only/dual konflik), exporter Lune kasus G
+  diperluas, round-trip save-back Rojo+Lune, dan
+  `npm run proof:fire-smoke-sparkles` assertion piksel
+  dengan kontrol authored Enabled=false muat terpisah per
+  preset (bukan live-disable decay; decay live = tes unit).
 - **Belum diverifikasi**: paritas Studio PC dan FPS GPU asli.
 
 ### Slice12 — ParticleEmitter/Beam/Trail (ADR-0049)

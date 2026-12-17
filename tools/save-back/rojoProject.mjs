@@ -1082,12 +1082,28 @@ export function classPropertyDefault(className, property) {
   return merged[property];
 }
 
-function canonicalProperties(inst) {
+/**
+ * Property kanonis sebelum tulis proyek / diff / banding
+ * round-trip: alias lama tidak boleh ikut tertulis atau jadi
+ * mismatch palsu lawan reimpor exporter (yang hanya menulis
+ * nama kanonis). MeshPart TextureId -> TextureID; Sparkles
+ * Color (alias deprecated, ADR-0056) -> SparkleColor, dan
+ * SparkleColor menang bila bundle membawa keduanya konflik.
+ * Input tidak dimutasi.
+ */
+export function canonicalProperties(inst) {
   const props = inst.properties ?? {};
-  if (inst.className !== 'MeshPart' || !('TextureId' in props)) return props;
-  const { TextureId, ...canonical } = props;
-  canonical.TextureID ??= TextureId;
-  return canonical;
+  if (inst.className === 'MeshPart' && 'TextureId' in props) {
+    const { TextureId, ...canonical } = props;
+    canonical.TextureID ??= TextureId;
+    return canonical;
+  }
+  if (inst.className === 'Sparkles' && 'Color' in props) {
+    const { Color, ...canonical } = props;
+    canonical.SparkleColor ??= Color;
+    return canonical;
+  }
+  return props;
 }
 
 function isRefValue(value) {
@@ -1129,7 +1145,8 @@ function hashString(text) {
  */
 export function compareBundles(expected, actual, options = {}) {
   const canonicalBundle = (bundle) => ({ ...bundle, instances: bundle.instances.map((inst) =>
-    inst.className === 'MeshPart' ? { ...inst, properties: canonicalProperties(inst) } : inst) });
+    inst.className === 'MeshPart' || inst.className === 'Sparkles'
+      ? { ...inst, properties: canonicalProperties(inst) } : inst) });
   expected = canonicalBundle(expected);
   actual = canonicalBundle(actual);
   const index = (bundle) => {

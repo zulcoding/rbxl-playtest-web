@@ -444,6 +444,120 @@ describe('S4 round-trip efek (ADR-0049)', () => {
       expect(report.errors).toEqual([]);
       expect(report.instances).toBe(bundle.instances.length);
     }, 60_000);
+
+  it('Sparkles Color legacy dinormalisasi sebelum tulis proyek/diff/banding (Dot PR86 P2)', () => {
+    const color3 = (value: number[]) => ({ $type: 'Color3', value });
+    const withSparkles = (properties: Record<string, unknown>) => {
+      const bundle = structuredClone(
+        fireSmokeSparklesFixture) as unknown as PlaytestBundle;
+      bundle.instances.find((i) => i.className === 'Sparkles')!
+        .properties = properties;
+      return bundle;
+    };
+    const legacy = withSparkles(
+      { Enabled: true, TimeScale: 1, Color: color3([0, 1, 0]) });
+    const canonical = withSparkles(
+      { Enabled: true, TimeScale: 1, SparkleColor: color3([0, 1, 0]) });
+    const dual = withSparkles({
+      Enabled: true, TimeScale: 1,
+      Color: color3([1, 0, 0]), SparkleColor: color3([0, 0, 1]),
+    });
+    const dualCanonical = withSparkles(
+      { Enabled: true, TimeScale: 1, SparkleColor: color3([0, 0, 1]) });
+
+    // Tulis proyek: legacy jadi SparkleColor; dual konflik
+    // SparkleColor menang, Color tidak ikut tertulis.
+    const sparklesProps = (bundle: PlaytestBundle) => {
+      const workspace = JSON.parse(
+        bundleToRojoProject(bundle).files.get('src/workspace.model.json')!);
+      const find = (node: {
+        ClassName: string;
+        Properties?: Record<string, unknown>;
+        Children?: unknown[];
+      }): Record<string, unknown> | undefined => node.ClassName === 'Sparkles'
+        ? node.Properties
+        : (node.Children ?? [])
+          .map((child) => find(child as typeof node)).find(Boolean);
+      return find(workspace);
+    };
+    expect(sparklesProps(legacy)).toEqual(
+      { Enabled: true, TimeScale: 1, SparkleColor: [0, 1, 0] });
+    expect(sparklesProps(dual)).toEqual(
+      { Enabled: true, TimeScale: 1, SparkleColor: [0, 0, 1] });
+    // Input tidak dimutasi normalisasi.
+    expect(dual.instances.find((i) => i.className === 'Sparkles')!
+      .properties).toHaveProperty('Color');
+
+    // Banding lawan reimpor kanonis exporter: tanpa mismatch
+    // palsu, tapi beda warna nyata tetap error.
+    expect(compareBundles(legacy, canonical))
+      .toEqual({ errors: [], warnings: [] });
+    expect(compareBundles(dual, dualCanonical))
+      .toEqual({ errors: [], warnings: [] });
+    expect(compareBundles(legacy, dualCanonical).errors.join())
+      .toContain('SparkleColor berubah');
+
+    // Diff ke place asli: legacy warna sama = tanpa update
+    // (bukan tulis Color + reset SparkleColor ke default);
+    // dual konflik hanya menulis SparkleColor kanonis.
+    expect(diffBundles(canonical, legacy).updates).toEqual([]);
+    expect(diffBundles(canonical, dual).updates).toEqual([{
+      id: 'game/workspace/sparkle-pedestal/sparkles',
+      properties: { SparkleColor: color3([0, 0, 1]) },
+    }]);
+  });
+
+  it.skipIf(!hasTools)(
+    'save-back asli Sparkles legacy-only + dual konflik: dibuka lagi warna kanonis, tanpa mismatch palsu',
+    async () => {
+      const color3 = (value: number[]) => ({ $type: 'Color3', value });
+      const bundle = structuredClone(
+        fireSmokeSparklesFixture) as unknown as PlaytestBundle;
+      const legacy = bundle.instances
+        .find((i) => i.className === 'Sparkles')!;
+      legacy.properties = {
+        Enabled: true, TimeScale: 1, Color: color3([0, 1, 0]),
+      };
+      bundle.instances.push({
+        ...structuredClone(legacy),
+        id: 'game/workspace/fire-pedestal/sparkles-konflik',
+        name: 'KilauKonflik',
+        parentId: 'game/workspace/fire-pedestal',
+        properties: {
+          Enabled: true, TimeScale: 1,
+          Color: color3([1, 0, 0]), SparkleColor: color3([0, 0, 1]),
+        },
+      });
+      const { bytes, report } = await exportBundle(
+        bundle, { format: 'rbxl', rojoPath, lunePath });
+      expect(report.errors).toEqual([]);
+      expect(report.instances).toBe(bundle.instances.length);
+      // Buka lagi .rbxl hasil save-back dengan Lune: warna
+      // legacy hijau utuh, konflik biru (SparkleColor menang).
+      const root = mkdtempSync(join(tmpdir(), 'roplay-sparkles-legacy-'));
+      try {
+        const placePath = join(root, 'out.rbxl');
+        writeFileSync(placePath, bytes);
+        const inspectPath = join(root, 'inspect.luau');
+        writeFileSync(inspectPath, `
+local fs = require("@lune/fs")
+local roblox = require("@lune/roblox")
+local game = roblox.deserializePlace(fs.readFile("${placePath}"))
+for _, inst in game:GetDescendants() do
+  if inst.ClassName == "Sparkles" then
+    local c = inst.SparkleColor
+    print(string.format("%s=%g,%g,%g", inst.Name, c.R, c.G, c.B))
+  end
+end
+`);
+        const inspected = execFileSync(
+          lunePath, ['run', inspectPath], { encoding: 'utf8' });
+        expect(inspected).toContain('Kilau=0,1,0');
+        expect(inspected).toContain('KilauKonflik=0,0,1');
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }, 60_000);
 });
 
 describe('S4 pipeline Rojo+Lune asli', () => {
