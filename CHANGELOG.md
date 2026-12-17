@@ -170,6 +170,33 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   1023 passed, 0 skipped; build produksi lulus. Paritas
   Studio PC belum diverifikasi; jangkar prompt yang bergerak
   >1e-6 stud di tengah hold me-reset konservatif.
+  Loop7 fix Dot PR #85 (88/100, 2 P2): (P2-1) ujung clamp
+  frame pertama hold adalah timestamp batas frame yang sama
+  dengan yang menghasilkan dt, bukan jam sesudah proyeksi —
+  aktivasi 97, batas frame 100, proyeksi selesai 130 kini
+  mengkredit 3 ms (bukan 33 ms), frame berikutnya batas 132
+  total 35 ms <= elapsed sejak aktivasi, prompt 50 ms tidak
+  selesai pada elapsed nyata 36 ms; kredit antar frame tidak
+  tumpang tindih. (P2-2) fingerprint konfigurasi aktivasi
+  yang diterima dibawa ke otoritas dan dicek ulang di Luau
+  dalam dispatch yang sama tepat sebelum Triggered di-emit
+  (server bundle, pemilik runtime, salinan client), jadi
+  update normal yang mengubah HoldDuration selama host
+  menunggu snapshot konteks lain tidak meng-emit aktivasi
+  konfigurasi lama dari perbandingan entry basi. Jaminan
+  persis: atomik per konteks, bukan antar dua konteks
+  bundle — perubahan sebelum cek server = nol
+  Triggered/TriggerEnded kedua konteks; perubahan salinan
+  client sesudah server meng-emit tapi sebelum cek client =
+  Triggered+TriggerEnded server saja, client nol. Bukti
+  terpisah: 33 tes input, 31 tes prompt (tes timing loop6
+  diperluas jam proyeksi terpisah 130/133 vs batas frame
+  100/132; 1 regresi loop7 deterministik: respons snapshot
+  ditahan sementara update normal mengubah HoldDuration
+  bundle + runtime = nol Triggered/TriggerEnded, kontrol
+  positif tak berubah, batas non-atomik server-saja), full
+  suite lokal 49 file: 1024 passed, 0 skipped; build
+  produksi lulus. Paritas Studio PC belum diverifikasi.
 - GUI advanced lokal (slice17, ADR-0054): layout mirror
   Luau=DomHud (flow hanya GuiObject Visible, UIPadding ikut
   AutomaticSize/canvas, UIGrid fit, UIList Wraps +

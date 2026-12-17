@@ -183,13 +183,19 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
    Identitas pin adalah id instance, stabil melewati
    rebuild elemen overlay. Hold mulai saat replay sesudah
    revalidasi (tanpa kredit ack->snapshot, frame pertama
-   di-clamp ke irisan sejak replay, loop5/loop6), hold yang
+   di-clamp ke irisan sejak replay sampai timestamp batas
+   frame yang sama dengan dt, bukan jam sesudah proyeksi,
+   loop5/loop6/loop7), hold yang
    sudah lepas sebelum ack di-replay berpasangan
    keyDown+keyUp dan reset tanpa trigger. Snapshot aktivasi
    yang diterima dibawa sampai dispatch: perubahan field
    kualifikasi di tengah hold/sesudah overlay selesai
    menolak aktivasi basi walau kedua salinan sepakat nilai
-   baru (loop6). Wheel/pointer adalah event
+   baru (loop6), dan fingerprint-nya dicek ulang otoritas
+   Luau tepat sebelum Triggered di-emit supaya update normal
+   selama await snapshot konteks lain tidak meng-emit
+   konfigurasi lama (loop7; atomik per konteks, bukan antar
+   dua konteks bundle). Wheel/pointer adalah event
    langsung dan mouse-move delta terakumulasi, bukan
    snapshot.
    ButtonA/Thumbstick1 yang di-Sink menahan jump/gerak
@@ -377,3 +383,28 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
   `test/input-context.test.ts` 33 tes input,
   `test/prompt-npc.test.ts` 30 tes prompt; full suite
   lokal 49 file 1023 passed, 0 skipped; build lulus.
+- Loop7 fix Dot PR #85 (88/100, 2 P2): (P2-1) ujung clamp
+  frame pertama hold adalah timestamp batas frame yang sama
+  dengan dt (diteruskan host ke overlay), bukan jam sesudah
+  proyeksi — aktivasi 97/batas 100/proyeksi selesai 130
+  mengkredit 3 ms, frame batas 132 total 35 ms <= elapsed
+  sejak aktivasi, prompt 50 ms tidak selesai pada elapsed
+  nyata 36 ms; kredit antar frame tidak tumpang tindih.
+  (P2-2) fingerprint konfigurasi aktivasi yang diterima
+  dicek ulang otoritas Luau (server bundle/pemilik runtime/
+  salinan client) dalam dispatch yang sama tepat sebelum
+  Triggered di-emit; update normal HoldDuration selama host
+  menunggu snapshot konteks lain tidak lagi lolos lewat
+  perbandingan entry basi. Jaminan persis: atomik per
+  konteks, bukan antar dua konteks bundle — perubahan
+  sebelum cek server = nol Triggered/TriggerEnded kedua
+  konteks; perubahan salinan client sesudah server
+  meng-emit tapi sebelum cek client =
+  Triggered+TriggerEnded server saja, client nol. Tes:
+  timing loop6 diperluas jam proyeksi terpisah + regresi
+  deterministik snapshot ditahan/update normal bundle +
+  runtime, kontrol positif, batas non-atomik.
+  `test/input-context.test.ts` 33 tes input,
+  `test/prompt-npc.test.ts` 31 tes prompt; full suite
+  lokal 49 file 1024 passed, 0 skipped; build lulus.
+  Paritas Studio PC belum diverifikasi.

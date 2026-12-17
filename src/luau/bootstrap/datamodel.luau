@@ -10204,13 +10204,57 @@ end
 -- Revalidasi sebelum aktivasi (Dot PR#10 B1): prompt yang server
 -- pindahkan ke storage / disable / destroy di tengah hold tidak
 -- boleh Triggered, walau snapshot overlay host belum refresh.
-local function promptActivatable(record)
-	return record ~= nil
-		and record.className == "ProximityPrompt"
-		and not record.destroyed
-		and getPropertyValue(record, "Enabled") == true
-		and isInWorkspace(record)
-		and promptAnchor(record) ~= nil
+-- Dengan fingerprintJson (Dot PR85 loop7 P2-2), field kualifikasi
+-- aktivasi yang diterima host (Enabled/tombol/durasi/jarak/LOS/
+-- klik/eksklusivitas/parent jangkar/posisi, persis
+-- promptActivationAgree host) dicek ulang terhadap keadaan
+-- terkini di sini, dalam dispatch yang sama tepat sebelum
+-- Triggered di-emit: snapshot host yang basi oleh update normal
+-- selama host menunggu snapshot konteks lain tidak meng-emit
+-- aktivasi konfigurasi lama. Fingerprint rusak = tolak
+-- (fail closed). Tanpa fingerprint (panggil langsung/tes
+-- lama) hanya Enabled/Workspace/jangkar.
+local function promptActivatable(record, fingerprintJson)
+	if record == nil or record.className ~= "ProximityPrompt"
+		or record.destroyed
+		or getPropertyValue(record, "Enabled") ~= true
+		or not isInWorkspace(record) then
+		return false
+	end
+	local part, offset = promptAnchor(record)
+	if part == nil then return false end
+	if fingerprintJson == nil or fingerprintJson == "" then
+		return true
+	end
+	local ok, fp = pcall(jsonDecode, fingerprintJson)
+	if not ok or type(fp) ~= "table"
+		or type(fp.position) ~= "table" then
+		return false
+	end
+	local cf = typedData[getPropertyValue(part, "CFrame")]
+	local keyData = typedData[
+		getPropertyValue(record, "KeyboardKeyCode")]
+	local exclData = typedData[
+		getPropertyValue(record, "Exclusivity")]
+	return fp.enabled == true
+		and fp.keyboardKeyCode == (keyData and keyData.name or "E")
+		and fp.holdDuration
+			== getPropertyValue(record, "HoldDuration")
+		and fp.maxActivationDistance
+			== getPropertyValue(record, "MaxActivationDistance")
+		and fp.requiresLineOfSight
+			== getPropertyValue(record, "RequiresLineOfSight")
+		and fp.clickablePrompt
+			== getPropertyValue(record, "ClickablePrompt")
+		and fp.exclusivity
+			== (exclData and exclData.name or "OnePerButton")
+		and fp.parentId == part.id
+		and type(fp.position[1]) == "number"
+		and type(fp.position[2]) == "number"
+		and type(fp.position[3]) == "number"
+		and math.abs(fp.position[1] - (cf.x + offset[1])) <= 1e-6
+		and math.abs(fp.position[2] - (cf.y + offset[2])) <= 1e-6
+		and math.abs(fp.position[3] - (cf.z + offset[3])) <= 1e-6
 end
 
 local function promptSnapshotJson()
@@ -11328,12 +11372,16 @@ return function(action, ...)
 		getSignal(record, phase):Fire(hrpRecord.proxy)
 		return true
 	elseif action == "firePrompt" then
-		local instanceId = ...
+		local instanceId, fingerprintJson = ...
 		local record = recordsById[instanceId]
-		-- Revalidasi Enabled + Workspace + jangkar tepat sebelum
-		-- aktivasi (B1): server otoritatif untuk prompt bundle,
-		-- konteks pemilik untuk prompt runtime.
-		if not promptActivatable(record) then return false end
+		-- Revalidasi Enabled + Workspace + jangkar + fingerprint
+		-- konfigurasi aktivasi yang diterima, tepat sebelum emit
+		-- dalam dispatch yang sama (B1 + Dot PR85 loop7 P2-2):
+		-- server otoritatif untuk prompt bundle, konteks pemilik
+		-- untuk prompt runtime, salinan client untuk emit client.
+		if not promptActivatable(record, fingerprintJson) then
+			return false
+		end
 		getSignal(record, "Triggered"):Fire(playerRecord.proxy)
 		return true
 	elseif action == "guiSnapshot" then

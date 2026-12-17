@@ -427,7 +427,9 @@ try {
       // Runtime: hanya konteks pemilik (Dot PR#10 B1+B2).
       // Snapshot aktivasi yang diterima dibawa ke dispatch:
       // konfigurasi kualifikasi yang berubah sesudah overlay
-      // selesai menolak Triggered (Dot PR85 loop6 P2-2).
+      // selesai menolak Triggered (Dot PR85 loop6 P2-2);
+      // fingerprint-nya dicek ulang otoritas tepat sebelum
+      // Triggered di-emit (loop7 P2-2).
       lastTriggeredPromptId = id;
       void dispatchPromptTrigger(contexts, id, accepted).then((ok) => {
         if (ok) {
@@ -978,13 +980,18 @@ try {
   };
   applyLayers(visibility);
   // Sama untuk frame biasa dan shot frozen (dt=0): hanya layer
-  // terlihat yang boleh menggeser label berikutnya.
-  const projectOverlays = (dt: number) => {
+  // terlihat yang boleh menggeser label berikutnya. Frame
+  // dt>0 meneruskan timestamp batas frame yang menghasilkan
+  // dt: clamp frame pertama hold memakai ujung itu, bukan
+  // jam sesudah proyeksi (Dot PR85 loop7 P2-1, anti-overlap
+  // kredit antar frame).
+  const projectOverlays = (dt: number, frameTimestampMs?: number) => {
     const viewport = { width: viewEl.clientWidth, height: viewEl.clientHeight };
     const screenRects = hud.screenRects();
     const promptRects = promptOverlay.update(
       promptEntries, controller.position, renderer.activeCamera,
       viewport, controller.colliders, dt, screenRects,
+      frameTimestampMs,
     );
     hud.updateProjection(renderer.activeCamera, viewport, [
       ...screenRects, ...promptRects,
@@ -1798,7 +1805,11 @@ try {
       document.body.dataset.fps = state.fps.toFixed(1);
       return;
     }
-    projectOverlays(Math.min((nowMs - lastPromptUpdate) / 1000, 0.1));
+    // dt dan ujung clamp frame pertama dari timestamp batas
+    // frame yang sama (nowMs, sebelum proyeksi di dalam
+    // projectOverlays) — loop7 P2-1.
+    projectOverlays(
+      Math.min((nowMs - lastPromptUpdate) / 1000, 0.1), nowMs);
     lastPromptUpdate = nowMs;
     if (!readyAt && dispatchAllowed && state.frames > lastObservedFrame) {
       lastObservedFrame = state.frames;

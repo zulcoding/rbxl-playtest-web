@@ -43,7 +43,13 @@ import {
  * sesudah overlay selesai. Teks/nama/uiOffset bukan field
  * kualifikasi. Frame pertama sesudah aktivasi hanya
  * mengkredit irisan interval sejak aktivasi (P2-1), bukan
- * seluruh dt sejak render sebelumnya.
+ * seluruh dt sejak render sebelumnya. Ujung irisan itu
+ * timestamp batas frame yang sama dengan yang menghasilkan
+ * dt (loop7 P2-1), bukan jam sesudah proyeksi: proyeksi
+ * lambat tidak boleh mengkredit waktu yang juga terkandung
+ * di dt frame berikutnya (overlap), jadi total kredit hold
+ * tidak pernah melebihi waktu sejak aktivasi pada batas
+ * frame yang dinilai.
  */
 
 export interface PromptOverlayOptions {
@@ -55,8 +61,10 @@ export interface PromptOverlayOptions {
     instanceId: string,
     phase: 'PromptButtonHoldBegan' | 'PromptButtonHoldEnded',
   ) => void;
-  /** Jam ms untuk clamp frame pertama hold; default
-   *  performance.now, diinjeksi tes deterministik. */
+  /** Jam ms saat aktivasi diterima; default
+   *  performance.now, diinjeksi tes deterministik. Ujung
+   *  clamp frame pertama adalah timestamp batas frame dari
+   *  update(), bukan jam ini sesudah proyeksi (loop7). */
   now?: () => number;
 }
 
@@ -290,6 +298,12 @@ export class PromptOverlay {
    * Reconcile + posisikan elemen, majukan hold sebesar dt.
    * Hold yang prompt-nya hilang dari daftar terlihat (keluar
    * jarak/disable/destroy/LOS) di-reset tanpa Triggered.
+   * `frameTimestampMs` = batas frame yang menghasilkan dt
+   * (ujung interval dt); host wajib meneruskannya untuk
+   * frame dt>0 supaya clamp frame pertama memakai ujung
+   * yang sama, bukan jam sesudah proyeksi overlay ini
+   * (Dot PR85 loop7 P2-1). Tanpa timestamp (pemanggil
+   * langsung/tes) ujungnya jam evaluasi sekarang.
    */
   update(
     entries: readonly PromptEntry[],
@@ -299,6 +313,7 @@ export class PromptOverlay {
     colliders: readonly Collider[],
     dt: number,
     obstacles: readonly Omit<LabelBox, 'id'>[] = [],
+    frameTimestampMs?: number,
   ): PlacedLabel[] {
     this.visible = selectVisiblePrompts(
       this.enabled ? entries : [], avatar, colliders, camera, viewport,
@@ -394,11 +409,22 @@ export class PromptOverlay {
         // untuk prompt 50 ms (loop6 P2-1); tanpa kredit
         // interval ack->snapshot, elapsed mulai 0 di
         // replay. Update dt=0 tidak menghabiskan clamp.
+        // Ujung irisan = timestamp batas frame yang sama
+        // dengan dt (loop7 P2-1): aktivasi 97, batas frame
+        // 100, proyeksi baru selesai 130 mengkredit 3 ms,
+        // bukan 33 ms yang tumpang tindih dt frame
+        // berikutnya (batas 132, dt 32 ms) sampai hold
+        // 50 ms selesai pada elapsed nyata 36 ms. Batas
+        // frame sebelum aktivasi tidak menghabiskan clamp:
+        // frame berikutnya tetap di-clamp sejak aktivasi.
         let step = Math.max(0, dt);
         if (this.hold.activatedAtMs !== null && dt > 0) {
+          const frameEndMs = frameTimestampMs ?? this.nowMs();
           step = Math.min(step, Math.max(
-            0, (this.nowMs() - this.hold.activatedAtMs) / 1000));
-          this.hold.activatedAtMs = null;
+            0, (frameEndMs - this.hold.activatedAtMs) / 1000));
+          if (frameEndMs > this.hold.activatedAtMs) {
+            this.hold.activatedAtMs = null;
+          }
         }
         this.hold.elapsed += step;
         if (this.hold.elapsed >= this.hold.accepted.holdDuration) {
@@ -514,8 +540,9 @@ export class PromptOverlay {
    * P2-2): selama snapshot pending target bisa keluar-masuk
    * jarak/disable tanpa terpantau, jadi waktu itu tidak
    * membuktikan hold valid berkelanjutan. Frame pertama
-   * sesudah replay di-clamp ke irisan sejak replay
-   * (loop6 P2-1). Press yang sudah lepas saat replay
+   * sesudah replay di-clamp ke irisan sejak replay sampai
+   * timestamp batas frame itu (loop6/loop7 P2-1). Press
+   * yang sudah lepas saat replay
    * hanya mengaktifkan prompt instan; hold-nya reset
    * tanpa Triggered.
    */

@@ -1666,45 +1666,62 @@ describe('loop6 clamp frame pertama + snapshot aktivasi (Dot PR85)', () => {
     const camera = cameraAt([0, 4, 14]);
     const entry = promptEntry({ holdDuration: 0.05 });
     const near = vec3(0, 1, 3);
-    const update = (dt: number) => overlay.update(
-      [entry], near, camera, VIEWPORT, [], dt);
+    // Jam proyeksi (nowMs) terpisah dari timestamp batas
+    // frame: host mengambil batas frame sebelum proyeksi,
+    // evaluasi hold di overlay terjadi sesudah proyeksi
+    // (Dot PR85 loop7 P2-1).
+    const update = (dt: number, frameTimestampMs?: number) =>
+      overlay.update(
+        [entry], near, camera, VIEWPORT, [], dt, [],
+        frameTimestampMs);
     // Render sebelumnya t=0, press dipin; snapshot/replay
     // baru selesai t=97, di ujung interval render 100 ms.
     // Tanpa kredit ack->snapshot dan tanpa kredit interval
-    // sebelum replay: frame t=100 (dt=0,1) hanya mengkredit
-    // irisan 3 ms sejak replay, prompt 50 ms belum trigger.
-    update(0);
+    // sebelum replay: frame batas t=100 (dt=0,1) hanya
+    // mengkredit irisan 3 ms sejak replay, walau proyeksi
+    // frame itu baru selesai t=130. Clamp memakai jam
+    // sesudah proyeksi akan mengkredit 33 ms di sini.
+    update(0, 0);
     let pin = overlay.pinKeyTarget('KeyE');
     nowMs = 97;
     expect(overlay.replayPinned('KeyE', pin, false)).toBe(true);
-    nowMs = 100;
-    update(0.1);
+    nowMs = 130; // proyeksi selesai, evaluasi hold sekarang
+    update(0.1, 100);
     expect(overlay.holdProgress).toBeCloseTo(0.003 / 0.05);
     expect(triggered).toEqual([]);
-    // Interval terpantau berikutnya mengkredit dt penuh;
-    // trigger hanya sesudah total eligible >= 50 ms.
-    nowMs = 140;
-    update(0.04);
+    // Frame berikutnya batas t=132 (dt=32 ms), evaluasi
+    // t=133: total kredit 3+32=35 ms, tidak melebihi
+    // elapsed sejak aktivasi pada batas frame (35 ms)
+    // maupun saat evaluasi (36 ms). Kredit overlap lama
+    // 33+32=65 ms menyelesaikan prompt 50 ms di sini.
+    nowMs = 133;
+    update(0.032, 132);
+    expect(overlay.holdProgress).toBeCloseTo(0.035 / 0.05);
+    expect(overlay.holdProgress * 0.05)
+      .toBeLessThanOrEqual((132 - 97) / 1000 + 1e-9);
     expect(triggered).toEqual([]);
+    // Trigger hanya sesudah total eligible >= 50 ms:
+    // batas t=150 menambah 18 ms, total 53 ms.
     nowMs = 150;
-    update(0.01);
+    update(0.018, 150);
     expect(triggered).toEqual(['p1']);
     overlay.keyUp('KeyE');
     // Refresh snapshot dt=0 di antara replay dan frame
     // panjang tidak menghabiskan clamp: frame dt=0,1
-    // sesudahnya tetap hanya mengkredit sejak replay.
-    update(0);
+    // sesudahnya tetap hanya mengkredit sejak replay
+    // sampai batas frame-nya, walau proyeksi lambat.
+    update(0, 200);
     pin = overlay.pinKeyTarget('KeyE');
     nowMs = 247;
     expect(overlay.replayPinned('KeyE', pin, false)).toBe(true);
     nowMs = 249;
-    update(0);
-    nowMs = 250;
-    update(0.1);
+    update(0, 249);
+    nowMs = 280;
+    update(0.1, 250);
     expect(overlay.holdProgress).toBeCloseTo(0.003 / 0.05);
     expect(triggered).toEqual(['p1']);
     nowMs = 300;
-    update(0.05);
+    update(0.05, 300);
     expect(triggered).toEqual(['p1', 'p1']);
     overlay.keyUp('KeyE');
     overlay.dispose();
@@ -1921,5 +1938,182 @@ describe('loop6 clamp frame pertama + snapshot aktivasi (Dot PR85)', () => {
       contexts, runtime!.id, runtime,
     )).toBe(true);
     overlay.dispose();
+  });
+});
+
+describe('loop7 fingerprint otoritas sebelum emit (Dot PR85 P2-2)', () => {
+  it('snapshot ditahan + update normal ubah HoldDuration = nol Triggered/TriggerEnded (bundle + runtime); batas non-atomik = server saja', async () => {
+    const { contexts, records, frames } = await makeWorld();
+    for (const [ctx, label] of [
+      [contexts.server, 'server'], [contexts.client, 'client'],
+    ] as const) {
+      await ctx.run(`
+        local prompt = workspace.PadA:FindFirstChildOfClass("ProximityPrompt")
+        prompt.Triggered:Connect(function()
+          record("${label}-triggered", "PadA")
+        end)
+        prompt.TriggerEnded:Connect(function()
+          record("${label}-ended", "PadA")
+        end)
+      `, `loop7-${label}`);
+    }
+    const padAId = 'game/workspace/pada/prompt';
+    const setDuration = async (seconds: number) => {
+      await contexts.server.run(`
+        workspace.PadA:FindFirstChildOfClass("ProximityPrompt")
+          .HoldDuration = ${seconds}
+      `, 'loop7-duration');
+      await contexts.syncReplication();
+    };
+    // Tahan respons snapshot satu konteks: dispatch menerima
+    // entry lama sesudah gate dibuka, sementara update normal
+    // di konteks pemilik mengubah konfigurasi di celah await.
+    const holdSnapshot = (
+      ctx: typeof contexts.client,
+      oldEntries: PromptEntry[],
+    ) => {
+      let releaseGate!: () => void;
+      let markEntered!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+      const entered = new Promise<void>((resolve) => {
+        markEntered = resolve;
+      });
+      const original = ctx.promptSnapshot.bind(ctx);
+      ctx.promptSnapshot = async () => {
+        markEntered();
+        await gate;
+        return oldEntries;
+      };
+      return {
+        entered,
+        release: () => {
+          ctx.promptSnapshot = original;
+          releaseGate();
+        },
+      };
+    };
+
+    // Bundle: host sudah membaca snapshot server lama lalu
+    // menunggu snapshot client; update server normal mengubah
+    // HoldDuration 0,2->1 di celah itu. Perbandingan entry
+    // lama lolos, tapi fingerprint accepted dicek ulang
+    // otoritas server tepat sebelum emit: nol Triggered dan
+    // nol TriggerEnded di kedua konteks.
+    await setDuration(0.2);
+    const accepted = (await contexts.server.promptSnapshot())
+      .find((e) => e.id === padAId);
+    expect(accepted?.holdDuration).toBe(0.2);
+    const oldClientEntries = await contexts.client.promptSnapshot();
+    const heldBundle = holdSnapshot(contexts.client, oldClientEntries);
+    const bundleDispatch = dispatchPromptTrigger(
+      contexts, padAId, accepted);
+    await heldBundle.entered;
+    await contexts.server.run(`
+      workspace.PadA:FindFirstChildOfClass("ProximityPrompt")
+        .HoldDuration = 1
+    `, 'loop7-bundle-race');
+    heldBundle.release();
+    expect(await bundleDispatch).toBe(false);
+    await frames(2);
+    expect(records).toEqual([]);
+
+    // Kontrol positif tak berubah: Triggered+TriggerEnded
+    // tepat sekali di kedua konteks.
+    await setDuration(0.2);
+    const acceptedFresh = (await contexts.server.promptSnapshot())
+      .find((e) => e.id === padAId);
+    expect(await dispatchPromptTrigger(
+      contexts, padAId, acceptedFresh)).toBe(true);
+    await frames(2);
+    expect(records).toEqual([
+      ['server-triggered', 'PadA'],
+      ['client-triggered', 'PadA'],
+      ['server-ended', 'PadA'],
+      ['client-ended', 'PadA'],
+    ]);
+
+    // Runtime pemilik tunggal, celah yang sama antara
+    // snapshot pemilik dan fire: respons snapshot client
+    // ditahan, update normal client mengubah HoldDuration
+    // prompt runtime, entry lama yang dibandingkan lolos,
+    // fingerprint otoritas pemilik menolak sebelum emit.
+    await contexts.client.run(`
+      local prompt = Instance.new("ProximityPrompt")
+      prompt.Name = "RuntimeLoop7"
+      prompt.HoldDuration = 0.2
+      prompt.Parent = workspace.PadA
+      prompt.Triggered:Connect(function()
+        record("client-runtime-triggered", "RuntimeLoop7")
+      end)
+      prompt.TriggerEnded:Connect(function()
+        record("client-runtime-ended", "RuntimeLoop7")
+      end)
+    `, 'loop7-runtime');
+    const setRuntimeDuration = async (seconds: number) => {
+      await contexts.client.run(`
+        for _, child in workspace.PadA:GetChildren() do
+          if child.Name == "RuntimeLoop7" then
+            child.HoldDuration = ${seconds}
+          end
+        end
+      `, 'loop7-runtime-duration');
+    };
+    const runtime = (await contexts.client.promptSnapshot())
+      .find((e) => e.name === 'RuntimeLoop7');
+    expect(runtime?.id).toMatch(/^runtime:client:/);
+    expect(runtime?.holdDuration).toBe(0.2);
+    const heldRuntime = holdSnapshot(
+      contexts.client, await contexts.client.promptSnapshot());
+    const runtimeDispatch = dispatchPromptTrigger(
+      contexts, runtime!.id, runtime);
+    await heldRuntime.entered;
+    await setRuntimeDuration(1);
+    heldRuntime.release();
+    expect(await runtimeDispatch).toBe(false);
+    await frames(2);
+    expect(records).toHaveLength(4);
+    // Kontrol positif runtime tak berubah.
+    await setRuntimeDuration(0.2);
+    expect(await dispatchPromptTrigger(
+      contexts, runtime!.id, runtime)).toBe(true);
+    await frames(2);
+    expect(records.slice(4)).toEqual([
+      ['client-runtime-triggered', 'RuntimeLoop7'],
+      ['client-runtime-ended', 'RuntimeLoop7'],
+    ]);
+
+    // Batas jaminan non-atomik antar konteks (persis):
+    // atomik per konteks, bukan antar bundle. Perubahan
+    // salinan client sesudah server meng-emit Triggered
+    // tapi sebelum cek client menolak emit client saja;
+    // server yang sudah ter-emit tidak bisa ditarik, jadi
+    // hasilnya Triggered+TriggerEnded server saja, client
+    // nol. Perubahan sebelum cek server (kasus bundle di
+    // atas) tetap nol di kedua konteks.
+    await setDuration(0.2);
+    const acceptedBoundary = (await contexts.server.promptSnapshot())
+      .find((e) => e.id === padAId);
+    const originalClientFire = contexts.client.firePrompt
+      .bind(contexts.client);
+    contexts.client.firePrompt = async (id, acceptedArg) => {
+      await contexts.client.run(`
+        workspace.PadA:FindFirstChildOfClass("ProximityPrompt")
+          .HoldDuration = 1
+      `, 'loop7-boundary-client-change');
+      return originalClientFire(id, acceptedArg);
+    };
+    try {
+      expect(await dispatchPromptTrigger(
+        contexts, padAId, acceptedBoundary)).toBe(true);
+    } finally {
+      contexts.client.firePrompt = originalClientFire;
+    }
+    await frames(2);
+    expect(records.slice(6)).toEqual([
+      ['server-triggered', 'PadA'],
+      ['server-ended', 'PadA'],
+    ]);
   });
 });

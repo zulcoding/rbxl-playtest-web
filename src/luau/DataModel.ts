@@ -614,6 +614,29 @@ export function promptActivationAgree(
 }
 
 /**
+ * Fingerprint konfigurasi aktivasi yang diterima, untuk
+ * cek ulang otoritas Luau tepat sebelum Triggered di-emit
+ * (Dot PR85 loop7 P2-2). Fieldnya persis field kualifikasi
+ * promptActivationAgree di atas — daftar yang sama dinilai
+ * host antar snapshot dan otoritas saat emit, supaya tidak
+ * drift. Nama/teks/uiOffset/owner/instancePath bukan
+ * kualifikasi dan tidak ikut.
+ */
+function promptActivationFingerprintJson(entry: PromptEntry): string {
+  return JSON.stringify({
+    enabled: entry.enabled,
+    keyboardKeyCode: entry.keyboardKeyCode,
+    holdDuration: entry.holdDuration,
+    maxActivationDistance: entry.maxActivationDistance,
+    requiresLineOfSight: entry.requiresLineOfSight,
+    clickablePrompt: entry.clickablePrompt,
+    exclusivity: entry.exclusivity,
+    parentId: entry.parentId,
+    position: entry.position,
+  });
+}
+
+/**
  * Gabung snapshot prompt server+client (Dot PR#10 B1): server
  * otoritatif untuk prompt bundle — salinan client bundle selalu
  * dibuang, jadi prompt yang server pindahkan ke storage /
@@ -667,6 +690,27 @@ export function mergePromptEntries(
  * Tanpa `accepted` (dispatch langsung/tes lama) hanya
  * kesepakatan antar salinan + revalidasi firePrompt yang
  * dinilai; jalur produksi selalu meneruskannya.
+ *
+ * Snapshot host saja tidak cukup (loop7 P2-2): host bundle
+ * menunggu snapshot client sesudah snapshot server, dan
+ * update server normal di celah itu mengubah HoldDuration
+ * sementara perbandingan memakai entry lama. Karena itu
+ * fingerprint konfigurasi `accepted` diteruskan ke
+ * firePrompt otoritas (server bundle / konteks pemilik
+ * runtime / salinan client), yang mengecek ulang field
+ * kualifikasi terhadap keadaan Luau terkini dalam dispatch
+ * yang sama tepat sebelum meng-emit Triggered — tidak ada
+ * await antara cek dan emit di konteks itu.
+ *
+ * Jaminan persisnya atomik per konteks, BUKAN atomik antar
+ * dua konteks bundle: perubahan sebelum cek server =
+ * nol Triggered/TriggerEnded di kedua konteks; perubahan
+ * salinan client sesudah server meng-emit tapi sebelum cek
+ * client = Triggered+TriggerEnded server saja, client nol
+ * (server yang sudah ter-emit tidak bisa ditarik). Begitu
+ * juga TriggerEnded tetap dikirim ke konteks yang
+ * Triggered-nya terkirim walau konfigurasi berubah
+ * sesudahnya.
  */
 export async function dispatchPromptTrigger(
   contexts: PlaytestContexts,
@@ -683,7 +727,10 @@ export async function dispatchPromptTrigger(
         return false;
       }
     }
-    const ok = await contexts[owner].firePrompt(instanceId);
+    // Fingerprint accepted dicek ulang di konteks pemilik
+    // tepat sebelum emit (loop7 P2-2): snapshot di atas
+    // bisa basi oleh update normal selama await.
+    const ok = await contexts[owner].firePrompt(instanceId, accepted);
     if (ok) {
       await contexts[owner].firePromptPhase(instanceId, 'TriggerEnded');
     }
@@ -710,13 +757,21 @@ export async function dispatchPromptTrigger(
         || !promptActivationAgree(clientEntry, accepted)))) {
     return false;
   }
-  const ok = await contexts.server.firePrompt(instanceId);
+  // Otoritas server mengecek ulang fingerprint accepted
+  // tepat sebelum emit (loop7 P2-2): update server normal
+  // selama host menunggu snapshot client di atas membuat
+  // perbandingan entry lama tidak cukup. Gagal di sini =
+  // nol Triggered/TriggerEnded kedua konteks.
+  const ok = await contexts.server.firePrompt(instanceId, accepted);
   if (!ok) return false;
   // TriggerEnded hanya ke konteks yang Triggered-nya benar-benar
   // terkirim (Dot T10 nonblocking): salinan client yang gagal
-  // revalidasi (mis. prompt client sudah pindah/destroy) tidak
-  // menerima TriggerEnded yatim.
-  const clientOk = await contexts.client.firePrompt(instanceId);
+  // revalidasi (mis. prompt client sudah pindah/destroy, atau
+  // konfigurasinya berubah sesudah server meng-emit — batas
+  // non-atomik antar konteks, loop7) tidak menerima
+  // TriggerEnded yatim. Cek client juga fingerprint accepted
+  // tepat sebelum emit client.
+  const clientOk = await contexts.client.firePrompt(instanceId, accepted);
   await contexts.server.firePromptPhase(instanceId, 'TriggerEnded');
   if (clientOk) {
     await contexts.client.firePromptPhase(instanceId, 'TriggerEnded');
@@ -1121,8 +1176,25 @@ export class DataModelContext {
     return ok as boolean;
   }
 
-  async firePrompt(instanceId: string): Promise<boolean> {
-    const [ok] = await this.#dispatch('firePrompt', instanceId);
+  /**
+   * Emit Triggered di konteks ini. Dengan `accepted`,
+   * fingerprint konfigurasi aktivasi yang diterima dicek
+   * ulang di Luau terhadap keadaan terkini dalam dispatch
+   * yang sama tepat sebelum emit (loop7 P2-2) — snapshot
+   * host yang basi oleh update normal selama await tidak
+   * bisa meng-emit aktivasi konfigurasi lama. Tanpa
+   * `accepted` (panggil langsung/tes lama) hanya
+   * revalidasi Enabled/Workspace/jangkar.
+   */
+  async firePrompt(
+    instanceId: string,
+    accepted?: PromptEntry,
+  ): Promise<boolean> {
+    if (accepted && accepted.id !== instanceId) return false;
+    const [ok] = await this.#dispatch(
+      'firePrompt', instanceId,
+      accepted ? promptActivationFingerprintJson(accepted) : '',
+    );
     return ok as boolean;
   }
 

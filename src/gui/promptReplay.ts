@@ -24,10 +24,13 @@ import type { PromptOverlay } from './PromptOverlay';
  *    snapshot diambil.
  * Hold dihitung mulai replay ini di overlay, tanpa kredit
  * interval ack->snapshot, dan frame pertama sesudah replay
- * di-clamp overlay ke irisan sejak replay (bukan seluruh dt
- * sejak render sebelumnya, Dot PR85 loop6 P2-1). Snapshot
- * aktivasi yang diterima overlay dibawa sampai dispatch
- * (loop6 P2-2). Kegagalan snapshot/replikasi melempar ke
+ * di-clamp overlay ke irisan sejak replay sampai timestamp
+ * batas frame itu (bukan seluruh dt sejak render
+ * sebelumnya, bukan jam sesudah proyeksi; Dot PR85
+ * loop6/loop7 P2-1). Snapshot aktivasi yang diterima
+ * overlay dibawa sampai dispatch dan fingerprint-nya
+ * dicek ulang otoritas tepat sebelum Triggered di-emit
+ * (loop6/loop7 P2-2). Kegagalan snapshot/replikasi melempar ke
  * pemanggil (keputusan Pass/lompat press tidak ikut
  * dibatalkan).
  */
