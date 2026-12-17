@@ -1224,6 +1224,7 @@ try {
       decal: renderer.decalStats(),
       effects: renderer.effectsStats(),
       meshes: renderer.meshStats(),
+      sounds: renderer.soundStats(),
       avatarRig: renderer.avatarRigInfo(),
       playerRigType: renderer.avatarRigInfo()?.rigType ?? report.playerRigType,
     };

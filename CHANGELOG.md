@@ -7,6 +7,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Sound + SoundGroup lokal spasial (slice14, ADR-0051): registry
+  audio WebAudio untuk Sound authored/runtime (manifest lokal
+  `.wav`/`.mp3`/`.ogg` saja, URL cloud/traversal ditolak
+  placeholder tanpa fetch, buffer cache per URL), spasial
+  deterministik gain rolloff empat `RollOffMode` x Volume x
+  SoundGroup.Volume x `SoundService.RolloffScale` + pan stereo
+  kamera, global di SoundService/GUI, ditahan di storage sampai
+  reparent masuk Workspace, Play/Stop/Pause/Resume sebagai
+  perintah dirty eksplisit, loop/pitch/volume/seek dirty tanpa
+  restart yang tidak perlu, event host Loaded/Ended/DidLoop ke
+  Luau (`IsLoaded`/`TimeLength` nyata), capture/proof mute
+  deterministik dengan statistik gain/pan, datamodel Luau
+  menambah SoundGroup + skema/enum audio terverifikasi Lune,
+  exporter allowlist penuh + Ref SoundGroup, Studio create
+  Sound/SoundGroup, dan save-back Rojo. Bukti: 10 tes baru
+  termasuk end-to-end Luau dan round-trip Rojo+Lune, exporter
+  Lune kasus I, `npm run proof:sound-local` 6/6 assertion
+  (SwiftShader median 1,3 FPS, bukan GPU asli), full suite
+  45 file / 917 tes PASS.
 - MeshPart + SpecialMesh FileMesh lokal (slice13, ADR-0050):
   registry mesh renderer untuk MeshPart authored/runtime dan
   SpecialMesh/BlockMesh/CylinderMesh (FileMesh OBJ/glTF lokal
@@ -25,7 +44,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   bentuk dasar fallback ber-warning. Bukti: 11 tes baru termasuk
   end-to-end Luau dan round-trip Rojo+Lune, exporter Lune kasus H,
   `npm run proof:meshpart-local` 6/6 assertion piksel
-  (SwiftShader median 2,1 FPS, bukan GPU asli), full suite
+  (SwiftShader median 1,3 FPS, bukan GPU asli), full suite
   44 file / 907 tes PASS.
 - ParticleEmitter, Beam, dan Trail runtime (slice12, ADR-0049):
   exporter membawa properti penuh tiga kelas (keluar cut-list),
@@ -45,6 +64,64 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- DidLoop basi seek/restart frozen Sound (Dot PR #81 loop3,
+  89/100, 1 P2, ADR-0051): validitas DidLoop tertunda sebelumnya
+  terikat generasi source fisik yang dipertahankan freeze, jadi
+  seek/restart saat frozen (tanpa source fisik yang berhenti)
+  tidak membatalkan DidLoop lama dan event basi terkirim sesudah
+  timeline berganti. Identitas timeline kini terpisah dari
+  source fisik: freeze/unfreeze polos mempertahankan timeline
+  (DidLoop sebelum freeze tetap sah), baseline segar
+  (seek/restart/load/Looped baru) serta Pause/Stop/Playing=false
+  mengganti timeline sehingga DidLoop lama gugur. +1 tes regresi
+  (seek frozen + restart frozen: event lama tidak terkirim,
+  tepat satu DidLoop loopCount 1 di batas berikutnya), gagal di
+  kode sebelumnya; full suite 45 file / 922 tes PASS, build
+  produksi PASS.
+- Admission memo basi + DidLoop seek Sound (Dot PR #81 loop2,
+  86/100, 2 P2, ADR-0051): keputusan admission PCM sebelumnya
+  dimemo per load bersama, jadi waiter tertunda yang callback-nya
+  jalan sesudah buffer dievikt idle menghidupkan lagi buffer
+  evikt melewati budget 256 MiB bersama pinned. Admission kini
+  dinilai saat waiter benar-benar jalan — buffer yang tidak lagi
+  ditahan wajib re-admit terhadap retained + pinned saat ini
+  (ditolak `sound-over-budget` bila tidak muat, retry saat pinned
+  berhenti), buffer bersama yang masih ditahan tetap diterima
+  tanpa biaya tambahan. Seek/TimePosition awal looped melewati
+  durasi sebelumnya menyimpan offset mentah dengan loopCount
+  nol, jadi update pertama mem-fire DidLoop semu untuk batas
+  yang tidak dilewati playback; baseline segar (seek, Play, load
+  baru, Looped baru dinyalakan) kini menormalisasi offset modulo
+  durasi + loopCount nol — tanpa event saat seek, tepat satu
+  DidLoop loopCount 1 di batas berikutnya (resume/freeze tetap
+  mempertahankan timeline + loopCount). +2 tes regresi (waiter
+  PCM tertunda sesudah eviksi + retry re-admit; seek + posisi
+  awal looped melewati durasi tanpa event lalu satu batas),
+  keduanya gagal di kode sebelumnya; full suite 45 file / 921
+  tes PASS, build produksi PASS.
+- PCM budget + capture freeze Sound (Dot PR #81, 86/100, 2 P2,
+  ADR-0051): anggaran PCM decoded sebelumnya estimasi durasi
+  stereo 48 kHz yang hanya mengevikt sesudah decode, jadi buffer
+  pinned bermain bisa menahan retained melewati 256 MiB tanpa
+  batas dan ledger byte basi saat cache dievikt. Admission kini
+  menghitung byte aktual AudioBuffer (`length` x kanal x
+  float32) dari buffer yang benar-benar ditahan cache + state,
+  buffer bersama dihitung sekali, idle tertua dievikt
+  (`unloaded`), pinned bermain/jeda/pending/frozen tidak
+  dievikt, dan kandidat yang tidak muat bersama pinned ditolak
+  fallback `sound-over-budget` tanpa di-cache (retry admission
+  saat pinned berhenti); statistik `pcmBytes`/`pcmBudgetBytes`.
+  Capture freeze sebelumnya bergantung `suspend()` fisik:
+  transisi tertunda membiarkan posisi maju dan suara selesai
+  (`Ended`) di tengah capture. Mute kini membekukan timeline
+  logis sinkron (source berhenti, offset mentah + loopCount
+  dipertahankan, status tetap playing, slot cap frozen
+  terpesan, suara baru selama capture frozen tanpa source),
+  unmute lanjut tepat dari offset beku; suspend/resume fisik
+  hanya penghematan terserialisasi. +2 tes regresi (admission
+  aktual/bersama/pinned/eviksi/retry; suspend+resume tertunda
+  posisi beku tanpa completion + seek frozen + loopCount);
+  full suite 45 file / 919 tes PASS, build produksi PASS.
 - Admission budget mesh desktop Precise (Dot PR #80, 89/100, P2,
   ADR-0050): plafon admission cache per scene dan guard loader
   sebelumnya 100.000 (budget Automatic desktop), jadi mesh

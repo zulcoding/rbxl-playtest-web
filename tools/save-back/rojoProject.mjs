@@ -645,6 +645,12 @@ const CLASS_DEFAULTS = {
     RenderFidelity: dEnum('RenderFidelity', 'Automatic'),
   },
   SpecialMesh: { MeshId: '', TextureId: '', MeshType: dEnum('MeshType', 'Head') },
+  SoundGroup: { Volume: 0.5 },
+  SoundService: {
+    AmbientReverb: dEnum('ReverbType', 'NoReverb'),
+    DistanceFactor: 3.33, DopplerScale: 1, RolloffScale: 1,
+    RespectFilteringEnabled: false,
+  },
   Shirt: { ShirtTemplate: '' }, Pants: { PantsTemplate: '' }, ShirtGraphic: { Graphic: '' },
   Accessory: { AccessoryType: dEnum('AccessoryType', 'Unknown') },
   // Default BodyColors terverifikasi Lune Instance.new (Dot
@@ -816,7 +822,10 @@ const CLASS_DEFAULTS = {
   ModuleScript: {},
   Sound: {
     SoundId: '', Volume: 0.5, Looped: false, PlaybackSpeed: 1,
-    Playing: false,
+    Playing: false, TimePosition: 0,
+    RollOffMode: dEnum('RollOffMode', 'Inverse'),
+    RollOffMinDistance: 10, RollOffMaxDistance: 10000,
+    SoundGroup: { $type: 'Ref', value: null },
   },
   Attachment: {
     CFrame: dCFrameIdentity(), Position: dV3(0, 0, 0), Visible: false,

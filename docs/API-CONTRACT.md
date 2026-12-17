@@ -40,6 +40,7 @@ alasan.
 | World | SpawnLocation spawn/respawn, `CanCollide` AABB, Transparency/Color/Material proxy, dirty Luau -> Three+AABB sekali/frame, Model/BasePart `PivotTo`/`GetPivot`/`WorldPivot`/`MoveTo`/`GetBoundingBox`, `LocalTransparencyModifier`, DescendantAdded/Removing subtree | T04–T08, T11 | TERBUKTI (T04–T06 renderer/controller, T08 dirty flush + teleport/WalkSpeed bridge; T11 pivot/bounding/LTM, instancing 8871 part) |
 | Efek visual | `ParticleEmitter` (Rate/Lifetime/Speed/SpreadAngle/Acceleration/Drag/Shape/Style/InOut/Partial/EmissionDirection/LockedToPart/VelocityInheritance/Rotation/RotSpeed/Size/Squash/Color/Transparency sequence/TimeScale/ZOffset/LightEmission/LightInfluence + `Emit`), `Beam` (Attachment0/1, Width/CurveSize/Segments/FaceCamera/TextureMode/Length/Speed/Brightness/ZOffset + sequence), `Trail` (Attachment0/1, Lifetime/MinLength/MaxLength/WidthScale/FaceCamera/Brightness + sequence) | slice12 | TERBUKTI subset (tes renderer/dirty/end-to-end Luau + exporter Lune + proof piksel; cap per tier, capture deterministik 1,5 dtk; LightEmission/LightInfluence/kurva Beam aproksimasi, flipbook satu frame fallback, texture cloud tidak di-fetch, ADR-0049) |
 | Lampu lokal | `SpotLight`/`SurfaceLight` (`Enabled`, `Brightness`, `Range`, `Color`, `Shadows`, `Angle`, `Face`), `PointLight.Shadows`, `Lighting.GlobalShadows` untuk bayangan lokal | slice11 | TERBUKTI subset (tes Luau/dirty dan scene: lifecycle, arah, cap 12 lintas jenis, shadow tier 0/2/4; SurfaceLight aproksimasi kerucut, bukan emitor area, ADR-0048) |
+| Audio | `Sound` (`SoundId` lokal manifest, `Volume`, `PlaybackSpeed`, `Looped`, `Playing`, `TimePosition`, `RollOffMode`/`RollOffMinDistance`/`RollOffMaxDistance`, `SoundGroup`, `IsLoaded`/`TimeLength`/`IsPaused`, `Play`/`Stop`/`Pause`/`Resume`, event `Played`/`Paused`/`Resumed`/`Stopped`/`Loaded`/`Ended`/`DidLoop`), `SoundGroup.Volume`, `SoundService.RolloffScale` | slice14 | TERBUKTI subset (tes renderer/dirty/end-to-end Luau + exporter Lune + proof capture mute; aset cloud tidak di-fetch, pan stereo+rolloff deterministik bukan HRTF, reverb/doppler/occlusion tidak diterapkan, ADR-0051) |
 | Bindable | `BindableEvent:Fire`/`Event`, `BindableFunction:Invoke`/`OnInvoke` | T11 | TERBUKTI (tes T11) |
 | Raycast | `Workspace:Raycast` subset AABB (CanQuery, Filter Exclude/Include, Terrain dikecualikan) | T11 | TERBUKTI subset (tes T11; part rotasi = AABB pembungkus) |
 | Output | `print`/`warn` ke panel Output + log agent | T01 | TARGET |
@@ -52,7 +53,7 @@ fail-loud Tier 3 berlabel.
 
 | Area | Perilaku stub |
 |---|---|
-| `Sound`/`SoundService` | Tidak bunyi; `Play` tercatat log |
+| `SoundService` lanjutan | `AmbientReverb`/`DistanceFactor`/`DopplerScale` tersimpan; reverb/doppler tidak diterapkan (audio lokal ADR-0051) |
 | `Lighting` lanjutan | Sky/Atmosphere aproksimasi (ADR-0043); PostEffect ColorCorrection/Bloom/Blur/DepthOfField/SunRays + ExposureCompensation bertier low off/standard color+FXAA/desktop bloom+DOF+SunRays (ADR-0044); efek di luar Lighting/duplikat = warning report |
 | `Fire`, `Smoke`, `Sparkles` | Tidak dirender; tercatat log (ParticleEmitter/Beam/Trail dirender sejak slice12, ADR-0049) |
 | `Animation`/`Animator` | Tidak menganimasi; `Play` tercatat log |

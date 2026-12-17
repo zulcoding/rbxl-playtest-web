@@ -8,7 +8,7 @@
  * (Lune is not installed in CI — see ADR-0004).
  */
 
-import { isLocalAssetPath, isLocalMeshPath } from './localAssets.ts';
+import { isLocalAssetPath, isLocalMeshPath, isLocalSoundPath } from './localAssets.ts';
 
 export interface BundleInstance {
   id: string;
@@ -154,10 +154,16 @@ export function validateBundleSemantics(
   }
 
   const meshIds = new Set<string>();
+  const soundIds = new Set<string>();
   for (const inst of bundle.instances) {
-    if (inst.className !== 'MeshPart' && inst.className !== 'SpecialMesh') continue;
-    const id = inst.properties?.MeshId;
-    if (typeof id === 'string' && id) meshIds.add(id);
+    if (inst.className === 'MeshPart' || inst.className === 'SpecialMesh') {
+      const id = inst.properties?.MeshId;
+      if (typeof id === 'string' && id) meshIds.add(id);
+    }
+    if (inst.className === 'Sound') {
+      const id = inst.properties?.SoundId;
+      if (typeof id === 'string' && id) soundIds.add(id);
+    }
   }
   const assetIds = new Set<string>();
   for (const asset of bundle.assets) {
@@ -175,8 +181,11 @@ export function validateBundleSemantics(
     }
     if (!options.allowAssetFallback && asset.localPath) {
       const mesh = asset.kind === 'mesh' || (asset.kind === undefined && meshIds.has(asset.assetId));
-      if (!(mesh ? isLocalMeshPath(asset.localPath) : isLocalAssetPath(asset.localPath))) {
-        errors.push(`asset '${asset.assetId}' has forbidden localPath${mesh ? ' (requires .obj, .gltf or .glb)' : ''}`);
+      const sound = asset.kind === 'sound' || (asset.kind === undefined && soundIds.has(asset.assetId));
+      const valid = mesh ? isLocalMeshPath(asset.localPath)
+        : sound ? isLocalSoundPath(asset.localPath) : isLocalAssetPath(asset.localPath);
+      if (!valid) {
+        errors.push(`asset '${asset.assetId}' has forbidden localPath${mesh ? ' (requires .obj, .gltf or .glb)' : sound ? ' (requires .wav, .mp3 or .ogg)' : ''}`);
       }
     }
     if (asset.placeholder === true && asset.localPath !== undefined) {

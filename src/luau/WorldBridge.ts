@@ -492,6 +492,30 @@ export class WorldBridge {
    * di sisi Luau; flush kedua tanpa mutasi baru = 0 entry.
    */
   async flushDirty(): Promise<number> {
+    // Dirty Luau diterapkan DULU (ADR-0051): Play() baru yang
+    // masih pending membatalkan Ended lama ID sama lewat filter
+    // drainEvents; sesudah itu event host ke kedua konteks, lalu
+    // drain kedua untuk echo Playing/IsLoaded dari event.
+    let applied = await this.#flushDirtyOnce();
+    if (this.renderer) {
+      const events = this.renderer.drainSoundEvents?.() ?? [];
+      for (const [index, event] of events.entries()) {
+        // Callback event sebelumnya bisa Play() baru: terapkan
+        // dirty-nya dan validasi ulang event berikut.
+        if (index > 0) applied += await this.#flushDirtyOnce();
+        if (this.renderer.validateSoundEvent
+          && !this.renderer.validateSoundEvent(event)) continue;
+        await this.contexts.server.fireSoundEvent(
+          event.id, event.kind, event.timeLength, event.loopCount ?? 0, event.soundId, event.endPosition ?? 0);
+        await this.contexts.client.fireSoundEvent(
+          event.id, event.kind, event.timeLength, event.loopCount ?? 0, event.soundId, event.endPosition ?? 0);
+      }
+      if (events.length > 0) return applied + await this.#flushDirtyOnce();
+    }
+    return applied;
+  }
+
+  async #flushDirtyOnce(): Promise<number> {
     const serverEntries = await this.contexts.server.drainDirty();
     // Remove replikasi hanya menghapus replica di VM client. Dirty
     // server membawa Parent/Destroy asli; jangan batalkan MoveTo,

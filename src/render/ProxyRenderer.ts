@@ -4,6 +4,7 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import type { PlaytestBundle } from '../bundle/validateBundle';
 import type { Effects, EffectsStats } from './effects';
 import type { LocalMeshes } from './mesh';
+import type { LocalSounds, SoundEvent, SoundStats } from '../audio/sound';
 import { animateSceneCharacters, applyDirtyToScene, applyShadowTier, buildScene, disposeScene, sortTransparentInstances, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
 import type { DirtyEntry, GuiNode, GuiWorldOverride } from '../luau/DataModel';
 import { authoredWorldGuiOptions, localImagePaths, WorldGui } from './worldGui';
@@ -276,6 +277,9 @@ export class ProxyRenderer {
       maxTextureSize: options.maxTextureSize ?? this.renderer.capabilities.maxTextureSize,
     });
     this.scene = built.scene;
+    // Capture/proof yang dipasang sebelum load tetap mute audio.
+    (this.scene.userData.localSounds as LocalSounds | undefined)
+      ?.setMuted(this.captureFrozen || this.proofFrozen);
     this.scene.traverse((obj) => rigOf(obj)?.setContactShadowTier(this.quality === 'low' ? 'off' : this.quality));
     this.decals?.setLayers(this.decalLayers);
     this.lastRenderedAt = null;
@@ -663,10 +667,16 @@ export class ProxyRenderer {
    *  Pixel ratio dipaku 1 sesuai kontrak capture. */
   /** G3 proof: bekukan loop (counter frame + simulasi + render) selama
    *  screenshot supaya frame surface di PNG persis frame stamp. */
-  setProofFrozen(frozen: boolean): void { this.proofFrozen = frozen; }
+  setProofFrozen(frozen: boolean): void {
+    this.proofFrozen = frozen;
+    // Capture/proof deterministik: audio mute (ADR-0051).
+    (this.scene?.userData.localSounds as LocalSounds | undefined)?.setMuted(this.captureFrozen || this.proofFrozen);
+  }
 
   setCaptureFrozen(frozen: boolean): void {
     this.captureFrozen = frozen;
+    (this.scene?.userData.localSounds as LocalSounds | undefined)
+      ?.setMuted(this.captureFrozen || this.proofFrozen);
     this.resize();
   }
 
@@ -717,8 +727,8 @@ export class ProxyRenderer {
       const canvas = this.renderer.domElement;
       canvas.style.touchAction = 'none';
       canvas.addEventListener('pointerdown', this.onPointerDown);
-      canvas.addEventListener('pointermove', this.onPointerMove);
       canvas.addEventListener('pointerup', this.onPointerUp);
+      canvas.addEventListener('pointermove', this.onPointerMove);
       canvas.addEventListener('pointercancel', this.onPointerUp);
       canvas.addEventListener('wheel', this.onWheel, { passive: false });
     }
@@ -755,6 +765,7 @@ export class ProxyRenderer {
     // input Luau tidak jalan/lompat, Space tetap bisa diketik).
     // Repeat tidak menghidupkan lagi tombol yang sudah dilepas
     // saat konsol dibuka/ditutup atau fokus hilang.
+    (this.scene?.userData.localSounds as LocalSounds | undefined)?.unlock();
     if (this.inputSuspended || isFormTarget(e.target) || e.repeat) return;
     if (e.code === 'Space') e.preventDefault();
     this.keys.add(e.code);
@@ -779,6 +790,7 @@ export class ProxyRenderer {
     if (suspended) this.keys.clear();
   }
   private onPointerDown = (e: PointerEvent): void => {
+    (this.scene?.userData.localSounds as LocalSounds | undefined)?.unlock();
     if (this.studioEditing) {
       this.pickDown = { id: e.pointerId, x: e.clientX, y: e.clientY };
       // Gizmo sedang di-hover/drag: kamera tidak ikut orbit.
@@ -799,6 +811,8 @@ export class ProxyRenderer {
     this.thirdPerson.orbit(-dx * 0.005, dy * 0.005);
   };
   private onPointerUp = (e: PointerEvent): void => {
+    // Touch: pointerup adalah aktivasi autoplay yang valid.
+    (this.scene?.userData.localSounds as LocalSounds | undefined)?.unlock();
     if (this.dragging?.id === e.pointerId) this.dragging = null;
     if (this.studioEditing && this.pickDown?.id === e.pointerId) {
       const moved = Math.hypot(
@@ -998,6 +1012,23 @@ export class ProxyRenderer {
     return (this.scene?.userData.localMeshes as LocalMeshes | undefined)?.stats() ?? null;
   }
 
+  /** Statistik audio lokal untuk capture/proof (ADR-0051). */
+  soundStats(): SoundStats | null {
+    const sounds = this.scene?.userData.localSounds as LocalSounds | undefined;
+    return sounds ? sounds.stats() : null;
+  }
+
+  /** Event audio host untuk diteruskan WorldBridge ke Luau. */
+  drainSoundEvents(): SoundEvent[] {
+    const sounds = this.scene?.userData.localSounds as LocalSounds | undefined;
+    return sounds ? sounds.drainEvents() : [];
+  }
+
+  validateSoundEvent(event: SoundEvent): boolean {
+    const sounds = this.scene?.userData.localSounds as LocalSounds | undefined;
+    return sounds ? sounds.validateEvent(event) : false;
+  }
+
   effectsStats(): EffectsStats | null {
     const effects = this.scene?.userData.effects as Effects | undefined;
     return effects ? effects.stats() : null;
@@ -1065,6 +1096,15 @@ export class ProxyRenderer {
       }
     }
     this.lastEffectsElapsed = this.elapsed;
+    // Audio spasial (ADR-0051): listener = kamera, kanan kamera
+    // untuk pan; capture tetap mute tapi gain/pan terhitung.
+    const sounds = this.scene.userData.localSounds as LocalSounds | undefined;
+    if (sounds) {
+      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
+      sounds.update(
+        [this.camera.position.x, this.camera.position.y, this.camera.position.z],
+        [right.x, right.y, right.z]);
+    }
     if (this.camera.position.distanceToSquared(this.lastCullCameraPos) > 25) {
       this.lastCullCameraPos.copy(this.camera.position);
       const culled = updateDistanceCulling(this.distanceCullHandles, this.camera.position);
@@ -1192,8 +1232,8 @@ export class ProxyRenderer {
     window.removeEventListener('blur', this.onBlur);
     const canvas = this.renderer.domElement;
     canvas.removeEventListener('pointerdown', this.onPointerDown);
-    canvas.removeEventListener('pointermove', this.onPointerMove);
     canvas.removeEventListener('pointerup', this.onPointerUp);
+    canvas.removeEventListener('pointermove', this.onPointerMove);
     canvas.removeEventListener('pointercancel', this.onPointerUp);
     canvas.removeEventListener('wheel', this.onWheel);
     this.gizmo?.detach();

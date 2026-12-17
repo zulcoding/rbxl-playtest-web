@@ -708,6 +708,83 @@ do
 	end
 end
 
+
+-- ------------------------------------------------------------ case I
+-- Audio lokal (ADR-0051): Sound/SoundGroup/SoundService properti
+-- non-default + Ref SoundGroup, asset-map .wav lokal valid,
+-- path cloud/ekstensi salah ditolak placeholder, tanpa cut-list.
+do
+	local game, workspace = newPlace()
+	local soundService = roblox.Instance.new("SoundService")
+	soundService.Name = "SoundService"
+	soundService.RolloffScale = 2
+	soundService.Parent = game
+	local group = roblox.Instance.new("SoundGroup")
+	group.Name = "Music"
+	group.Volume = 0.8
+	group.Parent = soundService
+	local host = addPart(workspace, "Speaker", "speaker")
+	local sound = roblox.Instance.new("Sound")
+	sound.Name = "Tone"
+	sound.SoundId = "rbxassetid://444"
+	sound.Volume = 1
+	sound.Looped = true
+	sound.Playing = true
+	sound.PlaybackSpeed = 1.5
+	sound.RollOffMode = roblox.Enum.RollOffMode.Linear
+	sound.RollOffMinDistance = 5
+	sound.RollOffMaxDistance = 25
+	sound.SoundGroup = group
+	sound.Parent = host
+	local bad = roblox.Instance.new("Sound")
+	bad.Name = "BadTone"
+	bad.SoundId = "rbxassetid://555"
+	bad.Parent = host
+	local rbxlPath = workDir .. "/sound.rbxl"
+	local jsonPath = workDir .. "/sound.json"
+	local mapPath = workDir .. "/sound-assets.json"
+	fs.writeFile(rbxlPath, roblox.serializePlace(game))
+	fs.writeFile(mapPath, serde.encode("json", {
+		["rbxassetid://444"] = "assets-local/tone.wav",
+		["rbxassetid://555"] = "assets-local/tone.exe",
+	}))
+	local result = process.exec(luneBin, {
+		"run", "tools/exporter/export.luau", "--", rbxlPath, jsonPath,
+		"--deterministic", "--asset-map", mapPath,
+	})
+	check(result.ok, "I: sound diekspor" .. (if result.ok then "" else " (stderr: " .. tostring(result.stderr) .. ")"))
+	if result.ok then
+		local bundle = serde.decode("json", fs.readFile(jsonPath))
+		local map = byId(bundle)
+		local props = (map["game/workspace/speaker/tone"] or {}).properties or {}
+		check(props.SoundId == "rbxassetid://444" and props.Volume == 1
+			and props.Looped == true and props.Playing == true
+			and math.abs(props.PlaybackSpeed - 1.5) < 0.001
+			and props.RollOffMode.value.name == "Linear"
+			and props.RollOffMinDistance == 5 and props.RollOffMaxDistance == 25,
+			"I: Sound props")
+		check(props.SoundGroup ~= nil
+			and props.SoundGroup.value == "game/soundservice/music",
+			"I: SoundGroup Ref")
+		local groupProps = (map["game/soundservice/music"] or {}).properties or {}
+		local serviceProps = (map["game/soundservice"] or {}).properties or {}
+		check(math.abs(groupProps.Volume - 0.8) < 0.001
+			and serviceProps.RolloffScale == 2, "I: SoundGroup/SoundService props")
+		local assets = {}
+		for _, asset in bundle.assets do assets[asset.assetId] = asset end
+		check(assets["rbxassetid://444"].kind == "sound"
+			and assets["rbxassetid://444"].placeholder == false
+			and assets["rbxassetid://444"].localPath == "assets-local/tone.wav",
+			"I: asset-map wav lokal valid")
+		check(assets["rbxassetid://555"].placeholder == true,
+			"I: asset-map ekstensi salah ditolak placeholder")
+		local codes = {}
+		for _, warning in bundle.warnings or {} do codes[warning.code] = true end
+		check(codes["asset-map-invalid"] and not codes["unsupported-class"]
+			and not codes["unknown-class"], "I: warning invalid, tanpa cut-list/unknown")
+	end
+end
+
 -- Combined fixture for CI shape coverage: id collision + marker
 -- attributes in one bundle (schema + TS validator run in CI).
 if fixturePath ~= nil then

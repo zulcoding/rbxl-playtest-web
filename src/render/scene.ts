@@ -28,6 +28,9 @@ import { buildTerrainProxy, type TerrainProxyData, type TerrainWaterProps } from
 import type { DirtyEntry } from '../luau/DataModel';
 import { DecalPlanes, MAX_DECAL_PLANES, loadDecalImage, type LoadDecalImage } from './decal';
 import { EFFECT_CLASSES, Effects } from './effects';
+import {
+  LocalSounds, type LoadSoundBuffer, type SoundBucket, type SoundContextLike,
+} from '../audio/sound';
 import { setClothingBodyColor } from '../character/clothing';
 import { localImagePaths, surfaceFaceAxes } from './worldGui';
 import { attachMaterialTiling, materialTiling, refreshMeshTiling, TILING_FACE_ATTRIBUTE, TILING_MODE, tilingModeForShape, tilingUvScale, type TilingMode } from './tiling';
@@ -86,6 +89,8 @@ export interface RenderReport {
   materialsUsed: string[];
   shapesUsed: string[];
   localMeshesLoaded: number;
+  /** Sound lokal yang buffer-nya selesai decode (ADR-0051). */
+  localSoundsLoaded: number;
   /** Triangles of loaded local meshes (V3 budget accounting). */
   localMeshTriangles: number;
   warnings: BundleWarning[];
@@ -112,6 +117,9 @@ export interface BuildOptions {
   resolveAssetUrl?: (localPath: string) => string;
   /** Test hook / custom loader; default OBJ/GLTF by extension. */
   loadMeshObject?: (url: string, asset: BundleAsset) => Promise<THREE.Object3D>;
+  /** Test hook audio lokal (ADR-0051); default fetch+decode WebAudio. */
+  loadSoundBuffer?: LoadSoundBuffer;
+  createAudioContext?: () => SoundContextLike | null;
   /** Batas sumbu tekstur GPU; ProxyRenderer mengisi dari capabilities. */
   maxTextureSize?: number;
   shadowMapSize?: number;
@@ -701,7 +709,7 @@ const NON_RENDERED_KNOWN = new Set([
   'TextLabel', 'TextButton', 'TextBox', 'ImageLabel', 'ImageButton', 'UICorner', 'UIStroke',
   'UIPadding', 'UIListLayout', 'UIGridLayout', 'ProximityPrompt', 'Humanoid', 'ObjectValue',
   'StringValue', 'NumberValue', 'IntValue', 'BoolValue', 'Color3Value', 'Vector3Value',
-  'Shirt', 'Pants', 'ShirtGraphic', 'BodyColors', 'CFrameValue', 'BrickColorValue', 'Attachment', 'Camera', 'Sound', 'Decal', 'Texture',
+  'Shirt', 'Pants', 'ShirtGraphic', 'BodyColors', 'CFrameValue', 'BrickColorValue', 'Attachment', 'Camera', 'Sound', 'SoundGroup', 'Decal', 'Texture',
   'BillboardGui', 'SurfaceGui', 'ClickDetector',
   'BodyColors', 'Shirt', 'Pants', 'ShirtGraphic', 'CharacterMesh',
   'PointLight', 'SpotLight', 'SurfaceLight',
@@ -2223,7 +2231,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     total: bundle.instances.length,
     rendered: 0, fallback: 0, nonRendered: 0,
     byClass: {}, materialsUsed: [], shapesUsed: [],
-    localMeshesLoaded: 0, localMeshTriangles: 0,
+    localMeshesLoaded: 0, localMeshTriangles: 0, localSoundsLoaded: 0,
     warnings: [...(bundle.warnings ?? [])],
     drawCallsApprox: 0, instancedGroups: 0, instancedParts: 0, distanceCullCandidates: 0, characterRigs: 0,
     playerRigType: 'R6',
@@ -2931,7 +2939,8 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
 
     // Efek (ADR-0049) dihitung registry Effects sesudah objects
     // lengkap (jangkar/attachment harus ter-resolve dulu).
-    if (EFFECT_CLASSES.has(inst.className) || DATA_MESH_CLASSES.has(inst.className)) continue;
+    if (EFFECT_CLASSES.has(inst.className) || DATA_MESH_CLASSES.has(inst.className)
+      || inst.className === 'Sound') continue;
     // Everything else: counted, never silent.
     count(inst, 'nonRendered');
     if (CUT_LIST_NON_RENDERED.has(inst.className)) {
@@ -3408,6 +3417,78 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   });
   scene.userData.localMeshes = meshes;
   meshes.sync();
+  // Audio lokal (ADR-0051): registry terpisah, bucket build-time
+  // dari manifest; decode gagal menurunkan rendered->fallback.
+  const soundBuckets = new Map<string, SoundBucket>();
+  const soundWarnings = new Map<string, BundleWarning>();
+  const setSoundWarning = (id: string, code: string | null) => {
+    const previous = soundWarnings.get(id);
+    if (previous?.code === code) return;
+    if (previous) {
+      report.warnings.splice(report.warnings.indexOf(previous), 1);
+      soundWarnings.delete(id);
+    }
+    if (code) {
+      const warning = {
+        code, instanceId: id,
+        detail: code === 'sound-load-failed'
+          ? 'Audio lokal gagal dimuat/decode; Sound tidak berbunyi'
+          : code === 'sound-cap'
+            ? 'Cap sumber audio bersamaan tercapai; Sound ditahan'
+            : code === 'sound-over-budget'
+              ? 'PCM audio decoded melewati budget retained; Sound tidak ditahan'
+              : 'SoundId tanpa aset audio lokal di manifest; tidak di-fetch dari cloud',
+      };
+      soundWarnings.set(id, warning);
+      report.warnings.push(warning);
+    }
+  };
+  const soundInstanceIndex = new Map(bundle.instances.map((i) => [i.id, i]));
+  let sounds: LocalSounds | undefined;
+  sounds = new LocalSounds(bundle, {
+    ...(options.resolveAssetUrl ? { resolve: options.resolveAssetUrl } : {}),
+    ...(options.loadSoundBuffer ? { loadBuffer: options.loadSoundBuffer } : {}),
+    ...(options.createAudioContext ? { createContext: options.createAudioContext } : {}),
+    partPosition: (id) => {
+      const obj = objectsById.get(id);
+      return obj ? [obj.position.x, obj.position.y, obj.position.z] : null;
+    },
+    partQuaternion: (id) => {
+      const obj = objectsById.get(id);
+      return obj
+        ? [obj.quaternion.x, obj.quaternion.y, obj.quaternion.z, obj.quaternion.w]
+        : null;
+    },
+    onAccount: (id, bucket, warning) => {
+      const authored = soundInstanceIndex.get(id);
+      // Sound runtime ikut accounting (total naik saat pertama
+      // muncul, turun saat destroy), sama seperti mesh runtime.
+      const inst = authored ?? { id, className: 'Sound', name: id, parentId: null };
+      const previous = soundBuckets.get(id);
+      if (previous !== bucket) {
+        if (previous) {
+          report[previous]--;
+          report.byClass[inst.className]![previous]--;
+        }
+        if (bucket) {
+          if (!authored && !previous) report.total++;
+          count(inst, bucket);
+          soundBuckets.set(id, bucket);
+        } else {
+          soundBuckets.delete(id);
+          report.total--;
+        }
+      }
+      setSoundWarning(id, warning);
+      report.localSoundsLoaded = sounds?.loadedCount() ?? report.localSoundsLoaded;
+    },
+    onChange: () => {
+      report.localSoundsLoaded = sounds?.loadedCount() ?? report.localSoundsLoaded;
+    },
+    onWarning: (id, code) => setSoundWarning(id, code),
+  });
+  scene.userData.localSounds = sounds;
+  report.localSoundsLoaded = sounds!.stats().loaded;
   const initialReady = Promise.all(meshJobs);
 
   return {
@@ -3420,9 +3501,12 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     // job pengganti pakaian yang sudah berjalan; job yang dimulai
     // sesudah akses ini tidak ikut menunggu.
     get ready(): Promise<void> {
-      const jobs = [...avatarAssets.pendingJobs, ...meshes.jobs];
+      const jobs = [...avatarAssets.pendingJobs, ...meshes.jobs, ...sounds!.jobs];
       return Promise.all([initialReady, ...jobs]).then(() => {
-        if (!scene.userData.roplayDisposed) report.drawCallsApprox = countDrawCalls(scene);
+        if (!scene.userData.roplayDisposed) {
+          report.drawCallsApprox = countDrawCalls(scene);
+          report.localSoundsLoaded = sounds!.stats().loaded;
+        }
       });
     },
   };
@@ -3487,6 +3571,7 @@ export function disposeScene(root: THREE.Object3D): void {
   for (const texture of garmentTextures) disposeAvatarTexture(texture);
   (root.userData.decals as DecalPlanes | undefined)?.dispose();
   (root.userData.effects as Effects | undefined)?.dispose();
+  (root.userData.localSounds as LocalSounds | undefined)?.dispose();
   (root.userData.skyEnvironment as SkyEnvironment | undefined)?.dispose();
   delete root.userData.runtimeNpcs;
   const batchContext = root.userData.batchContext as BatchContext | undefined;
@@ -5610,5 +5695,6 @@ export function applyDirtyToScene(
     // Efek sesudah transform part final batch ini (ADR-0049).
     (scene.userData.effects as Effects | undefined)?.applyDirty(entries);
     (scene.userData.localMeshes as LocalMeshes | undefined)?.applyDirty(entries);
+    (scene.userData.localSounds as LocalSounds | undefined)?.applyDirty(entries);
     return applied;
   }
