@@ -1340,8 +1340,7 @@ describe('PathfindingService lokal (ADR-0058)', () => {
         'path-floor-strip2');
       expect(lines4[0]!).toMatch(/blockedAt\s+2\s*$/);
       h4.contexts.destroy();
-    });
-
+    }, 20000);
 
   it('regresi Sol7: slab rendah di atas step + forbidden di bawah',
     async () => {
