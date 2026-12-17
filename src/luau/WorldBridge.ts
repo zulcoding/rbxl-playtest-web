@@ -24,6 +24,9 @@ import type {
  *                             di dalam step, tween update fase raw)
  *   2. flushDirty() SEKALI    drain dirty server (+client visual)
  *                             -> Three proxy + AABB collider;
+ *   2b. constraint physics    solver host fixed-step (ADR-0053)
+ *                             -> pose Three/collider + readback
+ *                             Luau kedua konteks (tanpa echo);
  *                             WalkSpeed/JumpHeight Humanoid ->
  *                             controller; teleport HRP Luau ->
  *                             controller (origin Luau, tepat sekali)
@@ -832,6 +835,24 @@ export class WorldBridge {
     this.stats.frames++;
     await this.contexts.step(dt);
     await this.flushDirty();
+    // Constraint physics (ADR-0053): satu solver host sesudah
+    // dirty authored masuk, sebelum controller membaca collider
+    // dinamis. Readback yang sama ke server+client; fallen
+    // menghancurkan record Luau lalu dirty destroyed di-flush
+    // agar scene/collider bersih frame yang sama.
+    if (this.renderer) {
+      this.renderer.stepPhysics?.(dt);
+      const sync = this.renderer.drainPhysicsSync?.()
+        ?? { bodies: [], constraints: [] };
+      if (sync.bodies.length > 0 || sync.constraints.length > 0) {
+        const payload = JSON.stringify(sync);
+        await this.contexts.server.setPhysicsState(payload);
+        await this.contexts.client.setPhysicsState(payload);
+        if (sync.bodies.some((body) => body.fallen)) {
+          await this.flushDirty();
+        }
+      }
+    }
     await this.drainMoveRequests();
     await this.advanceMoves(dt, input);
 

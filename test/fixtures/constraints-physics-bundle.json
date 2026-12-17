@@ -1,0 +1,1884 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "ConstraintsPhysicsFixture",
+    "exportedAt": "1970-01-01T00:00:00Z",
+    "exporterVersion": "fixture-generator-1",
+    "sourceRbxl": "synthetic (tools/fixtures/make-constraints-physics-fixture.mjs)"
+  },
+  "instances": [
+    {
+      "id": "game",
+      "className": "DataModel",
+      "name": "DataModel",
+      "parentId": null
+    },
+    {
+      "id": "game/workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": "game",
+      "properties": {
+        "Gravity": 196.2,
+        "FallenPartsDestroyHeight": -500
+      }
+    },
+    {
+      "id": "game/lighting",
+      "className": "Lighting",
+      "name": "Lighting",
+      "parentId": "game",
+      "properties": {
+        "ClockTime": 12,
+        "Brightness": 2,
+        "Ambient": {
+          "$type": "Color3",
+          "value": [
+            0.35,
+            0.35,
+            0.38
+          ]
+        },
+        "OutdoorAmbient": {
+          "$type": "Color3",
+          "value": [
+            0.35,
+            0.35,
+            0.38
+          ]
+        },
+        "EnvironmentDiffuseScale": 0,
+        "EnvironmentSpecularScale": 0,
+        "GlobalShadows": false
+      }
+    },
+    {
+      "id": "game/sss",
+      "className": "ServerScriptService",
+      "name": "ServerScriptService",
+      "parentId": "game"
+    },
+    {
+      "id": "game/workspace/floor",
+      "className": "Part",
+      "name": "Lantai",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              -0.4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            64,
+            0.8,
+            26
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.10196078431372549,
+            0.10980392156862745,
+            0.14901960784313725
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/back",
+      "className": "Part",
+      "name": "Dinding Belakang",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              7,
+              -8
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            64,
+            14,
+            0.6
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.0784313725490196,
+            0.09019607843137255,
+            0.12941176470588237
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/spawn",
+      "className": "SpawnLocation",
+      "name": "SpawnLocation",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0.5,
+              9
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            1,
+            6
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.35294117647058826,
+            0.39215686274509803
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/weld-a",
+      "className": "Part",
+      "name": "WeldA",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -27,
+              5,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.5490196078431373,
+            0
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/weld-b",
+      "className": "Part",
+      "name": "WeldB",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -27,
+              7.2,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.803921568627451,
+            0.18823529411764706
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/weld",
+      "className": "WeldConstraint",
+      "name": "Weld",
+      "parentId": "game/workspace",
+      "properties": {
+        "Enabled": true,
+        "Part0": {
+          "$type": "Ref",
+          "value": "game/workspace/weld-a"
+        },
+        "Part1": {
+          "$type": "Ref",
+          "value": "game/workspace/weld-b"
+        }
+      }
+    },
+    {
+      "id": "game/workspace/hinge-base",
+      "className": "Part",
+      "name": "HingeBase",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -21,
+              6,
+              -2
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.35294117647058826,
+            0.39215686274509803
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/hinge-arm",
+      "className": "Part",
+      "name": "HingeArm",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -21,
+              8,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            4,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.8235294117647058,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/hinge-base/att",
+      "className": "Attachment",
+      "name": "HingeAtt0",
+      "parentId": "game/workspace/hinge-base",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              2
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/hinge-arm/att",
+      "className": "Attachment",
+      "name": "HingeAtt1",
+      "parentId": "game/workspace/hinge-arm",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              -2,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/hinge",
+      "className": "HingeConstraint",
+      "name": "HingeServo",
+      "parentId": "game/workspace",
+      "properties": {
+        "Enabled": true,
+        "Visible": false,
+        "Attachment0": {
+          "$type": "Ref",
+          "value": "game/workspace/hinge-base/att"
+        },
+        "Attachment1": {
+          "$type": "Ref",
+          "value": "game/workspace/hinge-arm/att"
+        },
+        "ActuatorType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "ActuatorType",
+            "name": "Servo"
+          }
+        },
+        "AngularSpeed": 2,
+        "ServoMaxTorque": 100000,
+        "TargetAngle": 60,
+        "AngularResponsiveness": 45,
+        "LimitsEnabled": true,
+        "LowerAngle": -90,
+        "UpperAngle": 90,
+        "Radius": 0.15
+      }
+    },
+    {
+      "id": "game/workspace/spring-anchor",
+      "className": "Part",
+      "name": "SpringAnchor",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -15,
+              10,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.35294117647058826,
+            0.39215686274509803
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/spring-mass",
+      "className": "Part",
+      "name": "SpringMass",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -15,
+              6,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.7843137254901961,
+            0.5490196078431373
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/spring-anchor/att",
+      "className": "Attachment",
+      "name": "SpringAtt0",
+      "parentId": "game/workspace/spring-anchor",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/spring-mass/att",
+      "className": "Attachment",
+      "name": "SpringAtt1",
+      "parentId": "game/workspace/spring-mass",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/spring",
+      "className": "SpringConstraint",
+      "name": "Spring",
+      "parentId": "game/workspace",
+      "properties": {
+        "Enabled": true,
+        "Visible": false,
+        "Attachment0": {
+          "$type": "Ref",
+          "value": "game/workspace/spring-anchor/att"
+        },
+        "Attachment1": {
+          "$type": "Ref",
+          "value": "game/workspace/spring-mass/att"
+        },
+        "FreeLength": 2,
+        "Stiffness": 800,
+        "Damping": 40,
+        "Coils": 6,
+        "Radius": 0.4,
+        "Thickness": 0.1
+      }
+    },
+    {
+      "id": "game/workspace/rope-anchor",
+      "className": "Part",
+      "name": "RopeAnchor",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -9,
+              10,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.35294117647058826,
+            0.39215686274509803
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/rope-mass",
+      "className": "Part",
+      "name": "RopeMass",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -9,
+              7,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.35294117647058826,
+            0.35294117647058826
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/rope-anchor/att",
+      "className": "Attachment",
+      "name": "RopeAtt0",
+      "parentId": "game/workspace/rope-anchor",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/rope-mass/att",
+      "className": "Attachment",
+      "name": "RopeAtt1",
+      "parentId": "game/workspace/rope-mass",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/rope",
+      "className": "RopeConstraint",
+      "name": "Rope",
+      "parentId": "game/workspace",
+      "properties": {
+        "Enabled": true,
+        "Visible": false,
+        "Attachment0": {
+          "$type": "Ref",
+          "value": "game/workspace/rope-anchor/att"
+        },
+        "Attachment1": {
+          "$type": "Ref",
+          "value": "game/workspace/rope-mass/att"
+        },
+        "Length": 5,
+        "Thickness": 0.1
+      }
+    },
+    {
+      "id": "game/workspace/rod-anchor",
+      "className": "Part",
+      "name": "RodAnchor",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -3,
+              10,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.35294117647058826,
+            0.39215686274509803
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/rod-mass",
+      "className": "Part",
+      "name": "RodMass",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -1,
+              6.5,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.7058823529411765,
+            0.47058823529411764,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/rod-anchor/att",
+      "className": "Attachment",
+      "name": "RodAtt0",
+      "parentId": "game/workspace/rod-anchor",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/rod-mass/att",
+      "className": "Attachment",
+      "name": "RodAtt1",
+      "parentId": "game/workspace/rod-mass",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/rod",
+      "className": "RodConstraint",
+      "name": "Rod",
+      "parentId": "game/workspace",
+      "properties": {
+        "Enabled": true,
+        "Visible": false,
+        "Attachment0": {
+          "$type": "Ref",
+          "value": "game/workspace/rod-anchor/att"
+        },
+        "Attachment1": {
+          "$type": "Ref",
+          "value": "game/workspace/rod-mass/att"
+        },
+        "Length": 4.031128874149275,
+        "Thickness": 0.1
+      }
+    },
+    {
+      "id": "game/workspace/ball-anchor",
+      "className": "Part",
+      "name": "BallAnchor",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              3,
+              10,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.35294117647058826,
+            0.39215686274509803
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/ball-mass",
+      "className": "Part",
+      "name": "BallMass",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              5,
+              7,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.6274509803921569,
+            0.7843137254901961
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/ball-anchor/att",
+      "className": "Attachment",
+      "name": "BallAtt0",
+      "parentId": "game/workspace/ball-anchor",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/ball-mass/att",
+      "className": "Attachment",
+      "name": "BallAtt1",
+      "parentId": "game/workspace/ball-mass",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -2,
+              3,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/ballsocket",
+      "className": "BallSocketConstraint",
+      "name": "BallSocket",
+      "parentId": "game/workspace",
+      "properties": {
+        "Enabled": true,
+        "Visible": false,
+        "Attachment0": {
+          "$type": "Ref",
+          "value": "game/workspace/ball-anchor/att"
+        },
+        "Attachment1": {
+          "$type": "Ref",
+          "value": "game/workspace/ball-mass/att"
+        },
+        "Radius": 0.15
+      }
+    },
+    {
+      "id": "game/workspace/prism-base",
+      "className": "Part",
+      "name": "PrismaticBase",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              9,
+              6,
+              -2
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.35294117647058826,
+            0.39215686274509803
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/prism-slider",
+      "className": "Part",
+      "name": "PrismaticSlider",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              9,
+              6,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.3137254901960784,
+            0.8627450980392157,
+            0.47058823529411764
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/prism-base/att",
+      "className": "Attachment",
+      "name": "PrismAtt0",
+      "parentId": "game/workspace/prism-base",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              2
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/prism-slider/att",
+      "className": "Attachment",
+      "name": "PrismAtt1",
+      "parentId": "game/workspace/prism-slider",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/prismatic",
+      "className": "PrismaticConstraint",
+      "name": "PrismaticServo",
+      "parentId": "game/workspace",
+      "properties": {
+        "Enabled": true,
+        "Visible": false,
+        "Attachment0": {
+          "$type": "Ref",
+          "value": "game/workspace/prism-base/att"
+        },
+        "Attachment1": {
+          "$type": "Ref",
+          "value": "game/workspace/prism-slider/att"
+        },
+        "ActuatorType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "ActuatorType",
+            "name": "Servo"
+          }
+        },
+        "Speed": 5,
+        "ServoMaxForce": 100000,
+        "TargetPosition": 4,
+        "LimitsEnabled": true,
+        "LowerLimit": -1,
+        "UpperLimit": 6,
+        "Size": 0.15
+      }
+    },
+    {
+      "id": "game/workspace/cyl-base",
+      "className": "Part",
+      "name": "CylindricalBase",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              16,
+              6,
+              -2
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.35294117647058826,
+            0.39215686274509803
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/cyl-slider",
+      "className": "Part",
+      "name": "CylindricalSlider",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              16,
+              6,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            3,
+            1.5,
+            1.5
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.8627450980392157,
+            0.3137254901960784
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/cyl-base/att",
+      "className": "Attachment",
+      "name": "CylAtt0",
+      "parentId": "game/workspace/cyl-base",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              2
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/cyl-slider/att",
+      "className": "Attachment",
+      "name": "CylAtt1",
+      "parentId": "game/workspace/cyl-slider",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/cylindrical",
+      "className": "CylindricalConstraint",
+      "name": "CylindricalServo",
+      "parentId": "game/workspace",
+      "properties": {
+        "Enabled": true,
+        "Visible": false,
+        "Attachment0": {
+          "$type": "Ref",
+          "value": "game/workspace/cyl-base/att"
+        },
+        "Attachment1": {
+          "$type": "Ref",
+          "value": "game/workspace/cyl-slider/att"
+        },
+        "ActuatorType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "ActuatorType",
+            "name": "Servo"
+          }
+        },
+        "AngularActuatorType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "ActuatorType",
+            "name": "Servo"
+          }
+        },
+        "Speed": 4,
+        "ServoMaxForce": 100000,
+        "TargetPosition": 3,
+        "AngularSpeed": 3,
+        "ServoMaxTorque": 100000,
+        "TargetAngle": 90,
+        "AngularResponsiveness": 45,
+        "LimitsEnabled": true,
+        "LowerLimit": -1,
+        "UpperLimit": 5,
+        "AngularLimitsEnabled": true,
+        "LowerAngle": -180,
+        "UpperAngle": 180,
+        "Size": 0.15
+      }
+    },
+    {
+      "id": "game/workspace/torque-part",
+      "className": "Part",
+      "name": "TorquePart",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              23,
+              8,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.47058823529411764,
+            0.7058823529411765,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/torque-part/att",
+      "className": "Attachment",
+      "name": "TorqueAtt0",
+      "parentId": "game/workspace/torque-part",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/torque",
+      "className": "Torque",
+      "name": "TorqueZ",
+      "parentId": "game/workspace",
+      "properties": {
+        "Enabled": true,
+        "Visible": false,
+        "Attachment0": {
+          "$type": "Ref",
+          "value": "game/workspace/torque-part/att"
+        },
+        "Attachment1": {
+          "$type": "Ref",
+          "value": null
+        },
+        "RelativeTo": {
+          "$type": "Enum",
+          "value": {
+            "enum": "ActuatorRelativeTo",
+            "name": "World"
+          }
+        },
+        "Torque": {
+          "$type": "Vector3",
+          "value": [
+            0,
+            0,
+            250
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/workspace/free-fall",
+      "className": "Part",
+      "name": "FreeFall",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              28,
+              8,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.7843137254901961,
+            0.7843137254901961,
+            0.8235294117647058
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/sss/report",
+      "className": "Script",
+      "name": "ReportConstraints",
+      "parentId": "game/sss"
+    }
+  ],
+  "scripts": [
+    {
+      "instanceId": "game/sss/report",
+      "runContext": "server",
+      "source": "\nlocal workspace = game:GetService(\"Workspace\")\nlocal hinge = workspace:WaitForChild(\"HingeServo\")\nlocal spring = workspace:WaitForChild(\"Spring\")\nlocal prismatic = workspace:WaitForChild(\"PrismaticServo\")\nprint(\"constraints-fixture\", hinge.ClassName, spring.ClassName,\n  prismatic.ClassName)\n"
+    }
+  ],
+  "assets": [],
+  "warnings": []
+}

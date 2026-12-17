@@ -7,6 +7,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Constraint physics lokal (slice16, ADR-0053): solver
+  rigid-body deterministik fixed-step 1/60 (2 substep, XPBD-ish)
+  untuk WeldConstraint, HingeConstraint, SpringConstraint,
+  RopeConstraint, RodConstraint, BallSocketConstraint,
+  PrismaticConstraint, CylindricalConstraint, dan Torque
+  (motor/servo/limit/restitusi/winch/twist/RelativeTo subset
+  authored), gravitasi + kontak AABB + FallenPartsDestroyHeight,
+  cap 512 body dinamis/1024 constraint, lifecycle dirty
+  late-ref/reparent/destroy, capture advance tepat 1 detik,
+  datamodel Luau kelas Constraint + enum ActuatorType/
+  ActuatorRelativeTo + AssemblyLinearVelocity/AngularVelocity
+  alias Velocity/RotVelocity + Mass/AssemblyMass/
+  AssemblyRootPart/Current* read-only, exporter allowlist
+  sembilan kelas, Studio create sembilan kelas, dan save-back
+  Rojo (Weld/Motor6D tetap cut-list; refleksi Lune
+  MaxFrictionTorque/Weld Enabled/Attachment.Position memberi
+  warning jujur). Bukti: 13 tes baru termasuk end-to-end Luau,
+  benchmark solver CPU, dan round-trip Rojo+Lune, exporter
+  Lune kasus K, `npm run proof:constraints-physics` 7/7
+  assertion (SwiftShader median 2,4 FPS, bukan GPU asli),
+  full suite 47 file / 953 tes PASS.
 - Animation + Animator keyframe lokal (slice15, ADR-0052):
   registry animasi untuk Animation/Animator/AnimationTrack/
   KeyframeSequence authored/runtime (klip manifest JSON lokal

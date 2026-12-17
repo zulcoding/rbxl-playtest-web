@@ -151,7 +151,16 @@ local CLASS_PARENT = {
 	PointLight = "Instance",
 	SpotLight = "Instance",
 	SurfaceLight = "Instance",
-	WeldConstraint = "Instance",
+	Constraint = "Instance",
+	WeldConstraint = "Constraint",
+	HingeConstraint = "Constraint",
+	SpringConstraint = "Constraint",
+	RopeConstraint = "Constraint",
+	RodConstraint = "Constraint",
+	BallSocketConstraint = "Constraint",
+	PrismaticConstraint = "Constraint",
+	CylindricalConstraint = "Constraint",
+	Torque = "Constraint",
 	Weld = "Instance",
 	Motor6D = "Instance",
 	Team = "Instance",
@@ -226,7 +235,10 @@ for _, name in {
 	"UISizeConstraint", "UITextSizeConstraint", "Sound", "SoundGroup",
 	"Animation", "Animator", "AnimationController", "KeyframeSequence",
 	"Keyframe", "Pose", "KeyframeMarker", "PointLight",
-	"SpotLight", "SurfaceLight", "WeldConstraint", "Weld", "Motor6D",
+	"SpotLight", "SurfaceLight", "WeldConstraint", "HingeConstraint",
+	"SpringConstraint", "RopeConstraint",
+	"RodConstraint", "BallSocketConstraint", "PrismaticConstraint",
+	"CylindricalConstraint", "Torque", "Weld", "Motor6D",
 	"Team", "Sky", "Atmosphere", "ColorCorrectionEffect",
 	"BloomEffect", "BlurEffect", "DepthOfFieldEffect", "SunRaysEffect",
 } do
@@ -356,6 +368,10 @@ local ENUM_SUBSET = {
 	PoseEasingStyle = { Linear = 0, Constant = 1, Elastic = 2,
 		Cubic = 3, Bounce = 4, CubicV2 = 5 },
 	PoseEasingDirection = { In = 0, Out = 1, InOut = 2 },
+	-- Enum constraint (ADR-0053; nilai terverifikasi Lune).
+	ActuatorType = { None = 0, Motor = 1, Servo = 2 },
+	ActuatorRelativeTo = { Attachment0 = 0, Attachment1 = 1,
+		World = 2 },
 	HumanoidStateType = { FallingDown = 0, Ragdoll = 1, GettingUp = 2,
 		Jumping = 3, Swimming = 4, Freefall = 5, Flying = 6, Landed = 7,
 		Running = 8, RunningNoPhysics = 10, StrafingNoPhysics = 11,
@@ -984,6 +1000,17 @@ local PROPERTY_SCHEMA = {
 		CanQuery = P("boolean", true),
 		CastShadow = P("boolean", true),
 		Massless = P("boolean", false),
+		-- Fisika constraint (ADR-0053): velocity writable,
+		-- Mass/AssemblyMass/AssemblyRootPart diisi host solver.
+		AssemblyLinearVelocity = P("Vector3", TV("Vector3", { 0, 0, 0 })),
+		AssemblyAngularVelocity = P("Vector3", TV("Vector3", { 0, 0, 0 })),
+		Velocity = P("Vector3", TV("Vector3", { 0, 0, 0 })),
+		RotVelocity = P("Vector3", TV("Vector3", { 0, 0, 0 })),
+		Mass = P("number", 0),
+		AssemblyMass = P("number", 0),
+		AssemblyRootPart = P("Ref", nil),
+		RootPriority = P("number", 0),
+		CollisionGroup = P("string", "Default"),
 		Locked = P("boolean", false),
 		CustomPhysicalProperties = P("any", nil),
 	},
@@ -1077,6 +1104,7 @@ local PROPERTY_SCHEMA = {
 	Attachment = {
 		Position = P("Vector3", TV("Vector3", { 0, 0, 0 })),
 		CFrame = P("CFrame", IDENTITY_CFRAME),
+		Orientation = P("Vector3", TV("Vector3", { 0, 0, 0 })),
 		Visible = P("boolean", false),
 	},
 	Shirt = { ShirtTemplate = P("string", "") },
@@ -1389,10 +1417,133 @@ local PROPERTY_SCHEMA = {
 		Angle = P("number", 90),
 		Face = P("Enum", TV("Enum", { enum = "NormalId", name = "Front" })),
 	},
-	WeldConstraint = {
+	-- Constraint physics (ADR-0053): default terverifikasi Lune
+	-- Instance.new. CurrentAngle/CurrentPosition/CurrentLength
+	-- read-only untuk script, diisi host solver. Cap inf Roblox
+	-- (MaxForce/MotorMaxAcceleration) disimpan 1e12 karena JSON
+	-- bundle/dirty tidak membawa inf.
+	Constraint = {
 		Enabled = P("boolean", true),
+	},
+	WeldConstraint = {
 		Part0 = P("Ref", nil),
 		Part1 = P("Ref", nil),
+	},
+	HingeConstraint = {
+		Visible = P("boolean", false),
+		Color = P("BrickColor", TV("BrickColor", 24)),
+		Attachment0 = P("Ref", nil), Attachment1 = P("Ref", nil),
+		ActuatorType = P("Enum", TV("Enum", { enum = "ActuatorType", name = "None" })),
+		AngularSpeed = P("number", 0),
+		AngularVelocity = P("number", 0),
+		LimitsEnabled = P("boolean", false),
+		LowerAngle = P("number", -45), UpperAngle = P("number", 45),
+		MotorMaxTorque = P("number", 0),
+		MotorMaxAcceleration = P("number", 500000),
+		Restitution = P("number", 0),
+		ServoMaxTorque = P("number", 0),
+		TargetAngle = P("number", 0),
+		AngularResponsiveness = P("number", 45),
+		Radius = P("number", 0.15),
+		CurrentAngle = P("number", 0),
+	},
+	SpringConstraint = {
+		Visible = P("boolean", false),
+		Color = P("BrickColor", TV("BrickColor", 24)),
+		Attachment0 = P("Ref", nil), Attachment1 = P("Ref", nil),
+		Coils = P("number", 3), Damping = P("number", 0),
+		FreeLength = P("number", 1),
+		LimitsEnabled = P("boolean", false),
+		MaxForce = P("number", 1e12), MaxLength = P("number", 5),
+		MinLength = P("number", 0), Radius = P("number", 0.4),
+		Stiffness = P("number", 0), Thickness = P("number", 0.1),
+		CurrentLength = P("number", 0),
+	},
+	RopeConstraint = {
+		Visible = P("boolean", false),
+		Color = P("BrickColor", TV("BrickColor", 24)),
+		Attachment0 = P("Ref", nil), Attachment1 = P("Ref", nil),
+		Length = P("number", 5), Restitution = P("number", 0),
+		Thickness = P("number", 0.1),
+		WinchEnabled = P("boolean", false),
+		WinchForce = P("number", 10000),
+		WinchResponsiveness = P("number", 45),
+		WinchSpeed = P("number", 2), WinchTarget = P("number", 5),
+		CurrentLength = P("number", 0),
+	},
+	RodConstraint = {
+		Visible = P("boolean", false),
+		Color = P("BrickColor", TV("BrickColor", 24)),
+		Attachment0 = P("Ref", nil), Attachment1 = P("Ref", nil),
+		Length = P("number", 5),
+		LimitAngle0 = P("number", 90),
+		LimitAngle1 = P("number", 90),
+		LimitsEnabled = P("boolean", false),
+		Thickness = P("number", 0.1),
+		CurrentLength = P("number", 0),
+	},
+	BallSocketConstraint = {
+		Visible = P("boolean", false),
+		Color = P("BrickColor", TV("BrickColor", 24)),
+		Attachment0 = P("Ref", nil), Attachment1 = P("Ref", nil),
+		LimitsEnabled = P("boolean", false),
+		MaxFrictionTorque = P("number", 0),
+		Radius = P("number", 0.15), Restitution = P("number", 0),
+		TwistLimitsEnabled = P("boolean", false),
+		UpperAngle = P("number", 45),
+		TwistLowerAngle = P("number", -45),
+		TwistUpperAngle = P("number", 45),
+		CurrentAngle = P("number", 0),
+	},
+	PrismaticConstraint = {
+		Visible = P("boolean", false),
+		Color = P("BrickColor", TV("BrickColor", 24)),
+		Attachment0 = P("Ref", nil), Attachment1 = P("Ref", nil),
+		ActuatorType = P("Enum", TV("Enum", { enum = "ActuatorType", name = "None" })),
+		LimitsEnabled = P("boolean", false),
+		LowerLimit = P("number", 0), UpperLimit = P("number", 5),
+		MotorMaxForce = P("number", 0),
+		MotorMaxAcceleration = P("number", 1e12),
+		Restitution = P("number", 0),
+		ServoMaxForce = P("number", 0), Size = P("number", 0.15),
+		Speed = P("number", 0), TargetPosition = P("number", 0),
+		Velocity = P("number", 0),
+		CurrentPosition = P("number", 0),
+	},
+	CylindricalConstraint = {
+		Visible = P("boolean", false),
+		Color = P("BrickColor", TV("BrickColor", 24)),
+		Attachment0 = P("Ref", nil), Attachment1 = P("Ref", nil),
+		ActuatorType = P("Enum", TV("Enum", { enum = "ActuatorType", name = "None" })),
+		AngularActuatorType = P("Enum", TV("Enum", { enum = "ActuatorType", name = "None" })),
+		AngularLimitsEnabled = P("boolean", false),
+		AngularRestitution = P("number", 0),
+		AngularSpeed = P("number", 0),
+		AngularVelocity = P("number", 0),
+		InclinationAngle = P("number", 0),
+		LimitsEnabled = P("boolean", false),
+		LowerAngle = P("number", -45), LowerLimit = P("number", 0),
+		MotorMaxAngularAcceleration = P("number", 500000),
+		MotorMaxForce = P("number", 0),
+		MotorMaxTorque = P("number", 0),
+		MotorMaxAcceleration = P("number", 1e12),
+		Restitution = P("number", 0),
+		ServoMaxForce = P("number", 0),
+		ServoMaxTorque = P("number", 0), Size = P("number", 0.15),
+		Speed = P("number", 0), TargetAngle = P("number", 0),
+		TargetPosition = P("number", 0),
+		UpperAngle = P("number", 45), UpperLimit = P("number", 5),
+		Velocity = P("number", 0),
+		AngularResponsiveness = P("number", 45),
+		CurrentAngle = P("number", 0),
+		CurrentPosition = P("number", 0),
+	},
+	Torque = {
+		Visible = P("boolean", false),
+		Color = P("BrickColor", TV("BrickColor", 24)),
+		Attachment0 = P("Ref", nil), Attachment1 = P("Ref", nil),
+		RelativeTo = P("Enum", TV("Enum", { enum = "ActuatorRelativeTo", name = "Attachment0" })),
+		Torque = P("Vector3", TV("Vector3", { 0, 0, 0 })),
 	},
 	Weld = {
 		Part0 = P("Ref", nil),
@@ -2107,6 +2258,31 @@ local DIRTY_KEYS = {
 	AuthoredHipHeight = true, Time = true, Weight = true,
 	EasingStyle = true, EasingDirection = true, Value = true,
 	LoadAnimation = true, AdjustSpeed = true, AdjustWeight = true,
+	-- Constraint physics (ADR-0053).
+	Anchored = true, Massless = true,
+	AssemblyLinearVelocity = true, AssemblyAngularVelocity = true,
+	Velocity = true, RotVelocity = true, Gravity = true,
+	FallenPartsDestroyHeight = true,
+	Part0 = true, Part1 = true,
+	ActuatorType = true, AngularActuatorType = true,
+	AngularSpeed = true,
+	LimitsEnabled = true, AngularLimitsEnabled = true,
+	LowerAngle = true, UpperAngle = true, MotorMaxTorque = true,
+	MotorMaxAcceleration = true, MotorMaxAngularAcceleration = true,
+	MotorMaxForce = true, Restitution = true,
+	AngularRestitution = true, ServoMaxTorque = true,
+	ServoMaxForce = true, TargetAngle = true,
+	TargetPosition = true, AngularResponsiveness = true,
+	Radius = true, Visible = true, Coils = true, Damping = true,
+	FreeLength = true, MaxForce = true, MaxLength = true,
+	MinLength = true, Stiffness = true, Thickness = true,
+	Length = true, WinchEnabled = true, WinchForce = true,
+	WinchResponsiveness = true, WinchSpeed = true,
+	WinchTarget = true, LimitAngle0 = true, LimitAngle1 = true,
+	MaxFrictionTorque = true, TwistLimitsEnabled = true,
+	TwistLowerAngle = true, TwistUpperAngle = true,
+	LowerLimit = true, UpperLimit = true, InclinationAngle = true,
+	RelativeTo = true, Torque = true,
 }
 -- key opsional: Position/CFrame menandai positionChanged eksplisit
 -- pada entry ter-coalesce (Dot PR#8 B1) — mutasi visual saja
@@ -2218,6 +2394,12 @@ local function markDirty(record, key)
 		or record.className == "KeyframeMarker" then
 		-- Animasi hidup host (ADR-0052).
 		if key ~= nil and not DIRTY_KEYS[key] then return end
+	elseif isAClass(record.className, "Constraint") then
+		-- Constraint hidup host (ADR-0053).
+		if key ~= nil and not DIRTY_KEYS[key] then return end
+	elseif record.className == "Workspace"
+		and (key == "Gravity" or key == "FallenPartsDestroyHeight") then
+		-- Gravitasi solver hidup (ADR-0053).
 	elseif record.className == "Model" and key == "PrimaryPart" then
 		-- Jangkar lampu Model berubah.
 	else
@@ -2387,6 +2569,33 @@ local function setPropertyValue(record, key, value)
 			or key == "Speed" or key == "Animation")
 		and suppressDirty == 0 and not record._animMethod then
 		error(`AnimationTrack.{key} is read-only`, 3)
+	end
+	-- Constraint physics (ADR-0053): Current*/Mass turunan host
+	-- read-only untuk script; angka non-finite ditolak kecuali
+	-- cap inf yang sah (MaxForce/MotorMaxAcceleration).
+	if suppressDirty == 0 and (
+		(isAClass(record.className, "Constraint")
+			and (key == "CurrentAngle" or key == "CurrentPosition"
+				or key == "CurrentLength" or key == "AngularVelocity"
+				or (key == "Velocity"
+					and (record.className == "PrismaticConstraint"
+						or record.className == "CylindricalConstraint"))))
+		or (isAClass(record.className, "BasePart")
+			and (key == "Mass" or key == "AssemblyMass"
+				or key == "AssemblyRootPart"))) then
+		error(`{record.className}.{key} is read-only`, 3)
+	end
+	if type(value) == "number"
+		and (value ~= value or value == math.huge
+			or value == -math.huge)
+		and isAClass(record.className, "Constraint")
+		and key ~= "MaxForce" and key ~= "MotorMaxAcceleration" then
+		error(`{record.className}.{key}: angka harus finite`, 3)
+	end
+	if type(value) == "number" and value == math.huge
+		and isAClass(record.className, "Constraint")
+		and (key == "MaxForce" or key == "MotorMaxAcceleration") then
+		value = 1e12
 	end
 	local old = getPropertyValue(record, key)
 	-- Alias BodyColors (Dot PR75 P2 loop2): nilai kanonis
@@ -2572,6 +2781,20 @@ local function setPropertyValue(record, key, value)
 		record._animOps = record._animOps or {}
 		table.insert(record._animOps, "AdjustSpeed:" .. tostring(value))
 		markDirty(record, "AdjustSpeed")
+	end
+	-- Alias velocity BasePart (ADR-0053): Assembly* dan legacy
+	-- Velocity/RotVelocity satu nilai; penulis terakhir menang,
+	-- pasangan dikomit tanpa dirty ganda (key tertulis saja yang
+	-- masuk changed, host membaca snapshot Physics).
+	if isAClass(record.className, "BasePart") and suppressDirty == 0
+		and (key == "AssemblyLinearVelocity" or key == "Velocity"
+			or key == "AssemblyAngularVelocity"
+			or key == "RotVelocity") then
+		local pair = key == "AssemblyLinearVelocity" and "Velocity"
+			or key == "Velocity" and "AssemblyLinearVelocity"
+			or key == "AssemblyAngularVelocity" and "RotVelocity"
+			or "AssemblyAngularVelocity"
+		record.properties[pair] = value
 	end
 	if record.className == "Humanoid" and key == "Health" then
 		if value <= 0 and not record._diedFired then
@@ -5349,6 +5572,18 @@ makeProxy = function(record)
 				local cf = typedData[attachmentWorldCFrame(record)]
 				return makeTyped("Vector3",
 					{ x = cf.x, y = cf.y, z = cf.z })
+			elseif (key == "Axis" or key == "SecondaryAxis")
+				and record.className == "Attachment" then
+				-- Sumbu LOKAL attachment (ADR-0053): Axis = kolom X,
+				-- SecondaryAxis = kolom Y dari CFrame lokal, bukan
+				-- dunia (parent berotasi tidak mengubahnya).
+				local cf = typedData[getPropertyValue(record, "CFrame")]
+				if key == "Axis" then
+					return makeTyped("Vector3",
+						{ x = cf.r[1], y = cf.r[4], z = cf.r[7] })
+				end
+				return makeTyped("Vector3",
+					{ x = cf.r[2], y = cf.r[5], z = cf.r[8] })
 			elseif key == "ViewportSize"
 				and record.className == "Camera" then
 				return makeTyped("Vector2",
@@ -5440,6 +5675,48 @@ makeProxy = function(record)
 				and isAClass(record.className, "Model")
 				and record.className ~= "Workspace" then
 				pivotTo(record, value)
+			elseif (key == "Axis" or key == "SecondaryAxis")
+				and record.className == "Attachment" then
+				-- Tulis sumbu lokal: bangun basis ortonormal baru
+				-- yang memuat sumbu diminta, posisi CFrame tetap.
+				local v = typedData[value]
+				if v == nil then
+					error(`Attachment.{key} harus Vector3`, 2)
+				end
+				local len = math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
+				if len < 1e-9 or len == math.huge then
+					error(`Attachment.{key} harus finite non-nol`, 2)
+				end
+				local cf = typedData[getPropertyValue(record, "CFrame")]
+				local xAxis = { cf.r[1], cf.r[4], cf.r[7] }
+				local yAxis = { cf.r[2], cf.r[5], cf.r[8] }
+				local given = { v.x / len, v.y / len, v.z / len }
+				if key == "Axis" then xAxis = given else yAxis = given end
+				local function cross(a, b)
+					return { a[2] * b[3] - a[3] * b[2],
+						a[3] * b[1] - a[1] * b[3],
+						a[1] * b[2] - a[2] * b[1] }
+				end
+				local zAxis = cross(xAxis, yAxis)
+				local zLen = math.sqrt(zAxis[1] ^ 2 + zAxis[2] ^ 2
+					+ zAxis[3] ^ 2)
+				if zLen < 1e-9 then
+					-- Sumbu sejajar: pilih helper tegak lurus.
+					local helper = math.abs(xAxis[2]) < 0.9
+						and { 0, 1, 0 } or { 1, 0, 0 }
+					zAxis = cross(xAxis, helper)
+					zLen = math.sqrt(zAxis[1] ^ 2 + zAxis[2] ^ 2
+						+ zAxis[3] ^ 2)
+				end
+				zAxis = { zAxis[1] / zLen, zAxis[2] / zLen,
+					zAxis[3] / zLen }
+				yAxis = cross(zAxis, xAxis)
+				setPropertyValue(record, "CFrame", makeTyped("CFrame", {
+					x = cf.x, y = cf.y, z = cf.z,
+					r = { xAxis[1], yAxis[1], zAxis[1],
+						xAxis[2], yAxis[2], zAxis[2],
+						xAxis[3], yAxis[3], zAxis[3] },
+				}))
 			elseif (key == "AbsoluteSize" or key == "AbsolutePosition"
 				or key == "WorldPosition" or key == "WorldCFrame") then
 				error(`{record.className}.{key} is read-only`, 2)
@@ -7342,6 +7619,85 @@ local function drainDirtyJson()
 		end
 		return fx
 	end
+	local function encodeConstraintProps(record)
+		-- Snapshot datar constraint (ADR-0053); host merge hanya
+		-- field yang key Luau-nya ada di `changed` (ref nil =
+		-- field absen). Di dalam drain: batas local chunk.
+		local pairsList = {
+			{ "Enabled", "enabled" }, { "Part0", "part0Id" },
+			{ "Part1", "part1Id" },
+			{ "Attachment0", "attachment0Id" },
+			{ "Attachment1", "attachment1Id" },
+			{ "ActuatorType", "actuatorType" },
+			{ "AngularActuatorType", "angularActuatorType" },
+			{ "AngularSpeed", "angularSpeed" },
+			{ "LimitsEnabled", "limitsEnabled" },
+			{ "AngularLimitsEnabled", "angularLimitsEnabled" },
+			{ "LowerAngle", "lowerAngle" },
+			{ "UpperAngle", "upperAngle" },
+			{ "MotorMaxTorque", "motorMaxTorque" },
+			{ "MotorMaxAcceleration", "motorMaxAcceleration" },
+			{ "MotorMaxAngularAcceleration",
+				"motorMaxAngularAcceleration" },
+			{ "MotorMaxForce", "motorMaxForce" },
+			{ "Restitution", "restitution" },
+			{ "AngularRestitution", "angularRestitution" },
+			{ "ServoMaxTorque", "servoMaxTorque" },
+			{ "ServoMaxForce", "servoMaxForce" },
+			{ "TargetAngle", "targetAngle" },
+			{ "TargetPosition", "targetPosition" },
+			{ "AngularResponsiveness", "angularResponsiveness" },
+			{ "Radius", "radius" }, { "Visible", "visible" },
+			{ "Coils", "coils" }, { "Damping", "damping" },
+			{ "FreeLength", "freeLength" },
+			{ "MaxForce", "maxForce" },
+			{ "MaxLength", "maxLength" },
+			{ "MinLength", "minLength" },
+			{ "Stiffness", "stiffness" },
+			{ "Thickness", "thickness" }, { "Length", "length" },
+			{ "WinchEnabled", "winchEnabled" },
+			{ "WinchForce", "winchForce" },
+			{ "WinchResponsiveness", "winchResponsiveness" },
+			{ "WinchSpeed", "winchSpeed" },
+			{ "WinchTarget", "winchTarget" },
+			{ "LimitAngle0", "limitAngle0" },
+			{ "LimitAngle1", "limitAngle1" },
+			{ "MaxFrictionTorque", "maxFrictionTorque" },
+			{ "TwistLimitsEnabled", "twistLimitsEnabled" },
+			{ "TwistLowerAngle", "twistLowerAngle" },
+			{ "TwistUpperAngle", "twistUpperAngle" },
+			{ "LowerLimit", "lowerLimit" },
+			{ "UpperLimit", "upperLimit" },
+			{ "Size", "size" }, { "Speed", "speed" },
+			{ "InclinationAngle", "inclinationAngle" },
+			{ "RelativeTo", "relativeTo" },
+			{ "Torque", "torque" },
+		}
+		local schema = schemaFor(record.className)
+		local out = {}
+		for _, pair in pairsList do
+			if schema[pair[1]] ~= nil then
+				local value = getPropertyValue(record, pair[1])
+				if pair[1] == "Part0" or pair[1] == "Part1"
+					or pair[1] == "Attachment0"
+					or pair[1] == "Attachment1" then
+					local target = type(value) == "table"
+						and proxyToRecord[value] or nil
+					if target ~= nil then out[pair[2]] = target.id end
+				elseif pair[1] == "ActuatorType"
+					or pair[1] == "AngularActuatorType"
+					or pair[1] == "RelativeTo" then
+					out[pair[2]] = typedData[value].name
+				elseif pair[1] == "Torque" then
+					local v = typedData[value]
+					out.torque = jsonArray({ v.x, v.y, v.z })
+				else
+					out[pair[2]] = value
+				end
+			end
+		end
+		return out
+	end
 	local entries = {}
 	for _, record in dirtyOrder do
 		local props = {}
@@ -7363,6 +7719,20 @@ local function drainDirtyJson()
 				props.CanTouch = getPropertyValue(record, "CanTouch")
 				props.CanQuery = getPropertyValue(record, "CanQuery")
 				props.CastShadow = getPropertyValue(record, "CastShadow")
+				-- Fisika host (ADR-0053): snapshot authored;
+				-- host merge velocity hanya bila key velocity
+				-- ada di `changed` (readback solver tidak echo).
+				local vel = typedData[getPropertyValue(
+					record, "AssemblyLinearVelocity")]
+				local avel = typedData[getPropertyValue(
+					record, "AssemblyAngularVelocity")]
+				props.Physics = {
+					anchored = getPropertyValue(record, "Anchored"),
+					massless = getPropertyValue(record, "Massless"),
+					velocity = jsonArray({ vel.x, vel.y, vel.z }),
+					angularVelocity = jsonArray(
+						{ avel.x, avel.y, avel.z }),
+				}
 				props.Material = typedData[getPropertyValue(record, "Material")].name
 				if record.className == "MeshPart" then
 					props.Mesh = {
@@ -7591,6 +7961,14 @@ local function drainDirtyJson()
 					end
 				end
 				props.Animation = anim
+			elseif record.className == "Workspace" then
+				props.Physics = {
+					gravity = getPropertyValue(record, "Gravity"),
+					fallenPartsDestroyHeight = getPropertyValue(
+						record, "FallenPartsDestroyHeight"),
+				}
+			elseif isAClass(record.className, "Constraint") then
+				props.Constraint = encodeConstraintProps(record)
 			elseif record.className == "Model" then
 				-- PrimaryPart nil = field absen; host membacanya
 				-- bersama `changed` (PrimaryPart berubah + absen
@@ -8552,6 +8930,86 @@ return function(action, ...)
 			return false
 		end
 		return animationApi.hostEvent(record, payload)
+	elseif action == "setPhysicsState" then
+		-- Readback solver host (ADR-0053) tanpa dirty echo:
+		-- CFrame/velocity/Mass/Current* mengikuti solver;
+		-- fallen menghancurkan record (dirty destroyed menyusul
+		-- ke scene/collider lewat drain berikutnya).
+		local payloadJson = ...
+		local payload = stripJsonMarkers(jsonDecode(payloadJson))
+		if type(payload) ~= "table" then return false end
+		suppressDirty += 1
+		local okAll = true
+		if type(payload.bodies) == "table" then
+			for _, body in payload.bodies do
+				local record = recordsById[body.id]
+				if record ~= nil and not record.destroyed
+					and isAClass(record.className, "BasePart") then
+					if body.fallen then
+						suppressDirty -= 1
+						destroyRecord(record, false)
+						suppressDirty += 1
+					else
+						if type(body.position) == "table"
+							and type(body.rotation) == "table" then
+							setPropertyValue(record, "CFrame",
+								makeCFrame(body.position[1],
+									body.position[2], body.position[3],
+									table.clone(body.rotation)))
+						end
+						if type(body.velocity) == "table" then
+							local v = makeTyped("Vector3", {
+								x = body.velocity[1],
+								y = body.velocity[2],
+								z = body.velocity[3] })
+							record.properties.AssemblyLinearVelocity = v
+							record.properties.Velocity = v
+						end
+						if type(body.angularVelocity) == "table" then
+							local v = makeTyped("Vector3", {
+								x = body.angularVelocity[1],
+								y = body.angularVelocity[2],
+								z = body.angularVelocity[3] })
+							record.properties.AssemblyAngularVelocity = v
+							record.properties.RotVelocity = v
+						end
+						if type(body.mass) == "number" then
+							record.properties.Mass = body.mass
+						end
+						if type(body.assemblyMass) == "number" then
+							record.properties.AssemblyMass =
+								body.assemblyMass
+						end
+						local root = body.assemblyRootId ~= nil
+							and recordsById[body.assemblyRootId] or nil
+						record.properties.AssemblyRootPart =
+							root ~= nil and root.proxy or nil
+					end
+				end
+			end
+		end
+		if type(payload.constraints) == "table" then
+			for _, item in payload.constraints do
+				local record = recordsById[item.id]
+				if record ~= nil and not record.destroyed
+					and isAClass(record.className, "Constraint") then
+					if type(item.currentAngle) == "number" then
+						record.properties.CurrentAngle =
+							item.currentAngle
+					end
+					if type(item.currentPosition) == "number" then
+						record.properties.CurrentPosition =
+							item.currentPosition
+					end
+					if type(item.currentLength) == "number" then
+						record.properties.CurrentLength =
+							item.currentLength
+					end
+				end
+			end
+		end
+		suppressDirty -= 1
+		return okAll
 	elseif action == "drainDirty" then
 		return drainDirtyJson()
 	elseif action == "setGuiViewport" then

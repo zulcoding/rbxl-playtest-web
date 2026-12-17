@@ -312,7 +312,7 @@ local ALWAYS = {
 }
 
 local ALLOWLIST: { [string]: { string } } = {
-	BasePart = { "CFrame", "Size", "Color", "Material", "Transparency", "Reflectance", "Anchored", "CanCollide", "CanQuery", "CanTouch", "CastShadow", "Massless" },
+	BasePart = { "CFrame", "Size", "Color", "Material", "Transparency", "Reflectance", "Anchored", "CanCollide", "CanQuery", "CanTouch", "CastShadow", "Massless", "Velocity", "RotVelocity" },
 	Part = { "Shape" },
 	SpawnLocation = { "Neutral", "Enabled", "Duration", "TeamColor", "AllowTeamChangeOnTouch" },
 	MeshPart = { "MeshId", "TextureID", "DoubleSided", "CollisionFidelity", "RenderFidelity" },
@@ -324,7 +324,7 @@ local ALLOWLIST: { [string]: { string } } = {
 	BodyColors = { "HeadColor", "HeadColor3", "TorsoColor", "TorsoColor3", "LeftArmColor", "LeftArmColor3", "RightArmColor", "RightArmColor3", "LeftLegColor", "LeftLegColor3", "RightLegColor", "RightLegColor3" },
 	Decal = { "Texture", "Transparency", "Color3", "Face", "ZIndex", "Rotation" },
 	Texture = { "Texture", "Transparency", "Color3", "Face", "ZIndex", "Rotation", "StudsPerTileU", "StudsPerTileV", "OffsetStudsU", "OffsetStudsV" },
-	Workspace = { "Gravity" },
+	Workspace = { "Gravity", "FallenPartsDestroyHeight" },
 	-- Properti air Terrain dibaca renderer (ADR-0018/0047);
 	-- SmoothGrid sendiri tidak masuk properties, didecode terpisah
 	-- menjadi terrainProxy (blob biner tidak cocok JSON bundle).
@@ -388,7 +388,21 @@ local ALLOWLIST: { [string]: { string } } = {
 	Trail = { "Enabled", "Attachment0", "Attachment1", "Lifetime", "MinLength", "MaxLength", "Texture", "TextureLength", "TextureMode", "Color", "Transparency", "WidthScale", "FaceCamera", "LightEmission", "LightInfluence", "Brightness" },
 	BillboardGui = { "Size", "StudsOffset", "MaxDistance", "AlwaysOnTop", "Enabled", "LightInfluence", "ZIndexBehavior", "Active", "Adornee" },
 	SurfaceGui = { "Face", "CanvasSize", "AlwaysOnTop", "Enabled", "LightInfluence", "PixelsPerStud", "MaxDistance", "ZIndexBehavior", "Active", "Adornee" },
+	-- Constraint physics lokal (ADR-0053): IsA Constraint
+	-- membawa Enabled/Visible; properti authored per kelas.
+	-- CurrentAngle/CurrentPosition/CurrentLength turunan solver
+	-- tidak diekspor. Cap inf (MaxForce/MotorMaxAcceleration)
+	-- di-omit encodeValue + host memakai cap 1e12.
+	Constraint = { "Enabled" },
 	WeldConstraint = { "Part0", "Part1" },
+	HingeConstraint = { "Visible", "Attachment0", "Attachment1", "ActuatorType", "AngularSpeed", "LimitsEnabled", "LowerAngle", "UpperAngle", "MotorMaxTorque", "MotorMaxAcceleration", "Restitution", "ServoMaxTorque", "TargetAngle", "AngularResponsiveness", "Radius" },
+	SpringConstraint = { "Visible", "Attachment0", "Attachment1", "Coils", "Damping", "FreeLength", "LimitsEnabled", "MaxForce", "MaxLength", "MinLength", "Radius", "Stiffness", "Thickness" },
+	RopeConstraint = { "Visible", "Attachment0", "Attachment1", "Length", "Restitution", "Thickness", "WinchEnabled", "WinchForce", "WinchResponsiveness", "WinchSpeed", "WinchTarget" },
+	RodConstraint = { "Visible", "Attachment0", "Attachment1", "Length", "LimitAngle0", "LimitAngle1", "LimitsEnabled", "Thickness" },
+	BallSocketConstraint = { "Visible", "Attachment0", "Attachment1", "LimitsEnabled", "MaxFrictionTorque", "Radius", "Restitution", "TwistLimitsEnabled", "UpperAngle", "TwistLowerAngle", "TwistUpperAngle" },
+	PrismaticConstraint = { "Visible", "Attachment0", "Attachment1", "ActuatorType", "LimitsEnabled", "LowerLimit", "UpperLimit", "MotorMaxForce", "MotorMaxAcceleration", "Restitution", "ServoMaxForce", "Size", "Speed", "TargetPosition" },
+	CylindricalConstraint = { "Visible", "Attachment0", "Attachment1", "ActuatorType", "AngularActuatorType", "AngularLimitsEnabled", "AngularRestitution", "AngularSpeed", "InclinationAngle", "LimitsEnabled", "LowerAngle", "LowerLimit", "MotorMaxAngularAcceleration", "MotorMaxForce", "MotorMaxTorque", "MotorMaxAcceleration", "Restitution", "ServoMaxForce", "ServoMaxTorque", "Size", "Speed", "TargetAngle", "TargetPosition", "UpperAngle", "UpperLimit", "AngularResponsiveness" },
+	Torque = { "Visible", "Attachment0", "Attachment1", "RelativeTo", "Torque" },
 	Weld = { "Part0", "Part1", "C0", "C1", "Enabled" },
 	Motor6D = { "Part0", "Part1", "C0", "C1" },
 	-- Value objects (ObjectValue.Value is the Ref case)
@@ -419,7 +433,11 @@ local KNOWN_CLASSES = {
 	-- GUI containers handled via GuiObject allowlist:
 	Frame = true, ScrollingFrame = true, CanvasGroup = true,
 	-- cut-list classes get their own warning below, not unknown-class:
-	WeldConstraint = true, Weld = true, Motor6D = true, Terrain = true,
+	WeldConstraint = true, HingeConstraint = true,
+	SpringConstraint = true, RopeConstraint = true,
+	RodConstraint = true, BallSocketConstraint = true,
+	PrismaticConstraint = true, CylindricalConstraint = true,
+	Torque = true, Weld = true, Motor6D = true, Terrain = true,
 	ParticleEmitter = true, Beam = true, Trail = true, Fire = true,
 	Smoke = true, Sparkles = true, Atmosphere = true, Sky = true,
 	ColorCorrectionEffect = true, BloomEffect = true, BlurEffect = true,
@@ -434,10 +452,10 @@ local KNOWN_CLASSES = {
 -- v1 anti-emulator cut list (PRD §3): instance still exported (with
 -- allowlisted props/refs) but flagged so the gap is never silent.
 local CUT_LIST = {
-	WeldConstraint = "constraint physics is cut in v1; refs exported, weld not simulated",
 	Weld = "constraint physics is cut in v1; refs exported, weld not simulated",
 	Motor6D = "constraint/animation joints are cut in v1; refs exported, joint not simulated",
-	HingeConstraint = "constraint physics is cut in v1",
+	-- WeldConstraint/Hinge/Spring/Rope/Rod/BallSocket/Prismatic/
+	-- Cylindrical/Torque disimulasikan lokal sejak ADR-0053.
 	-- Terrain tidak lagi cut (ADR-0047): voxel SmoothGrid didecode
 	-- jadi terrainProxy heightfield + air di bawah; aproksimasinya
 	-- di-warning per Terrain, bukan diam-diam.
@@ -642,6 +660,13 @@ for _, entry in ordered do
 		end
 		if ASSET_PROPS[prop] and typeof(value) == "string" then
 			registerAsset(value, ASSET_PROPS[prop], id, prop)
+		end
+		-- Cap inf constraint (ADR-0053) adalah default sah:
+		-- omit diam-diam, host memakai cap 1e12. Nilai finite
+		-- tetap diekspor normal di bawah.
+		if (prop == "MaxForce" or prop == "MotorMaxAcceleration")
+			and typeof(value) == "number" and value == math.huge then
+			continue
 		end
 		local encoded, omit = encodeValue(value, id, "property " .. prop)
 		if omit then

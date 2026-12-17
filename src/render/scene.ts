@@ -34,6 +34,9 @@ import {
 import {
   LocalAnimations, type AnimationBucket, type LoadAnimationClip,
 } from '../animation/animation';
+import {
+  CONSTRAINT_CLASSES, ConstraintPhysics,
+} from '../physics/constraints';
 import { setClothingBodyColor } from '../character/clothing';
 import { localImagePaths, surfaceFaceAxes } from './worldGui';
 import { attachMaterialTiling, materialTiling, refreshMeshTiling, TILING_FACE_ATTRIBUTE, TILING_MODE, tilingModeForShape, tilingUvScale, type TilingMode } from './tiling';
@@ -96,6 +99,10 @@ export interface RenderReport {
   localSoundsLoaded: number;
   /** Animation lokal yang klip JSON-nya selesai dimuat (ADR-0052). */
   localAnimationsLoaded: number;
+  /** Constraint physics aktif di solver lokal (ADR-0053). */
+  localConstraintsActive: number;
+  /** Body dinamis solver lokal (ADR-0053). */
+  dynamicBodies: number;
   /** Triangles of loaded local meshes (V3 budget accounting). */
   localMeshTriangles: number;
   warnings: BundleWarning[];
@@ -723,9 +730,13 @@ const NON_RENDERED_KNOWN = new Set([
   'ParticleEmitter', 'Beam', 'Trail',
   'Animator', 'AnimationController', 'AnimationTrack',
   'KeyframeSequence', 'Keyframe', 'Pose', 'KeyframeMarker',
+  'Constraint', 'WeldConstraint', 'HingeConstraint',
+  'SpringConstraint', 'RopeConstraint', 'RodConstraint',
+  'BallSocketConstraint', 'PrismaticConstraint',
+  'CylindricalConstraint', 'Torque',
 ]);
 const CUT_LIST_NON_RENDERED = new Set([
-  'WeldConstraint', 'Weld', 'Motor6D', 'HingeConstraint',
+  'Weld', 'Motor6D',
   'Fire', 'Smoke', 'Sparkles',
 ]);
 
@@ -2241,7 +2252,8 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     rendered: 0, fallback: 0, nonRendered: 0,
     byClass: {}, materialsUsed: [], shapesUsed: [],
     localMeshesLoaded: 0, localMeshTriangles: 0, localSoundsLoaded: 0,
-    localAnimationsLoaded: 0,
+    localAnimationsLoaded: 0, localConstraintsActive: 0,
+    dynamicBodies: 0,
     warnings: [...(bundle.warnings ?? [])],
     drawCallsApprox: 0, instancedGroups: 0, instancedParts: 0, distanceCullCandidates: 0, characterRigs: 0,
     playerRigType: 'R6',
@@ -2950,7 +2962,8 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     // Efek (ADR-0049) dihitung registry Effects sesudah objects
     // lengkap (jangkar/attachment harus ter-resolve dulu).
     if (EFFECT_CLASSES.has(inst.className) || DATA_MESH_CLASSES.has(inst.className)
-      || inst.className === 'Sound' || inst.className === 'Animation') continue;
+      || inst.className === 'Sound' || inst.className === 'Animation'
+      || CONSTRAINT_CLASSES.has(inst.className)) continue;
     // Everything else: counted, never silent.
     count(inst, 'nonRendered');
     if (CUT_LIST_NON_RENDERED.has(inst.className)) {
@@ -3567,6 +3580,89 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   });
   scene.userData.localAnimations = animations;
   report.localAnimationsLoaded = animations!.stats().loaded;
+  // Constraint physics lokal (ADR-0053): solver host tunggal;
+  // constraint authored/runtime dihitung nonRendered tepat
+  // sekali, warning mengikuti validitas endpoint/cap/disabled.
+  const constraintBuckets = new Map<string, 'nonRendered'>();
+  const constraintWarnings = new Map<string, BundleWarning>();
+  const constraintDetails: Record<string, string> = {
+    'constraint-disabled': 'Constraint Enabled=false; tidak disimulasikan',
+    'constraint-outside-workspace':
+      'Constraint di luar Workspace; tidak disimulasikan',
+    'constraint-invalid-endpoint':
+      'Endpoint constraint hilang/bukan Attachment-BasePart; tidak disimulasikan',
+    'constraint-same-body':
+      'Kedua endpoint constraint di body yang sama; tidak disimulasikan',
+    'constraint-character-endpoint':
+      'Endpoint constraint part karakter/NPC; tidak masuk solver lokal',
+    'constraint-endpoint-outside-workspace':
+      'Endpoint constraint di luar Workspace; tidak disimulasikan',
+    'constraint-endpoint-fallen':
+      'Endpoint constraint sudah jatuh/dihancurkan; tidak disimulasikan',
+    'constraint-cap': 'Cap constraint aktif tercapai; constraint ditahan',
+  };
+  let constraintPhysics: ConstraintPhysics | undefined;
+  constraintPhysics = new ConstraintPhysics(bundle, {
+    onAccount: (id, className, bucket, warning) => {
+      const authored = soundInstanceIndex.get(id);
+      const inst = authored
+        ?? { id, className, name: id, parentId: null };
+      const previous = constraintBuckets.get(id);
+      if (previous !== bucket) {
+        if (previous) {
+          report[previous]--;
+          report.byClass[inst.className]![previous]--;
+          constraintBuckets.delete(id);
+        }
+        if (bucket) {
+          if (!authored && !previous) report.total++;
+          count(inst, bucket);
+          constraintBuckets.set(id, bucket);
+        } else {
+          report.total--;
+        }
+      }
+      const oldWarning = constraintWarnings.get(id);
+      if (oldWarning?.code !== warning) {
+        if (oldWarning) {
+          report.warnings.splice(
+            report.warnings.indexOf(oldWarning), 1);
+          constraintWarnings.delete(id);
+        }
+        if (warning && warning !== 'constraint-disabled') {
+          const entry = {
+            code: warning, instanceId: id,
+            detail: constraintDetails[warning] ?? warning,
+          };
+          constraintWarnings.set(id, entry);
+          report.warnings.push(entry);
+        }
+      }
+      const stats = constraintPhysics?.stats();
+      if (stats) {
+        report.localConstraintsActive = stats.activeConstraints;
+        report.dynamicBodies = stats.dynamicBodies;
+      }
+    },
+    onTransform: (id, position, quaternion) => {
+      const obj = objectsById.get(id);
+      if (!obj || obj.userData.avatarRig
+        || obj.userData.runtimeNpcProxy
+        || obj.userData.clothingEntry) return;
+      obj.position.copy(position);
+      obj.quaternion.copy(quaternion);
+      const ref = obj.userData.instancedRef as
+        InstancedRef | undefined;
+      if (ref) writeInstanceMatrix(ref, obj);
+    },
+  });
+  scene.userData.constraintPhysics = constraintPhysics;
+  scene.userData.renderReport = report;
+  {
+    const stats = constraintPhysics.stats();
+    report.localConstraintsActive = stats.activeConstraints;
+    report.dynamicBodies = stats.dynamicBodies;
+  }
   const initialReady = Promise.all(meshJobs);
 
   return {
@@ -3653,6 +3749,7 @@ export function disposeScene(root: THREE.Object3D): void {
   (root.userData.effects as Effects | undefined)?.dispose();
   (root.userData.localSounds as LocalSounds | undefined)?.dispose();
   (root.userData.localAnimations as LocalAnimations | undefined)?.dispose();
+  (root.userData.constraintPhysics as ConstraintPhysics | undefined)?.dispose();
   (root.userData.skyEnvironment as SkyEnvironment | undefined)?.dispose();
   delete root.userData.runtimeNpcs;
   const batchContext = root.userData.batchContext as BatchContext | undefined;
@@ -5778,5 +5875,17 @@ export function applyDirtyToScene(
     (scene.userData.localMeshes as LocalMeshes | undefined)?.applyDirty(entries);
     (scene.userData.localSounds as LocalSounds | undefined)?.applyDirty(entries);
     (scene.userData.localAnimations as LocalAnimations | undefined)?.applyDirty(entries);
+    // Fisika sesudah transform authored batch ini final: teleport
+    // Luau masuk solver, lalu solver menulis balik pose dinamis.
+    const physics = scene.userData.constraintPhysics as
+      ConstraintPhysics | undefined;
+    physics?.applyDirty(entries);
+    const renderReport = scene.userData.renderReport as
+      RenderReport | undefined;
+    if (physics && renderReport) {
+      const stats = physics.stats();
+      renderReport.localConstraintsActive = stats.activeConstraints;
+      renderReport.dynamicBodies = stats.dynamicBodies;
+    }
     return applied;
   }

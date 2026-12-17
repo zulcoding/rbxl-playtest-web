@@ -8,11 +8,14 @@ import type { LocalSounds, SoundEvent, SoundStats } from '../audio/sound';
 import type {
   AnimationEvent, AnimationStats, LocalAnimations,
 } from '../animation/animation';
+import type {
+  ConstraintPhysics, PhysicsStats, PhysicsSync,
+} from '../physics/constraints';
 import { animateSceneCharacters, applyDirtyToScene, applyShadowTier, buildScene, disposeScene, sortTransparentInstances, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
 import type { DirtyEntry, GuiNode, GuiWorldOverride } from '../luau/DataModel';
 import { authoredWorldGuiOptions, localImagePaths, WorldGui } from './worldGui';
 import type { DecalLayers, DecalPlanes } from './decal';
-import { collidersFromBundle } from '../character/aabb';
+import { collidersFromBundle, worldAabb } from '../character/aabb';
 import { CharacterController, type CharacterInput } from '../character/controller';
 import { ThirdPersonCamera } from '../character/camera';
 import type { FreeCamSpec } from '../character/freecam';
@@ -285,6 +288,9 @@ export class ProxyRenderer {
     (this.scene.userData.localSounds as LocalSounds | undefined)
       ?.setMuted(this.captureFrozen || this.proofFrozen);
     (this.scene.userData.localAnimations as LocalAnimations | undefined)
+      ?.setCaptureMode(this.captureFrozen || this.proofFrozen);
+    (this.scene.userData.constraintPhysics as
+      ConstraintPhysics | undefined)
       ?.setCaptureMode(this.captureFrozen || this.proofFrozen);
     this.scene.traverse((obj) => rigOf(obj)?.setContactShadowTier(this.quality === 'low' ? 'off' : this.quality));
     this.decals?.setLayers(this.decalLayers);
@@ -680,6 +686,9 @@ export class ProxyRenderer {
     (this.scene?.userData.localSounds as LocalSounds | undefined)?.setMuted(this.captureFrozen || this.proofFrozen);
     (this.scene?.userData.localAnimations as LocalAnimations | undefined)
       ?.setCaptureMode(this.captureFrozen || this.proofFrozen);
+    (this.scene?.userData.constraintPhysics as
+      ConstraintPhysics | undefined)
+      ?.setCaptureMode(this.captureFrozen || this.proofFrozen);
   }
 
   setCaptureFrozen(frozen: boolean): void {
@@ -687,6 +696,9 @@ export class ProxyRenderer {
     (this.scene?.userData.localSounds as LocalSounds | undefined)
       ?.setMuted(this.captureFrozen || this.proofFrozen);
     (this.scene?.userData.localAnimations as LocalAnimations | undefined)
+      ?.setCaptureMode(this.captureFrozen || this.proofFrozen);
+    (this.scene?.userData.constraintPhysics as
+      ConstraintPhysics | undefined)
       ?.setCaptureMode(this.captureFrozen || this.proofFrozen);
     this.resize();
   }
@@ -1060,6 +1072,73 @@ export class ProxyRenderer {
     return animations ? animations.validateEvent(event) : false;
   }
 
+  /** Statistik constraint physics untuk capture/proof (ADR-0053). */
+  physicsStats(): PhysicsStats | null {
+    const physics = this.scene?.userData.constraintPhysics as
+      ConstraintPhysics | undefined;
+    return physics ? physics.stats() : null;
+  }
+
+  /** Maju solver satu frame bridge; collider controller mengikuti
+   * pose dinamis terbaru sebelum controller step. */
+  stepPhysics(dt: number): void {
+    const physics = this.scene?.userData.constraintPhysics as
+      ConstraintPhysics | undefined;
+    if (!physics || this.captureFrozen || this.proofFrozen) return;
+    physics.update(dt);
+    this.syncPhysicsColliders();
+    this.shadowRefresh.invalidate('physics');
+  }
+
+  /** Sinkronisasi solver -> Luau (drain tepat sekali). */
+  drainPhysicsSync(): PhysicsSync {
+    const physics = this.scene?.userData.constraintPhysics as
+      ConstraintPhysics | undefined;
+    return physics ? physics.drainSync()
+      : { bodies: [], constraints: [] };
+  }
+
+  private syncPhysicsColliders(): void {
+    if (!this.controller) return;
+    const physics = this.scene?.userData.constraintPhysics as
+      ConstraintPhysics | undefined;
+    if (!physics) return;
+    const stats = physics.stats();
+    const byId = new Map(
+      this.controller.colliders.map((c) => [c.instanceId, c]));
+    for (const body of stats.bodyList) {
+      const collider = byId.get(body.id);
+      const obj = this.objectsById.get(body.id);
+      if (!collider || !obj) continue;
+      const size = obj.userData.baseSize as THREE.Vector3 | undefined;
+      if (!size) continue;
+      const m = new THREE.Matrix4().makeRotationFromQuaternion(
+        obj.quaternion);
+      const e = m.elements;
+      const rotation = [
+        e[0]!, e[4]!, e[8]!, e[1]!, e[5]!, e[9]!,
+        e[2]!, e[6]!, e[10]!,
+      ];
+      const effectiveSize = {
+        x: size.x * obj.scale.x, y: size.y * obj.scale.y,
+        z: size.z * obj.scale.z,
+      };
+      const center = {
+        x: body.position[0], y: body.position[1],
+        z: body.position[2],
+      };
+      const { box, rotated } = worldAabb(
+        center, effectiveSize, rotation);
+      collider.box = box;
+      collider.rotated = rotated;
+      if (collider.oriented) {
+        collider.oriented = {
+          center, size: effectiveSize, rotation,
+        };
+      }
+    }
+  }
+
   effectsStats(): EffectsStats | null {
     const effects = this.scene?.userData.effects as Effects | undefined;
     return effects ? effects.stats() : null;
@@ -1127,6 +1206,15 @@ export class ProxyRenderer {
       }
     }
     this.lastEffectsElapsed = this.elapsed;
+    // Constraint physics (ADR-0053): capture/proof maju tepat
+    // 1 detik sekali; gameplay hanya dari WorldBridge.frame
+    // (stepPhysics), tidak pernah dari jam render (anti dobel).
+    const physics = this.scene.userData.constraintPhysics as
+      ConstraintPhysics | undefined;
+    if (physics && (this.captureFrozen || this.proofFrozen)) {
+      physics.advanceCapture();
+      this.syncPhysicsColliders();
+    }
     // AnimationTrack lokal (ADR-0052): waktu hanya dari elapsed
     // render; capture/proof maju sekali deterministik lalu beku,
     // pengukuran FPS tidak memajukan track.
@@ -1239,7 +1327,10 @@ export class ProxyRenderer {
       this.elapsed += dt;
       if (this.controller && this.thirdPerson) {
         if (this.externalFrame) this.externalFrame(dt, this.currentInput());
-        else this.controller.advance(dt, this.currentInput());
+        else {
+          this.stepPhysics(dt);
+          this.controller.advance(dt, this.currentInput());
+        }
         this.syncPlayable(dt);
       } else {
         this.controls.update();

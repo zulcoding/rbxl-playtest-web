@@ -872,6 +872,162 @@ do
 	end
 end
 
+
+-- K. Constraint physics lokal (ADR-0053): sembilan kelas
+-- diekspor dengan refs/enum/properti authored, tanpa cut-list.
+-- Weld/Motor6D tetap cut-list (di luar scope slice16).
+do
+	local game, workspace = newPlace()
+	workspace.Gravity = 100
+	workspace.FallenPartsDestroyHeight = -100
+	local function mkPart(name, x, anchored)
+		local part = roblox.Instance.new("Part")
+		part.Name = name
+		part.Anchored = anchored
+		part.CFrame = roblox.CFrame.new(x, 6, 0)
+		part.Size = roblox.Vector3.new(2, 2, 2)
+		part.Parent = workspace
+		return part
+	end
+	local function mkAtt(part, name)
+		local att = roblox.Instance.new("Attachment")
+		att.Name = name
+		att.Parent = part
+		return att
+	end
+	local a = mkPart("AnchorA", 0, true)
+	local b = mkPart("BodyB", 4, false)
+	b.Velocity = roblox.Vector3.new(1, 2, 3)
+	local attA = mkAtt(a, "AttA")
+	local attB = mkAtt(b, "AttB")
+	local function mk(className, name, props)
+		local inst = roblox.Instance.new(className)
+		inst.Name = name
+		for key, value in props do inst[key] = value end
+		inst.Parent = workspace
+		return inst
+	end
+	mk("WeldConstraint", "Weld", { Part0 = a, Part1 = b })
+	mk("HingeConstraint", "Hinge", {
+		Attachment0 = attA, Attachment1 = attB,
+		ActuatorType = roblox.Enum.ActuatorType.Servo,
+		AngularSpeed = 2, TargetAngle = 60,
+		ServoMaxTorque = 5000, LimitsEnabled = true,
+	})
+	mk("SpringConstraint", "Spring", {
+		Attachment0 = attA, Attachment1 = attB,
+		FreeLength = 3, Stiffness = 800, Damping = 40,
+	})
+	mk("RopeConstraint", "Rope", {
+		Attachment0 = attA, Attachment1 = attB, Length = 7,
+		WinchEnabled = true, WinchTarget = 3,
+	})
+	mk("RodConstraint", "Rod", {
+		Attachment0 = attA, Attachment1 = attB, Length = 4,
+		LimitsEnabled = true, LimitAngle0 = 60,
+	})
+	mk("BallSocketConstraint", "Ball", {
+		Attachment0 = attA, Attachment1 = attB,
+		LimitsEnabled = true, UpperAngle = 30,
+		TwistLimitsEnabled = true, MaxFrictionTorque = 25,
+	})
+	mk("PrismaticConstraint", "Prism", {
+		Attachment0 = attA, Attachment1 = attB,
+		ActuatorType = roblox.Enum.ActuatorType.Motor,
+		Speed = 3, MotorMaxForce = 5000,
+	})
+	mk("CylindricalConstraint", "Cyl", {
+		Attachment0 = attA, Attachment1 = attB,
+		ActuatorType = roblox.Enum.ActuatorType.Servo,
+		AngularActuatorType = roblox.Enum.ActuatorType.Motor,
+		TargetPosition = 2, AngularSpeed = 1,
+		InclinationAngle = 10,
+	})
+	mk("Torque", "TorqueZ", {
+		Attachment0 = attB,
+		RelativeTo = roblox.Enum.ActuatorRelativeTo.World,
+		Torque = roblox.Vector3.new(0, 0, 250),
+	})
+	mk("Weld", "LegacyWeld", { Part0 = a, Part1 = b })
+	local ok, bundle, _, stderr = exportPlace(game, "constraints")
+	check(ok, "K: constraint diekspor"
+		.. (if ok then "" else " (stderr: " .. tostring(stderr) .. ")"))
+	if ok then
+		local map = byId(bundle)
+		local function props(id)
+			return (map[id] or {}).properties or {}
+		end
+		local ws = props("game/workspace")
+		check(ws.Gravity == 100
+			and ws.FallenPartsDestroyHeight == -100,
+			"K: Workspace Gravity/FallenPartsDestroyHeight")
+		local bodyProps = props("game/workspace/bodyb")
+		check(bodyProps.Velocity ~= nil
+			and bodyProps.Velocity.value[1] == 1,
+			"K: BasePart Velocity")
+		local weld = props("game/workspace/weld")
+		check(weld.Part0.value == "game/workspace/anchora"
+			and weld.Part1.value == "game/workspace/bodyb",
+			"K: WeldConstraint refs")
+		local hinge = props("game/workspace/hinge")
+		check(hinge.Attachment0.value
+				== "game/workspace/anchora/atta"
+			and hinge.ActuatorType.value.name == "Servo"
+			and hinge.TargetAngle == 60
+			and hinge.ServoMaxTorque == 5000,
+			"K: HingeConstraint props/enum/ref")
+		local spring = props("game/workspace/spring")
+		check(spring.FreeLength == 3 and spring.Stiffness == 800
+			and spring.Damping == 40, "K: SpringConstraint props")
+		local rope = props("game/workspace/rope")
+		check(rope.Length == 7 and rope.WinchEnabled == true
+			and rope.WinchTarget == 3, "K: RopeConstraint props")
+		local rod = props("game/workspace/rod")
+		check(rod.Length == 4 and rod.LimitAngle0 == 60,
+			"K: RodConstraint props")
+		local ball = props("game/workspace/ball")
+		-- MaxFrictionTorque/WeldConstraint.Enabled tidak terbaca
+		-- refleksi Lune (missing default) dan hilang saat
+		-- serializePlace Lune: exporter wajib warning, bukan
+		-- diam-diam. Nilai authored bundle tetap didukung host.
+		local unreadable = {}
+		for _, warning in bundle.warnings or {} do
+			if warning.code == "property-unreadable" then
+				unreadable[warning.instanceId] = true
+			end
+		end
+		check(ball.UpperAngle == 30
+			and unreadable["game/workspace/ball"] == true,
+			"K: BallSocketConstraint props + warning refleksi Lune")
+		local prism = props("game/workspace/prism")
+		check(prism.ActuatorType.value.name == "Motor"
+			and prism.Speed == 3 and prism.MotorMaxForce == 5000,
+			"K: PrismaticConstraint props")
+		local cyl = props("game/workspace/cyl")
+		check(cyl.AngularActuatorType.value.name == "Motor"
+			and cyl.TargetPosition == 2
+			and cyl.InclinationAngle == 10,
+			"K: CylindricalConstraint props")
+		local torque = props("game/workspace/torquez")
+		check(torque.RelativeTo.value.name == "World"
+			and torque.Torque.value[3] == 250
+			and torque.Attachment0.value
+				== "game/workspace/bodyb/attb",
+			"K: Torque props/enum/ref")
+		local unsupported = {}
+		for _, warning in bundle.warnings or {} do
+			if warning.code == "unsupported-class" then
+				unsupported[warning.instanceId] = true
+			end
+		end
+		check(unsupported["game/workspace/legacyweld"] == true
+			and not unsupported["game/workspace/weld"]
+			and not unsupported["game/workspace/hinge"]
+			and not unsupported["game/workspace/torquez"],
+			"K: Weld cut-list, constraint slice16 tidak")
+	end
+end
+
 -- Combined fixture for CI shape coverage: id collision + marker
 -- attributes in one bundle (schema + TS validator run in CI).
 if fixturePath ~= nil then

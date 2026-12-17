@@ -42,6 +42,7 @@ alasan.
 | Lampu lokal | `SpotLight`/`SurfaceLight` (`Enabled`, `Brightness`, `Range`, `Color`, `Shadows`, `Angle`, `Face`), `PointLight.Shadows`, `Lighting.GlobalShadows` untuk bayangan lokal | slice11 | TERBUKTI subset (tes Luau/dirty dan scene: lifecycle, arah, cap 12 lintas jenis, shadow tier 0/2/4; SurfaceLight aproksimasi kerucut, bukan emitor area, ADR-0048) |
 | Audio | `Sound` (`SoundId` lokal manifest, `Volume`, `PlaybackSpeed`, `Looped`, `Playing`, `TimePosition`, `RollOffMode`/`RollOffMinDistance`/`RollOffMaxDistance`, `SoundGroup`, `IsLoaded`/`TimeLength`/`IsPaused`, `Play`/`Stop`/`Pause`/`Resume`, event `Played`/`Paused`/`Resumed`/`Stopped`/`Loaded`/`Ended`/`DidLoop`), `SoundGroup.Volume`, `SoundService.RolloffScale` | slice14 | TERBUKTI subset (tes renderer/dirty/end-to-end Luau + exporter Lune + proof capture mute; aset cloud tidak di-fetch, pan stereo+rolloff deterministik bukan HRTF, reverb/doppler/occlusion tidak diterapkan, ADR-0051) |
 | Animasi | `Animation` (`AnimationId` klip JSON lokal manifest), `Animator`/`AnimationController`/`Humanoid:LoadAnimation` (+ KeyframeSequence lokal), `AnimationTrack` (`Play`/`Stop`/`AdjustSpeed`/`AdjustWeight`, `Length`/`IsPlaying`/`Looped`/`Priority`/`Speed`/`TimePosition`/`WeightCurrent`/`WeightTarget`, event `Played`/`Stopped`/`Ended`/`DidLoop`/`KeyframeReached`, `GetMarkerReachedSignal`, `GetTimeOfKeyframe` KS lokal), `KeyframeSequence`/`Keyframe`/`Pose`/`KeyframeMarker` + enum `AnimationPriority`/`PoseEasingStyle`/`PoseEasingDirection` | slice15 | TERBUKTI subset (tes renderer/dirty/end-to-end Luau + exporter Lune + proof capture advance 0,5 dtk; aset cloud tidak di-fetch, pose rig prosedural R6/R15 saja, HumanoidRootPart diabaikan, tanpa IK/facial, ADR-0052) |
+| Fisika constraint | `WeldConstraint`, `HingeConstraint`, `SpringConstraint`, `RopeConstraint`, `RodConstraint`, `BallSocketConstraint`, `PrismaticConstraint`, `CylindricalConstraint`, `Torque` (Enabled/refs/actuator/limit/motor/servo/restitusi/winch/twist/RelativeTo subset authored), `BasePart.AssemblyLinearVelocity`/`AssemblyAngularVelocity` (+ alias `Velocity`/`RotVelocity`), `Mass`/`AssemblyMass`/`AssemblyRootPart` read-only, `CurrentAngle`/`CurrentPosition`/`CurrentLength` read-only, `Workspace.Gravity`/`FallenPartsDestroyHeight`, `Attachment.Axis`/`SecondaryAxis` | slice16 | TERBUKTI subset (tes solver/dirty/end-to-end Luau + exporter Lune + proof capture advance 1 dtk; solver XPBD AABB aproksimasi, karakter dikecualikan, mover lain Tier 3, ADR-0053) |
 | Bindable | `BindableEvent:Fire`/`Event`, `BindableFunction:Invoke`/`OnInvoke` | T11 | TERBUKTI (tes T11) |
 | Raycast | `Workspace:Raycast` subset AABB (CanQuery, Filter Exclude/Include, Terrain dikecualikan) | T11 | TERBUKTI subset (tes T11; part rotasi = AABB pembungkus) |
 | Output | `print`/`warn` ke panel Output + log agent | T01 | TARGET |
@@ -74,8 +75,10 @@ Semua yang tidak tercantum di Tier 1/2, termasuk secara eksplisit:
   V9 ADR-0028) adalah Tier 1; di luar subset itu fail-loud.
 - Smooth Terrain voxel API (`Terrain:ReadVoxels/WriteVoxels/FillBlock`
   dan kawan-kawan) — terrain hanya proxy render.
-- Fisika rigidbody/constraints (`BodyVelocity`, `HingeConstraint`,
-  `AlignPosition`, assembly physics, dsb.)
+- Fisika mover/assembly penuh (`BodyVelocity`, `AlignPosition`,
+  `VectorForce`, `Weld`/`Motor6D`, CustomPhysicalProperties,
+  network ownership, dsb.); subset constraint slice16 Tier 1
+  di atas adalah satu-satunya fisika rigidbody yang didukung.
 - CSG/Union runtime, `EditableMesh`/`EditableImage`.
 - Aset cloud runtime, `InsertService:LoadAsset`, publish/cookie apa pun.
 - `plugin`/Studio API, `CoreGui`, `RobloxGui`.
