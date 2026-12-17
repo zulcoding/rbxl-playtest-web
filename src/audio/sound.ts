@@ -132,8 +132,12 @@ export interface SoundEvent {
   id: string;
   soundId: string;
   kind: 'loaded' | 'ended' | 'didLoop' | 'unloaded';
-  /** Generasi source asal event (internal filter basi). */
+  /** Generasi source fisik asal event Ended (filter basi). */
   sourceSeq?: number;
+  /** Identitas timeline asal DidLoop, terpisah dari source fisik:
+   * freeze/unfreeze mengganti source tanpa mengganti timeline,
+   * seek/restart mengganti timeline walau tanpa source (frozen). */
+  timelineSeq?: number;
   endPosition?: number;
   loadGeneration?: number;
   timeLength: number;
@@ -214,7 +218,11 @@ interface SoundState {
   offset: number;
   startedAt: number;
   loopCount: number;
+  /** Generasi source fisik (Ended); naik tiap source berhenti/mulai. */
   sourceSeq: number;
+  /** Identitas timeline logis (DidLoop); hanya naik saat baseline
+   * segar (seek/restart/load/Looped baru), bukan freeze/unfreeze. */
+  timelineSeq: number;
   capWarning: boolean;
   startOffset: number;
   wrapped: boolean;
@@ -599,7 +607,15 @@ export class LocalSounds {
       event.endPosition = this.currentOffset(state);
       return !!state.buffer;
     }
-    if (event.sourceSeq !== undefined && event.sourceSeq !== state.sourceSeq) {
+    if (event.kind === 'didLoop') {
+      // Sah hanya untuk timeline yang sama: freeze polos
+      // mempertahankan timeline (DidLoop sebelum freeze tetap
+      // terkirim), seek/restart saat frozen mengganti timeline
+      // sehingga DidLoop lama basi walau tidak ada source fisik
+      // yang berhenti untuk menaikkan sourceSeq.
+      if (event.timelineSeq !== state.timelineSeq) return false;
+    } else if (event.sourceSeq !== undefined
+      && event.sourceSeq !== state.sourceSeq) {
       return false;
     }
     if (event.kind === 'ended') {
@@ -610,7 +626,7 @@ export class LocalSounds {
       }
       return false;
     }
-    // DidLoop tercatat sebelum Ended/freeze source yang sama tetap sah.
+    // DidLoop timeline yang sama tercatat sebelum Ended/freeze tetap sah.
     return !!state.source || state.frozen
       || (state.status === 'stopped' && !state.spec.playing);
   }
@@ -636,7 +652,7 @@ export class LocalSounds {
     return {
       id, name, spec, bucket: null, warning: null,
       buffer: null, bufferUrl: null, loadGeneration: 0,
-      status: 'stopped', offset: spec.timePosition, startedAt: 0, loopCount: 0, sourceSeq: 0, capWarning: false, startOffset: spec.timePosition, wrapped: false,
+      status: 'stopped', offset: spec.timePosition, startedAt: 0, loopCount: 0, sourceSeq: 0, timelineSeq: 0, capWarning: false, startOffset: spec.timePosition, wrapped: false,
       source: null, frozen: false, gainNode: null, panNode: null, pendingPlay: false,
       lastGain: 0, lastPan: 0, lastDistance: null, lastSpatial: false,
     };
@@ -1104,13 +1120,13 @@ export class LocalSounds {
 
   // --- playback ---
 
-  private stopSource(state: SoundState, preserveSeq = false): void {
+  private stopSource(state: SoundState): void {
     const source = state.source;
     state.source = null;
     if (source) {
-      // Freeze capture mempertahankan seq supaya DidLoop yang
-      // sudah tercatat sebelum freeze tetap sah saat di-drain.
-      if (!preserveSeq) state.sourceSeq++;
+      // Source fisik berganti; timeline logis tidak disentuh di
+      // sini (freeze polos mempertahankan DidLoop tertunda).
+      state.sourceSeq++;
       this.activeSources = Math.max(0, this.activeSources - 1);
       source.onended = null;
       try { source.stop(); } catch { /* sudah berhenti */ }
@@ -1150,7 +1166,7 @@ export class LocalSounds {
     for (const state of this.sounds.values()) {
       if (!state.source) continue;
       state.offset = this.rawOffset(state);
-      this.stopSource(state, true);
+      this.stopSource(state);
       state.status = 'playing';
       state.frozen = true;
       state.pendingPlay = false;
@@ -1182,11 +1198,14 @@ export class LocalSounds {
    * posisi modulo tanpa DidLoop semu untuk batas yang tidak
    * pernah dilewati playback; batas berikutnya mem-fire tepat
    * satu DidLoop loopCount 1. Resume/freeze tidak lewat sini:
-   * timeline + loopCount mereka dipertahankan.
+   * timeline + loopCount mereka dipertahankan. Baseline segar
+   * adalah timeline baru: DidLoop tertunda dari timeline lama
+   * basi, termasuk seek/restart saat frozen tanpa source fisik.
    */
   private normalizeLoopBaseline(
     state: SoundState, duration = state.buffer?.duration ?? 0,
   ): void {
+    state.timelineSeq++;
     state.loopCount = 0;
     state.wrapped = false;
     if (state.spec.looped && duration > 0) {
@@ -1211,6 +1230,7 @@ export class LocalSounds {
       }
       state.pendingPlay = true;
       state.offset = this.currentOffset(state);
+      state.timelineSeq++;
       state.loopCount = 0;
       this.stopSource(state);
       state.frozen = false;
@@ -1323,6 +1343,9 @@ export class LocalSounds {
 
   private pause(state: SoundState): void {
     state.offset = this.currentOffset(state);
+    // Segmen timeline berakhir (loopCount reset): DidLoop
+    // tertunda basi, termasuk pause saat frozen tanpa source.
+    state.timelineSeq++;
     state.loopCount = 0;
     this.stopSource(state);
     state.frozen = false;
@@ -1341,6 +1364,7 @@ export class LocalSounds {
     state.offset = 0;
     state.startOffset = 0;
     state.wrapped = false;
+    state.timelineSeq++;
     state.loopCount = 0;
     state.pendingPlay = false;
     if (state.capWarning) {
@@ -1441,6 +1465,7 @@ export class LocalSounds {
         // Playing=false mempertahankan TimePosition (beda Stop).
         spec.playing = false;
         spec.paused = false;
+        state.timelineSeq++;
         state.offset = this.currentOffset(state);
         this.stopSource(state);
         state.frozen = false;
@@ -1566,7 +1591,7 @@ export class LocalSounds {
             this.events.push({
               id: state.id, soundId: state.spec.soundId, kind: 'didLoop',
               timeLength: state.buffer.duration,
-              loopCount: state.loopCount, sourceSeq: state.sourceSeq,
+              loopCount: state.loopCount, timelineSeq: state.timelineSeq,
             });
           }
         }
@@ -1716,7 +1741,7 @@ export class LocalSounds {
           this.events.push({
             id: state.id, soundId: state.spec.soundId, kind: 'didLoop',
             timeLength: state.buffer!.duration,
-            loopCount: state.loopCount, sourceSeq: state.sourceSeq,
+            loopCount: state.loopCount, timelineSeq: state.timelineSeq,
           });
         }
       }

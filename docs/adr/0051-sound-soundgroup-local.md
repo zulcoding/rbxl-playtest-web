@@ -74,7 +74,14 @@ manifest `kind: sound` tidak divalidasi ekstensinya sehingga
    loopCount nol (fix Dot PR #81 loop2): seek melewati durasi
    mulai di posisi modulo tanpa DidLoop semu, batas berikutnya
    tepat satu DidLoop loopCount 1; resume/freeze mempertahankan
-   timeline + loopCount. `SoundId` dirty memuat ulang dengan
+   timeline + loopCount. Identitas timeline DidLoop terpisah
+   dari source fisik (fix Dot PR #81 loop3): freeze/unfreeze
+   polos mempertahankan timeline sehingga DidLoop tertunda
+   sebelum freeze tetap sah, sedangkan baseline segar
+   (seek/restart/load/Looped baru) dan Pause/Stop/Playing=false
+   mengganti timeline — DidLoop lama gugur termasuk seek/restart
+   saat frozen tanpa source fisik, batas berikutnya tepat satu
+   DidLoop loopCount 1. `SoundId` dirty memuat ulang dengan
    guard generasi — hasil basi dibuang, placeholder tampil
    selama loading/gagal. Pause
    menyimpan offset; Resume melanjutkan dari offset itu; Stop
@@ -111,7 +118,7 @@ manifest `kind: sound` tidak divalidasi ekstensinya sehingga
 
 ## Bukti
 
-- `test/sound-local.test.ts` (14 tes): rumus rolloff empat mode +
+- `test/sound-local.test.ts` (15 tes): rumus rolloff empat mode +
   pan, accounting fixture + gain/pan spasial kiri/kanan + global +
   mute capture, header WAV fixture nyata, manifest
   cloud/traversal/ekstensi ditolak validator + registry tanpa
@@ -120,6 +127,7 @@ manifest `kind: sound` tidak divalidasi ekstensinya sehingga
   admission PCM aktual/bersama-sekali/pinned-bounded/eviksi
   idle/retry + waiter tertunda re-admit sesudah eviksi, seek
   looped melewati durasi tanpa DidLoop semu lalu satu batas,
+  DidLoop basi gugur oleh seek/restart frozen lalu satu batas,
   capture freeze logis dengan suspend+resume
   tertunda (posisi beku, tanpa completion, seek saat frozen,
   loopCount bertahan), Studio create, end-to-end Luau

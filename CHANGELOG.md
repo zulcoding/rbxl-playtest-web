@@ -64,6 +64,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- DidLoop basi seek/restart frozen Sound (Dot PR #81 loop3,
+  89/100, 1 P2, ADR-0051): validitas DidLoop tertunda sebelumnya
+  terikat generasi source fisik yang dipertahankan freeze, jadi
+  seek/restart saat frozen (tanpa source fisik yang berhenti)
+  tidak membatalkan DidLoop lama dan event basi terkirim sesudah
+  timeline berganti. Identitas timeline kini terpisah dari
+  source fisik: freeze/unfreeze polos mempertahankan timeline
+  (DidLoop sebelum freeze tetap sah), baseline segar
+  (seek/restart/load/Looped baru) serta Pause/Stop/Playing=false
+  mengganti timeline sehingga DidLoop lama gugur. +1 tes regresi
+  (seek frozen + restart frozen: event lama tidak terkirim,
+  tepat satu DidLoop loopCount 1 di batas berikutnya), gagal di
+  kode sebelumnya; full suite 45 file / 922 tes PASS, build
+  produksi PASS.
 - Admission memo basi + DidLoop seek Sound (Dot PR #81 loop2,
   86/100, 2 P2, ADR-0051): keputusan admission PCM sebelumnya
   dimemo per load bersama, jadi waiter tertunda yang callback-nya

@@ -598,6 +598,80 @@ describe('Sound + SoundGroup lokal (ADR-0051)', () => {
       .filter((e) => e.kind === 'didLoop').map((e) => e.loopCount)).toEqual([1]);
   });
 
+  it('regresi Dot loop3: DidLoop basi gugur oleh seek/restart frozen, satu di batas berikut', async () => {
+    // DidLoop tertunda sebelum freeze sah untuk freeze polos
+    // (tes capture di bawah), tapi seek/restart saat frozen
+    // mengganti timeline walau tidak ada source fisik yang
+    // berhenti: event lama tidak boleh terkirim, dan batas
+    // berikutnya mem-fire tepat satu DidLoop loopCount 1.
+    const seek = build(bundle(node('s', 'Sound', WS, {
+      SoundId: 'rbxassetid://tone', Playing: true, Looped: true,
+    })));
+    await seek.ready;
+    seek.sounds.drainEvents();
+    seek.context.currentTime = 2.5;
+    seek.sounds.update([0, 0, 0], [1, 0, 0]); // DidLoop 1 tertunda
+    seek.sounds.setMuted(true);
+    seek.context.currentTime = 10;
+    seek.apply(dirty('s', 'Sound', WS, {
+      Sound: {
+        soundId: 'rbxassetid://tone', volume: 0.5, playbackSpeed: 1,
+        looped: true, playing: true, paused: false, timePosition: 5,
+        rollOffMode: 'Inverse' as const, rollOffMinDistance: 10,
+        rollOffMaxDistance: 10000,
+      },
+    }, ['TimePosition']));
+    expect(seek.context.sources).toHaveLength(1); // tetap frozen
+    expect(seek.sounds.stats().sounds[0]!.timePosition).toBeCloseTo(1);
+    expect(seek.sounds.drainEvents()
+      .filter((e) => e.kind === 'didLoop')).toEqual([]);
+    seek.sounds.setMuted(false);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(seek.context.sources.at(-1)!.started!.offset).toBeCloseTo(1);
+    seek.context.currentTime = 10.9;
+    seek.sounds.update([0, 0, 0], [1, 0, 0]);
+    expect(seek.sounds.drainEvents()
+      .filter((e) => e.kind === 'didLoop')).toEqual([]);
+    seek.context.currentTime = 11.1;
+    seek.sounds.update([0, 0, 0], [1, 0, 0]);
+    expect(seek.sounds.drainEvents()
+      .filter((e) => e.kind === 'didLoop').map((e) => e.loopCount)).toEqual([1]);
+
+    const restart = build(bundle(node('s', 'Sound', WS, {
+      SoundId: 'rbxassetid://tone', Playing: true, Looped: true,
+    })));
+    await restart.ready;
+    restart.sounds.drainEvents();
+    restart.context.currentTime = 2.5;
+    restart.sounds.update([0, 0, 0], [1, 0, 0]); // DidLoop 1 tertunda
+    restart.sounds.setMuted(true);
+    restart.context.currentTime = 10;
+    restart.apply(dirty('s', 'Sound', WS, {
+      Sound: {
+        soundId: 'rbxassetid://tone', volume: 0.5, playbackSpeed: 1,
+        looped: true, playing: true, paused: false, timePosition: 0,
+        rollOffMode: 'Inverse' as const, rollOffMinDistance: 10,
+        rollOffMaxDistance: 10000, commands: ['Play'],
+      },
+    }, ['Play', 'Playing']));
+    expect(restart.context.sources).toHaveLength(1); // tetap frozen
+    expect(restart.sounds.stats().sounds[0]).toMatchObject({ playing: true });
+    expect(restart.sounds.stats().sounds[0]!.timePosition).toBeCloseTo(0);
+    expect(restart.sounds.drainEvents()
+      .filter((e) => e.kind === 'didLoop')).toEqual([]);
+    restart.sounds.setMuted(false);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(restart.context.sources.at(-1)!.started!.offset).toBeCloseTo(0);
+    restart.context.currentTime = 11.9;
+    restart.sounds.update([0, 0, 0], [1, 0, 0]);
+    expect(restart.sounds.drainEvents()
+      .filter((e) => e.kind === 'didLoop')).toEqual([]);
+    restart.context.currentTime = 12.1;
+    restart.sounds.update([0, 0, 0], [1, 0, 0]);
+    expect(restart.sounds.drainEvents()
+      .filter((e) => e.kind === 'didLoop').map((e) => e.loopCount)).toEqual([1]);
+  });
+
   it('capture freeze logis: suspend tertunda tidak menggeser posisi / completion', async () => {
     const input = bundle(node('s', 'Sound', WS, {
       SoundId: 'rbxassetid://tone', Playing: true,
