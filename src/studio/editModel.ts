@@ -28,6 +28,7 @@ export const CREATABLE_CLASSES = [
   'LocalScript', 'ModuleScript', 'RemoteEvent', 'TextLabel',
   'TextButton', 'Frame', 'PointLight', 'SpotLight', 'SurfaceLight', 'Humanoid',
   'Attachment', 'ParticleEmitter', 'Beam', 'Trail',
+  'MeshPart', 'SpecialMesh', 'BlockMesh', 'CylinderMesh',
 ] as const;
 
 const clone = <T>(value: T): T => structuredClone(value);
@@ -54,6 +55,21 @@ function defaultProperties(className: string): Record<string, unknown> {
     case 'Part': case 'WedgePart': case 'CornerWedgePart':
     case 'TrussPart': case 'SpawnLocation':
       return clone(part);
+    case 'MeshPart':
+      return { ...part, Size: { $type: 'Vector3', value: [4, 1.2, 2] },
+        MeshId: '', TextureID: '', DoubleSided: false,
+        CollisionFidelity: { $type: 'Enum', value: { enum: 'CollisionFidelity', name: 'Default' } },
+        RenderFidelity: { $type: 'Enum', value: { enum: 'RenderFidelity', name: 'Automatic' } } };
+    case 'SpecialMesh': case 'BlockMesh': case 'CylinderMesh':
+      return {
+        Scale: { $type: 'Vector3', value: [1, 1, 1] },
+        Offset: { $type: 'Vector3', value: [0, 0, 0] },
+        VertexColor: { $type: 'Vector3', value: [1, 1, 1] },
+        // Sphere untuk pratinjau Explorer; Instance.new tetap Head.
+        ...(className === 'SpecialMesh' ? { MeshId: '', TextureId: '',
+          MeshType: { $type: 'Enum', value: { enum: 'MeshType', name: 'Sphere' } } }
+          : { Bevel: 0, Bulge: 0 }),
+      };
     case 'ProximityPrompt':
       return { ActionText: 'Interaksi', ObjectText: '', MaxActivationDistance: 10 };
     case 'TextLabel': case 'TextButton':

@@ -1,0 +1,10 @@
+/** Path manifest portabel: tanpa query, fragmen, percent-escape, atau traversal. */
+export function isLocalAssetPath(path: unknown): path is string {
+  return typeof path === 'string' && /^(?!\/\/)[\w./-]+$/.test(path)
+    && !/[^\w./-]/.test(path) && !path.split('/').includes('..')
+    && /[\w-]/.test(path.split('/').at(-1) ?? '');
+}
+
+export function isLocalMeshPath(path: unknown): path is string {
+  return isLocalAssetPath(path) && /\.(obj|gltf|glb)$/i.test(path);
+}

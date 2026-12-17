@@ -409,7 +409,7 @@ export function bundleToRojoProject(bundle) {
       attributes[name] = encodeRojoAttribute(
         value, `atribut ${name} instance '${inst.id}'`);
     }
-    for (const [name, value] of Object.entries(inst.properties ?? {})) {
+    for (const [name, value] of Object.entries(canonicalProperties(inst))) {
       if (isRecord(value) && value.$type === 'Ref') {
         if (value.value === null || value.value === undefined) continue;
         const target = byId.get(value.value);
@@ -639,11 +639,12 @@ const CLASS_DEFAULTS = {
     Duration: 10, TeamColor: { $type: 'BrickColor', value: 194 },
     AllowTeamChangeOnTouch: false,
   },
-  MeshPart: { MeshId: '', TextureID: '', DoubleSided: false },
-  SpecialMesh: {
-    MeshId: '', TextureId: '', Scale: dV3(1, 1, 1),
-    MeshType: dEnum('MeshType', 'Head'), Offset: dV3(0, 0, 0),
+  MeshPart: {
+    Size: dV3(4, 1.2, 2), MeshId: '', TextureID: '', DoubleSided: false,
+    CollisionFidelity: dEnum('CollisionFidelity', 'Default'),
+    RenderFidelity: dEnum('RenderFidelity', 'Automatic'),
   },
+  SpecialMesh: { MeshId: '', TextureId: '', MeshType: dEnum('MeshType', 'Head') },
   Shirt: { ShirtTemplate: '' }, Pants: { PantsTemplate: '' }, ShirtGraphic: { Graphic: '' },
   Accessory: { AccessoryType: dEnum('AccessoryType', 'Unknown') },
   // Default BodyColors terverifikasi Lune Instance.new (Dot
@@ -905,6 +906,9 @@ const CLASS_GROUPS = [
     'CornerWedgePart', 'TrussPart', 'Seat', 'VehicleSeat',
     'Terrain',
   ]), BASE_PART_DEFAULTS],
+  [new Set(['DataModelMesh', 'BevelMesh', 'SpecialMesh', 'BlockMesh', 'CylinderMesh']),
+    { Scale: dV3(1, 1, 1), Offset: dV3(0, 0, 0), VertexColor: dV3(1, 1, 1) }],
+  [new Set(['BevelMesh', 'BlockMesh', 'CylinderMesh']), { Bevel: 0, Bulge: 0 }],
   [new Set([
     'Frame', 'ScrollingFrame', 'CanvasGroup', 'TextLabel',
     'TextButton', 'TextBox', 'ImageLabel', 'ImageButton',
@@ -919,6 +923,7 @@ const CLASS_GROUPS = [
 /** Default property class, atau undefined bila tidak dikenal. */
 const mergedDefaultsCache = new Map();
 export function classPropertyDefault(className, property) {
+  if (className === 'MeshPart' && property === 'TextureId') property = 'TextureID';
   let merged = mergedDefaultsCache.get(className);
   if (!merged) {
     merged = {};
@@ -929,6 +934,14 @@ export function classPropertyDefault(className, property) {
     mergedDefaultsCache.set(className, merged);
   }
   return merged[property];
+}
+
+function canonicalProperties(inst) {
+  const props = inst.properties ?? {};
+  if (inst.className !== 'MeshPart' || !('TextureId' in props)) return props;
+  const { TextureId, ...canonical } = props;
+  canonical.TextureID ??= TextureId;
+  return canonical;
 }
 
 function isRefValue(value) {
@@ -969,6 +982,10 @@ function hashString(text) {
  * (Dot PR#40 P2-02).
  */
 export function compareBundles(expected, actual, options = {}) {
+  const canonicalBundle = (bundle) => ({ ...bundle, instances: bundle.instances.map((inst) =>
+    inst.className === 'MeshPart' ? { ...inst, properties: canonicalProperties(inst) } : inst) });
+  expected = canonicalBundle(expected);
+  actual = canonicalBundle(actual);
   const index = (bundle) => {
     const byId = new Map(bundle.instances.map((i) => [i.id, i]));
     const children = new Map();
@@ -1126,6 +1143,15 @@ export function compareBundles(expected, actual, options = {}) {
           continue;
         }
       } else if (inE && !inA) {
+        // CollisionFidelity tersimpan di .rbxl via Rojo, tetapi
+        // refleksi Lune 0.11 tidak bisa membacanya kembali
+        // (malformed property info): lossy ter-warning, bukan korupsi.
+        if (e.className === 'MeshPart' && key === 'CollisionFidelity') {
+          out.warnings.push(
+            `${path}: property ${key} tidak terbaca exporter Lune `
+            + '(lossy reimpor; nilai tetap di file .rbxl)');
+          continue;
+        }
         const def = classPropertyDefault(e.className, key);
         if (!CORE_PROPERTIES.has(key) && def !== undefined
           && valuesEqual(eMap[key], def)) {

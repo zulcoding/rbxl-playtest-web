@@ -134,6 +134,21 @@ export interface EffectDirtyProps {
 }
 
 /** Satu entri dirty queue world bridge (mutasi Luau ter-coalesce). */
+export interface MeshDirtyProps {
+  MeshId?: string;
+  TextureID?: string;
+  TextureId?: string;
+  DoubleSided?: boolean;
+  CollisionFidelity?: string;
+  RenderFidelity?: string;
+  MeshType?: string;
+  Scale?: [number, number, number];
+  Offset?: [number, number, number];
+  VertexColor?: [number, number, number];
+  Bevel?: number;
+  Bulge?: number;
+}
+
 export interface DirtyEntry {
   id: string;
   className: string;
@@ -168,6 +183,9 @@ export interface DirtyEntry {
     Color?: [number, number, number];
     Transparency?: number;
     LocalTransparencyModifier?: number;
+    Material?: string;
+    CastShadow?: boolean;
+    Mesh?: MeshDirtyProps;
     CanCollide?: boolean;
     CanTouch?: boolean;
     CanQuery?: boolean;
@@ -547,7 +565,7 @@ export class DataModelContext {
     context: ContextName,
     options: DataModelOptions = {},
   ): Promise<DataModelContext> {
-    const errors = validateBundleSemantics(bundle);
+    const errors = validateBundleSemantics(bundle, { allowAssetFallback: true });
     if (errors.length > 0) {
       throw new Error(
         `invalid bundle for DataModel (${context}): ${errors.join('; ')}`,
