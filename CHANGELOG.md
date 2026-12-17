@@ -7,6 +7,44 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Mover lokal (slice20, ADR-0057): BodyVelocity/BodyForce/
+  BodyGyro/BodyPosition (legacy BodyMover tanpa Enabled,
+  parent BasePart langsung, frame dunia, gain P/D absolut
+  cap MaxForce/MaxTorque per komponen — komponen nol
+  memblokir sumbu itu) + AlignPosition/AlignOrientation/
+  LinearVelocity/AngularVelocity (Constraint modern
+  Attachment0/1, servo impuls kecepatan sesudah gravitasi
+  sebelum integrasi: target Align error·Responsiveness/2
+  cap MaxVelocity/MaxAngularVelocity, LinearVelocity
+  Vector/Plane/Line + ForceLimitMode Magnitude/PerAxis
+  (MaxAxesForce basis RelativeTo, MaxPlanarAxesForce basis
+  tangen tanpa komponen normal; komponen nol = sumbu diam)
+  + AlignOrientation PrimaryAxisOnly setengah putaran
+  persis deterministik (tidak stall), RelativeTo, AngularVelocity cap MaxTorque, reaction ke
+  Attachment1, ApplyAtCenterOfMass, Rigidity/AlignType
+  aproksimasi terdokumentasi) masuk solver deterministik
+  ADR-0053 yang sama. Accounting nonRendered tepat sekali
+  + warning mover-*, cap 1024 aktif, anchored aktif tanpa
+  gaya, endpoint karakter ditolak, lifecycle
+  reparent/destroy/dirty per properti, capture maju sekali
+  1 detik. Datamodel Luau Instance.new/Clone + enum mover,
+  exporter allowlist authored (kasus N), Studio create,
+  save-back default round-trip Rojo+Lune (cap inf
+  MaxVelocity/MaxAngularVelocity sebagai NonFinite).
+  Bukti: 16 tes movers (fixture deterministik, limit
+  gaya/kecepatan/orientasi termasuk PerAxis authored per
+  basis + setengah putaran persis, lifecycle, end-to-end
+  Luau) +
+  exporter Lune kasus N + save-back fixture dibuka lagi
+  Lune, proof:movers 7/7 assertion (hover bp/ap y 7,7/7,8
+  vs kontrol 1,0; benchmark SwiftShader median 2,5 FPS,
+  bukan GPU asli; proof working-tree symlink node_modules
+  = build-working-tree-unverified). Batasan: angka servo
+  aproksimasi bukan paritas solver Roblox, VectorForce/
+  BodyAngularVelocity tetap Tier 3, paritas Studio PC
+  belum diverifikasi. Full suite 51 file/1053 tes PASS,
+  build produksi PASS.
+
 - Fire/Smoke/Sparkles preset lokal (slice19, ADR-0056):
   tiga kelas klasik keluar cut-list dan dirender mesin
   partikel ADR-0049 yang sama (jangkar part/attachment/

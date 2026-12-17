@@ -35,7 +35,7 @@ import {
   LocalAnimations, type AnimationBucket, type LoadAnimationClip,
 } from '../animation/animation';
 import {
-  CONSTRAINT_CLASSES, ConstraintPhysics,
+  CONSTRAINT_CLASSES, ConstraintPhysics, MOVER_CLASSES,
 } from '../physics/constraints';
 import { setClothingBodyColor } from '../character/clothing';
 import { localImagePaths, surfaceFaceAxes } from './worldGui';
@@ -101,6 +101,8 @@ export interface RenderReport {
   localAnimationsLoaded: number;
   /** Constraint physics aktif di solver lokal (ADR-0053). */
   localConstraintsActive: number;
+  /** Mover lokal aktif di solver yang sama (ADR-0057). */
+  localMoversActive: number;
   /** Body dinamis solver lokal (ADR-0053). */
   dynamicBodies: number;
   /** Triangles of loaded local meshes (V3 budget accounting). */
@@ -736,6 +738,9 @@ const NON_RENDERED_KNOWN = new Set([
   'SpringConstraint', 'RopeConstraint', 'RodConstraint',
   'BallSocketConstraint', 'PrismaticConstraint',
   'CylindricalConstraint', 'Torque',
+  'BodyMover', 'BodyVelocity', 'BodyForce', 'BodyGyro',
+  'BodyPosition', 'AlignPosition', 'AlignOrientation',
+  'LinearVelocity', 'AngularVelocity',
 ]);
 const CUT_LIST_NON_RENDERED = new Set([
   'Weld', 'Motor6D',
@@ -2254,6 +2259,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     byClass: {}, materialsUsed: [], shapesUsed: [],
     localMeshesLoaded: 0, localMeshTriangles: 0, localSoundsLoaded: 0,
     localAnimationsLoaded: 0, localConstraintsActive: 0,
+    localMoversActive: 0,
     dynamicBodies: 0,
     warnings: [...(bundle.warnings ?? [])],
     drawCallsApprox: 0, instancedGroups: 0, instancedParts: 0, distanceCullCandidates: 0, characterRigs: 0,
@@ -2964,7 +2970,8 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     // lengkap (jangkar/attachment harus ter-resolve dulu).
     if (EFFECT_CLASSES.has(inst.className) || DATA_MESH_CLASSES.has(inst.className)
       || inst.className === 'Sound' || inst.className === 'Animation'
-      || CONSTRAINT_CLASSES.has(inst.className)) continue;
+      || CONSTRAINT_CLASSES.has(inst.className)
+      || MOVER_CLASSES.has(inst.className)) continue;
     // Everything else: counted, never silent.
     count(inst, 'nonRendered');
     if (CUT_LIST_NON_RENDERED.has(inst.className)) {
@@ -3601,6 +3608,20 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     'constraint-endpoint-fallen':
       'Endpoint constraint sudah jatuh/dihancurkan; tidak disimulasikan',
     'constraint-cap': 'Cap constraint aktif tercapai; constraint ditahan',
+    'mover-disabled': 'Mover Enabled=false; tidak disimulasikan',
+    'mover-outside-workspace':
+      'Mover di luar Workspace; tidak disimulasikan',
+    'mover-invalid-parent':
+      'BodyMover legacy memerlukan parent BasePart langsung; tidak disimulasikan',
+    'mover-invalid-endpoint':
+      'Attachment0/1 mover hilang/bukan Attachment-BasePart; tidak disimulasikan',
+    'mover-character-endpoint':
+      'Endpoint mover part karakter/NPC; tidak masuk solver lokal',
+    'mover-endpoint-outside-workspace':
+      'Endpoint mover di luar Workspace; tidak disimulasikan',
+    'mover-endpoint-fallen':
+      'Endpoint mover sudah jatuh/dihancurkan; tidak disimulasikan',
+    'mover-cap': 'Cap mover aktif tercapai; mover ditahan',
   };
   let constraintPhysics: ConstraintPhysics | undefined;
   constraintPhysics = new ConstraintPhysics(bundle, {
@@ -3630,7 +3651,8 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
             report.warnings.indexOf(oldWarning), 1);
           constraintWarnings.delete(id);
         }
-        if (warning && warning !== 'constraint-disabled') {
+        if (warning && warning !== 'constraint-disabled'
+          && warning !== 'mover-disabled') {
           const entry = {
             code: warning, instanceId: id,
             detail: constraintDetails[warning] ?? warning,
@@ -3642,6 +3664,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       const stats = constraintPhysics?.stats();
       if (stats) {
         report.localConstraintsActive = stats.activeConstraints;
+        report.localMoversActive = stats.activeMovers;
         report.dynamicBodies = stats.dynamicBodies;
       }
     },
@@ -3662,6 +3685,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   {
     const stats = constraintPhysics.stats();
     report.localConstraintsActive = stats.activeConstraints;
+        report.localMoversActive = stats.activeMovers;
     report.dynamicBodies = stats.dynamicBodies;
   }
   const initialReady = Promise.all(meshJobs);
@@ -5886,6 +5910,7 @@ export function applyDirtyToScene(
     if (physics && renderReport) {
       const stats = physics.stats();
       renderReport.localConstraintsActive = stats.activeConstraints;
+      renderReport.localMoversActive = stats.activeMovers;
       renderReport.dynamicBodies = stats.dynamicBodies;
     }
     return applied;

@@ -167,6 +167,16 @@ local CLASS_PARENT = {
 	PrismaticConstraint = "Constraint",
 	CylindricalConstraint = "Constraint",
 	Torque = "Constraint",
+	-- Mover lokal (ADR-0057): legacy BodyMover + Constraint modern.
+	BodyMover = "Instance",
+	BodyVelocity = "BodyMover",
+	BodyForce = "BodyMover",
+	BodyGyro = "BodyMover",
+	BodyPosition = "BodyMover",
+	AlignPosition = "Constraint",
+	AlignOrientation = "Constraint",
+	LinearVelocity = "Constraint",
+	AngularVelocity = "Constraint",
 	Weld = "Instance",
 	Motor6D = "Instance",
 	Team = "Instance",
@@ -248,6 +258,9 @@ for _, name in {
 	"SpringConstraint", "RopeConstraint",
 	"RodConstraint", "BallSocketConstraint", "PrismaticConstraint",
 	"CylindricalConstraint", "Torque", "Weld", "Motor6D",
+	"BodyVelocity", "BodyForce", "BodyGyro", "BodyPosition",
+	"AlignPosition", "AlignOrientation",
+	"LinearVelocity", "AngularVelocity",
 	"Team", "Sky", "Atmosphere", "ColorCorrectionEffect",
 	"BloomEffect", "BlurEffect", "DepthOfFieldEffect", "SunRaysEffect",
 } do
@@ -429,6 +442,16 @@ local ENUM_SUBSET = {
 	ActuatorType = { None = 0, Motor = 1, Servo = 2 },
 	ActuatorRelativeTo = { Attachment0 = 0, Attachment1 = 1,
 		World = 2 },
+	-- Enum mover (ADR-0057; nilai terverifikasi Lune).
+	PositionAlignmentMode = { OneAttachment = 0,
+		TwoAttachment = 1 },
+	OrientationAlignmentMode = { OneAttachment = 0,
+		TwoAttachment = 1 },
+	VelocityConstraintMode = { Line = 0, Plane = 1, Vector = 2 },
+	ForceLimitMode = { Magnitude = 0, PerAxis = 1 },
+	AlignType = { Parallel = 0, Perpendicular = 1,
+		PrimaryAxisParallel = 2, PrimaryAxisPerpendicular = 3,
+		PrimaryAxisLookAt = 4, AllAxes = 5 },
 	HumanoidStateType = { FallingDown = 0, Ragdoll = 1, GettingUp = 2,
 		Jumping = 3, Swimming = 4, Freefall = 5, Flying = 6, Landed = 7,
 		Running = 8, RunningNoPhysics = 10, StrafingNoPhysics = 11,
@@ -1625,6 +1648,84 @@ local PROPERTY_SCHEMA = {
 		RelativeTo = P("Enum", TV("Enum", { enum = "ActuatorRelativeTo", name = "Attachment0" })),
 		Torque = P("Vector3", TV("Vector3", { 0, 0, 0 })),
 	},
+	-- Mover lokal (ADR-0057): default terverifikasi Lune
+	-- Instance.new. Legacy BodyMover tanpa Enabled/RelativeTo
+	-- (frame dunia, parent BasePart). MaxVelocity/
+	-- MaxAngularVelocity inf Roblox disimpan 1e12 (JSON).
+	BodyMover = {},
+	BodyVelocity = {
+		Velocity = P("Vector3", TV("Vector3", { 0, 2, 0 })),
+		MaxForce = P("Vector3", TV("Vector3", { 4000, 4000, 4000 })),
+		P = P("number", 1250),
+	},
+	BodyForce = {
+		Force = P("Vector3", TV("Vector3", { 0, 1, 0 })),
+	},
+	BodyGyro = {
+		CFrame = P("CFrame", IDENTITY_CFRAME),
+		MaxTorque = P("Vector3", TV("Vector3", { 400000, 0, 400000 })),
+		P = P("number", 3000), D = P("number", 500),
+	},
+	BodyPosition = {
+		Position = P("Vector3", TV("Vector3", { 0, 50, 0 })),
+		MaxForce = P("Vector3", TV("Vector3", { 4000, 4000, 4000 })),
+		P = P("number", 10000), D = P("number", 1250),
+	},
+	AlignPosition = {
+		Visible = P("boolean", false),
+		Color = P("BrickColor", TV("BrickColor", 194)),
+		Attachment0 = P("Ref", nil), Attachment1 = P("Ref", nil),
+		Mode = P("Enum", TV("Enum", { enum = "PositionAlignmentMode", name = "TwoAttachment" })),
+		Position = P("Vector3", TV("Vector3", { 0, 0, 0 })),
+		MaxForce = P("number", 10000),
+		MaxVelocity = P("number", 1e12),
+		Responsiveness = P("number", 10),
+		RigidityEnabled = P("boolean", false),
+		ReactionForceEnabled = P("boolean", false),
+		ApplyAtCenterOfMass = P("boolean", false),
+	},
+	AlignOrientation = {
+		Visible = P("boolean", false),
+		Color = P("BrickColor", TV("BrickColor", 23)),
+		Attachment0 = P("Ref", nil), Attachment1 = P("Ref", nil),
+		Mode = P("Enum", TV("Enum", { enum = "OrientationAlignmentMode", name = "TwoAttachment" })),
+		CFrame = P("CFrame", IDENTITY_CFRAME),
+		MaxTorque = P("number", 10000),
+		MaxAngularVelocity = P("number", 1e12),
+		Responsiveness = P("number", 10),
+		RigidityEnabled = P("boolean", false),
+		ReactionTorqueEnabled = P("boolean", false),
+		PrimaryAxisOnly = P("boolean", false),
+		AlignType = P("Enum", TV("Enum", { enum = "AlignType", name = "AllAxes" })),
+	},
+	LinearVelocity = {
+		Visible = P("boolean", false),
+		Color = P("BrickColor", TV("BrickColor", 26)),
+		Attachment0 = P("Ref", nil), Attachment1 = P("Ref", nil),
+		VectorVelocity = P("Vector3", TV("Vector3", { 0, 0, 0 })),
+		PlaneVelocity = P("Vector2", TV("Vector2", { 0, 0 })),
+		LineVelocity = P("number", 0),
+		VelocityConstraintMode = P("Enum", TV("Enum", { enum = "VelocityConstraintMode", name = "Vector" })),
+		MaxForce = P("number", 1000),
+		MaxAxesForce = P("Vector3", TV("Vector3", { 1000, 1000, 1000 })),
+		MaxPlanarAxesForce = P("Vector2", TV("Vector2", { 1000, 1000 })),
+		ForceLimitsEnabled = P("boolean", true),
+		ForceLimitMode = P("Enum", TV("Enum", { enum = "ForceLimitMode", name = "Magnitude" })),
+		RelativeTo = P("Enum", TV("Enum", { enum = "ActuatorRelativeTo", name = "World" })),
+		LineDirection = P("Vector3", TV("Vector3", { 1, 0, 0 })),
+		PrimaryTangentAxis = P("Vector3", TV("Vector3", { 1, 0, 0 })),
+		SecondaryTangentAxis = P("Vector3", TV("Vector3", { 0, 1, 0 })),
+		ReactionForceEnabled = P("boolean", true),
+	},
+	AngularVelocity = {
+		Visible = P("boolean", false),
+		Color = P("BrickColor", TV("BrickColor", 23)),
+		Attachment0 = P("Ref", nil), Attachment1 = P("Ref", nil),
+		AngularVelocity = P("Vector3", TV("Vector3", { 0, 0, 0 })),
+		MaxTorque = P("number", 0),
+		RelativeTo = P("Enum", TV("Enum", { enum = "ActuatorRelativeTo", name = "World" })),
+		ReactionTorqueEnabled = P("boolean", false),
+	},
 	Weld = {
 		Part0 = P("Ref", nil),
 		Part1 = P("Ref", nil),
@@ -2483,6 +2584,19 @@ local DIRTY_KEYS = {
 	TwistLowerAngle = true, TwistUpperAngle = true,
 	LowerLimit = true, UpperLimit = true, InclinationAngle = true,
 	RelativeTo = true, Torque = true,
+	-- Mover lokal (ADR-0057).
+	Force = true, P = true, D = true, Mode = true,
+	MaxVelocity = true, MaxAngularVelocity = true,
+	Responsiveness = true, RigidityEnabled = true,
+	ReactionForceEnabled = true, ReactionTorqueEnabled = true,
+	ApplyAtCenterOfMass = true, PrimaryAxisOnly = true,
+	AlignType = true, VectorVelocity = true,
+	PlaneVelocity = true, LineVelocity = true,
+	VelocityConstraintMode = true, ForceLimitsEnabled = true,
+	ForceLimitMode = true, MaxAxesForce = true,
+	MaxPlanarAxesForce = true, LineDirection = true,
+	PrimaryTangentAxis = true, SecondaryTangentAxis = true,
+	MaxTorque = true, AngularVelocity = true,
 }
 -- key opsional: Position/CFrame menandai positionChanged eksplisit
 -- pada entry ter-coalesce (Dot PR#8 B1) — mutasi visual saja
@@ -2622,8 +2736,9 @@ local function markDirty(record, key)
 		or record.className == "KeyframeMarker" then
 		-- Animasi hidup host (ADR-0052).
 		if key ~= nil and not DIRTY_KEYS[key] then return end
-	elseif isAClass(record.className, "Constraint") then
-		-- Constraint hidup host (ADR-0053).
+	elseif isAClass(record.className, "Constraint")
+		or isAClass(record.className, "BodyMover") then
+		-- Constraint + mover hidup host (ADR-0053/0057).
 		if key ~= nil and not DIRTY_KEYS[key] then return end
 	elseif record.className == "Workspace"
 		and (key == "Gravity" or key == "FallenPartsDestroyHeight") then
@@ -9878,6 +9993,79 @@ local function drainDirtyJson()
 		end
 		return fx
 	end
+	local MOVER_CLASSES = {
+		BodyVelocity = true, BodyForce = true, BodyGyro = true,
+		BodyPosition = true, AlignPosition = true,
+		AlignOrientation = true, LinearVelocity = true,
+		AngularVelocity = true,
+	}
+	local function encodeMoverProps(record)
+		-- Snapshot datar mover (ADR-0057); pola encodeConstraint.
+		local pairsList = {
+			{ "Enabled", "enabled" }, { "Visible", "visible" },
+			{ "Attachment0", "attachment0Id" },
+			{ "Attachment1", "attachment1Id" },
+			{ "Velocity", "velocity" }, { "Force", "force" },
+			{ "Position", "position" }, { "CFrame", "cframe" },
+			{ "MaxForce", "maxForce" },
+			{ "MaxTorque", "maxTorque" },
+			{ "P", "p" }, { "D", "d" }, { "Mode", "mode" },
+			{ "MaxVelocity", "maxVelocity" },
+			{ "MaxAngularVelocity", "maxAngularVelocity" },
+			{ "Responsiveness", "responsiveness" },
+			{ "RigidityEnabled", "rigidityEnabled" },
+			{ "ReactionForceEnabled", "reactionForceEnabled" },
+			{ "ReactionTorqueEnabled", "reactionTorqueEnabled" },
+			{ "ApplyAtCenterOfMass", "applyAtCenterOfMass" },
+			{ "PrimaryAxisOnly", "primaryAxisOnly" },
+			{ "AlignType", "alignType" },
+			{ "VectorVelocity", "vectorVelocity" },
+			{ "PlaneVelocity", "planeVelocity" },
+			{ "LineVelocity", "lineVelocity" },
+			{ "VelocityConstraintMode", "velocityConstraintMode" },
+			{ "ForceLimitsEnabled", "forceLimitsEnabled" },
+			{ "ForceLimitMode", "forceLimitMode" },
+			{ "MaxAxesForce", "maxAxesForce" },
+			{ "MaxPlanarAxesForce", "maxPlanarAxesForce" },
+			{ "LineDirection", "lineDirection" },
+			{ "PrimaryTangentAxis", "primaryTangentAxis" },
+			{ "SecondaryTangentAxis", "secondaryTangentAxis" },
+			{ "RelativeTo", "relativeTo" },
+			{ "AngularVelocity", "angularVelocity" },
+		}
+		local schema = schemaFor(record.className)
+		local out = {}
+		for _, pair in pairsList do
+			local spec = schema[pair[1]]
+			if spec ~= nil then
+				local value = getPropertyValue(record, pair[1])
+				if spec.kind == "Ref" then
+					local target = type(value) == "table"
+						and proxyToRecord[value] or nil
+					if target ~= nil then
+						out[pair[2]] = target.id
+					end
+				elseif spec.kind == "Enum" then
+					out[pair[2]] = typedData[value].name
+				elseif spec.kind == "Vector3" then
+					local v = typedData[value]
+					out[pair[2]] = jsonArray({ v.x, v.y, v.z })
+				elseif spec.kind == "Vector2" then
+					local v = typedData[value]
+					out[pair[2]] = jsonArray({ v.x, v.y })
+				elseif spec.kind == "CFrame" then
+					local v = typedData[value]
+					out[pair[2]] = {
+						position = jsonArray({ v.x, v.y, v.z }),
+						rotation = jsonArray(table.clone(v.r)),
+					}
+				else
+					out[pair[2]] = value
+				end
+			end
+		end
+		return out
+	end
 	local function encodeConstraintProps(record)
 		-- Snapshot datar constraint (ADR-0053); host merge hanya
 		-- field yang key Luau-nya ada di `changed` (ref nil =
@@ -10230,6 +10418,8 @@ local function drainDirtyJson()
 					fallenPartsDestroyHeight = getPropertyValue(
 						record, "FallenPartsDestroyHeight"),
 				}
+			elseif MOVER_CLASSES[record.className] then
+				props.Mover = encodeMoverProps(record)
 			elseif isAClass(record.className, "Constraint") then
 				props.Constraint = encodeConstraintProps(record)
 			elseif record.className == "Model" then

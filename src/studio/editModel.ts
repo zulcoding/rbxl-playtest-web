@@ -43,6 +43,9 @@ export const CREATABLE_CLASSES = [
   'WeldConstraint', 'HingeConstraint', 'SpringConstraint',
   'RopeConstraint', 'RodConstraint', 'BallSocketConstraint',
   'PrismaticConstraint', 'CylindricalConstraint', 'Torque',
+  'BodyVelocity', 'BodyForce', 'BodyGyro', 'BodyPosition',
+  'AlignPosition', 'AlignOrientation',
+  'LinearVelocity', 'AngularVelocity',
 ] as const;
 
 const clone = <T>(value: T): T => structuredClone(value);
@@ -189,6 +192,74 @@ function defaultProperties(className: string): Record<string, unknown> {
         Attachment1: { $type: 'Ref', value: null },
         RelativeTo: { $type: 'Enum', value: { enum: 'ActuatorRelativeTo', name: 'Attachment0' } },
         Torque: { $type: 'Vector3', value: [0, 0, 0] } };
+    // Mover lokal (ADR-0057): default Lune; legacy tanpa
+    // Enabled, modern endpoint Ref null diisi user.
+    case 'BodyVelocity':
+      return {
+        Velocity: { $type: 'Vector3', value: [0, 2, 0] },
+        MaxForce: { $type: 'Vector3', value: [4000, 4000, 4000] },
+        P: 1250 };
+    case 'BodyForce':
+      return { Force: { $type: 'Vector3', value: [0, 1, 0] } };
+    case 'BodyGyro':
+      return {
+        CFrame: { $type: 'CFrame', value: {
+          position: [0, 0, 0],
+          rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+        MaxTorque: { $type: 'Vector3', value: [400000, 0, 400000] },
+        P: 3000, D: 500 };
+    case 'BodyPosition':
+      return {
+        Position: { $type: 'Vector3', value: [0, 50, 0] },
+        MaxForce: { $type: 'Vector3', value: [4000, 4000, 4000] },
+        P: 10000, D: 1250 };
+    case 'AlignPosition':
+      return { Enabled: true, Visible: false,
+        Attachment0: { $type: 'Ref', value: null },
+        Attachment1: { $type: 'Ref', value: null },
+        Mode: { $type: 'Enum', value: { enum: 'PositionAlignmentMode', name: 'TwoAttachment' } },
+        Position: { $type: 'Vector3', value: [0, 0, 0] },
+        MaxForce: 10000, Responsiveness: 10,
+        RigidityEnabled: false, ReactionForceEnabled: false,
+        ApplyAtCenterOfMass: false };
+    case 'AlignOrientation':
+      return { Enabled: true, Visible: false,
+        Attachment0: { $type: 'Ref', value: null },
+        Attachment1: { $type: 'Ref', value: null },
+        Mode: { $type: 'Enum', value: { enum: 'OrientationAlignmentMode', name: 'TwoAttachment' } },
+        CFrame: { $type: 'CFrame', value: {
+          position: [0, 0, 0],
+          rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+        MaxTorque: 10000, Responsiveness: 10,
+        RigidityEnabled: false, ReactionTorqueEnabled: false,
+        PrimaryAxisOnly: false,
+        AlignType: { $type: 'Enum', value: { enum: 'AlignType', name: 'AllAxes' } } };
+    case 'LinearVelocity':
+      return { Enabled: true, Visible: false,
+        Attachment0: { $type: 'Ref', value: null },
+        Attachment1: { $type: 'Ref', value: null },
+        VectorVelocity: { $type: 'Vector3', value: [0, 0, 0] },
+        PlaneVelocity: { $type: 'Vector2', value: [0, 0] },
+        LineVelocity: 0,
+        VelocityConstraintMode: { $type: 'Enum', value: { enum: 'VelocityConstraintMode', name: 'Vector' } },
+        MaxForce: 1000,
+        MaxAxesForce: { $type: 'Vector3', value: [1000, 1000, 1000] },
+        MaxPlanarAxesForce: { $type: 'Vector2', value: [1000, 1000] },
+        ForceLimitsEnabled: true,
+        ForceLimitMode: { $type: 'Enum', value: { enum: 'ForceLimitMode', name: 'Magnitude' } },
+        RelativeTo: { $type: 'Enum', value: { enum: 'ActuatorRelativeTo', name: 'World' } },
+        LineDirection: { $type: 'Vector3', value: [1, 0, 0] },
+        PrimaryTangentAxis: { $type: 'Vector3', value: [1, 0, 0] },
+        SecondaryTangentAxis: { $type: 'Vector3', value: [0, 1, 0] },
+        ReactionForceEnabled: true };
+    case 'AngularVelocity':
+      return { Enabled: true, Visible: false,
+        Attachment0: { $type: 'Ref', value: null },
+        Attachment1: { $type: 'Ref', value: null },
+        AngularVelocity: { $type: 'Vector3', value: [0, 0, 0] },
+        MaxTorque: 0,
+        RelativeTo: { $type: 'Enum', value: { enum: 'ActuatorRelativeTo', name: 'World' } },
+        ReactionTorqueEnabled: false };
     case 'ProximityPrompt':
       return { ActionText: 'Interaksi', ObjectText: '', MaxActivationDistance: 10 };
     case 'TextLabel': case 'TextButton':

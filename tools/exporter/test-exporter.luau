@@ -1268,6 +1268,118 @@ do
 	end
 end
 
+-- ------------------------------------------------------------ case N
+-- Mover slice20 (ADR-0057): delapan kelas mover diekspor
+-- properti authored non-default, tanpa warning cut-list/unknown.
+do
+	local game, workspace = newPlace()
+	local part = addPart(workspace, "MoverPart", "mover")
+	local att = roblox.Instance.new("Attachment")
+	att.Name = "Att"
+	att.Parent = part
+	local function mk(className, name, parent, props)
+		local inst = roblox.Instance.new(className)
+		inst.Name = name
+		for key, value in props or {} do
+			inst[key] = value
+		end
+		inst.Parent = parent
+		return inst
+	end
+	mk("BodyVelocity", "BV", part, {
+		Velocity = roblox.Vector3.new(0, 6, 0), P = 2000,
+	})
+	mk("BodyForce", "BF", part, {
+		Force = roblox.Vector3.new(10, 1150, 0),
+	})
+	mk("BodyGyro", "BG", part, { P = 4000, D = 600 })
+	mk("BodyPosition", "BP", part, {
+		Position = roblox.Vector3.new(0, 8, 0),
+	})
+	mk("AlignPosition", "AP", workspace, {
+		Attachment0 = att,
+		Mode = roblox.Enum.PositionAlignmentMode.OneAttachment,
+		Position = roblox.Vector3.new(0, 9, 0),
+		MaxVelocity = 6, Responsiveness = 20,
+	})
+	mk("AlignOrientation", "AO", workspace, {
+		Attachment0 = att,
+		Mode = roblox.Enum.OrientationAlignmentMode.OneAttachment,
+		MaxAngularVelocity = 2, PrimaryAxisOnly = true,
+	})
+	mk("LinearVelocity", "LV", workspace, {
+		Attachment0 = att,
+		VectorVelocity = roblox.Vector3.new(0, 5, 0),
+		PlaneVelocity = roblox.Vector2.new(1, 2),
+		VelocityConstraintMode =
+			roblox.Enum.VelocityConstraintMode.Plane,
+		ForceLimitMode = roblox.Enum.ForceLimitMode.PerAxis,
+		MaxAxesForce = roblox.Vector3.new(111, 0, 333),
+		MaxPlanarAxesForce = roblox.Vector2.new(44, 55),
+	})
+	mk("AngularVelocity", "AV", workspace, {
+		Attachment0 = att,
+		AngularVelocity = roblox.Vector3.new(0, 0, 3),
+		MaxTorque = 10000,
+	})
+	local ok, bundle, _, stderr = exportPlace(game, "movers")
+	check(ok, "N: mover diekspor"
+		.. (if ok then "" else " (stderr: " .. tostring(stderr) .. ")"))
+	if ok then
+		local map = byId(bundle)
+		local function props(id)
+			return (map[id] or {}).properties or {}
+		end
+		local bv = props("game/workspace/moverpart/bv")
+		check(bv.Velocity.value[2] == 6 and bv.P == 2000,
+			"N: BodyVelocity props")
+		local bf = props("game/workspace/moverpart/bf")
+		check(bf.Force.value[2] == 1150, "N: BodyForce props")
+		local bg = props("game/workspace/moverpart/bg")
+		check(bg.P == 4000 and bg.D == 600, "N: BodyGyro props")
+		local bp = props("game/workspace/moverpart/bp")
+		check(bp.Position.value[2] == 8, "N: BodyPosition props")
+		local ap = props("game/workspace/ap")
+		check(ap.Mode.value.name == "OneAttachment"
+			and ap.MaxVelocity == 6 and ap.Responsiveness == 20
+			and ap.Attachment0.value
+				== "game/workspace/moverpart/att",
+			"N: AlignPosition props/enum/ref")
+		local ao = props("game/workspace/ao")
+		check(ao.Mode.value.name == "OneAttachment"
+			and ao.MaxAngularVelocity == 2
+			and ao.PrimaryAxisOnly == true,
+			"N: AlignOrientation props")
+		local lv = props("game/workspace/lv")
+		check(lv.VectorVelocity.value[2] == 5
+			and lv.PlaneVelocity.value[1] == 1
+			and lv.VelocityConstraintMode.value.name == "Plane"
+			and lv.ForceLimitMode.value.name == "PerAxis"
+			and lv.MaxAxesForce.value[1] == 111
+			and lv.MaxAxesForce.value[2] == 0
+			and lv.MaxAxesForce.value[3] == 333
+			and lv.MaxPlanarAxesForce.value[1] == 44
+			and lv.MaxPlanarAxesForce.value[2] == 55,
+			"N: LinearVelocity props/enum/Vector2/PerAxis limits")
+		local av = props("game/workspace/av")
+		check(av.AngularVelocity.value[3] == 3
+			and av.MaxTorque == 10000,
+			"N: AngularVelocity props")
+		local bad = {}
+		for _, warning in bundle.warnings or {} do
+			if warning.code == "unknown-class"
+				or warning.code == "unsupported-class" then
+				bad[warning.instanceId] = true
+			end
+		end
+		check(not bad["game/workspace/moverpart/bv"]
+			and not bad["game/workspace/ap"]
+			and not bad["game/workspace/lv"]
+			and not bad["game/workspace/av"],
+			"N: mover bukan unknown/unsupported")
+	end
+end
+
 -- Combined fixture for CI shape coverage: id collision + marker
 -- attributes in one bundle (schema + TS validator run in CI).
 if fixturePath ~= nil then
