@@ -12,6 +12,7 @@ import {
 import { WorldBridge } from './luau/WorldBridge';
 import { DomHud } from './gui/DomHud';
 import { PromptOverlay } from './gui/PromptOverlay';
+import { replayPinnedPromptAfterCas } from './gui/promptReplay';
 import { DiagnosticsConsole } from './gui/DiagnosticsConsole';
 import { isDebugToggleKey, parseDebugParam } from './gui/debugToggle';
 import { isFormTarget, routeConsoleKey } from './gui/keyboardRouting';
@@ -473,11 +474,6 @@ try {
      *  tombol ini saat ditekan, replay ack tidak boleh
      *  mengaktifkan prompt yang muncul belakangan. */
     promptPin: string | null;
-    /** Waktu ack Pass + keyup (ms): kredit hold prompt
-     *  dihitung sejak ack, bukan sejak snapshot
-     *  revalidasi selesai (Sol PR85). */
-    ackAt: number;
-    releasedAt: number;
   }>();
   // Generasi cancel blur/konsol: token yang sudah lepas
   // normal tidak lagi di heldUserKeys, jadi ack-nya yang
@@ -640,8 +636,6 @@ try {
       // memin apa pun.
       promptPin: textEditor
         ? null : promptOverlay.pinKeyTarget(event.code),
-      ackAt: 0,
-      releasedAt: 0,
     };
     heldUserKeys.set(event.code, pressToken);
     void contexts.client.fireUserInput({
@@ -669,48 +663,30 @@ try {
           renderer.releaseKey(event.code);
         }
       } else {
-        pressToken.ackAt = performance.now();
         if (pressToken.spaceSeq > 0) {
           renderer.latchKeyboardJumpPulse(pressToken.spaceSeq);
         }
         if (pressToken.promptPin) {
-          // Revalidasi pin terhadap snapshot prompt segar
-          // sesudah dispatch CAS (callback Begin bisa
-          // mengubah prompt sebelum frame render berikut,
-          // Sol PR85), bukan pilihan frame terakhir.
+          // Revalidasi pin sesudah dispatch CAS lewat jalur
+          // bersama promptReplay (replikasi, snapshot server
+          // lalu client terakhir, merge sepakat client,
+          // Dot PR85 loop5 P2-1); hold dihitung mulai
+          // replay, tanpa kredit interval pending (P2-2).
           // Kegagalan snapshot hanya melewatkan replay
           // prompt; keputusan Pass/lompat press ini yang
           // sudah diterima tidak ikut dibatalkan catch luar.
-          let freshEntries;
           try {
-            // Sekuensial, client terakhir: CAS keyboard
-            // jalan di client, jadi snapshot client yang
-            // diambil sesudah server adalah state pemilik
-            // keputusan terbaru; hasil lokal replay saja,
-            // tidak menimpa promptEntries frame render.
-            const serverPrompts =
-              await contexts.server.promptSnapshot();
-            const clientPrompts =
-              await contexts.client.promptSnapshot();
-            freshEntries = mergePromptEntries(
-              serverPrompts, clientPrompts);
-          } catch (error: unknown) {
-            output.push(
-              `[input] snapshot prompt ${keyName} gagal: ${
-                error instanceof Error
-                  ? error.message : String(error)}`);
-            refreshInputSoon();
-            return;
-          }
-          // Cancel blur/konsol selama snapshot diambil
-          // membatalkan replay press ini juga.
-          const stateNow: string = pressToken.state;
-          if (stateNow !== 'cancelled'
-            && pressToken.generation === pressCancelGeneration) {
-            promptOverlay.replayPinned(
-              event.code, pressToken.promptPin,
-              pressToken.state === 'released', {
-                entries: freshEntries,
+            await replayPinnedPromptAfterCas({
+              contexts,
+              overlay: promptOverlay,
+              code: event.code,
+              pinnedId: pressToken.promptPin,
+              released: () => pressToken.state === 'released',
+              // Cancel blur/konsol selama snapshot diambil
+              // membatalkan replay press ini juga.
+              isCancelled: () => pressToken.state === 'cancelled'
+                || pressToken.generation !== pressCancelGeneration,
+              spatial: () => ({
                 avatar: controller.position,
                 colliders: controller.colliders,
                 camera: renderer.activeCamera,
@@ -718,16 +694,15 @@ try {
                   width: viewEl.clientWidth,
                   height: viewEl.clientHeight,
                 },
-              },
-              // Kredit hold sejak ack: lepas sebelum ack
-              // = 0 (tap); lepas sesudah ack selama
-              // snapshot maupun masih ditahan saat replay
-              // = durasi tahan nyata sejak ack sampai
-              // keyup/sekarang (Sol PR85).
-              Math.max(0, (
-                (pressToken.state === 'released'
-                  ? pressToken.releasedAt : performance.now())
-                - pressToken.ackAt) / 1000));
+              }),
+            });
+          } catch (error: unknown) {
+            output.push(
+              `[input] snapshot prompt ${keyName} gagal: ${
+                error instanceof Error
+                  ? error.message : String(error)}`);
+            refreshInputSoon();
+            return;
           }
         }
       }
@@ -753,7 +728,6 @@ try {
     const held = heldUserKeys.get(event.code);
     if (held) {
       held.state = 'released';
-      held.releasedAt = performance.now();
       heldUserKeys.delete(event.code);
       promptOverlay.keyUp(event.code);
       void contexts.client.fireUserInput({

@@ -581,18 +581,57 @@ export function promptRuntimeOwner(id: string): ContextName | null {
 }
 
 /**
+ * Dua salinan prompt bundle sepakat soal field yang menentukan
+ * aktivasi (Dot PR85 loop5 P2-1): izin server (Enabled/ada di
+ * Workspace) saja tidak cukup — perubahan relevan pada salinan
+ * client (mis. callback CAS Begin mengganti KeyboardKeyCode
+ * E->F, disable, pindah parent, ubah durasi/jarak/LOS) membuat
+ * pin basi. Teks tampilan/uiOffset tidak menentukan aktivasi.
+ */
+export function promptActivationAgree(
+  a: PromptEntry,
+  b: PromptEntry,
+): boolean {
+  return a.enabled === b.enabled
+    && a.keyboardKeyCode === b.keyboardKeyCode
+    && a.holdDuration === b.holdDuration
+    && a.maxActivationDistance === b.maxActivationDistance
+    && a.requiresLineOfSight === b.requiresLineOfSight
+    && a.clickablePrompt === b.clickablePrompt
+    && a.exclusivity === b.exclusivity
+    && a.parentId === b.parentId
+    && a.position.every((v, i) => Math.abs(v - b.position[i]!) <= 1e-6);
+}
+
+/**
  * Gabung snapshot prompt server+client (Dot PR#10 B1): server
  * otoritatif untuk prompt bundle — salinan client bundle selalu
  * dibuang, jadi prompt yang server pindahkan ke storage /
  * destroy / disable tidak tetap terpilih dari salinan client
  * yang basi. Prompt runtime client (LocalScript) tetap tampil;
  * prompt runtime server datang dari snapshot server.
+ *
+ * `requireClientAgreement` (revalidasi replay/dispatch sesudah
+ * syncReplication, Dot PR85 loop5 P2-1): prompt bundle hanya
+ * lolos bila salinan client ada DAN sepakat field aktivasi —
+ * sesudah replikasi, divergensi tersisa adalah perubahan lokal
+ * client, jadi pin/dispatch ditolak, bukan ditutup salinan
+ * server. Merge render biasa tidak memakai opsi ini: perubahan
+ * server yang belum tereplikasi tetap tampil dari server (B1).
  */
 export function mergePromptEntries(
   server: readonly PromptEntry[],
   client: readonly PromptEntry[],
+  options: { requireClientAgreement?: boolean } = {},
 ): PromptEntry[] {
-  const merged = [...server];
+  const clientById = options.requireClientAgreement
+    ? new Map(client.map((entry) => [entry.id, entry]))
+    : null;
+  const merged = server.filter((entry) => {
+    if (!clientById || promptRuntimeOwner(entry.id)) return true;
+    const copy = clientById.get(entry.id);
+    return copy !== undefined && promptActivationAgree(entry, copy);
+  });
   for (const entry of client) {
     if (promptRuntimeOwner(entry.id) === 'client') merged.push(entry);
   }
@@ -624,6 +663,18 @@ export async function dispatchPromptTrigger(
   // prompt yang server kembalikan ke Workspace di antara frame
   // tereplikasi dulu, bukan ditolak dari salinan basi.
   await contexts.syncReplication();
+  // Divergensi salinan client sesudah replikasi = perubahan
+  // lokal client pada field aktivasi (Dot PR85 loop5 P2-1):
+  // tolak sebelum konteks mana pun di-fire, bukan hanya
+  // mengandalkan izin server.
+  const serverEntry = (await contexts.server.promptSnapshot())
+    .find((entry) => entry.id === instanceId);
+  const clientEntry = (await contexts.client.promptSnapshot())
+    .find((entry) => entry.id === instanceId);
+  if (!serverEntry || !clientEntry
+    || !promptActivationAgree(serverEntry, clientEntry)) {
+    return false;
+  }
   const ok = await contexts.server.firePrompt(instanceId);
   if (!ok) return false;
   // TriggerEnded hanya ke konteks yang Triggered-nya benar-benar

@@ -37,6 +37,15 @@ kamera tersembunyi, orphan DOM 0.
    client bundle selalu dibuang, jadi prompt yang server
    pindahkan ke storage/destroy/disable di tengah hold tidak
    tetap terpilih dari salinan basi; prompt runtime client
+   tetap tampil. Pengecualian revalidasi replay/dispatch
+   (Dot PR85 loop5 P2-1): sesudah `syncReplication`, merge
+   `requireClientAgreement` menuntut salinan client bundle
+   ada dan sepakat field aktivasi dengan server —
+   divergensi lokal client (tombol/disable/durasi/jarak/
+   LOS/klik/eksklusivitas/parent/posisi) menolak pin dan
+   dispatch, bukan ditutup salinan server. Hold replay
+   dihitung mulai revalidasi tanpa kredit interval
+   ack->snapshot (P2-2); frame target hilang me-reset.
    tetap tampil. Id runtime ter-namespace per konteks
    (`runtime:server:N` / `runtime:client:N`, B2) untuk
    `Instance.new` + Clone, jadi counter sama tidak tabrakan.

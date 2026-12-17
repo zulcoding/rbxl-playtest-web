@@ -176,11 +176,6 @@ interface HoldState {
   source: 'key' | 'pointer';
   code: string;
   elapsed: number;
-  /** Kredit replay ack (detik sejak ack) + waktu replay:
-   *  update berikutnya tidak menghitung ulang irisan
-   *  frame yang sudah dikreditkan (Sol PR85). */
-  creditSeconds?: number | undefined;
-  replayAtMs?: number | undefined;
   /** HoldDuration snapshot saat aktivasi: frame render
    *  basi tidak menyelesaikan hold dengan durasi lama
    *  sesudah CAS mengubahnya (Sol PR85). */
@@ -334,19 +329,10 @@ export class PromptOverlay {
       if (!current || record?.el.dataset.behind === '1') {
         this.resetHold();
       } else {
-        let step = Math.max(0, dt);
-        if (this.hold.replayAtMs !== undefined) {
-          // Frame pertama sesudah replay hanya menyumbang
-          // irisan sesudah replay: kredit ack->replay sudah
-          // masuk elapsed, dan waktu frame sebelum ack
-          // bukan waktu hold (Sol PR85).
-          const sinceReplay = Math.max(
-            0, (performance.now() - this.hold.replayAtMs) / 1000);
-          step = Math.min(step, sinceReplay);
-          this.hold.replayAtMs = undefined;
-          this.hold.creditSeconds = undefined;
-        }
-        this.hold.elapsed += step;
+        // Hanya frame terpantau target terlihat yang
+        // mengkredit hold; frame target hilang me-reset
+        // di cabang atas (Dot PR85 loop5 P2-2).
+        this.hold.elapsed += Math.max(0, dt);
         if (this.hold.elapsed >= this.hold.holdDuration) {
           const { id, code, source } = this.hold;
           this.hold = null;
@@ -454,22 +440,21 @@ export class PromptOverlay {
    * ack-nya tiba sesudah press baru tombol sama mulai hold
    * (ack urutan terbalik) ditolak keyDownPinned dan tidak
    * boleh keyUp membatalkan hold press baru itu (Sol PR85).
+   *
+   * Hold dihitung mulai replay ini, sesudah revalidasi —
+   * tanpa kredit interval ack->snapshot (Dot PR85 loop5
+   * P2-2): selama snapshot pending target bisa keluar-masuk
+   * jarak/disable tanpa terpantau, jadi waktu itu tidak
+   * membuktikan hold valid berkelanjutan. Press yang sudah
+   * lepas saat replay hanya mengaktifkan prompt instan;
+   * hold-nya reset tanpa Triggered.
    */
   replayPinned(
     code: string,
     pinnedId: string | null,
     released: boolean,
     fresh?: PromptRevalidation,
-    heldSinceAckSecondsRaw = 0,
   ): boolean {
-    // Kredit dibatasi 250 ms: kompensasi latensi snapshot
-    // lokal, bukan menyelesaikan hold panjang selama
-    // interval yang validitas targetnya tidak terpantau
-    // overlay (keluar-masuk jarak, Sol PR85). Snapshot
-    // lebih lambat dari itu: hold mulai di replay dengan
-    // elapsed cap dan validasi frame berjalan lagi.
-    const heldSinceAckSeconds = Math.min(
-      heldSinceAckSecondsRaw, 0.25);
     const blockedByNewerPress = this.consumedCodes.has(code)
       || (this.hold?.source === 'key' && this.hold.code === code)
       // Replay press yang sudah lepas tidak boleh
@@ -479,49 +464,15 @@ export class PromptOverlay {
       // State consumed/hold per tombol milik press baru
       // tidak menekan tap lama yang valid (ack terbalik,
       // Sol PR85): press lama yang sudah lepas tetap
-      // trigger sekali bila target pinnya ter-revalidasi
-      // (instan, atau hold yang kredit ack-nya cukup),
-      // tanpa menyentuh state press baru.
+      // trigger sekali bila target pinnya instan dan
+      // ter-revalidasi, tanpa menyentuh state press baru.
+      // Hold press lama tidak dikreditkan interval pending.
       const target = this.findPinnedTarget(code, pinnedId, fresh);
-      if (!target) return false;
-      if (target.entry.holdDuration <= 0) {
-        this.fire(target.entry.id);
-        return true;
-      }
-      if (released
-        && heldSinceAckSeconds >= target.entry.holdDuration) {
-        this.options.onHoldPhase?.(
-          target.entry.id, 'PromptButtonHoldBegan');
-        this.options.onHoldPhase?.(
-          target.entry.id, 'PromptButtonHoldEnded');
-        this.fire(target.entry.id);
-        return true;
-      }
-      return false;
+      if (!target || target.entry.holdDuration > 0) return false;
+      this.fire(target.entry.id);
+      return true;
     }
     const activated = this.keyDownPinned(code, pinnedId, fresh);
-    if (activated && this.hold?.source === 'key'
-      && this.hold.code === code) {
-      this.hold.creditSeconds = heldSinceAckSeconds;
-      this.hold.replayAtMs = performance.now();
-      // Hold dihitung sejak ack CAS, bukan sejak snapshot
-      // revalidasi selesai (Sol PR85): kredit waktu tombol
-      // ditahan sesudah ack; hold yang sudah cukup lama
-      // saat replay langsung selesai walau tombol lepas
-      // selama snapshot diambil. Tap lepas sebelum ack
-      // kreditnya 0 dari host, tetap reset tanpa trigger.
-      this.hold.elapsed = Math.max(
-        this.hold.elapsed, heldSinceAckSeconds);
-      const entry = (fresh?.entries ?? this.visible.map((v) => v.entry))
-        .find((e) => e.id === this.hold!.id);
-      if (entry && this.hold.elapsed >= entry.holdDuration) {
-        const { id } = this.hold;
-        this.hold = null;
-        this.consumedCodes.add(code);
-        this.options.onHoldPhase?.(id, 'PromptButtonHoldEnded');
-        this.fire(id);
-      }
-    }
     if (released && activated) this.keyUp(code);
     return activated;
   }

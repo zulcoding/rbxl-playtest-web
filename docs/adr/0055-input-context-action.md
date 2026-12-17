@@ -343,3 +343,17 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
   `test/input-context.test.ts` (33 tes input) +
   `test/prompt-npc.test.ts` (25 tes); full suite lokal
   1018 passed, 0 skipped, 1018 total.
+- Loop5 fix Dot PR #85 (88/100, 2 P2): (P2-1) revalidasi
+  replay memakai jalur bersama
+  `replayPinnedPromptAfterCas` (replikasi server->client,
+  snapshot server lalu client terakhir, merge
+  `requireClientAgreement`) — divergensi salinan client
+  bundle pada field aktivasi sesudah replikasi (mis. CAS
+  Begin ganti tombol E->F + Pass) membuang prompt dari
+  revalidasi dan dispatch, pin basi nol Triggered;
+  merge render tetap server-otoritatif. (P2-2) kredit
+  hold ack->snapshot dihapus, hold mulai di replay dan
+  hanya frame terpantau yang mengkredit. Tes:
+  `test/input-context.test.ts` 33 tes input,
+  `test/prompt-npc.test.ts` 27 tes prompt; full suite
+  lokal 49 file 1020 passed, 0 skipped.

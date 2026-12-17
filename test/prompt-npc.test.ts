@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import type {
   BundleInstance,
@@ -13,8 +13,10 @@ import {
   dispatchPromptTrigger,
   mergePromptEntries,
   PlaytestContexts,
+  promptActivationAgree,
   type PromptEntry,
 } from '../src/luau/DataModel';
+import { replayPinnedPromptAfterCas } from '../src/gui/promptReplay';
 import { WorldBridge } from '../src/luau/WorldBridge';
 import { JumpPulseLatch } from '../src/input/hostInput';
 import {
@@ -1308,39 +1310,44 @@ describe('prompt pin replay ack CAS (Dot PR85 88 P2-2)', () => {
     overlay.update([entryA(), holdB], nearB, camera, VIEWPORT, [], 0.25);
     expect(triggered).toEqual(['pa', 'pa', 'pa', 'pb']);
     overlay.keyUp('KeyE');
-    // Hold dihitung sejak ack CAS dengan kredit cap
-    // 250 ms: hold pendek 0,2 dtk yang ditahan melewati
-    // snapshot lalu lepas tetap trigger sekali; kredit
-    // 0,1 dtk belum cukup; hold panjang 0,5 tidak selesai
-    // oleh kredit cap walau snapshot 0,6 dtk (validitas
-    // selama interval panjang tidak terpantau, Sol).
+    // Hold dihitung mulai replay sesudah revalidasi,
+    // tanpa kredit interval ack->snapshot (Dot PR85
+    // loop5 P2-2): press hold yang sudah lepas saat
+    // replay tidak trigger walau interval pending lebih
+    // lama dari durasi — validitas target selama
+    // interval itu tidak terpantau.
     const shortHold = entryA({ holdDuration: 0.2 });
+    for (const entry of [shortHold, shortHold, holdA]) {
+      overlay.update([entry, entryB()], nearA, camera, VIEWPORT, [], 0);
+      pin = overlay.pinKeyTarget('KeyE');
+      expect(overlay.replayPinned('KeyE', pin, true)).toBe(true);
+      overlay.update([entry, entryB()], nearA, camera, VIEWPORT, [], 1);
+      expect(triggered).toEqual(['pa', 'pa', 'pa', 'pb']);
+      overlay.keyUp('KeyE');
+    }
+    // Masih ditahan saat replay: hitungan mulai nol.
+    // Frame tengah target hilang (keluar jarak) me-reset
+    // hold; frame valid sesudahnya tidak menyelesaikan
+    // hold lama walau dt-nya penuh durasi.
     overlay.update([shortHold, entryB()], nearA, camera, VIEWPORT, [], 0);
     pin = overlay.pinKeyTarget('KeyE');
-    expect(overlay.replayPinned(
-      'KeyE', pin, true, undefined, 0.6)).toBe(true);
-    expect(triggered).toEqual(['pa', 'pa', 'pa', 'pb', 'pa']);
+    expect(overlay.replayPinned('KeyE', pin, false)).toBe(true);
+    overlay.update([shortHold, entryB()], nearA, camera, VIEWPORT, [], 0.1);
+    expect(overlay.holdProgress).toBeCloseTo(0.5);
+    overlay.update([shortHold, entryB()], nearB, camera, VIEWPORT, [], 0.1);
+    expect(overlay.holdProgress).toBe(0);
+    overlay.update([shortHold, entryB()], nearA, camera, VIEWPORT, [], 0.2);
+    expect(triggered).toEqual(['pa', 'pa', 'pa', 'pb']);
     overlay.keyUp('KeyE');
+    // Tahan penuh terpantau sesudah replay = trigger
+    // tepat sekali.
     overlay.update([shortHold, entryB()], nearA, camera, VIEWPORT, [], 0);
     pin = overlay.pinKeyTarget('KeyE');
-    expect(overlay.replayPinned(
-      'KeyE', pin, true, undefined, 0.1)).toBe(true);
-    overlay.update([shortHold, entryB()], nearA, camera, VIEWPORT, [], 1);
+    expect(overlay.replayPinned('KeyE', pin, false)).toBe(true);
+    overlay.update([shortHold, entryB()], nearA, camera, VIEWPORT, [], 0.1);
+    expect(triggered).toEqual(['pa', 'pa', 'pa', 'pb']);
+    overlay.update([shortHold, entryB()], nearA, camera, VIEWPORT, [], 0.1);
     expect(triggered).toEqual(['pa', 'pa', 'pa', 'pb', 'pa']);
-    overlay.update([holdA, entryB()], nearA, camera, VIEWPORT, [], 0);
-    pin = overlay.pinKeyTarget('KeyE');
-    expect(overlay.replayPinned(
-      'KeyE', pin, true, undefined, 0.6)).toBe(true);
-    expect(triggered).toEqual(['pa', 'pa', 'pa', 'pb', 'pa']);
-    overlay.keyUp('KeyE');
-    // Masih ditahan saat replay sesudah snapshot lambat:
-    // kredit sejak ack yang sama menyelesaikan hold
-    // pendek, bukan mulai dari nol (Sol).
-    overlay.update([shortHold, entryB()], nearA, camera, VIEWPORT, [], 0);
-    pin = overlay.pinKeyTarget('KeyE');
-    expect(overlay.replayPinned(
-      'KeyE', pin, false, undefined, 0.6)).toBe(true);
-    expect(triggered).toEqual(['pa', 'pa', 'pa', 'pb', 'pa', 'pa']);
     overlay.keyUp('KeyE');
     // Dua press valid tombol sama, ack terbalik: press
     // baru replay duluan (consumed), tap lama yang pinnya
@@ -1353,23 +1360,17 @@ describe('prompt pin replay ack CAS (Dot PR85 88 P2-2)', () => {
     expect(overlay.replayPinned('KeyE', newerPin, false)).toBe(true);
     expect(overlay.replayPinned('KeyE', tapPin, true)).toBe(true);
     expect(triggered).toEqual(
-      ['pa', 'pa', 'pa', 'pb', 'pa', 'pa', 'pa', 'pa']);
+      ['pa', 'pa', 'pa', 'pb', 'pa', 'pa', 'pa']);
     // Press baru masih consumed sesudah replay tap lama.
     expect(overlay.keyDownPinned('KeyE', newerPin)).toBe(false);
     overlay.keyUp('KeyE');
-    // Kredit ack tidak dobel dengan dt frame berikutnya:
-    // ack 18ms, replay 30ms kredit 12ms, update 32ms
-    // dt 16ms -> elapsed 14ms sejak ack, bukan 28ms (Sol).
+    // Frame pertama sesudah replay mengkredit dt frame
+    // itu saja, mulai dari nol (loop5 P2-2).
     overlay.update([holdA, entryB()], nearA, camera, VIEWPORT, [], 0);
     pin = overlay.pinKeyTarget('KeyE');
-    const nowSpy = vi.spyOn(performance, 'now')
-      .mockReturnValue(1030);
-    expect(overlay.replayPinned(
-      'KeyE', pin, false, undefined, 0.012)).toBe(true);
-    nowSpy.mockReturnValue(1032);
+    expect(overlay.replayPinned('KeyE', pin, false)).toBe(true);
     overlay.update([holdA, entryB()], nearA, camera, VIEWPORT, [], 0.016);
-    expect(overlay.holdProgress).toBeCloseTo(0.014 / 0.5);
-    nowSpy.mockRestore();
+    expect(overlay.holdProgress).toBeCloseTo(0.016 / 0.5);
     overlay.keyUp('KeyE');
     // Replay tap E lama yang sudah lepas tidak
     // membatalkan hold F aktif tombol lain (Sol): E
@@ -1388,12 +1389,13 @@ describe('prompt pin replay ack CAS (Dot PR85 88 P2-2)', () => {
       [entryA({ exclusivity: 'AlwaysShow' }), holdF],
       nearA, camera, VIEWPORT, [], 0.5);
     expect(triggered).toEqual(
-      ['pa', 'pa', 'pa', 'pb', 'pa', 'pa', 'pa', 'pa', 'pa', 'pb']);
+      ['pa', 'pa', 'pa', 'pb', 'pa', 'pa', 'pa', 'pa', 'pb']);
     overlay.keyUp('KeyF');
     expect(phases).toEqual([
       'PromptButtonHoldBegan:pa', 'PromptButtonHoldEnded:pa',
       'PromptButtonHoldBegan:pa', 'PromptButtonHoldEnded:pa',
       'PromptButtonHoldBegan:pb', 'PromptButtonHoldEnded:pb',
+      'PromptButtonHoldBegan:pa', 'PromptButtonHoldEnded:pa',
       'PromptButtonHoldBegan:pa', 'PromptButtonHoldEnded:pa',
       'PromptButtonHoldBegan:pa', 'PromptButtonHoldEnded:pa',
       'PromptButtonHoldBegan:pa', 'PromptButtonHoldEnded:pa',
@@ -1460,5 +1462,172 @@ describe('prompt pin replay ack CAS (Dot PR85 88 P2-2)', () => {
     expect(jumpLevel()).toBe(true);
     expect(state.jumpPulses.owners()).toEqual(['Keyboard']);
     overlay.keyUp('Space');
+  });
+});
+
+describe('loop5 divergensi salinan client prompt bundle (Dot PR85 P2-1)', () => {
+  it('merge revalidasi: server izin + client sepakat, divergensi/absen dibuang', () => {
+    const serverEntry = promptEntry({ id: 'game/workspace/pada/prompt' });
+    const clientCopy = promptEntry({
+      id: 'game/workspace/pada/prompt', owner: 'client',
+      actionText: 'Teks lokal beda',
+    });
+    const clientRuntime = promptEntry({
+      id: 'runtime:client:7', owner: 'client',
+    });
+    const agree = { requireClientAgreement: true };
+    // Sepakat field aktivasi (teks beda tidak relevan): lolos.
+    expect(promptActivationAgree(serverEntry, clientCopy)).toBe(true);
+    expect(mergePromptEntries(
+      [serverEntry], [clientCopy, clientRuntime], agree,
+    )).toEqual([serverEntry, clientRuntime]);
+    // Client ganti tombol/disable/durasi: divergensi dibuang
+    // walau server masih E/Enabled.
+    for (const over of [
+      { keyboardKeyCode: 'F' },
+      { enabled: false },
+      { holdDuration: 1 },
+      { maxActivationDistance: 3 },
+      { parentId: 'lain' },
+      { position: [5, 1, 0] as [number, number, number] },
+    ]) {
+      expect(mergePromptEntries(
+        [serverEntry],
+        [{ ...clientCopy, ...over }, clientRuntime],
+        agree,
+      )).toEqual([clientRuntime]);
+    }
+    // Salinan client absen (pindah storage/destroy lokal):
+    // dibuang juga.
+    expect(mergePromptEntries([serverEntry], [clientRuntime], agree))
+      .toEqual([clientRuntime]);
+    // Merge render biasa tetap server-otoritatif (B1):
+    // perubahan server belum tereplikasi tetap tampil.
+    expect(mergePromptEntries(
+      [serverEntry],
+      [{ ...clientCopy, keyboardKeyCode: 'F' }],
+    )).toEqual([serverEntry]);
+  });
+
+  it('integrasi dua konteks: CAS Begin ubah salinan client bundle = pin basi nol Triggered', async () => {
+    const container = installFakeDom();
+    const { contexts, controller, records, frames } = await makeWorld();
+    for (const [ctx, label] of [
+      [contexts.server, 'server'], [contexts.client, 'client'],
+    ] as const) {
+      await ctx.run(`
+        workspace.PadA:FindFirstChildOfClass("ProximityPrompt")
+          .Triggered:Connect(function()
+            record("${label}-triggered", "PadA")
+          end)
+      `, `loop5-${label}`);
+    }
+    const dispatches: Array<Promise<boolean>> = [];
+    const overlay = new PromptOverlay(
+      container as unknown as HTMLElement,
+      {
+        onTrigger: (id) => {
+          dispatches.push(dispatchPromptTrigger(contexts, id));
+        },
+      },
+    );
+    controller.teleport(vec3(0, 3, 3));
+    const camera = cameraAt([0, 5, 14]);
+    const padAId = 'game/workspace/pada/prompt';
+    const promptClient = 'local prompt = workspace.PadA'
+      + ':FindFirstChildOfClass("ProximityPrompt")';
+    const triggered = () => records
+      .filter((r) => String(r[0]).endsWith('-triggered'));
+    // Satu press E penuh jalur produksi: pin saat keydown,
+    // CAS Begin client (mutasi + Pass), replay revalidasi.
+    const pressE = async (): Promise<boolean> => {
+      overlay.update(
+        mergePromptEntries(
+          await contexts.server.promptSnapshot(),
+          await contexts.client.promptSnapshot(),
+        ),
+        controller.position, camera, VIEWPORT,
+        controller.colliders, 0,
+      );
+      expect(overlay.visibleIds).toContain(padAId);
+      const pin = overlay.pinKeyTarget('KeyE');
+      expect(pin).toBe(padAId);
+      const ack = await contexts.client.fireUserInput({
+        phase: 'InputBegan', key: 'E', type: 'Keyboard',
+      });
+      expect(ack.gameProcessed).toBe(false);
+      const replayed = await replayPinnedPromptAfterCas({
+        contexts, overlay, code: 'KeyE', pinnedId: pin!,
+        released: () => false,
+        spatial: () => ({
+          avatar: controller.position,
+          colliders: controller.colliders,
+          camera, viewport: VIEWPORT,
+        }),
+      });
+      await Promise.all(dispatches.splice(0));
+      await frames(2);
+      overlay.keyUp('KeyE');
+      await contexts.client.fireUserInput({
+        phase: 'InputEnded', key: 'E', type: 'Keyboard',
+      });
+      return replayed;
+    };
+    const bindCas = async (mutation: string) => {
+      await contexts.client.run(`
+        local CAS = game:GetService("ContextActionService")
+        CAS:BindAction("MutatePrompt", function(_, state)
+          if state.Name == "Begin" then
+            record("cas-begin", "E")
+            ${mutation}
+          end
+          return Enum.ContextActionResult.Pass
+        end, false, Enum.KeyCode.E)
+      `, 'loop5-cas');
+    };
+    // Repro Dot: Begin ganti tombol salinan client E->F +
+    // Pass; server tetap E, pin E basi = nol Triggered.
+    await bindCas(`${promptClient} prompt.KeyboardKeyCode = Enum.KeyCode.F`);
+    expect(await pressE()).toBe(false);
+    expect(records).toContainEqual(['cas-begin', 'E']);
+    expect(triggered()).toEqual([]);
+    // Dispatch langsung juga ditolak selama divergen.
+    expect(await dispatchPromptTrigger(contexts, padAId)).toBe(false);
+    await frames(2);
+    expect(triggered()).toEqual([]);
+    await contexts.client.run(
+      `${promptClient} prompt.KeyboardKeyCode = Enum.KeyCode.E`,
+      'loop5-restore-key');
+    // Begin disable salinan client: nol walau server Enabled.
+    await bindCas(`${promptClient} prompt.Enabled = false`);
+    expect(await pressE()).toBe(false);
+    expect(triggered()).toEqual([]);
+    await contexts.client.run(
+      `${promptClient} prompt.Enabled = true`, 'loop5-restore-enabled');
+    // Begin pindah salinan client ke storage: absen dari
+    // snapshot client, server masih ada = nol.
+    await bindCas(
+      `${promptClient} prompt.Parent = `
+      + 'game:GetService("ReplicatedStorage")');
+    expect(await pressE()).toBe(false);
+    expect((await contexts.server.promptSnapshot())
+      .some((entry) => entry.id === padAId)).toBe(true);
+    expect((await contexts.client.promptSnapshot())
+      .some((entry) => entry.id === padAId)).toBe(false);
+    expect(triggered()).toEqual([]);
+    await contexts.client.run(`
+      local prompt = game:GetService("ReplicatedStorage")
+        :FindFirstChildOfClass("ProximityPrompt")
+      prompt.Parent = workspace.PadA
+    `, 'loop5-restore-parent');
+    // Kontrol positif: Begin tanpa mutasi prompt = pin
+    // valid, Triggered tepat sekali di kedua konteks.
+    await bindCas('-- tanpa mutasi');
+    expect(await pressE()).toBe(true);
+    expect(triggered()).toEqual([
+      ['server-triggered', 'PadA'],
+      ['client-triggered', 'PadA'],
+    ]);
+    overlay.dispose();
   });
 });

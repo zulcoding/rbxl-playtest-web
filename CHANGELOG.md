@@ -122,6 +122,29 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (SwiftShader, bukan GPU asli), full suite lokal 49
   file: 1018 passed, 0 skipped, 1018 total; build
   produksi lulus. Paritas Studio PC belum diverifikasi.
+  Loop5 fix Dot PR #85 (88/100, 2 P2): (P2-1) revalidasi
+  replay prompt tidak lagi membuang salinan client bundle
+  begitu saja — jalur bersama `replayPinnedPromptAfterCas`
+  mereplikasi server->client, snapshot server lalu client
+  terakhir, lalu merge `requireClientAgreement`: prompt
+  bundle hanya lolos bila salinan client ada dan sepakat
+  field aktivasi (Enabled/tombol/durasi/jarak/LOS/klik/
+  eksklusivitas/parent/posisi), jadi callback CAS Begin
+  yang mengganti tombol client E->F + Pass membuat pin E
+  basi = nol Triggered walau server tetap E; dispatch
+  Triggered bundle menolak divergensi yang sama sebelum
+  konteks mana pun di-fire. Merge render biasa tetap
+  server-otoritatif (B1). (P2-2) kredit hold interval
+  ack->snapshot dihapus: hold dihitung mulai replay
+  sesudah revalidasi, hanya frame terpantau target
+  terlihat yang mengkredit, frame tengah target hilang
+  me-reset, press hold yang lepas selama snapshot pending
+  tidak trigger. Bukti terpisah: 33 tes input, 27 tes
+  prompt (2 regresi loop5: merge agreement + integrasi
+  dua konteks CAS E->F/disable/storage + kontrol positif;
+  regresi hold frame-tengah di tes pin), full suite lokal
+  49 file: 1020 passed, 0 skipped; build produksi lulus.
+  Paritas Studio PC belum diverifikasi.
 - GUI advanced lokal (slice17, ADR-0054): layout mirror
   Luau=DomHud (flow hanya GuiObject Visible, UIPadding ikut
   AutomaticSize/canvas, UIGrid fit, UIList Wraps +
