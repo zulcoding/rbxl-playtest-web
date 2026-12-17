@@ -1,5 +1,12 @@
 /**
- * ParticleEmitter / Beam / Trail runtime (ADR-0049, slice12).
+ * ParticleEmitter / Beam / Trail runtime (ADR-0049, slice12) +
+ * Fire / Smoke / Sparkles preset lokal (ADR-0056, slice19).
+ * Tiga kelas preset memakai mesin partikel yang sama: properti
+ * authored Roblox (Color/SecondaryColor/Heat/Size, Opacity/
+ * RiseVelocity, SparkleColor, Enabled, TimeScale) diterjemahkan
+ * ke parameter partikel prosedural lokal — tanpa aset cloud,
+ * sprite prosedural bersama, cap tier hanya mengurangi jumlah
+ * partikel (siluet/ukuran/warna tidak berubah per tier).
  *
  * Registry efek terpisah dari scene.ts (pola DecalPlanes): seed dari
  * bundle, merge dirty per properti, lifecycle ancestry/attachment,
@@ -23,11 +30,24 @@ import type { BundleInstance } from '../bundle/validateBundle';
 import type { DirtyEntry, EffectDirtyProps } from '../luau/DataModel';
 import type { QualityTier } from './quality';
 
-export type EffectClass = 'ParticleEmitter' | 'Beam' | 'Trail';
+export type EffectClass =
+  | 'ParticleEmitter' | 'Beam' | 'Trail'
+  | 'Fire' | 'Smoke' | 'Sparkles';
 
 export const EFFECT_CLASSES: ReadonlySet<string> = new Set([
-  'ParticleEmitter', 'Beam', 'Trail',
+  'ParticleEmitter', 'Beam', 'Trail', 'Fire', 'Smoke', 'Sparkles',
 ]);
+
+/** Kelas preset partikel Roblox klasik (ADR-0056). */
+export const PRESET_EFFECT_CLASSES: ReadonlySet<string> = new Set([
+  'Fire', 'Smoke', 'Sparkles',
+]);
+
+/** Kelas yang dirender sebagai partikel instanced (bukan ribbon). */
+export function isParticleEffectClass(className: string): boolean {
+  return className === 'ParticleEmitter'
+    || PRESET_EFFECT_CLASSES.has(className);
+}
 
 /** Cap efek per tier kualitas (ADR-0049). */
 export const EFFECT_CAPS: Record<QualityTier, {
@@ -102,6 +122,14 @@ interface EffectSpec {
   minLength: number;
   maxLength: number;
   widthScaleSeq: NumberSeq;
+  // Preset Fire/Smoke/Sparkles (ADR-0056): nilai authored Roblox;
+  // parameter partikel di atas diturunkan applyPreset().
+  secondaryColorSeq: ColorSeq;
+  heat: number;
+  /** Size skalar Fire/Smoke (bukan NumberSequence ParticleEmitter). */
+  effectSize: number;
+  opacity: number;
+  riseVelocity: number;
 }
 
 function defaultSpec(className: EffectClass): EffectSpec {
@@ -109,7 +137,11 @@ function defaultSpec(className: EffectClass): EffectSpec {
     enabled: true,
     texture: className === 'ParticleEmitter'
       ? 'rbxasset://textures/particles/sparkles_main.dds' : '',
-    colorSeq: [[0, 1, 1, 1], [1, 1, 1, 1]],
+    colorSeq: className === 'Fire'
+      ? [[0, 0.92549026, 0.54509807, 0.27450982]]
+      : className === 'Sparkles'
+        ? [[0, 0.5647059, 0.098039225, 1]]
+        : [[0, 1, 1, 1], [1, 1, 1, 1]],
     transparencySeq: className === 'ParticleEmitter'
       ? [[0, 0, 0], [1, 0, 0]] : [[0, 0.5, 0], [1, 0.5, 0]],
     lightEmission: 0,
@@ -150,7 +182,97 @@ function defaultSpec(className: EffectClass): EffectSpec {
     minLength: 0.1,
     maxLength: 0,
     widthScaleSeq: [[0, 1, 0], [1, 1, 0]],
+    // Default terverifikasi Lune Instance.new (ADR-0056).
+    secondaryColorSeq: [[0, 0.54509807, 0.3137255, 0.21568629]],
+    heat: 9,
+    effectSize: className === 'Fire' ? 5 : 1,
+    opacity: 0.5,
+    riseVelocity: 1,
   };
+}
+
+/**
+ * Turunkan parameter partikel dari properti preset authored.
+ * Aproksimasi terdokumentasi ADR-0056 (bukan paritas piksel
+ * Roblox): Fire dua lapis (outer Color, inner SecondaryColor
+ * lebih kecil/pendek — varian per partikel saat spawn), Heat
+ * = kecepatan naik (negatif = turun), Size = skala api;
+ * Smoke Opacity = alpha puncak, RiseVelocity = kecepatan naik,
+ * Size = skala kepulan yang membesar; Sparkles berkelip
+ * (ukuran/alpha naik-turun) di volume part jangkar.
+ */
+function applyPreset(spec: EffectSpec, className: EffectClass): EffectSpec {
+  if (!PRESET_EFFECT_CLASSES.has(className)) return spec;
+  spec.texture = '';
+  spec.lockedToPart = false;
+  spec.velocityInheritance = 0;
+  spec.emissionDirection = 'Top';
+  spec.shape = 'Box';
+  spec.shapeStyle = 'Volume';
+  spec.shapeInOut = 'Outward';
+  spec.squashSeq = [[0, 0, 0], [1, 0, 0]];
+  spec.rotation = [0, 360];
+  spec.flipbookLayout = 'None';
+  spec.zOffset = 0;
+  if (className === 'Fire') {
+    const size = clamp(spec.effectSize, 0.05, 100, 5);
+    const heat = clamp(spec.heat, -50, 50, 9);
+    spec.rate = clamp(18 + size * 6, 16, 120, 48);
+    const lifeScale = clamp(Math.sqrt(size / 5), 0.4, 2, 1);
+    spec.lifetime = [0.55 * lifeScale, 0.95 * lifeScale];
+    spec.speed = [heat * 0.55, heat * 0.95];
+    spec.spreadAngle = [14, 14];
+    spec.acceleration = [0, heat * 0.45, 0];
+    spec.drag = 0.6;
+    spec.shapePartial = 0.8;
+    spec.sizeSeq = [
+      [0, size * 0.55, 0], [0.55, size * 0.38, 0], [1, size * 0.08, 0],
+    ];
+    spec.transparencySeq = [[0, 0.18, 0], [0.65, 0.38, 0], [1, 1, 0]];
+    spec.lightEmission = 1;
+    spec.lightInfluence = 0;
+    spec.rotSpeed = [-40, 40];
+  } else if (className === 'Smoke') {
+    const size = clamp(spec.effectSize, 0.05, 100, 1);
+    const opacity = clamp(spec.opacity, 0, 1, 0.5);
+    const rise = clamp(spec.riseVelocity, -50, 50, 1);
+    spec.rate = 14;
+    spec.lifetime = [2.4, 4.2];
+    spec.speed = [rise * 0.75, rise * 1.15];
+    spec.spreadAngle = [16, 16];
+    spec.acceleration = [0, rise * 0.18, 0];
+    spec.drag = 0.25;
+    spec.shapePartial = 0.7;
+    spec.sizeSeq = [
+      [0, size * 1.1, 0], [0.5, size * 2.2, 0], [1, size * 3.4, 0],
+    ];
+    spec.transparencySeq = [
+      [0, 1, 0], [0.22, 1 - opacity, 0],
+      [0.72, 1 - opacity * 0.65, 0], [1, 1, 0],
+    ];
+    spec.lightEmission = 0;
+    spec.lightInfluence = 0.85;
+    spec.rotSpeed = [-25, 25];
+  } else {
+    // Sparkles: berkelip di volume part, melayang naik perlahan.
+    spec.rate = 30;
+    spec.lifetime = [0.7, 1.4];
+    spec.speed = [0.15, 0.7];
+    spec.spreadAngle = [180, 180];
+    spec.acceleration = [0, 0.35, 0];
+    spec.drag = 0.4;
+    spec.shapePartial = 1;
+    spec.sizeSeq = [
+      [0, 0.02, 0], [0.25, 0.65, 0], [0.6, 0.45, 0], [1, 0.02, 0],
+    ];
+    spec.transparencySeq = [
+      [0, 1, 0], [0.2, 0.05, 0], [0.75, 0.15, 0], [1, 1, 0],
+    ];
+    spec.lightEmission = 1;
+    spec.lightInfluence = 0;
+    spec.rotSpeed = [-90, 90];
+  }
+  return spec;
 }
 
 /** Peta key Luau -> field spec (Lifetime beda per kelas). */
@@ -180,7 +302,14 @@ function dirtyField(
     case 'ShapeStyle': return 'shapeStyle';
     case 'ShapeInOut': return 'shapeInOut';
     case 'ShapePartial': return 'shapePartial';
-    case 'Size': return 'sizeSeq';
+    case 'Size':
+      return PRESET_EFFECT_CLASSES.has(className)
+        ? 'effectSize' : 'sizeSeq';
+    case 'SecondaryColor': return 'secondaryColorSeq';
+    case 'SparkleColor': return 'colorSeq';
+    case 'Heat': return 'heat';
+    case 'Opacity': return 'opacity';
+    case 'RiseVelocity': return 'riseVelocity';
     case 'Squash': return 'squashSeq';
     case 'Rotation': return 'rotation';
     case 'RotSpeed': return 'rotSpeed';
@@ -248,6 +377,10 @@ function sanitizeSpec(spec: EffectSpec): EffectSpec {
   s.trailLifetime = clamp(s.trailLifetime, 0.01, 60, 2);
   s.minLength = clamp(s.minLength, 0, 1000, 0.1);
   s.maxLength = clamp(s.maxLength, 0, 100000, 0);
+  s.heat = clamp(s.heat, -50, 50, 9);
+  s.effectSize = clamp(s.effectSize, 0, 1000, 1);
+  s.opacity = clamp(s.opacity, 0, 1, 0.5);
+  s.riseVelocity = clamp(s.riseVelocity, -50, 50, 1);
   return s;
 }
 
@@ -475,6 +608,25 @@ function applyBundleProps(
   };
 
   spec.enabled = bool('Enabled') ?? spec.enabled;
+  if (PRESET_EFFECT_CLASSES.has(className)) {
+    // Preset (ADR-0056): hanya properti authored Roblox-nya;
+    // Texture/Transparency/Light* karangan bundle diabaikan.
+    spec.timeScale = num('TimeScale') ?? spec.timeScale;
+    spec.colorSeq = (className === 'Sparkles'
+      ? colorSeq('SparkleColor') ?? colorSeq('Color')
+      : colorSeq('Color')) ?? spec.colorSeq;
+    if (className === 'Fire') {
+      spec.secondaryColorSeq = colorSeq('SecondaryColor')
+        ?? spec.secondaryColorSeq;
+      spec.heat = num('Heat') ?? spec.heat;
+      spec.effectSize = num('Size') ?? spec.effectSize;
+    } else if (className === 'Smoke') {
+      spec.opacity = num('Opacity') ?? spec.opacity;
+      spec.riseVelocity = num('RiseVelocity') ?? spec.riseVelocity;
+      spec.effectSize = num('Size') ?? spec.effectSize;
+    }
+    return;
+  }
   spec.texture = str('Texture') ?? spec.texture;
   spec.colorSeq = colorSeq('Color') ?? spec.colorSeq;
   spec.transparencySeq = numberSeq('Transparency') ?? spec.transparencySeq;
@@ -550,8 +702,8 @@ function applyDirtyProps(
   for (const field of keys) {
     const value = record[field];
     if (value === undefined) continue;
-    if (field === 'colorSeq') {
-      spec.colorSeq = sanitizeColorSeq(value, spec.colorSeq);
+    if (field === 'colorSeq' || field === 'secondaryColorSeq') {
+      spec[field] = sanitizeColorSeq(value, spec[field]);
     } else if (field === 'transparencySeq' || field === 'sizeSeq'
       || field === 'squashSeq' || field === 'widthScaleSeq') {
       spec[field] = sanitizeNumberSeq(value, spec[field]);
@@ -569,6 +721,9 @@ interface Particle {
   rotationDeg: number;
   rotSpeedDeg: number;
   sizeEnvelope: number;
+  /** Fire: 1 = lapis dalam SecondaryColor; selain itu 0. */
+  variant: number;
+  sizeScale: number;
 }
 
 interface TrailPoint {
@@ -637,6 +792,9 @@ export interface EffectsStats {
   simTime: number;
   captureAdvanced: boolean;
   emitters: number;
+  fires: number;
+  smokes: number;
+  sparkles: number;
   beams: number;
   trails: number;
   activeRibbons: number;
@@ -735,7 +893,7 @@ export class Effects {
     spec: EffectSpec, authored: boolean,
   ): EffectState {
     const state: EffectState = {
-      id, className, name, spec: sanitizeSpec(spec),
+      id, className, name, spec: sanitizeSpec(applyPreset(spec, className)),
       mesh: null, material: null, geometry: null,
       textureKey: '', textureGeneration: 0, ownedTexture: null,
       textureLoaded: false, authored,
@@ -753,13 +911,13 @@ export class Effects {
     if (!this.inWorkspace(state.id)) {
       return { bucket: 'nonRendered' };
     }
-    if (state.className === 'ParticleEmitter') {
+    if (isParticleEffectClass(state.className)) {
       if (!this.resolveEmitterAnchor(state)) {
         return {
           bucket: 'nonRendered',
           warning: {
             code: 'effect-no-anchor',
-            message: `ParticleEmitter "${state.name}" tanpa part/attachment jangkar di Workspace; tidak dirender`,
+            message: `${state.className} "${state.name}" tanpa part/attachment jangkar di Workspace; tidak dirender`,
           },
         };
       }
@@ -997,11 +1155,11 @@ export class Effects {
 
   /** Ribbon aktif terpilih cap tier (urutan id deterministik). */
   private ribbonSelected(state: EffectState): boolean {
-    if (state.className === 'ParticleEmitter' || !state.spec.enabled) {
+    if (isParticleEffectClass(state.className) || !state.spec.enabled) {
       return false;
     }
     const eligible = [...this.states.values()]
-      .filter((s) => s.className !== 'ParticleEmitter' && s.spec.enabled
+      .filter((s) => !isParticleEffectClass(s.className) && s.spec.enabled
         && this.inWorkspace(s.id)
         && this.resolveAttachment(s.spec.attachment0Id) !== null
         && this.resolveAttachment(s.spec.attachment1Id) !== null)
@@ -1011,7 +1169,7 @@ export class Effects {
 
   private ensureMesh(state: EffectState): void {
     if (state.mesh) return;
-    if (state.className === 'ParticleEmitter') {
+    if (isParticleEffectClass(state.className)) {
       const cap = EFFECT_CAPS.desktop.particlesPerEmitter;
       const plane = new THREE.PlaneGeometry(1, 1);
       const geometry = new THREE.InstancedBufferGeometry();
@@ -1159,7 +1317,7 @@ export class Effects {
     };
     const url = textureId ? this.assetUrls.get(textureId) : undefined;
     if (!url) {
-      apply(state.className === 'ParticleEmitter'
+      apply(isParticleEffectClass(state.className)
         ? proceduralSprite() : null);
       return;
     }
@@ -1186,7 +1344,7 @@ export class Effects {
           message: `${state.className} "${state.name}" texture lokal gagal dimuat; sprite prosedural dipakai`,
         });
       }
-      apply(state.className === 'ParticleEmitter'
+      apply(isParticleEffectClass(state.className)
         ? proceduralSprite() : null);
     });
   }
@@ -1263,7 +1421,7 @@ export class Effects {
       if (entry.props.Effect) {
         applyDirtyProps(
           state.spec, className, entry.changed, entry.props.Effect, fresh);
-        state.spec = sanitizeSpec(state.spec);
+        state.spec = sanitizeSpec(applyPreset(state.spec, className));
         const emitCount = entry.props.Effect.emitCount;
         if (entry.changed.includes('Emit') && emitCount
           && emitCount > 0 && state.className === 'ParticleEmitter') {
@@ -1296,7 +1454,7 @@ export class Effects {
     // lewat attachment/PrimaryPart) sebelum burst Emit batch yang
     // sama spawn, agar Emit tidak mewarisi kecepatan jangkar lama.
     for (const state of this.states.values()) {
-      if (state.className !== 'ParticleEmitter') continue;
+      if (!isParticleEffectClass(state.className)) continue;
       this.reconcileAnchorBinding(state, this.resolveEmitterAnchor(state));
     }
     // Konversi ruang partikel hidup bila LockedToPart berubah neto
@@ -1357,7 +1515,7 @@ export class Effects {
     // Buang tertua dari emitter urutan id terbalik (deterministik).
     let remaining = excess;
     const emitters = [...this.states.values()]
-      .filter((s) => s.className === 'ParticleEmitter')
+      .filter((s) => isParticleEffectClass(s.className))
       .sort((a, b) => (a.id < b.id ? 1 : -1));
     for (const state of emitters) {
       if (remaining <= 0) break;
@@ -1369,13 +1527,19 @@ export class Effects {
 
   stats(): EffectsStats {
     let emitters = 0;
+    let fires = 0;
+    let smokes = 0;
+    let sparkles = 0;
     let beams = 0;
     let trails = 0;
     let activeRibbons = 0;
     let particlesAlive = 0;
     for (const state of this.states.values()) {
-      if (state.className === 'ParticleEmitter') {
-        emitters++;
+      if (isParticleEffectClass(state.className)) {
+        if (state.className === 'Fire') fires++;
+        else if (state.className === 'Smoke') smokes++;
+        else if (state.className === 'Sparkles') sparkles++;
+        else emitters++;
         particlesAlive += state.particles.length;
       } else {
         if (state.className === 'Beam') beams++; else trails++;
@@ -1386,7 +1550,8 @@ export class Effects {
       tier: this.tier,
       simTime: this.simTime,
       captureAdvanced: this.captureAdvanced,
-      emitters, beams, trails, activeRibbons, particlesAlive,
+      emitters, fires, smokes, sparkles, beams, trails,
+      activeRibbons, particlesAlive,
       caps: this.caps(),
     };
   }
@@ -1404,7 +1569,7 @@ export class Effects {
     if (this.disposed) return;
     for (const state of this.states.values()) {
       const spec = state.spec;
-      if (state.className === 'ParticleEmitter') {
+      if (isParticleEffectClass(state.className)) {
         const anchor = this.resolveEmitterAnchor(state);
         this.reconcileAnchorBinding(state, anchor);
         if (!anchor) {
@@ -1513,7 +1678,7 @@ export class Effects {
   private step(dt: number): void {
     this.simTime += dt;
     const emitters = [...this.states.values()]
-      .filter((s) => s.className === 'ParticleEmitter')
+      .filter((s) => isParticleEffectClass(s.className))
       .sort((a, b) => (a.id < b.id ? -1 : 1));
     for (const state of emitters) {
       const anchor = this.resolveEmitterAnchor(state);
@@ -1613,13 +1778,20 @@ export class Effects {
         pos = worldPos.clone().sub(anchor.position).applyQuaternion(inverse);
         vel = worldVel.clone().applyQuaternion(inverse);
       }
+      // Fire lapis dalam (SecondaryColor): lebih kecil + pendek.
+      // RNG hanya ditarik untuk Fire agar urutan deterministik
+      // ParticleEmitter lama tidak berubah.
+      const variant = state.className === 'Fire' && rng() < 0.45 ? 1 : 0;
       state.particles.push({
         pos, vel,
         age: 0,
-        life: Math.max(0.01, range(spec.lifetime)),
+        life: Math.max(0.01, range(spec.lifetime))
+          * (variant === 1 ? 0.72 : 1),
         rotationDeg: range(spec.rotation),
         rotSpeedDeg: range(spec.rotSpeed),
         sizeEnvelope: rng() * 2 - 1,
+        variant,
+        sizeScale: variant === 1 ? 0.55 : 1,
       });
     }
   }
@@ -1636,7 +1808,27 @@ export class Effects {
     let localPos = new THREE.Vector3();
     let localDir: THREE.Vector3;
     const emissionDir = normalIdVector(spec.emissionDirection);
-    if (!anchor.size) {
+    if (anchor.size && PRESET_EFFECT_CLASSES.has(state.className)) {
+      // Preset lahir di permukaan atas part jangkar (Sparkles di
+      // sekelilingnya), bukan terkubur volume part: siluet klasik
+      // Fire/Smoke/Sparkles terbaca dari luar part.
+      const jitter = (h: number, scale: number) =>
+        (rng() * 2 - 1) * h * scale;
+      if (state.className === 'Sparkles') {
+        localPos = new THREE.Vector3(
+          jitter(half.x, 1.15), jitter(half.y, 1.4) + half.y * 0.4,
+          jitter(half.z, 1.15));
+      } else {
+        // Kecepatan negatif (Heat/RiseVelocity < 0) lahir di muka
+        // bawah agar tidak terkubur menembus part jangkar.
+        const downward = state.className === 'Fire'
+          ? spec.heat < 0 : spec.riseVelocity < 0;
+        localPos = new THREE.Vector3(
+          jitter(half.x, 0.7), downward ? -half.y : half.y,
+          jitter(half.z, 0.7));
+      }
+      localDir = new THREE.Vector3(0, 1, 0);
+    } else if (!anchor.size) {
       // Jangkar attachment: titik, arah Top lokal attachment.
       localDir = new THREE.Vector3(0, 1, 0);
     } else if (spec.shape === 'Sphere') {
@@ -1706,13 +1898,16 @@ export class Effects {
       pos.setXYZ(i, world.x, world.y, world.z);
       const fraction = clamp(particle.age / particle.life, 0, 1, 0);
       const size = Math.max(0.001,
-        evalNumberSeq(spec.sizeSeq, fraction)
+        (evalNumberSeq(spec.sizeSeq, fraction)
         + particle.sizeEnvelope
-          * evalNumberEnvelope(spec.sizeSeq, fraction));
+          * evalNumberEnvelope(spec.sizeSeq, fraction))
+        * particle.sizeScale);
       const squash = clamp(evalNumberSeq(spec.squashSeq, fraction), -1, 10, 0);
       scale.setXY(i, size, size * (1 + squash));
       rot.setX(i, THREE.MathUtils.degToRad(particle.rotationDeg));
-      const [r, g, b] = evalColorSeq(spec.colorSeq, fraction);
+      const [r, g, b] = evalColorSeq(
+        particle.variant === 1 ? spec.secondaryColorSeq : spec.colorSeq,
+        fraction);
       const alpha = clamp(
         1 - evalNumberSeq(spec.transparencySeq, fraction), 0, 1, 1);
       const [lr, lg, lb] = this.linearColor([r, g, b], light);

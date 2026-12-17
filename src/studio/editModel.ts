@@ -35,6 +35,7 @@ export const CREATABLE_CLASSES = [
   'UIAspectRatioConstraint', 'UISizeConstraint',
   'UITextSizeConstraint',
   'Attachment', 'ParticleEmitter', 'Beam', 'Trail',
+  'Fire', 'Smoke', 'Sparkles',
   'MeshPart', 'SpecialMesh', 'BlockMesh', 'CylinderMesh',
   'Sound', 'SoundGroup',
   'Animation', 'Animator', 'AnimationController',
@@ -381,6 +382,27 @@ function defaultProperties(className: string): Record<string, unknown> {
             [0, 1, 0],
             [1, 0, 0],
           ],
+        },
+      };
+    // Preset klasik (ADR-0056): default Roblox terlihat.
+    case 'Fire':
+      return {
+        Enabled: true, Heat: 9, Size: 5, TimeScale: 1,
+        Color: { $type: 'Color3', value: [0.92549026, 0.54509807, 0.27450982] },
+        SecondaryColor: {
+          $type: 'Color3', value: [0.54509807, 0.3137255, 0.21568629],
+        },
+      };
+    case 'Smoke':
+      return {
+        Enabled: true, Opacity: 0.5, RiseVelocity: 1, Size: 1,
+        TimeScale: 1, Color: { $type: 'Color3', value: [1, 1, 1] },
+      };
+    case 'Sparkles':
+      return {
+        Enabled: true, TimeScale: 1,
+        SparkleColor: {
+          $type: 'Color3', value: [0.5647059, 0.098039225, 1],
         },
       };
     default:

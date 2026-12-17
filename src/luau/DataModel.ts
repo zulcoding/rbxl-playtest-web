@@ -138,7 +138,8 @@ export interface RemoteMessage {
 }
 
 /**
- * Spesifikasi efek runtime (ADR-0049): ParticleEmitter/Beam/Trail
+ * Spesifikasi efek runtime (ADR-0049 + preset ADR-0056):
+ * ParticleEmitter/Beam/Trail/Fire/Smoke/Sparkles
  * ter-encode datar dari Luau. Sequence warna = [time,r,g,b][];
  * sequence angka = [time,value,envelope][]. Field absen pada entry
  * yang `changed`-nya memuat key Ref berarti Ref di-set nil.
@@ -190,6 +191,14 @@ export interface EffectDirtyProps {
   minLength?: number;
   maxLength?: number;
   widthScaleSeq?: [number, number, number][];
+  // Preset Fire/Smoke/Sparkles (ADR-0056). colorSeq = Color
+  // (Fire/Smoke) atau SparkleColor (Sparkles); effectSize =
+  // Size skalar Fire/Smoke.
+  secondaryColorSeq?: [number, number, number, number][];
+  heat?: number;
+  effectSize?: number;
+  opacity?: number;
+  riseVelocity?: number;
 }
 
 /** Satu entri dirty queue world bridge (mutasi Luau ter-coalesce). */
@@ -446,7 +455,7 @@ export interface DirtyEntry {
     InFocusRadius?: number;
     NearIntensity?: number;
     Spread?: number;
-    /** ParticleEmitter/Beam/Trail runtime (ADR-0049). */
+    /** ParticleEmitter/Beam/Trail/Fire/Smoke/Sparkles (ADR-0049/0056). */
     Effect?: EffectDirtyProps;
     /** Sound/SoundGroup/SoundService runtime (ADR-0051). */
     Sound?: SoundDirtyProps;

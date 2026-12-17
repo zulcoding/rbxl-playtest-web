@@ -18,6 +18,7 @@ import { createBundleServer } from '../tools/server/bundleServer.mjs';
 import spikegame from './fixtures/spikegame-bundle.json';
 import avatarFixture from './fixtures/avatar-fidelity-bundle.json';
 import particlesBeamsFixture from './fixtures/particles-beams-bundle.json';
+import fireSmokeSparklesFixture from './fixtures/fire-smoke-sparkles-bundle.json';
 
 /**
  * S4 save-back (issue #24): bundle edit -> proyek Rojo file-first
@@ -427,6 +428,17 @@ describe('S4 round-trip efek (ADR-0049)', () => {
     async () => {
       const bundle = structuredClone(
         particlesBeamsFixture) as unknown as PlaytestBundle;
+      const { report } = await exportBundle(
+        bundle, { format: 'rbxl', rojoPath, lunePath });
+      expect(report.errors).toEqual([]);
+      expect(report.instances).toBe(bundle.instances.length);
+    }, 60_000);
+
+  it.skipIf(!hasTools)(
+    'Rojo + Lune menjaga Fire/Smoke/Sparkles preset (ADR-0056)',
+    async () => {
+      const bundle = structuredClone(
+        fireSmokeSparklesFixture) as unknown as PlaytestBundle;
       const { report } = await exportBundle(
         bundle, { format: 'rbxl', rojoPath, lunePath });
       expect(report.errors).toEqual([]);

@@ -1,0 +1,393 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "FireSmokeSparklesFixture",
+    "exportedAt": "1970-01-01T00:00:00Z",
+    "exporterVersion": "fixture-generator-1",
+    "sourceRbxl": "synthetic (tools/fixtures/make-fire-smoke-sparkles-fixture.mjs)"
+  },
+  "instances": [
+    {
+      "id": "game",
+      "className": "DataModel",
+      "name": "DataModel",
+      "parentId": null
+    },
+    {
+      "id": "game/workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": "game"
+    },
+    {
+      "id": "game/lighting",
+      "className": "Lighting",
+      "name": "Lighting",
+      "parentId": "game",
+      "properties": {
+        "ClockTime": 0,
+        "Brightness": 1,
+        "Ambient": {
+          "$type": "Color3",
+          "value": [
+            0.06,
+            0.06,
+            0.08
+          ]
+        },
+        "OutdoorAmbient": {
+          "$type": "Color3",
+          "value": [
+            0.06,
+            0.06,
+            0.08
+          ]
+        },
+        "EnvironmentDiffuseScale": 0,
+        "EnvironmentSpecularScale": 0,
+        "GlobalShadows": false
+      }
+    },
+    {
+      "id": "game/serverscriptservice",
+      "className": "ServerScriptService",
+      "name": "ServerScriptService",
+      "parentId": "game"
+    },
+    {
+      "id": "game/workspace/floor",
+      "className": "Part",
+      "name": "Lantai",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              -0.4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            56,
+            0.8,
+            40
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.10196078431372549,
+            0.10980392156862745,
+            0.14901960784313725
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/back",
+      "className": "Part",
+      "name": "Dinding Belakang",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              7,
+              -14
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            56,
+            14,
+            0.6
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.0784313725490196,
+            0.09019607843137255,
+            0.12941176470588237
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/fire-pedestal",
+      "className": "Part",
+      "name": "Pedestal Api",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -12,
+              1.5,
+              -4
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            3.4,
+            3,
+            3.4
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.23921568627450981,
+            0.2,
+            0.1803921568627451
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/fire-pedestal/fire",
+      "className": "Fire",
+      "name": "Api",
+      "parentId": "game/workspace/fire-pedestal",
+      "properties": {
+        "Enabled": true,
+        "Heat": 9,
+        "Size": 5,
+        "TimeScale": 1,
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.92549026,
+            0.54509807,
+            0.27450982
+          ]
+        },
+        "SecondaryColor": {
+          "$type": "Color3",
+          "value": [
+            0.54509807,
+            0.3137255,
+            0.21568629
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/workspace/smoke-pedestal",
+      "className": "Part",
+      "name": "Pedestal Asap",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              1.5,
+              -4
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            3.4,
+            3,
+            3.4
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.2,
+            0.2196078431372549,
+            0.25098039215686274
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/smoke-pedestal/smoke",
+      "className": "Smoke",
+      "name": "Asap",
+      "parentId": "game/workspace/smoke-pedestal",
+      "properties": {
+        "Enabled": true,
+        "Opacity": 0.85,
+        "RiseVelocity": 2,
+        "Size": 1.6,
+        "TimeScale": 1,
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.9,
+            0.92,
+            0.95
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/workspace/sparkle-pedestal",
+      "className": "Part",
+      "name": "Pedestal Kilau",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              12,
+              1.5,
+              -4
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            3.4,
+            3,
+            3.4
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.1803921568627451,
+            0.21176470588235294,
+            0.23921568627450981
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/sparkle-pedestal/sparkles",
+      "className": "Sparkles",
+      "name": "Kilau",
+      "parentId": "game/workspace/sparkle-pedestal",
+      "properties": {
+        "Enabled": true,
+        "TimeScale": 1,
+        "SparkleColor": {
+          "$type": "Color3",
+          "value": [
+            0.2,
+            0.9,
+            1
+          ]
+        }
+      }
+    }
+  ],
+  "scripts": [],
+  "assets": [],
+  "warnings": []
+}

@@ -922,6 +922,20 @@ const CLASS_DEFAULTS = {
     WidthScale: dNumberSeq(1), FaceCamera: false,
     LightEmission: 0, LightInfluence: 0, Brightness: 1,
   },
+  // Default preset terverifikasi Lune Instance.new (ADR-0056).
+  Fire: {
+    Enabled: true, Heat: 9, Size: 5, TimeScale: 1,
+    Color: dColor(0.92549026, 0.54509807, 0.27450982),
+    SecondaryColor: dColor(0.54509807, 0.3137255, 0.21568629),
+  },
+  Smoke: {
+    Enabled: true, Opacity: 0.5, RiseVelocity: 1, Size: 1,
+    TimeScale: 1, Color: dColor(1, 1, 1),
+  },
+  Sparkles: {
+    Enabled: true, TimeScale: 1,
+    SparkleColor: dColor(0.5647059, 0.098039225, 1),
+  },
   BillboardGui: {
     StudsOffset: dV3(0, 0, 0),
     // Default MaxDistance = inf: tidak bisa ada di bundle JSON,

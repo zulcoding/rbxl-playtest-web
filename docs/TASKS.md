@@ -200,6 +200,22 @@ wajib ada di body PR.
 
 ## Lanjutan fidelitas
 
+### Slice19 — Fire/Smoke/Sparkles preset lokal (ADR-0056)
+
+- **Preset klasik**: Fire (Color/SecondaryColor dua lapis,
+  Heat, Size), Smoke (Color/Opacity/RiseVelocity/Size), dan
+  Sparkles (SparkleColor + alias Color) dirender mesin
+  partikel ADR-0049 yang sama — jangkar part/attachment/
+  PrimaryPart, Enabled/TimeScale lifecycle, reparent/Destroy
+  membersihkan, RNG deterministik + capture 1,5 detik, cap
+  tier hanya mengurangi jumlah (siluet tetap), sprite
+  prosedural lokal tanpa aset cloud.
+- **Bukti**: 10 tes `fire-smoke-sparkles` termasuk end-to-end
+  Luau, exporter Lune kasus G diperluas, round-trip save-back
+  Rojo+Lune, dan `npm run proof:fire-smoke-sparkles` assertion
+  piksel dengan kontrol Enabled=false per preset.
+- **Belum diverifikasi**: paritas Studio PC dan FPS GPU asli.
+
 ### Slice12 — ParticleEmitter/Beam/Trail (ADR-0049)
 
 - **Efek visual**: registry renderer dengan jangkar
@@ -215,7 +231,6 @@ wajib ada di body PR.
   2,0 FPS (render saja, bukan GPU asli).
 - **Belum diverifikasi**: paritas Studio PC, FPS GPU asli,
   flipbook, texture cloud, efek attachment karakter player.
-  Fire/Smoke/Sparkles tetap cut-list.
 
 ### Slice11 — SpotLight/SurfaceLight dan rig NPC runtime (ADR-0048)
 

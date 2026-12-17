@@ -729,7 +729,7 @@ const NON_RENDERED_KNOWN = new Set([
   'BillboardGui', 'SurfaceGui', 'ClickDetector',
   'BodyColors', 'Shirt', 'Pants', 'ShirtGraphic', 'CharacterMesh',
   'PointLight', 'SpotLight', 'SurfaceLight',
-  'ParticleEmitter', 'Beam', 'Trail',
+  'ParticleEmitter', 'Beam', 'Trail', 'Fire', 'Smoke', 'Sparkles',
   'Animator', 'AnimationController', 'AnimationTrack',
   'KeyframeSequence', 'Keyframe', 'Pose', 'KeyframeMarker',
   'Constraint', 'WeldConstraint', 'HingeConstraint',
@@ -739,7 +739,6 @@ const NON_RENDERED_KNOWN = new Set([
 ]);
 const CUT_LIST_NON_RENDERED = new Set([
   'Weld', 'Motor6D',
-  'Fire', 'Smoke', 'Sparkles',
 ]);
 
 /**
