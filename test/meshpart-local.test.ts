@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -15,7 +15,10 @@ import {
   applyDirtyToScene, applyShadowTier, buildScene, disposeScene, type BuildOptions,
 } from '../src/render/scene';
 import { triangleCount } from '../src/render/geometry';
-import type { LocalMeshes } from '../src/render/mesh';
+import {
+  LocalMeshCache, MeshOverBudgetError, releaseMeshObject,
+} from '../src/render/localMeshLoader';
+import { MESH_ADMISSION_TRIANGLE_LIMIT, type LocalMeshes } from '../src/render/mesh';
 import { StudioEditModel } from '../src/studio/editModel';
 import { exportBundle } from '../tools/save-back/saveBack.mjs';
 import meshFixture from './fixtures/meshpart-local-bundle.json';
@@ -210,6 +213,82 @@ describe('MeshPart + SpecialMesh lokal (ADR-0050)', () => {
     applyShadowTier(built.scene, 'low');
     expect(built.report.byClass.MeshPart).toEqual({ rendered: 0, fallback: 1, nonRendered: 0 });
     expect(loads).toBe(1);
+
+  });
+
+  it('boundary desktop 105k: Automatic over-budget, Precise rendered tanpa reload (Dot PR#80 P2)', async () => {
+    const sized = (tris: number) => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(
+        new Float32Array(tris * 9).map((_, i) => (i % 3) * 0.5), 3));
+      return new THREE.Mesh(geo, new THREE.MeshStandardMaterial());
+    };
+    // Admission = budget efektif terbesar (desktop Precise 100k x 1,25),
+    // bukan budget Automatic desktop: cache menahan 105k dan 125k,
+    // menolak 125.001 sebagai penolakan ringan tanpa load ulang.
+    expect(MESH_ADMISSION_TRIANGLE_LIMIT).toBe(125_000);
+    const cache = new LocalMeshCache(MESH_ADMISSION_TRIANGLE_LIMIT);
+    const admitted = await cache.load('a.obj', async () => sized(105_000));
+    expect(triangleCount(admitted)).toBe(105_000);
+    releaseMeshObject(admitted);
+    const atLimit = await cache.load('b.obj', async () => sized(125_000));
+    expect(triangleCount(atLimit)).toBe(125_000);
+    releaseMeshObject(atLimit);
+    let overLoads = 0;
+    await expect(cache.load('c.obj', async () => { overLoads++; return sized(125_001); }))
+      .rejects.toBeInstanceOf(MeshOverBudgetError);
+    await expect(cache.load('c.obj', async () => { overLoads++; return sized(1); }))
+      .rejects.toBeInstanceOf(MeshOverBudgetError);
+    expect(overLoads).toBe(1);
+    cache.clear();
+
+    const input = bundle(node('mp', 'MeshPart', WS, partProps([0, 5, 0], [4, 4, 4],
+      { MeshId: 'rbxassetid://a', RenderFidelity: en('RenderFidelity', 'Automatic') })));
+    input.assets = [{ assetId: 'rbxassetid://a', kind: 'mesh', placeholder: false, localPath: 'a.obj' }];
+    let loads = 0;
+    const built = build(input, {
+      qualityTier: 'desktop',
+      loadMeshObject: async () => { loads++; return sized(105_000); },
+    });
+    await built.ready;
+    // Automatic desktop = 100k: 105k placeholder, tetapi objek ditahan.
+    expect(built.report.byClass.MeshPart).toEqual({ rendered: 0, fallback: 1, nonRendered: 0 });
+    expect(built.report.warnings.map((w) => w.code)).toContain('mesh-over-budget');
+    expect(built.report.localMeshTriangles).toBe(0);
+    built.apply(dirty('mp', 'MeshPart', WS,
+      { Mesh: { RenderFidelity: 'Precise' } }, ['RenderFidelity']));
+    // Precise desktop = 125k: mesh yang sama kini rendered, tanpa reload.
+    expect(built.report.byClass.MeshPart).toEqual({ rendered: 1, fallback: 0, nonRendered: 0 });
+    expect(built.report.warnings.map((w) => w.code)).not.toContain('mesh-over-budget');
+    expect(built.report.localMeshTriangles).toBe(105_000);
+    built.apply(dirty('mp', 'MeshPart', WS,
+      { Mesh: { RenderFidelity: 'Automatic' } }, ['RenderFidelity']));
+    expect(built.report.byClass.MeshPart).toEqual({ rendered: 0, fallback: 1, nonRendered: 0 });
+    expect(loads).toBe(1);
+    // Jalur produksi tanpa hook loader: fetch OBJ 105k -> cache per
+    // scene asli -> Precise desktop rendered (wiring plafon cache).
+    const obj = 'v 0 0 0\nv 1 0 0\nv 0 1 0\n' + 'f 1 2 3\n'.repeat(105_000);
+    let fetches = 0;
+    vi.stubGlobal('location', { href: 'http://localhost/' });
+    vi.stubGlobal('fetch', async () => {
+      fetches++;
+      return { ok: true, status: 200, text: async () => obj } as Response;
+    });
+    try {
+      const prodInput = structuredClone(input);
+      prodInput.instances.find((n) => n.id === 'mp')!.properties!.RenderFidelity =
+        en('RenderFidelity', 'Precise');
+      const prod = buildScene(prodInput, {
+        qualityTier: 'desktop', loadDecalImage: async () => new THREE.Texture(),
+      });
+      scenes.push(prod.scene);
+      await prod.ready;
+      expect(fetches).toBe(1);
+      expect(prod.report.byClass.MeshPart).toEqual({ rendered: 1, fallback: 0, nonRendered: 0 });
+      expect(prod.report.localMeshTriangles).toBe(105_000);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('manifest: path cloud/traversal/ekstensi salah ditolak validator + placeholder renderer', async () => {

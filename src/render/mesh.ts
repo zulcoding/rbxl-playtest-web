@@ -12,6 +12,17 @@ import { cframeToMatrix4, getCFrame } from './typed';
 
 export const DATA_MESH_CLASSES = new Set(['DataModelMesh', 'BevelMesh', 'SpecialMesh', 'BlockMesh', 'CylinderMesh']);
 const LIMITS = { low: [15_000, 50_000], standard: [50_000, 200_000], desktop: [100_000, 500_000] } as const;
+const PRECISE_MULTIPLIER = 1.25;
+/**
+ * Plafon admission cache/loader: budget efektif per mesh terbesar yang
+ * bisa dirender tier+fidelity mana pun (desktop Precise = 125.000),
+ * bukan budget Automatic desktop (100.000). Mesh 100–125k ditahan agar
+ * sync() yang memutuskan per tier/RenderFidelity (Automatic desktop
+ * placeholder over-budget, Precise desktop rendered) dan ganti
+ * fidelity/tier mengevaluasi ulang tanpa reload; di atas plafon ini
+ * tidak ada kombinasi yang bisa merendernya, jadi ditolak saat load.
+ */
+export const MESH_ADMISSION_TRIANGLE_LIMIT = Math.floor(LIMITS.desktop[0] * PRECISE_MULTIPLIER);
 type Bucket = 'rendered' | 'fallback' | 'nonRendered';
 type Vec = [number, number, number];
 interface Node extends BundleInstance { properties: Record<string, unknown>; }
@@ -136,7 +147,7 @@ export class LocalMeshes {
   private visuals = new Map<string, Visual>();
   private assets = new Map<string, BundleAsset>();
   private workspace: string | undefined;
-  private cache = new LocalMeshCache();
+  private cache = new LocalMeshCache(MESH_ADMISSION_TRIANGLE_LIMIT);
   private disposed = false;
   readonly jobs = new Set<Promise<void>>();
   private current = { localMeshesLoaded: 0, localMeshTriangles: 0, placeholders: 0, primitives: 0 };
@@ -288,7 +299,7 @@ export class LocalMeshes {
       if (!active()) { releaseMeshObject(object); return; }
       load.object = object;
       const tris = triangleCount(object);
-      if (tris > LIMITS.desktop[0]) { fail('mesh-over-budget'); return; }
+      if (tris > MESH_ADMISSION_TRIANGLE_LIMIT) { fail('mesh-over-budget'); return; }
       if (!tris) { fail('mesh-load-failed'); return; }
       const box = new THREE.Box3().setFromObject(object);
       load.center = box.getCenter(new THREE.Vector3());
@@ -391,7 +402,7 @@ export class LocalMeshes {
       const key = JSON.stringify([spec.id, file, meshId, imageId, double]);
       const load = visual.load?.key === key ? visual.load : this.start(visual, key, file, meshId, imageId);
       const fidelity = en(part, 'RenderFidelity', 'Automatic');
-      const budget = Math.floor(limit * (fidelity === 'Performance' ? .5 : fidelity === 'Precise' ? 1.25 : 1));
+      const budget = Math.floor(limit * (fidelity === 'Performance' ? .5 : fidelity === 'Precise' ? PRECISE_MULTIPLIER : 1));
       const local = file && load.settled && !!load.object;
       const code = load.failed ?? (!load.settled ? 'mesh-loading'
         : local && load.triangles > budget ? 'mesh-over-budget'

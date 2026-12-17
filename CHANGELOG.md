@@ -22,11 +22,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   save-back Rojo (CollisionFidelity lossy ter-warning karena Lune
   tidak bisa membacanya kembali dari .rbxl). Collider MeshPart
   tetap kotak Size untuk semua CollisionFidelity; Bevel/Bulge
-  bentuk dasar fallback ber-warning. Bukti: 10 tes baru termasuk
+  bentuk dasar fallback ber-warning. Bukti: 11 tes baru termasuk
   end-to-end Luau dan round-trip Rojo+Lune, exporter Lune kasus H,
   `npm run proof:meshpart-local` 6/6 assertion piksel
   (SwiftShader median 2,1 FPS, bukan GPU asli), full suite
-  44 file / 906 tes PASS.
+  44 file / 907 tes PASS.
 - ParticleEmitter, Beam, dan Trail runtime (slice12, ADR-0049):
   exporter membawa properti penuh tiga kelas (keluar cut-list),
   datamodel Luau menambah Trail + skema/enum efek dengan default
@@ -45,6 +45,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Admission budget mesh desktop Precise (Dot PR #80, 89/100, P2,
+  ADR-0050): plafon admission cache per scene dan guard loader
+  sebelumnya 100.000 (budget Automatic desktop), jadi mesh
+  100–125k selalu ditolak saat load dan budget efektif Precise
+  desktop 125.000 (100k x 1,25) tidak pernah tercapai. Plafon kini
+  `MESH_ADMISSION_TRIANGLE_LIMIT` yang diturunkan dari budget
+  desktop x multiplier Precise dan dipakai bersama cache, guard
+  loader, dan perhitungan budget sync; `LocalMeshCache` tidak lagi
+  punya plafon default sendiri (API legacy V3 tetap eksplisit
+  50.000). Mesh 105k di desktop kini ditahan: Automatic placeholder
+  `mesh-over-budget`, ganti `RenderFidelity` ke Precise rendered
+  tanpa reload, kembali ke Automatic placeholder lagi; admission
+  tepat 125.000 diterima dan 125.001 ditolak tercache tanpa load
+  ulang. +1 tes boundary; full suite 44 file / 907 tes PASS,
+  build produksi PASS.
 - Riwayat Trail menyambung gap jangkar invalid (Dot PR #79
   loop4, 89/100, P2, ADR-0049): strip Trail kini terikat
   identitas binding kedua endpoint (rantai parent Attachment0/1

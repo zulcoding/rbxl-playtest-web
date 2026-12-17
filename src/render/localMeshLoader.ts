@@ -5,7 +5,6 @@ import { isLocalAssetPath, isLocalMeshPath } from '../bundle/localAssets';
 import { triangleCount } from './geometry';
 
 export const MESH_TRIANGLE_BUDGET = 50_000;
-const MAX_MESH_TRIANGLES = 100_000;
 export class MeshOverBudgetError extends Error {
   constructor(readonly triangles: number) { super(`Mesh lokal: ${triangles} segitiga melampaui batas`); }
 }
@@ -127,7 +126,11 @@ function releaseSource(entry: Entry): void {
 export class LocalMeshCache {
   private readonly entries = new Map<string, Entry>();
   private controller = new AbortController();
-  constructor(private readonly limit = MAX_MESH_TRIANGLES) {}
+  // Plafon admission wajib dari pemanggil (registry: budget efektif
+  // terbesar desktop Precise; API legacy V3: MESH_TRIANGLE_BUDGET).
+  // Tanpa default agar plafon tidak diam-diam menyimpang dari budget
+  // yang benar-benar bisa dirender (Dot PR#80 P2).
+  constructor(private readonly limit: number) {}
 
   async load(url: string, loader?: (url: string) => Promise<THREE.Object3D>): Promise<THREE.Object3D> {
     let entry = this.entries.get(url);

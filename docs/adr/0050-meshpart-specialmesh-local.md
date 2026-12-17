@@ -67,9 +67,20 @@ aturan lokal-saja.
    total lokal 50k/200k/500k untuk low/standard/desktop (standard =
    budget V3 lama), urutan id deterministik untuk cap total.
    `RenderFidelity` Performance = 0,5x budget, Precise = 1,25x,
-   Automatic = budget tier. Ganti tier runtime mengevaluasi ulang
-   tanpa reload: over cap menjadi placeholder fallback + warning,
-   kembali di bawah cap memulihkan objek yang sudah termuat.
+   Automatic = budget tier. Plafon admission cache/loader adalah
+   budget efektif terbesar yang bisa dirender kombinasi mana pun —
+   desktop Precise 100k x 1,25 = 125k (`MESH_ADMISSION_TRIANGLE_LIMIT`,
+   diturunkan dari kedua konstanta itu, dipakai cache per scene dan
+   guard loader; cache tidak punya plafon default sendiri) — bukan
+   budget Automatic desktop. Jadi mesh 105k ditahan saat load:
+   Automatic desktop (100k) placeholder `mesh-over-budget`, Precise
+   desktop (125k) rendered; di atas 125k ditolak saat load sebagai
+   penolakan ringan tercache karena tidak ada tier/fidelity yang
+   bisa merendernya. API legacy `loadMeshCached` tetap 50k untuk tes
+   cache V3 dan bukan jalur registry. Ganti tier/fidelity runtime
+   mengevaluasi ulang tanpa reload: over cap menjadi placeholder
+   fallback + warning, kembali di bawah cap memulihkan objek yang
+   sudah termuat.
 6. **Datamodel/exporter/studio/save-back**: hierarki
    DataModelMesh > SpecialMesh dan DataModelMesh > BevelMesh >
    BlockMesh/CylinderMesh, creatable MeshPart/SpecialMesh/
@@ -93,11 +104,14 @@ aturan lokal-saja.
 
 ## Bukti
 
-- `test/meshpart-local.test.ts` (10 tes): accounting fixture,
+- `test/meshpart-local.test.ts` (11 tes): accounting fixture,
   parse nyata star.obj/tri.glb/wedge.gltf, primitif
   Scale/Offset/VertexColor + duplikat/invalid/luar Workspace,
   dirty MeshId swap generasi basi + refit Size tanpa reload, tier
-  budget + naik/turun tier tanpa reload, manifest cloud/traversal/
+  budget + naik/turun tier tanpa reload, boundary desktop 105k
+  Automatic over-budget -> Precise rendered tanpa reload + admission
+  cache 125k diterima/125.001 ditolak tercache (Dot PR#80 P2),
+  manifest cloud/traversal/
   ekstensi ditolak, collision, Studio create, end-to-end Luau
   `Instance.new`/`Clone`/destroy ancestor → WorldBridge →
   renderer, dan round-trip save-back Rojo+Lune fixture.
