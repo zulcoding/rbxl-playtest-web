@@ -45,6 +45,23 @@ export interface DomHudOptions {
   onButtonClick: (instanceId: string) => void;
   /** Petakan Image string ke URL lokal; null = placeholder. */
   assetUrl?: (image: string) => string | null;
+  /** Pointer GuiObject/GuiButton (ADR-0054): enter/leave/down/
+   * up/click tanpa dobel Down/Up dari klik keyboard. */
+  onGuiPointer?: (
+    instanceId: string,
+    phase: 'enter' | 'leave' | 'down' | 'up' | 'click',
+  ) => void;
+  /** TextBox editable (ADR-0054). */
+  onTextBox?: (
+    instanceId: string,
+    phase: 'focused' | 'text' | 'focusLost' | 'selection',
+    text: string,
+    enterPressed: boolean,
+    cursor: number,
+    selection: number,
+  ) => void;
+  /** Scroll pengguna ScrollingFrame -> CanvasPosition. */
+  onScroll?: (instanceId: string, x: number, y: number) => void;
 }
 
 type UDim2 = [number, number, number, number];
@@ -59,6 +76,12 @@ const MODIFIERS = new Set([
 const BUTTONS = new Set(['TextButton', 'ImageButton']);
 const TEXT_CLASSES = new Set(['TextLabel', 'TextButton', 'TextBox']);
 const IMAGE_CLASSES = new Set(['ImageLabel', 'ImageButton']);
+/** Kelas yang ikut layout GUI (ADR-0054): anak non-GuiObject
+ * (Sound, WorldModel, Camera, Part viewport) bukan kotak. */
+const GUI_OBJECTS = new Set([
+  'Frame', 'CanvasGroup', 'TextLabel', 'TextButton', 'TextBox',
+  'ImageLabel', 'ImageButton', 'ScrollingFrame', 'ViewportFrame',
+]);
 
 function num(value: GuiValue | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -89,6 +112,13 @@ function udim2(value: GuiValue | undefined, fallback: UDim2): UDim2 {
 function udim(value: GuiValue | undefined): [number, number] {
   const v = typed(value);
   return v && v.length >= 2 ? [v[0] ?? 0, v[1] ?? 0] : [0, 0];
+}
+function vec3(
+  value: GuiValue | undefined,
+): [number, number, number] {
+  const v = typed(value);
+  return v && v.length >= 3
+    ? [v[0] ?? 0, v[1] ?? 0, v[2] ?? 0] : [0, 0, 0];
 }
 function vec2(value: GuiValue | undefined): [number, number] {
   const v = typed(value);
@@ -343,6 +373,215 @@ export interface VisibleScreenTexts {
   truncated: boolean;
 }
 
+export interface ViewportPolygon {
+  points: Array<[number, number]>;
+  fill: string;
+  depth: number;
+  partId: string;
+}
+
+/**
+ * Poligon ViewportFrame (ADR-0054): proyeksi perspektif kotak
+ * part (Ball = poligon lingkaran menghadap kamera), shading
+ * Ambient + LightColor x diffuse LightDirection, tint
+ * ImageColor3, alpha ImageTransparency x Transparency part.
+ * Urutan painter jauh -> dekat, deterministik (depth lalu id).
+ * Kamera absen = auto-frame bbox part. Murni untuk tes/proof.
+ */
+export function viewportPolygons(
+  node: GuiNode,
+  width: number,
+  height: number,
+): ViewportPolygon[] {
+  const scene = node.viewport;
+  if (!scene || width <= 0 || height <= 0) return [];
+  const parts = scene.parts.filter((part) => part.transparency < 1);
+  if (parts.length === 0) return [];
+  type V3 = [number, number, number];
+  const sub = (a: V3, b: V3): V3 =>
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a: V3, b: V3): V3 => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+  const norm = (a: V3): V3 => {
+    const len = Math.hypot(a[0], a[1], a[2]) || 1;
+    return [a[0] / len, a[1] / len, a[2] / len];
+  };
+  let cameraPos: V3;
+  let right: V3;
+  let up: V3;
+  let forward: V3;
+  let fov = 70;
+  if (scene.camera) {
+    cameraPos = scene.camera.position;
+    const r = scene.camera.rotation;
+    right = norm([r[0] ?? 1, r[3] ?? 0, r[6] ?? 0]);
+    up = norm([r[1] ?? 0, r[4] ?? 1, r[7] ?? 0]);
+    forward = norm([-(r[2] ?? 0), -(r[5] ?? 0), -(r[8] ?? 1)]);
+    fov = Math.min(120, Math.max(1, scene.camera.fieldOfView || 70));
+  } else {
+    const center: V3 = [0, 0, 0];
+    for (const part of parts) {
+      center[0] += part.position[0] / parts.length;
+      center[1] += part.position[1] / parts.length;
+      center[2] += part.position[2] / parts.length;
+    }
+    let radius = 1;
+    for (const part of parts) {
+      radius = Math.max(radius,
+        Math.hypot(...sub(part.position, center)) +
+        Math.hypot(part.size[0], part.size[1], part.size[2]) / 2);
+    }
+    const dist = radius / Math.tan((fov * Math.PI / 180) / 2) * 1.15;
+    const dir = norm([1, 0.55, 1]);
+    cameraPos = [
+      center[0] + dir[0] * dist,
+      center[1] + dir[1] * dist,
+      center[2] + dir[2] * dist,
+    ];
+    forward = norm(sub(center, cameraPos));
+    right = norm(cross(forward, [0, 1, 0]));
+    up = cross(right, forward);
+  }
+  const focal = (height / 2) / Math.tan((fov * Math.PI / 180) / 2);
+  const project = (point: V3): [number, number, number] | null => {
+    const rel = sub(point, cameraPos);
+    const depth = dot(rel, forward);
+    if (depth <= 0.05) return null;
+    return [
+      width / 2 + dot(rel, right) * focal / depth,
+      height / 2 - dot(rel, up) * focal / depth,
+      depth,
+    ];
+  };
+  const ambient = typed(node.props.Ambient) ?? [0.78, 0.78, 0.78];
+  const light = typed(node.props.LightColor) ?? [0.55, 0.55, 0.55];
+  const lightDirRaw = vec3(node.props.LightDirection);
+  const lightLen = Math.hypot(
+    lightDirRaw[0], lightDirRaw[1], lightDirRaw[2]);
+  const toLight = lightLen > 0
+    ? norm([-lightDirRaw[0], -lightDirRaw[1], -lightDirRaw[2]])
+    : norm([1, 1, 1]);
+  const tint = typed(node.props.ImageColor3) ?? [1, 1, 1];
+  const imageAlpha = 1 - THREE.MathUtils.clamp(
+    num(node.props.ImageTransparency, 0), 0, 1);
+  const fillFor = (
+    part: (typeof parts)[number], normal: V3,
+  ): string => {
+    const diffuse = Math.max(0, dot(norm(normal), toLight));
+    const channel = (i: number) => Math.round(THREE.MathUtils.clamp(
+      part.color[i]! * (tint[i] ?? 1) *
+        ((ambient[i] ?? 0) + (light[i] ?? 0) * diffuse),
+      0, 1) * 255);
+    const alpha = imageAlpha *
+      (1 - THREE.MathUtils.clamp(part.transparency, 0, 1));
+    return `rgba(${channel(0)},${channel(1)},${channel(2)},${alpha})`;
+  };
+  const polygons: ViewportPolygon[] = [];
+  // Indeks sudut kotak: bit x/y/z tanda sumbu lokal.
+  const faces: Array<{ corners: number[]; axis: number; sign: number }> = [
+    { corners: [0, 1, 3, 2], axis: 2, sign: -1 },
+    { corners: [4, 6, 7, 5], axis: 2, sign: 1 },
+    { corners: [0, 4, 5, 1], axis: 1, sign: -1 },
+    { corners: [2, 3, 7, 6], axis: 1, sign: 1 },
+    { corners: [0, 2, 6, 4], axis: 0, sign: -1 },
+    { corners: [1, 5, 7, 3], axis: 0, sign: 1 },
+  ];
+  for (const part of parts) {
+    const r = part.rotation;
+    const axes: V3[] = [
+      [r[0] ?? 1, r[3] ?? 0, r[6] ?? 0],
+      [r[1] ?? 0, r[4] ?? 1, r[7] ?? 0],
+      [r[2] ?? 0, r[5] ?? 0, r[8] ?? 1],
+    ];
+    if (part.shape === 'Ball' || part.className === 'Part' &&
+        part.shape === 'Sphere') {
+      const center = project(part.position);
+      if (!center) continue;
+      const radiusPx = Math.max(1,
+        (Math.min(part.size[0], part.size[1]) / 2) *
+        focal / center[2]);
+      const points: Array<[number, number]> = [];
+      for (let i = 0; i < 20; i++) {
+        const angle = i / 20 * Math.PI * 2;
+        points.push([
+          center[0] + Math.cos(angle) * radiusPx,
+          center[1] + Math.sin(angle) * radiusPx,
+        ]);
+      }
+      polygons.push({
+        points, fill: fillFor(part, norm(sub(cameraPos, part.position))),
+        depth: center[2], partId: part.id,
+      });
+      continue;
+    }
+    const corners: V3[] = [];
+    for (let i = 0; i < 8; i++) {
+      const signs = [i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1];
+      const point: V3 = [...part.position];
+      for (let axis = 0; axis < 3; axis++) {
+        const half = part.size[axis]! / 2 * signs[axis]!;
+        point[0] += axes[axis]![0] * half;
+        point[1] += axes[axis]![1] * half;
+        point[2] += axes[axis]![2] * half;
+      }
+      corners.push(point);
+    }
+    for (const face of faces) {
+      const axisVec = axes[face.axis]!;
+      const normal: V3 = [
+        axisVec[0] * face.sign, axisVec[1] * face.sign,
+        axisVec[2] * face.sign,
+      ];
+      // Backface culling terhadap kamera.
+      const faceCenter = corners[face.corners[0]!]!;
+      if (dot(normal, sub(cameraPos, faceCenter)) <= 0) continue;
+      // Clip poligon muka terhadap near plane (depth>0.05)
+      // Sutherland-Hodgman di ruang kamera: muka yang
+      // menyeberang near plane tetap tergambar sebagian.
+      let clipped: V3[] = face.corners.map((index) => corners[index]!);
+      const depthOf = (point: V3) =>
+        dot(sub(point, cameraPos), forward);
+      const clippedOut: V3[] = [];
+      for (let i = 0; i < clipped.length; i++) {
+        const current = clipped[i]!;
+        const previous = clipped[(i + clipped.length - 1) % clipped.length]!;
+        const currentDepth = depthOf(current);
+        const previousDepth = depthOf(previous);
+        const currentIn = currentDepth > 0.06;
+        const previousIn = previousDepth > 0.06;
+        if (currentIn !== previousIn) {
+          const t = (0.06 - previousDepth) /
+            (currentDepth - previousDepth);
+          clippedOut.push([
+            previous[0] + (current[0] - previous[0]) * t,
+            previous[1] + (current[1] - previous[1]) * t,
+            previous[2] + (current[2] - previous[2]) * t,
+          ]);
+        }
+        if (currentIn) clippedOut.push(current);
+      }
+      clipped = clippedOut;
+      if (clipped.length < 3) continue;
+      const projected = clipped.map((point) => project(point));
+      if (projected.some((point) => point === null)) continue;
+      const points = projected.map(
+        (point) => [point![0], point![1]] as [number, number]);
+      const depth = projected.reduce(
+        (sum, point) => sum + point![2], 0) / projected.length;
+      polygons.push({
+        points, fill: fillFor(part, normal), depth, partId: part.id,
+      });
+    }
+  }
+  polygons.sort((a, b) => b.depth - a.depth ||
+    (a.partId < b.partId ? -1 : a.partId > b.partId ? 1 : 0));
+  return polygons;
+}
+
 export class DomHud {
   readonly root: HTMLElement;
   private readonly elements = new Map<string, ElementRecord>();
@@ -359,7 +598,45 @@ export class DomHud {
    *  bergerak di-upsert inkremental (Dot PR#46 P2-02). */
   private readonly occlusionCache = new OcclusionGridCache();
   /** Statistik reconcile untuk panel/tes. */
-  readonly stats = { updates: 0, created: 0, removed: 0, clicks: 0 };
+  readonly stats = {
+    updates: 0, created: 0, removed: 0, clicks: 0,
+    pointerEvents: 0, textBoxEvents: 0, scrollEvents: 0,
+    viewportDraws: 0, viewportParts: 0,
+  };
+  /** State interaksi per instance (ADR-0054): hover/pressed
+   * ImageButton, urutan pointer, fokus TextBox, seq fokus
+   * Luau terakhir, CanvasPosition authored terakhir. */
+  private readonly guiState = new Map<string, {
+    hover: boolean; pressed: boolean; pointerSeq: boolean;
+    focused: boolean; enterBlur: boolean; focusSeq: number;
+    authoredCanvas: [number, number] | null;
+    reportedCanvas: Array<[number, number]>;
+    reportedTexts: string[];
+    reportedScrollCount: number; reportedTextCount: number;
+    pointerDown: boolean; preserveFocus: boolean;
+    preservedValue: string;
+    expectedEcho: [number, number] | null;
+    preservedOldText: string; preservePending: boolean;
+    viewportKey: string; lastReportedText: string;
+  }>();
+  private readonly viewportCanvases = new Map<string, HTMLElement>();
+
+  private stateFor(id: string) {
+    let state = this.guiState.get(id);
+    if (!state) {
+      state = {
+        hover: false, pressed: false, pointerSeq: false,
+        focused: false, enterBlur: false, focusSeq: 0,
+        authoredCanvas: null, reportedCanvas: [], reportedTexts: [],
+        reportedScrollCount: 0, reportedTextCount: 0, pointerDown: false,
+        preserveFocus: false, preservedValue: '', expectedEcho: null,
+        preservedOldText: '', preservePending: false,
+        viewportKey: '', lastReportedText: '',
+      };
+      this.guiState.set(id, state);
+    }
+    return state;
+  }
   /** MCP capture contract: label dunia bisa dimatikan per shot
    *  tanpa mengubah snapshot/bundle; overlap report memakai
    *  rect final frame terakhir. */
@@ -658,7 +935,9 @@ export class DomHud {
     );
     screens.forEach((node, index) => {
       const el = this.ensure(node, seen);
-      this.root.appendChild(el);
+      // appendChild elemen yang sudah di parent yang sama
+      // memindahkan node DOM dan mem-blur TextBox fokus.
+      if (el.parentElement !== this.root) this.root.appendChild(el);
       Object.assign(el.style, {
         position: 'absolute', inset: '0', pointerEvents: 'none',
         display: this.screenVisible && bool(node.props.Enabled, true) ? 'block' : 'none',
@@ -668,7 +947,7 @@ export class DomHud {
     });
     for (const node of snapshot.world) {
       const el = this.ensure(node, seen);
-      this.root.appendChild(el);
+      if (el.parentElement !== this.root) this.root.appendChild(el);
       // Layout anak langsung dengan lebar final ter-clamp viewport
       // (mobile 390: billboard 600 -> anak 100% = 374, bukan 600
       // yang terpotong). updateProjection mengulangi bila viewport
@@ -689,6 +968,8 @@ export class DomHud {
         record.el.remove();
         this.elements.delete(id);
         this.worldLayoutSize.delete(id);
+        this.guiState.delete(id);
+        this.viewportCanvases.delete(id);
         this.stats.removed++;
       }
     }
@@ -1013,20 +1294,216 @@ export class DomHud {
 
   private ensure(node: GuiNode, seen: Set<string>): HTMLElement {
     seen.add(node.id);
+    // TextBox = input/textarea asli (ADR-0054); MultiLine
+    // berubah -> elemen dibuat ulang dengan tag yang benar.
+    const desiredTag = BUTTONS.has(node.className) ? 'button'
+      : node.className === 'TextBox'
+        ? (bool(node.props.MultiLine, false) ? 'textarea' : 'input')
+        : 'div';
     let record = this.elements.get(node.id);
+    if (record && record.el.tagName.toLowerCase() !== desiredTag) {
+      const wasFocused = this.stateFor(node.id).focused;
+      if (wasFocused) {
+        this.stateFor(node.id).preservedValue =
+          (record.el as HTMLInputElement).value ?? '';
+        this.stateFor(node.id).preservedOldText =
+          str(record.node.props.Text);
+      }
+      record.el.remove();
+      this.elements.delete(node.id);
+      record = undefined;
+      if (wasFocused) {
+        // Elemen pengganti mewarisi fokus logis: fokuskan
+        // ulang sesudah terpasang (style/layout pass berikut
+        // memanggil ensure lagi; tandai lewat focusSeq -1).
+        const state = this.stateFor(node.id);
+        state.focused = false;
+        state.preserveFocus = true;
+        state.preservePending = true;
+      }
+    }
     if (!record) {
-      const el = document.createElement(
-        BUTTONS.has(node.className) ? 'button' : 'div',
-      );
+      const el = document.createElement(desiredTag);
+      const state = this.stateFor(node.id);
+      const pointer = (
+        phase: 'enter' | 'leave' | 'down' | 'up' | 'click',
+      ) => {
+        this.stats.pointerEvents++;
+        this.options.onGuiPointer?.(node.id, phase);
+      };
       if (BUTTONS.has(node.className)) {
         (el as HTMLButtonElement).type = 'button';
-        el.addEventListener('pointerdown', (event) => {
-          event.stopPropagation();
-        });
         el.addEventListener('click', (event) => {
           event.stopPropagation();
           this.stats.clicks++;
-          this.options.onButtonClick(node.id);
+          // Klik sesudah urutan pointer: Down/Up sudah di-fire,
+          // tinggal Click+Activated. Klik keyboard/programatik
+          // (tanpa pointerdown) = urutan penuh lama.
+          if (state.pointerSeq && (event as MouseEvent).detail !== 0 &&
+              this.options.onGuiPointer) {
+            state.pointerSeq = false;
+            pointer('click');
+          } else {
+            state.pointerSeq = false;
+            state.pointerDown = false;
+            this.options.onButtonClick(node.id);
+          }
+        });
+      }
+      if (GUI_OBJECTS.has(node.className)) {
+        el.addEventListener('pointerenter', () => {
+          state.hover = true;
+          this.restyle(node.id);
+          if (this.isInteractive(record?.node ?? node)) pointer('enter');
+        });
+        el.addEventListener('pointerleave', () => {
+          state.hover = false;
+          state.pressed = false;
+          // Urutan pointer batal (drag keluar): klik keyboard
+          // berikutnya wajib urutan penuh lagi.
+          state.pointerSeq = false;
+          this.restyle(node.id);
+          if (this.isInteractive(record?.node ?? node)) pointer('leave');
+        });
+        el.addEventListener('pointercancel', () => {
+          state.pressed = false;
+          state.pointerSeq = false;
+          state.pointerDown = false;
+          this.restyle(node.id);
+        });
+        el.addEventListener('pointerdown', (event) => {
+          if ((event as PointerEvent).button !== undefined &&
+              (event as PointerEvent).button !== 0) return;
+          event.stopPropagation();
+          state.pressed = true;
+          state.pointerDown = true;
+          this.restyle(node.id);
+          if (BUTTONS.has(node.className)) pointer('down');
+        });
+        el.addEventListener('pointerup', (event) => {
+          if ((event as PointerEvent).button !== undefined &&
+              (event as PointerEvent).button !== 0) return;
+          event.stopPropagation();
+          state.pressed = false;
+          if (state.pointerDown) state.pointerSeq = true;
+          state.pointerDown = false;
+          this.restyle(node.id);
+          if (BUTTONS.has(node.className)) pointer('up');
+        });
+      }
+      if (node.className === 'TextBox') {
+        const input = el as HTMLInputElement;
+        const report = (
+          phase: 'focused' | 'text' | 'focusLost' | 'selection',
+          enterPressed = false,
+        ) => {
+          state.lastReportedText = input.value ?? '';
+          state.reportedTextCount++;
+          state.reportedTexts.push(input.value ?? '');
+          if (state.reportedTexts.length > 16) {
+            state.reportedTexts.shift();
+          }
+          this.stats.textBoxEvents++;
+          const toCodepoint = (offset: number | null) =>
+            offset === null ? null
+              : [...(input.value ?? '').slice(0, offset)].length;
+          const selStart = toCodepoint(input.selectionStart);
+          const selEnd = toCodepoint(input.selectionEnd);
+          const hasRange = typeof selStart === 'number' &&
+            typeof selEnd === 'number' && selEnd > selStart;
+          const backward = input.selectionDirection === 'backward';
+          this.options.onTextBox?.(
+            node.id, phase, input.value ?? '', enterPressed,
+            typeof selStart === 'number'
+              ? (hasRange && !backward
+                  ? (selEnd as number) + 1 : selStart + 1)
+              : -1,
+            hasRange
+              ? (backward
+                  ? (selEnd as number) + 1 : (selStart as number) + 1)
+              : -1,
+          );
+        };
+        const onFocus = () => {
+          if (state.focused) return;
+          state.focused = true;
+          state.enterBlur = false;
+          if (state.preserveFocus) {
+            // Pengganti MultiLine: bukan fokus baru, jangan
+            // ClearTextOnFocus / Focused ulang.
+            state.preserveFocus = false;
+            if (str((record?.node ?? node).props.Text) ===
+                state.preservedOldText) {
+              input.value = state.preservedValue;
+            }
+            return;
+          }
+          const current = record?.node ?? node;
+          report('focused');
+          if (bool(current.props.ClearTextOnFocus, true) &&
+              bool(current.props.TextEditable, true) &&
+              input.value !== '') {
+            input.value = '';
+            report('text');
+          }
+        };
+        // focus+focusin: sebagian browser/headless hanya
+        // mengirim salah satu; guard state mencegah dobel.
+        el.addEventListener('focus', onFocus);
+        el.addEventListener('focusin', onFocus);
+        el.addEventListener('input', () => report('text'));
+        el.addEventListener('select', () => {
+          if (state.focused) report('selection');
+        });
+        el.addEventListener('keydown', (event) => {
+          const key = (event as KeyboardEvent).key;
+          if (key === 'Enter' &&
+              !bool((record?.node ?? node).props.MultiLine, false)) {
+            state.enterBlur = true;
+            if (typeof input.blur === 'function') input.blur();
+            else report('focusLost', true);
+          } else if (key === 'Escape') {
+            if (typeof input.blur === 'function') input.blur();
+          }
+          event.stopPropagation();
+        });
+        const onBlur = () => {
+          if (!state.focused) return;
+          state.focused = false;
+          report('focusLost', state.enterBlur);
+          state.enterBlur = false;
+        };
+        el.addEventListener('blur', onBlur);
+        el.addEventListener('focusout', onBlur);
+        el.addEventListener('click', (event) => {
+          event.stopPropagation();
+        });
+      }
+      if (node.className === 'ScrollingFrame') {
+        el.addEventListener('scroll', () => {
+          const x = el.scrollLeft ?? 0;
+          const y = el.scrollTop ?? 0;
+          // Hanya echo scrollTo programatik terakhir yang
+          // ditekan; kembali ke posisi authored sesudah
+          // scroll pengguna adalah laporan nyata.
+          if (state.expectedEcho &&
+              Math.abs(state.expectedEcho[0] - x) < 0.5 &&
+              Math.abs(state.expectedEcho[1] - y) < 0.5) {
+            state.expectedEcho = null;
+            return;
+          }
+          state.expectedEcho = null;
+          // authoredCanvas TIDAK ditimpa posisi pengguna: ia
+          // penanda CanvasPosition snapshot terakhir, supaya
+          // snapshot basi yang sama tidak melawan scroll user
+          // dan snapshot baru yang beda tetap menggeser DOM.
+          state.reportedScrollCount++;
+          state.reportedCanvas.push([x, y]);
+          if (state.reportedCanvas.length > 8) {
+            state.reportedCanvas.shift();
+          }
+          this.stats.scrollEvents++;
+          this.options.onScroll?.(node.id, x, y);
         });
       }
       this.stats.created++;
@@ -1040,6 +1517,28 @@ export class DomHud {
     return record.el;
   }
 
+  private isInteractive(node: GuiNode): boolean {
+    return BUTTONS.has(node.className) ||
+      node.className === 'TextBox' ||
+      node.className === 'ScrollingFrame' ||
+      bool(node.props.Active, false);
+  }
+
+  /** Style ulang satu elemen dari node snapshot terakhir
+   * (hover/pressed berubah tanpa snapshot baru). Kotak layout
+   * dibaca dari style terakhir yang ditulis layoutChildren. */
+  private restyle(id: string): void {
+    const record = this.elements.get(id);
+    if (!record) return;
+    const el = record.el;
+    const px = (value: string) => Number.parseFloat(value) || 0;
+    this.styleObject(record.node, el, {
+      left: px(el.style.left), top: px(el.style.top),
+      width: px(el.style.width), height: px(el.style.height),
+    });
+  }
+
+
 
   /** Ukuran konten anak untuk AutomaticSize (V9): extent anak
    *  GuiObject (list/grid/posisi absolut) atau estimasi teks. */
@@ -1048,78 +1547,167 @@ export class DomHud {
     parentWidth: number,
     parentHeight: number,
   ): { width: number; height: number } {
-    const objects = node.children.filter((c) => !MODIFIERS.has(c.className));
+    const paddingNode = node.children.find(
+      (c) => c.className === 'UIPadding');
+    const pad = paddingNode ? {
+      left: this.udimPx(paddingNode.props.PaddingLeft, parentWidth),
+      right: this.udimPx(paddingNode.props.PaddingRight, parentWidth),
+      top: this.udimPx(paddingNode.props.PaddingTop, parentHeight),
+      bottom: this.udimPx(paddingNode.props.PaddingBottom, parentHeight),
+    } : { left: 0, right: 0, top: 0, bottom: 0 };
+    const hasFlow = node.children.some(
+      (c) => c.className === 'UIListLayout' ||
+        c.className === 'UIGridLayout');
+    // Flow mengabaikan Visible=false; anak non-GuiObject bukan
+    // kotak (cermin guiLayout Luau, ADR-0054).
+    const objects = node.children.filter(
+      (c) => GUI_OBJECTS.has(c.className) &&
+        (!hasFlow || bool(c.props.Visible, true)));
     if (objects.length === 0) {
       if (TEXT_CLASSES.has(node.className)) {
         const text = str(node.props.Text);
         const fontSize = num(node.props.TextSize, 8);
         const lines = text.split('\n');
-        const longest = Math.max(0, ...lines.map((l) => l.length));
+        const longest = Math.max(0, ...lines.map((l) => [...l].length));
         return {
-          width: Math.ceil(longest * fontSize * 0.58),
+          width: Math.ceil(longest * fontSize * 0.58) +
+            pad.left + pad.right,
           height: Math.ceil(lines.length * fontSize *
-            num(node.props.LineHeight, 1) * 1.2),
+            num(node.props.LineHeight, 1) * 1.2) +
+            pad.top + pad.bottom,
         };
       }
-      return { width: 0, height: 0 };
+      return {
+        width: pad.left + pad.right,
+        height: pad.top + pad.bottom,
+      };
     }
     const list = node.children.find((c) => c.className === 'UIListLayout');
     const grid = node.children.find((c) => c.className === 'UIGridLayout');
-    const sizes = objects.map((child) => {
-      const size = udim2(child.props.Size, [0, 100, 0, 100]);
-      let w = Math.max(0, size[0] * parentWidth + size[1]);
-      let h = Math.max(0, size[2] * parentHeight + size[3]);
-      const auto = enumName(child.props.AutomaticSize, 'None');
-      if (auto !== 'None') {
-        const content = this.contentSize(child, parentWidth, parentHeight);
-        if (auto === 'X' || auto === 'XY') w = content.width;
-        if (auto === 'Y' || auto === 'XY') h = content.height;
+    // Ukur terhadap ruang dalam (sesudah padding) + urutan
+    // flow terurut, sama seperti penempatan layoutChildren:
+    // extent tidak boleh beda dari kotak yang ditempatkan.
+    // ScrollingFrame kanvas tetap: ukur terhadap kanvas,
+    // sama seperti penempatan; AutomaticCanvasSize diukur
+    // terhadap jendela (konten yang menentukan kanvas).
+    let basisW = parentWidth;
+    let basisH = parentHeight;
+    if (node.className === 'ScrollingFrame') {
+      const auto = enumName(node.props.AutomaticCanvasSize, 'None');
+      const canvas = udim2(node.props.CanvasSize, [0, 0, 2, 0]);
+      if (auto !== 'X' && auto !== 'XY') {
+        basisW = Math.max(parentWidth, canvas[0] * parentWidth + canvas[1]);
       }
+      if (auto !== 'Y' && auto !== 'XY') {
+        basisH = Math.max(parentHeight, canvas[2] * parentHeight + canvas[3]);
+      }
+    }
+    const innerW = Math.max(0, basisW - pad.left - pad.right);
+    const innerH = Math.max(0, basisH - pad.top - pad.bottom);
+    const flow = list ?? grid;
+    const ordered = flow
+      ? [...objects].sort((a, b) => {
+          const byName = enumName(flow.props.SortOrder, 'Name') === 'Name';
+          if (!byName) {
+            const byOrder =
+              num(a.props.LayoutOrder, 0) - num(b.props.LayoutOrder, 0);
+            if (byOrder !== 0) return byOrder;
+          }
+          const byNameCmp = (() => {
+            const aa = [...a.name]; const bb = [...b.name];
+            for (let i = 0; i < Math.min(aa.length, bb.length); i++) {
+              const d = aa[i]!.codePointAt(0)! - bb[i]!.codePointAt(0)!;
+              if (d !== 0) return d;
+            }
+            return aa.length - bb.length;
+          })();
+          if (byNameCmp !== 0) return byNameCmp;
+          return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+        })
+      : objects;
+    const sizes = ordered.map((child) => {
+      const size = udim2(child.props.Size, [0, 100, 0, 100]);
+      let w = Math.max(0, size[0] * innerW + size[1]);
+      let h = Math.max(0, size[2] * innerH + size[3]);
+      const modified = this.applySizeModifiers(child,
+        { left: 0, top: 0, width: w, height: h }, innerW, innerH);
+      w = modified.width;
+      h = modified.height;
       const pos = udim2(child.props.Position, [0, 0, 0, 0]);
       return {
         w, h,
-        left: pos[0] * parentWidth + pos[1],
-        top: pos[2] * parentHeight + pos[3],
+        left: pos[0] * innerW + pos[1],
+        top: pos[2] * innerH + pos[3],
       };
     });
     if (list) {
       const horizontal =
         enumName(list.props.FillDirection, 'Vertical') === 'Horizontal';
       const gap = this.udimPx(
-        list.props.Padding, horizontal ? parentWidth : parentHeight,
+        list.props.Padding, horizontal ? innerW : innerH,
       );
-      const main = sizes.reduce(
-        (sum, item) => sum + (horizontal ? item.w : item.h), 0,
-      ) + gap * Math.max(0, sizes.length - 1);
-      const cross = Math.max(
-        0, ...sizes.map((item) => horizontal ? item.h : item.w),
-      );
+      const wraps = bool(list.props.Wraps, false);
+      const limit = horizontal ? innerW : innerH;
+      let main = 0;
+      let cross = 0;
+      let lineMain = 0;
+      let lineCross = 0;
+      let lineCount = 0;
+      sizes.forEach((item) => {
+        const itemMain = horizontal ? item.w : item.h;
+        const itemCross = horizontal ? item.h : item.w;
+        if (wraps && lineCount > 0 && lineMain + gap + itemMain > limit) {
+          main = Math.max(main, lineMain);
+          cross += lineCross + gap;
+          lineMain = 0;
+          lineCross = 0;
+          lineCount = 0;
+        }
+        lineMain += (lineCount > 0 ? gap : 0) + itemMain;
+        lineCount++;
+        lineCross = Math.max(lineCross, itemCross);
+      });
+      main = Math.max(main, lineMain);
+      cross += lineCross;
       return horizontal
-        ? { width: main, height: cross }
-        : { width: cross, height: main };
+        ? {
+            width: main + pad.left + pad.right,
+            height: cross + pad.top + pad.bottom,
+          }
+        : {
+            width: cross + pad.left + pad.right,
+            height: main + pad.top + pad.bottom,
+          };
     }
     if (grid) {
       const cell = udim2(grid.props.CellSize, [0, 100, 0, 100]);
       const cellPad = udim2(grid.props.CellPadding, [0, 5, 0, 5]);
-      const cellW = Math.max(1, cell[0] * parentWidth + cell[1]);
-      const cellH = Math.max(1, cell[2] * parentHeight + cell[3]);
-      const gapX = cellPad[0] * parentWidth + cellPad[1];
-      const gapY = cellPad[2] * parentHeight + cellPad[3];
+      const cellW = Math.max(1, cell[0] * innerW + cell[1]);
+      const cellH = Math.max(1, cell[2] * innerH + cell[3]);
+      const gapX = cellPad[0] * innerW + cellPad[1];
+      const gapY = cellPad[2] * innerH + cellPad[3];
       const horizontal =
         enumName(grid.props.FillDirection, 'Horizontal') !== 'Vertical';
       const maxCells = num(grid.props.FillDirectionMaxCells, 0);
-      const perLine = maxCells > 0 ? maxCells : Math.max(1, objects.length);
+      const fit = horizontal
+        ? Math.max(1, Math.floor((innerW + gapX) / (cellW + gapX)))
+        : Math.max(1, Math.floor((innerH + gapY) / (cellH + gapY)));
+      const perLine = maxCells > 0 ? Math.min(maxCells, fit) : fit;
       const lines = Math.ceil(objects.length / perLine);
       const cols = horizontal ? Math.min(perLine, objects.length) : lines;
       const rows = horizontal ? lines : Math.min(perLine, objects.length);
       return {
-        width: cols * cellW + Math.max(0, cols - 1) * gapX,
-        height: rows * cellH + Math.max(0, rows - 1) * gapY,
+        width: cols * cellW + Math.max(0, cols - 1) * gapX +
+          pad.left + pad.right,
+        height: rows * cellH + Math.max(0, rows - 1) * gapY +
+          pad.top + pad.bottom,
       };
     }
     return {
-      width: Math.max(0, ...sizes.map((item) => item.left + item.w)),
-      height: Math.max(0, ...sizes.map((item) => item.top + item.h)),
+      width: Math.max(0, ...sizes.map((item) => item.left + item.w)) +
+        pad.left + pad.right,
+      height: Math.max(0, ...sizes.map((item) => item.top + item.h)) +
+        pad.top + pad.bottom,
     };
   }
 
@@ -1203,33 +1791,50 @@ export class DomHud {
       canvasH = Math.max(parentHeight, canvas[2] * parentHeight + canvas[3]);
       const autoCanvas = enumName(parent.props.AutomaticCanvasSize, 'None');
       if (autoCanvas !== 'None') {
-        const content = this.contentSize(parent, parentWidth, parentHeight);
+        // Sumbu otomatis: skala anak terhadap jendela (basis
+        // pengukuran), extent DOM yang membuat area scroll;
+        // terhadap kanvas hasil ukur = titik tetap divergen.
         if (autoCanvas === 'X' || autoCanvas === 'XY') {
-          canvasW = Math.max(parentWidth, content.width);
+          canvasW = parentWidth;
         }
         if (autoCanvas === 'Y' || autoCanvas === 'XY') {
-          canvasH = Math.max(parentHeight, content.height);
+          canvasH = parentHeight;
         }
       }
     }
     const contentW = Math.max(0, canvasW - pad.left - pad.right);
     const contentH = Math.max(0, canvasH - pad.top - pad.bottom);
-    const objects = parent.children.filter((c) => !MODIFIERS.has(c.className));
+    const objects = parent.children.filter(
+      (c) => GUI_OBJECTS.has(c.className));
     const list = modifiers.find((c) => c.className === 'UIListLayout');
     const grid = modifiers.find((c) => c.className === 'UIGridLayout');
     const flow = list ?? grid;
-    // Default Roblox SortOrder=Name (V9).
+    // Default Roblox SortOrder=Name (V9); flow mengabaikan
+    // Visible=false, tie-break nama lalu id = cermin Luau.
+    const flowObjects = flow
+      ? objects.filter((c) => bool(c.props.Visible, true))
+      : objects;
     const sorted = flow
-      ? [...objects].sort((a, b) => {
+      ? [...flowObjects].sort((a, b) => {
           const byName = enumName(flow.props.SortOrder, 'Name') === 'Name';
-          return byName
-            ? a.name.localeCompare(b.name)
-            : num(a.props.LayoutOrder, 0) - num(b.props.LayoutOrder, 0);
+          if (!byName) {
+            const byOrder =
+              num(a.props.LayoutOrder, 0) - num(b.props.LayoutOrder, 0);
+            if (byOrder !== 0) return byOrder;
+          }
+          const byNameCmp = (() => {
+            const aa = [...a.name]; const bb = [...b.name];
+            for (let i = 0; i < Math.min(aa.length, bb.length); i++) {
+              const d = aa[i]!.codePointAt(0)! - bb[i]!.codePointAt(0)!;
+              if (d !== 0) return d;
+            }
+            return aa.length - bb.length;
+          })();
+          if (byNameCmp !== 0) return byNameCmp;
+          return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
         })
       : objects;
 
-    let cursorX = pad.left;
-    let cursorY = pad.top;
     const boxes = new Map<string, ReturnType<typeof resolveGuiBox>>();
     if (list) {
       const horizontal = enumName(list.props.FillDirection, 'Vertical') === 'Horizontal';
@@ -1247,53 +1852,84 @@ export class DomHud {
       const total = sizes.reduce(
         (sum, item) => sum + (horizontal ? item.w : item.h), 0,
       ) + gap * Math.max(0, sizes.length - 1);
-      if (!wraps) {
-        if (horizontal) {
-          const align = enumName(list.props.HorizontalAlignment, 'Left');
-          if (align === 'Center') cursorX += Math.max(0, (contentW - total) / 2);
-          if (align === 'Right') cursorX += Math.max(0, contentW - total);
-        } else {
-          const align = enumName(list.props.VerticalAlignment, 'Top');
-          if (align === 'Center') cursorY += Math.max(0, (contentH - total) / 2);
-          if (align === 'Bottom') cursorY += Math.max(0, contentH - total);
-        }
-      }
+      // Dua pass (ADR-0054, cermin Luau): garis wraps + cross
+      // tiap garis, ItemLineAlignment berlaku saat Wraps juga.
+      const lines: Array<{ first: number; last: number; cross: number }> = [];
+      let lineStart = 0;
+      let lineMain = 0;
       let lineCross = 0;
-      sorted.forEach((child, i) => {
-        const { w, h } = sizes[i] ?? { w: 0, h: 0 };
-        if (wraps && horizontal && cursorX > pad.left &&
-            cursorX + w > pad.left + contentW) {
-          cursorX = pad.left;
-          cursorY += lineCross + gap;
+      sizes.forEach((item, i) => {
+        const itemMain = horizontal ? item.w : item.h;
+        const itemCross = horizontal ? item.h : item.w;
+        const limit = horizontal ? contentW : contentH;
+        if (wraps && i > lineStart &&
+            lineMain + gap + itemMain > limit) {
+          lines.push({ first: lineStart, last: i - 1, cross: lineCross });
+          lineStart = i;
+          lineMain = 0;
           lineCross = 0;
         }
-        if (wraps && !horizontal && cursorY > pad.top &&
-            cursorY + h > pad.top + contentH) {
-          cursorY = pad.top;
-          cursorX += lineCross + gap;
-          lineCross = 0;
-        }
-        let left = cursorX;
-        let top = cursorY;
-        if (horizontal) {
-          if (!wraps) {
-            const align = enumName(list.props.VerticalAlignment, 'Top');
-            if (align === 'Center') top += (contentH - h) / 2;
-            if (align === 'Bottom') top += contentH - h;
-          }
-          cursorX += w + gap;
-          lineCross = Math.max(lineCross, h);
-        } else {
-          if (!wraps) {
-            const align = enumName(list.props.HorizontalAlignment, 'Left');
-            if (align === 'Center') left += (contentW - w) / 2;
-            if (align === 'Right') left += contentW - w;
-          }
-          cursorY += h + gap;
-          lineCross = Math.max(lineCross, w);
-        }
-        boxes.set(child.id, { left, top, width: w, height: h });
+        lineMain += (i > lineStart ? gap : 0) + itemMain;
+        lineCross = Math.max(lineCross, itemCross);
       });
+      if (sizes.length > 0) {
+        lines.push({
+          first: lineStart, last: sizes.length - 1, cross: lineCross,
+        });
+      }
+      const itemAlign = enumName(list.props.ItemLineAlignment, 'Automatic');
+      const crossAlign = horizontal
+        ? enumName(list.props.VerticalAlignment, 'Top')
+        : enumName(list.props.HorizontalAlignment, 'Left');
+      let cursorCross = horizontal ? pad.top : pad.left;
+      for (const line of lines) {
+        const availCross = wraps ? line.cross
+          : (horizontal ? contentH : contentW);
+        let cursorMain = horizontal ? pad.left : pad.top;
+        if (!wraps) {
+          if (horizontal) {
+            const align = enumName(list.props.HorizontalAlignment, 'Left');
+            if (align === 'Center') {
+              cursorMain += Math.max(0, (contentW - total) / 2);
+            }
+            if (align === 'Right') {
+              cursorMain += Math.max(0, contentW - total);
+            }
+          } else {
+            const align = enumName(list.props.VerticalAlignment, 'Top');
+            if (align === 'Center') {
+              cursorMain += Math.max(0, (contentH - total) / 2);
+            }
+            if (align === 'Bottom') {
+              cursorMain += Math.max(0, contentH - total);
+            }
+          }
+        }
+        for (let i = line.first; i <= line.last; i++) {
+          const child = sorted[i]!;
+          let { w, h } = sizes[i] ?? { w: 0, h: 0 };
+          const itemCross = horizontal ? h : w;
+          let offset = 0;
+          if (itemAlign === 'Center' ||
+              (itemAlign === 'Automatic' && crossAlign === 'Center')) {
+            offset = (availCross - itemCross) / 2;
+          } else if (itemAlign === 'End' ||
+              (itemAlign === 'Automatic' &&
+                (crossAlign === 'Bottom' || crossAlign === 'Right'))) {
+            offset = availCross - itemCross;
+          } else if (itemAlign === 'Stretch') {
+            if (horizontal) h = availCross;
+            else w = availCross;
+          }
+          boxes.set(child.id, {
+            left: horizontal ? cursorMain : cursorCross + offset,
+            top: horizontal ? cursorCross + offset : cursorMain,
+            width: w, height: h,
+          });
+          cursorMain += (horizontal ? w : h) + gap;
+        }
+        cursorCross += line.cross + gap;
+      }
     } else if (grid) {
       const cell = udim2(grid.props.CellSize, [0, 100, 0, 100]);
       const cellPad = udim2(grid.props.CellPadding, [0, 5, 0, 5]);
@@ -1341,12 +1977,23 @@ export class DomHud {
     }
 
     // Urutan DOM mengikuti ZIndex (paint order stacking sama).
-    const paintOrder = [...sorted].sort(
+    // Anak flow Visible=false tidak dapat kotak flow; ia tetap
+    // di-layout absolut (display none) supaya elemennya hidup.
+    const paintOrder = [...objects].sort(
       (a, b) => num(a.props.ZIndex, 1) - num(b.props.ZIndex, 1),
     );
-    for (const child of paintOrder) {
+    paintOrder.forEach((child, index) => {
       const el = this.ensure(child, seen);
-      parentEl.appendChild(el);
+      const siblings = [...(parentEl.children ?? [])]
+        .filter((childEl) => (childEl as HTMLElement).dataset
+          ?.instanceId !== undefined);
+      if (siblings[index] !== el) {
+        if (typeof parentEl.insertBefore === 'function') {
+          parentEl.insertBefore(el, siblings[index] ?? null);
+        } else {
+          parentEl.appendChild(el);
+        }
+      }
       const rawBox = boxes.get(child.id) ?? (() => {
         const resolved = resolveGuiBox(
           udim2(child.props.Position, [0, 0, 0, 0]),
@@ -1366,11 +2013,71 @@ export class DomHud {
         : this.applySizeModifiers(child, rawBox, contentW, contentH);
       this.styleObject(child, el, box);
       this.layoutChildren(child, el, box.width, box.height, seen);
-    }
+    });
     if (parent.className === 'ScrollingFrame') {
+      // Hanya CanvasPosition authored yang BERUBAH yang
+      // menggeser DOM (ADR-0054): snapshot refresh berkala
+      // tidak lagi melawan scroll pengguna.
       const pos = vec2(parent.props.CanvasPosition);
-      if (typeof parentEl.scrollTo === 'function') {
-        parentEl.scrollTo(pos[0], pos[1]);
+      const state = this.stateFor(parent.id);
+      const authored = state.authoredCanvas;
+      // Snapshot yang mengakui posisi scroll pengguna lama
+      // (pengguna sudah scroll lebih jauh) bukan perintah
+      // script: jangan rewinding DOM ke posisi basi itu.
+      const scrollSeq = typeof parent.props.ScrollSeq === 'number'
+        ? parent.props.ScrollSeq : null;
+      const staleAck = scrollSeq !== null
+        ? scrollSeq < state.reportedScrollCount
+        : state.reportedCanvas.some(([x, y]) =>
+            Math.abs(x - pos[0]) < 0.5 && Math.abs(y - pos[1]) < 0.5) &&
+          (Math.abs((parentEl.scrollLeft ?? 0) - pos[0]) >= 0.5 ||
+            Math.abs((parentEl.scrollTop ?? 0) - pos[1]) >= 0.5);
+      let scrollHidden = false;
+      let scrollCursor: HTMLElement | null = parentEl;
+      while (scrollCursor) {
+        if (scrollCursor.style?.display === 'none') scrollHidden = true;
+        scrollCursor = scrollCursor.parentElement;
+      }
+      if (staleAck) {
+        // authoredCanvas tetap posisi terapan terakhir; ack
+        // basi tidak boleh menyamar jadi perintah script.
+      } else if (scrollHidden) {
+        // Belum bisa scroll (ScreenGui nonaktif): jangan
+        // konsumsi posisi, coba lagi saat terlihat.
+      } else if (!authored || Math.abs(authored[0] - pos[0]) >= 0.5 ||
+          Math.abs(authored[1] - pos[1]) >= 0.5) {
+        state.authoredCanvas = [pos[0], pos[1]];
+        state.expectedEcho = [pos[0], pos[1]];
+        if (typeof parentEl.scrollTo === 'function') {
+          parentEl.scrollTo(pos[0], pos[1]);
+        } else {
+          parentEl.scrollLeft = pos[0];
+          parentEl.scrollTop = pos[1];
+        }
+      }
+      parentEl.dataset.canvasPosition = `${pos[0]},${pos[1]}`;
+      // Spacer extent kanvas authored: scroll range native
+      // walau anak kecil (dataset untuk proof/test).
+      let spacer = [...(parentEl.children ?? [])].find(
+        (childEl) => (childEl as HTMLElement).dataset
+          ?.scrollSpacer) as HTMLElement | undefined;
+      if (!spacer && typeof document !== 'undefined') {
+        spacer = document.createElement('div');
+        spacer.dataset.scrollSpacer = '1';
+        parentEl.appendChild(spacer);
+      }
+      if (spacer) {
+        const canvas = udim2(parent.props.CanvasSize, [0, 0, 2, 0]);
+        const extentW = Math.max(parentWidth,
+          canvas[0] * parentWidth + canvas[1]);
+        const extentH = Math.max(parentHeight,
+          canvas[2] * parentHeight + canvas[3]);
+        Object.assign(spacer.style, {
+          position: 'absolute', left: '0', top: '0',
+          width: `${extentW}px`, height: `${extentH}px`,
+          pointerEvents: 'none', visibility: 'hidden',
+        });
+        spacer.dataset.extent = `${extentW}x${extentH}`;
       }
     }
   }
@@ -1417,11 +2124,19 @@ export class DomHud {
     const borderColor = strokeEnabled && !strokeOnText
       ? colorCss(stroke.props.Color, 1 - num(stroke.props.Transparency, 0))
       : colorCss(props.BorderColor3, bgAlpha);
-    const interactive = BUTTONS.has(node.className) || bool(props.Active, false);
+    const interactive = BUTTONS.has(node.className) ||
+      node.className === 'TextBox' ||
+      node.className === 'ScrollingFrame' ||
+      bool(props.Active, false);
     const gradient = node.children.find((c) => c.className === 'UIGradient');
     const gradientImage = gradient ? gradientCss(gradient) : null;
     const uiScale = node.children.find((c) => c.className === 'UIScale');
     const scale = uiScale ? num(uiScale.props.Scale, 1) : 1;
+    if (stroke) {
+      el.dataset.strokeLineJoin = enumName(
+        stroke.props.LineJoinMode, 'Round');
+      el.dataset.strokeZIndex = String(num(stroke.props.ZIndex, 1));
+    }
     const rotation = num(props.Rotation, 0);
     const transforms: string[] = [];
     if (rotation !== 0) transforms.push(`rotate(${rotation}deg)`);
@@ -1439,13 +2154,41 @@ export class DomHud {
       borderRadius: `${radius}px`,
       zIndex: String(num(props.ZIndex, 1)),
       pointerEvents: interactive ? 'auto' : 'none',
-      overflow: node.className === 'ScrollingFrame'
-        ? (bool(props.ScrollingEnabled, true) ? 'auto' : 'hidden')
-        : bool(props.ClipsDescendants,
-            node.className === 'CanvasGroup') ? 'hidden' : 'visible',
+      // Longhand eksplisit selalu: shorthand overflow lalu
+      // longhand '' menghapus nilai shorthand di CSSOM.
+      overflowX: node.className === 'ScrollingFrame'
+        ? (bool(props.ScrollingEnabled, true) &&
+            enumName(props.ScrollingDirection, 'XY') !== 'Y'
+            ? 'auto' : 'hidden')
+        : node.className === 'ViewportFrame' ||
+            bool(props.ClipsDescendants,
+              node.className === 'CanvasGroup')
+          ? 'hidden' : 'visible',
+      overflowY: node.className === 'ScrollingFrame'
+        ? (bool(props.ScrollingEnabled, true) &&
+            enumName(props.ScrollingDirection, 'XY') !== 'X'
+            ? 'auto' : 'hidden')
+        : node.className === 'ViewportFrame' ||
+            bool(props.ClipsDescendants,
+              node.className === 'CanvasGroup')
+          ? 'hidden' : 'visible',
+      overscrollBehavior: node.className === 'ScrollingFrame'
+        ? (enumName(props.ElasticBehavior, 'WhenScrollable') === 'Never'
+            ? 'none' : 'auto')
+        : '',
+      scrollbarColor: node.className === 'ScrollingFrame'
+        ? `${colorCss(props.ScrollBarImageColor3,
+            1 - num(props.ScrollBarImageTransparency, 0))} transparent`
+        : '',
+      scrollbarWidth: node.className === 'ScrollingFrame'
+        ? (num(props.ScrollBarThickness, 12) <= 0 ? 'none' : 'thin')
+        : '',
       transform: transforms.join(' '),
-      transformOrigin: scale !== 1 ? 'center' : '',
-      // UIGradient menimpa BackgroundColor3; tanpa gradient,
+      // UIScale berporos AnchorPoint (ADR-0054), bukan tengah.
+      transformOrigin: scale !== 1
+        ? `${vec2(props.AnchorPoint)[0] * 100}% ` +
+          `${vec2(props.AnchorPoint)[1] * 100}%`
+        : '',      // UIGradient menimpa BackgroundColor3; tanpa gradient,
       // backgroundImage dikosongkan supaya tidak basi. Offset
       // gradient menggeser posisi latar (aproksimasi CSS).
       backgroundImage: gradientImage ?? '',
@@ -1469,12 +2212,139 @@ export class DomHud {
       margin: '0', padding: '0',
     });
 
+    if (node.className === 'ScrollingFrame') {
+      el.dataset.scrollingDirection =
+        enumName(props.ScrollingDirection, 'XY');
+      el.dataset.elasticBehavior =
+        enumName(props.ElasticBehavior, 'WhenScrollable');
+      el.dataset.scrollBarThickness =
+        String(num(props.ScrollBarThickness, 12));
+      el.dataset.verticalScrollBarPosition =
+        enumName(props.VerticalScrollBarPosition, 'Right');
+      el.dataset.verticalScrollBarInset =
+        enumName(props.VerticalScrollBarInset, 'None');
+      el.dataset.horizontalScrollBarInset =
+        enumName(props.HorizontalScrollBarInset, 'None');
+      el.dataset.scrollBarImages = [
+        str(props.TopImage), str(props.MidImage), str(props.BottomImage),
+      ].join('|');
+    }
+
     if (TEXT_CLASSES.has(node.className)) {
       const text = str(props.Text);
-      const richText = bool(props.RichText, false);
+      const isTextBox = node.className === 'TextBox';
+      const richText = bool(props.RichText, false) && !isTextBox;
       // XSS: hanya textContent (span RichText pun textContent),
       // markup Luau tidak pernah jadi HTML.
-      if (richText) {
+      if (isTextBox) {
+        const input = el as HTMLInputElement;
+        const state = this.stateFor(node.id);
+        // Value authored menang, kecuali echo ketikan pengguna
+        // yang sedang fokus (snapshot refresh tidak menimpa
+        // kursor/ketikan; script yang menimpa Text tetap menang
+        // karena beda dari laporan terakhir host).
+        const textSeq = typeof props.TextSeq === 'number'
+          ? props.TextSeq : null;
+        const staleAck = state.focused && text !== input.value &&
+          (textSeq !== null
+            ? textSeq < state.reportedTextCount
+            : state.reportedTexts.includes(text));
+        if (!staleAck &&
+            (!state.focused || text !== state.lastReportedText)) {
+          if (input.value !== text) input.value = text;
+          state.lastReportedText = text;
+        }
+        input.placeholder = str(props.PlaceholderText);
+        input.readOnly = !bool(props.TextEditable, true);
+        el.dataset.placeholderColor =
+          colorCss(props.PlaceholderColor3, 0.7);
+        el.style.setProperty?.('--placeholder-color',
+          colorCss(props.PlaceholderColor3, 0.7));
+        el.dataset.textEditable =
+          bool(props.TextEditable, true) ? '1' : '0';
+        // Perintah CaptureFocus/ReleaseFocus Luau (seq baru).
+        const focusSeq = num(props.FocusSeq, 0);
+        if (state.preservePending && !state.focused &&
+            typeof input.focus === 'function') {
+          state.preservePending = false;
+          if (focusSeq !== state.focusSeq &&
+              str(props.FocusAction).startsWith('release')) {
+            state.preserveFocus = false;
+            state.focusSeq = focusSeq;
+            state.reportedTextCount++;
+            this.stats.textBoxEvents++;
+            this.options.onTextBox?.(
+              node.id, 'focusLost', state.preservedValue,
+              str(props.FocusAction) === 'releaseSubmitted', -1, -1);
+          } else {
+            if (text === state.preservedOldText) {
+              input.value = state.preservedValue;
+            }
+            input.focus();
+            if (state.focused) state.focusSeq = focusSeq;
+          }
+        }
+        if (focusSeq !== state.focusSeq) {
+          const action = str(props.FocusAction);
+          if (action === 'capture' &&
+              typeof input.focus === 'function') {
+            // Input di bawah ScreenGui nonaktif/tersembunyi
+            // tidak bisa fokus: jangan konsumsi seq, coba lagi
+            // pada snapshot berikutnya saat terlihat.
+            let hidden = false;
+            let cursorEl: HTMLElement | null = el;
+            while (cursorEl) {
+              if (cursorEl.style?.display === 'none') hidden = true;
+              cursorEl = cursorEl.parentElement;
+            }
+            if (!hidden) {
+              input.focus();
+              if (state.focused ||
+                  typeof document === 'undefined' ||
+                  !('activeElement' in document) ||
+                  document.activeElement === input) {
+                state.focusSeq = focusSeq;
+              }
+            }
+          } else if (action.startsWith('release') &&
+              typeof input.blur === 'function') {
+            state.focusSeq = focusSeq;
+            state.enterBlur = action === 'releaseSubmitted';
+            input.blur();
+          } else {
+            state.focusSeq = focusSeq;
+          }
+        }
+        // CursorPosition/SelectionStart authored saat fokus;
+        // snapshot basi (TextSeq tertinggal) tidak menggeser
+        // kursor/seleksi ketikan yang lebih baru.
+        const cursor = num(props.CursorPosition, -1);
+        const selectionStale = textSeq !== null &&
+          textSeq < state.reportedTextCount;
+        if (!selectionStale && state.focused && cursor >= 1 &&
+            typeof input.setSelectionRange === 'function') {
+          const selection = num(props.SelectionStart, -1);
+          const toUtf16 = (codepointPos: number) =>
+            [...input.value].slice(0, codepointPos - 1)
+              .join('').length;
+          try {
+            if (selection >= 1 && selection !== cursor) {
+              const start = toUtf16(Math.min(selection, cursor));
+              const end = toUtf16(Math.max(selection, cursor));
+              if (input.selectionStart !== start ||
+                  input.selectionEnd !== end ||
+                  input.selectionDirection !==
+                    (cursor < selection ? 'backward' : 'forward')) {
+                input.setSelectionRange(start, end,
+                  cursor < selection ? 'backward' : 'forward');
+              }
+            } else if (input.selectionStart !== toUtf16(cursor) ||
+                input.selectionEnd !== toUtf16(cursor)) {
+              input.setSelectionRange(toUtf16(cursor), toUtf16(cursor));
+            }
+          } catch { /* input type tidak mendukung seleksi */ }
+        }
+      } else if (richText) {
         const spans = parseRichText(text);
         if (el.dataset.richText !== text) {
           el.dataset.richText = text;
@@ -1514,7 +2384,7 @@ export class DomHud {
         // membuat judul Desa kecil.
         const measure = plainText || str(props.PlaceholderText);
         const lines = measure.split('\n');
-        const longest = Math.max(1, ...lines.map((l) => l.length));
+        const longest = Math.max(1, ...lines.map((l) => [...l].length));
         const byHeight = (box.height * 0.92) /
           (lines.length * num(props.LineHeight, 1));
         const byWidth = (box.width * 0.96) / (longest * 0.56);
@@ -1572,28 +2442,62 @@ export class DomHud {
         overflowWrap: bool(props.TextWrapped, false) ? 'anywhere' : 'normal',
         lineHeight: String(num(props.LineHeight, 1)),
       });
-      if (node.className === 'TextBox' && !plainText) {
-        const placeholder = str(props.PlaceholderText);
-        if (placeholder && el.textContent !== placeholder) {
-          el.textContent = placeholder;
-          el.style.color = colorCss(props.PlaceholderColor3, 0.7);
-        }
+      if (isTextBox) {
+        // Input asli: blok, bukan flex; outline fokus bawaan
+        // browser dimatikan supaya UIStroke authored yang bicara.
+        Object.assign(el.style, {
+          display: visible ? 'block' : 'none',
+          outline: 'none',
+          caretColor: colorCss(props.TextColor3, textAlpha),
+        });
       }
     }
 
     if (IMAGE_CLASSES.has(node.className)) {
-      const image = str(props.Image);
+      const state = this.stateFor(node.id);
+      // HoverImage/PressedImage ImageButton (ADR-0054).
+      const image = node.className === 'ImageButton' &&
+          state.pressed && str(props.PressedImage)
+        ? str(props.PressedImage)
+        : node.className === 'ImageButton' &&
+            state.hover && str(props.HoverImage)
+          ? str(props.HoverImage)
+          : str(props.Image);
+      el.dataset.image = image;
+      el.dataset.hover = state.hover ? '1' : '0';
+      el.dataset.pressed = state.pressed ? '1' : '0';
+      const rectOffset = vec2(props.ImageRectOffset);
+      const rectSize = vec2(props.ImageRectSize);
+      const slice = typed(props.SliceCenter);
+      el.dataset.imageRect =
+        `${rectOffset[0]},${rectOffset[1]},${rectSize[0]},${rectSize[1]}`;
+      el.dataset.sliceCenter = slice ? slice.join(',') : '';
       const localUrl = image ? this.options.assetUrl?.(image) ?? null : null;
       const scaleType = enumName(props.ScaleType, 'Stretch');
+      const tile = udim2(props.TileSize, [1, 0, 1, 0]);
+      const tileW = Math.max(1, tile[0] * box.width + tile[1]);
+      const tileH = Math.max(1, tile[2] * box.height + tile[3]);
       if (localUrl) {
-        if (el.textContent) el.textContent = '';
+        for (const childEl of [...(el.children ?? [])]) {
+          if ((childEl as HTMLElement).dataset?.placeholderLabel) {
+            childEl.remove();
+          }
+        }
         Object.assign(el.style, {
           backgroundImage: `url("${localUrl}")`,
           backgroundSize: scaleType === 'Fit' ? 'contain'
             : scaleType === 'Crop' ? 'cover'
-            : scaleType === 'Tile' ? 'auto' : '100% 100%',
+            : scaleType === 'Tile' ? `${tileW}px ${tileH}px`
+            : '100% 100%',
           backgroundRepeat: scaleType === 'Tile' ? 'repeat' : 'no-repeat',
-          backgroundPosition: 'center',
+          // ImageRectOffset menggeser sumber (aproksimasi px
+          // authored; ukuran natural aset lokal tidak diketahui
+          // sinkron, dicatat ADR-0054).
+          backgroundPosition: rectSize[0] > 0 || rectSize[1] > 0
+            ? `${-rectOffset[0]}px ${-rectOffset[1]}px` : 'center',
+          imageRendering:
+            enumName(props.ResampleMode, 'Default') === 'Pixelated'
+              ? 'pixelated' : '',
         });
         el.dataset.placeholder = '';
       } else {
@@ -1609,15 +2513,115 @@ export class DomHud {
           justifyContent: 'center', alignItems: 'center',
           textAlign: 'center', overflow: 'hidden',
           overflowWrap: 'anywhere',
+          imageRendering:
+            enumName(props.ResampleMode, 'Default') === 'Pixelated'
+              ? 'pixelated' : '',
         });
         const label = image ? `Image ${image}` : 'Image';
-        if (el.textContent !== label) el.textContent = label;
+        let labelEl = [...(el.children ?? [])].find(
+          (childEl) => (childEl as HTMLElement).dataset
+            ?.placeholderLabel) as HTMLElement | undefined;
+        if (!labelEl && typeof document !== 'undefined') {
+          labelEl = document.createElement('span');
+          labelEl.dataset.placeholderLabel = '1';
+          el.appendChild(labelEl);
+        }
+        if (labelEl && labelEl.textContent !== label) {
+          labelEl.textContent = label;
+        }
         el.dataset.placeholder = '1';
       }
       el.style.opacity = String(1 - THREE.MathUtils.clamp(
         num(props.ImageTransparency, 0), 0, 1,
       ));
+      // AutoButtonColor + tint ImageColor3 (luminansi aproksimasi
+      // filter CSS; warna persis butuh compositing per piksel).
+      const tint = typed(props.ImageColor3) ?? [1, 1, 1];
+      const luminance = 0.2126 * (tint[0] ?? 1) +
+        0.7152 * (tint[1] ?? 1) + 0.0722 * (tint[2] ?? 1);
+      let brightness = luminance;
+      if (BUTTONS.has(node.className) &&
+          bool(props.AutoButtonColor, true)) {
+        if (state.pressed) brightness *= 0.72;
+        else if (state.hover) brightness *= 0.88;
+      }
+      el.style.filter = Math.abs(brightness - 1) > 0.001
+        ? `brightness(${brightness.toFixed(3)})` : '';
     }
+
+    if (node.className === 'TextButton') {
+      const state = this.stateFor(node.id);
+      el.style.filter = bool(props.AutoButtonColor, true)
+        ? (state.pressed ? 'brightness(0.72)'
+          : state.hover ? 'brightness(0.88)' : '')
+        : '';
+    }
+
+    if (node.className === 'ViewportFrame') {
+      this.drawViewport(node, el, box);
+    }
+  }
+
+  /** Gambar scene ViewportFrame ke canvas anak (ADR-0054).
+   * Hanya bila scene/kotak berubah (key), bukan tiap refresh. */
+  private drawViewport(
+    node: GuiNode,
+    el: HTMLElement,
+    box: { width: number; height: number },
+  ): void {
+    let canvas = this.viewportCanvases.get(node.id) as
+      HTMLCanvasElement | undefined;
+    if (!canvas) {
+      canvas = document.createElement('canvas') as HTMLCanvasElement;
+      canvas.dataset.viewportCanvas = node.id;
+      Object.assign(canvas.style, {
+        position: 'absolute', inset: '0', pointerEvents: 'none',
+      });
+      this.viewportCanvases.set(node.id, canvas);
+    }
+    if (canvas.parentElement !== el &&
+        (canvas as unknown as { parent?: unknown }).parent !== el) {
+      el.appendChild(canvas);
+    }
+    const scene = node.viewport;
+    el.dataset.viewportParts = String(scene?.total ?? 0);
+    el.dataset.viewportTruncated = scene?.truncated ? '1' : '0';
+    el.dataset.viewportCamera = scene?.camera?.id ?? '';
+      el.dataset.viewportCameraFov = String(scene?.camera?.fieldOfView ?? '');
+    const state = this.stateFor(node.id);
+    const key = JSON.stringify([
+      Math.round(box.width), Math.round(box.height),
+      scene, node.props.Ambient, node.props.LightColor,
+      node.props.LightDirection, node.props.ImageColor3,
+      node.props.ImageTransparency,
+    ]);
+    if (key === state.viewportKey) return;
+    state.viewportKey = key;
+    const polygons = viewportPolygons(node, box.width, box.height);
+    el.dataset.viewportPolygons = String(polygons.length);
+    if (typeof canvas.getContext !== 'function') return;
+    const dpr = Math.min(2,
+      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+    canvas.width = Math.max(1, Math.round(box.width * dpr));
+    canvas.height = Math.max(1, Math.round(box.height * dpr));
+    canvas.style.width = `${box.width}px`;
+    canvas.style.height = `${box.height}px`;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, box.width, box.height);
+    for (const polygon of polygons) {
+      ctx.beginPath();
+      polygon.points.forEach(([x, y], i) => {
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.closePath();
+      ctx.fillStyle = polygon.fill;
+      ctx.fill();
+    }
+    this.stats.viewportDraws++;
+    this.stats.viewportParts = scene?.total ?? 0;
   }
 
   /** Reset sesi: cabut semua elemen HUD (tidak ada orphan). */
@@ -1625,6 +2629,8 @@ export class DomHud {
     this.root.remove();
     this.elements.clear();
     this.worldLayoutSize.clear();
+    this.guiState.clear();
+    this.viewportCanvases.clear();
     this.snapshot = { screen: [], world: [] };
     this.worldOverrides = new Map();
   }

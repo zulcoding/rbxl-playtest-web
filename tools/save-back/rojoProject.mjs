@@ -751,17 +751,25 @@ const CLASS_DEFAULTS = {
     Image: '', ImageColor3: WHITE, ImageTransparency: 0,
     ScaleType: dEnum('ScaleType', 'Stretch'),
     SliceScale: 1, TileSize: dUDim2(1, 0, 1, 0),
+    SliceCenter: { $type: 'Rect', value: { min: [0, 0], max: [0, 0] } },
+    ImageRectOffset: dV2(0, 0), ImageRectSize: dV2(0, 0),
+    ResampleMode: dEnum('ResamplerMode', 'Default'),
   },
   ImageButton: {
-    Image: '', ImageColor3: WHITE, ImageTransparency: 0,
+    Image: '', HoverImage: '', PressedImage: '',
+    ImageColor3: WHITE, ImageTransparency: 0,
     ScaleType: dEnum('ScaleType', 'Stretch'), Active: true,
     SliceScale: 1, TileSize: dUDim2(1, 0, 1, 0),
+    SliceCenter: { $type: 'Rect', value: { min: [0, 0], max: [0, 0] } },
+    ImageRectOffset: dV2(0, 0), ImageRectSize: dV2(0, 0),
+    ResampleMode: dEnum('ResamplerMode', 'Default'),
     AutoButtonColor: true, Style: dEnum('ButtonStyle', 'Custom'),
   },
   UICorner: { CornerRadius: dUDim(0, 8) },
   UIStroke: {
     Color: dColor(0, 0, 0), Thickness: 1, Transparency: 0,
     ApplyStrokeMode: dEnum('ApplyStrokeMode', 'Contextual'),
+    LineJoinMode: dEnum('LineJoinMode', 'Round'),
     Enabled: true, ZIndex: 1,
   },
   UIPadding: {
@@ -774,6 +782,7 @@ const CLASS_DEFAULTS = {
     HorizontalAlignment: dEnum('HorizontalAlignment', 'Left'),
     VerticalAlignment: dEnum('VerticalAlignment', 'Top'),
     SortOrder: dEnum('SortOrder', 'Name'), Wraps: false,
+    ItemLineAlignment: dEnum('ItemLineAlignment', 'Automatic'),
   },
   UIGridLayout: {
     CellSize: dUDim2(0, 100, 0, 100),
@@ -805,6 +814,28 @@ const CLASS_DEFAULTS = {
     CanvasPosition: dV2(0, 0), ScrollBarThickness: 12,
     ScrollingEnabled: true,
     AutomaticCanvasSize: dEnum('AutomaticSize', 'None'),
+    ScrollingDirection: dEnum('ScrollingDirection', 'XY'),
+    ElasticBehavior: dEnum('ElasticBehavior', 'WhenScrollable'),
+    ScrollBarImageColor3: WHITE, ScrollBarImageTransparency: 0,
+    TopImage: 'rbxasset://textures/ui/Scroll/scroll-top.png',
+    MidImage: 'rbxasset://textures/ui/Scroll/scroll-middle.png',
+    BottomImage: 'rbxasset://textures/ui/Scroll/scroll-bottom.png',
+    VerticalScrollBarPosition:
+      dEnum('VerticalScrollBarPosition', 'Right'),
+    VerticalScrollBarInset: dEnum('ScrollBarInset', 'None'),
+    HorizontalScrollBarInset: dEnum('ScrollBarInset', 'None'),
+  },
+  // ViewportFrame/WorldModel/Camera (ADR-0054; default Lune).
+  ViewportFrame: {
+    CurrentCamera: dRefNull(),
+    Ambient: dColor(0.78431374, 0.78431374, 0.78431374),
+    LightColor: dColor(0.54901963, 0.54901963, 0.54901963),
+    LightDirection: dV3(-1, -1, -1),
+    ImageColor3: WHITE, ImageTransparency: 0,
+  },
+  WorldModel: {},
+  Camera: {
+    FieldOfView: 70, CameraType: dEnum('CameraType', 'Fixed'),
   },
   UIAspectRatioConstraint: {
     AspectRatio: 1,
@@ -1137,6 +1168,8 @@ export function compareBundles(expected, actual, options = {}) {
         // Property = default class setara dengan tidak ada
         // (exporter non-default-only): samakan hash-nya supaya
         // bucketing tidak memisahkan subtree yang setara.
+        if (kind === 'property' && inst.className === 'ViewportFrame'
+          && k === 'CurrentCamera') continue;
         if (kind === 'property' && !CORE_PROPERTIES.has(k)) {
           const def = classPropertyDefault(inst.className, k);
           if (def !== undefined && valuesEqual(v, def)) continue;
@@ -1247,10 +1280,21 @@ export function compareBundles(expected, actual, options = {}) {
         // CollisionFidelity tersimpan di .rbxl via Rojo, tetapi
         // refleksi Lune 0.11 tidak bisa membacanya kembali
         // (malformed property info): lossy ter-warning, bukan korupsi.
+        // CurrentCamera ViewportFrame tersimpan di .rbxl via
+        // Rojo, tetapi refleksi Lune gagal membacanya kembali
+        // ("CurrentCamera is not a valid member of Workspace",
+        // ADR-0054): lossy ter-warning; host memakai Camera
+        // descendant pertama sebagai fallback.
+        if (e.className === 'ViewportFrame' && key === 'CurrentCamera') {
+          out.warnings.push(
+            `${path}: property ${key} tidak terbaca exporter Lune `
+            + '(lossy reimpor; retensi di .rbxl tidak terverifikasi refleksi Lune)');
+          continue;
+        }
         if (e.className === 'MeshPart' && key === 'CollisionFidelity') {
           out.warnings.push(
             `${path}: property ${key} tidak terbaca exporter Lune `
-            + '(lossy reimpor; nilai tetap di file .rbxl)');
+            + '(lossy reimpor; retensi di .rbxl tidak terverifikasi refleksi Lune)');
           continue;
         }
         const def = classPropertyDefault(e.className, key);

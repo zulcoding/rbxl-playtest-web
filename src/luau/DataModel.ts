@@ -416,6 +416,31 @@ export type GuiValue =
   | { __enum: string }
   | { __ref: string };
 
+/** Satu part scene ViewportFrame (ADR-0054). */
+export interface ViewportPart {
+  id: string;
+  className: string;
+  name: string;
+  position: [number, number, number];
+  rotation: number[];
+  size: [number, number, number];
+  color: [number, number, number];
+  transparency: number;
+  shape: string;
+}
+
+export interface ViewportScene {
+  parts: ViewportPart[];
+  total: number;
+  truncated: boolean;
+  camera: {
+    id: string;
+    position: [number, number, number];
+    rotation: number[];
+    fieldOfView: number;
+  } | null;
+}
+
 export interface GuiNode {
   id: string;
   className: string;
@@ -435,6 +460,8 @@ export interface GuiNode {
   /** Rantai ancestor adornee (ADR-0046): occlusion
    *  label DOM mengabaikan struktur milik sign sendiri. */
   adorneeAncestorIds?: string[];
+  /** Scene ViewportFrame saja (ADR-0054). */
+  viewport?: ViewportScene;
 }
 
 export interface GuiSnapshot {
@@ -1008,6 +1035,38 @@ export class DataModelContext {
   /** Klik tombol GUI dari host DOM -> sinyal Luau client (T09). */
   async fireGuiClick(instanceId: string): Promise<boolean> {
     const [ok] = await this.#dispatch('fireGuiClick', instanceId);
+    return ok as boolean;
+  }
+
+  /** TextBox editable host DOM -> Luau client (ADR-0054). */
+  async fireGuiTextBox(
+    instanceId: string,
+    phase: 'focused' | 'text' | 'focusLost' | 'selection',
+    text: string,
+    enterPressed = false,
+    cursor = -1,
+    selection = -1,
+  ): Promise<boolean> {
+    const [ok] = await this.#dispatch(
+      'fireGuiTextBox', instanceId, phase, text, enterPressed,
+      cursor, selection);
+    return ok as boolean;
+  }
+
+  /** Scroll pengguna DOM -> CanvasPosition Luau (ADR-0054). */
+  async fireGuiScroll(
+    instanceId: string, x: number, y: number,
+  ): Promise<boolean> {
+    const [ok] = await this.#dispatch('fireGuiScroll', instanceId, x, y);
+    return ok as boolean;
+  }
+
+  /** Pointer host -> sinyal GuiObject/GuiButton (ADR-0054). */
+  async fireGuiPointer(
+    instanceId: string,
+    phase: 'enter' | 'leave' | 'down' | 'up' | 'click',
+  ): Promise<boolean> {
+    const [ok] = await this.#dispatch('fireGuiPointer', instanceId, phase);
     return ok as boolean;
   }
 

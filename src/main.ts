@@ -393,6 +393,21 @@ try {
       if (!dispatchAllowed) return;
       void contexts.client.fireGuiClick(id);
     },
+    // GUI advanced (ADR-0054): pointer/TextBox/scroll host
+    // masuk konteks client yang sama dengan klik tombol.
+    onGuiPointer: (id, phase) => {
+      if (!dispatchAllowed) return;
+      void contexts.client.fireGuiPointer(id, phase);
+    },
+    onTextBox: (id, phase, text, enterPressed, cursor, selection) => {
+      if (!dispatchAllowed) return;
+      void contexts.client.fireGuiTextBox(
+        id, phase, text, enterPressed, cursor, selection);
+    },
+    onScroll: (id, x, y) => {
+      if (!dispatchAllowed) return;
+      void contexts.client.fireGuiScroll(id, x, y);
+    },
   });
   let lastTriggeredPromptId: string | null = null;
   let lastDispatchedPromptId: string | null = null;

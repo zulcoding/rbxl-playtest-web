@@ -1,0 +1,1338 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type {
+  BundleInstance, BundleScript, PlaytestBundle,
+} from '../src/bundle/validateBundle';
+import {
+  PlaytestContexts, type GuiNode, type GuiSnapshot,
+} from '../src/luau/DataModel';
+import { DomHud, viewportPolygons } from '../src/gui/DomHud';
+import { StudioEditModel } from '../src/studio/editModel';
+import { exportBundle } from '../tools/save-back/saveBack.mjs';
+import { bundleToRojoProject } from '../tools/save-back/rojoProject.mjs';
+import fixture from './fixtures/gui-advanced-bundle.json';
+
+/**
+ * Slice17 GUI advanced (ADR-0054): ScrollingFrame/UIList/UIGrid/
+ * UIPadding/UICorner/UIStroke/UIGradient/UIScale/TextBox/
+ * ImageButton/ViewportFrame — Luau defaults+computed+layout
+ * mirror, DomHud interaksi, snapshot/dirty viewport, Studio,
+ * save-back Rojo+Lune, benchmark layout+poligon.
+ */
+
+class FakeContext {
+  fills = 0;
+  fillStyle = '';
+  setTransform(): void {}
+  clearRect(): void {}
+  beginPath(): void {}
+  moveTo(): void {}
+  lineTo(): void {}
+  closePath(): void {}
+  fill(): void { this.fills++; }
+}
+
+class FakeElement {
+  children: FakeElement[] = [];
+  parent: FakeElement | null = null;
+  parentElement: FakeElement | null = null;
+  style: Record<string, string> = {};
+  dataset: Record<string, string> = {};
+  type = '';
+  value = '';
+  placeholder = '';
+  readOnly = false;
+  selectionStart: number | null = null;
+  selectionEnd: number | null = null;
+  selectionDirection: string | null = null;
+  scrollLeft = 0;
+  scrollTop = 0;
+  width = 0;
+  height = 0;
+  ctx = new FakeContext();
+  #text = '';
+  readonly listeners = new Map<
+    string, Array<(e: Record<string, unknown>) => void>>();
+  constructor(readonly tagName: string) {}
+  get textContent(): string {
+    return this.#text +
+      this.children.map((child) => child.textContent).join('');
+  }
+  set textContent(value: string) {
+    this.#text = value;
+    for (const child of this.children) {
+      child.parent = null;
+      child.parentElement = null;
+    }
+    this.children = [];
+  }
+  insertBefore(child: FakeElement, ref: FakeElement | null): FakeElement {
+    child.remove();
+    child.parent = this;
+    child.parentElement = this;
+    const index = ref ? this.children.indexOf(ref) : -1;
+    if (index >= 0) this.children.splice(index, 0, child);
+    else this.children.push(child);
+    return child;
+  }
+  appendChild(child: FakeElement): FakeElement {
+    child.remove();
+    child.parent = this;
+    child.parentElement = this;
+    this.children.push(child);
+    return child;
+  }
+  remove(): void {
+    if (this.parent) {
+      this.parent.children = this.parent.children.filter((c) => c !== this);
+      this.parent = null;
+      this.parentElement = null;
+    }
+  }
+  addEventListener(
+    name: string, fn: (e: Record<string, unknown>) => void,
+  ): void {
+    const list = this.listeners.get(name) ?? [];
+    list.push(fn);
+    this.listeners.set(name, list);
+  }
+  dispatch(name: string, event: Record<string, unknown> = {}): void {
+    for (const fn of this.listeners.get(name) ?? []) {
+      fn({ stopPropagation() {}, ...event });
+    }
+  }
+  focus(): void { this.dispatch('focus'); }
+  blur(): void { this.dispatch('blur'); }
+  setSelectionRange(start: number, end: number, direction?: string): void {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+    this.selectionDirection = direction ?? 'none';
+  }
+  scrollTo(x: number, y: number): void {
+    this.scrollLeft = x;
+    this.scrollTop = y;
+  }
+  getContext(): FakeContext { return this.ctx; }
+  find(pred: (el: FakeElement) => boolean): FakeElement | undefined {
+    if (pred(this)) return this;
+    for (const child of this.children) {
+      const found = child.find(pred);
+      if (found) return found;
+    }
+    return undefined;
+  }
+}
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()?.();
+});
+
+function installFakeDom(): FakeElement {
+  const container = new FakeElement('div');
+  (globalThis as { document?: unknown }).document = {
+    createElement: (tag: string) => new FakeElement(tag),
+  };
+  cleanups.push(() => {
+    delete (globalThis as { document?: unknown }).document;
+  });
+  return container;
+}
+
+function node(
+  id: string, className: string, name: string,
+  props: GuiNode['props'] = {}, children: GuiNode[] = [],
+  viewport?: GuiNode['viewport'],
+): GuiNode {
+  return viewport
+    ? { id, className, name, props, children, viewport }
+    : { id, className, name, props, children };
+}
+const udim2 = (xs: number, xo: number, ys: number, yo: number) => ({
+  __t: 'UDim2', v: [xs, xo, ys, yo],
+});
+const udim = (scale: number, offset: number) => ({
+  __t: 'UDim', v: [scale, offset],
+});
+const color = (r: number, g: number, b: number) => ({
+  __t: 'Color3', v: [r, g, b],
+});
+const vec2 = (x: number, y: number) => ({ __t: 'Vector2', v: [x, y] });
+const vec3 = (x: number, y: number, z: number) => ({
+  __t: 'Vector3', v: [x, y, z],
+});
+const enumV = (name: string) => ({ __enum: name });
+const baseProps = {
+  Visible: true, ZIndex: 1, AnchorPoint: vec2(0, 0),
+  BackgroundColor3: color(0.1, 0.1, 0.15), BackgroundTransparency: 0,
+  BorderSizePixel: 0,
+};
+
+const root: BundleInstance[] = [
+  { id: 'game', className: 'DataModel', name: 'DataModel', parentId: null },
+  { id: 'game/workspace', className: 'Workspace', name: 'Workspace', parentId: 'game' },
+  { id: 'game/startergui', className: 'StarterGui', name: 'StarterGui', parentId: 'game' },
+  {
+    id: 'game/replicatedstorage', className: 'ReplicatedStorage',
+    name: 'ReplicatedStorage', parentId: 'game',
+  },
+];
+
+function bundle(
+  instances: BundleInstance[] = root,
+  scripts: BundleScript[] = [],
+): PlaytestBundle {
+  return {
+    schemaVersion: 1,
+    meta: {
+      gameName: 'GuiAdvancedTest',
+      exportedAt: '2026-12-17T00:00:00Z',
+      exporterVersion: '0.1.0',
+    },
+    instances, scripts, assets: [],
+  };
+}
+
+async function contexts(
+  records: unknown[][],
+  instances: BundleInstance[] = root,
+  scripts: BundleScript[] = [],
+): Promise<PlaytestContexts> {
+  const ctx = await PlaytestContexts.create(bundle(instances, scripts), {
+    guiViewport: { width: 960, height: 640 },
+    hostFunctions: {
+      record: (...args: unknown[]) => records.push(args),
+    },
+  });
+  cleanups.push(() => ctx.destroy());
+  return ctx;
+}
+
+function findNode(nodes: GuiNode[], name: string): GuiNode | undefined {
+  for (const n of nodes) {
+    if (n.name === name) return n;
+    const inner = findNode(n.children, name);
+    if (inner) return inner;
+  }
+  return undefined;
+}
+
+describe('slice17 Luau GUI advanced', () => {
+  it('defaults/enum Viewport/Scroll/TextBox/ImageButton/Stroke/List', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local vp = Instance.new("ViewportFrame")
+      local wm = Instance.new("WorldModel")
+      local sf = Instance.new("ScrollingFrame")
+      local tb = Instance.new("TextBox")
+      local ib = Instance.new("ImageButton")
+      local stroke = Instance.new("UIStroke")
+      local list = Instance.new("UIListLayout")
+      record("defaults",
+        vp.Ambient.R, vp.LightColor.R, vp.LightDirection.X,
+        vp.ImageColor3.R, vp.ImageTransparency, wm:IsA("Model"),
+        sf.CanvasSize.Y.Scale, sf.CanvasPosition.X,
+        sf.ScrollBarThickness, sf.ScrollingEnabled,
+        sf.AutomaticCanvasSize.Name, sf.ScrollingDirection.Name,
+        sf.ElasticBehavior.Name, sf.ScrollBarImageColor3.R,
+        sf.TopImage, sf.VerticalScrollBarPosition.Name,
+        sf.VerticalScrollBarInset.Name,
+        sf.HorizontalScrollBarInset.Name, sf.ClipsDescendants,
+        tb.CursorPosition, tb.SelectionStart, tb:IsFocused(),
+        ib.HoverImage, ib.PressedImage, ib.AutoButtonColor,
+        ib.ImageRectOffset.X, ib.ImageRectSize.X,
+        ib.SliceCenter.Min.X, ib.ResampleMode.Name,
+        stroke.LineJoinMode.Name, stroke.ZIndex,
+        list.ItemLineAlignment.Name)
+      record("enums",
+        Enum.ScrollingDirection.X.Value,
+        Enum.ScrollingDirection.Y.Value,
+        Enum.ScrollingDirection.XY.Value,
+        Enum.ElasticBehavior.WhenScrollable.Value,
+        Enum.ScrollBarInset.Always.Value,
+        Enum.VerticalScrollBarPosition.Left.Value,
+        Enum.ItemLineAlignment.Stretch.Value,
+        Enum.LineJoinMode.Miter.Value,
+        Enum.ResamplerMode.Pixelated.Value)
+    `, 'gui-advanced');
+    expect(records[0]?.[0]).toBe('defaults');
+    const d = records[0]!.slice(1);
+    expect(d[0]).toBeCloseTo(0.7843, 3);
+    expect(d[1]).toBeCloseTo(0.549, 3);
+    expect(d.slice(2, 6)).toEqual([-1, 1, 0, true]);
+    expect(d.slice(6, 19)).toEqual([
+      2, 0, 12, true, 'None', 'XY', 'WhenScrollable', 1,
+      'rbxasset://textures/ui/Scroll/scroll-top.png',
+      'Right', 'None', 'None', true,
+    ]);
+    expect(d.slice(19)).toEqual([
+      -1, -1, false, '', '', true, 0, 0, 0, 'Default',
+      'Round', 1, 'Automatic',
+    ]);
+    expect(records[1]).toEqual(
+      ['enums', 1, 2, 4, 0, 2, 1, 4, 2, 1]);
+  });
+
+  it('computed AbsoluteContent/Canvas/Window + TextBounds/Fits read-only', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local sf = Instance.new("ScrollingFrame")
+      sf.Name = "Scroll"
+      sf.Size = UDim2.new(0, 200, 0, 100)
+      sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
+      sf.ScrollingDirection = Enum.ScrollingDirection.Y
+      sf.ScrollBarThickness = 10
+      sf.VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar
+      sf.Parent = gui
+      local pad = Instance.new("UIPadding")
+      pad.PaddingLeft = UDim.new(0, 10)
+      pad.PaddingRight = UDim.new(0, 10)
+      pad.PaddingTop = UDim.new(0, 10)
+      pad.PaddingBottom = UDim.new(0, 10)
+      pad.Parent = sf
+      local list = Instance.new("UIListLayout")
+      list.Padding = UDim.new(0, 5)
+      list.SortOrder = Enum.SortOrder.LayoutOrder
+      list.ItemLineAlignment = Enum.ItemLineAlignment.Center
+      list.Parent = sf
+      local function item(name, order, w, h, visible)
+        local f = Instance.new("Frame")
+        f.Name = name
+        f.LayoutOrder = order
+        f.Size = UDim2.new(0, w, 0, h)
+        f.Visible = visible
+        f.Parent = sf
+        return f
+      end
+      local a = item("A", 2, 100, 80, true)
+      local b = item("B", 1, 50, 70, true)
+      item("Hidden", 0, 180, 40, false)
+      local sound = Instance.new("Sound")
+      sound.Parent = sf
+      local label = Instance.new("TextLabel")
+      label.Text = "halo"
+      label.TextSize = 20
+      label.Size = UDim2.new(0, 200, 0, 40)
+      label.Parent = gui
+      local small = Instance.new("TextLabel")
+      small.Text = "teks panjang sekali"
+      small.TextSize = 20
+      small.Size = UDim2.new(0, 40, 0, 20)
+      small.Parent = gui
+      record("computed",
+        list.AbsoluteContentSize.X, list.AbsoluteContentSize.Y,
+        sf.AbsoluteCanvasSize.X, sf.AbsoluteCanvasSize.Y,
+        sf.AbsoluteWindowSize.X, sf.AbsoluteWindowSize.Y,
+        b.AbsolutePosition.X, b.AbsolutePosition.Y,
+        a.AbsolutePosition.X, a.AbsolutePosition.Y,
+        label.TextBounds.X, label.TextBounds.Y, label.TextFits,
+        small.TextFits)
+      record("readonly",
+        pcall(function() list.AbsoluteContentSize = Vector2.zero end),
+        pcall(function() sf.AbsoluteCanvasSize = Vector2.zero end),
+        pcall(function() label.TextBounds = Vector2.zero end))
+    `, 'gui-advanced');
+    // Konten terlihat 70+5+80=155 tinggi, lebar 100 (Hidden/Sound
+    // tidak ikut); canvas +padding = 175; window -scrollbar 10.
+    // ItemLineAlignment Center: B x = pad10 + (180-50)/2 = 75.
+    expect(records[0]).toEqual([
+      'computed', 100, 155, 200, 175, 190, 100,
+      75, 10, 50, 85,
+      Math.ceil(4 * 20 * 0.58), Math.ceil(20 * 1.2), true, false,
+    ]);
+    // Hanya pcall terakhir yang mengembang (false, pesan).
+    expect([records[1]?.[1], records[1]?.[2], records[1]?.[3]])
+      .toEqual([false, false, false]);
+  });
+
+  it('grid fit + list wraps/ItemLineAlignment Stretch + tie-break nama', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local gridFrame = Instance.new("Frame")
+      gridFrame.Size = UDim2.new(0, 220, 0, 200)
+      gridFrame.Parent = gui
+      local grid = Instance.new("UIGridLayout")
+      grid.CellSize = UDim2.new(0, 100, 0, 40)
+      grid.CellPadding = UDim2.new(0, 10, 0, 10)
+      grid.SortOrder = Enum.SortOrder.LayoutOrder
+      grid.Parent = gridFrame
+      for i = 1, 5 do
+        local cell = Instance.new("Frame")
+        cell.Name = "Cell" .. i
+        cell.LayoutOrder = i
+        cell.Parent = gridFrame
+      end
+      local wrapFrame = Instance.new("Frame")
+      wrapFrame.Position = UDim2.new(0, 300, 0, 0)
+      wrapFrame.Size = UDim2.new(0, 220, 0, 200)
+      wrapFrame.Parent = gui
+      local list = Instance.new("UIListLayout")
+      list.FillDirection = Enum.FillDirection.Horizontal
+      list.Wraps = true
+      list.Padding = UDim.new(0, 10)
+      list.SortOrder = Enum.SortOrder.LayoutOrder
+      list.ItemLineAlignment = Enum.ItemLineAlignment.Stretch
+      list.Parent = wrapFrame
+      local function item(name, order, w, h)
+        local f = Instance.new("Frame")
+        f.Name = name
+        f.LayoutOrder = order
+        f.Size = UDim2.new(0, w, 0, h)
+        f.Parent = wrapFrame
+        return f
+      end
+      local a = item("Beta", 1, 100, 30)
+      local b = item("Alpha", 1, 100, 50)
+      local c = item("Gamma", 2, 100, 20)
+      record("grid", grid.AbsoluteContentSize.X,
+        grid.AbsoluteContentSize.Y)
+      record("wrap", list.AbsoluteContentSize.X,
+        list.AbsoluteContentSize.Y,
+        b.AbsolutePosition.X - 300, b.AbsolutePosition.Y,
+        b.AbsoluteSize.Y,
+        a.AbsolutePosition.X - 300, a.AbsoluteSize.Y,
+        c.AbsolutePosition.X - 300, c.AbsolutePosition.Y,
+        c.AbsoluteSize.Y)
+    `, 'gui-advanced');
+    // Grid fit: 2 kolom (100+10+100<=220), 3 baris.
+    expect(records[0]).toEqual(['grid', 210, 140]);
+    // Tie LayoutOrder=1 -> Alpha dulu; baris1 Alpha+Beta stretch
+    // ke 50, Gamma baris2 y=60 stretch sendiri 20.
+    expect(records[1]).toEqual([
+      'wrap', 210, 80, 0, 0, 50, 110, 50, 0, 60, 20,
+    ]);
+  });
+
+  it('TextBox dispatch: Focused/FocusLost sekali, editable, kursor', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "Gui"
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local box = Instance.new("TextBox")
+      box.Name = "Box"
+      box.Text = "awal"
+      box.Parent = gui
+      box.Focused:Connect(function() record("focused") end)
+      box.FocusLost:Connect(function(enter, input)
+        record("lost", enter, input ~= nil, box.Text,
+          box.CursorPosition, box:IsFocused())
+      end)
+      box:CaptureFocus()
+      record("capture", box:IsFocused(), box.CursorPosition)
+    `, 'gui-advanced');
+    const snapshot = await ctx.client.guiSnapshot();
+    const box = findNode(snapshot.screen, 'Box')!;
+    expect(box.props.FocusAction).toBe('capture');
+    expect(await ctx.client.fireGuiTextBox(
+      box.id, 'focused', 'awal', false, 5, -1)).toBe(true);
+    expect(await ctx.client.fireGuiTextBox(
+      box.id, 'focused', 'awal', false, 5, -1)).toBe(true);
+    expect(await ctx.client.fireGuiTextBox(
+      box.id, 'text', 'baru', false, 3, 2)).toBe(true);
+    await ctx.client.run(
+      `local box = game:GetService("Players").LocalPlayer.PlayerGui.Gui.Box
+       record("mid", box.Text, box.CursorPosition, box.SelectionStart)`, 'gui-advanced');
+    expect(await ctx.client.fireGuiTextBox(
+      box.id, 'focusLost', 'baru', true, 5, -1)).toBe(true);
+    expect(await ctx.client.fireGuiTextBox(
+      box.id, 'focusLost', 'baru', true, 5, -1)).toBe(true);
+    await ctx.client.run(`
+      local box = game:GetService("Players").LocalPlayer.PlayerGui.Gui.Box
+      box.TextEditable = false
+      box:ReleaseFocus(true)
+    `, 'gui-advanced');
+    expect(await ctx.client.fireGuiTextBox(
+      box.id, 'text', 'dilarang', false, 1, -1)).toBe(false);
+    await ctx.client.run('record("final", game:GetService("Players").LocalPlayer.PlayerGui.Gui.Box.Text)', 'gui-advanced');
+    expect(records).toEqual([
+      ['capture', false, 5],
+      ['focused'],
+      ['mid', 'baru', 3, 2],
+      ['lost', true, true, 'baru', -1, false],
+      ['final', 'baru'],
+    ]);
+  });
+
+  it('pointer/scroll dispatch tanpa dobel Down/Up; scroll clamp+dirty', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local button = Instance.new("ImageButton")
+      button.Name = "Btn"
+      button.Parent = gui
+      local sf = Instance.new("ScrollingFrame")
+      sf.Name = "Scroll"
+      sf.Parent = gui
+      gui.Name = "Gui"
+      for _, name in {"MouseEnter", "MouseLeave",
+          "MouseButton1Down", "MouseButton1Up",
+          "MouseButton1Click", "Activated"} do
+        button[name]:Connect(function() record(name) end)
+      end
+      sf:GetPropertyChangedSignal("CanvasPosition"):Connect(
+        function() record("canvas", sf.CanvasPosition.X,
+          sf.CanvasPosition.Y) end)
+    `, 'gui-advanced');
+    const snapshot = await ctx.client.guiSnapshot();
+    const button = findNode(snapshot.screen, 'Btn')!;
+    const scroll = findNode(snapshot.screen, 'Scroll')!;
+    await ctx.client.drainDirty();
+    for (const phase of ['enter', 'down', 'up', 'click', 'leave'] as const) {
+      expect(await ctx.client.fireGuiPointer(button.id, phase)).toBe(true);
+    }
+    expect(await ctx.client.fireGuiScroll(scroll.id, -5, 120)).toBe(true);
+    expect(await ctx.client.fireGuiScroll(scroll.id, 0, 120.2)).toBe(true);
+    const dirty = await ctx.client.drainDirty();
+    expect(dirty.some((entry) => entry.id === scroll.id &&
+      entry.gui)).toBe(true);
+    await ctx.client.run(
+      'record("pos", game:GetService("Players").LocalPlayer.PlayerGui.Gui.Scroll.CanvasPosition.X, game:GetService("Players").LocalPlayer.PlayerGui.Gui.Scroll.CanvasPosition.Y)', 'gui-advanced');
+    expect(records).toEqual([
+      ['MouseEnter'], ['MouseButton1Down'], ['MouseButton1Up'],
+      ['MouseButton1Click'], ['Activated'], ['MouseLeave'],
+      ['canvas', 0, 120], ['pos', 0, 120],
+    ]);
+  });
+
+  it('ViewportFrame snapshot: WorldModel/kamera fallback/dirty/cap', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local vp = Instance.new("ViewportFrame")
+      vp.Name = "Preview"
+      vp.Size = UDim2.new(0, 280, 0, 200)
+      vp.Parent = gui
+      local wm = Instance.new("WorldModel")
+      wm.Parent = vp
+      local cube = Instance.new("Part")
+      cube.Name = "Cube"
+      cube.CFrame = CFrame.new(0, 0, 0)
+      cube.Size = Vector3.new(2, 2, 2)
+      cube.Color = Color3.new(1, 0, 0)
+      cube.Parent = wm
+      local ball = Instance.new("Part")
+      ball.Name = "Ball"
+      ball.Shape = Enum.PartType.Ball
+      ball.CFrame = CFrame.new(3, 0, 0)
+      ball.Parent = wm
+      local cam = Instance.new("Camera")
+      cam.CFrame = CFrame.new(0, 2, 10)
+      cam.FieldOfView = 55
+      cam.Parent = vp
+      gui.Name = "Gui"
+    `, 'gui-advanced');
+    let snapshot = await ctx.client.guiSnapshot();
+    let preview = findNode(snapshot.screen, 'Preview')!;
+    expect(preview.viewport?.total).toBe(2);
+    expect(preview.viewport?.truncated).toBe(false);
+    expect(preview.viewport?.camera?.fieldOfView).toBe(55);
+    expect(preview.viewport?.parts.map((p) => p.name).sort())
+      .toEqual(['Ball', 'Cube']);
+    expect(preview.viewport?.parts.find((p) => p.name === 'Ball')?.shape)
+      .toBe('Ball');
+    await ctx.client.drainDirty();
+    await ctx.client.run('game:GetService("Players").LocalPlayer.PlayerGui.Gui.Preview.WorldModel.Cube.Color = Color3.new(0, 1, 0)', 'gui-advanced');
+    const dirty = await ctx.client.drainDirty();
+    expect(dirty.some((entry) => entry.gui)).toBe(true);
+    snapshot = await ctx.client.guiSnapshot();
+    preview = findNode(snapshot.screen, 'Preview')!;
+    expect(preview.viewport?.parts.find((p) => p.name === 'Cube')?.color)
+      .toEqual([0, 1, 0]);
+    await ctx.client.run(`
+      for i = 1, 300 do
+        local p = Instance.new("Part")
+        p.Name = "Extra" .. i
+        p.Parent = game:GetService("Players").LocalPlayer.PlayerGui.Gui.Preview.WorldModel
+      end
+    `, 'gui-advanced');
+    snapshot = await ctx.client.guiSnapshot();
+    preview = findNode(snapshot.screen, 'Preview')!;
+    expect(preview.viewport?.total).toBe(302);
+    expect(preview.viewport?.parts).toHaveLength(256);
+    expect(preview.viewport?.truncated).toBe(true);
+    await ctx.client.run('game:GetService("Players").LocalPlayer.PlayerGui.Gui.Preview.WorldModel.Cube:Destroy()', 'gui-advanced');
+    snapshot = await ctx.client.guiSnapshot();
+    preview = findNode(snapshot.screen, 'Preview')!;
+    expect(preview.viewport?.parts.some((p) => p.name === 'Cube'))
+      .toBe(false);
+  });
+});
+
+describe('slice17 DomHud advanced', () => {
+  function screen(children: GuiNode[]): GuiSnapshot {
+    return {
+      screen: [node('gui', 'ScreenGui', 'Gui',
+        { Enabled: true, DisplayOrder: 0 }, children)],
+      world: [],
+    };
+  }
+
+  it('layout mirror: invisible reflow, padding, grid, stroke/gradient/scale', () => {
+    const container = installFakeDom();
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+    });
+    const item = (id: string, name: string, order: number,
+      visible = true) => node(id, 'Frame', name, {
+      ...baseProps, Visible: visible, LayoutOrder: order,
+      Position: udim2(0, 0, 0, 0), Size: udim2(0, 100, 0, 40),
+    });
+    hud.update(screen([
+      node('panel', 'Frame', 'Panel', {
+        ...baseProps, Position: udim2(0, 0, 0, 0),
+        Size: udim2(0, 400, 0, 300), AnchorPoint: vec2(0.25, 0.5),
+      }, [
+        node('corner', 'UICorner', 'Corner',
+          { CornerRadius: udim(0, 12) }),
+        node('stroke', 'UIStroke', 'Stroke', {
+          Enabled: true, Color: color(0, 1, 1), Thickness: 3,
+          Transparency: 0, ApplyStrokeMode: enumV('Border'),
+          LineJoinMode: enumV('Bevel'), ZIndex: 7,
+        }),
+        node('gradient', 'UIGradient', 'Gradient', {
+          Enabled: true, Rotation: 45,
+          Color: {
+            __t: 'ColorSequence',
+            v: [0, 1, 0, 0, 1, 0, 0, 1],
+          },
+          Transparency: {
+            __t: 'NumberSequence', v: [0, 0, 0, 1, 0, 0],
+          },
+          Offset: vec2(0, 0),
+        }),
+        node('scale', 'UIScale', 'Scale', { Scale: 1.5 }),
+      ]),
+      node('scroll', 'ScrollingFrame', 'Scroll', {
+        ...baseProps, Position: udim2(0, 0, 0, 320),
+        Size: udim2(0, 200, 0, 100), ClipsDescendants: true,
+        CanvasSize: udim2(0, 0, 0, 0),
+        AutomaticCanvasSize: enumV('Y'),
+        CanvasPosition: vec2(0, 0), ScrollBarThickness: 10,
+        ScrollingEnabled: true, ScrollingDirection: enumV('Y'),
+        ElasticBehavior: enumV('Never'),
+        ScrollBarImageColor3: color(0, 1, 1),
+        ScrollBarImageTransparency: 0,
+        TopImage: 'rbxassetid://1', MidImage: 'rbxassetid://2',
+        BottomImage: 'rbxassetid://3',
+        VerticalScrollBarPosition: enumV('Left'),
+        VerticalScrollBarInset: enumV('ScrollBar'),
+        HorizontalScrollBarInset: enumV('None'),
+      }, [
+        node('pad', 'UIPadding', 'Padding', {
+          PaddingLeft: udim(0, 10), PaddingRight: udim(0, 10),
+          PaddingTop: udim(0, 10), PaddingBottom: udim(0, 10),
+        }),
+        node('list', 'UIListLayout', 'Layout', {
+          FillDirection: enumV('Vertical'), Padding: udim(0, 5),
+          SortOrder: enumV('LayoutOrder'),
+          ItemLineAlignment: enumV('Center'),
+        }),
+        item('hidden', 'Hidden', 0, false),
+        item('a', 'A', 1),
+        item('b', 'B', 2),
+        node('sound', 'Sound', 'Sound', {}),
+      ]),
+      node('gridframe', 'Frame', 'GridFrame', {
+        ...baseProps, Position: udim2(0, 220, 0, 320),
+        Size: udim2(0, 220, 0, 200),
+      }, [
+        node('grid', 'UIGridLayout', 'Layout', {
+          CellSize: udim2(0, 100, 0, 40),
+          CellPadding: udim2(0, 10, 0, 10),
+          FillDirection: enumV('Horizontal'),
+          SortOrder: enumV('LayoutOrder'),
+          StartCorner: enumV('TopLeft'),
+        }),
+        ...[1, 2, 3, 4, 5].map((i) => node(
+          `cell${i}`, 'Frame', `Cell${i}`, {
+            ...baseProps, LayoutOrder: i,
+            Position: udim2(0, 0, 0, 0), Size: udim2(0, 100, 0, 40),
+          })),
+      ]),
+    ]), { width: 960, height: 640 });
+    const panel = hud.elementFor('panel') as unknown as FakeElement;
+    expect(panel.style.borderRadius).toBe('12px');
+    expect(panel.style.border).toContain('3px solid');
+    expect(panel.dataset.strokeLineJoin).toBe('Bevel');
+    expect(panel.dataset.strokeZIndex).toBe('7');
+    expect(panel.style.backgroundImage).toContain('linear-gradient');
+    expect(panel.style.transform).toBe('scale(1.5)');
+    expect(panel.style.transformOrigin).toBe('25% 50%');
+    const scroll = hud.elementFor('scroll') as unknown as FakeElement;
+    expect(scroll.style.overflowY).toBe('auto');
+    expect(scroll.style.overflowX).toBe('hidden');
+    expect(scroll.style.overscrollBehavior).toBe('none');
+    expect(scroll.dataset.scrollingDirection).toBe('Y');
+    expect(scroll.dataset.scrollBarImages)
+      .toBe('rbxassetid://1|rbxassetid://2|rbxassetid://3');
+    const a = hud.elementFor('a') as unknown as FakeElement;
+    const b = hud.elementFor('b') as unknown as FakeElement;
+    const hidden = hud.elementFor('hidden') as unknown as FakeElement;
+    // Center di konten 180: x=10+(180-100)/2=50; Hidden reflow.
+    expect([a.style.left, a.style.top]).toEqual(['50px', '10px']);
+    expect([b.style.left, b.style.top]).toEqual(['50px', '55px']);
+    expect(hidden.style.display).toBe('none');
+    const cell5 = hud.elementFor('cell5') as unknown as FakeElement;
+    expect([cell5.style.left, cell5.style.top]).toEqual(['0px', '100px']);
+  });
+
+  it('scroll authored vs pengguna tanpa echo loop', () => {
+    const container = installFakeDom();
+    const scrolls: Array<[string, number, number]> = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+      onScroll: (id, x, y) => scrolls.push([id, x, y]),
+    });
+    const make = (canvasY: number) => screen([
+      node('scroll', 'ScrollingFrame', 'Scroll', {
+        ...baseProps, Position: udim2(0, 0, 0, 0),
+        Size: udim2(0, 200, 0, 100),
+        CanvasSize: udim2(0, 0, 2, 0),
+        AutomaticCanvasSize: enumV('None'),
+        CanvasPosition: vec2(0, canvasY),
+        ScrollingEnabled: true, ScrollingDirection: enumV('XY'),
+        ElasticBehavior: enumV('WhenScrollable'),
+        ScrollBarThickness: 12,
+      }, [
+        node('content', 'Frame', 'Content', {
+          ...baseProps, Position: udim2(0, 0, 0, 0),
+          Size: udim2(0, 180, 0, 300),
+        }),
+      ]),
+    ]);
+    hud.update(make(40), { width: 960, height: 640 });
+    const el = hud.elementFor('scroll') as unknown as FakeElement;
+    expect(el.scrollTop).toBe(40);
+    el.dispatch('scroll'); // echo authored
+    expect(scrolls).toEqual([]);
+    el.scrollTop = 90;
+    el.dispatch('scroll'); // pengguna
+    expect(scrolls).toEqual([['scroll', 0, 90]]);
+    hud.update(make(40), { width: 960, height: 640 });
+    // Snapshot basi tidak melawan scroll pengguna.
+    expect(el.scrollTop).toBe(90);
+    hud.update(make(120), { width: 960, height: 640 });
+    expect(el.scrollTop).toBe(120);
+    expect(el.dataset.canvasPosition).toBe('0,120');
+  });
+
+  it('TextBox input/textarea, fokus, Enter/Escape, sync, CaptureFocus', () => {
+    const container = installFakeDom();
+    const events: unknown[][] = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+      onTextBox: (...args) => events.push(args),
+    });
+    const make = (props: GuiNode['props']) => screen([
+      node('box', 'TextBox', 'Box', {
+        ...baseProps, Position: udim2(0, 0, 0, 0),
+        Size: udim2(0, 240, 0, 44), Text: 'halo',
+        PlaceholderText: 'ketik…', PlaceholderColor3: color(0.6, 0.6, 0.6),
+        TextColor3: color(1, 1, 1), TextSize: 18,
+        ClearTextOnFocus: true, TextEditable: true, MultiLine: false,
+        CursorPosition: -1, SelectionStart: -1,
+        FocusSeq: 0, FocusAction: '', ...props,
+      }),
+    ]);
+    hud.update(make({}), { width: 960, height: 640 });
+    let el = hud.elementFor('box') as unknown as FakeElement;
+    expect(el.tagName).toBe('input');
+    expect(el.value).toBe('halo');
+    expect(el.placeholder).toBe('ketik…');
+    expect(el.readOnly).toBe(false);
+    el.focus();
+    expect(el.value).toBe('');
+    el.value = 'baru';
+    el.selectionStart = 2;
+    el.selectionEnd = 4;
+    el.dispatch('input');
+    // Echo snapshot saat fokus tidak menimpa ketikan.
+    hud.update(make({ Text: 'baru' }), { width: 960, height: 640 });
+    expect(el.value).toBe('baru');
+    // Script menimpa Text tetap menang.
+    hud.update(make({ Text: 'script' }), { width: 960, height: 640 });
+    expect(el.value).toBe('script');
+    el.dispatch('keydown', { key: 'Enter' });
+    expect(events).toEqual([
+      ['box', 'focused', 'halo', false, -1, -1],
+      ['box', 'text', '', false, -1, -1],
+      ['box', 'text', 'baru', false, 5, 3],
+      ['box', 'focusLost', 'script', true, 5, 3],
+    ]);
+    hud.update(make({
+      Text: 'multi', MultiLine: true, TextEditable: false,
+      ClearTextOnFocus: false,
+    }), { width: 960, height: 640 });
+    el = hud.elementFor('box') as unknown as FakeElement;
+    expect(el.tagName).toBe('textarea');
+    expect(el.readOnly).toBe(true);
+    hud.update(make({
+      Text: 'multi', MultiLine: true, TextEditable: false,
+      ClearTextOnFocus: false, FocusSeq: 1, FocusAction: 'capture',
+      CursorPosition: 3,
+    }), { width: 960, height: 640 });
+    expect(events.at(-1)).toEqual(
+      ['box', 'focused', 'multi', false, -1, -1]);
+    hud.update(make({
+      Text: 'multi', MultiLine: true, TextEditable: false,
+      ClearTextOnFocus: false, FocusSeq: 1, FocusAction: 'capture',
+      CursorPosition: 3,
+    }), { width: 960, height: 640 });
+    expect(el.selectionStart).toBe(2);
+    hud.update(make({
+      Text: 'multi', MultiLine: true, FocusSeq: 2,
+      FocusAction: 'releaseSubmitted',
+    }), { width: 960, height: 640 });
+    expect(events.at(-1)).toEqual(
+      ['box', 'focusLost', 'multi', true, 3, -1]);
+  });
+
+  it('ImageButton hover/pressed/AutoButtonColor + pointer tanpa dobel', () => {
+    const container = installFakeDom();
+    const pointer: string[] = [];
+    const clicks: string[] = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: (id) => clicks.push(id),
+      onGuiPointer: (id, phase) => pointer.push(`${id}:${phase}`),
+    });
+    hud.update(screen([
+      node('btn', 'ImageButton', 'Btn', {
+        ...baseProps, Position: udim2(0, 0, 0, 0),
+        Size: udim2(0, 120, 0, 60), Image: 'rbxassetid://1',
+        HoverImage: 'rbxassetid://2', PressedImage: 'rbxassetid://3',
+        AutoButtonColor: true, ImageColor3: color(1, 1, 1),
+        ImageTransparency: 0, ImageRectOffset: vec2(4, 8),
+        ImageRectSize: vec2(32, 32),
+        SliceCenter: { __t: 'Rect', v: [1, 2, 3, 4] },
+        ResampleMode: enumV('Pixelated'),
+        ScaleType: enumV('Stretch'), TileSize: udim2(1, 0, 1, 0),
+      }),
+    ]), { width: 960, height: 640 });
+    const el = hud.elementFor('btn') as unknown as FakeElement;
+    expect(el.dataset.image).toBe('rbxassetid://1');
+    expect(el.dataset.imageRect).toBe('4,8,32,32');
+    expect(el.dataset.sliceCenter).toBe('1,2,3,4');
+    expect(el.style.imageRendering).toBe('pixelated');
+    el.dispatch('pointerenter');
+    expect(el.dataset.image).toBe('rbxassetid://2');
+    expect(el.style.filter).toBe('brightness(0.880)');
+    el.dispatch('pointerdown');
+    expect(el.dataset.image).toBe('rbxassetid://3');
+    expect(el.style.filter).toBe('brightness(0.720)');
+    el.dispatch('pointerup');
+    el.dispatch('click');
+    expect(pointer).toEqual([
+      'btn:enter', 'btn:down', 'btn:up', 'btn:click',
+    ]);
+    expect(clicks).toEqual([]);
+    el.dispatch('pointerleave');
+    expect(el.dataset.image).toBe('rbxassetid://1');
+    // Klik keyboard/programatik: jalur lama urutan penuh.
+    el.dispatch('click');
+    expect(clicks).toEqual(['btn']);
+  });
+
+  it('viewportPolygons deterministik, culling, Ball, tint/alpha', () => {
+    const scene: GuiNode['viewport'] = {
+      total: 3, truncated: false,
+      camera: {
+        id: 'cam', position: [0, 0, 10],
+        rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], fieldOfView: 60,
+      },
+      parts: [
+        {
+          id: 'near', className: 'Part', name: 'Near',
+          position: [0, 0, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+          size: [2, 2, 2], color: [1, 0, 0], transparency: 0,
+          shape: 'Block',
+        },
+        {
+          id: 'ball', className: 'Part', name: 'Ball',
+          position: [3, 0, -2], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+          size: [2, 2, 2], color: [0, 1, 0], transparency: 0.5,
+          shape: 'Ball',
+        },
+        {
+          id: 'behind', className: 'Part', name: 'Behind',
+          position: [0, 0, 20], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+          size: [2, 2, 2], color: [0, 0, 1], transparency: 0,
+          shape: 'Block',
+        },
+      ],
+    };
+    const vp = node('vp', 'ViewportFrame', 'Preview', {
+      ...baseProps, Ambient: color(0.5, 0.5, 0.5),
+      LightColor: color(0.5, 0.5, 0.5),
+      LightDirection: vec3(-1, -1, -1),
+      ImageColor3: color(1, 0.5, 1), ImageTransparency: 0.25,
+    }, [], scene);
+    const first = viewportPolygons(vp, 280, 200);
+    const second = viewportPolygons(vp, 280, 200);
+    expect(first).toEqual(second);
+    expect(first.some((p) => p.partId === 'behind')).toBe(false);
+    // Kubus menghadap kamera: hanya muka depan (+sisi miring 0).
+    expect(first.filter((p) => p.partId === 'near')).toHaveLength(1);
+    const ball = first.find((p) => p.partId === 'ball')!;
+    expect(ball.points).toHaveLength(20);
+    expect(ball.fill).toContain(',0.375)');
+    // Painter jauh -> dekat.
+    expect(first[0]!.depth).toBeGreaterThan(first.at(-1)!.depth);
+    // Auto-camera tanpa kamera authored tetap menggambar.
+    const auto = viewportPolygons(
+      { ...vp, viewport: { ...scene!, camera: null } }, 280, 200);
+    expect(auto.length).toBeGreaterThan(0);
+  });
+
+  it('DomHud viewport canvas dataset + redraw hanya saat berubah', () => {
+    const container = installFakeDom();
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+    });
+    const make = (red: number) => screen([
+      node('vp', 'ViewportFrame', 'Preview', {
+        ...baseProps, Position: udim2(0, 0, 0, 0),
+        Size: udim2(0, 280, 0, 200),
+        Ambient: color(0.5, 0.5, 0.5),
+        LightColor: color(0.5, 0.5, 0.5),
+        LightDirection: vec3(-1, -1, -1),
+        ImageColor3: color(1, 1, 1), ImageTransparency: 0,
+      }, [], {
+        total: 1, truncated: false,
+        camera: {
+          id: 'cam', position: [0, 0, 10],
+          rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], fieldOfView: 60,
+        },
+        parts: [{
+          id: 'cube', className: 'Part', name: 'Cube',
+          position: [0, 0, 0],
+          rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+          size: [2, 2, 2], color: [red, 0, 0], transparency: 0,
+          shape: 'Block',
+        }],
+      }),
+    ]);
+    hud.update(make(1), { width: 960, height: 640 });
+    const el = hud.elementFor('vp') as unknown as FakeElement;
+    expect(el.dataset.viewportParts).toBe('1');
+    expect(el.dataset.viewportCamera).toBe('cam');
+    expect(Number(el.dataset.viewportPolygons)).toBeGreaterThan(0);
+    expect(hud.stats.viewportDraws).toBe(1);
+    hud.update(make(1), { width: 960, height: 640 });
+    expect(hud.stats.viewportDraws).toBe(1);
+    hud.update(make(0), { width: 960, height: 640 });
+    expect(hud.stats.viewportDraws).toBe(2);
+    const canvas = el.find(
+      (child) => child.dataset.viewportCanvas === 'vp')!;
+    expect(canvas.ctx.fills).toBeGreaterThan(0);
+  });
+});
+
+describe('slice17 fixture/Studio/save-back/benchmark', () => {
+  it('fixture bundle: snapshot viewport + script status awal', async () => {
+    const records: unknown[][] = [];
+    const input = structuredClone(fixture) as unknown as PlaytestBundle;
+    const ctx = await PlaytestContexts.create(input, {
+      guiViewport: { width: 960, height: 640 },
+      hostFunctions: {
+        record: (...args: unknown[]) => records.push(args),
+      },
+    });
+    cleanups.push(() => ctx.destroy());
+    await ctx.runBundleScripts();
+    const snapshot = await ctx.client.guiSnapshot();
+    const preview = findNode(snapshot.screen, 'Preview')!;
+    expect(preview.viewport?.total).toBe(4);
+    await ctx.client.run('local p=game:GetService("Players").LocalPlayer.PlayerGui.GuiAdvanced.Panel.Preview record("cam", p.CurrentCamera and p.CurrentCamera.Name, p.CurrentCamera and p.CurrentCamera.FieldOfView)', 'gui-advanced');
+    expect(records).toContainEqual(['cam', 'Camera', 55]);
+    expect(preview.viewport?.camera?.fieldOfView).toBe(55);
+    const scroll = findNode(snapshot.screen, 'ScrollList')!;
+    expect(scroll.props.ScrollingDirection).toEqual({ __enum: 'Y' });
+    const box = findNode(snapshot.screen, 'NameBox')!;
+    expect(box.props.Text).toBe('halo');
+    expect(findNode(snapshot.screen, 'Status')?.props.Text)
+      .toBe('status: siap');
+    expect(ctx.scriptErrors()).toEqual([]);
+  });
+
+  it('Studio: buat kelas GUI advanced dengan default', () => {
+    const model = new StudioEditModel(bundle());
+    const classes = [
+      'ScreenGui', 'ScrollingFrame', 'CanvasGroup', 'TextBox',
+      'ImageLabel', 'ImageButton', 'ViewportFrame', 'WorldModel',
+      'Camera', 'UICorner', 'UIStroke', 'UIPadding', 'UIListLayout',
+      'UIGridLayout', 'UIGradient', 'UIScale',
+      'UIAspectRatioConstraint', 'UISizeConstraint',
+      'UITextSizeConstraint',
+    ];
+    for (const className of classes) {
+      const id = model.createInstance(className, 'game/startergui');
+      expect(model.byId(id)?.className).toBe(className);
+    }
+    const byClass = (className: string) => model.bundle.instances
+      .find((inst) => inst.className === className)!;
+    expect(byClass('ScrollingFrame').properties).toMatchObject({
+      ScrollingDirection: {
+        $type: 'Enum', value: { enum: 'ScrollingDirection', name: 'XY' },
+      },
+    });
+    expect(byClass('ViewportFrame').properties).toMatchObject({
+      CurrentCamera: { $type: 'Ref', value: null },
+      ImageTransparency: 0,
+    });
+    expect(byClass('ImageButton').properties).toMatchObject({
+      HoverImage: '', PressedImage: '', AutoButtonColor: true,
+    });
+    expect(byClass('TextBox').properties).toMatchObject({
+      TextEditable: true,
+    });
+  });
+
+  const rojoBin = join(homedir(), 'workspace/tools/rojo-lune/rojo');
+  const luneBin = join(homedir(), 'workspace/tools/rojo-lune/lune');
+  it.skipIf(!existsSync(rojoBin) || !existsSync(luneBin))(
+    'save-back Rojo+Lune round-trip fixture GUI advanced', async () => {
+      const input = structuredClone(fixture) as unknown as PlaytestBundle;
+      const exported = await exportBundle(input, {
+        format: 'rbxl', rojoPath: rojoBin, lunePath: luneBin,
+      }) as { bytes: Uint8Array; report: { errors: unknown[] } };
+      expect(exported.report.errors).toEqual([]);
+      expect(exported.bytes.length).toBeGreaterThan(0);
+      const dir = mkdtempSync(join(tmpdir(), 'gui-saveback-'));
+      const rbxlPath = join(dir, 'place.rbxl');
+      writeFileSync(rbxlPath, exported.bytes as never);
+      const script = join(dir, 'check.luau');
+      writeFileSync(script, `
+local fs = require("@lune/fs")
+local roblox = require("@lune/roblox")
+local game = roblox.deserializePlace(fs.readFile("${rbxlPath}"))
+local panel = game.StarterGui.GuiAdvanced.Panel
+assert(panel.ScrollList.ScrollingDirection.Name == "Y")
+assert(panel.ScrollList.ElasticBehavior.Name == "Never")
+assert(panel.ScrollList.Layout.ItemLineAlignment.Name == "Center")
+assert(panel.NameBox.Text == "halo")
+assert(panel.PlayButton.HoverImage == "rbxassetid://1002")
+assert(panel.PlayButton.PressedImage == "rbxassetid://1003")
+assert(panel.Preview.World.ClassName == "WorldModel")
+assert(panel.Preview.World.KubusMerah.Color.R > 0.9)
+assert(panel.Preview.Camera.FieldOfView == 55)
+assert(panel.Stroke.LineJoinMode.Name == "Round")
+print("gui-saveback-ok")
+`);
+      const out = execFileSync(luneBin, ['run', script],
+        { encoding: 'utf8' });
+      expect(out).toContain('gui-saveback-ok');
+    });
+
+  it('benchmark layout 500 anak + poligon viewport (shared-machine)', () => {
+    const container = installFakeDom();
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+    });
+    const children: GuiNode[] = [
+      node('list', 'UIListLayout', 'Layout', {
+        FillDirection: enumV('Vertical'), Padding: udim(0, 4),
+        SortOrder: enumV('LayoutOrder'),
+        ItemLineAlignment: enumV('Automatic'),
+      }),
+    ];
+    for (let i = 0; i < 500; i++) {
+      children.push(node(`item${i}`, 'Frame', `Item${i}`, {
+        ...baseProps, LayoutOrder: i,
+        Position: udim2(0, 0, 0, 0), Size: udim2(0, 200, 0, 32),
+      }));
+    }
+    const snapshot: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Gui',
+        { Enabled: true, DisplayOrder: 0 }, [
+          node('scroll', 'ScrollingFrame', 'Scroll', {
+            ...baseProps, Position: udim2(0, 0, 0, 0),
+            Size: udim2(0, 260, 0, 400),
+            CanvasSize: udim2(0, 0, 0, 0),
+            AutomaticCanvasSize: enumV('Y'),
+            CanvasPosition: vec2(0, 0), ScrollingEnabled: true,
+            ScrollingDirection: enumV('Y'),
+            ElasticBehavior: enumV('Never'), ScrollBarThickness: 10,
+          }, children),
+        ])],
+      world: [],
+    };
+    const vp = node('vp', 'ViewportFrame', 'Preview', {
+      ...baseProps, Ambient: color(0.5, 0.5, 0.5),
+      LightColor: color(0.5, 0.5, 0.5),
+      LightDirection: vec3(-1, -1, -1),
+      ImageColor3: color(1, 1, 1), ImageTransparency: 0,
+    }, [], {
+      total: 256, truncated: false, camera: null,
+      parts: Array.from({ length: 256 }, (_, i) => ({
+        id: `p${i}`, className: 'Part', name: `P${i}`,
+        position: [i % 16, Math.floor(i / 16), 0] as
+          [number, number, number],
+        rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+        size: [1, 1, 1] as [number, number, number],
+        color: [1, 0, 0] as [number, number, number],
+        transparency: 0, shape: 'Block',
+      })),
+    });
+    const measure = (label: string, fn: () => void) => {
+      const samples: number[] = [];
+      for (let i = 0; i < 15; i++) {
+        const start = performance.now();
+        fn();
+        samples.push(performance.now() - start);
+      }
+      samples.sort((a, b) => a - b);
+      const median = samples[Math.floor(samples.length / 2)]!;
+      const p95 = samples[Math.floor(samples.length * 0.95)]!;
+      console.log(
+        `bench ${label}: median ${median.toFixed(2)}ms ` +
+        `p95 ${p95.toFixed(2)}ms (shared-machine)`);
+      return { median, p95 };
+    };
+    const layout = measure('gui-layout-500', () =>
+      hud.update(snapshot, { width: 960, height: 640 }));
+    expect(layout.p95).toBeLessThan(250);
+    let polygons = 0;
+    const poly = measure('viewport-polygons-256', () => {
+      polygons = viewportPolygons(vp, 280, 200).length;
+    });
+    expect(polygons).toBeGreaterThan(0);
+    expect(poly.p95).toBeLessThan(250);
+  });
+});
+
+describe('slice17 regresi review Sol', () => {
+  it('overflow longhand eksplisit XY/clip; scroll ack basi tidak rewind', () => {
+    const container = installFakeDom();
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {}, onScroll: () => {},
+    });
+    const make = (canvasY: number) => ({
+      screen: [node('gui', 'ScreenGui', 'Gui',
+        { Enabled: true, DisplayOrder: 0 }, [
+          node('scroll', 'ScrollingFrame', 'Scroll', {
+            ...baseProps, Position: udim2(0, 0, 0, 0),
+            Size: udim2(0, 200, 0, 100),
+            CanvasSize: udim2(0, 0, 2, 0),
+            AutomaticCanvasSize: enumV('None'),
+            CanvasPosition: vec2(0, canvasY),
+            ScrollingEnabled: true, ScrollingDirection: enumV('XY'),
+            ElasticBehavior: enumV('WhenScrollable'),
+            ScrollBarThickness: 12,
+          }, [
+            node('content', 'Frame', 'Content', {
+              ...baseProps, Position: udim2(0, 0, 0, 0),
+              Size: udim2(0, 300, 0, 300),
+              ClipsDescendants: true,
+            }),
+          ]),
+        ])],
+      world: [],
+    });
+    hud.update(make(40), { width: 960, height: 640 });
+    const el = hud.elementFor('scroll') as unknown as FakeElement;
+    const content = hud.elementFor('content') as unknown as FakeElement;
+    expect(el.style.overflowX).toBe('auto');
+    expect(el.style.overflowY).toBe('auto');
+    expect(content.style.overflowX).toBe('hidden');
+    expect(content.style.overflowY).toBe('hidden');
+    el.scrollTop = 90;
+    el.dispatch('scroll');
+    el.scrollTop = 110;
+    el.dispatch('scroll');
+    hud.update(make(90), { width: 960, height: 640 });
+    expect(el.scrollTop).toBe(110);
+    hud.update(make(50), { width: 960, height: 640 });
+    expect(el.scrollTop).toBe(50);
+  });
+
+  it('TextBox ack basi tidak menimpa ketikan; CaptureFocus hidden retry', () => {
+    const container = installFakeDom();
+    const events: unknown[][] = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+      onTextBox: (...args) => events.push(args),
+    });
+    const make = (props: GuiNode['props'], enabled = true) => ({
+      screen: [node('gui', 'ScreenGui', 'Gui',
+        { Enabled: enabled, DisplayOrder: 0 }, [
+          node('box', 'TextBox', 'Box', {
+            ...baseProps, Position: udim2(0, 0, 0, 0),
+            Size: udim2(0, 240, 0, 44), Text: '',
+            PlaceholderText: '', TextColor3: color(1, 1, 1),
+            TextSize: 18, ClearTextOnFocus: false,
+            TextEditable: true, MultiLine: false,
+            CursorPosition: -1, SelectionStart: -1,
+            FocusSeq: 0, FocusAction: '', ...props,
+          }),
+        ])],
+      world: [],
+    });
+    hud.update(make({ FocusSeq: 1, FocusAction: 'capture' }, false),
+      { width: 960, height: 640 });
+    const el = hud.elementFor('box') as unknown as FakeElement;
+    expect(events).toEqual([]);
+    hud.update(make({ FocusSeq: 1, FocusAction: 'capture' }, true),
+      { width: 960, height: 640 });
+    expect(events.at(-1)?.[1]).toBe('focused');
+    el.value = 'a';
+    el.dispatch('input');
+    el.value = 'ab';
+    el.dispatch('input');
+    hud.update(make({ Text: 'a', FocusSeq: 1, FocusAction: 'capture' }),
+      { width: 960, height: 640 });
+    expect(el.value).toBe('ab');
+    // Seleksi maju: cursor=end, anchor=start (1-based).
+    el.selectionStart = 0;
+    el.selectionEnd = 2;
+    el.selectionDirection = 'forward';
+    el.dispatch('select');
+    expect(events.at(-1)).toEqual(['box', 'selection', 'ab', false, 3, 1]);
+    el.selectionDirection = 'backward';
+    el.dispatch('select');
+    expect(events.at(-1)).toEqual(['box', 'selection', 'ab', false, 1, 3]);
+  });
+
+  it('pointer batal/kanan tidak merusak klik keyboard', () => {
+    const container = installFakeDom();
+    const pointer: string[] = [];
+    const clicks: string[] = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: (id) => clicks.push(id),
+      onGuiPointer: (id, phase) => pointer.push(phase),
+    });
+    hud.update({
+      screen: [node('gui', 'ScreenGui', 'Gui',
+        { Enabled: true, DisplayOrder: 0 }, [
+          node('btn', 'TextButton', 'Btn', {
+            ...baseProps, Position: udim2(0, 0, 0, 0),
+            Size: udim2(0, 120, 0, 60), Text: 'OK',
+            TextColor3: color(1, 1, 1), TextSize: 18,
+            AutoButtonColor: true,
+          }),
+        ])],
+      world: [],
+    }, { width: 960, height: 640 });
+    const el = hud.elementFor('btn') as unknown as FakeElement;
+    el.dispatch('pointerdown', { button: 2 });
+    el.dispatch('pointerup', { button: 2 });
+    expect(pointer).toEqual([]);
+    el.dispatch('pointerdown', { button: 0 });
+    el.dispatch('pointerleave');
+    el.dispatch('click');
+    expect(pointer).toEqual(['down', 'leave']);
+    expect(clicks).toEqual(['btn']);
+  });
+
+  it('extent grid padding + TextBounds anak + sinyal computed + kamera eksternal', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "Gui"
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local frame = Instance.new("Frame")
+      frame.Size = UDim2.new(0, 100, 0, 200)
+      frame.Parent = gui
+      local pad = Instance.new("UIPadding")
+      pad.PaddingLeft = UDim.new(0, 10)
+      pad.PaddingRight = UDim.new(0, 10)
+      pad.Parent = frame
+      local grid = Instance.new("UIGridLayout")
+      grid.CellSize = UDim2.new(0, 45, 0, 40)
+      grid.CellPadding = UDim2.new(0, 5, 0, 5)
+      grid.Parent = frame
+      for i = 1, 2 do
+        local cell = Instance.new("Frame")
+        cell.Name = "Cell" .. i
+        cell.Parent = frame
+      end
+      local label = Instance.new("TextLabel")
+      label.Text = "A"
+      label.TextSize = 20
+      label.Size = UDim2.new(0, 200, 0, 40)
+      label.Parent = gui
+      local child = Instance.new("Frame")
+      child.Size = UDim2.new(0, 200, 0, 40)
+      child.Parent = label
+      local fired = 0
+      label:GetPropertyChangedSignal("TextBounds"):Connect(
+        function() fired += 1 end)
+      label.Text = "AAAA"
+      record("sol", grid.AbsoluteContentSize.X,
+        grid.AbsoluteContentSize.Y, label.TextBounds.X, fired)
+      local vp = Instance.new("ViewportFrame")
+      vp.Name = "Preview"
+      vp.Parent = gui
+      local cam = Instance.new("Camera")
+      cam.Name = "ExternalCam"
+      cam.Parent = game:GetService("ReplicatedStorage")
+      vp.CurrentCamera = cam
+    `, 'gui-advanced');
+    expect(records[0]).toEqual([
+      'sol', 45, 85, Math.ceil(4 * 20 * 0.58), 1,
+    ]);
+    await ctx.client.drainDirty();
+    await ctx.client.run(`
+      local cam = game:GetService("ReplicatedStorage").ExternalCam
+      cam.FieldOfView = 40
+      local gui = game:GetService("Players").LocalPlayer.PlayerGui.Gui
+      local cube = Instance.new("Part")
+      cube.Name = "Cube"
+      cube.Parent = gui.Preview
+      cube.Parent = game:GetService("ReplicatedStorage")
+    `, 'gui-advanced');
+    const dirty = await ctx.client.drainDirty();
+    expect(dirty.some((entry) => entry.gui)).toBe(true);
+    const snapshot = await ctx.client.guiSnapshot();
+    expect(findNode(snapshot.screen, 'Preview')?.viewport?.camera
+      ?.fieldOfView).toBe(40);
+  });
+
+  it('viewportPolygons LightDirection sumbu murni + Rojo CurrentCamera ref', () => {
+    const vp = node('vp', 'ViewportFrame', 'Preview', {
+      ...baseProps, Ambient: color(0, 0, 0),
+      LightColor: color(1, 1, 1),
+      LightDirection: vec3(0, 0, -1),
+      ImageColor3: color(1, 1, 1), ImageTransparency: 0,
+    }, [], {
+      total: 1, truncated: false,
+      camera: {
+        id: 'cam', position: [5, 0, 10],
+        rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], fieldOfView: 60,
+      },
+      parts: [{
+        id: 'cube', className: 'Part', name: 'Cube',
+        position: [0, 0, 0],
+        rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+        size: [2, 2, 2], color: [1, 1, 1], transparency: 0,
+        shape: 'Block',
+      }],
+    });
+    const polygons = viewportPolygons(vp, 280, 200);
+    // Muka +Z terang penuh, muka +X gelap (cahaya sumbu Z).
+    expect(polygons.some((p) => p.fill.startsWith('rgba(255,255,255'))).toBe(true);
+    expect(polygons.some((p) => p.fill.startsWith('rgba(0,0,0'))).toBe(true);
+    const project = bundleToRojoProject(
+      structuredClone(fixture) as unknown as PlaytestBundle) as {
+        files: Map<string, string>;
+      };
+    const all = [...project.files.values()].join('\n');
+    expect(all).toContain('CurrentCamera');
+  });
+});

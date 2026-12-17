@@ -1028,6 +1028,166 @@ do
 	end
 end
 
+
+-- L. GUI advanced lokal (ADR-0054): ScrollingFrame/layout/
+-- modifier/TextBox/ImageButton/ViewportFrame+WorldModel+Camera
+-- diekspor dengan enum/Rect/Vector2/asset; CurrentCamera tidak
+-- terbaca refleksi Lune = warning property-unreadable jujur.
+do
+	local game = newPlace()
+	local starterGui = roblox.Instance.new("StarterGui")
+	starterGui.Name = "StarterGui"
+	starterGui.Parent = game
+	local function mk(parent, className, name, props)
+		local inst = roblox.Instance.new(className)
+		inst.Name = name
+		for key, value in props or {} do inst[key] = value end
+		inst.Parent = parent
+		return inst
+	end
+	local gui = mk(starterGui, "ScreenGui", "GuiAdvanced")
+	local scroll = mk(gui, "ScrollingFrame", "ScrollList", {
+		Size = roblox.UDim2.new(0, 270, 0, 330),
+		AutomaticCanvasSize = roblox.Enum.AutomaticSize.Y,
+		ScrollingDirection = roblox.Enum.ScrollingDirection.Y,
+		ElasticBehavior = roblox.Enum.ElasticBehavior.Never,
+		ScrollBarThickness = 10,
+		ScrollBarImageColor3 = roblox.Color3.new(0, 0.8, 1),
+		VerticalScrollBarPosition =
+			roblox.Enum.VerticalScrollBarPosition.Left,
+		VerticalScrollBarInset = roblox.Enum.ScrollBarInset.ScrollBar,
+		HorizontalScrollBarInset = roblox.Enum.ScrollBarInset.Always,
+		TopImage = "rbxassetid://2001",
+	})
+	mk(scroll, "UIListLayout", "Layout", {
+		Padding = roblox.UDim.new(0, 6),
+		SortOrder = roblox.Enum.SortOrder.LayoutOrder,
+		ItemLineAlignment = roblox.Enum.ItemLineAlignment.Center,
+	})
+	mk(scroll, "UIPadding", "Padding", {
+		PaddingLeft = roblox.UDim.new(0, 8),
+		PaddingTop = roblox.UDim.new(0, 8),
+	})
+	local gridFrame = mk(gui, "Frame", "GridFrame")
+	mk(gridFrame, "UIGridLayout", "Layout", {
+		CellSize = roblox.UDim2.new(0, 86, 0, 56),
+		CellPadding = roblox.UDim2.new(0, 8, 0, 8),
+	})
+	mk(gui, "UICorner", "Corner", {
+		CornerRadius = roblox.UDim.new(0, 12),
+	})
+	mk(gui, "UIStroke", "Stroke", {
+		Thickness = 3,
+		LineJoinMode = roblox.Enum.LineJoinMode.Bevel,
+		ZIndex = 7,
+	})
+	mk(gui, "UIGradient", "Gradient", { Rotation = 35 })
+	mk(gui, "UIScale", "Scale", { Scale = 1.15 })
+	mk(gui, "TextBox", "NameBox", {
+		Text = "halo", PlaceholderText = "ketik",
+		ClearTextOnFocus = false,
+	})
+	mk(gui, "ImageButton", "PlayButton", {
+		Image = "rbxassetid://1001",
+		HoverImage = "rbxassetid://1002",
+		PressedImage = "rbxassetid://1003",
+		ImageRectOffset = roblox.Vector2.new(4, 8),
+		ImageRectSize = roblox.Vector2.new(32, 32),
+		SliceCenter = roblox.Rect.new(1, 2, 3, 4),
+		ResampleMode = roblox.Enum.ResamplerMode.Pixelated,
+	})
+	local viewport = mk(gui, "ViewportFrame", "Preview", {
+		Ambient = roblox.Color3.new(0.55, 0.55, 0.6),
+		LightColor = roblox.Color3.new(0.8, 0.8, 0.8),
+		LightDirection = roblox.Vector3.new(-1, -2, -1),
+		ImageTransparency = 0.25,
+	})
+	local worldModel = mk(viewport, "WorldModel", "World")
+	mk(worldModel, "Part", "Kubus", {
+		Anchored = true,
+		CFrame = roblox.CFrame.new(0, 0, 0),
+		Size = roblox.Vector3.new(2, 2, 2),
+		Color = roblox.Color3.new(1, 0, 0),
+	})
+	local camera = mk(viewport, "Camera", "Camera", {
+		CFrame = roblox.CFrame.new(0, 2, 10),
+		FieldOfView = 55,
+		CameraType = roblox.Enum.CameraType.Scriptable,
+	})
+	viewport.CurrentCamera = camera
+	local ok, bundle, _, stderr = exportPlace(game, "gui-advanced")
+	check(ok, "L: GUI advanced diekspor"
+		.. (if ok then "" else " (stderr: " .. tostring(stderr) .. ")"))
+	if ok then
+		local map = byId(bundle)
+		local base = "game/startergui/guiadvanced"
+		local function props(id)
+			return (map[id] or {}).properties or {}
+		end
+		local scrollProps = props(base .. "/scrolllist")
+		check(scrollProps.ScrollingDirection.value.name == "Y"
+			and scrollProps.ElasticBehavior.value.name == "Never"
+			and scrollProps.ScrollBarThickness == 10
+			and scrollProps.VerticalScrollBarPosition.value.name == "Left"
+			and scrollProps.VerticalScrollBarInset.value.name == "ScrollBar"
+			and scrollProps.HorizontalScrollBarInset.value.name == "Always"
+			and scrollProps.TopImage == "rbxassetid://2001",
+			"L: ScrollingFrame props/enum")
+		local listProps = props(base .. "/scrolllist/layout")
+		check(listProps.ItemLineAlignment.value.name == "Center",
+			"L: UIListLayout ItemLineAlignment")
+		local strokeProps = props(base .. "/stroke")
+		check(strokeProps.LineJoinMode.value.name == "Bevel"
+			and strokeProps.ZIndex == 7,
+			"L: UIStroke LineJoinMode/ZIndex")
+		local boxProps = props(base .. "/namebox")
+		check(boxProps.Text == "halo"
+			and boxProps.PlaceholderText == "ketik"
+			and boxProps.ClearTextOnFocus == false,
+			"L: TextBox props")
+		local buttonProps = props(base .. "/playbutton")
+		check(buttonProps.HoverImage == "rbxassetid://1002"
+			and buttonProps.PressedImage == "rbxassetid://1003"
+			and buttonProps.ImageRectOffset.value[1] == 4
+			and buttonProps.ImageRectSize.value[2] == 32
+			and buttonProps.SliceCenter.value.min[1] == 1
+			and buttonProps.SliceCenter.value.max[2] == 4
+			and buttonProps.ResampleMode.value.name == "Pixelated",
+			"L: ImageButton hover/pressed/rect/slice/resample")
+		local viewportProps = props(base .. "/preview")
+		check(map[base .. "/preview/world"] ~= nil
+			and map[base .. "/preview/world"].className == "WorldModel"
+			and map[base .. "/preview/camera"] ~= nil
+			and props(base .. "/preview/camera").FieldOfView == 55
+			and viewportProps.ImageTransparency == 0.25
+			and viewportProps.LightDirection.value[2] == -2,
+			"L: ViewportFrame/WorldModel/Camera props")
+		local assets = {}
+		for _, asset in bundle.assets do assets[asset.assetId] = asset end
+		check(assets["rbxassetid://1002"] ~= nil
+			and assets["rbxassetid://1002"].kind == "image"
+			and assets["rbxassetid://2001"] ~= nil,
+			"L: hover/scrollbar image masuk asset list")
+		local unreadable, unknown = {}, {}
+		for _, warning in bundle.warnings or {} do
+			if warning.code == "property-unreadable" then
+				unreadable[warning.instanceId] = true
+			end
+			if warning.code == "unknown-class"
+				or warning.code == "unsupported-class" then
+				unknown[warning.instanceId] = true
+			end
+		end
+		check(unreadable[base .. "/preview"] == true,
+			"L: CurrentCamera warning property-unreadable Lune")
+		check(not unknown[base .. "/preview"]
+			and not unknown[base .. "/preview/world"]
+			and not unknown[base .. "/preview/camera"]
+			and not unknown[base .. "/scrolllist"],
+			"L: kelas GUI advanced bukan unknown/unsupported")
+	end
+end
+
 -- Combined fixture for CI shape coverage: id collision + marker
 -- attributes in one bundle (schema + TS validator run in CI).
 if fixturePath ~= nil then
