@@ -1226,6 +1226,7 @@ try {
       meshes: renderer.meshStats(),
       sounds: renderer.soundStats(),
       animations: renderer.animationStats(),
+      physics: renderer.physicsStats(),
       avatarRig: renderer.avatarRigInfo(),
       playerRigType: renderer.avatarRigInfo()?.rigType ?? report.playerRigType,
     };

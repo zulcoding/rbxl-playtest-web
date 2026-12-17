@@ -413,7 +413,7 @@ describe('buildScene counting + warnings (fixture)', () => {
     expect(codes).not.toContain('cornerwedge-fallback');
     expect(codes).toContain('mesh-placeholder');
     expect(codes).toContain('terrain-proxy');
-    expect(codes).toContain('unsupported-class'); // WeldConstraint (ParticleEmitter dirender ADR-0049)
+    expect(codes).not.toContain('unsupported-class'); // WeldConstraint didukung ADR-0053
     // Explicit CFrames: parts are NOT stacked at origin. Instanced
     // parts live in objectsById as handles (not scene children, T11).
     const names = new Map<string, THREE.Vector3>();

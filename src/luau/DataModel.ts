@@ -217,6 +217,76 @@ export interface AnimationDirtyProps {
   commands?: string[];
 }
 
+/** Spesifikasi constraint runtime (ADR-0053): snapshot datar
+ * semua kelas constraint; host merge per-property dari `changed`.
+ * Field Ref absen + `changed` memuat key berarti di-set nil. */
+export interface ConstraintDirtyProps {
+  enabled?: boolean;
+  part0Id?: string;
+  part1Id?: string;
+  attachment0Id?: string;
+  attachment1Id?: string;
+  actuatorType?: string;
+  angularActuatorType?: string;
+  angularSpeed?: number;
+  limitsEnabled?: boolean;
+  angularLimitsEnabled?: boolean;
+  lowerAngle?: number;
+  upperAngle?: number;
+  motorMaxTorque?: number;
+  motorMaxAcceleration?: number;
+  motorMaxAngularAcceleration?: number;
+  motorMaxForce?: number;
+  restitution?: number;
+  angularRestitution?: number;
+  servoMaxTorque?: number;
+  servoMaxForce?: number;
+  targetAngle?: number;
+  targetPosition?: number;
+  angularResponsiveness?: number;
+  radius?: number;
+  visible?: boolean;
+  coils?: number;
+  damping?: number;
+  freeLength?: number;
+  maxForce?: number;
+  maxLength?: number;
+  minLength?: number;
+  stiffness?: number;
+  thickness?: number;
+  length?: number;
+  winchEnabled?: boolean;
+  winchForce?: number;
+  winchResponsiveness?: number;
+  winchSpeed?: number;
+  winchTarget?: number;
+  limitAngle0?: number;
+  limitAngle1?: number;
+  maxFrictionTorque?: number;
+  twistLimitsEnabled?: boolean;
+  twistLowerAngle?: number;
+  twistUpperAngle?: number;
+  lowerLimit?: number;
+  upperLimit?: number;
+  size?: number;
+  speed?: number;
+  inclinationAngle?: number;
+  relativeTo?: string;
+  torque?: [number, number, number];
+}
+
+/** Properti fisika BasePart/Workspace runtime (ADR-0053). */
+export interface PhysicsDirtyProps {
+  anchored?: boolean;
+  massless?: boolean;
+  /** AssemblyLinearVelocity / Velocity (alias legacy). */
+  velocity?: [number, number, number];
+  /** AssemblyAngularVelocity / RotVelocity (alias legacy). */
+  angularVelocity?: [number, number, number];
+  gravity?: number;
+  fallenPartsDestroyHeight?: number;
+}
+
 export interface DirtyEntry {
   id: string;
   className: string;
@@ -323,6 +393,10 @@ export interface DirtyEntry {
     Sound?: SoundDirtyProps;
     /** Animation/Animator/Track/Keyframe/Pose runtime (ADR-0052). */
     Animation?: AnimationDirtyProps;
+    /** Constraint runtime (ADR-0053). */
+    Constraint?: ConstraintDirtyProps;
+    /** Fisika BasePart/Workspace runtime (ADR-0053). */
+    Physics?: PhysicsDirtyProps;
     ShirtTemplate?: string;
     PantsTemplate?: string;
     Graphic?: string;
@@ -974,6 +1048,14 @@ export class DataModelContext {
   ): Promise<boolean> {
     const [ok] = await this.#dispatch(
       'fireAnimationEvent', instanceId, payloadJson);
+    return ok as boolean;
+  }
+
+  /** State fisika host -> Luau (ADR-0053): CFrame/velocity/massa
+   * body dinamis + Current* constraint, tanpa dirty echo.
+   * Payload JSON satu dispatch per frame. */
+  async setPhysicsState(payloadJson: string): Promise<boolean> {
+    const [ok] = await this.#dispatch('setPhysicsState', payloadJson);
     return ok as boolean;
   }
 

@@ -32,6 +32,9 @@ export const CREATABLE_CLASSES = [
   'Sound', 'SoundGroup',
   'Animation', 'Animator', 'AnimationController',
   'KeyframeSequence', 'Keyframe', 'Pose', 'KeyframeMarker',
+  'WeldConstraint', 'HingeConstraint', 'SpringConstraint',
+  'RopeConstraint', 'RodConstraint', 'BallSocketConstraint',
+  'PrismaticConstraint', 'CylindricalConstraint', 'Torque',
 ] as const;
 
 const clone = <T>(value: T): T => structuredClone(value);
@@ -106,6 +109,78 @@ function defaultProperties(className: string): Record<string, unknown> {
       };
     case 'KeyframeMarker':
       return { Value: '' };
+    // Constraint physics (ADR-0053): default Lune; endpoint
+    // Ref null diisi user, solver memberi warning invalid.
+    case 'WeldConstraint':
+      return { Enabled: true,
+        Part0: { $type: 'Ref', value: null },
+        Part1: { $type: 'Ref', value: null } };
+    case 'HingeConstraint':
+      return { Enabled: true, Visible: false,
+        Attachment0: { $type: 'Ref', value: null },
+        Attachment1: { $type: 'Ref', value: null },
+        ActuatorType: { $type: 'Enum', value: { enum: 'ActuatorType', name: 'None' } },
+        AngularSpeed: 0, LimitsEnabled: false,
+        LowerAngle: -45, UpperAngle: 45, MotorMaxTorque: 0,
+        MotorMaxAcceleration: 500000, Restitution: 0,
+        ServoMaxTorque: 0, TargetAngle: 0,
+        AngularResponsiveness: 45, Radius: 0.15 };
+    case 'SpringConstraint':
+      return { Enabled: true, Visible: false,
+        Attachment0: { $type: 'Ref', value: null },
+        Attachment1: { $type: 'Ref', value: null },
+        Coils: 3, Damping: 0, FreeLength: 1,
+        LimitsEnabled: false, MaxLength: 5, MinLength: 0,
+        Radius: 0.4, Stiffness: 0, Thickness: 0.1 };
+    case 'RopeConstraint':
+      return { Enabled: true, Visible: false,
+        Attachment0: { $type: 'Ref', value: null },
+        Attachment1: { $type: 'Ref', value: null },
+        Length: 5, Restitution: 0, Thickness: 0.1,
+        WinchEnabled: false, WinchForce: 10000,
+        WinchResponsiveness: 45, WinchSpeed: 2, WinchTarget: 5 };
+    case 'RodConstraint':
+      return { Enabled: true, Visible: false,
+        Attachment0: { $type: 'Ref', value: null },
+        Attachment1: { $type: 'Ref', value: null },
+        Length: 5, LimitAngle0: 90, LimitAngle1: 90,
+        LimitsEnabled: false, Thickness: 0.1 };
+    case 'BallSocketConstraint':
+      return { Enabled: true, Visible: false,
+        Attachment0: { $type: 'Ref', value: null },
+        Attachment1: { $type: 'Ref', value: null },
+        LimitsEnabled: false, MaxFrictionTorque: 0,
+        Radius: 0.15, Restitution: 0,
+        TwistLimitsEnabled: false, UpperAngle: 45,
+        TwistLowerAngle: -45, TwistUpperAngle: 45 };
+    case 'PrismaticConstraint':
+      return { Enabled: true, Visible: false,
+        Attachment0: { $type: 'Ref', value: null },
+        Attachment1: { $type: 'Ref', value: null },
+        ActuatorType: { $type: 'Enum', value: { enum: 'ActuatorType', name: 'None' } },
+        LimitsEnabled: false, LowerLimit: 0, UpperLimit: 5,
+        MotorMaxForce: 0, Restitution: 0, ServoMaxForce: 0,
+        Size: 0.15, Speed: 0, TargetPosition: 0 };
+    case 'CylindricalConstraint':
+      return { Enabled: true, Visible: false,
+        Attachment0: { $type: 'Ref', value: null },
+        Attachment1: { $type: 'Ref', value: null },
+        ActuatorType: { $type: 'Enum', value: { enum: 'ActuatorType', name: 'None' } },
+        AngularActuatorType: { $type: 'Enum', value: { enum: 'ActuatorType', name: 'None' } },
+        AngularLimitsEnabled: false, AngularRestitution: 0,
+        AngularSpeed: 0, InclinationAngle: 0,
+        LimitsEnabled: false, LowerAngle: -45, LowerLimit: 0,
+        MotorMaxAngularAcceleration: 500000, MotorMaxForce: 0,
+        MotorMaxTorque: 0, Restitution: 0, ServoMaxForce: 0,
+        ServoMaxTorque: 0, Size: 0.15, Speed: 0, TargetAngle: 0,
+        TargetPosition: 0, UpperAngle: 45, UpperLimit: 5,
+        AngularResponsiveness: 45 };
+    case 'Torque':
+      return { Enabled: true, Visible: false,
+        Attachment0: { $type: 'Ref', value: null },
+        Attachment1: { $type: 'Ref', value: null },
+        RelativeTo: { $type: 'Enum', value: { enum: 'ActuatorRelativeTo', name: 'Attachment0' } },
+        Torque: { $type: 'Vector3', value: [0, 0, 0] } };
     case 'ProximityPrompt':
       return { ActionText: 'Interaksi', ObjectText: '', MaxActivationDistance: 10 };
     case 'TextLabel': case 'TextButton':
