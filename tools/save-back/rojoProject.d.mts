@@ -22,6 +22,10 @@ export function validateSaveBackBundle(
 export function bundleToRojoProject(
   bundle: PlaytestBundle,
 ): RojoProjectResult;
+export function canonicalProperties(inst: {
+  className: string;
+  properties?: Record<string, unknown>;
+}): Record<string, unknown>;
 export function classPropertyDefault(
   className: string, property: string,
 ): unknown;

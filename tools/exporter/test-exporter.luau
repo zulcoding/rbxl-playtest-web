@@ -568,6 +568,26 @@ do
 		roblox.NumberSequenceKeypoint.new(1, 0, 0),
 	})
 	trail.Parent = part
+	-- Preset klasik (ADR-0056): properti non-default ikut ekspor.
+	local fire = roblox.Instance.new("Fire")
+	fire.Name = "FxFire"
+	fire.Heat = 14
+	fire.Size = 7
+	fire.Color = roblox.Color3.new(1, 0.25, 0)
+	fire.SecondaryColor = roblox.Color3.new(0.5, 0.1, 0)
+	fire.Parent = part
+	local smoke = roblox.Instance.new("Smoke")
+	smoke.Name = "FxSmoke"
+	smoke.Opacity = 0.85
+	smoke.RiseVelocity = 3
+	smoke.Size = 2
+	smoke.Color = roblox.Color3.new(0.2, 0.2, 0.25)
+	smoke.Parent = part
+	local sparkles = roblox.Instance.new("Sparkles")
+	sparkles.Name = "FxSparkles"
+	sparkles.SparkleColor = roblox.Color3.new(0, 0.9, 1)
+	sparkles.TimeScale = 0.5
+	sparkles.Parent = part
 	local orphan = roblox.Instance.new("Beam")
 	orphan.Name = "OrphanBeam"
 	orphan.Parent = workspace
@@ -620,10 +640,32 @@ do
 			if warning.code == "unsupported-class"
 				and (string.find(warning.message, "ParticleEmitter")
 					or string.find(warning.message, "Beam")
-					or string.find(warning.message, "Trail")) then
+					or string.find(warning.message, "Trail")
+					or string.find(warning.message, "Fire")
+					or string.find(warning.message, "Smoke")
+					or string.find(warning.message, "Sparkles")) then
 				cutWarned = true
 			end
 		end
+		local fxFire = map["game/workspace/fxpart/fxfire"]
+		local fp = (fxFire and fxFire.properties) or {}
+		check(fp.Heat == 14 and fp.Size == 7
+			and fp.Color ~= nil and fp.Color.value[2] == 0.25
+			and fp.SecondaryColor ~= nil
+			and fp.SecondaryColor.value[1] == 0.5,
+			"G: Fire Heat/Size/Color/SecondaryColor")
+		local fxSmoke = map["game/workspace/fxpart/fxsmoke"]
+		local smp = (fxSmoke and fxSmoke.properties) or {}
+		check(math.abs(smp.Opacity - 0.85) < 0.001
+			and smp.RiseVelocity == 3 and smp.Size == 2
+			and smp.Color ~= nil and smp.Color.value[3] == 0.25,
+			"G: Smoke Opacity/RiseVelocity/Size/Color")
+		local fxSparkles = map["game/workspace/fxpart/fxsparkles"]
+		local skp = (fxSparkles and fxSparkles.properties) or {}
+		check(skp.SparkleColor ~= nil
+			and math.abs(skp.SparkleColor.value[2] - 0.9) < 0.001
+			and skp.TimeScale == 0.5,
+			"G: Sparkles SparkleColor/TimeScale")
 		check(not cutWarned, "G: tanpa warning cut-list efek")
 	end
 end

@@ -922,6 +922,20 @@ const CLASS_DEFAULTS = {
     WidthScale: dNumberSeq(1), FaceCamera: false,
     LightEmission: 0, LightInfluence: 0, Brightness: 1,
   },
+  // Default preset terverifikasi Lune Instance.new (ADR-0056).
+  Fire: {
+    Enabled: true, Heat: 9, Size: 5, TimeScale: 1,
+    Color: dColor(0.92549026, 0.54509807, 0.27450982),
+    SecondaryColor: dColor(0.54509807, 0.3137255, 0.21568629),
+  },
+  Smoke: {
+    Enabled: true, Opacity: 0.5, RiseVelocity: 1, Size: 1,
+    TimeScale: 1, Color: dColor(1, 1, 1),
+  },
+  Sparkles: {
+    Enabled: true, TimeScale: 1,
+    SparkleColor: dColor(0.5647059, 0.098039225, 1),
+  },
   BillboardGui: {
     StudsOffset: dV3(0, 0, 0),
     // Default MaxDistance = inf: tidak bisa ada di bundle JSON,
@@ -1068,12 +1082,28 @@ export function classPropertyDefault(className, property) {
   return merged[property];
 }
 
-function canonicalProperties(inst) {
+/**
+ * Property kanonis sebelum tulis proyek / diff / banding
+ * round-trip: alias lama tidak boleh ikut tertulis atau jadi
+ * mismatch palsu lawan reimpor exporter (yang hanya menulis
+ * nama kanonis). MeshPart TextureId -> TextureID; Sparkles
+ * Color (alias deprecated, ADR-0056) -> SparkleColor, dan
+ * SparkleColor menang bila bundle membawa keduanya konflik.
+ * Input tidak dimutasi.
+ */
+export function canonicalProperties(inst) {
   const props = inst.properties ?? {};
-  if (inst.className !== 'MeshPart' || !('TextureId' in props)) return props;
-  const { TextureId, ...canonical } = props;
-  canonical.TextureID ??= TextureId;
-  return canonical;
+  if (inst.className === 'MeshPart' && 'TextureId' in props) {
+    const { TextureId, ...canonical } = props;
+    canonical.TextureID ??= TextureId;
+    return canonical;
+  }
+  if (inst.className === 'Sparkles' && 'Color' in props) {
+    const { Color, ...canonical } = props;
+    canonical.SparkleColor ??= Color;
+    return canonical;
+  }
+  return props;
 }
 
 function isRefValue(value) {
@@ -1115,7 +1145,8 @@ function hashString(text) {
  */
 export function compareBundles(expected, actual, options = {}) {
   const canonicalBundle = (bundle) => ({ ...bundle, instances: bundle.instances.map((inst) =>
-    inst.className === 'MeshPart' ? { ...inst, properties: canonicalProperties(inst) } : inst) });
+    inst.className === 'MeshPart' || inst.className === 'Sparkles'
+      ? { ...inst, properties: canonicalProperties(inst) } : inst) });
   expected = canonicalBundle(expected);
   actual = canonicalBundle(actual);
   const index = (bundle) => {

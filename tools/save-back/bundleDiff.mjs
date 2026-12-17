@@ -9,7 +9,9 @@
 // script yang benar-benar berubah disentuh, data asli lain utuh.
 // Download tetap rekonstruksi Rojo dengan warning lossy eksplisit.
 
-import { validateSaveBackBundle } from './rojoProject.mjs';
+import {
+  canonicalProperties, validateSaveBackBundle,
+} from './rojoProject.mjs';
 
 const SCRIPT_CLASSES = new Set(['Script', 'LocalScript', 'ModuleScript']);
 const SUPPORTED_TYPES = new Set([
@@ -138,7 +140,10 @@ export function diffBundles(original, edited) {
       checkMap(
         inst.attributes, `atribut instance baru '${inst.id}'`,
         { attribute: true });
-      const properties = { ...(inst.properties ?? {}) };
+      // Alias lama (Sparkles.Color) dinormalisasi sebelum diff
+      // ditulis ke place asli: tanpa ini diff bisa me-reset
+      // SparkleColor ke default sesudah menulis aliasnya.
+      const properties = { ...canonicalProperties(inst) };
       if (scriptSource !== undefined) delete properties.Source;
       creates.push({
         id: inst.id,
@@ -168,8 +173,8 @@ export function diffBundles(original, edited) {
       update.parentId = inst.parentId;
       changed = true;
     }
-    const beforeProps = before.properties ?? {};
-    const afterProps = { ...(inst.properties ?? {}) };
+    const beforeProps = canonicalProperties(before);
+    const afterProps = { ...canonicalProperties(inst) };
     if (scriptSource !== undefined) delete afterProps.Source;
     const properties = {};
     for (const [key, value] of Object.entries(afterProps)) {

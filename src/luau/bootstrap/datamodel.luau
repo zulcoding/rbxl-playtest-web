@@ -102,6 +102,9 @@ local CLASS_PARENT = {
 	Beam = "Instance",
 	ParticleEmitter = "Instance",
 	Trail = "Instance",
+	Fire = "Instance",
+	Smoke = "Instance",
+	Sparkles = "Instance",
 	ProximityPrompt = "Instance",
 	ValueBase = "Instance",
 	IntValue = "ValueBase",
@@ -229,6 +232,7 @@ for _, name in {
 	"Shirt", "Pants", "ShirtGraphic", "BodyColors", "Accessory", "Script", "LocalScript",
 	"ModuleScript", "RemoteEvent", "RemoteFunction", "ProximityPrompt",
 	"BindableEvent", "BindableFunction", "Beam", "ParticleEmitter", "Trail",
+	"Fire", "Smoke", "Sparkles",
 	"CanvasGroup", "UIGradient", "UIScale",
 	"IntValue", "NumberValue", "StringValue", "BoolValue", "ObjectValue",
 	"Color3Value", "Vector3Value", "CFrameValue", "BrickColorValue",
@@ -1821,6 +1825,36 @@ local PROPERTY_SCHEMA = {
 		FlipbookStartRandom = P("boolean", false),
 		WindAffectsDrag = P("boolean", false),
 	},
+	-- Preset klasik (ADR-0056): default terverifikasi Lune
+	-- Instance.new. Sparkles.Color deprecated alias SparkleColor:
+	-- satu nilai backing (tulis satu menyinkronkan pasangan),
+	-- encode dirty memilih penulis terakhir (changed).
+	Fire = {
+		Enabled = P("boolean", true),
+		Color = P("Color3", TV("Color3",
+			{ 0.92549026, 0.54509807, 0.27450982 })),
+		SecondaryColor = P("Color3", TV("Color3",
+			{ 0.54509807, 0.3137255, 0.21568629 })),
+		Heat = P("number", 9),
+		Size = P("number", 5),
+		TimeScale = P("number", 1),
+	},
+	Smoke = {
+		Enabled = P("boolean", true),
+		Color = P("Color3", TV("Color3", { 1, 1, 1 })),
+		Opacity = P("number", 0.5),
+		RiseVelocity = P("number", 1),
+		Size = P("number", 1),
+		TimeScale = P("number", 1),
+	},
+	Sparkles = {
+		Enabled = P("boolean", true),
+		SparkleColor = P("Color3", TV("Color3",
+			{ 0.5647059, 0.098039225, 1 })),
+		Color = P("Color3", TV("Color3",
+			{ 0.5647059, 0.098039225, 1 })),
+		TimeScale = P("number", 1),
+	},
 	UIGradient = {
 		Color = P("any", WHITE_COLOR_SEQUENCE),
 		Transparency = P("any", ZERO_NUMBER_SEQUENCE),
@@ -2408,6 +2442,9 @@ local DIRTY_KEYS = {
 	TextureSpeed = true, TextureMode = true, FaceCamera = true,
 	MinLength = true, MaxLength = true, WidthScale = true,
 	Emit = true,
+	-- Preset Fire/Smoke/Sparkles (ADR-0056).
+	SecondaryColor = true, Heat = true, Opacity = true,
+	RiseVelocity = true, SparkleColor = true,
 	-- Audio lokal (ADR-0051): properti + perintah Play/Stop/
 	-- Pause/Resume sebagai key changed eksplisit.
 	SoundId = true, Volume = true, PlaybackSpeed = true,
@@ -2537,8 +2574,10 @@ local function markDirty(record, key)
 		-- registry lampu memakai ancestry basi dan lampu di
 		-- subtree-nya tetap menyala di storage.
 	elseif record.className == "ParticleEmitter"
-		or record.className == "Beam" or record.className == "Trail" then
-		-- Efek hidup host (ADR-0049): semua prop visual + Emit.
+		or record.className == "Beam" or record.className == "Trail"
+		or record.className == "Fire" or record.className == "Smoke"
+		or record.className == "Sparkles" then
+		-- Efek hidup host (ADR-0049/0056): semua prop visual + Emit.
 		if key ~= nil and not DIRTY_KEYS[key] then return end
 	elseif record.className == "Lighting" or record.className == "Sky"
 		or record.className == "Atmosphere" then
@@ -2610,8 +2649,10 @@ local function markDirty(record, key)
 	if key ~= nil and not flags.changedSet[key] then
 		flags.changedSet[key] = true
 		table.insert(flags.changed, key)
-	elseif key ~= nil and record.className == "BodyColors"
-		and bodyColorAliasApi.alias(key) ~= nil then
+	elseif key ~= nil and ((record.className == "BodyColors"
+			and bodyColorAliasApi.alias(key) ~= nil)
+		or (record.className == "Sparkles"
+			and (key == "Color" or key == "SparkleColor"))) then
 		-- Tulis ulang alias BodyColors dalam satu flush: pindah
 		-- ke ekor supaya urutan `changed` = urutan penulis
 		-- terakhir (A/B/A tidak terbaca B menang oleh renderer).
@@ -2645,6 +2686,16 @@ local function getPropertyValue(record, key)
 		and record.properties.Position ~= nil then
 		local pos = typedData[record.properties.Position]
 		return makeCFrame(pos.x, pos.y, pos.z)
+	end
+	-- Alias Sparkles (ADR-0056): bundle lama bisa hanya membawa
+	-- Color; baca SparkleColor (dan sebaliknya) dari pasangan.
+	if record.className == "Sparkles"
+		and (key == "Color" or key == "SparkleColor") then
+		-- SparkleColor kanonis: bundle yang membawa keduanya
+		-- berbeda tetap satu nilai terbaca di kedua alias.
+		local paired = record.properties.SparkleColor
+			or record.properties.Color
+		if paired ~= nil then return paired end
 	end
 	local stored = record.properties[key]
 	if stored ~= nil then
@@ -2749,7 +2800,10 @@ local function setPropertyValue(record, key, value)
 				or record.className == "SurfaceLight")
 			or (record.className == "ParticleEmitter"
 				or record.className == "Beam"
-				or record.className == "Trail")
+				or record.className == "Trail"
+				or record.className == "Fire"
+				or record.className == "Smoke"
+				or record.className == "Sparkles")
 			or record.className == "Sound"
 			or record.className == "SoundGroup"
 			or record.className == "SoundService") then
@@ -2867,6 +2921,13 @@ local function setPropertyValue(record, key, value)
 	local aliasKey, aliasValue = nil, nil
 	if record.className == "BodyColors" then
 		aliasKey, aliasValue = bodyColorAliasApi.value(record, key, value)
+	elseif record.className == "Sparkles"
+		and (key == "Color" or key == "SparkleColor") then
+		-- Satu nilai backing untuk alias deprecated (ADR-0056):
+		-- commit atomik yang sama menyinkronkan pasangan,
+		-- dirty/replikasi/sinyal, kunci tertulis tetap ekor.
+		aliasKey = key == "Color" and "SparkleColor" or "Color"
+		aliasValue = value
 	end
 	local aliasChanged = false
 	if aliasKey ~= nil then
@@ -9672,7 +9733,7 @@ local function drainDirtyJson()
 	-- Spesifikasi efek datar untuk dirty host (ADR-0049).
 	-- Di dalam drain: main chunk bootstrap di batas 200 local
 	-- Luau, local top-level baru membuat chunk gagal compile.
-	local function encodeEffectProps(record)
+	local function encodeEffectProps(record, flags)
 		-- Efek hidup host (ADR-0049): spesifikasi datar;
 		-- renderer merge per key dari `changed`.
 		local function colorSeq(key)
@@ -9717,6 +9778,38 @@ local function drainDirtyJson()
 		end
 		local function enumName(key)
 			return typedData[getPropertyValue(record, key)].name
+		end
+		if record.className == "Fire" or record.className == "Smoke"
+			or record.className == "Sparkles" then
+			-- Preset (ADR-0056): hanya properti authored-nya.
+			local colorKey = "Color"
+			if record.className == "Sparkles" then
+				-- Penulis terakhir Color/SparkleColor menang
+				-- (urutan changed; tanpa keduanya SparkleColor).
+				colorKey = "SparkleColor"
+				for _, changedKey in (flags and flags.changed or {}) do
+					if changedKey == "Color"
+						or changedKey == "SparkleColor" then
+						colorKey = changedKey
+					end
+				end
+			end
+			local preset = {
+				enabled = getPropertyValue(record, "Enabled"),
+				colorSeq = colorSeq(colorKey),
+				timeScale = getPropertyValue(record, "TimeScale"),
+			}
+			if record.className == "Fire" then
+				preset.secondaryColorSeq = colorSeq("SecondaryColor")
+				preset.heat = getPropertyValue(record, "Heat")
+				preset.effectSize = getPropertyValue(record, "Size")
+			elseif record.className == "Smoke" then
+				preset.opacity = getPropertyValue(record, "Opacity")
+				preset.riseVelocity = getPropertyValue(
+					record, "RiseVelocity")
+				preset.effectSize = getPropertyValue(record, "Size")
+			end
+			return preset
 		end
 		local fx = {
 			enabled = getPropertyValue(record, "Enabled"),
@@ -9981,8 +10074,12 @@ local function drainDirtyJson()
 				end
 			elseif record.className == "ParticleEmitter"
 				or record.className == "Beam"
-				or record.className == "Trail" then
-				props.Effect = encodeEffectProps(record)
+				or record.className == "Trail"
+				or record.className == "Fire"
+				or record.className == "Smoke"
+				or record.className == "Sparkles" then
+				props.Effect = encodeEffectProps(
+					record, dirtySet[record])
 			elseif record.className == "Lighting" then
 				-- Lingkungan hidup host (ADR-0043).
 				for _, key in { "ClockTime", "Brightness", "FogStart",

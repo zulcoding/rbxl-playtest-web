@@ -391,6 +391,10 @@ local ALLOWLIST: { [string]: { string } } = {
 	ParticleEmitter = { "Enabled", "Rate", "Lifetime", "Speed", "SpreadAngle", "Acceleration", "Drag", "LockedToPart", "VelocityInheritance", "EmissionDirection", "Shape", "ShapeStyle", "ShapeInOut", "ShapePartial", "Texture", "Color", "Size", "Squash", "Transparency", "Rotation", "RotSpeed", "LightEmission", "LightInfluence", "ZOffset", "TimeScale", "FlipbookLayout", "FlipbookMode", "FlipbookStartRandom", "WindAffectsDrag" },
 	Beam = { "Enabled", "Attachment0", "Attachment1", "Width0", "Width1", "CurveSize0", "CurveSize1", "Segments", "Texture", "TextureLength", "TextureSpeed", "TextureMode", "Color", "Transparency", "FaceCamera", "LightEmission", "LightInfluence", "ZOffset", "Brightness" },
 	Trail = { "Enabled", "Attachment0", "Attachment1", "Lifetime", "MinLength", "MaxLength", "Texture", "TextureLength", "TextureMode", "Color", "Transparency", "WidthScale", "FaceCamera", "LightEmission", "LightInfluence", "Brightness" },
+	-- Preset klasik (ADR-0056): properti authored saja.
+	Fire = { "Enabled", "Color", "SecondaryColor", "Heat", "Size", "TimeScale" },
+	Smoke = { "Enabled", "Color", "Opacity", "RiseVelocity", "Size", "TimeScale" },
+	Sparkles = { "Enabled", "SparkleColor", "TimeScale" },
 	BillboardGui = { "Size", "StudsOffset", "MaxDistance", "AlwaysOnTop", "Enabled", "LightInfluence", "ZIndexBehavior", "Active", "Adornee" },
 	SurfaceGui = { "Face", "CanvasSize", "AlwaysOnTop", "Enabled", "LightInfluence", "PixelsPerStud", "MaxDistance", "ZIndexBehavior", "Active", "Adornee" },
 	-- Constraint physics lokal (ADR-0053): IsA Constraint
@@ -468,10 +472,8 @@ local CUT_LIST = {
 	-- Terrain tidak lagi cut (ADR-0047): voxel SmoothGrid didecode
 	-- jadi terrainProxy heightfield + air di bawah; aproksimasinya
 	-- di-warning per Terrain, bukan diam-diam.
-	-- ParticleEmitter/Beam/Trail dirender sejak ADR-0049.
-	Fire = "fire effect is cut in v1; not rendered",
-	Smoke = "smoke effect is cut in v1; not rendered",
-	Sparkles = "sparkles effect is cut in v1; not rendered",
+	-- ParticleEmitter/Beam/Trail dirender sejak ADR-0049;
+	-- Fire/Smoke/Sparkles preset lokal sejak ADR-0056.
 }
 
 -- Asset-bearing properties: assetId -> kind. Values that look like

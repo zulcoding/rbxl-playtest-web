@@ -7,6 +7,43 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Fire/Smoke/Sparkles preset lokal (slice19, ADR-0056):
+  tiga kelas klasik keluar cut-list dan dirender mesin
+  partikel ADR-0049 yang sama (jangkar part/attachment/
+  PrimaryPart, RNG deterministik seed id, fixed-step,
+  capture maju sekali 1,5 detik, cap tier hanya mengurangi
+  jumlah partikel — siluet/ukuran/warna tetap). Fire
+  Color/SecondaryColor dua lapis (inner lebih kecil/pendek),
+  Heat kecepatan naik (negatif turun), Size skala api;
+  Smoke Color/Opacity alpha puncak/RiseVelocity/Size kepulan
+  membesar; Sparkles SparkleColor berkelip di sekeliling
+  part (+ alias deprecated Color, penulis terakhir menang
+  untuk render). Enabled/TimeScale lifecycle, reparent
+  keluar Workspace/Parent nil membersihkan partikel,
+  Destroy efek/ancestor membuang state. Sprite prosedural
+  lokal, tanpa fetch aset cloud. Datamodel Luau
+  Instance.new/Clone + dirty preset, exporter allowlist
+  authored, Studio create, save-back default round-trip
+  (alias Sparkles Color dinormalisasi ke SparkleColor
+  sebelum tulis proyek/diff/banding; dual konflik
+  SparkleColor menang).
+  Bukti: 10 tes fire-smoke-sparkles (fixture deterministik,
+  cap tier, properti dirty, lifecycle/dispose, end-to-end
+  Luau) + 2 tes regresi save-back alias (legacy-only/dual
+  konflik dibuka lagi Lune warna kanonis), exporter Lune
+  kasus G diperluas, save-back Rojo+Lune fixture preset,
+  proof:fire-smoke-sparkles 6/6 assertion piksel (Fire
+  oranye 3086→0, Smoke abu 491→0, Sparkles cyan 123→0 pada
+  authored Enabled=false muat terpisah, bukan live-disable
+  decay — decay live = tes unit dirty; capture alive=80
+  simTime 1,5; benchmark SwiftShader median 1,9 FPS, bukan
+  GPU asli; proof working-tree symlink node_modules =
+  build-working-tree-unverified). Batasan: preset
+  aproksimasi bukan paritas piksel Roblox, baca-alias
+  paritas Studio PC belum
+  diverifikasi. Full suite 50 file/1037 tes PASS, build
+  produksi PASS (hitungan terpisah dari proof 6/6).
+
 - Input ContextAction/UserInput lokal (slice18, ADR-0055):
   ContextActionService BindAction/BindActionAtPriority/
   Unbind/UnbindAll/GetBoundActionInfo/GetAllBoundActionInfo/
