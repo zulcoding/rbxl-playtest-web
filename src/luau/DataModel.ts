@@ -343,6 +343,64 @@ export interface ConstraintDirtyProps {
   torque?: [number, number, number];
 }
 
+/** Spesifikasi mover runtime (ADR-0057): BodyVelocity/
+ * BodyForce/BodyGyro/BodyPosition (legacy BodyMover, tanpa
+ * Enabled, frame dunia, parent BasePart) + AlignPosition/
+ * AlignOrientation/LinearVelocity/AngularVelocity (Constraint
+ * modern, Attachment0/1). Snapshot datar; host merge
+ * per-property dari `changed`. Field Ref absen + `changed`
+ * memuat key berarti di-set nil. Cap inf Roblox (MaxVelocity/
+ * MaxAngularVelocity) disimpan 1e12. */
+export interface MoverDirtyProps {
+  enabled?: boolean;
+  visible?: boolean;
+  attachment0Id?: string;
+  attachment1Id?: string;
+  /** BodyVelocity.Velocity / target kecepatan dunia. */
+  velocity?: [number, number, number];
+  /** BodyForce.Force. */
+  force?: [number, number, number];
+  /** BodyPosition.Position / AlignPosition.Position. */
+  position?: [number, number, number];
+  /** BodyGyro.CFrame / AlignOrientation.CFrame. */
+  cframe?: { position: [number, number, number]; rotation: number[] };
+  /** Vector3 legacy (BodyVelocity/BodyPosition) atau scalar
+   * modern (AlignPosition/LinearVelocity); dibedakan kelas. */
+  maxForce?: [number, number, number] | number;
+  /** Vector3 legacy BodyGyro atau scalar modern
+   * (AlignOrientation/AngularVelocity). */
+  maxTorque?: [number, number, number] | number;
+  /** Gain legacy BodyVelocity/BodyGyro/BodyPosition. */
+  p?: number;
+  d?: number;
+  /** Enum.PositionAlignmentMode/OrientationAlignmentMode. */
+  mode?: string;
+  maxVelocity?: number;
+  maxAngularVelocity?: number;
+  responsiveness?: number;
+  rigidityEnabled?: boolean;
+  reactionForceEnabled?: boolean;
+  reactionTorqueEnabled?: boolean;
+  applyAtCenterOfMass?: boolean;
+  primaryAxisOnly?: boolean;
+  /** Enum.AlignType. */
+  alignType?: string;
+  /** LinearVelocity. */
+  vectorVelocity?: [number, number, number];
+  planeVelocity?: [number, number];
+  lineVelocity?: number;
+  velocityConstraintMode?: string;
+  forceLimitsEnabled?: boolean;
+  forceLimitMode?: string;
+  lineDirection?: [number, number, number];
+  primaryTangentAxis?: [number, number, number];
+  secondaryTangentAxis?: [number, number, number];
+  /** Enum.ActuatorRelativeTo (Linear/AngularVelocity). */
+  relativeTo?: string;
+  /** AngularVelocity.AngularVelocity. */
+  angularVelocity?: [number, number, number];
+}
+
 /** Properti fisika BasePart/Workspace runtime (ADR-0053). */
 export interface PhysicsDirtyProps {
   anchored?: boolean;
@@ -463,6 +521,8 @@ export interface DirtyEntry {
     Animation?: AnimationDirtyProps;
     /** Constraint runtime (ADR-0053). */
     Constraint?: ConstraintDirtyProps;
+    /** Mover runtime (ADR-0057). */
+    Mover?: MoverDirtyProps;
     /** Fisika BasePart/Workspace runtime (ADR-0053). */
     Physics?: PhysicsDirtyProps;
     ShirtTemplate?: string;

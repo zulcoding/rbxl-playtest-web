@@ -200,6 +200,23 @@ wajib ada di body PR.
 
 ## Lanjutan fidelitas
 
+### Slice20 — Mover lokal (ADR-0057)
+
+- **Mover**: BodyVelocity/BodyForce/BodyGyro/BodyPosition
+  (legacy BodyMover, parent BasePart, P/D per sumbu) +
+  AlignPosition/AlignOrientation/LinearVelocity/
+  AngularVelocity (Constraint modern, servo impuls
+  Responsiveness/MaxVelocity/MaxForce, reaction) masuk
+  solver deterministik ADR-0053 yang sama — accounting/
+  warning/cap 1024, lifecycle reparent/destroy/anchored,
+  karakter ditolak.
+- **Bukti**: 14 tes `movers` termasuk end-to-end Luau,
+  exporter Lune kasus N, round-trip save-back Rojo+Lune,
+  dan `npm run proof:movers` 7/7 assertion dengan kontrol
+  modern Enabled=false + legacy gaya dinolkan (legacy
+  tanpa Enabled), screenshot diinspeksi visual.
+- **Belum diverifikasi**: paritas Studio PC dan FPS GPU asli.
+
 ### Slice19 — Fire/Smoke/Sparkles preset lokal (ADR-0056)
 
 - **Preset klasik**: Fire (Color/SecondaryColor dua lapis,

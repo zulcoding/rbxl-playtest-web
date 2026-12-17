@@ -1,0 +1,1153 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "MoversFixture",
+    "exportedAt": "1970-01-01T00:00:00Z",
+    "exporterVersion": "fixture-generator-1",
+    "sourceRbxl": "synthetic (tools/fixtures/make-movers-fixture.mjs)"
+  },
+  "instances": [
+    {
+      "id": "game",
+      "className": "DataModel",
+      "name": "DataModel",
+      "parentId": null
+    },
+    {
+      "id": "game/workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": "game",
+      "properties": {
+        "Gravity": 196.2,
+        "FallenPartsDestroyHeight": -500
+      }
+    },
+    {
+      "id": "game/lighting",
+      "className": "Lighting",
+      "name": "Lighting",
+      "parentId": "game",
+      "properties": {
+        "ClockTime": 12,
+        "Brightness": 2,
+        "Ambient": {
+          "$type": "Color3",
+          "value": [
+            0.35,
+            0.35,
+            0.38
+          ]
+        },
+        "OutdoorAmbient": {
+          "$type": "Color3",
+          "value": [
+            0.35,
+            0.35,
+            0.38
+          ]
+        },
+        "EnvironmentDiffuseScale": 0,
+        "EnvironmentSpecularScale": 0,
+        "GlobalShadows": false
+      }
+    },
+    {
+      "id": "game/sss",
+      "className": "ServerScriptService",
+      "name": "ServerScriptService",
+      "parentId": "game"
+    },
+    {
+      "id": "game/workspace/floor",
+      "className": "Part",
+      "name": "Lantai",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              -0.4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            72,
+            0.8,
+            26
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.10196078431372549,
+            0.10980392156862745,
+            0.14901960784313725
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/back",
+      "className": "Part",
+      "name": "Dinding Belakang",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              7,
+              -8
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            72,
+            14,
+            0.6
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.0784313725490196,
+            0.09019607843137255,
+            0.12941176470588237
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/spawn",
+      "className": "SpawnLocation",
+      "name": "SpawnLocation",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0.5,
+              9
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            1,
+            6
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.35294117647058826,
+            0.39215686274509803
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/bv-part",
+      "className": "Part",
+      "name": "BodyVelocityPart",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -28,
+              3,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.5490196078431373,
+            0
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/bv-part/mover",
+      "className": "BodyVelocity",
+      "name": "BodyVelocityUp",
+      "parentId": "game/workspace/bv-part",
+      "properties": {
+        "Velocity": {
+          "$type": "Vector3",
+          "value": [
+            0,
+            6,
+            0
+          ]
+        },
+        "MaxForce": {
+          "$type": "Vector3",
+          "value": [
+            4000,
+            4000,
+            4000
+          ]
+        },
+        "P": 1250
+      }
+    },
+    {
+      "id": "game/workspace/bf-part",
+      "className": "Part",
+      "name": "BodyForcePart",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -21,
+              3,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.803921568627451,
+            0.18823529411764706
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/bf-part/mover",
+      "className": "BodyForce",
+      "name": "BodyForceLift",
+      "parentId": "game/workspace/bf-part",
+      "properties": {
+        "Force": {
+          "$type": "Vector3",
+          "value": [
+            60,
+            1150,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/workspace/bg-part",
+      "className": "Part",
+      "name": "BodyGyroPart",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -14,
+              8,
+              0
+            ],
+            "rotation": [
+              0.5000000000000001,
+              -0.8660254037844386,
+              0,
+              0.8660254037844386,
+              0.5000000000000001,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4,
+            1,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.8235294117647058,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/bg-part/mover",
+      "className": "BodyGyro",
+      "name": "BodyGyroLevel",
+      "parentId": "game/workspace/bg-part",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "MaxTorque": {
+          "$type": "Vector3",
+          "value": [
+            400000,
+            400000,
+            400000
+          ]
+        },
+        "P": 3000,
+        "D": 500
+      }
+    },
+    {
+      "id": "game/workspace/bp-part",
+      "className": "Part",
+      "name": "BodyPositionPart",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -7,
+              3,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.7843137254901961,
+            0.5490196078431373
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/bp-part/mover",
+      "className": "BodyPosition",
+      "name": "BodyPositionHover",
+      "parentId": "game/workspace/bp-part",
+      "properties": {
+        "Position": {
+          "$type": "Vector3",
+          "value": [
+            -7,
+            8,
+            0
+          ]
+        },
+        "MaxForce": {
+          "$type": "Vector3",
+          "value": [
+            4000,
+            4000,
+            4000
+          ]
+        },
+        "P": 10000,
+        "D": 1250
+      }
+    },
+    {
+      "id": "game/workspace/ap-part",
+      "className": "Part",
+      "name": "AlignPositionPart",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              3,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.35294117647058826,
+            0.35294117647058826
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/ap-part/att",
+      "className": "Attachment",
+      "name": "AlignPositionAtt",
+      "parentId": "game/workspace/ap-part",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/align-position",
+      "className": "AlignPosition",
+      "name": "AlignPositionHover",
+      "parentId": "game/workspace",
+      "properties": {
+        "Enabled": true,
+        "Visible": false,
+        "Attachment0": {
+          "$type": "Ref",
+          "value": "game/workspace/ap-part/att"
+        },
+        "Attachment1": {
+          "$type": "Ref",
+          "value": null
+        },
+        "Mode": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PositionAlignmentMode",
+            "name": "OneAttachment"
+          }
+        },
+        "Position": {
+          "$type": "Vector3",
+          "value": [
+            0,
+            8,
+            0
+          ]
+        },
+        "MaxForce": 10000,
+        "MaxVelocity": 6,
+        "Responsiveness": 10,
+        "RigidityEnabled": false,
+        "ReactionForceEnabled": false,
+        "ApplyAtCenterOfMass": false
+      }
+    },
+    {
+      "id": "game/workspace/ao-part",
+      "className": "Part",
+      "name": "AlignOrientationPart",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              7,
+              8,
+              0
+            ],
+            "rotation": [
+              0.5000000000000001,
+              -0.8660254037844386,
+              0,
+              0.8660254037844386,
+              0.5000000000000001,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4,
+            1,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.7058823529411765,
+            0.47058823529411764,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/ao-part/att",
+      "className": "Attachment",
+      "name": "AlignOrientationAtt",
+      "parentId": "game/workspace/ao-part",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/align-orientation",
+      "className": "AlignOrientation",
+      "name": "AlignOrientationLevel",
+      "parentId": "game/workspace",
+      "properties": {
+        "Enabled": true,
+        "Visible": false,
+        "Attachment0": {
+          "$type": "Ref",
+          "value": "game/workspace/ao-part/att"
+        },
+        "Attachment1": {
+          "$type": "Ref",
+          "value": null
+        },
+        "Mode": {
+          "$type": "Enum",
+          "value": {
+            "enum": "OrientationAlignmentMode",
+            "name": "OneAttachment"
+          }
+        },
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "MaxTorque": 10000,
+        "Responsiveness": 10,
+        "RigidityEnabled": false,
+        "ReactionTorqueEnabled": false,
+        "PrimaryAxisOnly": false,
+        "AlignType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "AlignType",
+            "name": "AllAxes"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/lv-part",
+      "className": "Part",
+      "name": "LinearVelocityPart",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              14,
+              3,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.3137254901960784,
+            0.8627450980392157,
+            0.47058823529411764
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/lv-part/att",
+      "className": "Attachment",
+      "name": "LinearVelocityAtt",
+      "parentId": "game/workspace/lv-part",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/linear-velocity",
+      "className": "LinearVelocity",
+      "name": "LinearVelocityUp",
+      "parentId": "game/workspace",
+      "properties": {
+        "Enabled": true,
+        "Visible": false,
+        "Attachment0": {
+          "$type": "Ref",
+          "value": "game/workspace/lv-part/att"
+        },
+        "Attachment1": {
+          "$type": "Ref",
+          "value": null
+        },
+        "VectorVelocity": {
+          "$type": "Vector3",
+          "value": [
+            0,
+            5,
+            0
+          ]
+        },
+        "PlaneVelocity": {
+          "$type": "Vector2",
+          "value": [
+            0,
+            0
+          ]
+        },
+        "LineVelocity": 0,
+        "VelocityConstraintMode": {
+          "$type": "Enum",
+          "value": {
+            "enum": "VelocityConstraintMode",
+            "name": "Vector"
+          }
+        },
+        "MaxForce": 10000,
+        "ForceLimitsEnabled": true,
+        "ForceLimitMode": {
+          "$type": "Enum",
+          "value": {
+            "enum": "ForceLimitMode",
+            "name": "Magnitude"
+          }
+        },
+        "RelativeTo": {
+          "$type": "Enum",
+          "value": {
+            "enum": "ActuatorRelativeTo",
+            "name": "World"
+          }
+        },
+        "LineDirection": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            0,
+            0
+          ]
+        },
+        "PrimaryTangentAxis": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            0,
+            0
+          ]
+        },
+        "SecondaryTangentAxis": {
+          "$type": "Vector3",
+          "value": [
+            0,
+            1,
+            0
+          ]
+        },
+        "ReactionForceEnabled": true
+      }
+    },
+    {
+      "id": "game/workspace/av-part",
+      "className": "Part",
+      "name": "AngularVelocityPart",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              21,
+              8,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            3,
+            1.5,
+            1.5
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.8627450980392157,
+            0.3137254901960784
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/av-part/att",
+      "className": "Attachment",
+      "name": "AngularVelocityAtt",
+      "parentId": "game/workspace/av-part",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/angular-velocity",
+      "className": "AngularVelocity",
+      "name": "AngularVelocitySpin",
+      "parentId": "game/workspace",
+      "properties": {
+        "Enabled": true,
+        "Visible": false,
+        "Attachment0": {
+          "$type": "Ref",
+          "value": "game/workspace/av-part/att"
+        },
+        "Attachment1": {
+          "$type": "Ref",
+          "value": null
+        },
+        "AngularVelocity": {
+          "$type": "Vector3",
+          "value": [
+            0,
+            0,
+            3
+          ]
+        },
+        "MaxTorque": 10000,
+        "RelativeTo": {
+          "$type": "Enum",
+          "value": {
+            "enum": "ActuatorRelativeTo",
+            "name": "World"
+          }
+        },
+        "ReactionTorqueEnabled": false
+      }
+    },
+    {
+      "id": "game/workspace/free-fall",
+      "className": "Part",
+      "name": "FreeFall",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": false,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              28,
+              8,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.7843137254901961,
+            0.7843137254901961,
+            0.8235294117647058
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/sss/report",
+      "className": "Script",
+      "name": "ReportMovers",
+      "parentId": "game/sss"
+    }
+  ],
+  "scripts": [
+    {
+      "instanceId": "game/sss/report",
+      "runContext": "server",
+      "source": "\nlocal workspace = game:GetService(\"Workspace\")\nlocal align = workspace:WaitForChild(\"AlignPositionHover\")\nlocal linear = workspace:WaitForChild(\"LinearVelocityUp\")\nprint(\"movers-fixture\", align.ClassName, linear.ClassName)\n"
+    }
+  ],
+  "assets": [],
+  "warnings": []
+}

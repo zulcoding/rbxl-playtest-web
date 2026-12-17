@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type { BundleInstance, PlaytestBundle } from '../bundle/validateBundle';
-import type { ConstraintDirtyProps, DirtyEntry } from '../luau/DataModel';
+import type {
+  ConstraintDirtyProps, DirtyEntry, MoverDirtyProps,
+} from '../luau/DataModel';
 import {
   cframeToMatrix4, getBoolean, getCFrame, getEnumName, getNumber,
   getVector3,
@@ -32,6 +34,27 @@ import {
  * kecepatan, tanpa narrow-phase mesh/terrain, tanpa sleeping,
  * part karakter/NPC (Model ber-Humanoid / characterPart) tidak
  * masuk solver, CustomPhysicalProperties belum dimodelkan.
+ *
+ * Mover lokal (slice20, ADR-0057) masuk solver yang sama:
+ * BodyVelocity/BodyForce/BodyGyro/BodyPosition (legacy
+ * BodyMover: parent BasePart langsung, frame dunia, tanpa
+ * Enabled; gain P/D absolut gaya/torsi per sumbu, cap
+ * MaxForce/MaxTorque per komponen) + AlignPosition/
+ * AlignOrientation/LinearVelocity/AngularVelocity (Constraint
+ * modern Attachment0/1; servo impuls kecepatan: target Align
+ * = error * Responsiveness/2 di-cap MaxVelocity/
+ * MaxAngularVelocity, Linear/AngularVelocity target langsung,
+ * impuls di-cap MaxForce/MaxTorque * h, reaction opsional ke
+ * Attachment1). Gaya legacy ditambahkan pada fase gaya substep
+ * yang sama dengan spring/torque; impuls modern diterapkan
+ * sesudah gaya/gravitasi, sebelum integrasi posisi dan baris
+ * XPBD constraint/kontak — satu urutan deterministik, tanpa
+ * sag gravitasi buatan g*h pada servo modern.
+ * Stabilitas legacy: kekakuan efektif di-cap omega <= 90 rad/s
+ * (k <= m*8100, torsi <= I*8100) dan damping diperlakukan
+ * implisit (skala 1/(1+h*c/m)) supaya part ringan/Massless
+ * tidak meledak pada gain authored besar; cap kecepatan
+ * global solver (500 linear / 100 angular) tetap berlaku.
  */
 
 export const CONSTRAINT_CLASSES = new Set([
@@ -48,6 +71,16 @@ export const PHYSICS_BODY_CLASSES = new Set([
 
 export const MAX_DYNAMIC_BODIES = 512;
 export const MAX_ACTIVE_CONSTRAINTS = 1024;
+/** Mover lokal (ADR-0057): legacy BodyMover + Constraint modern. */
+export const MOVER_CLASSES = new Set([
+  'BodyVelocity', 'BodyForce', 'BodyGyro', 'BodyPosition',
+  'AlignPosition', 'AlignOrientation',
+  'LinearVelocity', 'AngularVelocity',
+]);
+export const LEGACY_MOVER_CLASSES = new Set([
+  'BodyVelocity', 'BodyForce', 'BodyGyro', 'BodyPosition',
+]);
+export const MAX_ACTIVE_MOVERS = 1024;
 /** Maju deterministik sekali saat capture/proof dibekukan. */
 export const PHYSICS_CAPTURE_ADVANCE_SECONDS = 1;
 const FIXED_DT = 1 / 60;
@@ -158,6 +191,79 @@ export const CONSTRAINT_PROP_FIELDS: Record<string, keyof ConstraintDirtyProps> 
   RelativeTo: 'relativeTo', Torque: 'torque',
 };
 
+/** Default mover terverifikasi Lune Instance.new (ADR-0057).
+ * Legacy BodyMover tidak punya Enabled/RelativeTo (frame dunia,
+ * parent BasePart). MaxVelocity/MaxAngularVelocity inf Roblox
+ * diwakili cap berhingga 1e12 (bundle JSON tanpa inf). */
+export const MOVER_DEFAULTS: Record<string, MoverDirtyProps> = {
+  BodyVelocity: {
+    velocity: [0, 2, 0], maxForce: [4000, 4000, 4000], p: 1250,
+  },
+  BodyForce: { force: [0, 1, 0] },
+  BodyGyro: {
+    cframe: { position: [0, 0, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+    maxTorque: [400000, 0, 400000], p: 3000, d: 500,
+  },
+  BodyPosition: {
+    position: [0, 50, 0], maxForce: [4000, 4000, 4000],
+    p: 10000, d: 1250,
+  },
+  AlignPosition: {
+    enabled: true, visible: false, mode: 'TwoAttachment',
+    position: [0, 0, 0], maxForce: 10000, maxVelocity: 1e12,
+    responsiveness: 10, rigidityEnabled: false,
+    reactionForceEnabled: false, applyAtCenterOfMass: false,
+  },
+  AlignOrientation: {
+    enabled: true, visible: false, mode: 'TwoAttachment',
+    cframe: { position: [0, 0, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+    maxTorque: 10000, maxAngularVelocity: 1e12,
+    responsiveness: 10, rigidityEnabled: false,
+    reactionTorqueEnabled: false, primaryAxisOnly: false,
+    alignType: 'AllAxes',
+  },
+  LinearVelocity: {
+    enabled: true, visible: false,
+    vectorVelocity: [0, 0, 0], planeVelocity: [0, 0],
+    lineVelocity: 0, velocityConstraintMode: 'Vector',
+    maxForce: 1000, forceLimitsEnabled: true,
+    forceLimitMode: 'Magnitude', relativeTo: 'World',
+    lineDirection: [1, 0, 0], primaryTangentAxis: [1, 0, 0],
+    secondaryTangentAxis: [0, 1, 0], reactionForceEnabled: true,
+  },
+  AngularVelocity: {
+    enabled: true, visible: false,
+    angularVelocity: [0, 0, 0], maxTorque: 0,
+    relativeTo: 'World', reactionTorqueEnabled: false,
+  },
+};
+
+/** Peta nama properti Luau mover -> field dirty host. */
+export const MOVER_PROP_FIELDS: Record<string, keyof MoverDirtyProps> = {
+  Enabled: 'enabled', Visible: 'visible',
+  Attachment0: 'attachment0Id', Attachment1: 'attachment1Id',
+  Velocity: 'velocity', Force: 'force', Position: 'position',
+  CFrame: 'cframe', MaxForce: 'maxForce', MaxTorque: 'maxTorque',
+  P: 'p', D: 'd', Mode: 'mode',
+  MaxVelocity: 'maxVelocity',
+  MaxAngularVelocity: 'maxAngularVelocity',
+  Responsiveness: 'responsiveness',
+  RigidityEnabled: 'rigidityEnabled',
+  ReactionForceEnabled: 'reactionForceEnabled',
+  ReactionTorqueEnabled: 'reactionTorqueEnabled',
+  ApplyAtCenterOfMass: 'applyAtCenterOfMass',
+  PrimaryAxisOnly: 'primaryAxisOnly', AlignType: 'alignType',
+  VectorVelocity: 'vectorVelocity',
+  PlaneVelocity: 'planeVelocity', LineVelocity: 'lineVelocity',
+  VelocityConstraintMode: 'velocityConstraintMode',
+  ForceLimitsEnabled: 'forceLimitsEnabled',
+  ForceLimitMode: 'forceLimitMode',
+  LineDirection: 'lineDirection',
+  PrimaryTangentAxis: 'primaryTangentAxis',
+  SecondaryTangentAxis: 'secondaryTangentAxis',
+  RelativeTo: 'relativeTo', AngularVelocity: 'angularVelocity',
+};
+
 interface Body {
   id: string;
   className: string;
@@ -210,6 +316,18 @@ interface ConstraintState {
   impulseAngular: number;
 }
 
+interface MoverState {
+  id: string;
+  className: string;
+  name: string;
+  props: MoverDirtyProps;
+  active: boolean;
+  warning: string | null;
+  /** Gaya/torsi terakhir yang diterapkan solver (stats/proof). */
+  lastForce: THREE.Vector3;
+  lastTorque: THREE.Vector3;
+}
+
 export interface PhysicsSyncBody {
   id: string;
   /** Absen pada entry metadata-saja (pose-independent, Dot
@@ -260,6 +378,16 @@ export interface PhysicsStats {
     id: string; name: string; className: string; active: boolean;
     warning: string | null; currentAngle: number;
     currentPosition: number; currentLength: number;
+  }[];
+  /** Mover lokal (ADR-0057). */
+  movers: number;
+  activeMovers: number;
+  invalidMovers: number;
+  moverList: {
+    id: string; name: string; className: string; active: boolean;
+    warning: string | null;
+    force: [number, number, number];
+    torque: [number, number, number];
   }[];
 }
 
@@ -347,12 +475,130 @@ function sanitizeProps(props: ConstraintDirtyProps): void {
   }
 }
 
+function moverPropsFromInstance(inst: BundleInstance): MoverDirtyProps {
+  const defaults = MOVER_DEFAULTS[inst.className] ?? {};
+  const props: MoverDirtyProps = structuredClone(defaults);
+  for (const [name, field] of Object.entries(MOVER_PROP_FIELDS)) {
+    if (!(field in defaults) && name !== 'Attachment0'
+      && name !== 'Attachment1') continue;
+    const target = props as Record<string, unknown>;
+    if (name === 'Attachment0' || name === 'Attachment1') {
+      const id = refId(inst, name);
+      if (id) target[field] = id;
+    } else if (name === 'CFrame') {
+      const cf = getCFrame(inst, 'CFrame');
+      if (cf) props.cframe = cf;
+    } else if (name === 'PlaneVelocity') {
+      const raw = inst.properties?.PlaneVelocity as
+        { $type?: unknown; value?: unknown } | undefined;
+      if (raw?.$type === 'Vector2' && Array.isArray(raw.value)
+        && raw.value.length === 2
+        && raw.value.every((n) => typeof n === 'number'
+          && Number.isFinite(n))) {
+        props.planeVelocity = raw.value as [number, number];
+      }
+    } else if (Array.isArray(defaults[field])) {
+      const v = getVector3(inst, name);
+      if (v) target[field] = [v.x, v.y, v.z];
+    } else if (typeof defaults[field] === 'boolean') {
+      const v = getBoolean(inst, name);
+      if (v !== null) target[field] = v;
+    } else if (typeof defaults[field] === 'string') {
+      const v = getEnumName(inst, name);
+      if (v !== null) target[field] = v;
+    } else {
+      const v = getNumber(inst, name);
+      if (v !== null) target[field] = v;
+    }
+  }
+  return props;
+}
+
+/** Clamp authored mover ke rentang solver aman: nilai raksasa/
+ * non-finite tidak boleh membuat gaya/posisi non-finite.
+ * Cap inf sah (MaxVelocity dsb.) menjadi 1e12. */
+function sanitizeMoverProps(props: MoverDirtyProps): void {
+  for (const [key, value] of Object.entries(props)) {
+    if (typeof value === 'number' && !Number.isFinite(value)) {
+      (props as Record<string, unknown>)[key] =
+        value === Infinity ? 1e12 : value === -Infinity ? -1e12 : 0;
+    }
+  }
+  const vec = (value: [number, number, number] | undefined,
+    limit: number) => value?.map((n) =>
+    Number.isFinite(n) ? clamp(n, -limit, limit) : 0) as
+    [number, number, number] | undefined;
+  const assign = (
+    key: 'velocity' | 'vectorVelocity' | 'angularVelocity'
+      | 'force' | 'position' | 'lineDirection'
+      | 'primaryTangentAxis' | 'secondaryTangentAxis',
+    limit: number,
+  ) => {
+    const value = vec(props[key], limit);
+    if (value) props[key] = value;
+  };
+  assign('velocity', 500);
+  assign('vectorVelocity', 500);
+  assign('angularVelocity', 100);
+  assign('force', 1e9);
+  assign('position', 1e6);
+  assign('lineDirection', 1e6);
+  assign('primaryTangentAxis', 1e6);
+  assign('secondaryTangentAxis', 1e6);
+  if (Array.isArray(props.maxForce)) {
+    props.maxForce = vec(props.maxForce, 1e12)!;
+  } else if (typeof props.maxForce === 'number') {
+    props.maxForce = clamp(props.maxForce, -1e12, 1e12);
+  }
+  if (Array.isArray(props.maxTorque)) {
+    props.maxTorque = vec(props.maxTorque, 1e12)!;
+  } else if (typeof props.maxTorque === 'number') {
+    props.maxTorque = clamp(props.maxTorque, -1e12, 1e12);
+  }
+  if (props.planeVelocity) {
+    props.planeVelocity = props.planeVelocity.map((n) =>
+      Number.isFinite(n) ? clamp(n, -500, 500) : 0) as
+      [number, number];
+  }
+  if (props.lineVelocity !== undefined) {
+    props.lineVelocity = clamp(props.lineVelocity, -500, 500);
+  }
+  if (props.p !== undefined) props.p = clamp(props.p, -1e9, 1e9);
+  if (props.d !== undefined) props.d = clamp(props.d, -1e9, 1e9);
+  if (props.responsiveness !== undefined) {
+    props.responsiveness = clamp(props.responsiveness, 0, 1000);
+  }
+  if (props.maxVelocity !== undefined) {
+    props.maxVelocity = clamp(props.maxVelocity, 0, 1e12);
+  }
+  if (props.maxAngularVelocity !== undefined) {
+    props.maxAngularVelocity = clamp(
+      props.maxAngularVelocity, 0, 1e12);
+  }
+  if (props.cframe) {
+    const rotation = props.cframe.rotation;
+    if (!Array.isArray(rotation) || rotation.length !== 9
+      || !rotation.every(Number.isFinite)) {
+      props.cframe = {
+        position: [0, 0, 0],
+        rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+      };
+    } else {
+      props.cframe = {
+        position: vec(props.cframe.position, 1e6) ?? [0, 0, 0],
+        rotation: rotation.map((n) => clamp(n, -2, 2)),
+      };
+    }
+  }
+}
+
 export class ConstraintPhysics {
   private readonly parents = new Map<string, string | null>();
   private readonly classById = new Map<string, string>();
   private readonly bodies = new Map<string, Body>();
   private readonly attachments = new Map<string, AttachmentState>();
   private readonly constraints = new Map<string, ConstraintState>();
+  private readonly movers = new Map<string, MoverState>();
   /** Model id yang punya anak Humanoid (rig karakter/NPC). */
   private readonly humanoidParents = new Set<string>();
   private readonly humanoidParentOf = new Map<string, string | null>();
@@ -415,10 +661,20 @@ export class ConstraintPhysics {
           impactLinear: 0, impactAngular: 0,
           impulseLinear: 0, impulseAngular: 0,
         });
+      } else if (MOVER_CLASSES.has(inst.className)) {
+        const props = moverPropsFromInstance(inst);
+        sanitizeMoverProps(props);
+        this.movers.set(inst.id, {
+          id: inst.id, className: inst.className, name: inst.name,
+          props, active: false, warning: null,
+          lastForce: new THREE.Vector3(),
+          lastTorque: new THREE.Vector3(),
+        });
       }
     }
     this.refresh();
     for (const state of this.constraints.values()) this.account(state);
+    for (const state of this.movers.values()) this.accountMover(state);
     this.measureAll();
     // Publikasi awal Mass/AssemblyRootPart/Current* ke Luau
     // termasuk body anchored yang tidak pernah bergerak.
@@ -479,6 +735,15 @@ export class ConstraintPhysics {
   }
 
   private account(state: ConstraintState): void {
+    const warning = state.active ? null : state.warning;
+    if (this.accounted.has(state.id)
+      && this.accounted.get(state.id) === warning) return;
+    this.accounted.set(state.id, warning);
+    this.options.onAccount?.(state.id, state.className,
+      'nonRendered', warning);
+  }
+
+  private accountMover(state: MoverState): void {
     const warning = state.active ? null : state.warning;
     if (this.accounted.has(state.id)
       && this.accounted.get(state.id) === warning) return;
@@ -689,6 +954,105 @@ export class ConstraintPhysics {
         }
       }
     }
+    // Mover (ADR-0057): validitas target + cap aktif.
+    let activeMovers = 0;
+    for (const state of this.movers.values()) {
+      let warning: string | null = null;
+      if (!LEGACY_MOVER_CLASSES.has(state.className)
+        && state.props.enabled === false) {
+        warning = 'mover-disabled';
+      } else if (!this.inWorkspace(state.id)) {
+        warning = 'mover-outside-workspace';
+      } else {
+        const target = this.moverTarget(state);
+        if (!target) {
+          warning = LEGACY_MOVER_CLASSES.has(state.className)
+            ? 'mover-invalid-parent' : 'mover-invalid-endpoint';
+        } else if (this.isCharacterBody(target.body)
+          || (target.other && this.isCharacterBody(target.other)
+            && this.moverReaction(state))) {
+          warning = 'mover-character-endpoint';
+        } else if (!this.inWorkspace(target.body.id)
+          || (target.other && !this.inWorkspace(target.other.id)
+            && this.moverNeedsOther(state))) {
+          warning = 'mover-endpoint-outside-workspace';
+        } else if (target.body.fallen
+          || (target.other?.fallen && this.moverNeedsOther(state))) {
+          warning = 'mover-endpoint-fallen';
+        } else if (target.body.capped
+          || (target.other?.capped && this.moverReaction(state))) {
+          warning = 'mover-cap';
+        } else if (activeMovers >= MAX_ACTIVE_MOVERS) {
+          warning = 'mover-cap';
+        }
+      }
+      state.warning = warning;
+      state.active = warning === null;
+      if (state.active) activeMovers++;
+      else {
+        state.lastForce.set(0, 0, 0);
+        state.lastTorque.set(0, 0, 0);
+      }
+    }
+  }
+
+  /** Reaction ke Attachment1 benar-benar diterapkan? */
+  private moverReaction(state: MoverState): boolean {
+    if (state.className === 'AlignPosition'
+      || state.className === 'LinearVelocity') {
+      return state.props.reactionForceEnabled === true;
+    }
+    if (state.className === 'AlignOrientation'
+      || state.className === 'AngularVelocity') {
+      return state.props.reactionTorqueEnabled === true;
+    }
+    return false;
+  }
+
+  /** Attachment1 wajib ter-resolve untuk mode/frame ini? */
+  private moverNeedsOther(state: MoverState): boolean {
+    if (state.className === 'AlignPosition'
+      || state.className === 'AlignOrientation') {
+      return state.props.mode !== 'OneAttachment';
+    }
+    if (state.className === 'LinearVelocity'
+      || state.className === 'AngularVelocity') {
+      return state.props.relativeTo === 'Attachment1';
+    }
+    return false;
+  }
+
+  /** Target mover: body utama + titik/frame Attachment0,
+   * body Attachment1 (bila ter-resolve). Legacy: parent harus
+   * BasePart langsung (semantik BodyMover Roblox). */
+  private moverTarget(state: MoverState): {
+    body: Body;
+    point: THREE.Vector3;
+    quaternion: THREE.Quaternion;
+    other: Body | null;
+    otherPoint: THREE.Vector3 | null;
+    otherQuaternion: THREE.Quaternion | null;
+  } | null {
+    if (LEGACY_MOVER_CLASSES.has(state.className)) {
+      const parentId = this.parents.get(state.id);
+      const body = parentId ? this.bodies.get(parentId) : undefined;
+      if (!body) return null;
+      return {
+        body, point: body.position.clone(),
+        quaternion: body.quaternion.clone(),
+        other: null, otherPoint: null, otherQuaternion: null,
+      };
+    }
+    const a = this.attachmentWorld(state.props.attachment0Id);
+    if (!a) return null;
+    const b = this.attachmentWorld(state.props.attachment1Id);
+    if (this.moverNeedsOther(state) && !b) return null;
+    return {
+      body: a.body, point: a.position, quaternion: a.quaternion,
+      other: b?.body ?? null,
+      otherPoint: b?.position ?? null,
+      otherQuaternion: b?.quaternion ?? null,
+    };
   }
 
   /** Capture relatif weld/prismatic saat binding aktif. */
@@ -730,6 +1094,12 @@ export class ConstraintPhysics {
         this.constraints.delete(id);
         this.accounted.delete(id);
         this.options.onAccount?.(id, state.className, null, null);
+      }
+      const mover = this.movers.get(id);
+      if (mover) {
+        this.movers.delete(id);
+        this.accounted.delete(id);
+        this.options.onAccount?.(id, mover.className, null, null);
       }
       const humanoidParent = this.humanoidParentOf.get(id);
       if (humanoidParent !== undefined) {
@@ -955,6 +1325,38 @@ export class ConstraintPhysics {
         sanitizeProps(state.props);
         continue;
       }
+      if (MOVER_CLASSES.has(entry.className)) {
+        let state = this.movers.get(entry.id);
+        if (!state) {
+          state = {
+            id: entry.id, className: entry.className, name: entry.name,
+            props: structuredClone(
+              MOVER_DEFAULTS[entry.className] ?? {}),
+            active: false, warning: null,
+            lastForce: new THREE.Vector3(),
+            lastTorque: new THREE.Vector3(),
+          };
+          this.movers.set(entry.id, state);
+        }
+        state.name = entry.name;
+        const incoming = entry.props.Mover ?? {};
+        for (const [name, field] of Object.entries(
+          MOVER_PROP_FIELDS)) {
+          if (!applies(name) && !isNew) continue;
+          const value = incoming[field];
+          if (value === undefined) {
+            if (field === 'attachment0Id'
+              || field === 'attachment1Id') {
+              delete state.props[field];
+            }
+            continue;
+          }
+          (state.props as Record<string, unknown>)[field] =
+            structuredClone(value);
+        }
+        sanitizeMoverProps(state.props);
+        continue;
+      }
     }
     this.refresh();
     for (const pending of pendingVelocity) {
@@ -964,6 +1366,7 @@ export class ConstraintPhysics {
       }
     }
     for (const state of this.constraints.values()) this.account(state);
+    for (const state of this.movers.values()) this.accountMover(state);
     this.measureAll();
     for (const id of teleported) {
       const body = this.bodies.get(id);
@@ -1089,7 +1492,8 @@ export class ConstraintPhysics {
       return;
     }
     const ready = [...this.bodies.values()].some((b) => b.dynamic)
-      || [...this.constraints.values()].some((c) => c.active);
+      || [...this.constraints.values()].some((c) => c.active)
+      || [...this.movers.values()].some((m) => m.active);
     if (!ready) return;
     this.captureAdvanced = true;
     for (let i = 0; i < PHYSICS_CAPTURE_ADVANCE_SECONDS / FIXED_DT; i++) {
@@ -1205,7 +1609,9 @@ export class ConstraintPhysics {
       bodyList: bodies
         .filter((b) => b.dynamic || b.fallen
           || constraints.some((c) => c.active
-            && (c.props.part0Id === b.id || c.props.part1Id === b.id)))
+            && (c.props.part0Id === b.id || c.props.part1Id === b.id))
+          || [...this.movers.values()].some((m) => m.active
+            && this.moverTarget(m)?.body === b))
         .map((b) => ({
           id: b.id, name: b.name, className: b.className,
           position: vec3Out(b.position),
@@ -1222,6 +1628,18 @@ export class ConstraintPhysics {
         currentPosition: round6(c.currentPosition),
         currentLength: round6(c.currentLength),
       })),
+      movers: this.movers.size,
+      activeMovers: [...this.movers.values()]
+        .filter((m) => m.active).length,
+      invalidMovers: [...this.movers.values()]
+        .filter((m) => !m.active
+          && m.warning !== 'mover-disabled').length,
+      moverList: [...this.movers.values()].map((m) => ({
+        id: m.id, name: m.name, className: m.className,
+        active: m.active, warning: m.warning,
+        force: vec3Out(m.lastForce),
+        torque: vec3Out(m.lastTorque),
+      })),
     };
   }
 
@@ -1230,6 +1648,7 @@ export class ConstraintPhysics {
     this.bodies.clear();
     this.attachments.clear();
     this.constraints.clear();
+    this.movers.clear();
     this.syncBodies.clear();
     this.syncMetadata.clear();
     this.publishedMetadata.clear();
@@ -1384,6 +1803,9 @@ export class ConstraintPhysics {
         for (const state of this.constraints.values()) {
           this.account(state);
         }
+        for (const state of this.movers.values()) {
+          this.accountMover(state);
+        }
       }
     }
   }
@@ -1409,10 +1831,13 @@ export class ConstraintPhysics {
 
   private substep(h: number): void {
     const dynamic = [...this.bodies.values()].filter((b) => b.dynamic);
-    // Gaya: gravitasi + spring + torque.
+    // Gaya: gravitasi + spring + torque + mover (ADR-0057).
     for (const body of dynamic) {
       body.force.set(0, -this.gravity * this.massOf(body), 0);
       body.torqueAccum.set(0, 0, 0);
+    }
+    for (const state of this.movers.values()) {
+      if (state.active) this.applyMoverForce(state, h);
     }
     for (const state of this.constraints.values()) {
       if (!state.active) continue;
@@ -1435,6 +1860,15 @@ export class ConstraintPhysics {
           .multiplyScalar(h));
       body.velocity.clampLength(0, 500);
       body.angularVelocity.clampLength(0, 100);
+    }
+    // Servo kecepatan mover modern = impuls sesudah gaya/
+    // gravitasi, sebelum integrasi posisi (cap MaxForce*h):
+    // kecepatan gerak substep ini = target servo, tanpa sag
+    // gravitasi buatan g*h (ADR-0057).
+    for (const state of this.movers.values()) {
+      if (state.active) this.applyMoverVelocity(state, h);
+    }
+    for (const body of dynamic) {
       body.position.addScaledVector(body.velocity, h);
       this.rotateBody(body,
         body.angularVelocity.clone().multiplyScalar(h));
@@ -1531,6 +1965,341 @@ export class ConstraintPhysics {
       world = local.applyQuaternion(ends.b.quaternion);
     }
     body.torqueAccum.add(world);
+  }
+
+  private inertiaDiag(body: Body): THREE.Vector3 {
+    const m = this.massOf(body);
+    const { x, y, z } = body.size;
+    return new THREE.Vector3(
+      Math.max(m / 12 * (y * y + z * z), 1e-6),
+      Math.max(m / 12 * (x * x + z * z), 1e-6),
+      Math.max(m / 12 * (x * x + y * y), 1e-6));
+  }
+
+  /** Torsi dunia untuk percepatan sudut dunia (I * alpha). */
+  private applyInertia(
+    body: Body, alpha: THREE.Vector3,
+  ): THREE.Vector3 {
+    const diag = this.inertiaDiag(body);
+    const local = alpha.clone()
+      .applyQuaternion(body.quaternion.clone().invert());
+    local.set(local.x * diag.x, local.y * diag.y,
+      local.z * diag.z);
+    return local.applyQuaternion(body.quaternion);
+  }
+
+  private cframeQuaternion(
+    cf: { position: [number, number, number]; rotation: number[] }
+      | undefined,
+  ): THREE.Quaternion {
+    if (!cf) return new THREE.Quaternion();
+    const quaternion = new THREE.Quaternion();
+    cframeToMatrix4(cf).decompose(
+      new THREE.Vector3(), quaternion, new THREE.Vector3());
+    return quaternion.normalize();
+  }
+
+  /** Gaya mover satu substep (ADR-0057). Semua servo dibatasi
+   * cap authored + cap stabilitas; target anchored/capped/
+   * karakter sudah disaring refresh (anchored = aktif tanpa
+   * gaya, seperti Roblox). */
+  private applyMoverForce(state: MoverState, h: number): void {
+    const target = this.moverTarget(state);
+    state.lastForce.set(0, 0, 0);
+    state.lastTorque.set(0, 0, 0);
+    if (!target || !target.body.dynamic) return;
+    const { body } = target;
+    const props = state.props;
+    const mass = this.massOf(body);
+    const vec = (value: [number, number, number] | undefined) =>
+      new THREE.Vector3(...(value ?? [0, 0, 0]));
+    const perAxis = (value: THREE.Vector3,
+      caps: [number, number, number] | number | undefined) => {
+      if (!Array.isArray(caps)) return value;
+      return new THREE.Vector3(
+        clamp(value.x, -Math.abs(caps[0]), Math.abs(caps[0])),
+        clamp(value.y, -Math.abs(caps[1]), Math.abs(caps[1])),
+        clamp(value.z, -Math.abs(caps[2]), Math.abs(caps[2])));
+    };
+    const applyForce = (force: THREE.Vector3,
+      point: THREE.Vector3 | null, reaction: boolean) => {
+      if (point) {
+        this.addForceAtPoint(body, force, point);
+        state.lastTorque.copy(
+          point.clone().sub(body.position).cross(force));
+      } else {
+        body.force.add(force);
+      }
+      state.lastForce.copy(force);
+      if (reaction && target.other && target.other !== body
+        && target.other.dynamic) {
+        const otherPoint = point && target.otherPoint
+          ? target.otherPoint : target.other.position;
+        this.addForceAtPoint(
+          target.other, force.clone().negate(), otherPoint);
+      }
+    };
+    const applyTorque = (torque: THREE.Vector3,
+      reaction: boolean) => {
+      body.torqueAccum.add(torque);
+      state.lastTorque.copy(torque);
+      if (reaction && target.other && target.other !== body
+        && target.other.dynamic) {
+        target.other.torqueAccum.sub(torque);
+      }
+    };
+
+    switch (state.className) {
+      case 'BodyForce': {
+        applyForce(vec(props.force), null, false);
+        return;
+      }
+      case 'BodyVelocity': {
+        const gain = Math.max(props.p ?? 0, 0);
+        // Damping implisit: gain raksasa mendekati set-velocity
+        // satu substep, tidak meledak; MaxForce per sumbu cap.
+        const force = perAxis(
+          vec(props.velocity).sub(body.velocity)
+            .multiplyScalar(gain / (1 + h * gain / mass)),
+          props.maxForce);
+        applyForce(force, null, false);
+        return;
+      }
+      case 'BodyPosition': {
+        const stiffness = Math.min(
+          Math.max(props.p ?? 0, 0), mass * 8100);
+        const damping = Math.max(props.d ?? 0, 0);
+        const force = perAxis(
+          vec(props.position).sub(body.position)
+            .multiplyScalar(stiffness)
+            .addScaledVector(body.velocity, -damping)
+            .divideScalar(1 + h * damping / mass),
+          props.maxForce);
+        applyForce(force, null, false);
+        return;
+      }
+      case 'BodyGyro': {
+        const diag = this.inertiaDiag(body);
+        const minInertia = Math.min(diag.x, diag.y, diag.z);
+        const stiffness = Math.min(
+          Math.max(props.p ?? 0, 0), minInertia * 8100);
+        const damping = Math.max(props.d ?? 0, 0);
+        const error = quaternionRotvec(
+          this.cframeQuaternion(props.cframe)
+            .multiply(body.quaternion.clone().invert()));
+        const torque = perAxis(
+          error.multiplyScalar(stiffness)
+            .addScaledVector(body.angularVelocity, -damping)
+            .divideScalar(1 + h * damping / minInertia),
+          props.maxTorque);
+        applyTorque(torque, false);
+        return;
+      }
+      case 'AlignPosition':
+      case 'AlignOrientation':
+      case 'LinearVelocity':
+      case 'AngularVelocity':
+        // Impuls tahap kecepatan: applyMoverVelocity.
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** Impuls servo mover modern tahap kecepatan (AlignPosition/
+   * AlignOrientation/LinearVelocity/AngularVelocity):
+   * J = m*(vTarget - v) di-cap MaxForce*h (Magnitude/PerAxis
+   * frame untuk LinearVelocity), torsi analog MaxTorque*h.
+   * Align: vTarget = error * Responsiveness/2 di-cap
+   * MaxVelocity (Rigidity = Responsiveness efektif 180 +
+   * cap gaya raksasa, aproksimasi rigid). lastForce/
+   * lastTorque dilaporkan sebagai J/h. */
+  private applyMoverVelocity(state: MoverState, h: number): void {
+    if (LEGACY_MOVER_CLASSES.has(state.className)) return;
+    const target = this.moverTarget(state);
+    state.lastForce.set(0, 0, 0);
+    state.lastTorque.set(0, 0, 0);
+    if (!target || !target.body.dynamic) return;
+    const { body } = target;
+    const props = state.props;
+    const vec = (value: [number, number, number] | undefined) =>
+      new THREE.Vector3(...(value ?? [0, 0, 0]));
+    if (state.className === 'AlignPosition') {
+      const one = props.mode === 'OneAttachment';
+      const targetPos = one
+        ? vec(props.position) : target.otherPoint!;
+      const error = targetPos.sub(target.point);
+      const omega = props.rigidityEnabled
+        ? 180 : clamp(props.responsiveness ?? 10, 0, 180);
+      if (omega <= 0) return;
+      const speedCap = props.rigidityEnabled
+        ? 500 : Math.max(props.maxVelocity ?? 1e12, 0);
+      const desired = error.multiplyScalar(omega / 2)
+        .clampLength(0, speedCap);
+      const otherVel = !one && target.other && target.otherPoint
+        ? this.pointVelocity(target.other, target.otherPoint)
+        : new THREE.Vector3();
+      const relVel = this.pointVelocity(body, target.point)
+        .sub(otherVel);
+      const cap = (props.rigidityEnabled ? 1e9 : Math.abs(
+        typeof props.maxForce === 'number'
+          ? props.maxForce : 10000)) * h;
+      const impulse = desired.sub(relVel)
+        .multiplyScalar(this.massOf(body)).clampLength(0, cap);
+      const point = props.applyAtCenterOfMass
+        ? body.position : target.point;
+      this.applyImpulse(body, impulse, point);
+      body.velocity.clampLength(0, 500);
+      body.angularVelocity.clampLength(0, 100);
+      state.lastForce.copy(impulse).divideScalar(h);
+      state.lastTorque.copy(point.clone().sub(body.position)
+        .cross(state.lastForce));
+      if (this.moverReaction(state) && target.other
+        && target.other !== body && target.other.dynamic
+        && target.otherPoint) {
+        this.applyImpulse(target.other, impulse.clone().negate(),
+          props.applyAtCenterOfMass
+            ? target.other.position : target.otherPoint);
+        target.other.velocity.clampLength(0, 500);
+        target.other.angularVelocity.clampLength(0, 100);
+      }
+      return;
+    }
+    if (state.className === 'AlignOrientation') {
+      const one = props.mode === 'OneAttachment';
+      const targetQ = one
+        ? this.cframeQuaternion(props.cframe)
+        : target.otherQuaternion!;
+      let error: THREE.Vector3;
+      if (props.primaryAxisOnly
+        || (props.alignType && props.alignType !== 'AllAxes')) {
+        const currentAxis = new THREE.Vector3(1, 0, 0)
+          .applyQuaternion(target.quaternion);
+        const targetAxis = new THREE.Vector3(1, 0, 0)
+          .applyQuaternion(targetQ);
+        error = currentAxis.cross(targetAxis);
+      } else {
+        error = quaternionRotvec(targetQ.clone()
+          .multiply(target.quaternion.clone().invert()));
+      }
+      const omega = props.rigidityEnabled
+        ? 180 : clamp(props.responsiveness ?? 10, 0, 180);
+      if (omega <= 0) return;
+      const speedCap = props.rigidityEnabled
+        ? 100 : Math.max(props.maxAngularVelocity ?? 1e12, 0);
+      const desired = error.multiplyScalar(omega / 2)
+        .clampLength(0, speedCap);
+      const relOmega = body.angularVelocity.clone().sub(
+        !one && target.other
+          ? target.other.angularVelocity : new THREE.Vector3());
+      const cap = (props.rigidityEnabled ? 1e9 : Math.abs(
+        typeof props.maxTorque === 'number'
+          ? props.maxTorque : 10000)) * h;
+      const impulse = this.applyInertia(body,
+        desired.sub(relOmega)).clampLength(0, cap);
+      body.angularVelocity.add(
+        this.applyInverseInertia(body, impulse))
+        .clampLength(0, 100);
+      state.lastTorque.copy(impulse).divideScalar(h);
+      if (this.moverReaction(state) && target.other
+        && target.other !== body && target.other.dynamic) {
+        target.other.angularVelocity.add(
+          this.applyInverseInertia(
+            target.other, impulse.clone().negate()))
+          .clampLength(0, 100);
+      }
+      return;
+    }
+    const frameQ = props.relativeTo === 'Attachment0'
+      ? target.quaternion
+      : props.relativeTo === 'Attachment1'
+        ? target.otherQuaternion! : new THREE.Quaternion();
+    if (state.className === 'AngularVelocity') {
+      const desired = vec(props.angularVelocity)
+        .applyQuaternion(frameQ);
+      const cap = Math.abs(
+        typeof props.maxTorque === 'number'
+          ? props.maxTorque : 0) * h;
+      const impulse = this.applyInertia(body,
+        desired.sub(body.angularVelocity)).clampLength(0, cap);
+      body.angularVelocity.add(
+        this.applyInverseInertia(body, impulse))
+        .clampLength(0, 100);
+      state.lastTorque.copy(impulse).divideScalar(h);
+      if (this.moverReaction(state) && target.other
+        && target.other !== body && target.other.dynamic) {
+        target.other.angularVelocity.add(
+          this.applyInverseInertia(
+            target.other, impulse.clone().negate()))
+          .clampLength(0, 100);
+      }
+      return;
+    }
+    const mode = props.velocityConstraintMode ?? 'Vector';
+    let desired: THREE.Vector3;
+    let axes: THREE.Vector3[] | null = null;
+    if (mode === 'Line') {
+      const dir = vec(props.lineDirection).applyQuaternion(frameQ);
+      if (dir.lengthSq() < 1e-12) return;
+      dir.normalize();
+      desired = dir.clone().multiplyScalar(props.lineVelocity ?? 0);
+      axes = [dir];
+    } else if (mode === 'Plane') {
+      const a1 = vec(props.primaryTangentAxis)
+        .applyQuaternion(frameQ);
+      const a2raw = vec(props.secondaryTangentAxis)
+        .applyQuaternion(frameQ);
+      if (a1.lengthSq() < 1e-12) return;
+      a1.normalize();
+      const a2 = a2raw.addScaledVector(a1, -a2raw.dot(a1));
+      if (a2.lengthSq() < 1e-12) return;
+      a2.normalize();
+      const plane = props.planeVelocity ?? [0, 0];
+      desired = a1.clone().multiplyScalar(plane[0])
+        .addScaledVector(a2, plane[1]);
+      axes = [a1, a2];
+    } else {
+      desired = vec(props.vectorVelocity).applyQuaternion(frameQ);
+    }
+    let error = desired.sub(this.pointVelocity(body, target.point));
+    if (axes) {
+      const projected = new THREE.Vector3();
+      for (const axis of axes) {
+        projected.addScaledVector(axis, error.dot(axis));
+      }
+      error = projected;
+    }
+    let impulse = error.multiplyScalar(this.massOf(body));
+    if (props.forceLimitsEnabled !== false) {
+      const cap = Math.abs(
+        typeof props.maxForce === 'number'
+          ? props.maxForce : 1000) * h;
+      if (props.forceLimitMode === 'PerAxis') {
+        const local = impulse.clone()
+          .applyQuaternion(frameQ.clone().invert());
+        local.set(
+          clamp(local.x, -cap, cap),
+          clamp(local.y, -cap, cap),
+          clamp(local.z, -cap, cap));
+        impulse = local.applyQuaternion(frameQ);
+      } else {
+        impulse.clampLength(0, cap);
+      }
+    }
+    this.applyImpulse(body, impulse, target.point);
+    body.velocity.clampLength(0, 500);
+    body.angularVelocity.clampLength(0, 100);
+    state.lastForce.copy(impulse).divideScalar(h);
+    state.lastTorque.copy(target.point.clone()
+      .sub(body.position).cross(state.lastForce));
+    if (this.moverReaction(state) && target.other
+      && target.other !== body && target.other.dynamic
+      && target.otherPoint) {
+      this.applyImpulse(
+        target.other, impulse.clone().negate(), target.otherPoint);
+      target.other.velocity.clampLength(0, 500);
+      target.other.angularVelocity.clampLength(0, 100);
+    }
   }
 
   private applyWinchForce(state: ConstraintState, h: number): void {

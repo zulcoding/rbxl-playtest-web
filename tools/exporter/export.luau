@@ -412,6 +412,19 @@ local ALLOWLIST: { [string]: { string } } = {
 	PrismaticConstraint = { "Visible", "Attachment0", "Attachment1", "ActuatorType", "LimitsEnabled", "LowerLimit", "UpperLimit", "MotorMaxForce", "MotorMaxAcceleration", "Restitution", "ServoMaxForce", "Size", "Speed", "TargetPosition" },
 	CylindricalConstraint = { "Visible", "Attachment0", "Attachment1", "ActuatorType", "AngularActuatorType", "AngularLimitsEnabled", "AngularRestitution", "AngularSpeed", "InclinationAngle", "LimitsEnabled", "LowerAngle", "LowerLimit", "MotorMaxAngularAcceleration", "MotorMaxForce", "MotorMaxTorque", "MotorMaxAcceleration", "Restitution", "ServoMaxForce", "ServoMaxTorque", "Size", "Speed", "TargetAngle", "TargetPosition", "UpperAngle", "UpperLimit", "AngularResponsiveness" },
 	Torque = { "Visible", "Attachment0", "Attachment1", "RelativeTo", "Torque" },
+	-- Mover lokal (ADR-0057): legacy BodyMover tanpa Enabled
+	-- (parent BasePart, frame dunia); modern IsA Constraint
+	-- membawa Enabled dari grup Constraint. Cap inf
+	-- MaxVelocity/MaxAngularVelocity di-omit encodeValue +
+	-- host memakai cap 1e12.
+	BodyVelocity = { "Velocity", "MaxForce", "P" },
+	BodyForce = { "Force" },
+	BodyGyro = { "CFrame", "MaxTorque", "P", "D" },
+	BodyPosition = { "Position", "MaxForce", "P", "D" },
+	AlignPosition = { "Visible", "Attachment0", "Attachment1", "Mode", "Position", "MaxForce", "MaxVelocity", "Responsiveness", "RigidityEnabled", "ReactionForceEnabled", "ApplyAtCenterOfMass" },
+	AlignOrientation = { "Visible", "Attachment0", "Attachment1", "Mode", "CFrame", "MaxTorque", "MaxAngularVelocity", "Responsiveness", "RigidityEnabled", "ReactionTorqueEnabled", "PrimaryAxisOnly", "AlignType" },
+	LinearVelocity = { "Visible", "Attachment0", "Attachment1", "VectorVelocity", "PlaneVelocity", "LineVelocity", "VelocityConstraintMode", "MaxForce", "ForceLimitsEnabled", "ForceLimitMode", "RelativeTo", "LineDirection", "PrimaryTangentAxis", "SecondaryTangentAxis", "ReactionForceEnabled" },
+	AngularVelocity = { "Visible", "Attachment0", "Attachment1", "AngularVelocity", "MaxTorque", "RelativeTo", "ReactionTorqueEnabled" },
 	Weld = { "Part0", "Part1", "C0", "C1", "Enabled" },
 	Motor6D = { "Part0", "Part1", "C0", "C1" },
 	-- Value objects (ObjectValue.Value is the Ref case)
@@ -451,6 +464,10 @@ local KNOWN_CLASSES = {
 	RodConstraint = true, BallSocketConstraint = true,
 	PrismaticConstraint = true, CylindricalConstraint = true,
 	Torque = true, Weld = true, Motor6D = true, Terrain = true,
+	BodyVelocity = true, BodyForce = true, BodyGyro = true,
+	BodyPosition = true, AlignPosition = true,
+	AlignOrientation = true, LinearVelocity = true,
+	AngularVelocity = true,
 	ParticleEmitter = true, Beam = true, Trail = true, Fire = true,
 	Smoke = true, Sparkles = true, Atmosphere = true, Sky = true,
 	ColorCorrectionEffect = true, BloomEffect = true, BlurEffect = true,
@@ -474,6 +491,8 @@ local CUT_LIST = {
 	-- di-warning per Terrain, bukan diam-diam.
 	-- ParticleEmitter/Beam/Trail dirender sejak ADR-0049;
 	-- Fire/Smoke/Sparkles preset lokal sejak ADR-0056.
+	-- Mover Body*/Align*/LinearVelocity/AngularVelocity
+	-- disimulasikan lokal sejak ADR-0057.
 }
 
 -- Asset-bearing properties: assetId -> kind. Values that look like
