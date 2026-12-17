@@ -5,9 +5,14 @@ import type {
 import { PlaytestContexts } from '../src/luau/DataModel';
 import {
   applyDeadzone, cursorDecision, GamepadPollState,
-  GamepadTracker, initialCapabilities, keyCodeName,
-  mouseButtonType, PointerTracker, wheelPayload,
+  GamepadTracker, handleGamepadDisconnect,
+  initialCapabilities, JumpPulseLatch,
+  keyCodeName, mouseButtonType, PointerTracker, wheelPayload,
+  type GamepadMovement,
 } from '../src/input/hostInput';
+import {
+  CharacterController, IDLE_INPUT, type CharacterInput,
+} from '../src/character/controller';
 import { ProxyRenderer } from '../src/render/ProxyRenderer';
 import fixture from './fixtures/input-context-bundle.json';
 
@@ -57,6 +62,87 @@ async function contexts(
   });
   cleanups.push(() => ctx.destroy());
   return ctx;
+}
+
+/**
+ * Harness renderer+controller nyata untuk latch pulsa
+ * (Dot PR85 loop4): state renderer minimal dipanggil lewat
+ * prototype (pola tes renderer lain, tanpa WebGL/DOM),
+ * controller fisik asli di atas lantai+spawn.
+ */
+function latchHarness() {
+  const part = (
+    id: string, className: string, name: string,
+    size: number[], pos: number[],
+    props: Record<string, unknown> = {},
+  ): BundleInstance => ({
+    id, className, name, parentId: 'game/workspace',
+    properties: {
+      Size: { $type: 'Vector3', value: size },
+      CFrame: {
+        $type: 'CFrame',
+        value: {
+          position: pos,
+          rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+        },
+      },
+      ...props,
+    },
+  });
+  const controller = new CharacterController(bundle([
+    ...root,
+    part('game/workspace/floor', 'Part', 'Floor',
+      [80, 1, 80], [0, -0.5, 0]),
+    part('game/workspace/spawn', 'SpawnLocation', 'Spawn',
+      [6, 1, 6], [0, -0.5, 12], { Neutral: true }),
+  ]));
+  for (let i = 0; i < 5; i++) controller.step(IDLE_INPUT);
+  const state = Object.assign(
+    Object.create(ProxyRenderer.prototype), {
+    keys: new Set<string>(),
+    gamepadInput: { forward: 0, right: 0, jump: false },
+    jumpPulses: new JumpPulseLatch(),
+    spacePressSeq: 0,
+    spaceDeliveries: new Map(),
+    spaceApprovedSeqs: new Set<number>(),
+    spaceUnresolvedSeqs: new Set<number>(),
+    spaceLevelSeq: 0,
+    gamepadHeldPressIds: new Map<string, number>(),
+    gamepadLevelPressIds: new Set<string>(),
+    lastApprovedJump: false,
+    inputSuspended: false,
+    thirdPerson: { yaw: 0 },
+    });
+  const renderer = state as ProxyRenderer;
+  const proto = ProxyRenderer.prototype as unknown as
+    Record<string, (...args: never[]) => unknown>;
+  const call = (name: string, ...args: unknown[]): unknown =>
+    proto[name]!.call(renderer, ...args as never[]);
+  const publish = (move: GamepadMovement): void => {
+    call('setGamepadInput', move);
+  };
+  const neutral: GamepadMovement = {
+    forward: 0, right: 0, jump: false, jumpPulses: [],
+    jumpHeldOwners: [],
+  };
+  const frame = (dt = 1 / 60): number => {
+    const input = call('currentInput') as CharacterInput;
+    return controller.advance(dt, input);
+  };
+  const land = (): number => {
+    let apex = controller.position.y;
+    for (let i = 0; i < 240 && !controller.grounded; i++) {
+      publish(neutral);
+      frame();
+      apex = Math.max(apex, controller.position.y);
+    }
+    expect(controller.grounded).toBe(true);
+    return apex;
+  };
+  return {
+    controller, state, renderer, call, publish, neutral,
+    frame, land,
+  };
 }
 
 describe('slice18 Luau ContextAction/UserInput', () => {
@@ -1509,14 +1595,16 @@ describe('slice18 Luau ContextAction/UserInput', () => {
         ['InputChanged', 'Thumbstick1', 'Gamepad2'],
       ]);
     expect(poll.movement(first.generation, [neutral1, held2]))
-      .toEqual({ forward: 1, right: 1, jump: false });
+      .toEqual({ forward: 1, right: 1, jump: false, jumpPulses: [],
+        jumpHeldOwners: [] });
     // Pad1 disconnect: hanya pad1 yang di-Cancel Luau dan
     // direset host; pad2 tidak Begin ulang, Sink-nya tidak
     // hilang (jump tetap tertahan), gerak stick bertahan.
     poll.invalidatePad(0);
     await ctx.client.setGamepadConnected('Gamepad1', false);
     expect(poll.movement(poll.generation, [null, held2]))
-      .toEqual({ forward: 1, right: 1, jump: false });
+      .toEqual({ forward: 1, right: 1, jump: false, jumpPulses: [],
+        jumpHeldOwners: [] });
     const stillHeld = await dispatchPoll([null, held2]);
     expect(stillHeld.payloads).toEqual([]);
     // Pad2 dilepas sebelum poll berikutnya: End ButtonA/B +
@@ -1530,7 +1618,8 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       ]);
     expect(release.payloads[2]).toMatchObject({ x: 0, y: 0 });
     expect(poll.movement(release.generation, [null, neutral2]))
-      .toEqual({ forward: 0, right: 0, jump: false });
+      .toEqual({ forward: 0, right: 0, jump: false, jumpPulses: [],
+        jumpHeldOwners: [] });
     expect((await dispatchPoll([null, neutral2])).payloads)
       .toEqual([]);
     await ctx.client.run(`
@@ -1550,9 +1639,15 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     `, 'input');
     // Tekan lagi: Begin baru Pass (Sink lama tidak macet).
     const repress = await dispatchPoll([null, pad(1, [0], [0, 0, 0, 0])]);
+    // Level ditahan Pass + pulsa diskret dialihkan terpisah
+    // ke latch renderer (loop4), bukan menyatu di jump.
     expect(poll.movement(
       repress.generation, [null, pad(1, [0], [0, 0, 0, 0])]))
-      .toEqual({ forward: 0, right: 0, jump: true });
+      .toEqual({
+        forward: 0, right: 0, jump: true,
+        jumpPulses: [{ owner: 'Gamepad2', pressId: 2 }],
+        jumpHeldOwners: [{ owner: 'Gamepad2', pressId: 2 }],
+      });
     await dispatchPoll([null, neutral2]);
 
     // Varian queued End terbuang pagar: poll lepas terhitung
@@ -1618,7 +1713,11 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       ]);
     expect(poll.movement(
       repress2.generation, [null, pad(1, [0], [0, 0, 0, 0])]))
-      .toEqual({ forward: 0, right: 0, jump: true });
+      .toEqual({
+        forward: 0, right: 0, jump: true,
+        jumpPulses: [{ owner: 'Gamepad2', pressId: 6 }],
+        jumpHeldOwners: [{ owner: 'Gamepad2', pressId: 6 }],
+      });
     await dispatchPoll([null, neutral2]);
     // Begin antre terbuang pagar lalu dilepas sebelum poll
     // berikut (Sol loop2): replay Begin+End satu batch
@@ -1635,10 +1734,17 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       .toEqual([
         ['InputBegan', 'ButtonA'], ['InputEnded', 'ButtonA'],
       ]);
+    // Replay Begin+End: level netral, pulsa pemilik pad2
+    // dialihkan ke latch (konsumsi tick di tes loop4).
     expect(poll.movement(replay.generation, [null, neutral2]))
-      .toEqual({ forward: 0, right: 0, jump: true });
+      .toEqual({
+        forward: 0, right: 0, jump: false,
+        jumpPulses: [{ owner: 'Gamepad2', pressId: 7 }],
+        jumpHeldOwners: [],
+      });
     expect(poll.movement(replay.generation, [null, neutral2]))
-      .toEqual({ forward: 0, right: 0, jump: false });
+      .toEqual({ forward: 0, right: 0, jump: false, jumpPulses: [],
+        jumpHeldOwners: [] });
     expect(records).toEqual([
       ['pad', 'Begin', 'ButtonA', 'Gamepad2', 0, 0],
       ['pad', 'Begin', 'ButtonB', 'Gamepad2', 0, 0],
@@ -1941,7 +2047,8 @@ describe('slice18 host input murni', () => {
     expect(poll.recordResult(
       first.generation, first.payloads[0]!, true)).toBe(true);
     expect(poll.movement(first.generation, pad(true)))
-      .toEqual({ forward: 0, right: 0, jump: false });
+      .toEqual({ forward: 0, right: 0, jump: false, jumpPulses: [],
+        jumpHeldOwners: [] });
     // Blur di tengah poll berikutnya: generasi lama basi,
     // hasil terlambat + vektor lama dibuang.
     const inflight = poll.beginPoll(pad(true));
@@ -1963,7 +2070,11 @@ describe('slice18 host input murni', () => {
     expect(poll.recordResult(
       refocus.generation, refocus.payloads[0]!, false)).toBe(true);
     expect(poll.movement(refocus.generation, pad(true)))
-      .toEqual({ forward: 0, right: 0, jump: true });
+      .toEqual({
+        forward: 0, right: 0, jump: true,
+        jumpPulses: [{ owner: 'Gamepad1', pressId: 2 }],
+        jumpHeldOwners: [{ owner: 'Gamepad1', pressId: 2 }],
+      });
     // Disconnect pad ini: poll kosong tidak menghasilkan
     // End basi (Luau sudah Cancel pad ini), reconnect
     // tombol ditahan = Begin baru lagi.
@@ -1987,7 +2098,8 @@ describe('slice18 host input murni', () => {
     poll.recordResult(
       release.generation, release.payloads[0]!, true);
     expect(poll.movement(release.generation, pad(false)))
-      .toEqual({ forward: 0, right: 0, jump: false });
+      .toEqual({ forward: 0, right: 0, jump: false, jumpPulses: [],
+        jumpHeldOwners: [] });
   });
 
   it('invalidatePad rollback parsial: terkirim tidak diulang, sisa dihitung ulang (Dot PR85 loop2)', () => {
@@ -2035,7 +2147,8 @@ describe('slice18 host input murni', () => {
     // Begin belum terkirim = belum ada keputusan Sink:
     // avatar tidak boleh lompat dari fisik mentah.
     expect(poll.movement(poll.generation, [null, held2]))
-      .toEqual({ forward: 0, right: 0, jump: false });
+      .toEqual({ forward: 0, right: 0, jump: false, jumpPulses: [],
+        jumpHeldOwners: [] });
     const redelivered = poll.beginPoll([null, held2]);
     expect(redelivered.payloads.map((p) => [p.phase, p.key]))
       .toEqual([
@@ -2059,7 +2172,8 @@ describe('slice18 host input murni', () => {
     const stillHeld = poll.beginPoll([null, pad(1, [0])]);
     expect(stillHeld.payloads).toEqual([]);
     expect(poll.movement(stillHeld.generation, [null, pad(1, [0])]))
-      .toEqual({ forward: 0, right: 0, jump: false });
+      .toEqual({ forward: 0, right: 0, jump: false, jumpPulses: [],
+        jumpHeldOwners: [] });
     const staleRelease = poll.beginPoll([null, neutral2]);
     expect(staleRelease.payloads.map((p) => [p.phase, p.key]))
       .toEqual([['InputEnded', 'ButtonA']]);
@@ -2090,7 +2204,8 @@ describe('slice18 host input murni', () => {
     sinkPoll.recordResult(
       sinkReplay.generation, sinkReplay.payloads[1]!, true);
     expect(sinkPoll.movement(sinkReplay.generation, [null, neutral2]))
-      .toEqual({ forward: 0, right: 0, jump: false });
+      .toEqual({ forward: 0, right: 0, jump: false, jumpPulses: [],
+        jumpHeldOwners: [] });
     expect(sinkQueued.payloads).toHaveLength(1);
   });
 
@@ -2127,8 +2242,17 @@ describe('slice18 host input murni', () => {
       ackAll(poll, replay);
       return { poll, generation: replay.generation };
     };
-    const noJump = { forward: 0, right: 0, jump: false };
-    const jump = { forward: 0, right: 0, jump: true };
+    const noJump = {
+      forward: 0, right: 0, jump: false, jumpPulses: [],
+      jumpHeldOwners: [],
+    };
+    // Loop4: movement mengalihkan pulsa, bukan mengonsumsi;
+    // jump di sini level ditahan saja.
+    const pulse = (owner: string, pressId = 1) => ({
+      forward: 0, right: 0, jump: false,
+      jumpPulses: [{ owner, pressId }],
+      jumpHeldOwners: [],
+    });
 
     // Skenario persis Dot loop3 P2-2: Begin ButtonA pad1
     // ter-ack, poll masih menunggu payload lain, pad1
@@ -2163,7 +2287,7 @@ describe('slice18 host input murni', () => {
     survivor.poll.invalidatePad(1);
     expect(survivor.poll.movement(
       survivor.poll.generation, [neutral(0), null]))
-      .toEqual(jump);
+      .toEqual(pulse('Gamepad1'));
     expect(survivor.poll.movement(
       survivor.poll.generation, [neutral(0), null]))
       .toEqual(noJump);
@@ -2187,7 +2311,7 @@ describe('slice18 host input murni', () => {
     const oneGone = twoPads();
     oneGone.invalidatePad(0);
     expect(oneGone.movement(oneGone.generation, [null, neutral(1)]))
-      .toEqual(jump);
+      .toEqual(pulse('Gamepad2', 2));
     expect(oneGone.movement(oneGone.generation, [null, neutral(1)]))
       .toEqual(noJump);
     const bothGone = twoPads();
@@ -2201,7 +2325,7 @@ describe('slice18 host input murni', () => {
     const lastGone = twoPads();
     lastGone.invalidatePad(1);
     expect(lastGone.movement(lastGone.generation, [neutral(0), null]))
-      .toEqual(jump);
+      .toEqual(pulse('Gamepad1'));
     expect(lastGone.movement(lastGone.generation, [neutral(0), null]))
       .toEqual(noJump);
 
@@ -2225,7 +2349,8 @@ describe('slice18 host input murni', () => {
       absent.generation, [neutral(0), null])).toEqual(noJump);
     const consumed = pulsePoll();
     expect(consumed.poll.movement(
-      consumed.generation, [neutral(0)])).toEqual(jump);
+      consumed.generation, [neutral(0)]))
+      .toEqual(pulse('Gamepad1'));
     consumed.poll.invalidatePad(0);
     expect(consumed.poll.movement(
       consumed.poll.generation, [null])).toEqual(noJump);
@@ -2245,8 +2370,13 @@ describe('slice18 host input murni', () => {
       expect(stale.recordResult(
         stalePoll.generation, payload, false)).toBe(false);
     }
+    // Level ditahan Pass + pulsa dialihkan terpisah.
     expect(stale.movement(
-      stale.generation, [null, pad(1, [0, 1])])).toEqual(jump);
+      stale.generation, [null, pad(1, [0, 1])])).toEqual({
+      forward: 0, right: 0, jump: true,
+      jumpPulses: [{ owner: 'Gamepad2', pressId: 1 }],
+      jumpHeldOwners: [{ owner: 'Gamepad2', pressId: 1 }],
+    });
     const staleRelease = stale.beginPoll([null, neutral(1)]);
     expect(staleRelease.payloads.map((p) => [p.phase, p.key]))
       .toEqual([
@@ -2288,7 +2418,8 @@ describe('slice18 host input murni', () => {
         staleReplayPoll.generation, payload, false)).toBe(false);
     }
     expect(staleReplay.movement(
-      staleReplay.generation, [null, neutral(1)])).toEqual(jump);
+      staleReplay.generation, [null, neutral(1)]))
+      .toEqual(pulse('Gamepad2'));
     expect(staleReplay.movement(
       staleReplay.generation, [null, neutral(1)])).toEqual(noJump);
 
@@ -2319,8 +2450,704 @@ describe('slice18 host input murni', () => {
       repressPoll.generation, repressPoll.payloads[2]!, true))
       .toBe(true);
     expect(repress.movement(repressPoll.generation, [pad(0, [0])]))
-      .toEqual(jump);
+      .toEqual(pulse('Gamepad1'));
     expect(repress.movement(repressPoll.generation, [pad(0, [0])]))
       .toEqual(noJump);
+  });
+
+  it('latch pulsa renderer: disconnect pad lain sebelum frame tetap satu lompat (Dot PR85 loop4)', () => {
+    const pad = (index: number, pressed: number[]) => ({
+      index, connected: true,
+      buttons: Array.from({ length: 16 }, (_, i) => ({
+        pressed: pressed.includes(i),
+        value: pressed.includes(i) ? 1 : 0,
+      })),
+      axes: [0, 0, 0, 0],
+    });
+    const neutralPad = (index: number) => pad(index, []);
+    const h = latchHarness();
+    expect(h.controller.grounded).toBe(true);
+    expect(h.controller.position.y).toBeCloseTo(2.5, 9);
+    // Repro persis Dot loop3->4: replay Begin+End ButtonA
+    // pad A ter-ack Pass dalam satu poll, pad A netral.
+    const poll = new GamepadPollState();
+    poll.beginPoll([pad(0, [0]), neutralPad(1)]);
+    const replay = poll.beginPoll([neutralPad(0), neutralPad(1)]);
+    expect(replay.payloads.map((x) => [x.phase, x.type])).toEqual([
+      ['InputBegan', 'Gamepad1'], ['InputEnded', 'Gamepad1'],
+    ]);
+    for (const payload of replay.payloads) {
+      expect(poll.recordResult(
+        replay.generation, payload, false)).toBe(true);
+    }
+    const published = poll.movement(
+      replay.generation, [neutralPad(0), neutralPad(1)])!;
+    expect(published).toEqual({
+      forward: 0, right: 0, jump: false,
+      jumpPulses: [{ owner: 'Gamepad1', pressId: 1 }],
+      jumpHeldOwners: [],
+    });
+    h.publish(published);
+    expect(h.state.jumpPulses.owners()).toEqual(['Gamepad1']);
+    // Pad B disconnect sebelum frame apa pun lewat handler
+    // produksi yang sama dengan main: publish survivors
+    // netral tidak menimpa latch A.
+    handleGamepadDisconnect(
+      poll, h.renderer, 1, [neutralPad(0), null]);
+    expect(h.state.jumpPulses.owners()).toEqual(['Gamepad1']);
+    // Publish movement berulang (poll netral berikutnya)
+    // juga tidak menghapus latch belum terkonsumsi.
+    for (let i = 0; i < 3; i++) {
+      const next = poll.beginPoll([neutralPad(0), null]);
+      h.publish(poll.movement(
+        next.generation, [neutralPad(0), null])!);
+    }
+    expect(h.state.jumpPulses.size).toBe(1);
+    expect(h.controller.grounded).toBe(true);
+    // Frame 0-step (dt di bawah fixed step) tidak
+    // mengonsumsi latch.
+    expect(h.frame(0.001)).toBe(0);
+    expect(h.state.jumpPulses.size).toBe(1);
+    expect(h.controller.grounded).toBe(true);
+    // Frame multi-tick: tepat satu lompat, latch habis di
+    // step pertama, step sisanya tidak melompat lagi.
+    expect(h.frame(0.1)).toBeGreaterThanOrEqual(5);
+    expect(h.state.jumpPulses.size).toBe(0);
+    expect(h.controller.grounded).toBe(false);
+    expect(h.controller.velocity.y).toBeGreaterThan(0);
+    const apex = h.land();
+    expect(apex - 2.5).toBeGreaterThan(6);
+    // Tick berikutnya sesudah mendarat: tidak ada lompat
+    // kedua dari pulsa yang sama.
+    for (let i = 0; i < 10; i++) {
+      h.publish(h.neutral);
+      h.frame();
+      expect(h.controller.grounded).toBe(true);
+      expect(h.controller.position.y).toBeCloseTo(2.5, 9);
+    }
+    // Disconnect pemilik sesudah konsumsi: tanpa efek.
+    handleGamepadDisconnect(poll, h.renderer, 0, [null, null]);
+    h.frame();
+    expect(h.controller.grounded).toBe(true);
+    expect(h.controller.position.y).toBeCloseTo(2.5, 9);
+  });
+
+  it('latch pulsa: cancel pemilik/blur/konsol, coalesce, reconnect, held, Space (Dot PR85 loop4)', () => {
+    const pulseMove = (...owners: string[]): GamepadMovement => ({
+      forward: 0, right: 0, jump: false,
+      jumpPulses: owners.map((owner) => ({ owner, pressId: 1 })),
+      jumpHeldOwners: [],
+    });
+    // Negatif lewat handler produksi: pemilik disconnect
+    // sebelum konsumsi -> tidak lompat; reconnect index
+    // sama (publish netral) tidak menghidupkan latch
+    // batal; press baru pemilik sama tetap bisa lompat.
+    const owner = latchHarness();
+    const ownerPoll = new GamepadPollState();
+    const neutralPad = (index: number) => ({
+      index, connected: true,
+      buttons: Array.from({ length: 16 }, () => ({
+        pressed: false, value: 0,
+      })),
+      axes: [0, 0, 0, 0],
+    });
+    owner.publish(pulseMove('Gamepad1'));
+    handleGamepadDisconnect(
+      ownerPoll, owner.renderer, 0, [null, neutralPad(1)]);
+    owner.frame();
+    expect(owner.controller.grounded).toBe(true);
+    expect(owner.state.jumpPulses.size).toBe(0);
+    owner.publish(owner.neutral);
+    owner.frame();
+    expect(owner.controller.grounded).toBe(true);
+    owner.publish(pulseMove('Gamepad1'));
+    owner.frame();
+    expect(owner.controller.grounded).toBe(false);
+    owner.land();
+    // Cancel sesudah frame menangkap capture tapi sebelum
+    // tick jalan (frame async): capture tidak melompat.
+    const captured = latchHarness();
+    captured.publish(pulseMove('Gamepad1'));
+    const capturedInput = captured.call(
+      'currentInput') as CharacterInput;
+    expect(capturedInput.jumpPulse?.pending).toBe(true);
+    captured.call('cancelJumpPulses', 'Gamepad1');
+    expect(capturedInput.jumpPulse?.pending).toBe(false);
+    captured.controller.advance(1 / 60, capturedInput);
+    expect(captured.controller.grounded).toBe(true);
+    // Capture jump ditahan+pulsa lalu disconnect/blur
+    // sebelum step (frame async): level jump dibaca saat
+    // tick, jadi snapshot basi tidak melompat (Sol loop4).
+    const staleHeld = latchHarness();
+    staleHeld.publish({
+      forward: 0, right: 0, jump: true,
+      jumpPulses: [{ owner: 'Gamepad1', pressId: 1 }],
+      jumpHeldOwners: [{ owner: 'Gamepad1', pressId: 1 }],
+    });
+    const staleInput = staleHeld.call(
+      'currentInput') as CharacterInput;
+    expect(staleInput.jump).toBe(true);
+    handleGamepadDisconnect(
+      new GamepadPollState(), staleHeld.renderer, 0,
+      [null, neutralPad(1)]);
+    expect(staleInput.jump).toBe(false);
+    expect(staleInput.jumpPulse?.pending).toBe(false);
+    staleHeld.controller.advance(1 / 60, staleInput);
+    expect(staleHeld.controller.grounded).toBe(true);
+    // Blur (releaseKeys jalur main) dan konsol
+    // (setInputSuspended) sebelum konsumsi membatalkan.
+    const blurred = latchHarness();
+    blurred.publish(pulseMove('Gamepad1'));
+    blurred.state.spaceApprovedSeqs.add(1);
+    blurred.state.spaceUnresolvedSeqs.add(2);
+    blurred.state.spaceDeliveries.set(2, {
+      canJump: false, edgeArmed: false,
+    });
+    blurred.call('releaseKeys');
+    expect(blurred.state.spaceApprovedSeqs.size).toBe(0);
+    expect(blurred.state.spaceUnresolvedSeqs.size).toBe(0);
+    expect(blurred.state.spaceDeliveries.size).toBe(0);
+    blurred.publish(blurred.neutral);
+    blurred.frame();
+    expect(blurred.controller.grounded).toBe(true);
+    const consoleH = latchHarness();
+    consoleH.publish(pulseMove('Gamepad1'));
+    consoleH.state.spaceApprovedSeqs.add(1);
+    consoleH.state.spaceUnresolvedSeqs.add(2);
+    consoleH.state.spaceDeliveries.set(2, {
+      canJump: false, edgeArmed: false,
+    });
+    consoleH.call('setInputSuspended', true);
+    expect(consoleH.state.spaceApprovedSeqs.size).toBe(0);
+    expect(consoleH.state.spaceUnresolvedSeqs.size).toBe(0);
+    expect(consoleH.state.spaceDeliveries.size).toBe(0);
+    consoleH.publish(pulseMove('Gamepad2'));
+    consoleH.frame();
+    expect(consoleH.controller.grounded).toBe(true);
+    consoleH.call('setInputSuspended', false);
+    consoleH.publish(consoleH.neutral);
+    consoleH.frame();
+    expect(consoleH.controller.grounded).toBe(true);
+    expect(consoleH.state.jumpPulses.size).toBe(0);
+    // Coalesce: banyak pulsa/pad sebelum tick = satu
+    // lompat tick itu, nol lompat tick sesudah mendarat.
+    const coalesced = latchHarness();
+    coalesced.publish(pulseMove('Gamepad1', 'Gamepad2'));
+    coalesced.publish(pulseMove('Gamepad1'));
+    // Set per pemilik: pulsa berulang Gamepad1 coalesce.
+    expect(coalesced.state.jumpPulses.size).toBe(2);
+    coalesced.frame(0.1);
+    expect(coalesced.state.jumpPulses.size).toBe(0);
+    expect(coalesced.controller.grounded).toBe(false);
+    coalesced.land();
+    for (let i = 0; i < 10; i++) {
+      coalesced.publish(coalesced.neutral);
+      coalesced.frame();
+      expect(coalesced.controller.grounded).toBe(true);
+    }
+    // Pulsa yang datang sesudah capture frame tidak ikut
+    // frame itu: dikonsumsi frame berikut (buffer udara
+    // kedaluwarsa sebelum mendarat, tanpa lompat kedua).
+    const late = latchHarness();
+    late.publish(pulseMove('Gamepad1'));
+    const lateInput = late.call('currentInput') as CharacterInput;
+    late.publish(pulseMove('Gamepad2'));
+    late.controller.advance(1 / 60, lateInput);
+    expect(late.controller.grounded).toBe(false);
+    expect(late.state.jumpPulses.owners()).toEqual(['Gamepad2']);
+    late.publish(late.neutral);
+    late.frame();
+    expect(late.state.jumpPulses.size).toBe(0);
+    late.land();
+    for (let i = 0; i < 10; i++) {
+      late.publish(late.neutral);
+      late.frame();
+      expect(late.controller.grounded).toBe(true);
+    }
+    // Held jump tidak berubah: level ditahan melompat,
+    // mendarat sambil ditahan melompat lagi, lepas lalu
+    // mendarat diam. Pulsa Begin yang sama coalesce.
+    const held = latchHarness();
+    const heldMove: GamepadMovement = {
+      forward: 0, right: 0, jump: true,
+      jumpPulses: [{ owner: 'Gamepad1', pressId: 1 }],
+      jumpHeldOwners: [{ owner: 'Gamepad1', pressId: 1 }],
+    };
+    held.publish(heldMove);
+    held.frame();
+    expect(held.controller.grounded).toBe(false);
+    expect(held.state.jumpPulses.size).toBe(0);
+    let rejumped = false;
+    for (let i = 0; i < 240 && !rejumped; i++) {
+      const wasGrounded = held.controller.grounded;
+      held.publish({ ...heldMove, jumpPulses: [] });
+      held.frame();
+      if (wasGrounded && !held.controller.grounded) {
+        rejumped = true;
+      }
+    }
+    expect(rejumped).toBe(true);
+    held.land();
+    held.frame();
+    expect(held.controller.grounded).toBe(true);
+    // Space tap (audit kelas sama): ack Pass sesudah lepas
+    // sebelum tick di-latch; press yang sudah dilihat tick
+    // sebagai level tidak di-latch kedua kali.
+    const space = latchHarness();
+    space.state.spacePressSeq += 1;
+    space.state.spaceUnresolvedSeqs.add(1);
+    space.state.keys.add('Space');
+    space.state.keys.delete('Space');
+    space.call('latchKeyboardJumpPulse');
+    expect(space.state.jumpPulses.owners()).toEqual(['Keyboard']);
+    space.frame();
+    expect(space.controller.grounded).toBe(false);
+    space.land();
+    space.state.spacePressSeq += 1;
+    space.state.spaceUnresolvedSeqs.add(2);
+    space.state.keys.add('Space');
+    space.frame();
+    expect(space.controller.grounded).toBe(false);
+    space.state.keys.delete('Space');
+    space.call('latchKeyboardJumpPulse');
+    expect(space.state.jumpPulses.size).toBe(0);
+    space.land();
+    for (let i = 0; i < 10; i++) {
+      space.frame();
+      expect(space.controller.grounded).toBe(true);
+    }
+    // Identitas ack Space (Sol loop4): press A dilihat
+    // tick, tap B belum, ack Pass A yang terlambat tidak
+    // me-latch lompat kedua; ack B tetap me-latch.
+    const identity = latchHarness();
+    identity.state.spacePressSeq = 1;
+    identity.state.spaceUnresolvedSeqs.add(1);
+    identity.state.keys.add('Space');
+    identity.frame();
+    expect(identity.controller.grounded).toBe(false);
+    identity.state.keys.delete('Space');
+    identity.land();
+    identity.state.spacePressSeq = 2;
+    identity.state.spaceUnresolvedSeqs.add(2);
+    identity.call('latchKeyboardJumpPulse', 1);
+    expect(identity.state.jumpPulses.size).toBe(0);
+    identity.frame();
+    expect(identity.controller.grounded).toBe(true);
+    identity.call('latchKeyboardJumpPulse', 2);
+    expect(identity.state.jumpPulses.owners())
+      .toEqual(['Keyboard']);
+    identity.frame();
+    expect(identity.controller.grounded).toBe(false);
+    identity.land();
+    // Kebalikannya: tap A belum dilihat tick, press B
+    // dilihat tick, ack Pass A terlambat tetap me-latch
+    // (set persis, bukan watermark).
+    const inverse = latchHarness();
+    inverse.state.spacePressSeq = 2;
+    inverse.state.spaceUnresolvedSeqs.add(1);
+    inverse.state.spaceUnresolvedSeqs.add(2);
+    inverse.state.keys.add('Space');
+    inverse.frame();
+    expect(inverse.controller.grounded).toBe(false);
+    inverse.state.keys.delete('Space');
+    inverse.land();
+    inverse.call('latchKeyboardJumpPulse', 1);
+    expect(inverse.state.jumpPulses.owners())
+      .toEqual(['Keyboard']);
+    inverse.frame();
+    expect(inverse.controller.grounded).toBe(false);
+    inverse.land();
+    // Ack Pass di antara capture dan step: frame
+    // menyampaikan press sebagai level dan memensiunkan
+    // entri latch press yang sama, frame berikut tidak
+    // menyampaikan kedua kali sesudah lepas.
+    const between = latchHarness();
+    between.state.spacePressSeq = 1;
+    between.state.spaceUnresolvedSeqs.add(1);
+    between.state.keys.add('Space');
+    const betweenInput = between.call(
+      'currentInput') as CharacterInput;
+    between.call('latchKeyboardJumpPulse', 1);
+    expect(between.state.jumpPulses.size).toBe(1);
+    between.controller.advance(1 / 60, betweenInput);
+    expect(between.controller.grounded).toBe(false);
+    expect(between.state.jumpPulses.size).toBe(0);
+    between.state.keys.delete('Space');
+    between.land();
+    for (let i = 0; i < 10; i++) {
+      between.frame();
+      expect(between.controller.grounded).toBe(true);
+    }
+    // Publish gamepad terlambat sesudah capture (Sol
+    // loop4): frame lama melihat level baru dan tick
+    // memensiunkan pulsa press yang sama, lepas lalu
+    // frame berikut tidak menyampaikan kedua kali.
+    const latePad = latchHarness();
+    const latePadInput = latePad.call(
+      'currentInput') as CharacterInput;
+    latePad.publish({
+      forward: 0, right: 0, jump: true,
+      jumpPulses: [{ owner: 'Gamepad1', pressId: 1 }], jumpHeldOwners: [{ owner: 'Gamepad1', pressId: 1 }],
+    });
+    latePad.controller.advance(0.1, latePadInput);
+    expect(latePad.controller.grounded).toBe(false);
+    expect(latePad.state.jumpPulses.size).toBe(0);
+    latePad.publish(latePad.neutral);
+    latePad.land();
+    for (let i = 0; i < 10; i++) {
+      latePad.publish(latePad.neutral);
+      latePad.frame();
+      expect(latePad.controller.grounded).toBe(true);
+    }
+    // Ack Pass resolve sebelum tick ditahan: seen-set
+    // tidak ditambah lagi oleh tick berikutnya (Sol
+    // loop4), set tidak tumbuh tiap press normal.
+    const resolved = latchHarness();
+    resolved.state.spacePressSeq = 1;
+    resolved.state.spaceUnresolvedSeqs.add(1);
+    resolved.state.keys.add('Space');
+    resolved.call('latchKeyboardJumpPulse', 1);
+    resolved.frame();
+    expect(resolved.controller.grounded).toBe(false);
+    for (let i = 0; i < 5; i++) resolved.frame();
+    expect(resolved.state.spaceDeliveries.size).toBe(0);
+    expect(resolved.state.spaceUnresolvedSeqs.size).toBe(0);
+    resolved.state.keys.delete('Space');
+    resolved.land();
+    // Repress Space tanpa tick level rendah (Sol loop4):
+    // press B segar sesaat sebelum mendarat = edge buffer
+    // walau agregat ditahan tidak turun; lepas B lalu ack
+    // Pass-nya tidak perlu pulsa kedua.
+    const repressSpace = latchHarness();
+    repressSpace.state.spacePressSeq = 1;
+    repressSpace.state.spaceUnresolvedSeqs.add(1);
+    repressSpace.state.keys.add('Space');
+    repressSpace.frame();
+    expect(repressSpace.controller.grounded).toBe(false);
+    for (let i = 0; i < 240
+      && !(repressSpace.controller.velocity.y < 0
+        && repressSpace.controller.position.y < 4); i++) {
+      repressSpace.frame();
+    }
+    expect(repressSpace.controller.grounded).toBe(false);
+    repressSpace.call('resolveSpacePress', 1);
+    repressSpace.state.spacePressSeq = 2;
+    repressSpace.state.spaceUnresolvedSeqs.add(2);
+    repressSpace.frame();
+    repressSpace.state.keys.delete('Space');
+    repressSpace.call('latchKeyboardJumpPulse', 2);
+    // Edge belum dipersenjatai sebelum ack: pulsa ack ini
+    // yang mempersenjatai buffer tick berikut.
+    expect(repressSpace.state.jumpPulses.size).toBe(1);
+    let repressRejump = false;
+    for (let i = 0; i < 60 && !repressRejump; i++) {
+      const wasGrounded = repressSpace.controller.grounded;
+      repressSpace.frame();
+      if (wasGrounded && !repressSpace.controller.grounded) {
+        repressRejump = true;
+      }
+    }
+    expect(repressRejump).toBe(true);
+    repressSpace.land();
+    // Repress Space yang resolve Sink (Sol loop4): tick
+    // sebelum ack tidak mempersenjatai edge, ack Sink
+    // tidak me-latch, mendarat tanpa lompat buffer.
+    const sinkSpace = latchHarness();
+    sinkSpace.state.spacePressSeq = 1;
+    sinkSpace.state.spaceUnresolvedSeqs.add(1);
+    sinkSpace.state.keys.add('Space');
+    sinkSpace.frame();
+    for (let i = 0; i < 240
+      && !(sinkSpace.controller.velocity.y < 0
+        && sinkSpace.controller.position.y < 4); i++) {
+      sinkSpace.frame();
+    }
+    sinkSpace.call('resolveSpacePress', 1);
+    sinkSpace.state.spacePressSeq = 2;
+    sinkSpace.state.spaceUnresolvedSeqs.add(2);
+    sinkSpace.frame();
+    sinkSpace.state.keys.delete('Space');
+    sinkSpace.call('resolveSpacePress', 2);
+    expect(sinkSpace.state.jumpPulses.size).toBe(0);
+    sinkSpace.land();
+    for (let i = 0; i < 10; i++) {
+      sinkSpace.frame();
+      expect(sinkSpace.controller.grounded).toBe(true);
+    }
+    // Edge satu kali per frame multi-substep (Sol loop4):
+    // repress ~130 ms sebelum mendarat, frame 100 ms,
+    // lepas: buffer kedaluwarsa sebelum touchdown, bukan
+    // diperbarui tiap substep.
+    const deadline = latchHarness();
+    deadline.state.spacePressSeq = 1;
+    deadline.state.spaceUnresolvedSeqs.add(1);
+    deadline.state.keys.add('Space');
+    deadline.call('latchKeyboardJumpPulse', 1);
+    deadline.frame();
+    expect(deadline.controller.grounded).toBe(false);
+    for (let i = 0; i < 240
+      && !(deadline.controller.velocity.y < 0
+        && deadline.controller.position.y < 8.5); i++) {
+      deadline.frame();
+    }
+    deadline.state.spacePressSeq = 2;
+    deadline.state.spaceUnresolvedSeqs.add(2);
+    deadline.call('latchKeyboardJumpPulse', 2);
+    const deadlineInput = deadline.call(
+      'currentInput') as CharacterInput;
+    deadline.controller.advance(0.1, deadlineInput);
+    expect(deadline.controller.grounded).toBe(false);
+    deadline.state.keys.delete('Space');
+    deadline.land();
+    for (let i = 0; i < 10; i++) {
+      deadline.frame();
+      expect(deadline.controller.grounded).toBe(true);
+    }
+    // Repress pad sama End+Begin satu terbitan (Sol
+    // loop4): keanggotaan ditahan tidak berubah tapi
+    // pressId baru = edge/pulsa segar sebelum mendarat.
+    const repressPad = latchHarness();
+    const heldPress = (pressId: number): GamepadMovement => ({
+      forward: 0, right: 0, jump: true,
+      jumpPulses: [{ owner: 'Gamepad1', pressId }],
+      jumpHeldOwners: [{ owner: 'Gamepad1', pressId }],
+    });
+    repressPad.publish(heldPress(1));
+    repressPad.frame();
+    expect(repressPad.controller.grounded).toBe(false);
+    for (let i = 0; i < 240
+      && !(repressPad.controller.velocity.y < 0
+        && repressPad.controller.position.y < 4); i++) {
+      repressPad.publish({ ...heldPress(1), jumpPulses: [] });
+      repressPad.frame();
+    }
+    // Capture sebelum publish repress: pulsa tidak ikut
+    // capture, jadi buffer hanya dari edge pressId baru.
+    const repressInput = repressPad.call(
+      'currentInput') as CharacterInput;
+    repressPad.publish(heldPress(2));
+    repressPad.controller.advance(1 / 60, repressInput);
+    expect(repressPad.state.jumpPulses.size).toBe(0);
+    repressPad.publish(repressPad.neutral);
+    let padRejump = false;
+    for (let i = 0; i < 60 && !padRejump; i++) {
+      const wasGrounded = repressPad.controller.grounded;
+      repressPad.publish(repressPad.neutral);
+      repressPad.frame();
+      if (wasGrounded && !repressPad.controller.grounded) {
+        padRejump = true;
+      }
+    }
+    expect(padRejump).toBe(true);
+    repressPad.land();
+    // Space belum ter-ack, agregat rising dari rendah
+    // (Sol loop4): tick sebelum Sink tidak mempersenjatai
+    // buffer, mendarat tanpa lompat.
+    const sinkRising = latchHarness();
+    sinkRising.publish({
+      forward: 0, right: 0, jump: true,
+      jumpPulses: [{ owner: 'Gamepad1', pressId: 1 }],
+      jumpHeldOwners: [{ owner: 'Gamepad1', pressId: 1 }],
+    });
+    sinkRising.frame();
+    expect(sinkRising.controller.grounded).toBe(false);
+    for (let i = 0; i < 240
+      && !(sinkRising.controller.velocity.y < 0
+        && sinkRising.controller.position.y < 4); i++) {
+      sinkRising.publish(sinkRising.neutral);
+      sinkRising.frame();
+    }
+    sinkRising.state.spacePressSeq = 1;
+    sinkRising.state.spaceUnresolvedSeqs.add(1);
+    sinkRising.state.keys.add('Space');
+    sinkRising.frame();
+    sinkRising.state.keys.delete('Space');
+    sinkRising.call('resolveSpacePress', 1);
+    sinkRising.land();
+    for (let i = 0; i < 10; i++) {
+      sinkRising.publish(sinkRising.neutral);
+      sinkRising.frame();
+      expect(sinkRising.controller.grounded).toBe(true);
+    }
+    // Ack Pass Space datang saat masih ditahan sesudah
+    // tick udara (Sol loop4): pulsa ack dikonsumsi tick
+    // berikut sebagai buffer, bukan dipensiunkan capture.
+    const latePass = latchHarness();
+    const lateHeld: GamepadMovement = {
+      forward: 0, right: 0, jump: true,
+      jumpPulses: [{ owner: 'Gamepad1', pressId: 1 }],
+      jumpHeldOwners: [{ owner: 'Gamepad1', pressId: 1 }],
+    };
+    latePass.publish(lateHeld);
+    latePass.frame();
+    expect(latePass.controller.grounded).toBe(false);
+    for (let i = 0; i < 240
+      && !(latePass.controller.velocity.y < 0
+        && latePass.controller.position.y < 4); i++) {
+      latePass.publish({ ...lateHeld, jumpPulses: [] });
+      latePass.frame();
+    }
+    latePass.state.spacePressSeq = 1;
+    latePass.state.spaceUnresolvedSeqs.add(1);
+    latePass.state.keys.add('Space');
+    latePass.publish({ ...lateHeld, jumpPulses: [] });
+    latePass.frame();
+    latePass.call('latchKeyboardJumpPulse', 1);
+    expect(latePass.state.jumpPulses.size).toBe(1);
+    latePass.publish({ ...lateHeld, jumpPulses: [] });
+    latePass.frame();
+    expect(latePass.state.jumpPulses.size).toBe(0);
+    latePass.state.keys.delete('Space');
+    let lateRejump = false;
+    for (let i = 0; i < 60 && !lateRejump; i++) {
+      const wasGrounded = latePass.controller.grounded;
+      latePass.publish(latePass.neutral);
+      latePass.frame();
+      if (wasGrounded && !latePass.controller.grounded) {
+        lateRejump = true;
+      }
+    }
+    expect(lateRejump).toBe(true);
+    latePass.land();
+    // Urutan async: capture frame sebelum ack Pass,
+    // ack datang sebelum step saat Space masih ditahan
+    // dan pad disetujui masih ditahan (Sol loop4):
+    // pulsa ack tetap pending untuk buffer tick berikut.
+    const lateAsync = latchHarness();
+    lateAsync.publish(lateHeld);
+    lateAsync.frame();
+    for (let i = 0; i < 240
+      && !(lateAsync.controller.velocity.y < 0
+        && lateAsync.controller.position.y < 4); i++) {
+      lateAsync.publish({ ...lateHeld, jumpPulses: [] });
+      lateAsync.frame();
+    }
+    lateAsync.state.spacePressSeq = 1;
+    lateAsync.state.spaceUnresolvedSeqs.add(1);
+    lateAsync.state.keys.add('Space');
+    lateAsync.publish({ ...lateHeld, jumpPulses: [] });
+    lateAsync.frame();
+    const lateAsyncInput = lateAsync.call(
+      'currentInput') as CharacterInput;
+    lateAsync.call('latchKeyboardJumpPulse', 1);
+    lateAsync.controller.advance(1 / 60, lateAsyncInput);
+    expect(lateAsync.state.jumpPulses.size).toBe(1);
+    lateAsync.state.keys.delete('Space');
+    let lateAsyncRejump = false;
+    for (let i = 0; i < 60 && !lateAsyncRejump; i++) {
+      const wasGrounded = lateAsync.controller.grounded;
+      lateAsync.publish(lateAsync.neutral);
+      lateAsync.frame();
+      if (wasGrounded && !lateAsync.controller.grounded) {
+        lateAsyncRejump = true;
+      }
+    }
+    expect(lateAsyncRejump).toBe(true);
+    lateAsync.land();
+    // Tanpa pad: ack Pass sesudah capture mempersenjatai
+    // buffer lewat rising edge jumpApproved tick itu;
+    // pulsa terlambat dipensiunkan, tidak memperpanjang
+    // buffer melewati deadline-nya (Sol loop4).
+    const lateNoPad = latchHarness();
+    lateNoPad.publish(pulseMove('Gamepad1'));
+    lateNoPad.frame();
+    expect(lateNoPad.controller.grounded).toBe(false);
+    for (let i = 0; i < 240
+      && !(lateNoPad.controller.velocity.y < 0
+        && lateNoPad.controller.position.y < 8.5); i++) {
+      lateNoPad.publish(lateNoPad.neutral);
+      lateNoPad.frame();
+    }
+    lateNoPad.state.spacePressSeq = 1;
+    lateNoPad.state.spaceUnresolvedSeqs.add(1);
+    lateNoPad.state.keys.add('Space');
+    lateNoPad.publish(lateNoPad.neutral);
+    lateNoPad.frame();
+    const lateNoPadInput = lateNoPad.call(
+      'currentInput') as CharacterInput;
+    lateNoPad.call('latchKeyboardJumpPulse', 1);
+    lateNoPad.controller.advance(0.1, lateNoPadInput);
+    expect(lateNoPad.state.jumpPulses.size).toBe(0);
+    lateNoPad.state.keys.delete('Space');
+    lateNoPad.land();
+    for (let i = 0; i < 10; i++) {
+      lateNoPad.frame();
+      expect(lateNoPad.controller.grounded).toBe(true);
+    }
+    // Press Space sesudah capture frame netral tidak
+    // masuk frame itu sebelum ack (Sol loop4): step
+    // grounded sebelum Sink tidak melompat.
+    const capturedNeutral = latchHarness();
+    const neutralInput = capturedNeutral.call(
+      'currentInput') as CharacterInput;
+    capturedNeutral.state.spacePressSeq = 1;
+    capturedNeutral.state.spaceUnresolvedSeqs.add(1);
+    capturedNeutral.state.keys.add('Space');
+    capturedNeutral.controller.advance(1 / 60, neutralInput);
+    expect(capturedNeutral.controller.grounded).toBe(true);
+    capturedNeutral.state.keys.delete('Space');
+    capturedNeutral.call('resolveSpacePress', 1);
+    capturedNeutral.frame();
+    expect(capturedNeutral.controller.grounded).toBe(true);
+    // Tap yang sama tapi ack Pass: step frame lama tidak
+    // mencatat delivery, pulsa ack melompat tick berikut.
+    const capturedTap = latchHarness();
+    const tapInput = capturedTap.call(
+      'currentInput') as CharacterInput;
+    capturedTap.state.spacePressSeq = 1;
+    capturedTap.state.spaceUnresolvedSeqs.add(1);
+    capturedTap.state.keys.add('Space');
+    capturedTap.controller.advance(1 / 60, tapInput);
+    expect(capturedTap.controller.grounded).toBe(true);
+    capturedTap.state.keys.delete('Space');
+    capturedTap.call('latchKeyboardJumpPulse', 1);
+    capturedTap.frame();
+    expect(capturedTap.controller.grounded).toBe(false);
+    capturedTap.land();
+    // Ack Pass sebelum step frame lama, Space masih
+    // ditahan: press disetujui masuk frame itu.
+    const capturedPass = latchHarness();
+    const passInput = capturedPass.call(
+      'currentInput') as CharacterInput;
+    capturedPass.state.spacePressSeq = 1;
+    capturedPass.state.spaceUnresolvedSeqs.add(1);
+    capturedPass.state.keys.add('Space');
+    capturedPass.call('latchKeyboardJumpPulse', 1);
+    capturedPass.controller.advance(1 / 60, passInput);
+    expect(capturedPass.controller.grounded).toBe(false);
+    capturedPass.state.keys.delete('Space');
+    capturedPass.land();
+    // Buffer tap segar (Sol loop4): jump ditahan dilepas
+    // sesaat sebelum mendarat, tap pad lain tick yang sama
+    // tetap mempersenjatai jump buffer dan melompat lagi
+    // saat mendarat, walau level gabungan tidak turun.
+    const buffered = latchHarness();
+    const heldOnly: GamepadMovement = {
+      forward: 0, right: 0, jump: true, jumpPulses: [],
+      jumpHeldOwners: [{ owner: 'Gamepad1', pressId: 1 }],
+    };
+    buffered.publish(heldOnly);
+    buffered.frame();
+    expect(buffered.controller.grounded).toBe(false);
+    for (let i = 0; i < 240
+      && !(buffered.controller.velocity.y < 0
+        && buffered.controller.position.y < 4); i++) {
+      buffered.publish(heldOnly);
+      buffered.frame();
+    }
+    expect(buffered.controller.grounded).toBe(false);
+    buffered.publish(pulseMove('Gamepad2'));
+    buffered.frame();
+    let bufferedRejump = false;
+    for (let i = 0; i < 60 && !bufferedRejump; i++) {
+      const wasGrounded = buffered.controller.grounded;
+      buffered.publish(buffered.neutral);
+      buffered.frame();
+      if (wasGrounded && !buffered.controller.grounded) {
+        bufferedRejump = true;
+      }
+    }
+    expect(bufferedRejump).toBe(true);
+    buffered.land();
   });
 });

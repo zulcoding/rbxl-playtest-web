@@ -16,9 +16,9 @@ import { DiagnosticsConsole } from './gui/DiagnosticsConsole';
 import { isDebugToggleKey, parseDebugParam } from './gui/debugToggle';
 import { isFormTarget, routeConsoleKey } from './gui/keyboardRouting';
 import {
-  cursorDecision, GamepadPollState, initialCapabilities,
-  keyCodeName, PointerTracker, wheelPayload,
-  type GamepadSnapshot,
+  cursorDecision, GamepadPollState, handleGamepadDisconnect,
+  initialCapabilities, keyCodeName, PointerTracker,
+  wheelPayload, type GamepadSnapshot,
 } from './input/hostInput';
 import type { InputSnapshot } from './luau/DataModel';
 import { bundleFingerprint } from './diagnostics/diagnostics';
@@ -458,7 +458,19 @@ try {
   // avatar/prompt tidak macet oleh keyup yang tertelan fokus.
   // code -> token unik per penekanan (hasil CAS lama tidak
   // boleh diterapkan ke penekanan baru kode sama, Sol P2).
-  const heldUserKeys = new Map<string, { keyName: string }>();
+  // State token membedakan lepas normal (ack Pass sesudah
+  // keyup = tap diskret yang tetap di-latch/replay, loop4)
+  // dari cancel blur/konsol (ack basi dibuang).
+  const heldUserKeys = new Map<string, {
+    keyName: string;
+    state: 'held' | 'released' | 'cancelled';
+  }>();
+  // Generasi cancel blur/konsol: token yang sudah lepas
+  // normal tidak lagi di heldUserKeys, jadi ack-nya yang
+  // datang sesudah blur/konsol tetap harus dibuang
+  // (generasi token != generasi kini), bukan me-latch/
+  // replay sesudah fokus hilang (loop4).
+  let pressCancelGeneration = 0;
   const pointerTracker = new PointerTracker();
   const gamepadPoll = new GamepadPollState();
   let inputSnapshotCache: InputSnapshot | null = null;
@@ -499,12 +511,15 @@ try {
     // hasil terlambat tidak menghidupkan avatar sesudah
     // Cancel; poll sesudah refocus merekonsiliasi tombol
     // yang masih ditahan sebagai Begin baru (Dot PR85 P2).
+    pressCancelGeneration += 1;
     gamepadPoll.invalidate();
     renderer.releaseKeys();
     promptOverlay.blur();
-    for (const { keyName } of heldUserKeys.values()) {
+    for (const token of heldUserKeys.values()) {
+      token.state = 'cancelled';
       void contexts.client.fireUserInput({
-        phase: 'InputCancelled', key: keyName, type: 'Keyboard',
+        phase: 'InputCancelled', key: token.keyName,
+        type: 'Keyboard',
       });
     }
     heldUserKeys.clear();
@@ -594,19 +609,43 @@ try {
     const textEditor = event.target instanceof HTMLElement
       && event.target.dataset.textEditor === '1';
     if (route.route !== 'game' && !textEditor) return;
-    const pressToken = { keyName };
+    const pressToken = {
+      keyName, state: 'held' as 'held' | 'released' | 'cancelled',
+      generation: pressCancelGeneration,
+      // Identitas Space renderer untuk penekanan ini
+      // (handler renderer capture jalan lebih dulu).
+      spaceSeq: event.code === 'Space'
+        ? renderer.currentSpacePressSeq() : 0,
+    };
     heldUserKeys.set(event.code, pressToken);
     void contexts.client.fireUserInput({
       phase: 'InputBegan', key: keyName, type: 'Keyboard',
       processed: textEditor,
     }).then((result) => {
-      // Hasil CAS terlambat sesudah keyup tidak boleh
-      // menghidupkan prompt tanpa pasangan release (Sol P2).
-      if (heldUserKeys.get(event.code) === pressToken) {
-        if (result.gameProcessed) {
+      // Ack CAS penekanan yang dibatalkan blur/konsol
+      // dibuang. Lepas normal sebelum ack bukan cancel
+      // (loop4, kelas yang sama dengan pulsa gamepad):
+      // Pass tetap di-latch Space / di-replay prompt
+      // berpasangan keyDown+keyUp, Sink/processed tidak.
+      if (pressToken.state === 'cancelled'
+        || pressToken.generation !== pressCancelGeneration) {
+        if (event.code === 'Space') {
+          renderer.resolveSpacePress(pressToken.spaceSeq);
+        }
+      } else if (result.gameProcessed) {
+        if (event.code === 'Space') {
+          renderer.resolveSpacePress(pressToken.spaceSeq);
+        }
+        if (pressToken.state === 'held') {
           renderer.releaseKey(event.code);
-        } else {
-          promptOverlay.keyDown(event.code, false);
+        }
+      } else {
+        if (event.code === 'Space') {
+          renderer.latchKeyboardJumpPulse(pressToken.spaceSeq);
+        }
+        promptOverlay.keyDown(event.code, false);
+        if (pressToken.state === 'released') {
+          promptOverlay.keyUp(event.code);
         }
       }
       refreshInputSoon();
@@ -619,6 +658,7 @@ try {
     // yatim.
     const held = heldUserKeys.get(event.code);
     if (held) {
+      held.state = 'released';
       heldUserKeys.delete(event.code);
       promptOverlay.keyUp(event.code);
       void contexts.client.fireUserInput({
@@ -753,21 +793,22 @@ try {
     // menerima End tepat sekali, yang masih ditahan tidak
     // Begin ulang. Reconnect pad ini dengan ButtonA masih
     // ditahan merekonsiliasi Begin baru, bukan jump dari
-    // Sink basi. Pulsa lompat belum terkonsumsi milik pad
-    // yang putus ikut dibuang invalidatePad (loop3 P2-2),
-    // jadi movement survivors di bawah tidak melompat dari
-    // pad yang sudah disconnect; pulsa pad bertahan tetap
-    // dimainkan tepat sekali di movement itu.
-    const generation = gamepadPoll.invalidatePad(
-      event.gamepad.index);
+    // Sink basi. Pulsa lompat belum terbit milik pad yang
+    // putus ikut dibuang invalidatePad (loop3 P2-2), dan
+    // pulsa yang sudah terbit ke latch renderer dibatalkan
+    // per pemilik di bawah (loop4) — movement survivors
+    // tidak melompat dari pad yang sudah disconnect,
+    // sedangkan latch pulsa pad bertahan tidak disentuh
+    // publish survivors itu dan tetap dikonsumsi tick
+    // tepat sekali.
     // Gerak avatar dari pad yang bertahan dihitung ulang
     // segera (tanpa pad putus), bukan dinetralkan buta
-    // sampai poll berikutnya.
+    // sampai poll berikutnya. Handler produksi diekstrak
+    // ke hostInput supaya regresi menjalankannya persis.
     const survivors = gamepadSnapshots().map((pad) =>
       pad && pad.index !== event.gamepad.index ? pad : null);
-    const move = gamepadPoll.movement(generation, survivors);
-    renderer.setGamepadInput(
-      move ?? { forward: 0, right: 0, jump: false });
+    handleGamepadDisconnect(
+      gamepadPoll, renderer, event.gamepad.index, survivors);
     void contexts.client.setGamepadConnected(
       `Gamepad${event.gamepad.index + 1}`, false)
       .then(refreshInputSoon);

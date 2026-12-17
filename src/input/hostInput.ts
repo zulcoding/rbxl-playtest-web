@@ -430,6 +430,153 @@ export class GamepadTracker {
   }
 }
 
+/** Identitas satu press ButtonA yang ter-ack Begin. */
+export interface JumpPress {
+  owner: string;
+  pressId: number;
+}
+
+/** Vektor gerak terbitan poll: level ditahan + pulsa diskret. */
+export interface GamepadMovement {
+  forward: number;
+  right: number;
+  /** ButtonA Pass yang masih ditahan (level, replaceable). */
+  jump: boolean;
+  /**
+   * Pemilik pulsa lompat diskret yang dialihkan terbitan
+   * ini ke latch renderer (Dot PR85 loop4). Bukan level:
+   * publish berikutnya boleh jumpPulses kosong tanpa
+   * menghapus latch yang belum dikonsumsi tick.
+   */
+  jumpPulses: JumpPress[];
+  /**
+   * Press ButtonA Pass yang masih ditahan saat terbit,
+   * identitas Begin ter-ack-nya dibawa walau keanggotaan
+   * pemilik ditahan tidak berubah antar-publish
+   * (End+Begin repress satu poll = pressId baru).
+   */
+  jumpHeldOwners: JumpPress[];
+}
+
+/**
+ * Latch pulsa lompat diskret per pemilik (Dot PR85 loop4).
+ * Begin Pass yang sudah End sebelum tick avatar tidak
+ * boleh hidup di snapshot gerak replaceable: publish
+ * survivors-only sesudah disconnect pad lain akan
+ * menimpanya jump=false dan press valid hilang. Latch ini
+ * terpisah dari vektor ditahan: publish berulang tidak
+ * menghapusnya, hanya tick simulasi yang mengonsumsi.
+ *
+ * Semantik coalesce: latch adalah set per pemilik
+ * (pulsa berulang pemilik sama sebelum konsumsi menyatu
+ * jadi satu entri, latch terbatas jumlah pemilik) dan
+ * semua pulsa pending yang tertangkap satu frame menyatu
+ * jadi paling banyak satu lompat pada tick pertama frame
+ * itu; konsumsi menghapus semuanya, jadi tidak ada
+ * lompat kedua tick berikutnya. Pulsa pemilik baru yang
+ * datang sesudah frame menangkap pending (mis. selama
+ * frame async berjalan) tidak ikut tertangkap dan
+ * menunggu frame berikut.
+ * Cancel per pemilik (disconnect) hanya membuang pulsa
+ * pemilik itu yang belum terkonsumsi — termasuk yang
+ * sudah tertangkap frame tapi tick-nya belum jalan —
+ * dan reconnect index sama tidak menghidupkan id lama
+ * (tiap latch id monoton baru). Clear menyeluruh =
+ * blur/visibility/konsol.
+ */
+export class JumpPulseLatch {
+  #nextId = 0;
+  readonly #pending = new Map<number, {
+    owner: string; tag: number | undefined;
+  }>();
+
+  get size(): number {
+    return this.#pending.size;
+  }
+
+  /** Pemilik pulsa pending, urut latch (untuk tes/audit). */
+  owners(): string[] {
+    return [...this.#pending.values()].map((e) => e.owner);
+  }
+
+  latch(owner: string, tag?: number): void {
+    // Set per pemilik: press berulang pemilik sama sebelum
+    // tick coalesce, bukan antrean lompat berikutnya.
+    // Tag = identitas penekanan persis (Space) supaya tick
+    // yang menyampaikan press itu sebagai level bisa
+    // memensiunkan entri latch-nya saja.
+    for (const entry of this.#pending.values()) {
+      if (entry.owner === owner) return;
+    }
+    this.#nextId += 1;
+    this.#pending.set(this.#nextId, { owner, tag });
+  }
+
+  /** Buang pulsa belum terkonsumsi milik satu pemilik. */
+  cancelOwner(owner: string): void {
+    for (const [id, entry] of this.#pending) {
+      if (entry.owner === owner) this.#pending.delete(id);
+    }
+  }
+
+  /** Buang entri pemilik+tag persis (press sudah terkirim). */
+  cancelTagged(owner: string, tag: number): void {
+    for (const [id, entry] of this.#pending) {
+      if (entry.owner === owner && entry.tag === tag) {
+        this.#pending.delete(id);
+      }
+    }
+  }
+
+  clear(): void {
+    this.#pending.clear();
+  }
+
+  /**
+   * Tangkap id pending saat frame input dibuat. Capture
+   * tidak mengonsumsi: pending mengintip keadaan terkini
+   * id tertangkap (cancel sesudah tangkap = false),
+   * consume() di fixed step pertama menghapus id
+   * tertangkap yang masih ada dan true bila ada satu pun
+   * yang selamat. Panggil consume berulang (step kedua
+   * dst dalam advance yang sama) selalu false.
+   */
+  capture(): {
+    readonly pending: boolean;
+    consume(): boolean;
+    retire(owner: string, tag: number): void;
+  } {
+    const ids = [...this.#pending.keys()];
+    const captured = new Set(ids);
+    const pending = this.#pending;
+    return {
+      get pending(): boolean {
+        return ids.some((id) => pending.has(id));
+      },
+      consume(): boolean {
+        let any = false;
+        for (const id of ids) {
+          if (pending.delete(id)) any = true;
+        }
+        return any;
+      },
+      // Pensiunkan entri press yang disampaikan sebagai
+      // level hanya bila entri itu datang sesudah capture:
+      // entri yang sudah tertangkap dikonsumsi consume()
+      // sebagai pulsa, bukan dibuang sebelum sempat
+      // mempersenjatai buffer (Sol loop4).
+      retire(owner: string, tag: number): void {
+        for (const [id, entry] of pending) {
+          if (!captured.has(id) && entry.owner === owner
+            && entry.tag === tag) {
+            pending.delete(id);
+          }
+        }
+      },
+    };
+  }
+}
+
 /**
  * State polling gamepad host + pagar generasi (Dot PR85).
  * Poll berjalan async (dispatch Luau per payload); blur,
@@ -467,14 +614,17 @@ export class GamepadTracker {
  *   berikut: End tersampel lalu tekan lagi sebelum poll
  *   berikut tetap End + Begin baru (keputusan Sink baru),
  *   bukan menyatu jadi satu press lama. Pulsa lompat Begin
- *   ButtonA Pass yang belum terkonsumsi juga dimiliki per
- *   pad (Dot PR85 loop3 P2-2): invalidatePad membuang pulsa
+ *   ButtonA Pass yang belum terbit juga dimiliki per pad
+ *   (Dot PR85 loop3 P2-2): invalidatePad membuang pulsa
  *   pemilik yang putus saja, invalidate menyeluruh
  *   (blur/konsol) membuang semuanya, dan movement hanya
- *   menghormati pulsa poll ini yang pemiliknya masih
+ *   mengalihkan pulsa poll ini yang pemiliknya masih
  *   connected — survivors-only movement sesudah disconnect
- *   tidak melompat dari pad yang putus, pulsa pad bertahan
- *   tetap tepat sekali.
+ *   tidak melompat dari pad yang putus. Pengalihan movement
+ *   bukan konsumsi (loop4): pulsa pindah ke JumpPulseLatch
+ *   renderer dan baru dikonsumsi tick simulasi, jadi
+ *   publish movement berikutnya (disconnect pad lain,
+ *   poll netral) tidak menimpanya.
  */
 export class GamepadPollState {
   readonly #tracker = new GamepadTracker();
@@ -506,17 +656,24 @@ export class GamepadPollState {
   #pending: UserInputPayload[] = [];
   // Pulsa lompat satu kali per pad pemilik dari Begin
   // ButtonA Pass yang sudah ter-ack (type pad -> seq poll
-  // ack-nya): Begin+End replay dalam satu batch poll tetap
+  // ack-nya), menunggu dialihkan movement() ke latch
+  // renderer: Begin+End replay dalam satu batch poll tetap
   // membuat avatar melompat sekali walau movement() baru
   // dipanggil sesudah End (Sol PR85 loop2). Kepemilikan
   // per pad wajib (Dot PR85 loop3 P2-2): disconnect pemilik
   // membuang pulsanya saja, pulsa pad bertahan tetap
-  // dimainkan tepat sekali, dan movement hanya menghormati
+  // dialihkan tepat sekali, dan movement hanya mengalihkan
   // pulsa yang pemiliknya masih connected di snapshot itu.
   // Hanya movement poll yang sama (termasuk refresh ack
-  // basi sebelum poll berikut) yang mengonsumsi; pulsa
-  // poll lebih tua kedaluwarsa di beginPoll berikut.
-  readonly #jumpPulses = new Map<string, number>();
+  // basi sebelum poll berikut) yang mengalihkan; pulsa
+  // yang belum terbit kedaluwarsa di beginPoll berikut.
+  // Sesudah terbit, latch renderer yang memilikinya sampai
+  // tick mengonsumsi atau cancel pemilik/fokus (loop4).
+  readonly #jumpPulses = new Map<string, {
+    seq: number; pressId: number;
+  }>();
+  #pressSeq = 0;
+  readonly #heldPressIds = new Map<string, number>();
 
   get generation(): number {
     return this.#generation;
@@ -533,6 +690,7 @@ export class GamepadPollState {
     this.#staleAcks = null;
     this.#pending = [];
     this.#jumpPulses.clear();
+    this.#heldPressIds.clear();
     return this.#generation;
   }
 
@@ -580,11 +738,14 @@ export class GamepadPollState {
     this.#tracker.resetPad(index);
     this.#sink.delete(`Gamepad${index + 1}:Thumbstick1`);
     this.#sink.delete(`Gamepad${index + 1}:ButtonA`);
-    // Pulsa lompat belum terkonsumsi milik pad yang putus
-    // ikut dibuang (Dot PR85 loop3 P2-2): movement
-    // survivors-only sesudahnya tidak melompat dari pad
-    // yang sudah disconnect. Pulsa pad lain bertahan.
+    // Pulsa lompat belum terbit milik pad yang putus ikut
+    // dibuang (Dot PR85 loop3 P2-2): movement survivors-only
+    // sesudahnya tidak melompat dari pad yang sudah
+    // disconnect. Pulsa pad lain bertahan; pulsa yang sudah
+    // terbit ke latch renderer dibatalkan host lewat
+    // renderer.cancelJumpPulses pemilik yang sama (loop4).
     this.#jumpPulses.delete(`Gamepad${index + 1}`);
+    this.#heldPressIds.delete(`Gamepad${index + 1}`);
     return this.#generation;
   }
 
@@ -601,10 +762,12 @@ export class GamepadPollState {
     // sebagai pending, bukan hilang/menyatu dengan sampel
     // segar.
     this.#staleAcks = null;
-    // Pulsa lompat hanya hidup dalam poll ack-nya (termasuk
-    // refresh ack basi sebelum poll ini): yang belum
-    // terkonsumsi movement kedaluwarsa, bukan melompat
-    // terlambat di poll berikutnya.
+    // Pulsa yang belum terbit hanya hidup dalam poll
+    // ack-nya (termasuk refresh ack basi sebelum poll
+    // ini): yang belum dialihkan movement kedaluwarsa,
+    // bukan melompat terlambat di poll berikutnya. Pulsa
+    // yang sudah terbit hidup di latch renderer dan tidak
+    // disentuh beginPoll (loop4).
     this.#jumpPulses.clear();
     const previous = this.#inflight;
     if (previous
@@ -651,8 +814,23 @@ export class GamepadPollState {
   ): boolean {
     const recordSink = (seq: number) => {
       if (payload.key === 'ButtonA'
-        && payload.phase === 'InputBegan' && !sunk) {
-        this.#jumpPulses.set(payload.type, seq);
+        && payload.phase === 'InputBegan') {
+        // Identitas press dari ack Begin ini, dibawa
+        // pulsa + level ditahan terbitan berikutnya.
+        this.#pressSeq += 1;
+        if (!sunk) {
+          this.#heldPressIds.set(payload.type, this.#pressSeq);
+          this.#jumpPulses.set(payload.type, {
+            seq, pressId: this.#pressSeq,
+          });
+        } else {
+          this.#heldPressIds.delete(payload.type);
+        }
+      }
+      if (payload.key === 'ButtonA'
+        && (payload.phase === 'InputEnded'
+          || payload.phase === 'InputCancelled')) {
+        this.#heldPressIds.delete(payload.type);
       }
       if (payload.key === 'Thumbstick1'
         || payload.key === 'ButtonA') {
@@ -688,17 +866,20 @@ export class GamepadPollState {
   }
 
   /**
-   * Vektor avatar sesudah filter Sink per pad; null bila
-   * poll ter-invalidate (host tidak boleh menerapkannya).
-   * Dihitung dari state yang sudah terkirim ke Luau, bukan
-   * fisik mentah: Begin/Change yang masih antre di poll
-   * in-flight belum punya keputusan Sink, jadi tidak boleh
-   * menggerakkan avatar; End yang masih antre berarti Luau
-   * masih menganggap kontrol ditahan sampai terkirim.
+   * Terbitan gerak avatar sesudah filter Sink per pad;
+   * null bila poll ter-invalidate (host tidak boleh
+   * menerapkannya). Dihitung dari state yang sudah
+   * terkirim ke Luau, bukan fisik mentah: Begin/Change
+   * yang masih antre di poll in-flight belum punya
+   * keputusan Sink, jadi tidak boleh menggerakkan avatar;
+   * End yang masih antre berarti Luau masih menganggap
+   * kontrol ditahan sampai terkirim. jump = level ditahan
+   * saja; pulsa diskret dialihkan terpisah di jumpPulses
+   * ke latch renderer (loop4), bukan dikonsumsi di sini.
    */
   movement(
     generation: number, pads: Array<GamepadSnapshot | null>,
-  ): { forward: number; right: number; jump: boolean } | null {
+  ): GamepadMovement | null {
     if (!this.isCurrent(generation)) return null;
     let effective = this.#tracker.snapshot();
     const inflight = this.#inflight;
@@ -715,6 +896,7 @@ export class GamepadPollState {
     let forward = 0;
     let right = 0;
     let jump = false;
+    const jumpHeldOwners: JumpPress[] = [];
     for (const pad of pads) {
       if (!pad?.connected) continue;
       const state = effective.get(pad.index);
@@ -734,28 +916,65 @@ export class GamepadPollState {
       }
       if (move.jump && !this.#sink.get(`${type}:ButtonA`)) {
         jump = true;
+        jumpHeldOwners.push({
+          owner: type,
+          pressId: this.#heldPressIds.get(type) ?? 0,
+        });
       }
     }
-    // Pulsa Begin Pass terkonsumsi movement pertama
-    // sesudah ack, walau End sudah terkirim dalam batch
-    // yang sama (replay pending). Hanya pulsa poll ini
-    // yang pemiliknya masih connected di snapshot movement
-    // yang dihormati (Dot PR85 loop3 P2-2); semua pulsa
-    // dibersihkan movement ini supaya tepat sekali dan
-    // pulsa pemilik absen tidak hidup lagi sesudahnya.
+    // Pulsa Begin Pass dialihkan movement pertama sesudah
+    // ack, walau End sudah terkirim dalam batch yang sama
+    // (replay pending), ke latch renderer lewat
+    // jumpPulses — movement bukan konsumsi tick (loop4).
+    // Hanya pulsa poll ini yang pemiliknya masih connected
+    // di snapshot movement yang dialihkan (Dot PR85 loop3
+    // P2-2); semua pulsa host dibersihkan movement ini
+    // supaya pengalihan tepat sekali dan pulsa pemilik
+    // absen tidak hidup lagi sesudahnya. Publish movement
+    // berikutnya jumpPulses kosong dan tidak menghapus
+    // latch renderer yang belum dikonsumsi tick.
+    const jumpPulses: JumpPress[] = [];
     if (this.#jumpPulses.size > 0) {
       const connected = new Set(
         pads.filter((pad) => pad?.connected)
           .map((pad) => `Gamepad${pad!.index + 1}`));
-      for (const [type, seq] of this.#jumpPulses) {
-        if (seq === this.#pollSeq && connected.has(type)) {
-          jump = true;
+      for (const [type, pulse] of this.#jumpPulses) {
+        if (pulse.seq === this.#pollSeq && connected.has(type)) {
+          jumpPulses.push({
+            owner: type, pressId: pulse.pressId,
+          });
         }
       }
       this.#jumpPulses.clear();
     }
-    return { forward, right, jump };
+    return { forward, right, jump, jumpPulses, jumpHeldOwners };
   }
+}
+
+/**
+ * Handler disconnect gamepad produksi (Dot PR85 loop4):
+ * pagar poll + batalkan latch pemilik yang putus +
+ * publish gerak survivors. Diekstrak dari main supaya
+ * regresi menjalankan jalur produksi yang sama, bukan
+ * rekonstruksi urutan handler di tes (Sol loop4).
+ * Survivors = snapshot pad selain yang putus (null).
+ */
+export function handleGamepadDisconnect(
+  poll: GamepadPollState,
+  renderer: {
+    cancelJumpPulses(owner: string): void;
+    setGamepadInput(move: GamepadMovement): void;
+  },
+  index: number,
+  survivors: Array<GamepadSnapshot | null>,
+): void {
+  const generation = poll.invalidatePad(index);
+  renderer.cancelJumpPulses(`Gamepad${index + 1}`);
+  const move = poll.movement(generation, survivors);
+  renderer.setGamepadInput(move ?? {
+    forward: 0, right: 0, jump: false, jumpPulses: [],
+    jumpHeldOwners: [],
+  });
 }
 
 /**

@@ -718,10 +718,17 @@ export class WorldBridge {
   ): Promise<void> {
     const playerMove = [...this.activeMoves.values()]
       .find((move) => move.mover === null);
-    const manual = input.forward !== 0 || input.right !== 0 || input.jump;
+    const manual = input.forward !== 0 || input.right !== 0
+      || input.jump;
     if (playerMove && manual) {
       this.activeMoves.delete(playerMove.request.humanoidId);
     }
+    // Pulsa lompat pending bukan manual sampai fixed step
+    // benar-benar menerimanya (Sol PR85 loop4): frame
+    // 0-step yang hanya mengintip pulsa tidak membatalkan
+    // MoveTo, apalagi bila pulsa lalu dibatalkan pemilik/
+    // fokus sebelum step berikutnya. Interupsi pulsa
+    // terjadi di dalam loop step di bawah.
     const finished: Array<{ move: ActiveMove; reached: boolean }> = [];
     let npcMoved = false;
 
@@ -730,6 +737,12 @@ export class WorldBridge {
     while (this.moveAccumulator >= FIXED_DT) {
       this.moveAccumulator -= FIXED_DT;
       steps++;
+      if (playerMove && (input.jumpPulse?.pending ?? false)) {
+        // Step ini menerima pulsa: auto-move batal diam
+        // dan step normal di bawah mengonsumsi pulsanya,
+        // bukan step auto-move jump:false yang menelannya.
+        this.activeMoves.delete(playerMove.request.humanoidId);
+      }
       let playerStepped = false;
       for (const move of [...this.activeMoves.values()]) {
         const target = this.resolveMoveTarget(move);

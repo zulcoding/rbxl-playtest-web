@@ -119,19 +119,45 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
    kembali ke nol selalu di-emit. Vektor avatar dihitung
    dari state terkirim + Sink, bukan fisik mentah yang
    Begin/Change-nya belum terkirim; Begin ButtonA Pass
-   yang ter-ack memberi pulsa lompat satu kali untuk
-   movement poll yang sama (replay Begin+End tetap
-   melompat, Sink nol). Pulsa itu dimiliki per pad
-   pemiliknya (Dot PR85 loop3): `invalidatePad` membuang
-   pulsa pad yang putus saja, invalidate menyeluruh
-   blur/konsol membuang semuanya, pulsa kedaluwarsa di
-   poll berikut, dan movement hanya menghormati pulsa
-   poll ini yang pemiliknya masih connected di snapshot
-   movement — survivors-only movement sesudah disconnect
-   tidak melompat dari pad putus (termasuk reconnect index
-   sama), sedangkan pulsa pad bertahan, dua pad poll
-   sama, ack basi, dan repress Sink sesudah Pass tetap
-   tepat sekali.
+   yang ter-ack memberi pulsa lompat diskret satu kali
+   (replay Begin+End tetap melompat, Sink nol). Pulsa
+   belum terbit dimiliki per pad pemiliknya (Dot PR85
+   loop3): `invalidatePad` membuang pulsa pad yang putus
+   saja, invalidate menyeluruh blur/konsol membuang
+   semuanya, pulsa belum terbit kedaluwarsa di poll
+   berikut, dan movement hanya mengalihkan pulsa poll
+   ini yang pemiliknya masih connected di snapshot
+   movement. Pengalihan itu bukan konsumsi (loop4, Dot
+   89/100): `movement()` memisahkan level ditahan
+   (`jump`, replaceable) dari pulsa per pemilik
+   (`jumpPulses`) yang di-latch `JumpPulseLatch`
+   renderer, jadi publish berikutnya — survivors-only
+   sesudah disconnect pad lain maupun poll netral —
+   tidak menimpa press valid yang belum dilihat tick.
+   Frame input hanya menangkap id latch pending;
+   konsumsi tepat sekali terjadi di fixed step pertama
+   yang benar-benar jalan (`CharacterInput.jumpPulse`,
+   coalesce semua pulsa tertangkap jadi satu lompat per
+   tick, pulsa pemilik baru yang datang sesudah capture
+   menunggu frame berikut sedangkan pulsa pemilik sama
+   coalesce ke entri tertangkapnya, frame 0-step/async
+   terbuang tidak mengonsumsi). Cancel pemilik disconnect (host +
+   latch renderer), blur, dan konsol sebelum tick
+   membuang pulsa yang belum terkonsumsi — termasuk
+   yang sudah tertangkap frame async — reconnect index
+   sama tidak menghidupkan id lama, disconnect sesudah
+   konsumsi tanpa efek, dan held jump (termasuk
+   mendarat sambil ditahan) tidak berubah. Audit
+   one-shot lain: hanya pulsa ini yang menyeberangi
+   snapshot replaceable; Space tap yang lepas sebelum
+   tick/ack CAS Pass ikut di-latch renderer (press yang
+   sudah dilihat tick sebagai level tidak dobel, Sink/
+   processed/blur/konsol sebelum ack tidak me-latch)
+   dan prompt tap sebelum ack di-replay berpasangan
+   keyDown+keyUp (target prompt dinilai saat replay,
+   hold yang sudah lepas sebelum ack tidak memicu),
+   sedangkan wheel/pointer adalah event langsung dan
+   mouse-move delta terakumulasi, bukan snapshot.
    ButtonA/Thumbstick1 yang di-Sink menahan jump/gerak
    avatar core; E yang di-Sink menahan prompt; wheel Sink
    menahan zoom; klik kiri Sink membatalkan drag orbit
@@ -183,7 +209,7 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
 
 ## Bukti
 
-- `test/input-context.test.ts`: 29 tes (enum/readonly,
+- `test/input-context.test.ts`: 31 tes (enum/readonly,
   priority/tie/Sink, Pass/JumpRequest/preferred, mouse,
   touch/TextBox, gamepad, bind atomik/info, lifecycle
   Cancel, tombol CAS, dirty snapshot, fixture, benchmark
@@ -194,7 +220,10 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
   pad bertahan ditahan/dilepas + queued End terbuang
   pagar, suspend/blur sumbu nol, rollback parsial poll;
   loop3: rekonsiliasi cleanup Begin sampai stabil +
-  pulsa lompat per pad pemilik).
+  pulsa lompat per pad pemilik; loop4: latch pulsa
+  renderer+controller end-to-end — disconnect pad lain
+  sebelum frame, cancel pemilik/blur/konsol, coalesce,
+  reconnect, held, Space tap).
 - Fixture `input-context-bundle.json` (16 instance,
   generator `make-input-context-fixture.mjs`).
 - Exporter Lune: semua PASS termasuk kasus M.
@@ -204,7 +233,7 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
   kontrol Enabled=false), benchmark SwiftShader median
   ~2,2 FPS (bukan GPU asli), screenshot overview/capture/
   interacted/disabled diperiksa visual.
-- Full suite lokal 49 file: 1010 passed, 0 skipped, 1010
+- Full suite lokal 49 file: 1013 passed, 0 skipped, 1013
   total; build produksi lulus (juga di dalam proof).
 - Loop Sol CCS (Max disconnect 2x ~271 dtk, lalu High
   79/100, 1 P1 + 7 P2 + 1 P3; loop lanjut 85/85/88/89, fix pointerId bridge, terminal fan-out, agregat gamepad per pad, token penekanan, chord mouse, magnitude Euclidean; re-review akhir tanpa blocker pada blok agregasi): hover tidak lagi memblokir
@@ -248,3 +277,13 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
   Tes regresi loop3 di `test/input-context.test.ts`
   (29 tes input); full suite lokal 1010 passed,
   0 skipped, 1010 total.
+- Loop4 fix Dot PR #85 (89/100 CHANGES REQUESTED, 1 P2
+  end-to-end pulse handoff; CAS + disconnected-owner
+  pulse tertutup, exact-head CI sebelumnya 1009 passed
+  + 1 skipped, 29 tes input): latch pulsa diskret per
+  pemilik di renderer terpisah dari level replaceable,
+  konsumsi hanya di fixed step avatar, cancel
+  pemilik/fokus sebelum tick, coalesce satu lompat per
+  tick. Tes regresi loop4 di `test/input-context.test.ts`
+  (31 tes input); full suite lokal 1013 passed,
+  0 skipped, 1013 total.

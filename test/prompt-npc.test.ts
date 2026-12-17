@@ -13,6 +13,7 @@ import {
   type PromptEntry,
 } from '../src/luau/DataModel';
 import { WorldBridge } from '../src/luau/WorldBridge';
+import { JumpPulseLatch } from '../src/input/hostInput';
 import {
   keyCodeToCode,
   PromptOverlay,
@@ -998,6 +999,46 @@ describe('T10 player MoveTo + Touched', () => {
     await frames(30);
     expect(records.filter((r) => r[0] === 'player-finished'))
       .toHaveLength(1);
+  });
+
+  it('pulsa lompat 0-step tidak membatalkan MoveTo; step penerima membatalkan + lompat (Dot PR85 loop4)', async () => {
+    const { contexts, controller, bridge, frames } = await makeWorld();
+    controller.teleport(vec3(0, 2.5, 4));
+    await contexts.client.run(`
+      local Players = game:GetService("Players")
+      Players.LocalPlayer.Character.Humanoid:MoveTo(
+        Vector3.new(0, 2.5, -8))
+    `, 't10-player-pulse-move');
+    await frames(3);
+    expect(bridge.activeMoveCount).toBe(1);
+    const latch = new JumpPulseLatch();
+    latch.latch('Gamepad1');
+    const pulseInput = {
+      forward: 0, right: 0, jump: false, yaw: 0,
+      jumpPulse: latch.capture(),
+    };
+    // Frame 0-step hanya mengintip pulsa: MoveTo bertahan,
+    // pulsa belum terkonsumsi.
+    await bridge.frame(0, pulseInput);
+    expect(bridge.activeMoveCount).toBe(1);
+    expect(latch.size).toBe(1);
+    // Pemilik disconnect membatalkan pulsa sebelum step:
+    // MoveTo tetap jalan, avatar tidak lompat.
+    latch.cancelOwner('Gamepad1');
+    await frames(3);
+    expect(bridge.activeMoveCount).toBe(1);
+    expect(controller.grounded).toBe(true);
+    // Pulsa baru yang benar-benar diterima fixed step:
+    // MoveTo batal diam dan avatar lompat tepat sekali.
+    latch.latch('Gamepad1');
+    await bridge.frame(1 / 60, {
+      forward: 0, right: 0, jump: false, yaw: 0,
+      jumpPulse: latch.capture(),
+    });
+    expect(bridge.activeMoveCount).toBe(0);
+    expect(latch.size).toBe(0);
+    expect(controller.grounded).toBe(false);
+    expect(controller.velocity.y).toBeGreaterThan(0);
   });
 
   it('Touched CanCollide=false, tepi tanpa flicker, collider hilang TouchEnded', async () => {

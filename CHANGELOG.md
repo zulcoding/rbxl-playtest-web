@@ -66,11 +66,37 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   disconnect tidak melompat dari pad putus sedangkan
   pulsa pad bertahan (termasuk ack basi/replay
   Begin+End) tetap tepat sekali.
-  Bukti: 29 tes baru termasuk benchmark dispatch 200 aksi
-  median ~13 ms (shared-machine), exporter Lune kasus M,
+  Loop4 fix Dot PR #85 (89/100 CHANGES REQUESTED, 1 P2
+  end-to-end; CAS + disconnected-owner pulse tertutup,
+  exact-head CI sebelumnya 1009 passed + 1 skipped):
+  pulsa lompat diskret tidak lagi hidup di snapshot
+  gerak replaceable — `movement()` mengalihkan pulsa
+  per pemilik (`jumpPulses`, level ditahan terpisah di
+  `jump`) ke `JumpPulseLatch` renderer, publish
+  berikutnya (survivors-only disconnect pad lain, poll
+  netral) tidak menimpanya, dan hanya fixed step avatar
+  yang mengonsumsi capture frame itu tepat sekali
+  (frame 0-step/async terbuang tidak mengonsumsi;
+  coalesce semua pulsa tertangkap jadi satu lompat per
+  tick, pulsa pemilik baru sesudah capture menunggu
+  frame berikut, pemilik sama coalesce entri tertangkap).
+  Cancel pemilik disconnect/blur/konsol sebelum tick
+  membuang latch pemilik itu/semuanya, reconnect index
+  sama tidak menghidupkan id lama, held jump tidak
+  berubah. Audit kelas yang sama: satu-satunya one-shot
+  yang menyeberangi snapshot replaceable adalah pulsa
+  ini; Space tap yang lepas sebelum tick/ack CAS Pass
+  kini ikut di-latch (press yang sudah dilihat tick
+  sebagai level tidak dobel) dan prompt tap sebelum ack
+  di-replay berpasangan keyDown+keyUp, sedangkan
+  wheel/pointer/mouse-move adalah event langsung/
+  delta terakumulasi, bukan snapshot.
+  Bukti: 31 tes input (2 regresi renderer+controller
+  loop4) termasuk benchmark dispatch 200 aksi median
+  ~13 ms (shared-machine), exporter Lune kasus M,
   `npm run proof:input-context` 10/10 assertion
   (SwiftShader, bukan GPU asli), full suite lokal 49
-  file: 1010 passed, 0 skipped, 1010 total; build
+  file: 1013 passed, 0 skipped, 1013 total; build
   produksi lulus. Paritas Studio PC belum diverifikasi.
 - GUI advanced lokal (slice17, ADR-0054): layout mirror
   Luau=DomHud (flow hanya GuiObject Visible, UIPadding ikut
