@@ -64,6 +64,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Admission memo basi + DidLoop seek Sound (Dot PR #81 loop2,
+  86/100, 2 P2, ADR-0051): keputusan admission PCM sebelumnya
+  dimemo per load bersama, jadi waiter tertunda yang callback-nya
+  jalan sesudah buffer dievikt idle menghidupkan lagi buffer
+  evikt melewati budget 256 MiB bersama pinned. Admission kini
+  dinilai saat waiter benar-benar jalan — buffer yang tidak lagi
+  ditahan wajib re-admit terhadap retained + pinned saat ini
+  (ditolak `sound-over-budget` bila tidak muat, retry saat pinned
+  berhenti), buffer bersama yang masih ditahan tetap diterima
+  tanpa biaya tambahan. Seek/TimePosition awal looped melewati
+  durasi sebelumnya menyimpan offset mentah dengan loopCount
+  nol, jadi update pertama mem-fire DidLoop semu untuk batas
+  yang tidak dilewati playback; baseline segar (seek, Play, load
+  baru, Looped baru dinyalakan) kini menormalisasi offset modulo
+  durasi + loopCount nol — tanpa event saat seek, tepat satu
+  DidLoop loopCount 1 di batas berikutnya (resume/freeze tetap
+  mempertahankan timeline + loopCount). +2 tes regresi (waiter
+  PCM tertunda sesudah eviksi + retry re-admit; seek + posisi
+  awal looped melewati durasi tanpa event lalu satu batas),
+  keduanya gagal di kode sebelumnya; full suite 45 file / 921
+  tes PASS, build produksi PASS.
 - PCM budget + capture freeze Sound (Dot PR #81, 86/100, 2 P2,
   ADR-0051): anggaran PCM decoded sebelumnya estimasi durasi
   stereo 48 kHz yang hanya mengevikt sesudah decode, jadi buffer

@@ -43,7 +43,12 @@ manifest `kind: sound` tidak divalidasi ekstensinya sehingga
    kandidat yang tidak muat bersama pinned ditolak fallback
    `sound-over-budget` tanpa di-cache dan boleh retry admission
    saat pinned berhenti, jadi retained tidak pernah melewati
-   budget. Statistik mengekspos `pcmBytes`/`pcmBudgetBytes`.
+   budget. Admission dinilai saat waiter load benar-benar jalan
+   (fix Dot PR #81 loop2, tanpa memo keputusan): waiter tertunda
+   yang tiba sesudah buffer dievikt wajib re-admit terhadap
+   retained + pinned saat ini, bukan menghidupkan buffer evikt;
+   buffer bersama yang masih ditahan diterima tanpa biaya
+   tambahan. Statistik mengekspos `pcmBytes`/`pcmBudgetBytes`.
 3. **WebAudio spasial deterministik**: satu BufferSource per Sound
    bermain -> GainNode (`Volume` x `SoundGroup.Volume` x rolloff)
    -> StereoPannerNode (pan = dot arah sumber dengan kanan kamera)
@@ -64,8 +69,14 @@ manifest `kind: sound` tidak divalidasi ekstensinya sehingga
    -> `playbackRate` dengan rebase offset supaya posisi kontinu,
    `Volume`/group/rolloff dirty mengubah gain tanpa restart,
    `TimePosition` dirty = seek (restart source dari offset),
-   `SoundId` dirty memuat ulang dengan guard generasi — hasil basi
-   dibuang, placeholder tampil selama loading/gagal. Pause
+   baseline loop segar (seek/Play/load baru/Looped baru
+   dinyalakan) menormalisasi offset looped modulo durasi +
+   loopCount nol (fix Dot PR #81 loop2): seek melewati durasi
+   mulai di posisi modulo tanpa DidLoop semu, batas berikutnya
+   tepat satu DidLoop loopCount 1; resume/freeze mempertahankan
+   timeline + loopCount. `SoundId` dirty memuat ulang dengan
+   guard generasi — hasil basi dibuang, placeholder tampil
+   selama loading/gagal. Pause
    menyimpan offset; Resume melanjutkan dari offset itu; Stop
    meng-nol-kan posisi. Event host `Loaded`/`Ended`/`DidLoop`
    diteruskan WorldBridge ke kedua konteks Luau tanpa dirty echo:
@@ -100,14 +111,16 @@ manifest `kind: sound` tidak divalidasi ekstensinya sehingga
 
 ## Bukti
 
-- `test/sound-local.test.ts` (12 tes): rumus rolloff empat mode +
+- `test/sound-local.test.ts` (14 tes): rumus rolloff empat mode +
   pan, accounting fixture + gain/pan spasial kiri/kanan + global +
   mute capture, header WAV fixture nyata, manifest
   cloud/traversal/ekstensi ditolak validator + registry tanpa
   load, dirty Play/Pause/Resume/Stop + volume/pitch/loop/seek/
   group, lifecycle storage->Workspace->storage + destroy ancestor,
   admission PCM aktual/bersama-sekali/pinned-bounded/eviksi
-  idle/retry, capture freeze logis dengan suspend+resume
+  idle/retry + waiter tertunda re-admit sesudah eviksi, seek
+  looped melewati durasi tanpa DidLoop semu lalu satu batas,
+  capture freeze logis dengan suspend+resume
   tertunda (posisi beku, tanpa completion, seek saat frozen,
   loopCount bertahan), Studio create, end-to-end Luau
   `Play`/`Pause`/`Resume`/`Stop` +

@@ -387,9 +387,6 @@ export class LocalSounds {
   private readonly completedUrls = new Set<string>();
   /** Buffer decoded yang ditahan cache per URL (akuntansi PCM). */
   private readonly completedBuffers = new Map<string, SoundBufferLike>();
-  /** Keputusan admission per load bersama: semua waiter URL sama
-   * menerima verdict yang sama. */
-  private readonly pcmDecisions = new WeakMap<Promise<SoundBufferLike>, boolean>();
   private readonly loadQueue: (() => void)[] = [];
   private readonly events: SoundEvent[] = [];
   private context: SoundContextLike | null = null;
@@ -955,14 +952,14 @@ export class LocalSounds {
     const job = cached.then((buffer) => {
       if (this.disposed || state.loadGeneration !== generation
         || this.sounds.get(state.id) !== state) return;
-      let admitted = this.pcmDecisions.get(cached);
-      if (admitted === undefined) {
-        admitted = this.admitPcm(url, buffer);
-        this.pcmDecisions.set(cached, admitted);
-      } else if (admitted) {
-        this.completedBuffers.set(url, buffer);
-        this.completedUrls.add(url);
-      }
+      // Admission dinilai saat waiter ini benar-benar jalan, bukan
+      // dimemo dari waiter pertama: waiter tertunda yang tiba
+      // sesudah buffer dievikt (idle eviction/trim) wajib
+      // re-admit terhadap retained + pinned saat ini, bukan
+      // menghidupkan buffer evikt melewati budget. Buffer yang
+      // masih ditahan (bersama) diterima admitPcm tanpa biaya
+      // tambahan, jadi waiter se-batch tetap konsisten.
+      const admitted = this.admitPcm(url, buffer);
       if (!admitted) {
         // Over-budget: buffer tidak ditahan/di-cache; Play atau
         // set ulang SoundId berikutnya mencoba admission lagi.
@@ -976,6 +973,9 @@ export class LocalSounds {
         this.options.onChange?.();
         return;
       }
+      // Buffer baru = baseline segar: TimePosition awal/seek
+      // selama load yang melewati durasi dinormalisasi modulo.
+      this.normalizeLoopBaseline(state, buffer.duration);
       this.setBuffer(state, buffer);
       this.trimCache();
       this.events.push({
@@ -1173,6 +1173,26 @@ export class LocalSounds {
       return position % duration;
     }
     return duration > 0 ? Math.min(position, duration) : position;
+  }
+
+  /**
+   * Baseline loop segar (seek/Play/load baru): offset looped
+   * dinormalisasi modulo durasi dan loopCount di-nol-kan, jadi
+   * seek melewati durasi (mis. 5 dtk pada buffer 2 dtk) mulai di
+   * posisi modulo tanpa DidLoop semu untuk batas yang tidak
+   * pernah dilewati playback; batas berikutnya mem-fire tepat
+   * satu DidLoop loopCount 1. Resume/freeze tidak lewat sini:
+   * timeline + loopCount mereka dipertahankan.
+   */
+  private normalizeLoopBaseline(
+    state: SoundState, duration = state.buffer?.duration ?? 0,
+  ): void {
+    state.loopCount = 0;
+    state.wrapped = false;
+    if (state.spec.looped && duration > 0) {
+      state.offset %= duration;
+      state.startOffset %= duration;
+    }
   }
 
   private maybeStart(state: SoundState): void {
@@ -1411,8 +1431,7 @@ export class LocalSounds {
         if (state.source) this.stopSource(state);
         state.offset = target;
         state.startOffset = target;
-        state.wrapped = false;
-        state.loopCount = 0;
+        this.normalizeLoopBaseline(state);
         if (wasPlaying) {
           state.status = 'stopped';
           this.maybeStart(state);
@@ -1455,12 +1474,13 @@ export class LocalSounds {
           state.offset = props.commands?.length
             ? state.startOffset
             : Math.max(0, finite(props.timePosition, 0));
-          state.loopCount = 0;
+          this.normalizeLoopBaseline(state);
         } else if (op === 'Play'
           && (state.status === 'stopped' || state.status === 'paused')) {
           state.offset = props.commands?.length
             ? state.startOffset
             : Math.max(0, finite(props.timePosition, state.offset));
+          this.normalizeLoopBaseline(state);
         }
         spec.playing = true;
         spec.paused = false;
@@ -1551,7 +1571,20 @@ export class LocalSounds {
           }
         }
       }
+      // Looped baru dinyalakan sesudah seek melewati durasi:
+      // baseline modulo yang sama, tanpa DidLoop semu. Timeline
+      // yang sudah wrapped kontinu (loopCount dipertahankan).
+      const enablingLoop = !spec.looped && props.looped && !state.wrapped;
+      if (enablingLoop && state.buffer && state.buffer.duration > 0) {
+        state.offset = state.source
+          ? this.currentOffset(state)
+          : state.offset % state.buffer.duration;
+        if (state.source && this.context) {
+          state.startedAt = this.context.currentTime;
+        }
+      }
       spec.looped = props.looped;
+      if (enablingLoop) this.normalizeLoopBaseline(state);
       if (state.source) state.source.loop = props.looped;
     }
     if (changed.has('RollOffMode') && props.rollOffMode) spec.rollOffMode = props.rollOffMode;
@@ -1573,8 +1606,7 @@ export class LocalSounds {
         if (state.source) this.stopSource(state);
         state.offset = target;
         state.startOffset = target;
-        state.wrapped = false;
-        state.loopCount = 0;
+        this.normalizeLoopBaseline(state);
         if (wasPlaying) {
           state.status = 'stopped';
           this.maybeStart(state);

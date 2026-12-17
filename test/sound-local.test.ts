@@ -480,6 +480,124 @@ describe('Sound + SoundGroup lokal (ADR-0051)', () => {
     expect(idleStats.pcmBytes).toBeLessThanOrEqual(idleStats.pcmBudgetBytes);
   });
 
+  it('regresi Dot loop2: waiter PCM tertunda re-admit sesudah eviksi, bukan memo basi', async () => {
+    // a idle 200 MB ditahan; b 200 MB bermain mengevikt a.
+    // Waiter a2 menempel ke load a yang sudah selesai pada tick
+    // yang sama sesudah b resolve, jadi callback a2 jalan
+    // SESUDAH admission b mengevikt a: memo admission lama
+    // (diterima) tidak boleh menghidupkan a melewati budget
+    // bersama pinned b — a2 wajib re-admit dan ditolak.
+    const input = bundle(node('a', 'Sound', WS, { SoundId: 'rbxassetid://a' }));
+    input.assets = [
+      { assetId: 'rbxassetid://a', kind: 'sound', placeholder: false, localPath: 'assets/a.wav' },
+      { assetId: 'rbxassetid://b', kind: 'sound', placeholder: false, localPath: 'assets/b.wav' },
+    ];
+    const big = () => ({
+      duration: 100, length: 25_000_000, numberOfChannels: 2, sampleRate: 48000,
+    });
+    let resolveB!: (buffer: ReturnType<typeof big>) => void;
+    const built = build(input, {
+      loadSoundBuffer: (url) => (url.endsWith('b.wav')
+        ? new Promise<ReturnType<typeof big>>((resolve) => { resolveB = resolve; })
+        : Promise.resolve(big())),
+    });
+    await built.ready;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(built.sounds.stats()).toMatchObject({
+      loaded: 1, pcmBytes: 25_000_000 * 2 * 4,
+    });
+    const specFor = (soundId: string, playing: boolean) => ({
+      Sound: {
+        soundId, volume: 0.5, playbackSpeed: 1, looped: false,
+        playing, paused: false, timePosition: 0,
+        rollOffMode: 'Inverse' as const, rollOffMinDistance: 10,
+        rollOffMaxDistance: 10000, commands: [playing ? 'Play' : 'Stop'],
+      },
+    });
+    built.apply(dirty('b', 'Sound', WS, specFor('rbxassetid://b', true), ['Parent']));
+    await new Promise((r) => setTimeout(r, 0));
+    resolveB(big());
+    // Beberapa microtask: admission b sudah antre (load b
+    // resolve) tapi belum jalan mengevikt a saat waiter a2
+    // menempel ke load a lama, jadi callback a2 antre di
+    // belakang admission b dan tiba sesudah eviksi.
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    built.apply(dirty('a2', 'Sound', WS, specFor('rbxassetid://a', true), ['Parent']));
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    let stats = built.sounds.stats();
+    expect(stats.sounds.find((s) => s.id === 'b'))
+      .toMatchObject({ loaded: true, playing: true });
+    expect(stats.sounds.find((s) => s.id === 'a')!.loaded).toBe(false);
+    expect(stats.sounds.find((s) => s.id === 'a2')!.loaded).toBe(false);
+    expect(stats.placeholders).toBe(1);
+    expect(stats.pcmBytes).toBe(25_000_000 * 2 * 4);
+    expect(stats.pcmBytes).toBeLessThanOrEqual(stats.pcmBudgetBytes);
+    expect(built.report.warnings.map((w) => w.code)).toContain('sound-over-budget');
+
+    // Pinned b berhenti -> Play a2 re-admit: b idle dievikt.
+    built.apply(dirty('b', 'Sound', WS, specFor('rbxassetid://b', false), ['Stop', 'Playing']));
+    built.apply(dirty('a2', 'Sound', WS, specFor('rbxassetid://a', true), ['Play', 'Playing']));
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    stats = built.sounds.stats();
+    expect(stats.sounds.find((s) => s.id === 'a2'))
+      .toMatchObject({ loaded: true, playing: true });
+    expect(stats.sounds.find((s) => s.id === 'b')!.loaded).toBe(false);
+    expect(stats).toMatchObject({ placeholders: 0, pcmBytes: 25_000_000 * 2 * 4 });
+  });
+
+  it('regresi Dot loop2: seek looped melewati durasi tanpa DidLoop semu, satu di batas', async () => {
+    // Buffer fake 2 dtk; seek ke 5 dtk saat looped mulai di
+    // posisi modulo 1 tanpa DidLoop untuk batas 2/4 yang tidak
+    // dilewati playback, lalu tepat satu DidLoop loopCount 1
+    // saat batas berikutnya benar-benar dilewati.
+    const built = build(bundle(node('s', 'Sound', WS, {
+      SoundId: 'rbxassetid://tone', Playing: true, Looped: true,
+    })));
+    await built.ready;
+    built.sounds.drainEvents();
+    built.context.currentTime = 0.5;
+    built.apply(dirty('s', 'Sound', WS, {
+      Sound: {
+        soundId: 'rbxassetid://tone', volume: 0.5, playbackSpeed: 1,
+        looped: true, playing: true, paused: false, timePosition: 5,
+        rollOffMode: 'Inverse' as const, rollOffMinDistance: 10,
+        rollOffMaxDistance: 10000,
+      },
+    }, ['TimePosition']));
+    expect(built.context.sources.at(-1)!.started!.offset).toBeCloseTo(1);
+    expect(built.sounds.stats().sounds[0]!.timePosition).toBeCloseTo(1);
+    built.sounds.update([0, 0, 0], [1, 0, 0]);
+    expect(built.sounds.drainEvents()
+      .filter((e) => e.kind === 'didLoop')).toEqual([]);
+    built.context.currentTime = 1.4;
+    built.sounds.update([0, 0, 0], [1, 0, 0]);
+    expect(built.sounds.drainEvents()
+      .filter((e) => e.kind === 'didLoop')).toEqual([]);
+    built.context.currentTime = 1.6;
+    built.sounds.update([0, 0, 0], [1, 0, 0]);
+    expect(built.sounds.drainEvents()
+      .filter((e) => e.kind === 'didLoop').map((e) => e.loopCount)).toEqual([1]);
+
+    // TimePosition awal melewati durasi: baseline sama saat load.
+    const fresh = build(bundle(node('s', 'Sound', WS, {
+      SoundId: 'rbxassetid://tone', Playing: true, Looped: true, TimePosition: 5,
+    })));
+    await fresh.ready;
+    fresh.sounds.drainEvents();
+    expect(fresh.sounds.stats().sounds[0]!.timePosition).toBeCloseTo(1);
+    fresh.sounds.update([0, 0, 0], [1, 0, 0]);
+    expect(fresh.sounds.drainEvents()
+      .filter((e) => e.kind === 'didLoop')).toEqual([]);
+    fresh.context.currentTime = 1.1;
+    fresh.sounds.update([0, 0, 0], [1, 0, 0]);
+    expect(fresh.sounds.drainEvents()
+      .filter((e) => e.kind === 'didLoop').map((e) => e.loopCount)).toEqual([1]);
+  });
+
   it('capture freeze logis: suspend tertunda tidak menggeser posisi / completion', async () => {
     const input = bundle(node('s', 'Sound', WS, {
       SoundId: 'rbxassetid://tone', Playing: true,
