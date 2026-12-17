@@ -517,6 +517,113 @@ describe('regresi review Sol slice15', () => {
     expect(built.animations.validateEvent({ ...stale, kind: 'sync' })).toBe(false);
   });
 
+  // Dot PR82 P2: marker/keyframe batas awal track yang ditahan
+  // (Animator di storage) tidak boleh fire sebelum eligible;
+  // ditunda sebagai satu entry dan fire tepat sekali saat masuk.
+  const boundaryClip = () => ({
+    name: 'Boundary', loop: true, priority: 'Action',
+    keyframes: [
+      { time: 0, name: 'Start', markers: [{ name: 'Begin', value: 'go' }],
+        poses: [{ name: 'RightArm', cframe: { rotation: rotX(0) } }] },
+      { time: 0.5, name: 'Mid', markers: [{ name: 'Mid', value: '' }],
+        poses: [{ name: 'RightArm', cframe: { rotation: rotX(-1) } }] },
+      { time: 1, name: 'End', markers: [{ name: 'Finish', value: '' }],
+        poses: [{ name: 'RightArm', cframe: { rotation: rotX(0) } }] },
+    ],
+  });
+  const boundaryInput = () => bundle(...npc('npc', 'R6'),
+    node('anim', 'Animation', 'npc/humanoid/animator', 'Wave',
+      { AnimationId: 'rbxassetid://wave' }));
+  const moveAnimator = (built: ReturnType<typeof build>, parentId: string) =>
+    built.apply(dirty('npc/humanoid/animator', 'Animator', parentId,
+      { Animation: {} }, ['Parent'], false, 'Animator'));
+  const boundaryNames = (built: ReturnType<typeof build>) =>
+    built.animations.drainEvents()
+      .filter((e) => e.kind === 'markerReached' || e.kind === 'keyframeReached')
+      .map((e) => `${e.kind}:${e.name}`);
+
+  it('held track: marker batas awal ditunda, satu entry, fire sekali saat reparent masuk', async () => {
+    const built = build(boundaryInput(),
+      { loadAnimationClip: async () => boundaryClip() });
+    await built.ready;
+    // Ancestor Model di storage: Animator held.
+    built.apply(dirty('npc', 'Model', 'storage',
+      { Animation: {} }, ['Parent'], false, 'npc'));
+    // Play berulang saat held tetap satu entry tertunda.
+    built.apply(trackDirty('npc/humanoid/animator', 'anim', ['Play:0:1:1']));
+    built.apply(trackDirty('npc/humanoid/animator', 'anim', ['Play:0:1:1']));
+    built.animations.update(0.5);
+    expect(boundaryNames(built)).toEqual([]);
+    expect(built.animations.stats().trackList[0]!.timePosition).toBe(0);
+    // Satu entry reparent ancestor masuk Workspace: batas awal
+    // fire tepat sekali.
+    built.apply(dirty('npc', 'Model', WS,
+      { Animation: {} }, ['Parent'], false, 'npc'));
+    expect(boundaryNames(built)).toEqual(
+      ['keyframeReached:Start', 'markerReached:Begin']);
+    // Keluar-masuk lagi tanpa Play baru tidak mengulang batas awal.
+    moveAnimator(built, 'storage');
+    moveAnimator(built, 'npc/humanoid');
+    expect(boundaryNames(built)).toEqual([]);
+    // Seek saat held membatalkan batas awal tertunda.
+    built.apply(trackDirty('npc/humanoid/animator', 'anim',
+      ['Stop:0'], { isPlaying: false }, ['Stop']));
+    moveAnimator(built, 'storage');
+    built.apply(trackDirty('npc/humanoid/animator', 'anim', ['Play:0:1:1']));
+    built.apply(trackDirty('npc/humanoid/animator', 'anim',
+      ['Seek:0.5'], {}, ['TimePosition']));
+    expect(boundaryNames(built)).toEqual([]);
+    moveAnimator(built, 'npc/humanoid');
+    expect(boundaryNames(built)).toEqual([]);
+    // Swap klip sebelum eligible tidak menghilangkan batas
+    // awal: sesi belum mulai, fire sekali saat klip kembali.
+    built.apply(trackDirty('npc/humanoid/animator', 'anim',
+      ['Stop:0'], { isPlaying: false }, ['Stop']));
+    moveAnimator(built, 'storage');
+    built.apply(trackDirty('npc/humanoid/animator', 'anim', ['Play:0:1:1']));
+    built.apply(dirty('anim', 'Animation', 'npc/humanoid/animator',
+      { Animation: { animationId: 'rbxassetid://missing' } },
+      ['AnimationId'], false, 'Wave'));
+    moveAnimator(built, 'npc/humanoid');
+    expect(boundaryNames(built)).toEqual([]);
+    built.apply(dirty('anim', 'Animation', 'npc/humanoid/animator',
+      { Animation: { animationId: 'rbxassetid://wave' } },
+      ['AnimationId'], false, 'Wave'));
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    expect(boundaryNames(built)).toEqual(
+      ['keyframeReached:Start', 'markerReached:Begin']);
+    built.animations.update(0.1);
+    expect(boundaryNames(built)).toEqual([]);
+  });
+
+  it('held track: klip selesai load saat held + reverse start ditunda sampai eligible', async () => {
+    let resolveClip: (value: unknown) => void = () => {};
+    const pending = new Promise<unknown>((resolve) => { resolveClip = resolve; });
+    const built = build(boundaryInput(), { loadAnimationClip: () => pending });
+    moveAnimator(built, 'storage');
+    built.apply(trackDirty('npc/humanoid/animator', 'anim', ['Play:0:1:1']));
+    resolveClip(boundaryClip());
+    await built.ready;
+    built.animations.update(0.5);
+    expect(boundaryNames(built)).toEqual([]);
+    expect(built.animations.stats().trackList[0]!.timePosition).toBe(0);
+    moveAnimator(built, 'npc/humanoid');
+    expect(boundaryNames(built)).toEqual(
+      ['keyframeReached:Start', 'markerReached:Begin']);
+    // Reverse non-loop dari ujung: Finish ditunda saat held.
+    built.apply(trackDirty('npc/humanoid/animator', 'anim',
+      ['Stop:0'], { isPlaying: false }, ['Stop']));
+    moveAnimator(built, 'storage');
+    built.apply(trackDirty('npc/humanoid/animator', 'anim',
+      ['SetLooped:false', 'Play:0:1:-1'], { looped: false, speed: -1 },
+      ['Looped', 'Play']));
+    built.animations.update(0.5);
+    expect(boundaryNames(built)).toEqual([]);
+    moveAnimator(built, 'npc/humanoid');
+    expect(boundaryNames(built)).toEqual(
+      ['keyframeReached:End', 'markerReached:Finish']);
+  });
+
   it('blend bobot 0,5: pose gabungan penuh, coverage 0,5 (tidak dobel)', () => {
     const clip = parseAnimationClip(waveClip)!;
     const blended = blendTrackSamples([

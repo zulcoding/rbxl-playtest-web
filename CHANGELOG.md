@@ -17,15 +17,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   rig R6/R15 dengan mapping antar-rig, Play/Stop/AdjustSpeed
   (reverse)/AdjustWeight/seek/loop sebagai perintah dirty
   eksplisit, event Played/Stopped/Ended/DidLoop/KeyframeReached/
-  marker ke Luau, track logis server+client tidak double-blend,
+  marker ke Luau (batas awal sesi Play saat Animator held di
+  storage ditunda satu entry, fire tepat sekali saat eligible,
+  termasuk load selesai saat held dan reverse start), track
+  logis server+client tidak double-blend,
   lifecycle reparent/destroy, capture advance deterministik
   0,5 detik, datamodel Luau kelas/enum animasi terverifikasi
   Lune, exporter allowlist + manifest kind animation, Studio
-  create tujuh kelas, dan save-back Rojo. Bukti: 15 tes baru
+  create tujuh kelas, dan save-back Rojo. Bukti: 17 tes baru
   termasuk end-to-end Luau dan round-trip Rojo+Lune, exporter
   Lune kasus J, `npm run proof:animation-local` 6/6 assertion
   (SwiftShader median 1,3 FPS, bukan GPU asli), full suite
-  46 file / 937 tes PASS.
+  46 file / 939 tes PASS.
 - Sound + SoundGroup lokal spasial (slice14, ADR-0051): registry
   audio WebAudio untuk Sound authored/runtime (manifest lokal
   `.wav`/`.mp3`/`.ogg` saja, URL cloud/traversal ditolak

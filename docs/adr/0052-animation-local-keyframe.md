@@ -71,7 +71,14 @@ melanggar aturan lokal-saja.
    `advanceCapture()` tepat sekali 0,5 detik (render sebelum
    script LoadAnimation+Play ter-flush tidak mengonsumsi jatah).
    Track hanya maju/berpose bila Animator descendant Workspace
-   atau karakter lokal; di storage niat Playing ditahan. Cap 256
+   atau karakter lokal; di storage niat Playing ditahan.
+   Keyframe/marker batas awal sesi Play tidak fire saat held:
+   ditunda sebagai satu entry per sesi (Play berulang tidak
+   menumpuk, termasuk klip yang selesai load atau di-swap
+   sebelum eligible, dan reverse start di ujung klip), fire
+   tepat sekali saat Animator eligible (reparent ancestor satu
+   entry pun, load selesai sesudah masuk, atau tick advance
+   pertama), dan dibatalkan Stop/Seek/sesi Play baru. Cap 256
    track bersamaan (`animation-cap`).
 5. **Track logis server+client**: AnimationTrack tidak ber-Parent;
    dirty membawa `animatorId`/`sourceId`/`sourceKind`/`ordinal`
@@ -102,11 +109,14 @@ melanggar aturan lokal-saja.
 
 ## Bukti
 
-- `test/animation-local.test.ts`: 15 tes (parser/easing/sampling/
+- `test/animation-local.test.ts`: 17 tes (parser/easing/sampling/
   blend/mapping, fixture accounting + cache, manifest
   cloud/traversal/ekstensi ditolak, dirty
   Play/loop/marker/keyframe/seek/reverse/stop-fade/ended, capture
-  advance deterministik, lifecycle reparent/destroy, Studio
+  advance deterministik, lifecycle reparent/destroy, batas awal
+  held ditunda satu entry dan fire sekali saat reparent masuk
+  (termasuk load selesai saat held, reverse start, seek batal,
+  swap klip sebelum eligible), Studio
   create, save-back Rojo+Lune round-trip, end-to-end Luau
   Animation/Animator/Track/KS runtime -> WorldBridge -> pose rig
   R6+R15 + event marker).
@@ -119,7 +129,7 @@ melanggar aturan lokal-saja.
   priority/loop/speed, tanpa script error), benchmark
   SwiftShader median 1,3 FPS / 37 draw calls (bukan GPU asli),
   screenshot overview + no-local diperiksa visual.
-- Full suite 46 file / 937 tes PASS; `npm run build` PASS.
+- Full suite 46 file / 939 tes PASS; `npm run build` PASS.
 
 ## Batasan
 

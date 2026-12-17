@@ -529,6 +529,10 @@ interface TrackState {
   lastEligible: boolean | null;
   pendingReverseStart: boolean;
   pendingStartSpeed: number;
+  /** Posisi batas awal sesi Play yang ditunda karena Animator
+   * belum eligible (held di storage); satu entry per sesi,
+   * fire tepat sekali saat eligible. Null = tidak tertunda. */
+  pendingStartBoundary: number | null;
   revision: number;
   ackById: Map<string, number>;
   pendingCommands: string[];
@@ -803,7 +807,9 @@ export class LocalAnimations {
           track.time = 0;
         }
       }
-      this.fireAtTime(track, track.time);
+      // Klip tiba saat Animator held: batas awal tetap ditunda
+      // sampai eligible, bukan fire saat load selesai.
+      this.startBoundary(track, track.time);
     }
     track.pendingReverseStart = false;
     this.emit(track, 'sync');
@@ -813,6 +819,9 @@ export class LocalAnimations {
     for (const track of this.tracks.values()) {
       if (track.sourceKind !== 'animation' || track.sourceId !== state.id) continue;
       if (invalidate && track.clip !== state.clip) track.generation++;
+      // Batas awal tertunda dipertahankan melewati swap/load
+      // klip: sesi belum pernah eligible, jadi tetap fire
+      // tepat sekali saat eligible dengan klip saat itu.
       track.clip = state.clip;
       if (track.clip) {
         // Klip manifest baru termuat: Loop/Priority klip menjadi
@@ -821,6 +830,9 @@ export class LocalAnimations {
         if (!track.priorityTouched) track.priority = track.clip.priority;
         track.time = clamp(track.time, 0, Math.max(track.clip.length, 0));
         this.applyPendingStart(track);
+        // Load selesai sesudah Animator eligible (reparent saat
+        // pending): batas awal tertunda fire sekarang, sekali.
+        this.flushStartBoundary(track);
       }
       this.emit(track, 'sync');
     }
@@ -1065,6 +1077,30 @@ export class LocalAnimations {
     }
   }
 
+  /** Batas awal sesi Play (keyframe/marker di posisi mulai):
+   * fire langsung hanya bila Animator eligible; saat held
+   * ditunda sebagai satu entry — Play berulang tidak menumpuk
+   * dan tidak menggeser posisi awal sesi. */
+  private startBoundary(track: TrackState, time: number): void {
+    if (this.eligible(track.animatorId)) {
+      const pending = track.pendingStartBoundary;
+      track.pendingStartBoundary = null;
+      this.fireAtTime(track, pending ?? time);
+    } else if (track.pendingStartBoundary === null) {
+      track.pendingStartBoundary = time;
+    }
+  }
+
+  /** Fire batas awal tertunda tepat sekali saat eligible. */
+  private flushStartBoundary(track: TrackState): void {
+    if (track.pendingStartBoundary === null || !track.clip
+      || !track.playing || track.stopping
+      || !this.eligible(track.animatorId)) return;
+    const time = track.pendingStartBoundary;
+    track.pendingStartBoundary = null;
+    this.fireAtTime(track, time);
+  }
+
   private play(track: TrackState, fadeTime: number, weight: number, speed: number): void {
     track.revision++;
     track.generation++;
@@ -1098,6 +1134,7 @@ export class LocalAnimations {
       track.pendingLoopedAtPlay = track.sourceKind === 'keyframeSequence'
         || track.loopedTouched ? track.looped : null;
       if (deferStart && track.clip) this.pendingStartReady.add(track);
+      track.pendingStartBoundary = null;
       track.loopCount = 0;
     }
     track.playing = true;
@@ -1107,7 +1144,7 @@ export class LocalAnimations {
     track.weightTarget = clamp(finite(weight, 1), 0, 2);
     this.startFade(track, track.weightTarget, fadeTime);
     this.emit(track, 'played');
-    if (!track.pendingReverseStart) this.fireAtTime(track, track.time);
+    if (!track.pendingReverseStart) this.startBoundary(track, track.time);
   }
 
   private stop(track: TrackState, fadeTime: number): void {
@@ -1116,6 +1153,7 @@ export class LocalAnimations {
       track.coldStopped = true;
     }
     track.pendingReverseStart = false;
+    track.pendingStartBoundary = null;
     this.pendingStartReady.delete(track);
     if (!track.playing && !track.stopping) {
       track.weightCurrent = 0;
@@ -1130,6 +1168,7 @@ export class LocalAnimations {
   }
 
   private finishStop(track: TrackState): void {
+    track.pendingStartBoundary = null;
     track.playing = false;
     track.stopping = false;
     track.weightCurrent = 0;
@@ -1164,6 +1203,9 @@ export class LocalAnimations {
         track.revision++;
         track.generation++;
         track.pendingReverseStart = false;
+        // Seek memindahkan posisi: batas awal sesi tidak lagi
+        // di posisi mulai, jangan fire saat eligible nanti.
+        track.pendingStartBoundary = null;
         track.time = track.clip
           ? clamp(arg(1, 0), 0, track.clip.length)
           : Math.max(0, arg(1, 0));
@@ -1305,6 +1347,10 @@ export class LocalAnimations {
     this.pendingStartReady.clear();
     for (const track of this.tracks.values()) {
       const eligible = this.eligible(track.animatorId);
+      // Reparent masuk (satu entry ancestor pun) memulai sesi
+      // held: batas awal tertunda fire sekali, sebelum sync
+      // transisi eligibility.
+      if (eligible) this.flushStartBoundary(track);
       if (track.lastEligible !== null && track.lastEligible !== eligible) {
         this.emit(track, 'sync');
       }
@@ -1378,7 +1424,8 @@ export class LocalAnimations {
           weightCurrent: 0, weightTarget: spec.weightTarget ?? 1,
           fadeFrom: 0, fadeTo: 0, fadeTime: 0, fadeElapsed: 0,
           generation: 0, playSession: 0, lastEligible: null,
-          pendingReverseStart: false, pendingStartSpeed: 1, revision: 0,
+          pendingReverseStart: false, pendingStartSpeed: 1,
+          pendingStartBoundary: null, revision: 0,
           ackById: new Map(), pendingCommands: [], pendingLoopedAtPlay: null,
           uid: ++this.nextTrackUid, coldStopped: false,
           loopedTouched: false, priorityTouched: false,
@@ -1544,6 +1591,9 @@ export class LocalAnimations {
     for (const track of [...this.tracks.values()]) {
       if (!track.playing) continue;
       if (!this.eligible(track.animatorId)) continue;
+      // Jaring pengaman jalur eligibility di luar dirty:
+      // batas awal sebelum gerak tick ini, tepat sekali.
+      this.flushStartBoundary(track);
       // Fade bobot linear deterministik. Fade stop yang selesai
       // di tick ini tetap memproses gerak sampai batas fade,
       // supaya marker tidak bergantung pembagian tick.
