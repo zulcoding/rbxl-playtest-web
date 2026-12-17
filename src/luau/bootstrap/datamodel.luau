@@ -7714,6 +7714,44 @@ do
 		end
 		if reason ~= nil then markInputDirty(reason) end
 	end
+	-- Rekonsiliasi penerima Begin press yang belum masuk
+	-- held registry sampai stabil (Dot PR85 loop3 P2-1).
+	-- Invariant: saat held didaftarkan, setiap instans di
+	-- calledActions masih terdaftar untuk namanya; instans
+	-- yang ter-unbind/ter-rebind di callback mana pun
+	-- (Begin sendiri, Begin penerima lain, atau Cancel
+	-- cleanup penerima lain) menerima Cancel tepat sekali
+	-- dan tidak pernah End press ini, pengganti nama sama
+	-- tidak ikut press ini. Satu sapuan tidak cukup:
+	-- Cancel cleanup bisa meng-unbind penerima yang sudah
+	-- diperiksa sapuan itu (A Begin Pass, B Begin unbind
+	-- diri, Cancel B unbind A) dan cancelActionHeld tidak
+	-- menemukan A karena held belum terdaftar. Ulangi dari
+	-- awal sesudah tiap Cancel: instans basi tidak pernah
+	-- terdaftar lagi (rebind membuat instans baru), jadi
+	-- tiap putaran membuang tepat satu penerima dan loop
+	-- pasti berhenti. Penerima yang belum Begin tidak ada
+	-- di calledActions; loop dispatch melewatinya lewat
+	-- isRegistered bila Cancel cleanup meng-unbind/
+	-- me-rebindnya.
+	local function reconcileBeginRecipients(calledActions,
+		keyName, typeName, x, y, z)
+		while true do
+			local staleIndex = nil
+			for i, called in calledActions do
+				if not isRegistered(called) then
+					staleIndex = i
+					break
+				end
+			end
+			if staleIndex == nil then return end
+			local stale = calledActions[staleIndex]
+			table.remove(calledActions, staleIndex)
+			callAction(stale, "Cancel",
+				makeInputObject("Cancel", keyName, typeName,
+					x, y, z, 0, 0, 0))
+		end
+	end
 	local function createButton(action)
 		if CONTEXT_NAME ~= "client" then return end
 		local gui = touchGui(true)
@@ -7825,6 +7863,10 @@ do
 			position = nil, button = nil, titleLabel = nil,
 		}
 		inputState.actions[name] = action
+		-- bindingGen naik pada setiap mutasi registry
+		-- (bind di sini, unbind di inputApi.unbind; destroy
+		-- tombol lewat unbind): dispatch Begin memakainya
+		-- untuk tahu rekonsiliasi penerima perlu jalan.
 		inputState.bindingGen += 1
 		if createTouchButton then createButton(action) end
 		markInputDirty("BindAction")
@@ -8261,26 +8303,22 @@ do
 							callAction(action, stateName, obj)
 						if phase == "InputBegan"
 							and inputState.bindingGen ~= genBefore then
-							-- Self-rebind/unbind di dalam Begin
-							-- (atau handler ini me-rebind
-							-- penerima sebelumnya): instans
-							-- lama menerima Cancel tepat
-							-- sekali sesudah Begin-nya kembali,
-							-- pengganti tidak menerima terminal
-							-- press ini (Dot PR85 P2).
-							local i = 1
-							while i <= #calledActions do
-								local called = calledActions[i]
-								if isRegistered(called) then
-									i += 1
-								else
-									table.remove(calledActions, i)
-									callAction(called, "Cancel",
-										makeInputObject("Cancel",
-											keyName, typeName,
-											x, y, z, 0, 0, 0))
-								end
-							end
+							-- Registry berubah selama Begin
+							-- ini (bindingGen naik pada tiap
+							-- bind/unbind/destroy tombol):
+							-- rekonsiliasi penerima sampai
+							-- stabil sebelum held didaftarkan
+							-- (reconcileBeginRecipients, Dot
+							-- PR85 loop3). Tanpa mutasi, semua
+							-- penerima sebelumnya sudah stabil
+							-- dari rekonsiliasi Begin mereka
+							-- dan penerima ini terdaftar saat
+							-- dipanggil, jadi sapuan ulang
+							-- tidak perlu (dispatch 200 aksi
+							-- tetap linear).
+							reconcileBeginRecipients(
+								calledActions, keyName, typeName,
+								x, y, z)
 						end
 						if actionSunk then
 							sunk = true

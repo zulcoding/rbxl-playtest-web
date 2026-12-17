@@ -753,7 +753,11 @@ try {
     // menerima End tepat sekali, yang masih ditahan tidak
     // Begin ulang. Reconnect pad ini dengan ButtonA masih
     // ditahan merekonsiliasi Begin baru, bukan jump dari
-    // Sink basi.
+    // Sink basi. Pulsa lompat belum terkonsumsi milik pad
+    // yang putus ikut dibuang invalidatePad (loop3 P2-2),
+    // jadi movement survivors di bawah tidak melompat dari
+    // pad yang sudah disconnect; pulsa pad bertahan tetap
+    // dimainkan tepat sekali di movement itu.
     const generation = gamepadPoll.invalidatePad(
       event.gamepad.index);
     // Gerak avatar dari pad yang bertahan dihitung ulang

@@ -50,11 +50,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   duplikat/Sink macet; gerak avatar dari state terkirim,
   thumbstick terdefleksi dipasangkan Change ke nol saat
   disconnect/blur/suspend konsol (`cancelAllInput`).
-  Bukti: 27 tes baru termasuk benchmark dispatch 200 aksi
-  median ~12 ms (shared-machine), exporter Lune kasus M,
+  Loop3 fix Dot PR #85 loop2 (88/100, 2 P2 sekelas;
+  repro sebelumnya tertutup): rekonsiliasi penerima
+  Begin CAS sampai stabil sebelum held didaftarkan —
+  Cancel cleanup yang meng-unbind/me-rebind/men-Destroy
+  tombol penerima lain (sudah Begin, belum Begin, rantai
+  tiga penerima, penerima Sink) kini Cancel tepat sekali
+  untuk instans basi dan pengganti tidak ikut press lama,
+  bukan End yatim ke instans ter-unbind; dan pulsa lompat
+  ButtonA Pass dimiliki per pad pemiliknya —
+  `invalidatePad` membuang pulsa pad yang putus saja,
+  blur/konsol membuang semuanya, movement hanya
+  menghormati pulsa poll ini yang pemiliknya masih
+  connected, jadi survivors-only movement sesudah
+  disconnect tidak melompat dari pad putus sedangkan
+  pulsa pad bertahan (termasuk ack basi/replay
+  Begin+End) tetap tepat sekali.
+  Bukti: 29 tes baru termasuk benchmark dispatch 200 aksi
+  median ~13 ms (shared-machine), exporter Lune kasus M,
   `npm run proof:input-context` 10/10 assertion
   (SwiftShader, bukan GPU asli), full suite lokal 49
-  file: 1008 passed, 0 skipped, 1008 total; build
+  file: 1010 passed, 0 skipped, 1010 total; build
   produksi lulus. Paritas Studio PC belum diverifikasi.
 - GUI advanced lokal (slice17, ADR-0054): layout mirror
   Luau=DomHud (flow hanya GuiObject Visible, UIPadding ikut

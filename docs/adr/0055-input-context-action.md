@@ -47,6 +47,22 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
    kedua; binding/tombol pengganti yang dibuat di dalam
    Cancel bertahan. UnbindAll men-snapshot instans, jadi
    rebind nama yang belum dikunjungi juga bertahan.
+   Penerima Begin yang belum masuk held registry
+   direkonsiliasi sampai stabil sebelum held didaftarkan
+   (Dot PR85 loop3): invariantnya held hanya berisi
+   instans yang masih terdaftar, jadi Cancel cleanup yang
+   meng-unbind/me-rebind/men-Destroy tombol penerima lain
+   — sudah Begin, belum Begin, rantai tiga penerima,
+   maupun penerima Sink — mengirim Cancel tepat sekali ke
+   instans basi, pengganti tidak ikut press lama, dan
+   tidak ada End yatim ke instans ter-unbind. Satu sapuan
+   tidak cukup karena Cancel cleanup bisa menginvalidasi
+   penerima yang sudah diperiksa sapuan itu; rekonsiliasi
+   mengulang dari awal sesudah tiap Cancel (instans basi
+   tidak pernah terdaftar lagi, jadi loop monoton dan
+   berhenti), dipicu perubahan `bindingGen` yang naik
+   pada tiap mutasi registry selama Begin supaya dispatch
+   tanpa mutasi tetap linear.
 3. **Tombol sentuh CAS**: client saja, ScreenGui
    `ContextActionGui` di PlayerGui (ResetOnSpawn=false,
    DisplayOrder=10), ImageButton 64x64 + label Title, posisi
@@ -105,7 +121,17 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
    Begin/Change-nya belum terkirim; Begin ButtonA Pass
    yang ter-ack memberi pulsa lompat satu kali untuk
    movement poll yang sama (replay Begin+End tetap
-   melompat, Sink nol).
+   melompat, Sink nol). Pulsa itu dimiliki per pad
+   pemiliknya (Dot PR85 loop3): `invalidatePad` membuang
+   pulsa pad yang putus saja, invalidate menyeluruh
+   blur/konsol membuang semuanya, pulsa kedaluwarsa di
+   poll berikut, dan movement hanya menghormati pulsa
+   poll ini yang pemiliknya masih connected di snapshot
+   movement — survivors-only movement sesudah disconnect
+   tidak melompat dari pad putus (termasuk reconnect index
+   sama), sedangkan pulsa pad bertahan, dua pad poll
+   sama, ack basi, dan repress Sink sesudah Pass tetap
+   tepat sekali.
    ButtonA/Thumbstick1 yang di-Sink menahan jump/gerak
    avatar core; E yang di-Sink menahan prompt; wheel Sink
    menahan zoom; klik kiri Sink membatalkan drag orbit
@@ -157,16 +183,18 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
 
 ## Bukti
 
-- `test/input-context.test.ts`: 27 tes (enum/readonly,
+- `test/input-context.test.ts`: 29 tes (enum/readonly,
   priority/tie/Sink, Pass/JumpRequest/preferred, mouse,
   touch/TextBox, gamepad, bind atomik/info, lifecycle
   Cancel, tombol CAS, dirty snapshot, fixture, benchmark
-  dispatch 200 aksi median ~12 ms per 20 pasang Begin/End
+  dispatch 200 aksi median ~13 ms per 20 pasang Begin/End
   + PointerTracker 10k move, shared-machine; loop2:
   Cancel bersarang antar-tombol, rebind-di-Cancel +
   UnbindAll snapshot instans, disconnect pad lain dengan
   pad bertahan ditahan/dilepas + queued End terbuang
-  pagar, suspend/blur sumbu nol, rollback parsial poll).
+  pagar, suspend/blur sumbu nol, rollback parsial poll;
+  loop3: rekonsiliasi cleanup Begin sampai stabil +
+  pulsa lompat per pad pemilik).
 - Fixture `input-context-bundle.json` (16 instance,
   generator `make-input-context-fixture.mjs`).
 - Exporter Lune: semua PASS termasuk kasus M.
@@ -176,7 +204,7 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
   kontrol Enabled=false), benchmark SwiftShader median
   ~2,2 FPS (bukan GPU asli), screenshot overview/capture/
   interacted/disabled diperiksa visual.
-- Full suite lokal 49 file: 1008 passed, 0 skipped, 1008
+- Full suite lokal 49 file: 1010 passed, 0 skipped, 1010
   total; build produksi lulus (juga di dalam proof).
 - Loop Sol CCS (Max disconnect 2x ~271 dtk, lalu High
   79/100, 1 P1 + 7 P2 + 1 P3; loop lanjut 85/85/88/89, fix pointerId bridge, terminal fan-out, agregat gamepad per pad, token penekanan, chord mouse, magnitude Euclidean; re-review akhir tanpa blocker pada blok agregasi): hover tidak lagi memblokir
@@ -206,3 +234,17 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
   disconnect/blur/suspend konsol, gerak avatar dari
   state terkirim. Tes regresi loop2 di
   `test/input-context.test.ts` (27 tes input).
+- Loop3 fix Dot PR #85 loop2 (88/100 CHANGES REQUESTED,
+  2 P2 sekelas; repro loop2 tertutup, exact-head CI
+  sebelumnya 1007 passed + 1 skipped, 1008 total):
+  rekonsiliasi penerima Begin sampai stabil sebelum held
+  didaftarkan (Cancel cleanup meng-unbind/me-rebind/
+  men-Destroy tombol penerima lain, rantai tiga, Sink,
+  bind nama baru, ekuivalen End/Change, multi-row) dan
+  pulsa lompat ButtonA dimiliki per pad (disconnect
+  pemilik membuang, pad lain/dua pad/ack basi/replay
+  tepat sekali, blur/konsol membuang semua, kedaluwarsa
+  poll berikut, reconnect index sama tidak menghidupkan).
+  Tes regresi loop3 di `test/input-context.test.ts`
+  (29 tes input); full suite lokal 1010 passed,
+  0 skipped, 1010 total.

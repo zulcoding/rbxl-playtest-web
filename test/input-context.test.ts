@@ -1085,6 +1085,372 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     expect(ctx.client.scriptErrors()).toEqual([]);
   });
 
+  it('rekonsiliasi cleanup Begin sampai stabil: Cancel meng-unbind penerima lain (Dot PR85 loop3)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local function pass() return Enum.ContextActionResult.Pass end
+      -- Skenario persis Dot loop3 P2-1: Aye prioritas tinggi
+      -- Begin Pass, Bee Begin meng-unbind diri; cleanup
+      -- memeriksa Aye dulu lalu Cancel Bee, dan Cancel Bee
+      -- meng-unbind Aye yang belum masuk held registry.
+      -- Aye wajib Cancel tepat sekali, bukan End yatim.
+      local eArmed = true
+      CAS:BindActionAtPriority("Aye", function(_, state)
+        record("aye", state.Name)
+        return pass()
+      end, false, 3000, Enum.KeyCode.E)
+      CAS:BindActionAtPriority("Bee", function(_, state)
+        record("bee", state.Name)
+        if state == Enum.UserInputState.Begin and eArmed then
+          eArmed = false
+          CAS:UnbindAction("Bee")
+        end
+        if state == Enum.UserInputState.Cancel then
+          CAS:UnbindAction("Aye")
+        end
+        return pass()
+      end, false, 2000, Enum.KeyCode.E)
+      -- Rantai tiga penerima: Cancel C meng-unbind B,
+      -- Cancel B meng-unbind A.
+      CAS:BindActionAtPriority("A3", function(_, state)
+        record("a3", state.Name)
+        return pass()
+      end, false, 3000, Enum.KeyCode.F)
+      CAS:BindActionAtPriority("B3", function(_, state)
+        record("b3", state.Name)
+        if state == Enum.UserInputState.Cancel then
+          CAS:UnbindAction("A3")
+        end
+        return pass()
+      end, false, 2000, Enum.KeyCode.F)
+      CAS:BindActionAtPriority("C3", function(_, state)
+        record("c3", state.Name)
+        if state == Enum.UserInputState.Begin then
+          CAS:UnbindAction("C3")
+        end
+        if state == Enum.UserInputState.Cancel then
+          CAS:UnbindAction("B3")
+        end
+        return pass()
+      end, false, 1000, Enum.KeyCode.F)
+      -- Penerima Sink cleanup: Bg Sink + unbind diri,
+      -- Cancel-nya unbind diri lagi (no-op), me-rebind nama
+      -- sama (pengganti tidak ikut press lama), lalu
+      -- meng-unbind Ag yang sudah Begin.
+      CAS:BindActionAtPriority("Ag", function(_, state)
+        record("ag", state.Name)
+        return pass()
+      end, false, 3000, Enum.KeyCode.G)
+      local gArmed = true
+      CAS:BindActionAtPriority("Bg", function(_, state)
+        record("bg", state.Name)
+        if state == Enum.UserInputState.Begin and gArmed then
+          gArmed = false
+          CAS:UnbindAction("Bg")
+          return Enum.ContextActionResult.Sink
+        end
+        if state == Enum.UserInputState.Cancel then
+          CAS:UnbindAction("Bg")
+          CAS:BindAction("Bg", function(_, s2)
+            record("bg-new", s2.Name)
+            return pass()
+          end, false, Enum.KeyCode.G)
+          CAS:UnbindAction("Ag")
+        end
+        return pass()
+      end, false, 2000, Enum.KeyCode.G)
+      -- Cancel cleanup meng-unbind penerima yang belum
+      -- Begin: penerima itu tidak Begin/Cancel/End.
+      CAS:BindActionAtPriority("Ah", function(_, state)
+        record("ah", state.Name)
+        return pass()
+      end, false, 3000, Enum.KeyCode.H)
+      CAS:BindActionAtPriority("Bh", function(_, state)
+        record("bh", state.Name)
+        if state == Enum.UserInputState.Begin then
+          CAS:UnbindAction("Bh")
+        end
+        if state == Enum.UserInputState.Cancel then
+          CAS:UnbindAction("Ch")
+        end
+        return pass()
+      end, false, 2000, Enum.KeyCode.H)
+      CAS:BindActionAtPriority("Ch", function(_, state)
+        record("ch", state.Name)
+        return pass()
+      end, false, 1000, Enum.KeyCode.H)
+      -- Cancel cleanup me-rebind penerima yang belum Begin:
+      -- instans lama dan penggantinya sama-sama diam pada
+      -- press ini; pengganti jalan press berikutnya.
+      CAS:BindActionAtPriority("Ai", function(_, state)
+        record("ai", state.Name)
+        return pass()
+      end, false, 3000, Enum.KeyCode.I)
+      CAS:BindActionAtPriority("Bi", function(_, state)
+        record("bi", state.Name)
+        if state == Enum.UserInputState.Begin then
+          CAS:UnbindAction("Bi")
+        end
+        if state == Enum.UserInputState.Cancel then
+          CAS:BindAction("Ci", function(_, s2)
+            record("ci-new", s2.Name)
+            return pass()
+          end, false, Enum.KeyCode.I)
+        end
+        return pass()
+      end, false, 2000, Enum.KeyCode.I)
+      CAS:BindActionAtPriority("Ci", function(_, state)
+        record("ci-old", state.Name)
+        return pass()
+      end, false, 1000, Enum.KeyCode.I)
+      -- Ekuivalen fase End: End penerima pertama
+      -- meng-unbind penerima kedua = Cancel, bukan End.
+      CAS:BindActionAtPriority("Aj", function(_, state)
+        record("aj", state.Name)
+        if state == Enum.UserInputState.End then
+          CAS:UnbindAction("Bj")
+        end
+        return pass()
+      end, false, 3000, Enum.KeyCode.J)
+      CAS:BindActionAtPriority("Bj", function(_, state)
+        record("bj", state.Name)
+        return pass()
+      end, false, 2000, Enum.KeyCode.J)
+      -- Ekuivalen fase Change: Change penerima pertama
+      -- meng-unbind penerima kedua sebelum Change-nya.
+      CAS:BindActionAtPriority("Am", function(_, state)
+        record("am", state.Name)
+        if state == Enum.UserInputState.Change then
+          CAS:UnbindAction("Bm")
+        end
+        return pass()
+      end, false, 3000, Enum.UserInputType.MouseButton1)
+      CAS:BindActionAtPriority("Bm", function(_, state)
+        record("bm", state.Name)
+        return pass()
+      end, false, 2000, Enum.UserInputType.MouseButton1)
+      -- Cancel cleanup meng-bind nama baru yang cocok:
+      -- snapshot dispatch sudah diambil, aksi baru diam
+      -- pada press ini dan jalan press berikutnya.
+      CAS:BindActionAtPriority("Am2", function(_, state)
+        record("am2", state.Name)
+        return pass()
+      end, false, 3000, Enum.KeyCode.M)
+      CAS:BindActionAtPriority("Bm2", function(_, state)
+        record("bm2", state.Name)
+        if state == Enum.UserInputState.Begin then
+          CAS:UnbindAction("Bm2")
+        end
+        if state == Enum.UserInputState.Cancel then
+          CAS:BindAction("Cm2", function(_, s2)
+            record("cm2", s2.Name)
+            return pass()
+          end, false, Enum.KeyCode.M)
+        end
+        return pass()
+      end, false, 2000, Enum.KeyCode.M)
+      -- Begin penerima kedua meng-unbind penerima pertama;
+      -- Cancel cleanup pertama lalu meng-unbind penerima
+      -- kedua yang Begin-nya baru saja kembali.
+      CAS:BindActionAtPriority("An", function(_, state)
+        record("an", state.Name)
+        if state == Enum.UserInputState.Cancel then
+          CAS:UnbindAction("Bn")
+        end
+        return pass()
+      end, false, 3000, Enum.KeyCode.N)
+      CAS:BindActionAtPriority("Bn", function(_, state)
+        record("bn", state.Name)
+        if state == Enum.UserInputState.Begin then
+          CAS:UnbindAction("An")
+        end
+        return pass()
+      end, false, 2000, Enum.KeyCode.N)
+      -- Sink penerima pertama + unbind diri: Cancel cleanup
+      -- meng-unbind penerima bawah sebelum Begin-nya, dan
+      -- dispatch tetap berhenti karena Sink.
+      CAS:BindActionAtPriority("Ap", function(_, state)
+        record("ap", state.Name)
+        if state == Enum.UserInputState.Begin then
+          CAS:UnbindAction("Ap")
+          return Enum.ContextActionResult.Sink
+        end
+        if state == Enum.UserInputState.Cancel then
+          CAS:UnbindAction("Bp")
+        end
+        return pass()
+      end, false, 3000, Enum.KeyCode.P)
+      CAS:BindActionAtPriority("Bp", function(_, state)
+        record("bp", state.Name)
+        return pass()
+      end, false, 2000, Enum.KeyCode.P)
+      -- Cancel cleanup men-Destroy tombol sentuh penerima
+      -- lain yang sudah Begin: destroy = unbind instans itu,
+      -- rekonsiliasi tetap mengirim Cancel tepat sekali.
+      CAS:BindActionAtPriority("Aq", function(_, state)
+        record("aq", state.Name)
+        return pass()
+      end, true, 3000, Enum.KeyCode.Q)
+      CAS:BindActionAtPriority("Bq", function(_, state)
+        record("bq", state.Name)
+        if state == Enum.UserInputState.Begin then
+          CAS:UnbindAction("Bq")
+        end
+        if state == Enum.UserInputState.Cancel then
+          local button = CAS:GetButton("Aq")
+          if button ~= nil then button:Destroy() end
+        end
+        return pass()
+      end, false, 2000, Enum.KeyCode.Q)
+      -- Cancel cleanup me-rebind nama penerima yang sudah
+      -- Begin: instans lama Cancel tepat sekali (cek
+      -- identitas, bukan nama), pengganti diam press ini.
+      CAS:BindActionAtPriority("Ar", function(_, state)
+        record("ar", state.Name)
+        return pass()
+      end, false, 3000, Enum.KeyCode.R)
+      CAS:BindActionAtPriority("Br", function(_, state)
+        record("br", state.Name)
+        if state == Enum.UserInputState.Begin then
+          CAS:UnbindAction("Br")
+        end
+        if state == Enum.UserInputState.Cancel then
+          CAS:BindAction("Ar", function(_, s2)
+            record("ar-new", s2.Name)
+            return pass()
+          end, false, Enum.KeyCode.R)
+        end
+        return pass()
+      end, false, 2000, Enum.KeyCode.R)
+      -- Satu aksi ditahan dua press: Cancel baris pertama
+      -- me-rebind nama sama; baris kedua instans lama tetap
+      -- Cancel, pengganti tanpa terminal kedua press lama.
+      local multiRebound = false
+      CAS:BindAction("Multi", function(_, state, input)
+        record("multi", state.Name, input.KeyCode.Name)
+        if state == Enum.UserInputState.Cancel
+          and not multiRebound then
+          multiRebound = true
+          CAS:BindAction("Multi", function(_, s2, input2)
+            record("multi-new", s2.Name, input2.KeyCode.Name)
+            return pass()
+          end, false, Enum.KeyCode.K)
+        end
+        return pass()
+      end, false, Enum.KeyCode.K, Enum.KeyCode.L)
+    `, 'input');
+    const press = async (key: string) => {
+      const began = await ctx.client.fireUserInput({
+        phase: 'InputBegan', key, type: 'Keyboard',
+      });
+      await ctx.client.fireUserInput({
+        phase: 'InputEnded', key, type: 'Keyboard',
+      });
+      return began;
+    };
+    await press('E');
+    // Press bersih berikutnya sesudah rebind segar.
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local function pass() return Enum.ContextActionResult.Pass end
+      CAS:BindActionAtPriority("Aye", function(_, state)
+        record("aye-new", state.Name)
+        return pass()
+      end, false, 3000, Enum.KeyCode.E)
+      CAS:BindActionAtPriority("Bee", function(_, state)
+        record("bee-new", state.Name)
+        return pass()
+      end, false, 2000, Enum.KeyCode.E)
+    `, 'input');
+    await press('E');
+    await press('F');
+    expect((await press('G')).sunk).toBe(true);
+    await press('G');
+    await press('H');
+    await press('I');
+    await press('I');
+    await press('J');
+    await press('M');
+    await press('M');
+    await press('N');
+    expect((await press('P')).sunk).toBe(true);
+    await press('Q');
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      record("q-bound", CAS:GetBoundActionInfo("Aq"),
+        CAS:GetBoundActionInfo("Bq"), CAS:GetButton("Aq"))
+    `, 'input');
+    await press('R');
+    await press('R');
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: '', type: 'MouseButton1',
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputChanged', key: '', type: 'MouseButton1',
+      x: 10, y: 10,
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: '', type: 'MouseButton1',
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'K', type: 'Keyboard',
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'L', type: 'Keyboard',
+    });
+    await ctx.client.run(
+      'game:GetService("ContextActionService")'
+      + ':UnbindAction("Multi")', 'input');
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: 'K', type: 'Keyboard',
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: 'L', type: 'Keyboard',
+    });
+    await press('K');
+    expect(records).toEqual([
+      ['aye', 'Begin'], ['bee', 'Begin'],
+      ['bee', 'Cancel'], ['aye', 'Cancel'],
+      ['aye-new', 'Begin'], ['bee-new', 'Begin'],
+      ['aye-new', 'End'], ['bee-new', 'End'],
+      ['a3', 'Begin'], ['b3', 'Begin'], ['c3', 'Begin'],
+      ['c3', 'Cancel'], ['b3', 'Cancel'], ['a3', 'Cancel'],
+      ['ag', 'Begin'], ['bg', 'Begin'],
+      ['bg', 'Cancel'], ['ag', 'Cancel'],
+      ['bg-new', 'Begin'], ['bg-new', 'End'],
+      ['ah', 'Begin'], ['bh', 'Begin'], ['bh', 'Cancel'],
+      ['ah', 'End'],
+      ['ai', 'Begin'], ['bi', 'Begin'], ['bi', 'Cancel'],
+      ['ai', 'End'],
+      ['ai', 'Begin'], ['ci-new', 'Begin'],
+      ['ai', 'End'], ['ci-new', 'End'],
+      ['aj', 'Begin'], ['bj', 'Begin'],
+      ['aj', 'End'], ['bj', 'Cancel'],
+      ['am2', 'Begin'], ['bm2', 'Begin'], ['bm2', 'Cancel'],
+      ['am2', 'End'],
+      ['am2', 'Begin'], ['cm2', 'Begin'],
+      ['am2', 'End'], ['cm2', 'End'],
+      ['an', 'Begin'], ['bn', 'Begin'],
+      ['an', 'Cancel'], ['bn', 'Cancel'],
+      ['ap', 'Begin'], ['ap', 'Cancel'],
+      ['aq', 'Begin'], ['bq', 'Begin'],
+      ['bq', 'Cancel'], ['aq', 'Cancel'],
+      ['q-bound', null, null, null],
+      ['ar', 'Begin'], ['br', 'Begin'],
+      ['br', 'Cancel'], ['ar', 'Cancel'],
+      ['ar-new', 'Begin'], ['ar-new', 'End'],
+      ['am', 'Begin'], ['bm', 'Begin'],
+      ['am', 'Change'], ['bm', 'Cancel'], ['am', 'End'],
+      ['multi', 'Begin', 'K'], ['multi', 'Begin', 'L'],
+      ['multi', 'Cancel', 'L'], ['multi', 'Cancel', 'K'],
+      ['multi-new', 'Begin', 'K'], ['multi-new', 'End', 'K'],
+    ]);
+    expect(ctx.client.scriptErrors()).toEqual([]);
+    expect((await ctx.client.inputSnapshot()).held).toEqual([]);
+  });
+
   it('disconnect pad1: pad2 ditahan lalu lepas tetap End tepat sekali (Dot PR85 loop2)', async () => {
     const records: unknown[][] = [];
     const ctx = await contexts(records);
@@ -1726,5 +2092,235 @@ describe('slice18 host input murni', () => {
     expect(sinkPoll.movement(sinkReplay.generation, [null, neutral2]))
       .toEqual({ forward: 0, right: 0, jump: false });
     expect(sinkQueued.payloads).toHaveLength(1);
+  });
+
+  it('pulsa lompat per pad: disconnect pemilik membuang, pad lain bertahan (Dot PR85 loop3)', () => {
+    const pad = (index: number, pressed: number[]) => ({
+      index, connected: true,
+      buttons: Array.from({ length: 16 }, (_, i) => ({
+        pressed: pressed.includes(i),
+        value: pressed.includes(i) ? 1 : 0,
+      })),
+      axes: [0, 0, 0, 0],
+    });
+    const neutral = (index: number) => pad(index, []);
+    const ackAll = (
+      poll: GamepadPollState,
+      current: ReturnType<GamepadPollState['beginPoll']>,
+    ) => {
+      for (const payload of current.payloads) {
+        expect(poll.recordResult(
+          current.generation, payload, false)).toBe(true);
+      }
+    };
+    // Replay Begin+End ButtonA pad0 dalam satu poll, semua
+    // ter-ack Pass: pulsa pemilik pad0 menunggu movement.
+    const pulsePoll = () => {
+      const poll = new GamepadPollState();
+      poll.beginPoll([pad(0, [0])]);
+      const replay = poll.beginPoll([neutral(0)]);
+      expect(replay.payloads.map((p) => [p.phase, p.key, p.type]))
+        .toEqual([
+          ['InputBegan', 'ButtonA', 'Gamepad1'],
+          ['InputEnded', 'ButtonA', 'Gamepad1'],
+        ]);
+      ackAll(poll, replay);
+      return { poll, generation: replay.generation };
+    };
+    const noJump = { forward: 0, right: 0, jump: false };
+    const jump = { forward: 0, right: 0, jump: true };
+
+    // Skenario persis Dot loop3 P2-2: Begin ButtonA pad1
+    // ter-ack, poll masih menunggu payload lain, pad1
+    // disconnect, movement survivors-only netral tidak
+    // boleh melompat dari pulsa pad yang putus.
+    const owner = new GamepadPollState();
+    const inflight = owner.beginPoll([pad(0, [0, 1]), neutral(1)]);
+    expect(inflight.payloads.map((p) => [p.phase, p.key]))
+      .toEqual([
+        ['InputBegan', 'ButtonA'], ['InputBegan', 'ButtonB'],
+      ]);
+    expect(owner.recordResult(
+      inflight.generation, inflight.payloads[0]!, false))
+      .toBe(true);
+    owner.invalidatePad(0);
+    expect(owner.movement(owner.generation, [null, neutral(1)]))
+      .toEqual(noJump);
+    expect(owner.movement(owner.generation, [null, neutral(1)]))
+      .toEqual(noJump);
+    // Ack basi sisa poll pemilik yang putus tidak
+    // menghidupkan pulsa/state lagi.
+    expect(owner.recordResult(
+      inflight.generation, inflight.payloads[1]!, false))
+      .toBe(false);
+    expect(owner.movement(owner.generation, [null, neutral(1)]))
+      .toEqual(noJump);
+
+    // Arah sebaliknya: pad lain disconnect sesudah replay
+    // Begin+End ter-ack, pulsa pad bertahan dimainkan
+    // tepat sekali.
+    const survivor = pulsePoll();
+    survivor.poll.invalidatePad(1);
+    expect(survivor.poll.movement(
+      survivor.poll.generation, [neutral(0), null]))
+      .toEqual(jump);
+    expect(survivor.poll.movement(
+      survivor.poll.generation, [neutral(0), null]))
+      .toEqual(noJump);
+
+    // Dua pad pulsa poll sama: buang pemilik satu, pulsa
+    // pad lain tetap tepat sekali; buang keduanya = nol.
+    const twoPads = () => {
+      const poll = new GamepadPollState();
+      poll.beginPoll([pad(0, [0]), pad(1, [0])]);
+      const replay = poll.beginPoll([neutral(0), neutral(1)]);
+      expect(replay.payloads.map((p) => [p.phase, p.type]))
+        .toEqual([
+          ['InputBegan', 'Gamepad1'],
+          ['InputBegan', 'Gamepad2'],
+          ['InputEnded', 'Gamepad1'],
+          ['InputEnded', 'Gamepad2'],
+        ]);
+      ackAll(poll, replay);
+      return poll;
+    };
+    const oneGone = twoPads();
+    oneGone.invalidatePad(0);
+    expect(oneGone.movement(oneGone.generation, [null, neutral(1)]))
+      .toEqual(jump);
+    expect(oneGone.movement(oneGone.generation, [null, neutral(1)]))
+      .toEqual(noJump);
+    const bothGone = twoPads();
+    bothGone.invalidatePad(0);
+    bothGone.invalidatePad(1);
+    expect(bothGone.movement(bothGone.generation, [null, null]))
+      .toEqual(noJump);
+    // Disconnect pad yang ack-nya terakhir: pulsa pad yang
+    // ack lebih dulu tetap dimainkan tepat sekali (slot
+    // pemilik-terakhir saja akan kehilangan pulsa ini).
+    const lastGone = twoPads();
+    lastGone.invalidatePad(1);
+    expect(lastGone.movement(lastGone.generation, [neutral(0), null]))
+      .toEqual(jump);
+    expect(lastGone.movement(lastGone.generation, [neutral(0), null]))
+      .toEqual(noJump);
+
+    // Blur/konsol (invalidate menyeluruh) membuang semua
+    // pulsa; pulsa kedaluwarsa di poll berikut; pemilik
+    // absen dari movement membuang pulsanya; disconnect
+    // sesudah terkonsumsi tidak melompat kedua kali.
+    const blurred = pulsePoll();
+    blurred.poll.invalidate();
+    expect(blurred.poll.movement(
+      blurred.poll.generation, [neutral(0)])).toEqual(noJump);
+    const expired = pulsePoll();
+    const nextPoll = expired.poll.beginPoll([neutral(0)]);
+    expect(nextPoll.payloads).toEqual([]);
+    expect(expired.poll.movement(nextPoll.generation, [neutral(0)]))
+      .toEqual(noJump);
+    const absent = pulsePoll();
+    expect(absent.poll.movement(
+      absent.generation, [null, neutral(1)])).toEqual(noJump);
+    expect(absent.poll.movement(
+      absent.generation, [neutral(0), null])).toEqual(noJump);
+    const consumed = pulsePoll();
+    expect(consumed.poll.movement(
+      consumed.generation, [neutral(0)])).toEqual(jump);
+    consumed.poll.invalidatePad(0);
+    expect(consumed.poll.movement(
+      consumed.poll.generation, [null])).toEqual(noJump);
+
+    // Ack basi Begin Pass pad bertahan sesudah disconnect
+    // pad lain: pulsa pemilik bertahan dimainkan, lepas
+    // berikutnya tanpa lompat kedua.
+    const stale = new GamepadPollState();
+    const stalePoll = stale.beginPoll([neutral(0), pad(1, [0, 1])]);
+    expect(stalePoll.payloads.map((p) => [p.phase, p.key, p.type]))
+      .toEqual([
+        ['InputBegan', 'ButtonA', 'Gamepad2'],
+        ['InputBegan', 'ButtonB', 'Gamepad2'],
+      ]);
+    stale.invalidatePad(0);
+    for (const payload of stalePoll.payloads) {
+      expect(stale.recordResult(
+        stalePoll.generation, payload, false)).toBe(false);
+    }
+    expect(stale.movement(
+      stale.generation, [null, pad(1, [0, 1])])).toEqual(jump);
+    const staleRelease = stale.beginPoll([null, neutral(1)]);
+    expect(staleRelease.payloads.map((p) => [p.phase, p.key]))
+      .toEqual([
+        ['InputEnded', 'ButtonA'], ['InputEnded', 'ButtonB'],
+      ]);
+    ackAll(stale, staleRelease);
+    expect(stale.movement(staleRelease.generation, [null, neutral(1)]))
+      .toEqual(noJump);
+
+    // Pulsa ack basi lalu pemiliknya disconnect sebelum
+    // movement: pulsa ikut dibuang, bukan dimainkan.
+    const staleGone = new GamepadPollState();
+    const staleGonePoll = staleGone.beginPoll(
+      [neutral(0), pad(1, [0, 1])]);
+    staleGone.invalidatePad(0);
+    for (const payload of staleGonePoll.payloads) {
+      expect(staleGone.recordResult(
+        staleGonePoll.generation, payload, false)).toBe(false);
+    }
+    staleGone.invalidatePad(1);
+    expect(staleGone.movement(staleGone.generation, [null, null]))
+      .toEqual(noJump);
+
+    // Ack basi replay Begin+End pad bertahan sesudah
+    // disconnect pad lain, disampel netral: jump hanya
+    // dari pulsa (state ditahan tidak menutupi pulsa
+    // yang hilang), tepat sekali.
+    const staleReplay = new GamepadPollState();
+    staleReplay.beginPoll([neutral(0), pad(1, [0])]);
+    const staleReplayPoll = staleReplay.beginPoll(
+      [neutral(0), neutral(1)]);
+    expect(staleReplayPoll.payloads.map((p) => [p.phase, p.type]))
+      .toEqual([
+        ['InputBegan', 'Gamepad2'], ['InputEnded', 'Gamepad2'],
+      ]);
+    staleReplay.invalidatePad(0);
+    for (const payload of staleReplayPoll.payloads) {
+      expect(staleReplay.recordResult(
+        staleReplayPoll.generation, payload, false)).toBe(false);
+    }
+    expect(staleReplay.movement(
+      staleReplay.generation, [null, neutral(1)])).toEqual(jump);
+    expect(staleReplay.movement(
+      staleReplay.generation, [null, neutral(1)])).toEqual(noJump);
+
+    // Reconnect index yang sama sebelum movement tidak
+    // menghidupkan pulsa press lama pemilik itu.
+    const reconnected = pulsePoll();
+    reconnected.poll.invalidatePad(0);
+    expect(reconnected.poll.movement(
+      reconnected.poll.generation, [neutral(0)])).toEqual(noJump);
+
+    // Begin Pass + End + Begin Sink satu poll: pulsa press
+    // Pass pertama tetap dimainkan tepat sekali, Sink
+    // press kedua menahan jump sesudahnya.
+    const repress = new GamepadPollState();
+    repress.beginPoll([pad(0, [0])]);
+    repress.beginPoll([neutral(0)]);
+    const repressPoll = repress.beginPoll([pad(0, [0])]);
+    expect(repressPoll.payloads.map((p) => p.phase)).toEqual([
+      'InputBegan', 'InputEnded', 'InputBegan',
+    ]);
+    expect(repress.recordResult(
+      repressPoll.generation, repressPoll.payloads[0]!, false))
+      .toBe(true);
+    expect(repress.recordResult(
+      repressPoll.generation, repressPoll.payloads[1]!, false))
+      .toBe(true);
+    expect(repress.recordResult(
+      repressPoll.generation, repressPoll.payloads[2]!, true))
+      .toBe(true);
+    expect(repress.movement(repressPoll.generation, [pad(0, [0])]))
+      .toEqual(jump);
+    expect(repress.movement(repressPoll.generation, [pad(0, [0])]))
+      .toEqual(noJump);
   });
 });
