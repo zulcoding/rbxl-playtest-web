@@ -85,7 +85,7 @@ const lockPath = join(out, '.proof.lock');
 // Lock berisi pid pemilik: lock basi (proses mati, mis.
 // SIGKILL) direklamasi, lock proses hidup tetap ditolak.
 async function acquireLock() {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const handle = await open(lockPath, 'wx');
       await handle.writeFile(String(process.pid));
@@ -93,25 +93,52 @@ async function acquireLock() {
       return;
     } catch (err) {
       if (err.code !== 'EEXIST') throw err;
-      const owner = Number(readFileSync(lockPath, 'utf8').trim());
+      const before = await lstat(lockPath).catch(() => null);
+      if (!before) continue;
+      let owner = NaN;
+      try {
+        owner = Number(readFileSync(lockPath, 'utf8').trim());
+      } catch { continue; }
       let alive = false;
       if (Number.isInteger(owner) && owner > 0) {
         try { process.kill(owner, 0); alive = true; }
         catch (killErr) { alive = killErr.code === 'EPERM'; }
+      } else if (Date.now() - before.mtimeMs < 10000) {
+        // Lock baru dibuat, pid belum tertulis: anggap hidup.
+        alive = true;
       }
-      if (alive || attempt === 1) {
+      if (alive || attempt === 2) {
         throw new Error(`proof lain memakai --out ${out}`, { cause: err });
       }
-      // Pindahkan lock basi secara atomik supaya dua
-      // pereklamasi tidak saling menghapus lock baru.
-      renameSync(lockPath, `${lockPath}.stale-${process.pid}`);
-      rmSync(`${lockPath}.stale-${process.pid}`, { force: true });
+      // Reklamasi lock basi: rename atomik + verifikasi
+      // inode supaya lock pengganti milik pereklamasi lain
+      // tidak ikut terhapus.
+      const stalePath = `${lockPath}.stale-${process.pid}-${attempt}`;
+      try {
+        renameSync(lockPath, stalePath);
+      } catch (renameErr) {
+        if (renameErr.code === 'ENOENT') continue;
+        throw renameErr;
+      }
+      const renamed = await lstat(stalePath).catch(() => null);
+      if (!renamed || renamed.ino !== before.ino
+        || renamed.dev !== before.dev) {
+        try { renameSync(stalePath, lockPath); } catch { /* abaikan */ }
+        throw new Error(`proof lain memakai --out ${out}`, { cause: err });
+      }
+      rmSync(stalePath, { force: true });
     }
   }
 }
 await acquireLock();
 let child, cdp, server, profile, distTmp;
-const release = () => rmSync(lockPath, { force: true });
+const release = () => {
+  try {
+    if (readFileSync(lockPath, 'utf8').trim() === String(process.pid)) {
+      rmSync(lockPath, { force: true });
+    }
+  } catch { /* lock sudah bukan milik run ini */ }
+};
 process.once('exit', release);
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
   cdp?.close(); child?.kill('SIGTERM'); server?.close();
@@ -268,12 +295,27 @@ try {
     const at = tokens.indexOf('pathfinding-fixture');
     return at >= 0 ? tokens.slice(at) : tokens;
   };
-  const countOf = (shot) => Number(tokensOf(shot)[2]) || 0;
+  const countOf = (shot) => Number(tokensOf(shot)[2]);
   const coordsOf = (shot) => tokensOf(shot)
     .slice(3).map((token) => token.split(',').map(Number));
+  const routeValid = (shot) => {
+    const tokens = tokensOf(shot);
+    const coords = coordsOf(shot);
+    const near = (point, x, z) => Array.isArray(point)
+      && Math.abs(point[0] - x) <= 0.6
+      && Math.abs(point[1] - z) <= 0.6;
+    return tokens[1] === 'Success'
+      && Number.isInteger(countOf(shot))
+      && countOf(shot) > 4
+      && coords.length === countOf(shot)
+      && coords.every((point) => point.length === 2
+        && point.every(Number.isFinite))
+      && near(coords[0], -24, 0)
+      && near(coords[coords.length - 1], 24, 10);
+  };
   // Dinding tengah x[-1,1] z[-20,4] diperluas clearance
-  // AgentRadius 2 * 0,9 = 1,8.
-  const wallBox = { minx: -2.8, maxx: 2.8, minz: -21.8, maxz: 5.8 };
+  // AgentRadius 2 - epsilon 0,05 = 1,95.
+  const wallBox = { minx: -2.95, maxx: 2.95, minz: -21.95, maxz: 5.95 };
   const segmentHitsWall = ([ax, az], [bx, bz]) => {
     let t0 = 0; let t1 = 1;
     for (const [a, d, mn, mx] of [
@@ -299,14 +341,11 @@ try {
   report.assertions = [
     ['ComputeAsync sukses dengan dinding, rute detour '
       + 'membersihkan dinding+clearance',
-      lineOf(overview).includes('Success')
-        && countOf(overview) > 4
-        && coordsOf(overview).length === countOf(overview)
-        && !routeHitsWall(overview),
+      routeValid(overview) && !routeHitsWall(overview),
       lineOf(overview)],
     ['Kontrol tanpa dinding sukses, rute menembus zona '
       + 'dinding+clearance, waypoint tidak lebih banyak',
-      lineOf(nowall).includes('Success')
+      routeValid(nowall)
         && countOf(nowall) <= countOf(overview)
         && routeHitsWall(nowall),
       lineOf(nowall)],

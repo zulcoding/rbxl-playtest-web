@@ -249,6 +249,10 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       -- Lewat gerbang PassThrough di z=-18 (dinding lain
       -- menutup utara/selatan gerbang).
       print(compute(nil, -16, 2.5, -18, 16, 2.5, -18))
+      -- Spacing besar: region berlabel yang dilalui tetap
+      -- muncul sebagai waypoint, tidak di-shortcut diam.
+      print(compute({ WaypointSpacing = 100 },
+        -20, 2.5, 0, 20, 2.5, 0))
     `);
     expect(lines[0]!).toContain('Success');
     expect(lines[0]!).toContain(':Mud');
@@ -263,6 +267,29 @@ describe('PathfindingService lokal (ADR-0058)', () => {
     // Rute gerbang tetap dekat z=-18, tidak detour jauh.
     expect(Math.max(...zs.map((z) => Math.abs(z + 18))))
       .toBeLessThan(8);
+    // Rute Mud=50: tidak ada segmen Walk yang memotong
+    // footprint Mud x[-12,12] z[-8,8] (bukan hanya label).
+    const mudPts = [...lines[1]!.matchAll(
+      /(-?\d+\.\d+),-?\d+\.\d+,(-?\d+\.\d+):/g)]
+      .map((m) => [Number(m[1]), Number(m[2])] as const);
+    for (let i = 1; i < mudPts.length; i += 1) {
+      const [ax, az] = mudPts[i - 1]!;
+      const [bx, bz] = mudPts[i]!;
+      let t0 = 0; let t1 = 1; let hit = true;
+      for (const [a, d, mn, mx] of [
+        [ax, bx - ax, -12, 12], [az, bz - az, -8, 8],
+      ] as const) {
+        if (d === 0) { if (a < mn || a > mx) hit = false; }
+        else {
+          let ta = (mn - a) / d; let tb = (mx - a) / d;
+          if (ta > tb) [ta, tb] = [tb, ta];
+          t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+        }
+      }
+      expect(hit && t0 < t1).toBe(false);
+    }
+    expect(lines[4]!).toContain('Success');
+    expect(lines[4]!).toContain(':Mud');
     h.contexts.destroy();
   });
 
@@ -680,11 +707,23 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       const lines = await h.run(HELPERS + `
         print(compute(nil, -16, 2.5, 0, 16, 2.5, 0))
       `);
-      // Budget kandidat x box terlampaui: NoPath cepat,
-      // bukan hang sinkron.
-      expect(lines[0]!).toContain('NoPath');
+      // Budget kandidat x box terlampaui: NoPath persis
+      // dengan nol waypoint, bukan ClosestNoPath/hang.
+      expect(lines[0]!).toBe('NoPath');
       expect(Date.now() - started).toBeLessThan(20000);
       h.contexts.destroy();
+      // Kontrol di bawah cap yang sama tetap Success.
+      const control: BundleInstance[] = [floor()];
+      for (let i = 0; i < 10; i += 1) {
+        control.push(part(`ctl${i}`, [0, 1 + i * 6, 0],
+          [20, 1, 20]));
+      }
+      const hc = await harness(bundle(control));
+      const linesC = await hc.run(HELPERS + `
+        print(compute(nil, -16, 2.5, 0, 16, 2.5, 0))
+      `);
+      expect(linesC[0]!).toContain('Success');
+      hc.contexts.destroy();
     }, 20000);
 
   it('regresi Sol4: link endpoint keluar Workspace + cap urutan',
@@ -724,6 +763,30 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       expect(lines[0]!).toContain('Success');
       expect(lines[1]!).not.toContain('Success');
       h.contexts.destroy();
+      // Dangling di akhir juga tidak menghitung cap.
+      const manyLast: BundleInstance[] = [];
+      for (let i = 0; i < 256; i += 1) {
+        manyLast.push(mkLink(`link${i}`, 'att-a', 'att-b'));
+      }
+      manyLast.push(mkLink('link-dangling', null, null));
+      const hLast = await harness(bundle([...base, ...manyLast]));
+      const linesLast = await hLast.run(HELPERS + `
+        print(compute(nil, -24, 2.5, 0, 24, 2.5, 0))
+      `);
+      expect(linesLast[0]!).toContain('Success');
+      hLast.contexts.destroy();
+      // 257 link usable: gagal tertutup NoPath, bukan
+      // truncasi diam ke 256 pertama.
+      const tooMany: BundleInstance[] = [];
+      for (let i = 0; i < 257; i += 1) {
+        tooMany.push(mkLink(`link${i}`, 'att-a', 'att-b'));
+      }
+      const hToo = await harness(bundle([...base, ...tooMany]));
+      const linesToo = await hToo.run(HELPERS + `
+        print(compute(nil, -24, 2.5, 0, 24, 2.5, 0))
+      `);
+      expect(linesToo[0]!).toBe('NoPath');
+      hToo.contexts.destroy();
     });
 
   it('regresi Sol4: pilihan rute link murah/mahal + reverse',
@@ -790,6 +853,8 @@ describe('PathfindingService lokal (ADR-0058)', () => {
             Vector3.new(4, 2.5, 0)) end))
         print("waypoints-after", pcall(function()
           return sharedPath:GetWaypoints() end))
+        print("isa", sharedPath:IsA("Path"),
+          sharedPath:IsA("Instance"), sharedPath.ClassName)
       `, 'path-destroy');
       // Path satu waypoint tetap diawasi Blocked indeks 1.
       expect(lines[0]!).toMatch(/blockedAt\s+1\s*$/);
@@ -797,8 +862,245 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       expect(lines[2]!).toContain('true');
       expect(lines[3]!).toContain('false');
       expect(lines[4]!).toContain('false');
+      expect(lines[5]!).toContain('true');
+      expect(lines[5]!).toContain('Path');
       h.contexts.destroy();
     });
+
+  it('regresi Sol5: modifier Folder, overflow biaya, strip, koridor',
+    async () => {
+      // Modifier PassThrough di Folder tidak mewarisi ke
+      // part; di Model mewarisi.
+      const wall = part('wall', [0, 6, 0], [2, 12, 60], 'holder');
+      const hFolder = await harness(bundle([
+        floor(),
+        node('holder', 'Folder', WS, 'Holder'),
+        wall,
+        node('gate-mod', 'PathfindingModifier', 'holder',
+          'GateMod', { Label: 'Gate', PassThrough: true }),
+      ]));
+      const linesFolder = await hFolder.run(HELPERS + `
+        print(compute(nil, -20, 2.5, 0, 20, 2.5, 0))
+      `);
+      expect(linesFolder[0]!).not.toContain('Success');
+      hFolder.contexts.destroy();
+      const hModel = await harness(bundle([
+        floor(),
+        node('holder', 'Model', WS, 'Holder'),
+        part('wall', [0, 6, 0], [2, 12, 60], 'holder'),
+        node('gate-mod', 'PathfindingModifier', 'holder',
+          'GateMod', { Label: 'Gate', PassThrough: true }),
+      ]));
+      const linesModel = await hModel.run(HELPERS + `
+        print(compute(nil, -20, 2.5, 0, 20, 2.5, 0))
+      `);
+      expect(linesModel[0]!).toContain('Success');
+      hModel.contexts.destroy();
+
+      // Dua label finite besar berurutan tidak overflow
+      // menjadi terlarang: Support=2 x Region=1e308.
+      const hCost = await harness(bundle([
+        part('floor', [0, -0.4, 0], [60, 0.8, 12]),
+        node('support-mod', 'PathfindingModifier', 'floor',
+          'SupportMod', { Label: 'Support', PassThrough: false }),
+        part('region', [0, 2.5, 0], [8, 5, 12]),
+        node('region-mod', 'PathfindingModifier', 'region',
+          'RegionMod', { Label: 'Region', PassThrough: true }),
+      ]));
+      const linesCost = await hCost.run(HELPERS + `
+        print(compute({ Costs = { Support = 2, Region = 1e308 } },
+          -20, 2.5, 0, 20, 2.5, 0))
+      `);
+      expect(linesCost[0]!).toContain('Success');
+      hCost.contexts.destroy();
+
+      // Strip Mud finite di antara pusat sel tidak gratis.
+      const hStrip = await harness(bundle([
+        part('floor', [0, -0.4, 0], [60, 0.8, 24]),
+        part('mud', [1, 0.1, 0], [1, 0.2, 16]),
+        node('mud-mod', 'PathfindingModifier', 'mud',
+          'MudMod', { Label: 'Mud', PassThrough: false }),
+      ]));
+      const linesStrip = await hStrip.run(HELPERS + `
+        print(compute({ Costs = { Mud = 50 } },
+          -20, 2.5, 0, 20, 2.5, 0))
+      `);
+      expect(linesStrip[0]!).toContain('Success');
+      const stripPts = [...linesStrip[0]!.matchAll(
+        /(-?\d+\.\d+),-?\d+\.\d+,(-?\d+\.\d+):/g)]
+        .map((m) => [Number(m[1]), Number(m[2])] as const);
+      expect(stripPts.some(([, z]) => Math.abs(z) > 8)).toBe(true);
+      for (let i = 1; i < stripPts.length; i += 1) {
+        const [ax, az] = stripPts[i - 1]!;
+        const [bx, bz] = stripPts[i]!;
+        const crossesX = Math.min(ax, bx) < 1.5
+          && Math.max(ax, bx) > 0.5;
+        const inZ = Math.min(az, bz) < 8
+          && Math.max(az, bz) > -8;
+        // Segmen detour boleh menyeberang x strip hanya
+        // di luar rentang z strip.
+        if (crossesX && Math.abs(az) <= 8 && Math.abs(bz) <= 8) {
+          expect(inZ).toBe(false);
+        }
+      }
+      hStrip.contexts.destroy();
+
+      // Koridor 3,8 stud tidak muat AgentRadius 2;
+      // koridor 4,2 muat.
+      const corridor = (half: number) => bundle([
+        floor(),
+        part('wallN', [0, 5, half + 8], [60, 10, 16]),
+        part('wallS', [0, 5, -half - 8], [60, 10, 16]),
+      ]);
+      const hNarrow = await harness(corridor(1.9));
+      const linesNarrow = await hNarrow.run(HELPERS + `
+        print(compute({ AgentRadius = 2 },
+          -20, 2.5, 0, 20, 2.5, 0))
+      `);
+      expect(linesNarrow[0]!).not.toContain('Success');
+      hNarrow.contexts.destroy();
+      const hWide = await harness(corridor(2.1));
+      const linesWide = await hWide.run(HELPERS + `
+        print(compute({ AgentRadius = 2 },
+          -20, 2.5, 0, 20, 2.5, 0))
+      `);
+      expect(linesWide[0]!).toContain('Success');
+      hWide.contexts.destroy();
+    });
+
+  it('regresi Sol5: terrain sudut diagonal + watch lama dipertahankan',
+    async () => {
+      // Satu kolom terrain tinggi di origin: rute diagonal
+      // harus mengelilingi footprint+clearance kolom.
+      const heights: number[][] = [];
+      const materials: string[][] = [];
+      for (let gz = 0; gz < 11; gz += 1) {
+        heights.push([]); materials.push([]);
+        for (let gx = 0; gx < 16; gx += 1) {
+          heights[gz]!.push(gx === 7 && gz === 5 ? 12 : -4);
+          materials[gz]!.push('Grass');
+        }
+      }
+      const h = await harness(bundle([
+        part('floor', [0, -0.4, 0], [90, 0.8, 36]),
+      ], {
+        cellSize: 4,
+        bounds: { min: [-30, 0, -20], max: [30, 12, 20] },
+        heights, materials,
+      }));
+      const lines = await h.run(HELPERS + `
+        print(compute(nil, -24, 2.5, -16, 24, 2.5, 16))
+      `);
+      expect(lines[0]!).toContain('Success');
+      const pts = [...lines[0]!.matchAll(
+        /(-?\d+\.\d+),-?\d+\.\d+,(-?\d+\.\d+):/g)]
+        .map((m) => [Number(m[1]), Number(m[2])] as const);
+      for (let i = 1; i < pts.length; i += 1) {
+        const [ax, az] = pts[i - 1]!;
+        const [bx, bz] = pts[i]!;
+        let t0 = 0; let t1 = 1; let hit = true;
+        for (const [a, d, mn, mx] of [
+          [ax, bx - ax, -3.9, 3.9], [az, bz - az, -3.9, 3.9],
+        ] as const) {
+          if (d === 0) { if (a < mn || a > mx) hit = false; }
+          else {
+            let ta = (mn - a) / d; let tb = (mx - a) / d;
+            if (ta > tb) [ta, tb] = [tb, ta];
+            t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+          }
+        }
+        expect(hit && t0 < t1).toBe(false);
+      }
+      h.contexts.destroy();
+
+      // Cap watch: path ke-33 tidak meng-evict path pertama.
+      const h2 = await harness(bundle([floor()]));
+      await h2.run(HELPERS + `
+        watchPaths = {}
+        watchBlocked = {}
+        for i = 1, 33 do
+          local path = PFS:CreatePath()
+          path:ComputeAsync(Vector3.new(-20, 2.5, 0),
+            Vector3.new(20, 2.5, 0))
+          local at = i
+          path.Blocked:Connect(function(index)
+            watchBlocked[at] = index
+          end)
+          watchPaths[i] = path
+        end
+        print(watchPaths[1].Status.Name,
+          watchPaths[33].Status.Name)
+        local wall = Instance.new("Part")
+        wall.Name = "WatchWall"
+        wall.Anchored = true
+        wall.Size = Vector3.new(0.2, 10, 20)
+        wall.Position = Vector3.new(1, 5, 0)
+        wall.Parent = workspace
+      `, 'path-watch-cap');
+      for (let i = 0; i < 10; i += 1) {
+        await h2.contexts.step(0.3);
+      }
+      const lines2 = await h2.run(
+        'print("first", watchBlocked[1])', 'path-watch-cap2');
+      expect(lines2[0]!).toMatch(/first\s+\d+/);
+      h2.contexts.destroy();
+    });
+
+  it('regresi Sol5: Blocked resume di tengah segmen padat',
+    async () => {
+      // Slab/overhead bundle CanCollide=false saat compute
+      // (grid murah), diaktifkan sesudahnya untuk Blocked.
+      const instances: BundleInstance[] = [
+        part('floor', [0, -0.4, 0], [120, 0.8, 40]),
+      ];
+      for (let i = 0; i < 500; i += 1) {
+        instances.push(part(`Slab${i}`,
+          [i * 0.001, 0.1, 0], [40, 0.2, 4], WS,
+          { CanCollide: false }));
+        instances.push(part(`Over${i}`,
+          [i * 0.001, 3, 10], [40, 1, 4], WS,
+          { CanCollide: false }));
+      }
+      const h = await harness(bundle(instances));
+      await h.run(HELPERS + `
+        sharedPath = PFS:CreatePath({ WaypointSpacing = 100 })
+        sharedBlockedAt = nil
+        sharedPath.Blocked:Connect(function(index)
+          sharedBlockedAt = index
+        end)
+        sharedPath:ComputeAsync(Vector3.new(-40, 2.5, 0),
+          Vector3.new(40, 2.5, 0))
+        print(sharedPath.Status.Name, #sharedPath:GetWaypoints())
+        -- Aktifkan slab + overhead: scan headroom tiap
+        -- slab mahal; dinding asli di ujung segmen.
+        for _, child in workspace:GetChildren() do
+          local prefix = string.sub(child.Name, 1, 4)
+          if prefix == "Slab" or prefix == "Over" then
+            child.CanCollide = true
+          end
+        end
+        local wall = Instance.new("Part")
+        wall.Name = "LateWall"
+        wall.Anchored = true
+        wall.Size = Vector3.new(0.2, 10, 20)
+        wall.Position = Vector3.new(35, 5, 0)
+        wall.Parent = workspace
+      `, 'path-blocked-resume');
+      await h.contexts.step(0.3);
+      const early = await h.run(
+        'print("early", sharedBlockedAt)', 'path-blocked-resume2');
+      // Budget tick pertama habis di scan headroom:
+      // belum fire, resume tick berikutnya.
+      expect(early[0]!).toContain('null');
+      for (let i = 0; i < 40; i += 1) {
+        await h.contexts.step(0.3);
+      }
+      const lines = await h.run(
+        'print("blockedAt", sharedBlockedAt)',
+        'path-blocked-resume3');
+      expect(lines[0]!).toMatch(/blockedAt\s+3\s*$/);
+      h.contexts.destroy();
+    }, 60000);
 
 
   it('Studio: buat Link/Modifier default Lune', () => {

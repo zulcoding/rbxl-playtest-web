@@ -47,13 +47,14 @@ tidak terbaca refleksi Lune (missing default); disimpan
 2. **Satu lapisan permukaan per sel**: kandidat support =
    permukaan atas box + terrain, dipilih tertinggi yang
    punya headroom AgentHeight dan clearance radius
-   (obstacle diperluas AgentRadius×0,9). Box yang
+   (obstacle diperluas AgentRadius−0,05 epsilon kontak). Box yang
    puncaknya dalam step-up 2 stud dari support adalah
    anak tangga/region tipis, bukan dinding — kecuali
    tidak ada headroom AgentHeight di atasnya (slab tipis
    di bawah ceiling rendah tetap dinding). Terrain solid
-   di atas kaki adalah obstacle (ridge sempit di antara
-   pusat sel tidak ditembus), pose tertanam terrain
+   di atas kaki adalah obstacle (interval kolom terrain
+   eksak di garis tengah + offset footprint clearance,
+   ridge sudut diagonal tidak ditembus), pose tertanam terrain
    bukan support, dan Water dengan `Costs.Water =
    math.huge` menutup segmen di/bawah permukaan air.
    Modifier anak langsung part atau ancestor Model
@@ -69,15 +70,23 @@ tidak terbaca refleksi Lune (missing default); disimpan
    ≤50. Biaya sel = pengali label modifier support/
    region PassThrough/Water dari `Costs` (default 1;
    hanya `math.huge` yang terlarang, biaya finite besar
-   tetap usable dengan pengali efektif di-clamp).
+   tetap usable dengan perkalian jenuh/clamp pengali
+   efektif 1e12; strip/region finite di antara pusat sel
+   dikenai biaya edge menurut fraksi segmen dan shortcut
+   LOS tidak memotongnya).
    `PathfindingLink` jadi edge antar sel snap
    Attachment0/1 (endpoint wajib masih di Workspace,
-   segmen konektor snap divalidasi), biaya
-   jarak×Costs[label], waypoint `Custom` berlabel link,
+   segmen konektor snap divalidasi), biaya efektif
+   min(jarak×Costs[label], 1e15) (finite besar tetap
+   usable, hanya `math.huge` terlarang), waypoint
+   `Custom` berlabel link,
    IsBidirectional dihormati. Waypoint disederhanakan line-of-sight
    (Jump/Custom/pergantian label tidak disederhanakan)
-   lalu di-resample mengikuti WaypointSpacing; posisi Y
-   = support + AgentHeight/2. `PathWaypoint`
+   (lookahead + budget LOS terbatas) lalu di-resample
+   mengikuti WaypointSpacing dan profil support (crest
+   terrain); posisi Y = support + AgentHeight/2.
+   `Path`/`PathWaypoint` membawa ClassName/Name/IsA
+   (Path/Instance/Object). `PathWaypoint`
    Position/Action/Label, `Path.Status` EnumItem.
 4. **Status jujur**: start/finish di dalam volume obstacle
    (di atas step-up) = FailStartNotEmpty/
@@ -91,10 +100,12 @@ tidak terbaca refleksi Lune (missing default); disimpan
    Vector3 finite) error jelas, bukan diam. Nilai
    radius/height/spacing di-clamp cap keras.
 5. **Blocked + lifecycle**: path Success diawasi (cap 32
-   path / 20000 waypoint total, path tertua diganti;
+   path / 20000 waypoint total; watch lama tidak pernah
+   di-evict, path baru yang tidak muat cap tidak diawasi;
    path >20000 waypoint tidak diawasi); cek throttled
    0,25 detik virtual di `__tweenStep` dengan budget
-   kerja per tick + resume/round-robin antar path —
+   kerja per tick + resume di tengah segmen/round-robin
+   antar path, termasuk terrain Walk/Jump —
    obstacle baru yang menutup waypoint (termasuk path
    satu waypoint dan kedatangan Custom) atau segmen
    antar waypoint, atau lantai yang hilang, mem-fire
@@ -137,7 +148,7 @@ tidak terbaca refleksi Lune (missing default); disimpan
 
 ## Bukti
 
-- `test/pathfinding.test.ts` (20 tes): fixture valid +
+- `test/pathfinding.test.ts` (23 tes): fixture valid +
   accounting nonRendered + script rute Success; obstacle
   detour mengelilingi dinding deterministik dua kali sama
   persis + EmptyCutoff; jump platform 4 stud perlu
@@ -156,7 +167,11 @@ tidak terbaca refleksi Lune (missing default); disimpan
   bertumpuk gagal tertutup, link endpoint keluar
   Workspace + cap urutan, pilihan rute link
   murah/mahal + reverse, Path Destroy idempoten +
-  Blocked path satu waypoint; Studio
+  Blocked path satu waypoint; regresi Sol5 modifier
+  Folder vs Model, overflow biaya finite, strip antar
+  pusat sel, koridor clearance, terrain sudut diagonal,
+  watch lama dipertahankan, Blocked resume tengah
+  segmen padat; Studio
   create Link/Modifier; save-back Rojo+Lune round-trip
   fixture dibuka lagi Lune (label/ref endpoint persis
   nama+parent/PassThrough).
@@ -171,7 +186,7 @@ tidak terbaca refleksi Lune (missing default); disimpan
   region lumpur menuju platform). Benchmark SwiftShader
   median ~1,7 FPS, bukan GPU asli; proof working-tree
   symlink node_modules = `build-working-tree-unverified`.
-- Full suite: 52 file, 1073 tes PASS. Build produksi PASS.
+- Full suite: 52 file, 1076 tes PASS. Build produksi PASS.
 
 ## Batasan
 
