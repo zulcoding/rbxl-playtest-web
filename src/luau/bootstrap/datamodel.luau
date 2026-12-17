@@ -5444,6 +5444,25 @@ local function forbiddenCost(params, label)
 		and costOf(params, label) == math.huge
 end
 
+-- Region terlarang PassThrough memakai semantik
+-- center-footprint (review Dot PR#88 P2-1): hanya pusat
+-- agen yang berada/menyeberangi XZ mentah volume +
+-- overlap vertikal yang terlarang. Clearance
+-- AgentRadius hanya untuk obstacle fisik
+-- (non-PassThrough); pusat di luar XZ mentah tetapi
+-- dalam radius tetap boleh lewat.
+local function forbiddenPassThrough(params, box)
+	return box.passThrough
+		and forbiddenCost(params, box.label)
+end
+
+local function boxClearance(params, box, clearance)
+	if forbiddenPassThrough(params, box) then
+		return 0
+	end
+	return clearance
+end
+
 local function clampCost(value)
 	if value == math.huge then return value end
 	return math.min(value, 1e12)
@@ -6070,9 +6089,20 @@ local function buildGrid(params, start, finish, boxes)
 					if box.passThrough then
 						-- Region biaya tembus: label berlaku
 						-- bila volume-nya menyentuh badan agen.
+						-- Pengecualian forbidden PassThrough
+						-- (center-footprint): hanya pusat sel
+						-- di dalam XZ mentah + overlap vertikal
+						-- yang terlarang; pusat di luar XZ
+						-- mentah dalam radius tetap walkable.
 						if box.label ~= ""
 							and box.maxy > topY
-							and box.miny < topY + params.height then
+							and box.miny < topY + params.height
+							and (not forbiddenPassThrough(
+									params, box)
+								or (x >= box.minx
+									and x <= box.maxx
+									and z >= box.minz
+									and z <= box.maxz)) then
 							multiplier = mulCost(multiplier,
 								costOf(params, box.label))
 							contributors[box.id] = true
@@ -6171,8 +6201,12 @@ local function buildGrid(params, start, finish, boxes)
 						grid.supportY[other]
 					local bx2, bz2 = minx + hx * cell,
 						minz + hz * cell
+					-- Forbidden PassThrough: interval XZ
+					-- mentah pusat agen (clearance 0);
+					-- obstacle fisik: diperluas radius.
 					local t0, t1 = segmentInterval(
-						box, ax, az, bx2, bz2, clearance)
+						box, ax, az, bx2, bz2,
+						boxClearance(params, box, clearance))
 					if t0 == nil then continue end
 					if isSupportBox
 						and box.maxy <= math.min(syA, syB) + 0.05 then
@@ -6254,15 +6288,16 @@ local function buildGrid(params, start, finish, boxes)
 						end
 						continue
 					end
-					-- Forbidden PassThrough: badan agen
-					-- (footprint diperluas clearance) tidak
-					-- boleh menyentuh volume, bukan hanya
-					-- pusat yang menyeberangi XZ mentah.
-					-- Cek "di bawah kaki" di elseif memakai
-					-- interval t diperluas yang sama, jadi
-					-- lereng turun yang baru menembus sesudah
-					-- pusat keluar XZ mentah tetap terblokir
-					-- (review Dot PR#88 P2).
+					-- Forbidden PassThrough (center-
+					-- footprint): hanya pusat yang
+					-- menyeberangi XZ mentah volume yang
+					-- terlarang; non-cross dalam radius
+					-- tetap boleh. Cek vertikal "di bawah
+					-- kaki"/ceiling di elseif memakai
+					-- interval t mentah yang sama, jadi
+					-- lereng dinilai dari kaki sepanjang
+					-- penyeberangan XZ mentah saja
+					-- (review Dot PR#88 P2-1).
 					local forbiddenStrip =
 						forbiddenCost(params, box.label)
 						and box.maxy > math.min(syA, syB)
@@ -6451,20 +6486,23 @@ local function snapCell(grid, point, params, validate)
 	return nil
 end
 
--- Occupancy titik memakai footprint badan agen
--- (XZ diperluas clearance), bukan pusat mentah:
--- obstacle fisik di atas step-up dan volume
--- forbidden PassThrough (Costs = math.huge) yang
--- disentuh radius agen sama-sama menutup titik
--- (review Dot PR#88 P2).
+-- Occupancy titik: obstacle fisik memakai footprint
+-- badan agen (XZ diperluas clearance radius), tetapi
+-- volume forbidden PassThrough (Costs = math.huge)
+-- memakai center-footprint: hanya titik pusat di
+-- dalam XZ mentah + overlap vertikal yang menutup
+-- titik; pusat di luar XZ mentah dalam radius tetap
+-- kosong (review Dot PR#88 P2-1). Berlaku untuk
+-- start/finish dan waypoint Blocked.
 local function pointInsideObstacle(boxes, point, params)
 	local feetY = point.y - params.height / 2
 	local clearance = math.max(params.radius - 0.0001, 0)
 	for _, box in boxes do
-		if point.x < box.minx - clearance
-			or point.x > box.maxx + clearance
-			or point.z < box.minz - clearance
-			or point.z > box.maxz + clearance then
+		local expand = boxClearance(params, box, clearance)
+		if point.x < box.minx - expand
+			or point.x > box.maxx + expand
+			or point.z < box.minz - expand
+			or point.z > box.maxz + expand then
 			continue
 		end
 		if box.passThrough then
@@ -6891,10 +6929,12 @@ local function cellsToWaypoints(grid, params, cells,
 				if exhausted then return false end
 				if not headBlocked then continue end
 			end
-			local lox, hix = box.minx - grid.clearance,
-				box.maxx + grid.clearance
-			local loz, hiz = box.minz - grid.clearance,
-				box.maxz + grid.clearance
+			local expand = boxClearance(
+				params, box, grid.clearance)
+			local lox, hix = box.minx - expand,
+				box.maxx + expand
+			local loz, hiz = box.minz - expand,
+				box.maxz + expand
 			local t0, t1, hit = 0, 1, true
 			local dx, dz = b.x - a.x, b.z - a.z
 			if dx == 0 then
@@ -6914,12 +6954,14 @@ local function cellsToWaypoints(grid, params, cells,
 					t0, t1 = math.max(t0, ta), math.min(t1, tb)
 				end
 			end
-			-- Interval t diperluas clearance (badan
-			-- agen) yang menentukan vertikal, termasuk
-			-- forbidden PassThrough: pengecualian XZ
-			-- mentah lama meloloskan lereng yang baru
-			-- menembus sesudah pusat keluar volume
-			-- (review Dot PR#88 P2).
+			-- Interval t menentukan vertikal: obstacle
+			-- fisik diperluas clearance radius,
+			-- forbidden PassThrough memakai interval
+			-- XZ mentah pusat agen (center-footprint)
+			-- sehingga lereng dinilai hanya sepanjang
+			-- penyeberangan mentah dan non-cross
+			-- dalam radius tetap clear
+			-- (review Dot PR#88 P2-1).
 			if hit and t0 <= t1
 				and box.maxy > math.min(
 					feetA + (feetB - feetA) * t0,
@@ -7197,7 +7239,8 @@ segmentClear = function(boxes, a, b, params, requireSupport,
 					skip = true
 				else
 					local t0, t1 = segmentInterval(
-						box, a.x, a.z, b.x, b.z, clearance)
+						box, a.x, a.z, b.x, b.z,
+						boxClearance(params, box, clearance))
 					if t0 == nil then
 						skip = true
 					else
@@ -7211,13 +7254,17 @@ segmentClear = function(boxes, a, b, params, requireSupport,
 				continue
 			end
 			if state.headroomIndex == nil then
-				-- Sama seperti edge/LOS: interval
-				-- diperluas clearance menentukan
-				-- vertikal forbidden PassThrough,
-				-- bukan XZ mentah pusat agen
-				-- (review Dot PR#88 P2).
+				-- Sama seperti edge/LOS: obstacle fisik
+				-- memakai interval diperluas clearance
+				-- radius, forbidden PassThrough memakai
+				-- interval XZ mentah pusat agen
+				-- (center-footprint) untuk vertikal
+				-- lereng; non-cross dalam radius clear
+				-- (review Dot PR#88 P2-1). Ini jalur
+				-- konektor snap/link dan Blocked.
 				local i0, i1 = segmentInterval(
-					box, a.x, a.z, b.x, b.z, clearance)
+					box, a.x, a.z, b.x, b.z,
+					boxClearance(params, box, clearance))
 				if i0 ~= nil
 					and box.maxy > math.min(
 						feetA + (feetB - feetA) * i0,
@@ -7247,8 +7294,11 @@ segmentClear = function(boxes, a, b, params, requireSupport,
 				and other.miny > math.min(feetA, feetB) + 0.05
 				and other.maxy > box.maxy
 				and other.maxy > math.max(feetA, feetB) + 0.05 then
+				-- Overhead forbidden PassThrough juga
+				-- center-footprint, bukan radius.
 				local u0, u1 = segmentInterval(
-					other, a.x, a.z, b.x, b.z, clearance)
+					other, a.x, a.z, b.x, b.z,
+					boxClearance(params, other, clearance))
 				if u0 ~= nil then
 					local o0 = math.max(state.stepT0, u0)
 					local o1 = math.min(state.stepT1, u1)
@@ -7511,8 +7561,11 @@ end
 -- Workspace dilanjutkan bertahap maks MAX_SCAN record
 -- per cek (resumable antar tick), tetapi hanya BasePart
 -- yang AABB-nya menyentuh bbox rute diawasi (diperluas
--- radius+2 XZ, rentang kaki..kepala+step vertikal) yang
--- dipertahankan, ter-cap MAX_SCAN kandidat relevan.
+-- radius+2 XZ hanya untuk retensi kandidat, bukan
+-- semantik blokir; rentang kaki..kepala+step vertikal)
+-- yang dipertahankan, ter-cap MAX_SCAN kandidat
+-- relevan. Evaluasi Blocked forbidden PassThrough
+-- tetap center-footprint (P2-1).
 -- Dunia >30000 descendant tidak lagi menghentikan
 -- watcher diam-diam: scan multi-tick / kandidat relevan
 -- terlampaui = degraded yang di-warn sekali sampai

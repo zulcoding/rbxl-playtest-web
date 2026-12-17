@@ -22,8 +22,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Datamodel Luau service + Instance.new/Clone, exporter
   allowlist authored (kasus O), Studio create, save-back
   default round-trip Rojo+Lune, renderer nonRendered.
-  Region terlarang PassThrough memakai footprint
-  radius fisik agen (search/LOS/Blocked/titik), watcher
+  Region terlarang PassThrough memakai
+  center-footprint XZ mentah + overlap vertikal
+  (search/LOS/Blocked/titik; non-cross dalam radius
+  boleh, clearance radius hanya obstacle fisik),
+  watcher
   Blocked memindai geometri relevan bertahap sehingga
   dunia >30000 descendant degraded-warn lalu tetap
   mendeteksi, bukan berhenti diam (Dot PR#88 P2).
@@ -36,8 +39,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   bukan navmesh Roblox (satu lapisan, AABB pembungkus),
   ComputeAsync sinkron, EmptyCutoff disimpan tidak
   dipakai, paritas Studio PC belum diverifikasi.
-  Full suite bersih 52 file/1078 tes PASS di c4c21ec
-  (run paralel sesudahnya flaky), build produksi PASS.
+  Full suite bersih 52 file/1080 tes PASS,
+  build produksi PASS.
 
 - Mover lokal (slice20, ADR-0057): BodyVelocity/BodyForce/
   BodyGyro/BodyPosition (legacy BodyMover tanpa Enabled,

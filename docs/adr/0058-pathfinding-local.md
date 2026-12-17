@@ -59,16 +59,21 @@ tidak terbaca refleksi Lune (missing default); disimpan
    ridge sudut diagonal tidak ditembus), pose tertanam terrain
    bukan support, dan Water dengan `Costs.Water =
    math.huge` menutup segmen di/bawah permukaan air.
-   Biaya finite region modifier berlaku menurut
-   footprint pusat agen, tetapi region terlarang
-   (`Costs[label] = math.huge`, termasuk PassThrough)
-   memakai footprint fisik badan agen: XZ diperluas
-   clearance AgentRadius dan vertikal dievaluasi
-   sepanjang interval segmen yang diperluas itu di
-   edge search, shortcut LOS, segmen konektor/Blocked,
-   dan occupancy titik start/finish/waypoint — bukan
-   hanya saat pusat menyeberangi XZ mentah volume
-   (cross maupun non-cross; review Dot PR#88 P2).
+   Region terlarang PassThrough
+   (`Costs[label] = math.huge`) memakai semantik
+   center-footprint: hanya pusat agen yang berada di
+   dalam/menyeberangi XZ mentah volume + overlap
+   vertikal yang terlarang, dievaluasi konsisten di
+   sel/edge search, shortcut LOS, segmen
+   konektor/link/Blocked (`segmentClear`), dan
+   occupancy titik start/finish/waypoint
+   (`pointInsideObstacle`). Pusat di luar XZ mentah
+   tetapi dalam AgentRadius (non-cross) tetap boleh
+   lewat; penyeberangan pusat (cross) terblokir; di
+   lereng, vertikal dinilai hanya sepanjang interval
+   t XZ mentah. Clearance AgentRadius hanya untuk
+   obstacle fisik non-PassThrough (review Dot PR#88
+   P2-1; arah radius-expanded sebelumnya dikoreksi).
    Modifier anak langsung
    part atau ancestor Model
    berlaku (semantik Roblox), prioritas part sendiri
@@ -122,9 +127,13 @@ tidak terbaca refleksi Lune (missing default); disimpan
    tidak memakai snapshot ComputeAsync ter-cap total:
    traversal descendant Workspace dilanjutkan bertahap
    maks 30000 record per cek dan hanya geometri yang
-   menyentuh bbox rute diawasi (XZ diperluas radius+2,
-   vertikal kaki..kepala+step, maks 30000 kandidat
-   relevan) yang dipertahankan/diresolusi modifier+rig.
+   menyentuh bbox rute diawasi (XZ diperluas radius+2
+   hanya untuk retensi kandidat relevan, bukan
+   semantik blokir; vertikal kaki..kepala+step, maks
+   30000 kandidat relevan) yang
+   dipertahankan/diresolusi modifier+rig. Evaluasi
+   Blocked-nya tetap center-footprint untuk forbidden
+   PassThrough seperti di atas.
    Dunia >30000 descendant karena itu tidak menghentikan
    watcher diam-diam: scan multi-tick atau kandidat
    relevan terlampaui adalah degraded yang di-`warn`
@@ -201,9 +210,11 @@ tidak terbaca refleksi Lune (missing default); disimpan
   segmen padat; regresi Sol6 terrain swept, ceiling
   edge naik, crest, lantai hilang; regresi Sol7 slab
   rendah di atas step + forbidden di bawah kaki
-  sepanjang footprint radius; regresi Dot88 forbidden
-  PassThrough radius fisik search/LOS/Blocked
-  cross+non-cross+titik start dan watcher >30000
+  sepanjang XZ mentah; regresi Dot88 P2-1 forbidden
+  PassThrough center-footprint search/LOS/Blocked/
+  titik start-finish (non-cross dalam radius boleh,
+  cross terblokir, lereng interval vertikal mentah,
+  kontras obstacle fisik radius) dan watcher >30000
   descendant degraded-warn lalu Blocked dinding
   menyeberangi rute; Studio
   create Link/Modifier; save-back Rojo+Lune round-trip
@@ -220,9 +231,8 @@ tidak terbaca refleksi Lune (missing default); disimpan
   region lumpur menuju platform). Benchmark SwiftShader
   median ~1,2–2,3 FPS antar-run (terakhir 1,2), bukan GPU asli; proof working-tree
   symlink node_modules = `build-working-tree-unverified`.
-- Full suite bersih 52 file/1078 tes PASS di c4c21ec;
-  run paralel sesudahnya flaky (capture hang + timeout
-  Sol6, timeout dinaikkan), bukan clean rerun. Build produksi PASS.
+- Full suite bersih 52 file/1080 tes PASS sesudah
+  koreksi Dot88 P2-1. Build produksi PASS.
 
 ## Batasan
 
