@@ -421,12 +421,15 @@ try {
   let lastDispatchedPromptId: string | null = null;
   let promptDispatches = 0;
   const promptOverlay = new PromptOverlay(viewEl, {
-    onTrigger: (id) => {
+    onTrigger: (id, accepted) => {
       if (!dispatchAllowed) return;
       // Bundle: server revalidasi dulu, client hanya bila lolos.
       // Runtime: hanya konteks pemilik (Dot PR#10 B1+B2).
+      // Snapshot aktivasi yang diterima dibawa ke dispatch:
+      // konfigurasi kualifikasi yang berubah sesudah overlay
+      // selesai menolak Triggered (Dot PR85 loop6 P2-2).
       lastTriggeredPromptId = id;
-      void dispatchPromptTrigger(contexts, id).then((ok) => {
+      void dispatchPromptTrigger(contexts, id, accepted).then((ok) => {
         if (ok) {
           lastDispatchedPromptId = id;
           promptDispatches++;

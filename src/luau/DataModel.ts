@@ -581,12 +581,22 @@ export function promptRuntimeOwner(id: string): ContextName | null {
 }
 
 /**
- * Dua salinan prompt bundle sepakat soal field yang menentukan
+ * Dua entry prompt sepakat soal field yang menentukan
  * aktivasi (Dot PR85 loop5 P2-1): izin server (Enabled/ada di
  * Workspace) saja tidak cukup — perubahan relevan pada salinan
  * client (mis. callback CAS Begin mengganti KeyboardKeyCode
  * E->F, disable, pindah parent, ubah durasi/jarak/LOS) membuat
- * pin basi. Teks tampilan/uiOffset tidak menentukan aktivasi.
+ * pin basi. Audit field kualifikasi (loop6 P2-2): Enabled,
+ * KeyboardKeyCode, HoldDuration, MaxActivationDistance,
+ * RequiresLineOfSight, ClickablePrompt, Exclusivity, parent,
+ * dan posisi jangkar — semuanya menentukan apakah/bagaimana
+ * aktivasi yang diterima boleh selesai. Nama/teks tampilan/
+ * uiOffset/instancePath tidak menentukan aktivasi; owner
+ * berbeda antar salinan bundle menurut desain (id yang sama
+ * sudah mengikat identitasnya). Fungsi yang sama menilai
+ * salinan server vs client, entry terkini vs snapshot
+ * aktivasi yang diterima di overlay, dan dispatch vs
+ * snapshot itu, supaya daftar fieldnya tidak drift.
  */
 export function promptActivationAgree(
   a: PromptEntry,
@@ -646,13 +656,33 @@ export function mergePromptEntries(
  * prompt ke storage/destroy/disable di tengah hold = nol
  * Triggered di kedua konteks. TriggerEnded hanya sesudah
  * Triggered yang benar-benar terkirim.
+ *
+ * `accepted` = snapshot aktivasi yang diterima overlay,
+ * dibawa sampai dispatch selesai (Dot PR85 loop6 P2-2):
+ * konfigurasi kualifikasi terkini harus masih sepakat
+ * dengannya — perubahan server yang tereplikasi sehingga
+ * kedua salinan sepakat nilai baru (mis. HoldDuration
+ * 0,2->1 sesudah hold selesai di overlay, sebelum dispatch)
+ * tetap menolak, bukan hanya divergensi antar salinan.
+ * Tanpa `accepted` (dispatch langsung/tes lama) hanya
+ * kesepakatan antar salinan + revalidasi firePrompt yang
+ * dinilai; jalur produksi selalu meneruskannya.
  */
 export async function dispatchPromptTrigger(
   contexts: PlaytestContexts,
   instanceId: string,
+  accepted?: PromptEntry,
 ): Promise<boolean> {
+  if (accepted && accepted.id !== instanceId) return false;
   const owner = promptRuntimeOwner(instanceId);
   if (owner) {
+    if (accepted) {
+      const current = (await contexts[owner].promptSnapshot())
+        .find((entry) => entry.id === instanceId);
+      if (!current || !promptActivationAgree(current, accepted)) {
+        return false;
+      }
+    }
     const ok = await contexts[owner].firePrompt(instanceId);
     if (ok) {
       await contexts[owner].firePromptPhase(instanceId, 'TriggerEnded');
@@ -666,13 +696,18 @@ export async function dispatchPromptTrigger(
   // Divergensi salinan client sesudah replikasi = perubahan
   // lokal client pada field aktivasi (Dot PR85 loop5 P2-1):
   // tolak sebelum konteks mana pun di-fire, bukan hanya
-  // mengandalkan izin server.
+  // mengandalkan izin server. Kesepakatan antar salinan
+  // saja juga tidak cukup bila keduanya sudah berubah dari
+  // snapshot aktivasi yang diterima (loop6 P2-2).
   const serverEntry = (await contexts.server.promptSnapshot())
     .find((entry) => entry.id === instanceId);
   const clientEntry = (await contexts.client.promptSnapshot())
     .find((entry) => entry.id === instanceId);
   if (!serverEntry || !clientEntry
-    || !promptActivationAgree(serverEntry, clientEntry)) {
+    || !promptActivationAgree(serverEntry, clientEntry)
+    || (accepted
+      && (!promptActivationAgree(serverEntry, accepted)
+        || !promptActivationAgree(clientEntry, accepted)))) {
     return false;
   }
   const ok = await contexts.server.firePrompt(instanceId);

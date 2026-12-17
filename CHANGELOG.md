@@ -145,6 +145,31 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   regresi hold frame-tengah di tes pin), full suite lokal
   49 file: 1020 passed, 0 skipped; build produksi lulus.
   Paritas Studio PC belum diverifikasi.
+  Loop6 fix Dot PR #85 (88/100, 2 P2): (P2-1) clamp frame
+  pertama hold dipulihkan tanpa kredit ack — frame dt>0
+  pertama sesudah aktivasi (replay/keyboard/pointer) hanya
+  mengkredit irisan interval sejak aktivasi, bukan seluruh
+  dt sejak render sebelumnya, jadi replay di ujung interval
+  100 ms tidak menyelesaikan prompt 50 ms pada frame
+  berikutnya; update refresh dt=0 tidak menghabiskan clamp,
+  interval frame sesudahnya mengkredit dt penuh. (P2-2)
+  snapshot aktivasi yang diterima dibawa sampai selesai:
+  field kualifikasi (Enabled/tombol/durasi/jarak/LOS/klik/
+  eksklusivitas/parent/posisi) yang berubah di tengah hold
+  me-reset hold + menuntut press baru, termasuk perubahan
+  server HoldDuration 0,2->1 yang tereplikasi sehingga
+  kedua salinan sepakat nilai baru; snapshot yang sama
+  diteruskan overlay ke dispatch, yang menolak konfigurasi
+  terkini yang berbeda darinya (bundle + runtime) walau
+  antar salinan sepakat. Nama/teks/uiOffset bukan field
+  kualifikasi. Bukti terpisah: 33 tes input, 30 tes prompt
+  (3 regresi loop6: snapshot lambat ujung interval 100 ms,
+  audit field kualifikasi, integrasi dua konteks perubahan
+  konvergen tengah hold + dispatch snapshot basi + kontrol
+  positif tak berubah + runtime), full suite lokal 49 file:
+  1023 passed, 0 skipped; build produksi lulus. Paritas
+  Studio PC belum diverifikasi; jangkar prompt yang bergerak
+  >1e-6 stud di tengah hold me-reset konservatif.
 - GUI advanced lokal (slice17, ADR-0054): layout mirror
   Luau=DomHud (flow hanya GuiObject Visible, UIPadding ikut
   AutomaticSize/canvas, UIGrid fit, UIList Wraps +

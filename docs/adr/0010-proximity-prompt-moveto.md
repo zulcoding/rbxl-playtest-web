@@ -45,8 +45,16 @@ kamera tersembunyi, orphan DOM 0.
    LOS/klik/eksklusivitas/parent/posisi) menolak pin dan
    dispatch, bukan ditutup salinan server. Hold replay
    dihitung mulai revalidasi tanpa kredit interval
-   ack->snapshot (P2-2); frame target hilang me-reset.
-   tetap tampil. Id runtime ter-namespace per konteks
+   ack->snapshot (loop5 P2-2); frame target hilang me-reset.
+   Loop6 (Dot PR85 88/100, 2 P2): frame dt>0 pertama sesudah
+   aktivasi hanya mengkredit irisan sejak aktivasi (clamp
+   frame pertama, tanpa kredit ack; refresh dt=0 tidak
+   menghabiskannya), dan snapshot aktivasi yang diterima
+   dibawa sampai dispatch selesai — field kualifikasi yang
+   berubah di tengah hold (termasuk perubahan server yang
+   tereplikasi konvergen ke client) me-reset hold + menuntut
+   press baru, dispatch menolak konfigurasi terkini yang
+   berbeda dari snapshot itu. Id runtime ter-namespace per konteks
    (`runtime:server:N` / `runtime:client:N`, B2) untuk
    `Instance.new` + Clone, jadi counter sama tidak tabrakan.
    `Triggered` prompt bundle di-revalidasi server dulu
@@ -71,10 +79,15 @@ kamera tersembunyi, orphan DOM 0.
    `pointer-events: none`.
 3. **Hold state machine host**: `HoldDuration > 0` menampilkan
    progress; lepas tombol/pointer, keluar jarak, `Enabled=false`,
-   LOS hilang, belakang kamera, atau Destroy me-reset hold
-   tanpa `Triggered`. Selesai hold / tekan sesaat = `Triggered`
-   tepat sekali; `event.repeat` diabaikan dan tombol harus
-   dilepas dulu sebelum bisa memicu lagi (anti spam tahan E).
+   LOS hilang, belakang kamera, Destroy, atau perubahan field
+   kualifikasi dari snapshot aktivasi yang diterima me-reset
+   hold tanpa `Triggered` (perubahan kualifikasi juga
+   menuntut press baru). Frame pertama sesudah aktivasi
+   di-clamp ke irisan sejak aktivasi. Selesai hold / tekan
+   sesaat = `Triggered` tepat sekali dengan snapshot aktivasi
+   diteruskan ke dispatch; `event.repeat` diabaikan dan tombol
+   harus dilepas dulu sebelum bisa memicu lagi (anti spam
+   tahan E).
 4. **MoveTo = niat Luau, simulasi host**: `Humanoid:MoveTo(point
    [, part])` di bootstrap hanya memvalidasi (Vector3 finite,
    root part ada) dan mengantre request (satu per Humanoid;
@@ -112,6 +125,10 @@ kamera tersembunyi, orphan DOM 0.
 
 ## Konsekuensi / keterbatasan jujur
 
+- Posisi jangkar adalah field kualifikasi snapshot aktivasi:
+  prompt di part yang bergerak >1e-6 stud di tengah hold
+  me-reset konservatif dan menuntut press baru (loop6);
+  paritas prompt bergerak dengan Studio belum diverifikasi.
 - NPC adalah proxy AABB 2x5x2 seperti avatar player; tidak ada
   animasi, pathfinding (garis lurus saja, sesuai cut list),
   lompat otomatis, atau `MoveTo` naik tangga/slope — terblokir

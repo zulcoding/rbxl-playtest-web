@@ -1,6 +1,8 @@
 import type * as THREE from 'three';
 import { raycastAabb, vec3, type Collider, type Vec3 } from '../character/aabb';
-import type { PromptEntry } from '../luau/DataModel';
+import {
+  promptActivationAgree, type PromptEntry,
+} from '../luau/DataModel';
 import { projectWorldPoint, type HudViewport } from './DomHud';
 import {
   resolveLabelLayout, type LabelBox, type PlacedLabel,
@@ -28,14 +30,34 @@ import {
  * Enabled=false, atau Destroy me-reset hold tanpa Triggered.
  * Selesai hold / tekan sesaat = Triggered tepat sekali; tombol
  * harus dilepas dulu sebelum bisa memicu lagi.
+ *
+ * Aktivasi yang diterima membawa snapshot entry-nya sampai
+ * selesai (Dot PR85 loop6 P2-2): field kualifikasi aktivasi
+ * (`promptActivationAgree`: Enabled/tombol/durasi/jarak/LOS/
+ * klik/eksklusivitas/parent/posisi) yang berubah di tengah
+ * hold — termasuk perubahan server yang tereplikasi sehingga
+ * kedua salinan sepakat nilai baru — me-reset hold dan
+ * menuntut press baru, bukan menyelesaikan hold dengan
+ * konfigurasi basi. Snapshot yang sama diteruskan ke
+ * onTrigger supaya dispatch menolak perubahan yang terjadi
+ * sesudah overlay selesai. Teks/nama/uiOffset bukan field
+ * kualifikasi. Frame pertama sesudah aktivasi hanya
+ * mengkredit irisan interval sejak aktivasi (P2-1), bukan
+ * seluruh dt sejak render sebelumnya.
  */
 
 export interface PromptOverlayOptions {
-  onTrigger: (instanceId: string) => void;
+  /** Snapshot aktivasi yang diterima diteruskan supaya
+   *  dispatch bisa menolak konfigurasi yang berubah
+   *  sesudah overlay menyelesaikan aktivasi ini. */
+  onTrigger: (instanceId: string, accepted: PromptEntry) => void;
   onHoldPhase?: (
     instanceId: string,
     phase: 'PromptButtonHoldBegan' | 'PromptButtonHoldEnded',
   ) => void;
+  /** Jam ms untuk clamp frame pertama hold; default
+   *  performance.now, diinjeksi tes deterministik. */
+  now?: () => number;
 }
 
 export interface VisiblePrompt {
@@ -176,10 +198,27 @@ interface HoldState {
   source: 'key' | 'pointer';
   code: string;
   elapsed: number;
-  /** HoldDuration snapshot saat aktivasi: frame render
-   *  basi tidak menyelesaikan hold dengan durasi lama
-   *  sesudah CAS mengubahnya (Sol PR85). */
-  holdDuration: number;
+  /** Snapshot entry saat aktivasi diterima: frame berikut
+   *  harus sepakat field kualifikasinya, dan snapshot ini
+   *  yang diteruskan ke dispatch saat hold selesai
+   *  (Dot PR85 loop6 P2-2). */
+  accepted: PromptEntry;
+  /** Waktu aktivasi (ms) sampai frame dt>0 pertama
+   *  mengkredit irisan sejak aktivasi saja; null sesudah
+   *  frame itu — interval berikutnya kedua ujungnya
+   *  sesudah aktivasi (Dot PR85 loop6 P2-1). Update dt=0
+   *  (refresh snapshot) tidak menghabiskan clamp ini. */
+  activatedAtMs: number | null;
+}
+
+/** Salinan entry aktivasi; posisi/uiOffset tidak berbagi
+ *  array dengan snapshot pemanggil. */
+function clonePromptEntry(entry: PromptEntry): PromptEntry {
+  return {
+    ...entry,
+    position: [...entry.position],
+    uiOffset: [...entry.uiOffset],
+  };
 }
 
 export class PromptOverlay {
@@ -234,8 +273,13 @@ export class PromptOverlay {
   }
 
   get holdProgress(): number {
-    if (!this.hold || this.hold.holdDuration <= 0) return 0;
-    return Math.min(1, this.hold.elapsed / this.hold.holdDuration);
+    if (!this.hold || this.hold.accepted.holdDuration <= 0) return 0;
+    return Math.min(
+      1, this.hold.elapsed / this.hold.accepted.holdDuration);
+  }
+
+  private nowMs(): number {
+    return this.options.now?.() ?? performance.now();
   }
 
   elementFor(instanceId: string): HTMLElement | undefined {
@@ -328,17 +372,41 @@ export class PromptOverlay {
       const record = this.elements.get(this.hold.id);
       if (!current || record?.el.dataset.behind === '1') {
         this.resetHold();
+      } else if (!promptActivationAgree(
+        current.entry, this.hold.accepted)) {
+        // Konfigurasi kualifikasi berubah di tengah hold
+        // (mis. server HoldDuration 0,2->1 lalu tereplikasi
+        // ke client, kedua salinan sepakat nilai baru):
+        // aktivasi basi ditolak, bukan diselesaikan dengan
+        // snapshot lama; press yang sama tidak boleh
+        // memulai ulang di bawah konfigurasi baru sebelum
+        // dilepas (Dot PR85 loop6 P2-2).
+        const { code, source } = this.hold;
+        this.resetHold();
+        if (source === 'key') this.consumedCodes.add(code);
       } else {
         // Hanya frame terpantau target terlihat yang
         // mengkredit hold; frame target hilang me-reset
-        // di cabang atas (Dot PR85 loop5 P2-2).
-        this.hold.elapsed += Math.max(0, dt);
-        if (this.hold.elapsed >= this.hold.holdDuration) {
-          const { id, code, source } = this.hold;
+        // di cabang atas (Dot PR85 loop5 P2-2). Frame
+        // dt>0 pertama sesudah aktivasi hanya mengkredit
+        // irisan sejak aktivasi: replay di ujung interval
+        // render 100 ms tidak mengkredit 100 ms penuh
+        // untuk prompt 50 ms (loop6 P2-1); tanpa kredit
+        // interval ack->snapshot, elapsed mulai 0 di
+        // replay. Update dt=0 tidak menghabiskan clamp.
+        let step = Math.max(0, dt);
+        if (this.hold.activatedAtMs !== null && dt > 0) {
+          step = Math.min(step, Math.max(
+            0, (this.nowMs() - this.hold.activatedAtMs) / 1000));
+          this.hold.activatedAtMs = null;
+        }
+        this.hold.elapsed += step;
+        if (this.hold.elapsed >= this.hold.accepted.holdDuration) {
+          const { id, code, source, accepted } = this.hold;
           this.hold = null;
           if (source === 'key') this.consumedCodes.add(code);
           this.options.onHoldPhase?.(id, 'PromptButtonHoldEnded');
-          this.fire(id);
+          this.fire(id, accepted);
         }
       }
     }
@@ -445,9 +513,11 @@ export class PromptOverlay {
    * tanpa kredit interval ack->snapshot (Dot PR85 loop5
    * P2-2): selama snapshot pending target bisa keluar-masuk
    * jarak/disable tanpa terpantau, jadi waktu itu tidak
-   * membuktikan hold valid berkelanjutan. Press yang sudah
-   * lepas saat replay hanya mengaktifkan prompt instan;
-   * hold-nya reset tanpa Triggered.
+   * membuktikan hold valid berkelanjutan. Frame pertama
+   * sesudah replay di-clamp ke irisan sejak replay
+   * (loop6 P2-1). Press yang sudah lepas saat replay
+   * hanya mengaktifkan prompt instan; hold-nya reset
+   * tanpa Triggered.
    */
   replayPinned(
     code: string,
@@ -469,7 +539,7 @@ export class PromptOverlay {
       // Hold press lama tidak dikreditkan interval pending.
       const target = this.findPinnedTarget(code, pinnedId, fresh);
       if (!target || target.entry.holdDuration > 0) return false;
-      this.fire(target.entry.id);
+      this.fire(target.entry.id, clonePromptEntry(target.entry));
       return true;
     }
     const activated = this.keyDownPinned(code, pinnedId, fresh);
@@ -501,18 +571,19 @@ export class PromptOverlay {
     source: 'key' | 'pointer',
     code: string,
   ): void {
+    const accepted = clonePromptEntry(entry);
     if (entry.holdDuration > 0) {
       if (this.hold?.id === entry.id) return;
       if (this.hold) this.resetHold();
       this.hold = {
         id: entry.id, source, code, elapsed: 0,
-        holdDuration: entry.holdDuration,
+        accepted, activatedAtMs: this.nowMs(),
       };
       this.stats.holdsStarted++;
       this.options.onHoldPhase?.(entry.id, 'PromptButtonHoldBegan');
     } else {
       if (source === 'key') this.consumedCodes.add(code);
-      this.fire(entry.id);
+      this.fire(entry.id, accepted);
     }
   }
 
@@ -524,9 +595,9 @@ export class PromptOverlay {
     this.options.onHoldPhase?.(id, 'PromptButtonHoldEnded');
   }
 
-  private fire(id: string): void {
+  private fire(id: string, accepted: PromptEntry): void {
     this.stats.triggers++;
-    this.options.onTrigger(id);
+    this.options.onTrigger(id, accepted);
   }
 
   private ensure(entry: PromptEntry): ElementRecord {

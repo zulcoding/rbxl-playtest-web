@@ -181,10 +181,15 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
    ganti tombol atau pin null berarti nol aktivasi,
    tanpa fallback ke prompt lain yang kini terdekat.
    Identitas pin adalah id instance, stabil melewati
-   rebuild elemen overlay. Hold mulai saat ack replay
-   (durasi dihitung dari ack), hold yang sudah lepas
-   sebelum ack di-replay berpasangan keyDown+keyUp dan
-   reset tanpa trigger. Wheel/pointer adalah event
+   rebuild elemen overlay. Hold mulai saat replay sesudah
+   revalidasi (tanpa kredit ack->snapshot, frame pertama
+   di-clamp ke irisan sejak replay, loop5/loop6), hold yang
+   sudah lepas sebelum ack di-replay berpasangan
+   keyDown+keyUp dan reset tanpa trigger. Snapshot aktivasi
+   yang diterima dibawa sampai dispatch: perubahan field
+   kualifikasi di tengah hold/sesudah overlay selesai
+   menolak aktivasi basi walau kedua salinan sepakat nilai
+   baru (loop6). Wheel/pointer adalah event
    langsung dan mouse-move delta terakumulasi, bukan
    snapshot.
    ButtonA/Thumbstick1 yang di-Sink menahan jump/gerak
@@ -357,3 +362,18 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
   `test/input-context.test.ts` 33 tes input,
   `test/prompt-npc.test.ts` 27 tes prompt; full suite
   lokal 49 file 1020 passed, 0 skipped.
+- Loop6 fix Dot PR #85 (88/100, 2 P2): (P2-1) clamp frame
+  pertama hold dipulihkan tanpa kredit ack — frame dt>0
+  pertama sesudah aktivasi hanya mengkredit irisan sejak
+  aktivasi (replay ujung interval 100 ms, prompt 50 ms
+  tidak trigger pada frame berikutnya; refresh dt=0 tidak
+  menghabiskan clamp). (P2-2) snapshot aktivasi yang
+  diterima dibawa overlay sampai dispatch: perubahan field
+  kualifikasi tengah hold (server HoldDuration 0,2->1
+  tereplikasi konvergen) me-reset + menuntut press baru,
+  dispatch menolak konfigurasi berbeda dari snapshot
+  walau antar salinan sepakat (bundle + runtime); audit
+  field kualifikasi vs nama/teks/uiOffset. Tes terpisah:
+  `test/input-context.test.ts` 33 tes input,
+  `test/prompt-npc.test.ts` 30 tes prompt; full suite
+  lokal 49 file 1023 passed, 0 skipped; build lulus.

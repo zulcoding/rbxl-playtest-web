@@ -23,9 +23,13 @@ import type { PromptOverlay } from './PromptOverlay';
  *    karena avatar/kamera/keyup bisa berubah selama
  *    snapshot diambil.
  * Hold dihitung mulai replay ini di overlay, tanpa kredit
- * interval ack->snapshot. Kegagalan snapshot/replikasi
- * melempar ke pemanggil (keputusan Pass/lompat press tidak
- * ikut dibatalkan).
+ * interval ack->snapshot, dan frame pertama sesudah replay
+ * di-clamp overlay ke irisan sejak replay (bukan seluruh dt
+ * sejak render sebelumnya, Dot PR85 loop6 P2-1). Snapshot
+ * aktivasi yang diterima overlay dibawa sampai dispatch
+ * (loop6 P2-2). Kegagalan snapshot/replikasi melempar ke
+ * pemanggil (keputusan Pass/lompat press tidak ikut
+ * dibatalkan).
  */
 export async function replayPinnedPromptAfterCas(args: {
   contexts: PlaytestContexts;
