@@ -309,7 +309,7 @@ local enumCache = { types = {} }
 -- Pathfinding lokal (ADR-0058): satu local forward (method
 -- Path + service memakainya), implementasi diisi blok do
 -- sesudah attachmentWorldCFrame.
-local pathApi = { watch = {}, lastCheck = 0 }
+local pathApi = { watch = {}, lastCheck = 0, blockedCursor = 1 }
 
 -- Subset Enum yang divalidasi saat diakses lewat Enum.* (T08).
 -- Nilai bundle hasil decode tetap lolos apa adanya (exporter sumber
@@ -855,6 +855,9 @@ TYPED_METHODS.Path = {
 	end,
 	GetWaypoints = function(self)
 		return pathApi.getWaypoints(self)
+	end,
+	Destroy = function(self)
+		return pathApi.destroy(self)
 	end,
 }
 TYPED_METHODS.Vector2 = {
@@ -5112,61 +5115,167 @@ end
 -- heightfield bundle, bukan AABB instance-nya.
 local function collectWorld()
 	local workspace = serviceRecords.Workspace
-	-- Traversal iteratif ter-cap: snapshot terpotong =
-	-- truncated, caller gagal tertutup (NoPath), bukan
-	-- Success dari dunia parsial (review Sol slice21).
+	-- Traversal cursor DFS ter-cap: daftar sibling lebar tidak
+	-- disalin ke stack sebelum cap dicek. Snapshot terpotong =
+	-- truncated, caller gagal tertutup (NoPath), bukan Success
+	-- dari dunia parsial (review Sol slice21).
 	local descendants, truncated = {}, false
-	local stack = {}
-	for i = #workspace.children, 1, -1 do
-		table.insert(stack, workspace.children[i])
-	end
-	while #stack > 0 do
-		if #descendants >= MAX_SCAN then
-			truncated = true
-			break
-		end
-		local record = table.remove(stack)
-		table.insert(descendants, record)
-		for i = #record.children, 1, -1 do
-			table.insert(stack, record.children[i])
+	local frames = { { list = workspace.children, i = 1 } }
+	while #frames > 0 and not truncated do
+		local frame = frames[#frames]
+		if frame.i > #frame.list then
+			table.remove(frames)
+		else
+			local record = frame.list[frame.i]
+			frame.i += 1
+			if #descendants >= MAX_SCAN then
+				truncated = true
+				break
+			end
+			table.insert(descendants, record)
+			if #record.children > 0 then
+				table.insert(frames,
+					{ list = record.children, i = 1 })
+			end
 		end
 	end
 	local humanoidModels = {}
+	local modifiersByParent = {}
 	for _, record in descendants do
-		if record.className == "Humanoid" and record.parent ~= nil then
+		if record.destroyed then continue end
+		if record.className == "Humanoid"
+			and record.parent ~= nil then
 			humanoidModels[record.parent] = true
+		elseif record.className == "PathfindingModifier"
+			and record.parent ~= nil then
+			local list = modifiersByParent[record.parent]
+			if list == nil then
+				list = {}
+				modifiersByParent[record.parent] = list
+			end
+			table.insert(list, record)
 		end
+	end
+	for _, list in modifiersByParent do
+		table.sort(list, function(x, y)
+			if x.name ~= y.name then return x.name < y.name end
+			return x.id < y.id
+		end)
+	end
+	-- Memo ancestor (path compression): rantai folder dalam
+	-- tidak di-walk ulang per part (review Sol slice21).
+	local rigCache, workspaceCache, modifierCache = {}, {}, {}
+	local function inRig(record)
+		local path, cursor, result = {}, record.parent, false
+		while cursor ~= nil and cursor ~= workspace do
+			if rigCache[cursor] ~= nil then
+				result = rigCache[cursor]
+				break
+			end
+			table.insert(path, cursor)
+			if humanoidModels[cursor] then
+				result = true
+				break
+			end
+			cursor = cursor.parent
+		end
+		for _, node in path do rigCache[node] = result end
+		return result
+	end
+	local function inWorkspace(record)
+		local path, cursor, result = {}, record, false
+		while cursor ~= nil do
+			if cursor == workspace then
+				result = true
+				break
+			end
+			if workspaceCache[cursor] ~= nil then
+				result = workspaceCache[cursor]
+				break
+			end
+			table.insert(path, cursor)
+			cursor = cursor.parent
+		end
+		for _, node in path do workspaceCache[node] = result end
+		return result
+	end
+	-- Modifier anak langsung part ATAU ancestor Model
+	-- (semantik Roblox: modifier di Model berlaku ke part
+	-- turunannya). Prioritas: part sendiri, lalu ancestor
+	-- terdekat; label non-kosong pertama, PassThrough bila
+	-- salah satu true.
+	local function resolvedModifier(record)
+		local cached = modifierCache[record]
+		if cached ~= nil then return cached end
+		local path, cursor = {}, record
+		local parentResolved = { label = "", passThrough = false }
+		while cursor ~= nil and cursor ~= workspace do
+			if modifierCache[cursor] ~= nil then
+				parentResolved = modifierCache[cursor]
+				break
+			end
+			table.insert(path, cursor)
+			cursor = cursor.parent
+		end
+		for i = #path, 1, -1 do
+			local node = path[i]
+			local label, passThrough = "", false
+			for _, modifier in modifiersByParent[node] or {} do
+				local mLabel = getPropertyValue(modifier, "Label")
+				if label == "" and type(mLabel) == "string" then
+					label = mLabel
+				end
+				if getPropertyValue(modifier, "PassThrough")
+					== true then
+					passThrough = true
+				end
+			end
+			if label == "" then label = parentResolved.label end
+			passThrough = passThrough
+				or parentResolved.passThrough
+			parentResolved = {
+				label = label, passThrough = passThrough,
+			}
+			modifierCache[node] = parentResolved
+		end
+		return modifierCache[record]
 	end
 	local boxes, links = {}, {}
 	local seenBox = {}
 	for _, record in descendants do
 		if record.destroyed then continue end
 		if record.className == "PathfindingLink" then
-			if #links >= MAX_LINKS then
-				truncated = true
-			else
-				local function endpoint(key)
-					local ref = getPropertyValue(record, key)
-					local target = type(ref) == "table"
-						and proxyToRecord[ref] or nil
-					if target == nil or target.destroyed then
-						return nil
-					end
-					if target.className == "Attachment" then
-						local cf = typedData[
-							attachmentWorldCFrame(target)]
-						return { x = cf.x, y = cf.y, z = cf.z }
-					end
-					if isAClass(target.className, "BasePart") then
-						local cf = typedData[
-							getPropertyValue(target, "CFrame")]
-						return { x = cf.x, y = cf.y, z = cf.z }
-					end
+			local function endpoint(key)
+				local ref = getPropertyValue(record, key)
+				local target = type(ref) == "table"
+					and proxyToRecord[ref] or nil
+				-- Endpoint yang keluar Workspace (mis. part
+				-- dipindah ReplicatedStorage) tidak lagi
+				-- menghubungkan permukaan live.
+				if target == nil or target.destroyed
+					or not inWorkspace(target) then
 					return nil
 				end
-				local a, b = endpoint("Attachment0"),
-					endpoint("Attachment1")
-				if a ~= nil and b ~= nil then
+				if target.className == "Attachment" then
+					local cf = typedData[
+						attachmentWorldCFrame(target)]
+					return { x = cf.x, y = cf.y, z = cf.z }
+				end
+				if isAClass(target.className, "BasePart") then
+					local cf = typedData[
+						getPropertyValue(target, "CFrame")]
+					return { x = cf.x, y = cf.y, z = cf.z }
+				end
+				return nil
+			end
+			local a, b = endpoint("Attachment0"),
+				endpoint("Attachment1")
+			-- Cap menghitung link usable saja: link dangling
+			-- tidak membuat hasil bergantung urutan record.
+			if a ~= nil and b ~= nil then
+				if #links >= MAX_LINKS then
+					truncated = true
+				else
 					table.insert(links, {
 						id = record.id, a = a, b = b,
 						label = getPropertyValue(record, "Label"),
@@ -5181,39 +5290,10 @@ local function collectWorld()
 			or not isAClass(record.className, "BasePart") then
 			continue
 		end
-		local cursor, inRig = record.parent, false
-		while cursor ~= nil and cursor ~= workspace do
-			if humanoidModels[cursor] then
-				inRig = true
-				break
-			end
-			cursor = cursor.parent
-		end
-		if inRig then continue end
-		-- Modifier anak langsung: label biaya + PassThrough.
-		-- Deterministik: urut nama, label non-kosong pertama,
-		-- PassThrough bila salah satu true.
-		local modifiers = {}
-		for _, child in record.children do
-			if child.className == "PathfindingModifier"
-				and not child.destroyed then
-				table.insert(modifiers, child)
-			end
-		end
-		table.sort(modifiers, function(x, y)
-			if x.name ~= y.name then return x.name < y.name end
-			return x.id < y.id
-		end)
-		local label, passThrough = "", false
-		for _, modifier in modifiers do
-			local mLabel = getPropertyValue(modifier, "Label")
-			if label == "" and type(mLabel) == "string" then
-				label = mLabel
-			end
-			if getPropertyValue(modifier, "PassThrough") == true then
-				passThrough = true
-			end
-		end
+		if inRig(record) then continue end
+		local resolved = resolvedModifier(record)
+		local label, passThrough =
+			resolved.label, resolved.passThrough
 		local canCollide = getPropertyValue(record, "CanCollide")
 			~= false
 		if not canCollide and label == "" then continue end
@@ -5312,13 +5392,74 @@ local function costOf(params, label)
 	return cost
 end
 
+-- Terlarang hanya Costs = math.huge. Biaya finite besar
+-- (mis. 1e8) tetap usable; pengali efektif di-clamp supaya
+-- perkalian tidak overflow ke inf (review Sol slice21).
+local function forbiddenCost(params, label)
+	return label ~= nil and label ~= ""
+		and costOf(params, label) == math.huge
+end
+
+local function clampCost(value)
+	if value == math.huge then return value end
+	return math.min(value, 1e12)
+end
+
+-- Interval t segmen vs AABB XZ diperluas clearance.
+local function segmentInterval(box, ax, az, bx, bz, clearance)
+	local t0, t1 = 0, 1
+	local dx, dz = bx - ax, bz - az
+	local lox, hix = box.minx - clearance, box.maxx + clearance
+	local loz, hiz = box.minz - clearance, box.maxz + clearance
+	if dx == 0 then
+		if ax < lox or ax > hix then return nil end
+	else
+		local ta, tb = (lox - ax) / dx, (hix - ax) / dx
+		if ta > tb then ta, tb = tb, ta end
+		t0, t1 = math.max(t0, ta), math.min(t1, tb)
+	end
+	if dz == 0 then
+		if az < loz or az > hiz then return nil end
+	else
+		local ta, tb = (loz - az) / dz, (hiz - az) / dz
+		if ta > tb then ta, tb = tb, ta end
+		t0, t1 = math.max(t0, ta), math.min(t1, tb)
+	end
+	if t0 > t1 then return nil end
+	return t0, t1
+end
+
+-- Anak tangga tipis hanya boleh dilewati bila ada headroom
+-- di atasnya: slab 1,5 stud di bawah ceiling 5,1 tidak
+-- bisa di-step agen tinggi 5 (review Sol slice21 P1).
+local function stepHeadroomBlocked(boxes, stepBox,
+	ax, az, bx, bz, params)
+	local clearance = params.radius * 0.9
+	local t0, t1 = segmentInterval(
+		stepBox, ax, az, bx, bz, clearance)
+	if t0 == nil then return false end
+	for _, box in boxes do
+		if box == stepBox or box.passThrough then continue end
+		if box.miny > stepBox.maxy + 0.05
+			and box.miny < stepBox.maxy + params.height - 0.05
+			and box.maxy > stepBox.maxy + STEP_UP then
+			local u0, u1 = segmentInterval(
+				box, ax, az, bx, bz, clearance)
+			if u0 ~= nil and u0 <= t1 and t0 <= u1 then
+				return true
+			end
+		end
+	end
+	return false
+end
+
 -- Bangun grid: bounds dunia dipotong start/finish +/-256,
 -- sel diperbesar bila melebihi cap (resolusi turun jujur,
 -- bukan gagal diam). Bucket spasial 16 stud untuk query box.
 -- Support kontinu sepanjang segmen: gabungan interval
 -- t tempat box/terrain menopang, harus menutup [0,1].
 -- Sampling titik saja melewatkan jurang sempit.
-local function supportCovered(near, ax, az, bx, bz, feetA, feetB)
+local function supportCovered(near, ax, az, bx, bz, feetA, feetB, params)
 	local intervals = {}
 	for _, box in near do
 		if box.passThrough then continue end
@@ -5368,10 +5509,26 @@ local function supportCovered(near, ax, az, bx, bz, feetA, feetB)
 	local steps = math.max(1, math.ceil(dist / 0.5))
 	for i = 0, steps - 1 do
 		local t = (i + 0.5) / steps
-		local terrainY = terrainAt(ax + (bx - ax) * t,
-			az + (bz - az) * t)
-		if terrainY ~= nil and math.abs(terrainY
-			- (feetA + (feetB - feetA) * t)) <= STEP_UP then
+		local terrainY, terrainLabel = terrainAt(
+			ax + (bx - ax) * t, az + (bz - az) * t)
+		local feet = feetA + (feetB - feetA) * t
+		-- Terrain solid di atas kaki = dinding/punggungan,
+		-- bukan hanya support: ridge sempit di antara pusat
+		-- sel tidak boleh ditembus (review Sol slice21 P1).
+		-- Water terlarang (Costs huge) juga menutup segmen
+		-- di/bawah permukaan air.
+		if terrainY ~= nil and terrainLabel ~= "Water"
+			and terrainY > feet + STEP_UP then
+			return false
+		end
+		if terrainY ~= nil and terrainLabel == "Water"
+			and params ~= nil
+			and forbiddenCost(params, "Water")
+			and feet <= terrainY + 0.05 then
+			return false
+		end
+		if terrainY ~= nil
+			and math.abs(terrainY - feet) <= STEP_UP then
 			table.insert(intervals, { i / steps, (i + 1) / steps })
 		end
 	end
@@ -5447,8 +5604,6 @@ local function buildGrid(params, start, finish, boxes)
 		local bz0 = math.floor(clipMinz / bucketSize)
 		local bz1 = math.floor(clipMaxz / bucketSize)
 		local span = (bx1 - bx0 + 1) * (bz1 - bz0 + 1)
-		bucketEntries += span
-		if bucketEntries > 262144 then return nil end
 		if span > 256 then
 			local wide = buckets.wide
 			if wide == nil then
@@ -5457,6 +5612,8 @@ local function buildGrid(params, start, finish, boxes)
 			end
 			table.insert(wide, box)
 		else
+			bucketEntries += span
+			if bucketEntries > 262144 then return nil end
 			for bx = bx0, bx1 do
 				for bz = bz0, bz1 do
 					local key = bx .. ":" .. bz
@@ -5508,6 +5665,7 @@ local function buildGrid(params, start, finish, boxes)
 		clearance = params.radius * 0.9,
 	}
 	local nearVisits = 0
+	local candidateWork = 0
 	local clearance = params.radius * 0.9
 	for gz = 0, nz - 1 do
 		for gx = 0, nx - 1 do
@@ -5544,10 +5702,25 @@ local function buildGrid(params, start, finish, boxes)
 			end)
 			for _, candidate in candidates do
 				local topY = candidate.y
-				local blocked = false
+				-- Pose tertanam terrain solid / di bawah Water
+				-- terlarang bukan support valid.
+				local blocked = candidate.box ~= nil
+					and terrainY ~= nil
+					and ((terrainLabel ~= "Water"
+						and terrainY > topY + STEP_UP)
+						or (terrainLabel == "Water"
+							and forbiddenCost(params, "Water")
+							and topY < terrainY - 0.05))
 				local label = candidate.label or ""
-				local multiplier = costOf(params, label)
+				local multiplier = clampCost(costOf(params, label))
 				for _, box in near do
+					-- Budget loop dalam kandidat x box: platform
+					-- bertumpuk tidak boleh menggantung ComputeAsync
+					-- di bawah semua cap (review Sol slice21 P1).
+					candidateWork += 1
+					if candidateWork > 3000000 then
+						return nil
+					end
 					if box == candidate.box then continue end
 					local insideX = x >= box.minx - clearance
 						and x <= box.maxx + clearance
@@ -5560,7 +5733,8 @@ local function buildGrid(params, start, finish, boxes)
 						if box.label ~= ""
 							and box.maxy > topY
 							and box.miny < topY + params.height then
-							multiplier *= costOf(params, box.label)
+							multiplier = clampCost(multiplier
+								* costOf(params, box.label))
 							if label == "" then label = box.label end
 						end
 						continue
@@ -5575,11 +5749,11 @@ local function buildGrid(params, start, finish, boxes)
 						and box.maxy > topY
 						and box.maxy <= topY + STEP_UP then
 						local stripCost = costOf(params, box.label)
-						if stripCost >= 1e9 then
+						if stripCost == math.huge then
 							blocked = true
 							break
 						end
-						multiplier *= stripCost
+						multiplier = clampCost(multiplier * stripCost)
 						if label == "" then label = box.label end
 						continue
 					end
@@ -5594,7 +5768,7 @@ local function buildGrid(params, start, finish, boxes)
 						break
 					end
 				end
-				if not blocked and multiplier < 1e9 then
+				if not blocked and multiplier ~= math.huge then
 					grid.walkable[index] = true
 					grid.supportY[index] = topY
 					grid.label[index] = label
@@ -5611,9 +5785,10 @@ local function buildGrid(params, start, finish, boxes)
 	-- lolos (review Sol slice21 P1).
 	local dirs = { { 1, 0 }, { 0, 1 }, { 1, 1 }, { 1, -1 } }
 	local edgeChecks = 0
+	local edgeIterations = 0
 	for _, box in boxes do
-		if box.passThrough and not (box.label ~= ""
-			and costOf(params, box.label) >= 1e9) then
+		if box.passThrough
+			and not forbiddenCost(params, box.label) then
 			continue
 		end
 		local gx0 = math.max(0, math.floor(
@@ -5627,9 +5802,13 @@ local function buildGrid(params, start, finish, boxes)
 		for gz = gz0, gz1 do
 			for gx = gx0, gx1 do
 				local index = gz * nx + gx + 1
-				if not grid.walkable[index] then continue end
 				local ax, az = minx + gx * cell, minz + gz * cell
 				for dirIndex, dir in dirs do
+					edgeIterations += 1
+					if edgeIterations > 6000000 then
+						return nil
+					end
+					if not grid.walkable[index] then continue end
 					local hx, hz = gx + dir[1], gz + dir[2]
 					if hx < 0 or hz < 0 or hx >= nx
 						or hz >= nz then
@@ -5645,50 +5824,34 @@ local function buildGrid(params, start, finish, boxes)
 					if edgeChecks > 2000000 then return nil end
 					local syA, syB = grid.supportY[index],
 						grid.supportY[other]
-					local forbiddenStrip = box.label ~= ""
-						and costOf(params, box.label) >= 1e9
-						and box.maxy > math.min(syA, syB)
-					if (box.maxy <= math.min(syA, syB) + STEP_UP
-						and not forbiddenStrip)
-						or box.miny >= math.max(syA, syB)
-							+ params.height - 0.05 then
-						continue
-					end
 					local bx2, bz2 = minx + hx * cell,
 						minz + hz * cell
-					-- Slab segmen vs AABB diperluas clearance.
-					local lox, hix = box.minx - clearance,
-						box.maxx + clearance
-					local loz, hiz = box.minz - clearance,
-						box.maxz + clearance
-					local t0, t1 = 0, 1
-					local dx, dz = bx2 - ax, bz2 - az
-					local hit = true
-					if dx == 0 then
-						if ax < lox or ax > hix then hit = false end
-					else
-						local ta, tb = (lox - ax) / dx,
-							(hix - ax) / dx
-						if ta > tb then ta, tb = tb, ta end
-						t0, t1 = math.max(t0, ta), math.min(t1, tb)
-					end
-					if hit then
-						if dz == 0 then
-							if az < loz or az > hiz then
-								hit = false
-							end
-						else
-							local ta, tb = (loz - az) / dz,
-								(hiz - az) / dz
-							if ta > tb then ta, tb = tb, ta end
-							t0 = math.max(t0, ta)
-							t1 = math.min(t1, tb)
+					local t0 = segmentInterval(
+						box, ax, az, bx2, bz2, clearance)
+					if t0 == nil then continue end
+					local forbiddenStrip =
+						forbiddenCost(params, box.label)
+						and box.maxy > math.min(syA, syB)
+					if box.maxy <= math.min(syA, syB) + STEP_UP
+						and not forbiddenStrip then
+						-- Step tipis tanpa headroom di atasnya
+						-- tetap dinding (slab + ceiling). Box
+						-- di bawah level kaki (lantai bawah
+						-- platform) bukan step yang diinjak.
+						if box.maxy <= math.min(syA, syB) + 0.05
+							or not stepHeadroomBlocked(
+							boxesNear((ax + bx2) / 2,
+								(az + bz2) / 2,
+								cell + clearance + 2),
+							box, ax, az, bx2, bz2, params) then
+							continue
 						end
+					elseif box.miny >= math.max(syA, syB)
+						+ params.height - 0.05 then
+						continue
 					end
-					if hit and t0 <= t1 then
-						grid.edgeBlocked[index * 4 + dirIndex] = true
-						grid.edgeBlockedRev[index * 4 + dirIndex] = true
-					end
+					grid.edgeBlocked[index * 4 + dirIndex] = true
+					grid.edgeBlockedRev[index * 4 + dirIndex] = true
 				end
 			end
 		end
@@ -5718,7 +5881,8 @@ local function buildGrid(params, start, finish, boxes)
 				supportChecks += #near
 				if supportChecks > 3000000 then return nil end
 				if not supportCovered(near, ax, az, bx2, bz2,
-					grid.supportY[index], grid.supportY[other]) then
+					grid.supportY[index], grid.supportY[other],
+					params) then
 					-- Naik >STEP = Jump (boleh jurang);
 					-- turun/datar = Walk wajib support.
 					if dy <= STEP_UP then
@@ -5761,11 +5925,13 @@ local function cellCenter(grid, index)
 		grid.minz + gz * grid.cell, gx, gz
 end
 
--- Snap titik ke sel walkable terdekat (cincin deterministik,
--- penalti selisih tinggi support vs kaki titik).
-local function snapCell(grid, point, params)
+-- Snap titik ke sel walkable terdekat (skor deterministik,
+-- penalti selisih tinggi support vs kaki titik). Validator
+-- opsional menolak sel yang segmen konektornya menyeberangi
+-- dinding/jurang; kandidat berikutnya dicoba (maks 64).
+local function snapCell(grid, point, params, validate)
 	local feetY = point.y - params.height / 2
-	local best, bestScore = nil, math.huge
+	local candidates = {}
 	local maxRing = math.ceil(16 / grid.cell)
 	local cgx = math.clamp(
 		math.floor((point.x - grid.minx) / grid.cell + 0.5),
@@ -5773,36 +5939,40 @@ local function snapCell(grid, point, params)
 	local cgz = math.clamp(
 		math.floor((point.z - grid.minz) / grid.cell + 0.5),
 		0, grid.nz - 1)
-	for ring = 0, maxRing do
-		for gz = cgz - ring, cgz + ring do
-			for gx = cgx - ring, cgx + ring do
-				if math.max(math.abs(gx - cgx),
-					math.abs(gz - cgz)) ~= ring then
-					continue
-				end
-				if gx < 0 or gz < 0 or gx >= grid.nx
-					or gz >= grid.nz then
-					continue
-				end
-				local index = gz * grid.nx + gx + 1
-				if not grid.walkable[index] then continue end
-				local dy = math.abs(grid.supportY[index] - feetY)
-				if dy > math.max(params.height, JUMP_UP) + 4 then
-					continue
-				end
-				local x, z = cellCenter(grid, index)
-				local score = (x - point.x) ^ 2
-					+ (z - point.z) ^ 2 + dy * dy * 4
-				if score < bestScore
-					or (score == bestScore
-						and (best == nil or index < best)) then
-					best, bestScore = index, score
-				end
+	for gz = cgz - maxRing, cgz + maxRing do
+		for gx = cgx - maxRing, cgx + maxRing do
+			if gx < 0 or gz < 0 or gx >= grid.nx
+				or gz >= grid.nz then
+				continue
 			end
+			local index = gz * grid.nx + gx + 1
+			if not grid.walkable[index] then continue end
+			local dy = math.abs(grid.supportY[index] - feetY)
+			if dy > math.max(params.height, JUMP_UP) + 4 then
+				continue
+			end
+			local x, z = cellCenter(grid, index)
+			local score = (x - point.x) ^ 2
+				+ (z - point.z) ^ 2 + dy * dy * 4
+			table.insert(candidates,
+				{ index = index, score = score })
 		end
-		if best ~= nil and ring >= 2 then break end
 	end
-	return best
+	table.sort(candidates, function(a, b)
+		if a.score ~= b.score then return a.score < b.score end
+		return a.index < b.index
+	end)
+	if validate == nil then
+		return candidates[1] and candidates[1].index or nil
+	end
+	for i = 1, math.min(#candidates, 64) do
+		local index = candidates[i].index
+		local x, z = cellCenter(grid, index)
+		if validate(index, x, z, grid.supportY[index]) then
+			return index
+		end
+	end
+	return nil
 end
 
 local function pointInsideObstacle(boxes, point, params)
@@ -5828,6 +5998,8 @@ local function transitionOk(params, fromY, toY)
 		or (params.canJump and JUMP_UP or STEP_UP)
 	return dy <= limit, dy <= limit
 end
+
+local segmentClear -- forward: definisi sesudah getWaypoints
 
 -- A* deterministik: heap biner, tie (f, h, index).
 local function search(grid, params, startIndex, goalIndex, links)
@@ -5896,9 +6068,26 @@ local function search(grid, params, startIndex, goalIndex, links)
 	end
 	-- Edge link per sel asal.
 	local linkEdges = {}
+	local function linkSnap(point)
+		return snapCell(grid, point, params,
+			function(_, x, z, supportY)
+				local target = {
+					x = x, z = z,
+					y = supportY + params.height / 2,
+				}
+				local dist = math.sqrt(
+					(target.x - point.x) ^ 2
+					+ (target.z - point.z) ^ 2)
+				return segmentClear(grid.boxesNear(
+					(point.x + target.x) / 2,
+					(point.z + target.z) / 2,
+					dist / 2 + params.radius + 2),
+					point, target, params, false)
+			end)
+	end
 	for _, link in links do
-		local aIndex = snapCell(grid, link.a, params)
-		local bIndex = snapCell(grid, link.b, params)
+		local aIndex = linkSnap(link.a)
+		local bIndex = linkSnap(link.b)
 		if aIndex ~= nil and bIndex ~= nil
 			and aIndex ~= bIndex then
 			local ax, az = cellCenter(grid, aIndex)
@@ -5912,16 +6101,19 @@ local function search(grid, params, startIndex, goalIndex, links)
 				+ (link.a.z - link.b.z) ^ 2),
 				math.sqrt((ax - bx) ^ 2 + (az - bz) ^ 2))
 				* costOf(params, link.label)
-			if cost < 1e9 then
+			-- Finite besar tetap usable; hanya huge terlarang.
+			if not forbiddenCost(params, link.label) then
+				local edgeCost = math.max(
+					math.min(cost, 1e15), 0.01)
 				linkEdges[aIndex] = linkEdges[aIndex] or {}
 				table.insert(linkEdges[aIndex], {
-					to = bIndex, cost = math.max(cost, 0.01),
+					to = bIndex, cost = edgeCost,
 					label = link.label,
 				})
 				if link.bidirectional then
 					linkEdges[bIndex] = linkEdges[bIndex] or {}
 					table.insert(linkEdges[bIndex], {
-						to = aIndex, cost = math.max(cost, 0.01),
+						to = aIndex, cost = edgeCost,
 						label = link.label,
 					})
 				end
@@ -6069,7 +6261,7 @@ local function cellsToWaypoints(grid, params, cells,
 			(a.x + b.x) / 2, (a.z + b.z) / 2,
 			dist / 2 + grid.cell), a.x, a.z, b.x, b.z,
 			a.y - params.height / 2,
-			b.y - params.height / 2) then
+			b.y - params.height / 2, params) then
 			return false
 		end
 		-- Segmen vs box (dinding tipis di antara sampel sel).
@@ -6078,19 +6270,26 @@ local function cellsToWaypoints(grid, params, cells,
 		local feetB = b.y - params.height / 2
 		for _, box in grid.boxesNear(midx, midz,
 			dist / 2 + grid.clearance + grid.cell) do
-			if (box.passThrough and not (box.label ~= ""
-					and costOf(params, box.label) >= 1e9))
+			if (box.passThrough
+					and not forbiddenCost(params, box.label))
 				or box == grid.supportBox[a.index]
 				or box == grid.supportBox[b.index] then
 				continue
 			end
-			local forbiddenStrip = box.label ~= ""
-				and costOf(params, box.label) >= 1e9
+			local forbiddenStrip =
+				forbiddenCost(params, box.label)
 				and box.maxy > math.min(feetA, feetB)
-			if (box.maxy <= math.min(feetA, feetB) + STEP_UP
-				and not forbiddenStrip)
-				or box.miny >= math.max(feetA, feetB)
-					+ params.height - 0.05 then
+			if box.miny >= math.max(feetA, feetB)
+				+ params.height - 0.05 then
+				continue
+			end
+			if box.maxy <= math.min(feetA, feetB) + STEP_UP
+				and not forbiddenStrip
+				and (box.maxy <= math.min(feetA, feetB) + 0.05
+					or not stepHeadroomBlocked(
+						grid.boxesNear(midx, midz,
+							dist / 2 + grid.clearance + grid.cell),
+						box, a.x, a.z, b.x, b.z, params)) then
 				continue
 			end
 			local lox, hix = box.minx - grid.clearance,
@@ -6148,7 +6347,9 @@ local function cellsToWaypoints(grid, params, cells,
 	local anchor = 1
 	while anchor < #points do
 		local nextPoint = points[anchor + 1]
-		if nextPoint.action ~= "Walk" then
+		if nextPoint.action ~= "Walk"
+			or (nextPoint.label or "")
+				~= (points[anchor].label or "") then
 			table.insert(simplified, nextPoint)
 			anchor += 1
 			continue
@@ -6216,18 +6417,18 @@ local function parseParams(agentParams)
 	numberField("AgentRadius", "radius", 0.1, 20)
 	numberField("AgentHeight", "height", 0.1, 20)
 	numberField("WaypointSpacing", "spacing", 0.5, 100)
-	for _, key in { "AgentCanJump", "AgentCanClimb" } do
-		local value = agentParams[key]
-		if value ~= nil and type(value) ~= "boolean" then
-			error(`CreatePath: {key} harus boolean`, 3)
-		end
+	-- Baca sekali: __index tidak boleh mengganti nilai
+	-- antara validasi dan assignment.
+	local canJump = agentParams.AgentCanJump
+	if canJump ~= nil and type(canJump) ~= "boolean" then
+		error("CreatePath: AgentCanJump harus boolean", 3)
 	end
-	if agentParams.AgentCanJump ~= nil then
-		params.canJump = agentParams.AgentCanJump
+	local canClimb = agentParams.AgentCanClimb
+	if canClimb ~= nil and type(canClimb) ~= "boolean" then
+		error("CreatePath: AgentCanClimb harus boolean", 3)
 	end
-	if agentParams.AgentCanClimb ~= nil then
-		params.canClimb = agentParams.AgentCanClimb
-	end
+	if canJump ~= nil then params.canJump = canJump end
+	if canClimb ~= nil then params.canClimb = canClimb end
 	local costs = agentParams.Costs
 	if costs ~= nil then
 		if type(costs) ~= "table" then
@@ -6260,6 +6461,9 @@ function pathApi.getWaypoints(self)
 	if data == nil or data.kind ~= "Path" then
 		error("Path:GetWaypoints: self harus Path", 2)
 	end
+	if data.destroyed then
+		error("Path:GetWaypoints: Path sudah Destroy", 2)
+	end
 	local out = {}
 	for _, point in data.waypoints do
 		table.insert(out, makeTyped("PathWaypoint", {
@@ -6275,18 +6479,18 @@ end
 
 -- Segmen endpoint eksak <-> pusat sel snap: tidak boleh
 -- menyeberangi dinding tipis / jurang.
-local function segmentClear(boxes, a, b, params, requireSupport)
+segmentClear = function(boxes, a, b, params, requireSupport)
 	if requireSupport and not supportCovered(boxes,
 		a.x, a.z, b.x, b.z, a.y - params.height / 2,
-		b.y - params.height / 2) then
+		b.y - params.height / 2, params) then
 		return false
 	end
 	local clearance = params.radius * 0.9
 	local feetA = a.y - params.height / 2
 	local feetB = b.y - params.height / 2
 	for _, box in boxes do
-		if box.passThrough and not (box.label ~= ""
-			and costOf(params, box.label) >= 1e9) then
+		if box.passThrough
+			and not forbiddenCost(params, box.label) then
 			continue
 		end
 		-- Box support endpoint (platform pendaratan Jump)
@@ -6298,39 +6502,24 @@ local function segmentClear(boxes, a, b, params, requireSupport)
 			and b.z >= box.minz and b.z <= box.maxz
 			and math.abs(box.maxy - feetB) <= STEP_UP
 		if supportsA or supportsB then continue end
-		local forbiddenStrip = box.label ~= ""
-			and costOf(params, box.label) >= 1e9
+		local forbiddenStrip =
+			forbiddenCost(params, box.label)
 			and box.maxy > math.min(feetA, feetB)
-		if (box.maxy <= math.min(feetA, feetB) + STEP_UP
-			and not forbiddenStrip)
-			or box.miny >= math.max(feetA, feetB)
-				+ params.height - 0.05 then
+		if box.miny >= math.max(feetA, feetB)
+			+ params.height - 0.05 then
 			continue
 		end
-		local lox, hix = box.minx - clearance,
-			box.maxx + clearance
-		local loz, hiz = box.minz - clearance,
-			box.maxz + clearance
-		local t0, t1, hit = 0, 1, true
-		local dx, dz = b.x - a.x, b.z - a.z
-		if dx == 0 then
-			if a.x < lox or a.x > hix then hit = false end
-		else
-			local ta, tb = (lox - a.x) / dx, (hix - a.x) / dx
-			if ta > tb then ta, tb = tb, ta end
-			t0, t1 = math.max(t0, ta), math.min(t1, tb)
+		if box.maxy <= math.min(feetA, feetB) + STEP_UP
+			and not forbiddenStrip
+			and (box.maxy <= math.min(feetA, feetB) + 0.05
+				or not stepHeadroomBlocked(
+					boxes, box, a.x, a.z, b.x, b.z, params)) then
+			continue
 		end
-		if hit then
-			if dz == 0 then
-				if a.z < loz or a.z > hiz then hit = false end
-			else
-				local ta, tb = (loz - a.z) / dz,
-					(hiz - a.z) / dz
-				if ta > tb then ta, tb = tb, ta end
-				t0, t1 = math.max(t0, ta), math.min(t1, tb)
-			end
+		if segmentInterval(box, a.x, a.z, b.x, b.z,
+			clearance) ~= nil then
+			return false
 		end
-		if hit and t0 <= t1 then return false end
 	end
 	return true
 end
@@ -6345,15 +6534,42 @@ local function pointSupported(boxes, point, params)
 			return true
 		end
 	end
-	local terrainY = terrainAt(point.x, point.z)
+	local terrainY, terrainLabel = terrainAt(point.x, point.z)
+	if terrainY ~= nil and terrainLabel == "Water"
+		and forbiddenCost(params, "Water")
+		and feetY <= terrainY + 0.05 then
+		return false
+	end
 	return terrainY ~= nil
 		and math.abs(terrainY - feetY) <= STEP_UP
+end
+
+-- Destroy idempoten: cabut pengawasan Blocked, ganti signal
+-- (subscriber lama tidak pernah fire lagi), hasil dibuang.
+function pathApi.destroy(self)
+	local data = typedData[self]
+	if data == nil or data.kind ~= "Path" then
+		error("Path:Destroy: self harus Path", 2)
+	end
+	if data.destroyed then return end
+	data.destroyed = true
+	for i = #pathApi.watch, 1, -1 do
+		if pathApi.watch[i].data == data then
+			table.remove(pathApi.watch, i)
+		end
+	end
+	data.waypoints = {}
+	data.status = enumItem("PathStatus", "NoPath")
+	data.blocked = SignalClass.new()
 end
 
 function pathApi.compute(self, startValue, finishValue)
 	local data = typedData[self]
 	if data == nil or data.kind ~= "Path" then
 		error("Path:ComputeAsync: self harus Path", 2)
+	end
+	if data.destroyed then
+		error("Path:ComputeAsync: Path sudah Destroy", 2)
 	end
 	local start = vec3Data(startValue, "Path:ComputeAsync start")
 	local finish = vec3Data(finishValue, "Path:ComputeAsync finish")
@@ -6392,18 +6608,47 @@ function pathApi.compute(self, startValue, finishValue)
 		data.waypoints = {}
 		return
 	end
-	if pointInsideObstacle(boxes, start, params) then
+	if pointInsideObstacle(
+		grid.boxesNear(start.x, start.z, 2), start, params) then
 		data.status = enumItem("PathStatus", "FailStartNotEmpty")
 		data.waypoints = {}
 		return
 	end
-	if pointInsideObstacle(boxes, finish, params) then
+	if pointInsideObstacle(
+		grid.boxesNear(finish.x, finish.z, 2), finish, params) then
 		data.status = enumItem("PathStatus", "FailFinishNotEmpty")
 		data.waypoints = {}
 		return
 	end
-	local startIndex = snapCell(grid, start, params)
-	local goalIndex = snapCell(grid, finish, params)
+	-- Snap endpoint divalidasi segmen konektornya; kandidat
+	-- berikutnya dicoba bila snap terdekat di seberang
+	-- dinding/jurang. Tanpa kandidat valid, fallback snap
+	-- biasa untuk waypoint ClosestNoPath (bukan Success).
+	local function endpointSnap(point)
+		local exactSupported = pointSupported(
+			grid.boxesNear(point.x, point.z, 2), point, params)
+		if exactSupported then
+			local validated = snapCell(grid, point, params,
+				function(_, x, z, supportY)
+					local target = {
+						x = x, z = z,
+						y = supportY + params.height / 2,
+					}
+					local segDist = math.sqrt(
+						(target.x - point.x) ^ 2
+						+ (target.z - point.z) ^ 2)
+					return segmentClear(grid.boxesNear(
+						(point.x + target.x) / 2,
+						(point.z + target.z) / 2,
+						segDist / 2 + params.radius + 2),
+						point, target, params, true)
+				end)
+			if validated ~= nil then return validated end
+		end
+		return snapCell(grid, point, params)
+	end
+	local startIndex = endpointSnap(start)
+	local goalIndex = endpointSnap(finish)
 	if startIndex == nil or goalIndex == nil then
 		data.status = enumItem("PathStatus", "NoPath")
 		data.waypoints = {}
@@ -6414,9 +6659,13 @@ function pathApi.compute(self, startValue, finishValue)
 	local cells = {}
 	local cursor = endIndex
 	while cursor ~= nil do
-		table.insert(cells, 1, cursor)
+		table.insert(cells, cursor)
 		if cursor == startIndex then break end
 		cursor = cameFrom[cursor]
+	end
+	for i = 1, math.floor(#cells / 2) do
+		cells[i], cells[#cells - i + 1] =
+			cells[#cells - i + 1], cells[i]
 	end
 	if #cells == 0 or cells[1] ~= startIndex then
 		data.status = enumItem("PathStatus", "NoPath")
@@ -6435,13 +6684,27 @@ function pathApi.compute(self, startValue, finishValue)
 	}
 	local startPoint = {
 		x = start.x, y = start.y, z = start.z,
-		supported = pointSupported(boxes, start, params)
-			and segmentClear(boxes, start, startSnap, params, true),
+		supported = pointSupported(
+				grid.boxesNear(start.x, start.z, 2), start, params)
+			and segmentClear(grid.boxesNear(
+				(start.x + startSnap.x) / 2,
+				(start.z + startSnap.z) / 2,
+				math.sqrt((startSnap.x - start.x) ^ 2
+					+ (startSnap.z - start.z) ^ 2) / 2
+					+ params.radius + 2),
+				start, startSnap, params, true),
 	}
 	local finishPoint = {
 		x = finish.x, y = finish.y, z = finish.z,
-		supported = pointSupported(boxes, finish, params)
-			and segmentClear(boxes, goalSnap, finish, params, true),
+		supported = pointSupported(
+				grid.boxesNear(finish.x, finish.z, 2), finish, params)
+			and segmentClear(grid.boxesNear(
+				(finish.x + goalSnap.x) / 2,
+				(finish.z + goalSnap.z) / 2,
+				math.sqrt((goalSnap.x - finish.x) ^ 2
+					+ (goalSnap.z - finish.z) ^ 2) / 2
+					+ params.radius + 2),
+				goalSnap, finish, params, true),
 	}
 	local success = reached and finishPoint.supported
 		and startPoint.supported
@@ -6449,7 +6712,7 @@ function pathApi.compute(self, startValue, finishValue)
 		cameAction, cameLabel, startPoint, finishPoint, reached)
 	data.status = enumItem("PathStatus",
 		success and "Success" or "ClosestNoPath")
-	if success then
+	if success and #data.waypoints <= 20000 then
 		local watchedPoints = #data.waypoints
 		for _, entry in pathApi.watch do
 			watchedPoints += #entry.data.waypoints
@@ -6474,17 +6737,21 @@ function pathApi.checkBlocked()
 	pathApi.lastCheck = virtualTime
 	local boxes, _, truncated = collectWorld()
 	if truncated then return end
-	-- Bucket spasial: cek per tick tidak memindai semua box
-	-- untuk tiap sampel (budget review Sol slice21).
+	-- Bucket spasial ter-cap entri: box selebihnya masuk
+	-- daftar wide yang difilter bbox per query, bukan
+	-- menekan semua cek (review Sol slice21).
 	local buckets, wide = {}, {}
+	local bucketEntries = 0
 	for _, box in boxes do
 		local bx0 = math.floor(box.minx / 16)
 		local bx1 = math.floor(box.maxx / 16)
 		local bz0 = math.floor(box.minz / 16)
 		local bz1 = math.floor(box.maxz / 16)
-		if (bx1 - bx0 + 1) * (bz1 - bz0 + 1) > 256 then
+		local span = (bx1 - bx0 + 1) * (bz1 - bz0 + 1)
+		if span > 256 or bucketEntries + span > 262144 then
 			table.insert(wide, box)
 		else
+			bucketEntries += span
 			for bx = bx0, bx1 do
 				for bz = bz0, bz1 do
 					local key = bx .. ":" .. bz
@@ -6494,42 +6761,10 @@ function pathApi.checkBlocked()
 			end
 		end
 	end
-	-- Prefilter wide sekali per tick terhadap bbox+rentang
-	-- vertikal semua segmen diawasi.
-	if #wide > 0 then
-		local minx, maxx, minz, maxz = math.huge, -math.huge,
-			math.huge, -math.huge
-		local minFeet, maxFeet, maxHeight = math.huge,
-			-math.huge, 0
-		for _, entry in pathApi.watch do
-			maxHeight = math.max(maxHeight, entry.params.height)
-			for _, point in entry.data.waypoints do
-				minx = math.min(minx, point.x)
-				maxx = math.max(maxx, point.x)
-				minz = math.min(minz, point.z)
-				maxz = math.max(maxz, point.z)
-				local feet = point.y - entry.params.height / 2
-				minFeet = math.min(minFeet, feet)
-				maxFeet = math.max(maxFeet, feet)
-			end
-		end
-		local filtered = {}
-		for _, box in wide do
-			if box.maxx >= minx - 32 and box.minx <= maxx + 32
-				and box.maxz >= minz - 32
-				and box.minz <= maxz + 32
-				and box.miny < maxFeet + maxHeight
-				and box.maxy > minFeet - STEP_UP then
-				table.insert(filtered, box)
-			end
-		end
-		wide = filtered
-	end
-	-- Budget kerja per tick: terlalu banyak box wide
-	-- relevan = tunda cek (watch tetap), bukan macet.
-	if #wide > 1024 then return end
+	-- nearBoxes mengembalikan juga jumlah entri dipindai
+	-- untuk budget kerja per tick.
 	local function nearBoxes(x, z, radius)
-		local out, seen = {}, {}
+		local out, seen, scanned = {}, {}, 0
 		local bx0 = math.floor((x - radius) / 16)
 		local bx1 = math.floor((x + radius) / 16)
 		local bz0 = math.floor((z - radius) / 16)
@@ -6538,6 +6773,7 @@ function pathApi.checkBlocked()
 			for bz = bz0, bz1 do
 				local list = buckets[bx .. ":" .. bz]
 				if list ~= nil then
+					scanned += #list
 					for _, box in list do
 						if not seen[box] then
 							seen[box] = true
@@ -6547,52 +6783,111 @@ function pathApi.checkBlocked()
 				end
 			end
 		end
+		scanned += #wide
 		for _, box in wide do
-			if not seen[box] then table.insert(out, box) end
+			if not seen[box]
+				and box.maxx >= x - radius
+				and box.minx <= x + radius
+				and box.maxz >= z - radius
+				and box.minz <= z + radius then
+				seen[box] = true
+				table.insert(out, box)
+			end
 		end
-		return out
+		return out, scanned
 	end
-	for i = #pathApi.watch, 1, -1 do
-		local entry = pathApi.watch[i]
+	-- Budget per tick + resume per entry (entry.resumeWi)
+	-- + round-robin antar entry: wilayah padat tidak
+	-- menggantung tick dan tidak membuat entry lain
+	-- kelaparan permanen. Snapshot: callback Blocked yang
+	-- recompute/Destroy path lain tidak menggeser iterasi.
+	local WORK_BUDGET = 200000
+	local work = 0
+	local snapshot = table.clone(pathApi.watch)
+	local startAt = math.clamp(pathApi.blockedCursor or 1,
+		1, math.max(#snapshot, 1))
+	local order = {}
+	for i = startAt, #snapshot do table.insert(order, i) end
+	for i = 1, startAt - 1 do table.insert(order, i) end
+	for orderPos, snapshotIndex in order do
+		local entry = snapshot[snapshotIndex]
+		if table.find(pathApi.watch, entry) == nil then
+			continue
+		end
 		local data, params = entry.data, entry.params
 		local blockedIndex = nil
-		for wi = 2, #data.waypoints do
-			local a, b = data.waypoints[wi - 1],
-				data.waypoints[wi]
-			if b.action == "Custom" then continue end
-			local dist = math.sqrt((b.x - a.x) ^ 2
-				+ (b.z - a.z) ^ 2)
-			local near = nearBoxes((a.x + b.x) / 2,
-				(a.z + b.z) / 2, dist / 2 + params.radius + 2)
-			-- Dinding tipis di tengah segmen: uji slab
-			-- segmen-vs-box, bukan hanya sampel titik.
-			if not segmentClear(near, a, b, params) then
+		local wi = entry.resumeWi or 1
+		while wi <= #data.waypoints do
+			local b = data.waypoints[wi]
+			if wi > 1 and b.action ~= "Custom" then
+				local a = data.waypoints[wi - 1]
+				local dist = math.sqrt((b.x - a.x) ^ 2
+					+ (b.z - a.z) ^ 2)
+				local near, scanned = nearBoxes(
+					(a.x + b.x) / 2, (a.z + b.z) / 2,
+					dist / 2 + params.radius + 2)
+				work += scanned + #near
+				-- Dinding tipis di tengah segmen: uji slab
+				-- segmen-vs-box, bukan hanya sampel titik.
+				if not segmentClear(near, a, b, params) then
+					blockedIndex = wi
+					break
+				end
+				-- Lantai hilang di bawah segmen Walk.
+				if b.action == "Walk" then
+					local steps = math.max(1,
+						math.ceil(dist / 2))
+					work += steps * math.max(#near, 1)
+					for step = 1, steps do
+						local t = step / steps
+						local sample = {
+							x = a.x + (b.x - a.x) * t,
+							y = a.y + (b.y - a.y) * t,
+							z = a.z + (b.z - a.z) * t,
+						}
+						if not pointSupported(
+							near, sample, params) then
+							blockedIndex = wi
+							break
+						end
+					end
+					if blockedIndex ~= nil then break end
+				end
+			end
+			-- Occupancy/support waypoint itu sendiri,
+			-- termasuk waypoint tunggal, indeks 1, dan
+			-- kedatangan Custom (lantai pendaratan hilang).
+			local nearPoint, scannedPoint = nearBoxes(
+				b.x, b.z, params.radius + 2)
+			work += scannedPoint + #nearPoint * 2
+			if pointInsideObstacle(nearPoint, b, params)
+				or not pointSupported(nearPoint, b, params) then
 				blockedIndex = wi
 				break
 			end
-			-- Lantai hilang di bawah segmen Walk.
-			if b.action == "Walk" then
-				local steps = math.max(1, math.ceil(dist / 2))
-				for step = 1, steps do
-					local t = step / steps
-					local sample = {
-						x = a.x + (b.x - a.x) * t,
-						y = a.y + (b.y - a.y) * t,
-						z = a.z + (b.z - a.z) * t,
-					}
-					if not pointSupported(near, sample, params) then
-						blockedIndex = wi
-						break
-					end
-				end
-				if blockedIndex ~= nil then break end
+			wi += 1
+			if work > WORK_BUDGET
+				and wi <= #data.waypoints then
+				entry.resumeWi = wi
+				pathApi.blockedCursor =
+					table.find(pathApi.watch, entry) or 1
+				return
 			end
 		end
+		entry.resumeWi = 1
 		if blockedIndex ~= nil then
-			table.remove(pathApi.watch, i)
+			local at = table.find(pathApi.watch, entry)
+			if at ~= nil then table.remove(pathApi.watch, at) end
 			data.blocked:Fire(blockedIndex)
 		end
+		if work > WORK_BUDGET and orderPos < #order then
+			local nextEntry = snapshot[order[orderPos + 1]]
+			pathApi.blockedCursor =
+				table.find(pathApi.watch, nextEntry) or 1
+			return
+		end
 	end
+	pathApi.blockedCursor = 1
 end
 end -- do pathfinding
 

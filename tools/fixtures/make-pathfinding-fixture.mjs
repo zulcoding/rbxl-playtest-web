@@ -110,11 +110,17 @@ const source = `
 local PathfindingService = game:GetService("PathfindingService")
 local path = PathfindingService:CreatePath({
 \tAgentRadius = 2, AgentHeight = 5, AgentCanJump = true,
-\tWaypointSpacing = 4, Costs = { Mud = 8 },
+\tWaypointSpacing = 4, Costs = { Mud = 8, Portal = 100 },
 })
 path:ComputeAsync(Vector3.new(-24, 2.5, 0), Vector3.new(24, 4.5, 10))
 local waypoints = path:GetWaypoints()
-print("pathfinding-fixture", path.Status.Name, #waypoints)
+local coords = {}
+for _, waypoint in waypoints do
+\ttable.insert(coords, string.format("%.1f,%.1f",
+\t\twaypoint.Position.X, waypoint.Position.Z))
+end
+print("pathfinding-fixture", path.Status.Name, #waypoints,
+\ttable.concat(coords, " "))
 for i, waypoint in waypoints do
 \tlocal marker = Instance.new("Part")
 \tmarker.Name = "Waypoint" .. i

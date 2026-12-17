@@ -1414,13 +1414,23 @@ do
 		local map = byId(bundle)
 		local linkProps = (map["game/workspace/portal"] or {})
 			.properties or {}
-		check(linkProps.Label == "Portal"
+		check((map["game/workspace/portal"] or {}).className
+				== "PathfindingLink"
+			and linkProps.Label == "Portal"
 			and linkProps.IsBidirectional == false
+			and linkProps.Attachment0["$type"] == "Ref"
 			and linkProps.Attachment0.value
 				== "game/workspace/pathpart/atta"
+			and linkProps.Attachment1["$type"] == "Ref"
 			and linkProps.Attachment1.value
 				== "game/workspace/pathpart/attb",
 			"O: PathfindingLink props/ref")
+		-- Service row authored harus ada (bukan hanya tanpa
+		-- warning); EmptyCutoff tidak terbaca refleksi Lune
+		-- sehingga tidak diekspor (kehilangan tercatat ADR).
+		check((map["game/pathfindingservice"] or {}).className
+			== "PathfindingService",
+			"O: PathfindingService row ada")
 		local modProps = (map["game/workspace/pathpart/mudmod"]
 			or {}).properties or {}
 		check(modProps.Label == "Mud"

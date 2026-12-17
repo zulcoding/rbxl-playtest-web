@@ -49,7 +49,16 @@ tidak terbaca refleksi Lune (missing default); disimpan
    punya headroom AgentHeight dan clearance radius
    (obstacle diperluas AgentRadius×0,9). Box yang
    puncaknya dalam step-up 2 stud dari support adalah
-   anak tangga/region tipis, bukan dinding. Ini bukan
+   anak tangga/region tipis, bukan dinding — kecuali
+   tidak ada headroom AgentHeight di atasnya (slab tipis
+   di bawah ceiling rendah tetap dinding). Terrain solid
+   di atas kaki adalah obstacle (ridge sempit di antara
+   pusat sel tidak ditembus), pose tertanam terrain
+   bukan support, dan Water dengan `Costs.Water =
+   math.huge` menutup segmen di/bawah permukaan air.
+   Modifier anak langsung part atau ancestor Model
+   berlaku (semantik Roblox), prioritas part sendiri
+   lalu ancestor terdekat. Ini bukan
    navmesh dan bukan multi-lantai: ruang di bawah
    platform yang tertutup permukaan lebih tinggi tidak
    terwakili (batas jujur di bawah).
@@ -58,11 +67,14 @@ tidak terbaca refleksi Lune (missing default); disimpan
    naik ≤2 Walk, ≤7,2 Jump bila AgentCanJump (≤16 bila
    AgentCanClimb, aproksimasi tanpa cek Truss), turun
    ≤50. Biaya sel = pengali label modifier support/
-   region PassThrough/Water dari `Costs` (default 1,
-   `math.huge` = terlarang). `PathfindingLink` jadi edge
-   antar sel snap Attachment0/1, biaya jarak×Costs[label],
-   waypoint `Custom` berlabel link, IsBidirectional
-   dihormati. Waypoint disederhanakan line-of-sight
+   region PassThrough/Water dari `Costs` (default 1;
+   hanya `math.huge` yang terlarang, biaya finite besar
+   tetap usable dengan pengali efektif di-clamp).
+   `PathfindingLink` jadi edge antar sel snap
+   Attachment0/1 (endpoint wajib masih di Workspace,
+   segmen konektor snap divalidasi), biaya
+   jarak×Costs[label], waypoint `Custom` berlabel link,
+   IsBidirectional dihormati. Waypoint disederhanakan line-of-sight
    (Jump/Custom/pergantian label tidak disederhanakan)
    lalu di-resample mengikuti WaypointSpacing; posisi Y
    = support + AgentHeight/2. `PathWaypoint`
@@ -70,28 +82,43 @@ tidak terbaca refleksi Lune (missing default); disimpan
 4. **Status jujur**: start/finish di dalam volume obstacle
    (di atas step-up) = FailStartNotEmpty/
    FailFinishNotEmpty; jarak >2048 = ClosestOutOfRange;
-   tidak sampai tapi ada progres = ClosestNoPath dengan
-   waypoint ke sel terdekat; selain itu NoPath. Status
+   tidak sampai = ClosestNoPath dengan waypoint ke sel
+   terdekat yang terjangkau (bisa hanya start); snapshot
+   terpotong cap/budget = NoPath (di bawah). Status
    awal sebelum ComputeAsync = NoPath, GetWaypoints
    kosong. Parameter tidak valid (radius/height/spacing
    ≤0 atau non-finite, Costs negatif/NaN, argumen bukan
    Vector3 finite) error jelas, bukan diam. Nilai
    radius/height/spacing di-clamp cap keras.
-5. **Blocked + lifecycle**: path Success diawasi (cap 32,
-   path tertua diganti); cek throttled 0,25 detik virtual
-   di `__tweenStep` — obstacle baru yang menutup waypoint
-   mem-fire `Blocked(indeks)` sekali lalu pengawasan
+5. **Blocked + lifecycle**: path Success diawasi (cap 32
+   path / 20000 waypoint total, path tertua diganti;
+   path >20000 waypoint tidak diawasi); cek throttled
+   0,25 detik virtual di `__tweenStep` dengan budget
+   kerja per tick + resume/round-robin antar path —
+   obstacle baru yang menutup waypoint (termasuk path
+   satu waypoint dan kedatangan Custom) atau segmen
+   antar waypoint, atau lantai yang hilang, mem-fire
+   `Blocked(indeks 1-based)` sekali lalu pengawasan
    berhenti. Recompute menggantikan waypoint/status/
-   pengawasan lama. ComputeAsync sinkron (preseden
+   pengawasan lama. `Path:Destroy()` idempoten: mencabut
+   pengawasan, mengganti signal Blocked (subscriber lama
+   tidak fire lagi), membuang hasil; ComputeAsync/
+   GetWaypoints sesudah Destroy error jelas. ComputeAsync sinkron (preseden
    DataStore mock ADR T11): tidak yield, hasil final saat
    kembali; script pola Roblox tetap jalan.
-6. **Cap keras**: grid maks 220×220 sel (sel membesar
-   bila area luas, resolusi turun), bounds dunia dipotong
-   start/finish ±256 stud, pindai maks 30000 record,
-   256 link, bucket spasial 16 stud (box raksasa dicatat
-   terpisah). Bucket + A* membuat ComputeAsync fixture
-   dan place kecil milidetik; place ribuan part tetap
-   terbatas cap sel.
+6. **Cap keras + hasil cap**: grid maks 220×220 sel
+   (sel membesar bila area luas, resolusi turun — ini
+   satu-satunya penurunan fidelitas yang tetap bisa
+   Success), bounds dunia dipotong start/finish ±256
+   stud, pindai maks 30000 record, 256 link usable
+   (link dangling tidak menghitung cap), bucket spasial
+   16 stud (box raksasa dicatat terpisah), budget kerja
+   kandidat×box/edge/support/bucket. Bila pindai/link/
+   budget terlampaui, snapshot dianggap parsial dan
+   ComputeAsync gagal tertutup `NoPath` dengan waypoint
+   kosong — bukan Success dari dunia parsial; caller
+   membedakan dari ClosestNoPath (rute parsial ke sel
+   terdekat dari snapshot utuh).
 7. **Datamodel/exporter/studio/save-back**: service masuk
    `GetService`, hierarki + skema tiga kelas, enum
    PathStatus/PathWaypointAction/
@@ -100,15 +127,17 @@ tidak terbaca refleksi Lune (missing default); disimpan
    IsBidirectional/EmptyCutoff, replikasi server->client
    generik via skema. Exporter allowlist authored
    Link/Modifier + service known (kasus O; EmptyCutoff
-   tidak diekspor karena tidak terbaca Lune dan tidak
-   dipakai). Studio bisa membuat Link/Modifier; save-back
+   authored non-default hilang saat impor karena tidak
+   terbaca refleksi Lune dan tidak dipakai grid — nilai
+   tersimpan hanya runtime/bundle, bukan jaminan
+   round-trip impor). Studio bisa membuat Link/Modifier; save-back
    default kelas yang sama untuk round-trip Rojo+Lune.
    Renderer menghitung ketiganya `nonRendered` tepat
    sekali tanpa warning.
 
 ## Bukti
 
-- `test/pathfinding.test.ts` (15 tes): fixture valid +
+- `test/pathfinding.test.ts` (20 tes): fixture valid +
   accounting nonRendered + script rute Success; obstacle
   detour mengelilingi dinding deterministik dua kali sama
   persis + EmptyCutoff; jump platform 4 stud perlu
@@ -118,11 +147,19 @@ tidak terbaca refleksi Lune (missing default); disimpan
   error; cost modifier Mud dihindari saat mahal dan
   terlarang saat `math.huge`, PassThrough tembus gerbang;
   link Custom/Portal satu arah + biaya inf menutup;
-  terrain heightfield step + label Water; lifecycle
-  Blocked fire saat dinding baru menutup waypoint +
-  recompute sesudah dinding dan sesudah Destroy; Studio
+  terrain heightfield step + label Water (huge menutup
+  strip yang sama); lifecycle Blocked indeks persis
+  tanpa fire sebelum obstacle + recompute detour
+  sesudah dinding ada/dihancurkan + Destroy link
+  mengubah recompute; regresi Sol4 slab+ceiling,
+  terrain ridge, modifier Model, budget platform
+  bertumpuk gagal tertutup, link endpoint keluar
+  Workspace + cap urutan, pilihan rute link
+  murah/mahal + reverse, Path Destroy idempoten +
+  Blocked path satu waypoint; Studio
   create Link/Modifier; save-back Rojo+Lune round-trip
-  fixture dibuka lagi Lune (label/ref/PassThrough persis).
+  fixture dibuka lagi Lune (label/ref endpoint persis
+  nama+parent/PassThrough).
 - Exporter Lune kasus O: Link/Modifier properti authored
   + ref ikut ekspor, service bukan unknown/unsupported;
   semua kasus exporter PASS.
@@ -134,7 +171,7 @@ tidak terbaca refleksi Lune (missing default); disimpan
   region lumpur menuju platform). Benchmark SwiftShader
   median ~1,7 FPS, bukan GPU asli; proof working-tree
   symlink node_modules = `build-working-tree-unverified`.
-- Full suite: 52 file, 1068 tes PASS. Build produksi PASS.
+- Full suite: 52 file, 1073 tes PASS. Build produksi PASS.
 
 ## Batasan
 
@@ -153,8 +190,10 @@ tidak terbaca refleksi Lune (missing default); disimpan
 - ComputeAsync sinkron: script yang mengandalkan yield
   untuk membatalkan/menunda tidak mendapat jeda; hasil
   dan Status tetap semantik yang sama.
-- Blocked hanya memeriksa waypoint, bukan segmen antar
-  waypoint, dan berhenti sesudah fire pertama.
+- Blocked memeriksa waypoint + segmen antar waypoint
+  (Custom hanya kedatangan), berhenti sesudah fire
+  pertama, dan dengan budget per tick deteksi bisa
+  tertunda beberapa tick pada scene sangat padat.
 - Paritas Studio PC (bentuk rute, angka biaya/jump
   persis Roblox) dan FPS GPU asli belum diverifikasi;
   gate PC tetap akhir.

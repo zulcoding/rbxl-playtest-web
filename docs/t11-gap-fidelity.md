@@ -48,5 +48,5 @@ Telemetry selama E2E Desa hanya:
 | HttpService request nyata Tier 3 (JSON saja Tier 1) | Script HTTP eksternal error jelas | Cut list |
 | PathfindingService nav grid AABB 2,5D satu lapisan (ADR-0058), bukan navmesh Roblox | Interior bawah platform/multi-lantai bisa gagal; rute beda dari Studio | Obstacle/jump/cost/link/terrain terbukti lokal; paritas PC belum |
 | `typeof(instance)` / datatype = `"table"` | Script yang mengecek typeof Instance gagal | Keterbatasan luau-web, ADR-0007 |
-| AABB collision: tangga/slope tanpa auto-climb, part rotasi over-bound, terrain bukan collider | Jalan di tangga/slope quest bisa beda; avatar E2E sempat ter-pin di tiang lampu/arch Desa | ADR-0006, revisit trigger tercatat |
+| AABB collision: tangga/slope tanpa auto-climb, part rotasi over-bound; terrain heightfield kini support collision host (ADR-0047) + nav grid (ADR-0058), bukan collider voxel penuh | Jalan di tangga/slope quest bisa beda; avatar E2E sempat ter-pin di tiang lampu/arch Desa | ADR-0006, revisit trigger tercatat |
 | FPS headless SwiftShader ~2; FPS GPU/laptop belum terukur | Performa mesin biasa belum terbukti | Draw call 8873 -> 393 terukur |

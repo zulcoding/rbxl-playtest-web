@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import {
+  existsSync, mkdtempSync, rmSync, writeFileSync,
+} from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -127,7 +129,7 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       (l) => l.includes('pathfinding-fixture'));
     expect(line).toBeDefined();
     expect(line).toContain('Success');
-    const count = Number(line!.trim().split(/\s+/).at(-1));
+    const count = Number(line!.trim().split(/\s+/)[2]);
     expect(count).toBeGreaterThan(4);
     h.contexts.destroy();
   });
@@ -289,6 +291,18 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       print(compute(nil, 24, 2.5, 0, -24, 2.5, 0))
       print(compute({ Costs = { Portal = math.huge } },
         -24, 2.5, 0, 24, 2.5, 0))
+      -- Biaya finite sangat besar tetap usable (bukan huge).
+      print(compute({ Costs = { Portal = 1e8 } },
+        -24, 2.5, 0, 24, 2.5, 0))
+      -- Destroy link wajib mengubah recompute Path yang sama.
+      local samePath = PFS:CreatePath()
+      samePath:ComputeAsync(Vector3.new(-24, 2.5, 0),
+        Vector3.new(24, 2.5, 0))
+      print("before-destroy", samePath.Status.Name)
+      workspace.Portal:Destroy()
+      samePath:ComputeAsync(Vector3.new(-24, 2.5, 0),
+        Vector3.new(24, 2.5, 0))
+      print("after-destroy", samePath.Status.Name)
       local link = Instance.new("PathfindingLink")
       local mod = Instance.new("PathfindingModifier")
       print(link.Label, link.IsBidirectional, link.Attachment0,
@@ -299,8 +313,12 @@ describe('PathfindingService lokal (ADR-0058)', () => {
     // Satu arah: timur -> barat tidak bisa.
     expect(lines[1]!).not.toContain('Success');
     expect(lines[2]!).not.toContain('Success');
-    expect(lines[3]!).toContain('true');
-    expect(lines[3]!).toContain('false');
+    expect(lines[3]!).toContain('Success');
+    expect(lines[3]!).toContain(':Custom:Portal');
+    expect(lines[4]!).toContain('Success');
+    expect(lines[5]!).not.toContain('Success');
+    expect(lines[6]!).toContain('true');
+    expect(lines[6]!).toContain('false');
     h.contexts.destroy();
   });
 
@@ -328,13 +346,19 @@ describe('PathfindingService lokal (ADR-0058)', () => {
     const lines = await h.run(`${HELPERS}
       print(compute({ AgentCanJump = true },
         -24, 2.5, 0, 24, 6.5, 0))
+      print(compute(nil, -24, 2.5, 0, 0, 2.5, 0))
       print(compute({ Costs = { Water = math.huge } },
         -24, 2.5, 0, 0, 2.5, 0))
     `);
     expect(lines[0]!).toContain('Success');
     expect(lines[0]!).toContain(':Water');
+    // Strip Water yang sama: tanpa override sukses
+    // menyeberang, Costs huge tidak bisa menyeberang.
+    expect(lines[1]!).toContain('Success');
+    expect(lines[2]!).not.toContain('Success');
     // Waypoint akhir di permukaan timur y=4+2,5.
     expect(lines[0]!).toContain('24.0,6.5,0.0');
+    expect(lines).toHaveLength(3);
     h.contexts.destroy();
   });
 
@@ -354,6 +378,13 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       end)
     `);
     expect(h.output.at(-1)).toContain('Success');
+    const waypointCount = Number(
+      h.output.at(-1)!.trim().split(/\s+/).at(-1));
+    const midIndex = Math.ceil(waypointCount / 2);
+    // Belum ada obstacle: Blocked tidak boleh fire.
+    await h.contexts.step(0.3);
+    expect(h.output.some((l) => l.startsWith('blocked')))
+      .toBe(false);
     // Obstacle baru tepat di waypoint tengah.
     await h.run(`
       local wps = sharedPath:GetWaypoints()
@@ -369,19 +400,38 @@ describe('PathfindingService lokal (ADR-0058)', () => {
     await h.contexts.step(0.3);
     await h.contexts.step(0.3);
     expect(h.errors).toEqual([]);
-    expect(h.output.some((l) => l.startsWith('blocked'))).toBe(true);
-    // Recompute sesudah dinding ada: detour sukses lagi.
+    // Indeks Blocked persis waypoint tengah (1-based).
+    expect(h.output).toContain(`blocked\t${midIndex}`);
+    // Recompute sesudah dinding ada: detour sukses dan
+    // tidak ada waypoint di volume dinding yang diperluas
+    // clearance; sesudah dinding Destroy rute lurus lagi.
     const lines = await h.run(`
+      local function dump()
+        local parts = { sharedPath.Status.Name }
+        for _, wp in sharedPath:GetWaypoints() do
+          table.insert(parts, string.format("%.1f,%.1f",
+            wp.Position.X, wp.Position.Z))
+        end
+        return table.concat(parts, " ")
+      end
       sharedPath:ComputeAsync(Vector3.new(-20, 2.5, 0),
         Vector3.new(20, 2.5, 0))
-      print(sharedPath.Status.Name, #sharedPath:GetWaypoints())
+      print(dump())
       workspace.NewWall:Destroy()
       sharedPath:ComputeAsync(Vector3.new(-20, 2.5, 0),
         Vector3.new(20, 2.5, 0))
-      print(sharedPath.Status.Name)
+      print(dump())
     `, 'path-recompute');
     expect(lines[0]!).toContain('Success');
+    const wallX = [...lines[0]!.matchAll(/(-?\d+\.\d+),(-?\d+\.\d+)/g)]
+      .map((m) => [Number(m[1]), Number(m[2])] as const);
+    // Dinding 4x4 di waypoint tengah rute lurus (z=0):
+    // detour harus keluar dari pita z -3,8..3,8 di x tengah.
+    expect(wallX.some(([, z]) => Math.abs(z) > 3.8)).toBe(true);
     expect(lines[1]!).toContain('Success');
+    const straightZ = [...lines[1]!.matchAll(
+      /-?\d+\.\d+,(-?\d+\.\d+)/g)].map((m) => Number(m[1]));
+    expect(Math.max(...straightZ.map(Math.abs))).toBeLessThan(1);
     h.contexts.destroy();
   });
 
@@ -459,7 +509,10 @@ describe('PathfindingService lokal (ADR-0058)', () => {
     }
     const lines = await h.run(
       'print("blockedAt", sharedBlockedAt)', 'path-blocked-mid2');
-    expect(lines[0]!).toMatch(/blockedAt\s+\d+/);
+    // WaypointSpacing 100: waypoint 1 start, 2 finish;
+    // dinding x=1 tidak menyentuh waypoint, segmen 1->2
+    // yang terblokir harus melapor indeks 2 persis.
+    expect(lines[0]!).toMatch(/blockedAt\s+2\s*$/);
     h.contexts.destroy();
   });
 
@@ -498,6 +551,10 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       local line = compute({ AgentRadius = 0.1 },
         5, 2.5, 5.4, 6, 2.5, 5.4)
       print(line)
+      -- Kontrol tanpa peg di jalur: query sama harus sukses
+      -- lurus (regresi tidak boleh menolak semua query).
+      print(compute({ AgentRadius = 0.1 },
+        5, 2.5, 8, 6, 2.5, 8))
       local ok = pcall(function()
         local path = PFS:CreatePath()
         path:ComputeAsync(Vector3.new(1e20, 2.5, 0),
@@ -505,13 +562,30 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       end)
       print("huge", ok)
     `);
-    // Rute boleh detour, tetapi tidak ada segmen lurus
-    // z=5.4 dari x=5 ke x=6 menembus peg: waypoint
-    // perantara snap z=5 harus ada bila Success.
-    if (lines[0]!.includes('Success')) {
-      expect(lines[0]!).toContain(',5.0');
+    // Setiap segmen rute tidak boleh menembus peg yang
+    // diperluas clearance radius 0,1*0,9.
+    const pts = [...lines[0]!.matchAll(
+      /(-?\d+\.\d+),-?\d+\.\d+,(-?\d+\.\d+):/g)]
+      .map((m) => [Number(m[1]), Number(m[2])] as const);
+    for (let i = 1; i < pts.length; i += 1) {
+      const [ax, az] = pts[i - 1]!; const [bx, bz] = pts[i]!;
+      const lo = 5.5 - 0.05 - 0.09; const hi = 5.5 + 0.05 + 0.09;
+      const zlo = 5.4 - 0.05 - 0.09; const zhi = 5.4 + 0.05 + 0.09;
+      let t0 = 0; let t1 = 1; let hit = true;
+      for (const [a, d, mn, mx] of [
+        [ax, bx - ax, lo, hi], [az, bz - az, zlo, zhi],
+      ] as const) {
+        if (d === 0) { if (a < mn || a > mx) hit = false; }
+        else {
+          let ta = (mn - a) / d; let tb = (mx - a) / d;
+          if (ta > tb) [ta, tb] = [tb, ta];
+          t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+        }
+      }
+      expect(hit && t0 <= t1).toBe(false);
     }
-    expect(lines[1]!).toContain('false');
+    expect(lines[1]!).toContain('Success');
+    expect(lines[2]!).toContain('false');
     h.contexts.destroy();
     const mod = node('mudMod', 'PathfindingModifier', 'mud',
       'mudMod', { Label: 'Mud', PassThrough: false });
@@ -528,6 +602,205 @@ describe('PathfindingService lokal (ADR-0058)', () => {
     h2.contexts.destroy();
   });
 
+
+  it('regresi Sol4: slab+ceiling, terrain ridge, model modifier',
+    async () => {
+      // Slab tipis y1..1,5 melintasi koridor, ceiling
+      // underside 5,1: agen tinggi 5 tidak bisa step slab.
+      const h = await harness(bundle([
+        part('floor', [0, -0.4, 0], [60, 0.8, 20]),
+        part('slab', [1, 1.25, 0], [0.2, 0.5, 20]),
+        part('ceiling', [1, 5.6, 0], [1, 1, 20]),
+      ]));
+      const lines = await h.run(HELPERS + `
+        print(compute(nil, -16, 2.5, 0, 16, 2.5, 0))
+        -- Kontrol: agen pendek muat di atas slab.
+        print(compute({ AgentHeight = 3 },
+          -16, 1.5, 0, 16, 1.5, 0))
+      `);
+      expect(lines[0]!).not.toContain('Success');
+      expect(lines[1]!).toContain('Success');
+      h.contexts.destroy();
+
+      // Ridge terrain sempit di antara pusat sel di atas
+      // lantai box kontinu tidak boleh ditembus.
+      const heights: number[][] = [];
+      const materials: string[][] = [];
+      for (let gz = 0; gz < 11; gz += 1) {
+        heights.push([]); materials.push([]);
+        for (let gx = 0; gx < 16; gx += 1) {
+          heights[gz]!.push(gx === 8 ? 12 : -4);
+          materials[gz]!.push('Grass');
+        }
+      }
+      const h2 = await harness(bundle([
+        part('floor', [0, -0.4, 0], [90, 0.8, 36]),
+      ], {
+        cellSize: 4,
+        bounds: { min: [-30, 0, -20], max: [30, 12, 20] },
+        heights, materials,
+      }));
+      const lines2 = await h2.run(HELPERS + `
+        print(compute(nil, -24, 2.5, 0, 24, 2.5, 0))
+      `);
+      expect(lines2[0]!).not.toContain('Success');
+      h2.contexts.destroy();
+
+      // Modifier di Model berlaku ke part turunannya.
+      const h3 = await harness(bundle([
+        floor(),
+        node('mud-model', 'Model', WS, 'MudModel'),
+        part('mud-part', [0, 0.1, 0], [24, 0.2, 16], 'mud-model'),
+        node('mud-mod', 'PathfindingModifier', 'mud-model',
+          'MudMod', { Label: 'Mud', PassThrough: false }),
+      ]));
+      const lines3 = await h3.run(HELPERS + `
+        print(compute(nil, -20, 2.5, 0, 20, 2.5, 0))
+        print(compute({ Costs = { Mud = math.huge } },
+          -20, 2.5, 0, 20, 2.5, 0))
+      `);
+      expect(lines3[0]!).toContain(':Mud');
+      expect(lines3[1]!).toContain('Success');
+      expect(lines3[1]!).not.toContain(':Mud');
+      h3.contexts.destroy();
+    });
+
+  it('regresi Sol4: budget platform bertumpuk gagal tertutup',
+    async () => {
+      const instances: BundleInstance[] = [floor()];
+      for (let i = 0; i < 1200; i += 1) {
+        instances.push(part(
+          `stack${String(i).padStart(4, '0')}`,
+          [0, 1 + i * 6, 0], [20, 1, 20]));
+      }
+      instances.push(part('zzz-blocker', [3, 3600, 0],
+        [2, 7200, 2]));
+      const h = await harness(bundle(instances));
+      const started = Date.now();
+      const lines = await h.run(HELPERS + `
+        print(compute(nil, -16, 2.5, 0, 16, 2.5, 0))
+      `);
+      // Budget kandidat x box terlampaui: NoPath cepat,
+      // bukan hang sinkron.
+      expect(lines[0]!).toContain('NoPath');
+      expect(Date.now() - started).toBeLessThan(20000);
+      h.contexts.destroy();
+    }, 20000);
+
+  it('regresi Sol4: link endpoint keluar Workspace + cap urutan',
+    async () => {
+      const mkLink = (id: string, a: string | null,
+        b: string | null) => node(
+        id, 'PathfindingLink', WS, id, {
+          Attachment0: ref(a), Attachment1: ref(b),
+          Label: 'Portal', IsBidirectional: true,
+        });
+      const base: BundleInstance[] = [
+        floor(),
+        part('wall', [0, 6, 0], [2, 12, 60]),
+        part('a', [-24, 0.5, 0], [4, 1, 4]),
+        part('b', [24, 0.5, 0], [4, 1, 4]),
+        node('att-a', 'Attachment', 'a', 'AttA',
+          { CFrame: cf([0, 1, 0]) }),
+        node('att-b', 'Attachment', 'b', 'AttB',
+          { CFrame: cf([0, 1, 0]) }),
+      ];
+      // 1 link dangling + 256 valid: dangling tidak
+      // menghitung cap, urutan tidak mengubah hasil.
+      const many: BundleInstance[] = [
+        mkLink('link-dangling', null, null),
+      ];
+      for (let i = 0; i < 256; i += 1) {
+        many.push(mkLink(`link${i}`, 'att-a', 'att-b'));
+      }
+      const h = await harness(bundle([...base, ...many]));
+      const lines = await h.run(HELPERS + `
+        print(compute(nil, -24, 2.5, 0, 24, 2.5, 0))
+        -- Endpoint keluar Workspace: link tidak usable lagi.
+        workspace.a.Parent = game:GetService(
+          "ReplicatedStorage")
+        print(compute(nil, -24, 2.5, 0, 24, 2.5, 0))
+      `);
+      expect(lines[0]!).toContain('Success');
+      expect(lines[1]!).not.toContain('Success');
+      h.contexts.destroy();
+    });
+
+  it('regresi Sol4: pilihan rute link murah/mahal + reverse',
+    async () => {
+      const h = await harness(bundle([
+        floor(),
+        // Dinding dengan celah jauh di selatan (z > 20).
+        part('wall', [0, 6, -10], [2, 12, 40]),
+        part('a', [-24, 0.5, 0], [4, 1, 4]),
+        part('b', [24, 0.5, 0], [4, 1, 4]),
+        node('att-a', 'Attachment', 'a', 'AttA',
+          { CFrame: cf([0, 1, 0]) }),
+        node('att-b', 'Attachment', 'b', 'AttB',
+          { CFrame: cf([0, 1, 0]) }),
+        node('link', 'PathfindingLink', WS, 'Portal', {
+          Attachment0: ref('att-a'), Attachment1: ref('att-b'),
+          Label: 'Portal', IsBidirectional: true,
+        }),
+      ]));
+      const lines = await h.run(HELPERS + `
+        print(compute({ Costs = { Portal = 0.1 } },
+          -24, 2.5, 0, 24, 2.5, 0))
+        print(compute({ Costs = { Portal = 100 } },
+          -24, 2.5, 0, 24, 2.5, 0))
+        print(compute({ Costs = { Portal = 0.1 } },
+          24, 2.5, 0, -24, 2.5, 0))
+      `);
+      expect(lines[0]!).toContain(':Custom:Portal');
+      expect(lines[1]!).toContain('Success');
+      expect(lines[1]!).not.toContain(':Custom:Portal');
+      expect(lines[2]!).toContain(':Custom:Portal');
+      h.contexts.destroy();
+    });
+
+  it('regresi Sol4: Path Destroy idempoten + Blocked tunggal',
+    async () => {
+      const h = await harness(bundle([floor()]));
+      await h.run(HELPERS + `
+        sharedPath = PFS:CreatePath()
+        sharedPath:ComputeAsync(Vector3.new(-10, 2.5, 0),
+          Vector3.new(-10, 2.5, 0))
+        print(sharedPath.Status.Name, #sharedPath:GetWaypoints())
+        sharedBlockedAt = nil
+        sharedPath.Blocked:Connect(function(index)
+          sharedBlockedAt = index
+        end)
+        local wall = Instance.new("Part")
+        wall.Name = "SoloWall"
+        wall.Anchored = true
+        wall.Size = Vector3.new(4, 10, 4)
+        wall.Position = Vector3.new(-10, 5, 0)
+        wall.Parent = workspace
+      `, 'path-solo');
+      await h.contexts.step(0.3);
+      await h.contexts.step(0.3);
+      const lines = await h.run(`
+        print("blockedAt", sharedBlockedAt)
+        print("destroy1", pcall(function()
+          sharedPath:Destroy() end))
+        print("destroy2", pcall(function()
+          sharedPath:Destroy() end))
+        print("compute-after", pcall(function()
+          sharedPath:ComputeAsync(Vector3.new(0, 2.5, 0),
+            Vector3.new(4, 2.5, 0)) end))
+        print("waypoints-after", pcall(function()
+          return sharedPath:GetWaypoints() end))
+      `, 'path-destroy');
+      // Path satu waypoint tetap diawasi Blocked indeks 1.
+      expect(lines[0]!).toMatch(/blockedAt\s+1\s*$/);
+      expect(lines[1]!).toContain('true');
+      expect(lines[2]!).toContain('true');
+      expect(lines[3]!).toContain('false');
+      expect(lines[4]!).toContain('false');
+      h.contexts.destroy();
+    });
+
+
   it('Studio: buat Link/Modifier default Lune', () => {
     const model = new StudioEditModel(bundle([floor()]));
     const linkId = model.createInstance('PathfindingLink', WS);
@@ -541,8 +814,12 @@ describe('PathfindingService lokal (ADR-0058)', () => {
     });
   });
 
-  const rojoBin = join(homedir(), 'workspace/tools/rojo-lune/rojo');
-  const luneBin = join(homedir(), 'workspace/tools/rojo-lune/lune');
+  // CI memasang rojo/lune di path yang sama dan mengekspor
+  // ROJO_PATH/LUNE_PATH (lihat .github/workflows/ci.yml).
+  const rojoBin = process.env.ROJO_PATH
+    ?? join(homedir(), 'workspace/tools/rojo-lune/rojo');
+  const luneBin = process.env.LUNE_PATH
+    ?? join(homedir(), 'workspace/tools/rojo-lune/lune');
   it.skipIf(!existsSync(rojoBin) || !existsSync(luneBin))(
     'save-back Rojo+Lune round-trip fixture pathfinding', async () => {
       const input = structuredClone(fixture) as unknown as PlaytestBundle;
@@ -552,6 +829,7 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       };
       expect(exported.report.errors).toEqual([]);
       const dir = mkdtempSync(join(tmpdir(), 'path-saveback-'));
+      try {
       const rbxlPath = join(dir, 'place.rbxl');
       writeFileSync(rbxlPath, exported.bytes as never);
       const script = join(dir, 'check.luau');
@@ -563,8 +841,10 @@ local ws = game.Workspace
 assert(ws.PortalLink.ClassName == "PathfindingLink")
 assert(ws.PortalLink.Label == "Portal")
 assert(ws.PortalLink.IsBidirectional == true)
-assert(ws.PortalLink.Attachment0 ~= nil)
-assert(ws.PortalLink.Attachment1 ~= nil)
+assert(ws.PortalLink.Attachment0.Name == "LinkAttA")
+assert(ws.PortalLink.Attachment0.Parent.Name == "LinkA")
+assert(ws.PortalLink.Attachment1.Name == "LinkAttB")
+assert(ws.PortalLink.Attachment1.Parent.Name == "LinkB")
 assert(ws.Lumpur.MudModifier.Label == "Mud")
 assert(ws.Lumpur.MudModifier.PassThrough == false)
 assert(ws["Gerbang Tembus"].GateModifier.PassThrough == true)
@@ -573,5 +853,8 @@ print("pathfinding-saveback-ok")
       const out = execFileSync(luneBin, ['run', script],
         { encoding: 'utf8' });
       expect(out).toContain('pathfinding-saveback-ok');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
 });

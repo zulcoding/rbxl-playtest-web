@@ -10,7 +10,7 @@
  */
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { rmSync } from 'node:fs';
+import { readFileSync, renameSync, rmSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -82,12 +82,35 @@ async function versionsMatch(source) {
 
 await mkdir(out, { recursive: true });
 const lockPath = join(out, '.proof.lock');
-const lock = await open(lockPath, 'wx').catch((err) => {
-  if (err.code === 'EEXIST') throw new Error(`proof lain memakai --out ${out}`, { cause: err });
-  throw err;
-});
-await lock.close();
-let child, cdp, server, profile;
+// Lock berisi pid pemilik: lock basi (proses mati, mis.
+// SIGKILL) direklamasi, lock proses hidup tetap ditolak.
+async function acquireLock() {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const handle = await open(lockPath, 'wx');
+      await handle.writeFile(String(process.pid));
+      await handle.close();
+      return;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      const owner = Number(readFileSync(lockPath, 'utf8').trim());
+      let alive = false;
+      if (Number.isInteger(owner) && owner > 0) {
+        try { process.kill(owner, 0); alive = true; }
+        catch (killErr) { alive = killErr.code === 'EPERM'; }
+      }
+      if (alive || attempt === 1) {
+        throw new Error(`proof lain memakai --out ${out}`, { cause: err });
+      }
+      // Pindahkan lock basi secara atomik supaya dua
+      // pereklamasi tidak saling menghapus lock baru.
+      renameSync(lockPath, `${lockPath}.stale-${process.pid}`);
+      rmSync(`${lockPath}.stale-${process.pid}`, { force: true });
+    }
+  }
+}
+await acquireLock();
+let child, cdp, server, profile, distTmp;
 const release = () => rmSync(lockPath, { force: true });
 process.once('exit', release);
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
@@ -107,14 +130,19 @@ try {
   // Node ≥22.12 membaca vite.config.ts langsung; jangan tulis config
   // sementara ke node_modules/.vite-temp (bisa symlink antar worktree).
   if (!values['skip-build']) {
-    execFileSync('npm', ['run', 'build', '--', '--configLoader', 'native'], { cwd: root, stdio: 'inherit' });
+    // Build ke direktori unik per run: run lain tidak bisa
+    // menimpa dist bersama di antara build dan snapshot.
+    distTmp = await mkdtemp(join(tmpdir(), 'roplay-pathfinding-dist-'));
+    execFileSync('npm', ['run', 'build', '--', '--configLoader', 'native',
+      '--outDir', distTmp, '--emptyOutDir'],
+    { cwd: root, stdio: 'inherit' });
   }
   const source = await snapshot();
   report.sourceDigest = digest(source);
   const worktreeChanged = async () => report.gitHead !== getHead() || await dirty();
   report.gitTrackedDirty = dirtyBefore || digestBefore !== report.sourceDigest || await worktreeChanged();
   const depsVerified = await versionsMatch(source);
-  const distDir = join(root, 'dist');
+  const distDir = distTmp ?? join(root, 'dist');
   const dist = await readFiles(distDir, (await readdir(distDir, { recursive: true, withFileTypes: true }))
     .filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name).slice(distDir.length + 1)));
   if (!dist.has('index.html')) throw new Error('dist/index.html tidak ada; jalankan tanpa --skip-build');
@@ -125,7 +153,7 @@ try {
   {
     const bundle = JSON.parse(fixture);
     bundle.instances = bundle.instances.filter(
-      (inst) => inst.name !== 'Dinding Tengah');
+      (inst) => inst.id !== 'game/workspace/wall');
     bundles.set('nowall', Buffer.from(JSON.stringify(bundle)));
   }
   report.bundles = Object.fromEntries([...bundles].map(([name, bytes]) => [name, sha256(bytes)]));
@@ -235,18 +263,52 @@ try {
 
   const lineOf = (shot) => (shot.output ?? [])
     .find((l) => l.includes('pathfinding-fixture')) ?? '';
-  const countOf = (shot) => Number(
-    lineOf(shot).trim().split(/\s+/).at(-1)) || 0;
+  const tokensOf = (shot) => {
+    const tokens = lineOf(shot).trim().split(/\s+/);
+    const at = tokens.indexOf('pathfinding-fixture');
+    return at >= 0 ? tokens.slice(at) : tokens;
+  };
+  const countOf = (shot) => Number(tokensOf(shot)[2]) || 0;
+  const coordsOf = (shot) => tokensOf(shot)
+    .slice(3).map((token) => token.split(',').map(Number));
+  // Dinding tengah x[-1,1] z[-20,4] diperluas clearance
+  // AgentRadius 2 * 0,9 = 1,8.
+  const wallBox = { minx: -2.8, maxx: 2.8, minz: -21.8, maxz: 5.8 };
+  const segmentHitsWall = ([ax, az], [bx, bz]) => {
+    let t0 = 0; let t1 = 1;
+    for (const [a, d, mn, mx] of [
+      [ax, bx - ax, wallBox.minx, wallBox.maxx],
+      [az, bz - az, wallBox.minz, wallBox.maxz],
+    ]) {
+      if (d === 0) { if (a < mn || a > mx) return false; }
+      else {
+        let ta = (mn - a) / d; let tb = (mx - a) / d;
+        if (ta > tb) [ta, tb] = [tb, ta];
+        t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+      }
+    }
+    return t0 <= t1;
+  };
+  const routeHitsWall = (shot) => {
+    const coords = coordsOf(shot);
+    return coords.some((point, i) => i > 0
+      && segmentHitsWall(coords[i - 1], point));
+  };
   const overview = report.shots.overview;
   const nowall = report.shots.nowall;
   report.assertions = [
-    ['ComputeAsync sukses dengan dinding (detour)',
+    ['ComputeAsync sukses dengan dinding, rute detour '
+      + 'membersihkan dinding+clearance',
       lineOf(overview).includes('Success')
-        && countOf(overview) > 4,
+        && countOf(overview) > 4
+        && coordsOf(overview).length === countOf(overview)
+        && !routeHitsWall(overview),
       lineOf(overview)],
-    ['Kontrol tanpa dinding sukses, waypoint tidak lebih banyak',
+    ['Kontrol tanpa dinding sukses, rute menembus zona '
+      + 'dinding+clearance, waypoint tidak lebih banyak',
       lineOf(nowall).includes('Success')
-        && countOf(nowall) <= countOf(overview),
+        && countOf(nowall) <= countOf(overview)
+        && routeHitsWall(nowall),
       lineOf(nowall)],
     ['Tidak ada script error; benchmark SwiftShader menghasilkan median',
       Object.values(report.shots).every((shot) => shot.scriptErrorCount === 0)
@@ -283,4 +345,5 @@ try {
   child?.kill('SIGTERM');
   server?.close();
   if (profile) await rm(profile, { recursive: true, force: true }).catch(() => {});
+  if (distTmp) await rm(distTmp, { recursive: true, force: true }).catch(() => {});
 }
