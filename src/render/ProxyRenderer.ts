@@ -816,9 +816,13 @@ export class ProxyRenderer {
     this.keys.delete(code);
   }
 
-  /** Batalkan drag orbit: MouseButton1 di-Sink CAS (ADR-0055). */
-  cancelPointerDrag(): void {
-    this.dragging = null;
+  /** Batalkan drag orbit: MouseButton1 di-Sink CAS (ADR-0055).
+   *  Hanya drag milik pointer itu: Sink pointer lain tidak
+   *  membatalkan drag pointer yang sedang berjalan. */
+  cancelPointerDrag(pointerId?: number): void {
+    if (pointerId === undefined || this.dragging?.id === pointerId) {
+      this.dragging = null;
+    }
   }
 
   /** Wheel di-gate host: zoom hanya bila tidak di-Sink CAS. */

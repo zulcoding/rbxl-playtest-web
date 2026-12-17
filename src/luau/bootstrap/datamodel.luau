@@ -2234,7 +2234,7 @@ local inputState = {
 	keys = {}, mouseButtons = {}, gamepadButtons = {},
 	mouse = { x = 0, y = 0 }, delta = { x = 0, y = 0 },
 	lastType = "None", preferred = "KeyboardAndMouse",
-	actions = {}, actionSeq = 0, dirtySeq = 0,
+	actions = {}, actionSeq = 0, dirtySeq = 0, bindingGen = 0,
 	held = {}, heldByKey = {}, touches = {},
 	gamepads = {}, focusedTextBox = nil, windowFocused = true,
 }
@@ -7588,6 +7588,13 @@ do
 			and data.enumName == "ContextActionResult"
 			and data.name == "Sink"
 	end
+	-- Instans binding masih yang terdaftar untuk namanya?
+	-- Rebind/unbind di dalam callback mengganti/menghapus
+	-- instans: instans lama tidak boleh menerima event
+	-- berikutnya, pengganti tidak menerima terminal lama.
+	local function isRegistered(action)
+		return inputState.actions[action.name] == action
+	end
 	local function touchGui(create)
 		for _, child in playerGuiRecord.children do
 			if child.className == "ScreenGui"
@@ -7642,15 +7649,19 @@ do
 		-- Aksi yang sedang menerima Begin menerima Cancel
 		-- tepat sekali saat unbind/rebind/button destroy;
 		-- End fisik sesudahnya tidak memanggilnya lagi.
+		-- held.actions menyimpan instans binding, bukan nama:
+		-- binding pengganti nama sama tidak pernah menerima
+		-- terminal press lama (Dot PR85 P2).
 		for hi = #inputState.held, 1, -1 do
 			local held = inputState.held[hi]
-			for i, name in held.actions do
-				if name == action.name then
+			for i, heldAction in held.actions do
+				if heldAction == action then
 					table.remove(held.actions, i)
 					-- Entri fisik tombol CAS dibersihkan sebelum
 					-- callback Cancel: rebind nama sama tidak
 					-- tertahan duplikat/End yatim (Sol P2).
-					if held.buttonName == action.name then
+					local isButton = held.buttonAction == action
+					if isButton then
 						inputState.heldByKey[held.key] = nil
 						table.remove(inputState.held, hi)
 					end
@@ -7658,6 +7669,13 @@ do
 						held.keyName, held.typeName,
 						held.x, held.y, held.z, 0, 0, 0)
 					callAction(action, "Cancel", obj)
+					if isButton then
+						-- Pasangkan UIS InputBegan tombol
+						-- yang sudah ter-fire saat down.
+						fireSignal(
+							serviceRecords.UserInputService,
+							"InputEnded", obj, true)
+					end
 					break
 				end
 			end
@@ -7744,18 +7762,26 @@ do
 				table.insert(bindings, input)
 			end
 		end
-		local existing = inputState.actions[name]
-		if existing == nil then
+		if inputState.actions[name] == nil then
 			local count = 0
 			for _ in inputState.actions do count += 1 end
 			if count >= 256 then
 				error("ContextActionService:BindAction: "
 					.. "cap 256 aksi tercapai", 3)
 			end
-		else
+		end
+		-- Lepas instans lama dari registry sebelum Cancel.
+		-- Handler Cancel yang me-rebind nama sama memasang
+		-- instans antara; bind luar ini yang menang
+		-- deterministik, jadi instans antara ikut dilepas
+		-- (tanpa terminal: ia tidak menerima Begin press
+		-- lama) dan tombolnya tidak bocor.
+		local existing = inputState.actions[name]
+		while existing ~= nil do
+			inputState.actions[name] = nil
 			cancelActionHeld(existing)
 			destroyButton(existing)
-			inputState.actions[name] = nil
+			existing = inputState.actions[name]
 		end
 		inputState.actionSeq += 1
 		local action = {
@@ -7767,6 +7793,7 @@ do
 			position = nil, button = nil, titleLabel = nil,
 		}
 		inputState.actions[name] = action
+		inputState.bindingGen += 1
 		if createTouchButton then createButton(action) end
 		markInputDirty("BindAction")
 		return nil
@@ -7782,6 +7809,7 @@ do
 		-- Lepas dari registry dulu: handler Cancel yang
 		-- me-rebind nama sama tidak ikut terhapus.
 		inputState.actions[name] = nil
+		inputState.bindingGen += 1
 		cancelActionHeld(action)
 		destroyButton(action)
 		repositionButtons()
@@ -8136,12 +8164,35 @@ do
 		local calledActions = {}
 		if not routingProcessed then
 			if held ~= nil and phase ~= "InputBegan" then
-				-- End/Change hanya ke aksi yang menerima
-				-- Begin (urutan priority saat Begin).
-				for _, name in held.actions do
-					local action = inputState.actions[name]
-					if action ~= nil then
-						table.insert(calledActions, name)
+				-- End/Change hanya ke instans yang menerima
+				-- Begin (urutan priority saat Begin), bukan
+				-- binding pengganti nama sama. Snapshot +
+				-- cek keanggotaan: callback yang me-rebind/
+				-- unbind penerima lain meng-Cancel instans
+				-- itu lewat cancelActionHeld, loop ini lalu
+				-- melewatinya (terminal tepat sekali).
+				local recipients = table.clone(held.actions)
+				for _, action in recipients do
+					local present = false
+					for _, heldAction in held.actions do
+						if heldAction == action then
+							present = true
+							break
+						end
+					end
+					if present then
+						if stateName == "End"
+							or stateName == "Cancel" then
+							-- Lepas sebelum callback: rebind
+							-- di dalam End/Cancel tidak
+							-- mengirim terminal kedua.
+							for i, heldAction in held.actions do
+								if heldAction == action then
+									table.remove(held.actions, i)
+									break
+								end
+							end
+						end
 						if callAction(action, stateName, obj) then
 							sunk = true
 							-- Terminal wajib sampai semua penerima
@@ -8156,9 +8207,40 @@ do
 				end
 			else
 				for _, action in sortedActions() do
-					if actionMatches(action, keyName, typeName) then
-						table.insert(calledActions, action.name)
-						if callAction(action, stateName, obj) then
+					-- Instans basi (di-rebind/unbind callback
+					-- sebelumnya) dilewati; penggantinya
+					-- terdaftar sesudah press mulai, jadi
+					-- tidak menerima Begin press ini.
+					if isRegistered(action)
+						and actionMatches(action, keyName, typeName) then
+						table.insert(calledActions, action)
+						local genBefore = inputState.bindingGen
+						local actionSunk =
+							callAction(action, stateName, obj)
+						if phase == "InputBegan"
+							and inputState.bindingGen ~= genBefore then
+							-- Self-rebind/unbind di dalam Begin
+							-- (atau handler ini me-rebind
+							-- penerima sebelumnya): instans
+							-- lama menerima Cancel tepat
+							-- sekali sesudah Begin-nya kembali,
+							-- pengganti tidak menerima terminal
+							-- press ini (Dot PR85 P2).
+							local i = 1
+							while i <= #calledActions do
+								local called = calledActions[i]
+								if isRegistered(called) then
+									i += 1
+								else
+									table.remove(calledActions, i)
+									callAction(called, "Cancel",
+										makeInputObject("Cancel",
+											keyName, typeName,
+											x, y, z, 0, 0, 0))
+								end
+							end
+						end
+						if actionSunk then
 							sunk = true
 							break
 						end
@@ -8238,13 +8320,12 @@ do
 	function inputApi.cancelAll()
 		local heldList = table.clone(inputState.held)
 		for _, held in heldList do
-			if held.buttonName ~= nil then
-				local action = inputState.actions[held.buttonName]
-				if action ~= nil and action.button ~= nil then
-					inputApi.buttonPress(action.button,
-						"cancel", held.typeName, held.x, held.y,
-						held.pointerId)
-				end
+			if held.buttonRecord ~= nil then
+				-- Record tombol pemilik press ini, bukan
+				-- tombol binding pengganti nama sama.
+				inputApi.buttonPress(held.buttonRecord,
+					"cancel", held.typeName, held.x, held.y,
+					held.pointerId)
 			else
 			inputApi.dispatch({
 				phase = "InputCancelled", key = held.keyName,
@@ -8333,26 +8414,46 @@ do
 	end
 	function inputApi.buttonPress(record, phase, typeName, x, y, pointerId)
 		local name = record._contextActionName
-		local action = name ~= nil
-			and inputState.actions[name] or nil
-		if action == nil or action.button ~= record then
-			return false
-		end
+		if name == nil then return false end
+		local action = inputState.actions[name]
 		local heldKey = "ContextButton:" .. name .. ":"
 			.. tostring(pointerId or 0)
 		if phase == "down" then
+			if action == nil or action.button ~= record then
+				return false
+			end
 			if inputState.heldByKey[heldKey] ~= nil then
 				return true
 			end
 			local obj = makeInputObject("Begin", "",
 				typeName or "Touch", x or 0, y or 0, 0, 0, 0, 0)
 			callAction(action, "Begin", obj)
+			-- Self-rebind/unbind di dalam Begin tombol:
+			-- instans lama Cancel tepat sekali, pengganti
+			-- tidak menerima terminal press ini. Tombol
+			-- lama ter-destroy, jadi up fisik tidak akan
+			-- sampai: UIS Began/Ended(Cancel) dipasangkan
+			-- sekarang dan tidak ada entri held yang
+			-- memblokir press tombol pengganti.
+			if not isRegistered(action) then
+				local cancelObj = makeInputObject("Cancel", "",
+					typeName or "Touch", x or 0, y or 0,
+					0, 0, 0, 0)
+				callAction(action, "Cancel", cancelObj)
+				fireSignal(serviceRecords.UserInputService,
+					"InputBegan", obj, true)
+				fireSignal(serviceRecords.UserInputService,
+					"InputEnded", cancelObj, true)
+				return true
+			end
 			local held = {
 				key = heldKey, keyName = "",
 				typeName = typeName or "Touch",
 				x = x or 0, y = y or 0, z = 0,
-				actions = { name }, sunk = true,
-				buttonName = name, pointerId = pointerId or 0,
+				actions = { action },
+				sunk = true,
+				buttonAction = action, buttonRecord = record,
+				pointerId = pointerId or 0,
 				processed = true, startedAt = virtualTime,
 				startX = x or 0, startY = y or 0, moved = false,
 			}
@@ -8361,8 +8462,15 @@ do
 			fireSignal(serviceRecords.UserInputService,
 				"InputBegan", obj, true)
 		elseif phase == "up" or phase == "cancel" then
+			-- Terminal mengikuti instans pemilik press,
+			-- bukan binding/tombol pengganti nama sama.
 			local held = inputState.heldByKey[heldKey]
-			if held == nil then return true end
+			if held == nil or held.buttonRecord ~= record then
+				if action ~= nil and action.button == record then
+					return true
+				end
+				return false
+			end
 			inputState.heldByKey[heldKey] = nil
 			for i, entry in inputState.held do
 				if entry == held then
@@ -8374,7 +8482,9 @@ do
 			local obj = makeInputObject(stateName, "",
 				held.typeName, x or held.x, y or held.y,
 				0, 0, 0, 0)
-			callAction(action, stateName, obj)
+			for _, heldAction in table.clone(held.actions) do
+				callAction(heldAction, stateName, obj)
+			end
 			fireSignal(serviceRecords.UserInputService,
 				"InputEnded", obj, true)
 		end

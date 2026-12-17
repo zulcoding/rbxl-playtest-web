@@ -26,11 +26,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   lokal saja (cloud tidak di-fetch), snapshot dirty seq
   ke host; Sink menahan prompt/avatar/zoom/drag core.
   Exporter mengenal UIS/CAS tanpa properti karangan.
-  Bukti: 18 tes baru termasuk benchmark dispatch 200 aksi
+  Loop Dot PR #85 (80/100, 3 P2): held CAS menyimpan
+  instans binding (self-rebind di Begin/Cancel/End +
+  tombol CAS, pengganti tanpa terminal press lama),
+  pagar generasi poll gamepad (invalidate saat blur/
+  visibility/konsol/disconnect, rekonsiliasi ButtonA
+  yang masih ditahan sesudah refocus/reconnect sebagai
+  Begin baru), dan identitas per-penekanan pointer +
+  ownership drag (Sink terlambat tidak membatalkan drag
+  penekanan baru pointerId sama).
+  Bukti: 22 tes baru termasuk benchmark dispatch 200 aksi
   median ~11 ms (shared-machine), exporter Lune kasus M,
   `npm run proof:input-context` 10/10 assertion
   (SwiftShader, bukan GPU asli), full suite 49 file /
-  999 tes PASS. Paritas Studio PC belum diverifikasi.
+  1003 tes PASS. Paritas Studio PC belum diverifikasi.
 - GUI advanced lokal (slice17, ADR-0054): layout mirror
   Luau=DomHud (flow hanya GuiObject Visible, UIPadding ikut
   AutomaticSize/canvas, UIGrid fit, UIList Wraps +

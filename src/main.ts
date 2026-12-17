@@ -16,7 +16,7 @@ import { DiagnosticsConsole } from './gui/DiagnosticsConsole';
 import { isDebugToggleKey, parseDebugParam } from './gui/debugToggle';
 import { isFormTarget, routeConsoleKey } from './gui/keyboardRouting';
 import {
-  cursorDecision, GamepadTracker, initialCapabilities,
+  cursorDecision, GamepadPollState, initialCapabilities,
   keyCodeName, PointerTracker, wheelPayload,
   type GamepadSnapshot,
 } from './input/hostInput';
@@ -460,7 +460,7 @@ try {
   // boleh diterapkan ke penekanan baru kode sama, Sol P2).
   const heldUserKeys = new Map<string, { keyName: string }>();
   const pointerTracker = new PointerTracker();
-  const gamepadTracker = new GamepadTracker();
+  const gamepadPoll = new GamepadPollState();
   let inputSnapshotCache: InputSnapshot | null = null;
   let inputSeqApplied = -1;
   // Snapshot dirty input Luau -> cursor/capture host (ADR-0055).
@@ -495,6 +495,11 @@ try {
     })).then(refreshInputSoon);
   }
   const releaseActiveKeys = () => {
+    // Pagar poll gamepad in-flight (blur/visibility/konsol):
+    // hasil terlambat tidak menghidupkan avatar sesudah
+    // Cancel; poll sesudah refocus merekonsiliasi tombol
+    // yang masih ditahan sebagai Begin baru (Dot PR85 P2).
+    gamepadPoll.invalidate();
     renderer.releaseKeys();
     promptOverlay.blur();
     for (const { keyName } of heldUserKeys.values()) {
@@ -621,6 +626,10 @@ try {
       button: event.button, x: event.clientX, y: event.clientY,
     });
     if (!payload) return;
+    // Identitas penekanan ini: Sink terlambat penekanan lama
+    // tidak boleh membatalkan drag penekanan baru pointerId
+    // sama (Dot PR85 P2).
+    const pressId = pointerTracker.pressId(event.pointerId);
     // Capture MouseBehavior LockCenter/LockCurrentPosition:
     // gesture ini satu-satunya kesempatan meminta pointer lock.
     if (inputSnapshotCache
@@ -631,8 +640,9 @@ try {
       } catch { /* browser menolak: cursor tetap none */ }
     }
     void contexts.client.fireUserInput(payload).then((result) => {
-      if (result.sunk && pointerTracker.isDown(event.pointerId)) {
-        renderer.cancelPointerDrag();
+      if (result.sunk && pressId !== null
+        && pointerTracker.isCurrentPress(event.pointerId, pressId)) {
+        renderer.cancelPointerDrag(event.pointerId);
       }
       refreshInputSoon();
     });
@@ -716,6 +726,10 @@ try {
   });
   window.addEventListener('gamepaddisconnected', (event) => {
     if (!dispatchAllowed) return;
+    // Pagar poll in-flight + reset tracker/Sink: reconnect
+    // dengan ButtonA masih ditahan merekonsiliasi Begin
+    // baru, bukan jump dari Sink basi (Dot PR85 P2).
+    gamepadPoll.invalidate();
     renderer.setGamepadInput({ forward: 0, right: 0, jump: false });
     void contexts.client.setGamepadConnected(
       `Gamepad${event.gamepad.index + 1}`, false)
@@ -725,8 +739,8 @@ try {
     && typeof navigator.getGamepads === 'function') {
     let polling = false;
     // Keputusan Sink bertahan selama kontrol ditahan, bukan
-    // hanya poll saat payload berubah (Sol P2).
-    const gamepadSink = new Map<string, boolean>();
+    // hanya poll saat payload berubah (Sol P2); pagar
+    // generasi di GamepadPollState (Dot PR85 P2).
     window.setInterval(() => {
       if (polling || diagnostics.isOpen || document.hidden
         || !document.hasFocus()) return;
@@ -741,42 +755,20 @@ try {
       // Poll kosong tetap rekonsiliasi tracker (disconnect
       // tanpa event): End tombol ditahan + avatar netral.
       polling = true;
+      const poll = gamepadPoll.beginPoll(pads);
       void (async () => {
         try {
-          for (const payload of gamepadTracker.poll(pads)) {
+          for (const payload of poll.payloads) {
+            // Blur/disconnect di tengah poll meng-invalidate
+            // generasi: payload sisa tidak di-dispatch.
+            if (!gamepadPoll.isCurrent(poll.generation)) return;
             const result =
               await contexts.client.fireUserInput(payload);
-            const terminal = payload.phase === 'InputEnded'
-              || payload.phase === 'InputCancelled';
-            if (payload.key === 'Thumbstick1'
-              || payload.key === 'ButtonA') {
-              // Per (pad, kontrol): End pad lain tidak
-              // mereset Sink pad yang masih ditahan.
-              gamepadSink.set(`${payload.type}:${payload.key}`,
-                terminal ? false : result.sunk);
-            }
+            if (!gamepadPoll.recordResult(
+              poll.generation, payload, result.sunk)) return;
           }
-          // Agregasi per pad sesudah filter Sink pad itu:
-          // Sink pad1 tidak memblokir Pass pad2 (Sol P2).
-          let forward = 0;
-          let right = 0;
-          let jump = false;
-          for (const pad of pads) {
-            if (!pad?.connected) continue;
-            const type = `Gamepad${pad.index + 1}`;
-            const move = gamepadTracker.movement([pad]);
-            if (!gamepadSink.get(`${type}:Thumbstick1`)
-              && move.forward ** 2 + move.right ** 2
-                > forward ** 2 + right ** 2) {
-              forward = move.forward;
-              right = move.right;
-            }
-            if (move.jump
-              && !gamepadSink.get(`${type}:ButtonA`)) {
-              jump = true;
-            }
-          }
-          renderer.setGamepadInput({ forward, right, jump });
+          const move = gamepadPoll.movement(poll.generation, pads);
+          if (move) renderer.setGamepadInput(move);
         } finally {
           polling = false;
         }

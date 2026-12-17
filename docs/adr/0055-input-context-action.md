@@ -27,8 +27,15 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
    divalidasi penuh sebelum state berubah; bind gagal tidak
    mengubah binding lama. Cap 256 aksi. Rebind/unbind aksi
    yang sedang ditahan mengirim `Cancel` tepat sekali; aksi
-   baru tidak menerima `End` press lama. End/Change hanya ke
-   aksi penerima Begin, urutan Begin. Begin duplikat dan
+   baru tidak menerima `End` press lama. Held menyimpan
+   instans binding, bukan nama (Dot PR85): self-rebind/
+   unbind di dalam `Begin` mengirim `Cancel` ke instans lama
+   sesudah Begin kembali, rebind di dalam `Cancel`/`End`
+   tidak memberi terminal ke pengganti, instans basi di
+   snapshot dispatch dilewati, dan tombol CAS yang
+   self-rebind di Begin memasangkan UIS Began/Ended(Cancel)
+   langsung (tombol lama ter-destroy). End/Change hanya ke
+   instans penerima Begin, urutan Begin. Begin duplikat dan
    End yatim ditekan. Blur/visibility/disconnect gamepad
    meng-Cancel semua held.
 3. **Tombol sentuh CAS**: client saja, ScreenGui
@@ -59,10 +66,19 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
    wheel normalisasi deltaMode + tanda Z positif ke atas,
    GamepadTracker standar W3C (deadzone 0,15 rescale,
    epsilon axis, urutan tombol lalu thumbstick, disconnect
-   = End tombol ditahan). Polling 50 ms; ButtonA/Thumbstick1
-   yang di-Sink menahan jump/gerak avatar core; E yang
-   di-Sink menahan prompt; wheel Sink menahan zoom; klik
-   kiri Sink membatalkan drag orbit.
+   = End tombol ditahan). Polling 50 ms dengan pagar
+   generasi `GamepadPollState` (Dot PR85): blur/visibility/
+   konsol/disconnect meng-invalidate poll in-flight (payload
+   sisa, hasil Sink terlambat, dan vektor gerak poll lama
+   dibuang) + mereset tracker/Sink, jadi poll sesudah
+   refocus/reconnect merekonsiliasi ButtonA yang masih
+   ditahan sebagai Begin baru dengan Sink segar.
+   ButtonA/Thumbstick1 yang di-Sink menahan jump/gerak
+   avatar core; E yang di-Sink menahan prompt; wheel Sink
+   menahan zoom; klik kiri Sink membatalkan drag orbit
+   hanya bila identitas per-penekanan pointer masih sama
+   dan drag itu milik pointer tersebut (Sink terlambat
+   penekanan lama tidak membatalkan drag penekanan baru).
 6. **Capture/cursor**: snapshot dirty JSON (seq, MouseBehavior,
    icon, sensitivity, preferred/last input, aksi terurut,
    held keys, gamepad terhubung) dari Luau ke host; drain
@@ -104,7 +120,7 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
 
 ## Bukti
 
-- `test/input-context.test.ts`: 18 tes (enum/readonly,
+- `test/input-context.test.ts`: 22 tes (enum/readonly,
   priority/tie/Sink, Pass/JumpRequest/preferred, mouse,
   touch/TextBox, gamepad, bind atomik/info, lifecycle
   Cancel, tombol CAS, dirty snapshot, fixture, benchmark
@@ -119,7 +135,7 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
   kontrol Enabled=false), benchmark SwiftShader median
   ~2,2 FPS (bukan GPU asli), screenshot overview/capture/
   interacted/disabled diperiksa visual.
-- Full suite 49 file / 999 tes PASS; build produksi PASS
+- Full suite 49 file / 1003 tes PASS; build produksi PASS
   (di dalam proof).
 - Loop Sol CCS (Max disconnect 2x ~271 dtk, lalu High
   79/100, 1 P1 + 7 P2 + 1 P3; loop lanjut 85/85/88/89, fix pointerId bridge, terminal fan-out, agregat gamepad per pad, token penekanan, chord mouse, magnitude Euclidean; re-review akhir tanpa blocker pada blok agregasi): hover tidak lagi memblokir
@@ -129,3 +145,10 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
   ownership pointer GUI per pointerId, delta pointer-lock
   dari movementX/Y, processed terminal tidak hilang,
   MouseIcon `//host` ditolak, zoom wheel unit ternormalisasi.
+- Loop Dot PR #85 (80/100, 3 P2): identitas instans binding
+  CAS (self-rebind Begin/Cancel/End + tombol CAS, pengganti
+  tanpa terminal), pagar generasi poll gamepad
+  (invalidate blur/disconnect + rekonsiliasi ButtonA
+  refocus), identitas per-penekanan pointer + ownership
+  drag untuk Sink terlambat. Tes regresi keempatnya di
+  `test/input-context.test.ts`.

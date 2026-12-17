@@ -4,10 +4,11 @@ import type {
 } from '../src/bundle/validateBundle';
 import { PlaytestContexts } from '../src/luau/DataModel';
 import {
-  applyDeadzone, cursorDecision, GamepadTracker,
-  initialCapabilities, keyCodeName, mouseButtonType,
-  PointerTracker, wheelPayload,
+  applyDeadzone, cursorDecision, GamepadPollState,
+  GamepadTracker, initialCapabilities, keyCodeName,
+  mouseButtonType, PointerTracker, wheelPayload,
 } from '../src/input/hostInput';
+import { ProxyRenderer } from '../src/render/ProxyRenderer';
 import fixture from './fixtures/input-context-bundle.json';
 
 /**
@@ -730,6 +731,182 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       ['still-down', true, true],
     ]);
   });
+
+  it('identitas binding: self-rebind Begin/Cancel/End, pengganti tanpa terminal (Dot PR85)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local function pass() return Enum.ContextActionResult.Pass end
+      -- Self-rebind di dalam Begin: lama Cancel, baru diam
+      -- sampai press berikutnya.
+      CAS:BindAction("Self", function(_, state)
+        record("self-old", state.Name)
+        if state == Enum.UserInputState.Begin then
+          CAS:BindAction("Self", function(_, s2)
+            record("self-new", s2.Name)
+            return pass()
+          end, false, Enum.KeyCode.E)
+        end
+        return pass()
+      end, false, Enum.KeyCode.E)
+      -- Rebind di dalam Cancel (unbind saat ditahan):
+      -- pengganti tidak menerima End press lama.
+      CAS:BindAction("CancelSwap", function(_, state)
+        record("cancel-old", state.Name)
+        if state == Enum.UserInputState.Cancel then
+          CAS:BindAction("CancelSwap", function(_, s2)
+            record("cancel-new", s2.Name)
+            return pass()
+          end, false, Enum.KeyCode.F)
+        end
+        return pass()
+      end, false, Enum.KeyCode.F)
+      -- Rebind di dalam End: pengganti tanpa terminal ekstra.
+      CAS:BindAction("EndSwap", function(_, state)
+        record("end-old", state.Name)
+        if state == Enum.UserInputState.End then
+          CAS:BindAction("EndSwap", function(_, s2)
+            record("end-new", s2.Name)
+            return pass()
+          end, false, Enum.KeyCode.G)
+        end
+        return pass()
+      end, false, Enum.KeyCode.G)
+      -- Handler prioritas tinggi me-rebind penerima bawah
+      -- sebelum Begin-nya: instans bawah lama dan
+      -- penggantinya sama-sama tidak menerima press ini.
+      local reboundLow = false
+      CAS:BindActionAtPriority("High", function(_, state)
+        record("high", state.Name)
+        if state == Enum.UserInputState.Begin
+          and not reboundLow then
+          reboundLow = true
+          CAS:BindActionAtPriority("Low", function(_, s2)
+            record("low-new", s2.Name)
+            return pass()
+          end, false, 1000, Enum.KeyCode.H)
+        end
+        return pass()
+      end, false, 3000, Enum.KeyCode.H)
+      CAS:BindActionAtPriority("Low", function(_, state)
+        record("low-old", state.Name)
+        return pass()
+      end, false, 1000, Enum.KeyCode.H)
+      -- Handler kedua meng-unbind penerima pertama yang
+      -- sudah Begin: pertama Cancel, End hanya ke kedua.
+      local unboundTop = false
+      CAS:BindActionAtPriority("Top", function(_, state)
+        record("top", state.Name)
+        return pass()
+      end, false, 3000, Enum.KeyCode.I)
+      CAS:BindActionAtPriority("Second", function(_, state)
+        record("second", state.Name)
+        if state == Enum.UserInputState.Begin
+          and not unboundTop then
+          unboundTop = true
+          CAS:UnbindAction("Top")
+        end
+        return pass()
+      end, false, 2000, Enum.KeyCode.I)
+    `, 'input');
+    const press = async (key: string) => {
+      await ctx.client.fireUserInput({
+        phase: 'InputBegan', key, type: 'Keyboard',
+      });
+      await ctx.client.fireUserInput({
+        phase: 'InputEnded', key, type: 'Keyboard',
+      });
+    };
+    await press('E');
+    await press('E');
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'F', type: 'Keyboard',
+    });
+    await ctx.client.run(
+      'game:GetService("ContextActionService")'
+      + ':UnbindAction("CancelSwap")', 'input');
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: 'F', type: 'Keyboard',
+    });
+    await press('F');
+    await press('G');
+    await press('G');
+    await press('H');
+    await press('H');
+    await press('I');
+    expect(records).toEqual([
+      ['self-old', 'Begin'], ['self-old', 'Cancel'],
+      ['self-new', 'Begin'], ['self-new', 'End'],
+      ['cancel-old', 'Begin'], ['cancel-old', 'Cancel'],
+      ['cancel-new', 'Begin'], ['cancel-new', 'End'],
+      ['end-old', 'Begin'], ['end-old', 'End'],
+      ['end-new', 'Begin'], ['end-new', 'End'],
+      ['high', 'Begin'], ['high', 'End'],
+      ['high', 'Begin'], ['low-new', 'Begin'],
+      ['high', 'End'], ['low-new', 'End'],
+      ['top', 'Begin'], ['second', 'Begin'],
+      ['top', 'Cancel'], ['second', 'End'],
+    ]);
+    expect(ctx.client.scriptErrors()).toEqual([]);
+  });
+
+  it('tombol CAS self-rebind di Begin: lama Cancel, pengganti tanpa terminal (Dot PR85)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local UIS = game:GetService("UserInputService")
+      UIS.InputBegan:Connect(function(_, processed)
+        record("uis-began", processed)
+      end)
+      UIS.InputEnded:Connect(function(input, processed)
+        record("uis-ended", input.UserInputState.Name, processed)
+      end)
+      CAS:BindAction("Jump", function(_, state)
+        record("jump-old", state.Name)
+        if state == Enum.UserInputState.Begin then
+          CAS:BindAction("Jump", function(_, s2)
+            record("jump-new", s2.Name)
+            return Enum.ContextActionResult.Pass
+          end, true, Enum.KeyCode.Space)
+        end
+        return Enum.ContextActionResult.Pass
+      end, true, Enum.KeyCode.Space)
+    `, 'input');
+    const findButton = async () => {
+      const snapshot = await ctx.client.guiSnapshot();
+      const walk = (
+        nodes: typeof snapshot.screen,
+      ): typeof snapshot.screen[number] | undefined => {
+        for (const node of nodes) {
+          if (node.name === 'Jump'
+            && node.className === 'ImageButton') return node;
+          const inner = walk(node.children);
+          if (inner) return inner;
+        }
+        return undefined;
+      };
+      return walk(snapshot.screen)!;
+    };
+    const oldButton = await findButton();
+    await ctx.client.fireGuiPointer(
+      oldButton.id, 'down', 'Touch', 50, 500);
+    await ctx.client.fireGuiPointer(
+      oldButton.id, 'up', 'Touch', 50, 500);
+    const newButton = await findButton();
+    expect(newButton.id).not.toBe(oldButton.id);
+    await ctx.client.fireGuiPointer(
+      newButton.id, 'down', 'Touch', 50, 500);
+    await ctx.client.fireGuiPointer(
+      newButton.id, 'up', 'Touch', 50, 500);
+    expect(records).toEqual([
+      ['jump-old', 'Begin'], ['jump-old', 'Cancel'],
+      ['uis-began', true], ['uis-ended', 'Cancel', true],
+      ['jump-new', 'Begin'], ['uis-began', true],
+      ['jump-new', 'End'], ['uis-ended', 'End', true],
+    ]);
+  });
 });
 
 describe('slice18 host input murni', () => {
@@ -864,5 +1041,108 @@ describe('slice18 host input murni', () => {
     expect(tracker.isDown(1)).toBe(true);
     expect(tracker.up({ pointerId: 1, x: 20, y: 15 }))
       .toMatchObject({ phase: 'InputEnded', type: 'MouseButton1' });
+  });
+
+  it('identitas per penekanan: Sink terlambat tidak membatalkan drag baru (Dot PR85)', () => {
+    const tracker = new PointerTracker();
+    tracker.down({
+      pointerId: 1, pointerType: 'mouse', button: 0, x: 0, y: 0,
+    });
+    const firstPress = tracker.pressId(1)!;
+    expect(tracker.isCurrentPress(1, firstPress)).toBe(true);
+    tracker.up({ pointerId: 1, x: 0, y: 0 });
+    // Penekanan baru pointerId sama sebelum hasil Sink
+    // penekanan lama kembali: identitas lama sudah basi
+    // walau pointer sedang down lagi.
+    tracker.down({
+      pointerId: 1, pointerType: 'mouse', button: 0, x: 5, y: 5,
+    });
+    const secondPress = tracker.pressId(1)!;
+    expect(secondPress).not.toBe(firstPress);
+    expect(tracker.isDown(1)).toBe(true);
+    expect(tracker.isCurrentPress(1, firstPress)).toBe(false);
+    expect(tracker.isCurrentPress(1, secondPress)).toBe(true);
+    // Blur/cancelAll juga meng-invalidate penekanan aktif.
+    tracker.cancelAll();
+    expect(tracker.isCurrentPress(1, secondPress)).toBe(false);
+    expect(tracker.pressId(1)).toBeNull();
+    // Drag ownership renderer: hanya pointer pemilik drag
+    // yang bisa membatalkannya.
+    const state = { dragging: { id: 2, x: 0, y: 0 } };
+    ProxyRenderer.prototype.cancelPointerDrag.call(
+      state as unknown as ProxyRenderer, 1);
+    expect(state.dragging).toEqual({ id: 2, x: 0, y: 0 });
+    ProxyRenderer.prototype.cancelPointerDrag.call(
+      state as unknown as ProxyRenderer, 2);
+    expect(state.dragging).toBeNull();
+  });
+
+  it('pagar poll gamepad: blur/disconnect invalidate, refocus rekonsiliasi ButtonA (Dot PR85)', () => {
+    const poll = new GamepadPollState();
+    const pad = (pressed: boolean) => [{
+      index: 0, connected: true,
+      buttons: Array.from({ length: 16 }, (_, i) => ({
+        pressed: i === 0 && pressed,
+        value: i === 0 && pressed ? 1 : 0,
+      })),
+      axes: [0, 0, 0, 0],
+    }];
+    // ButtonA ditahan + di-Sink: jump core tertahan.
+    const first = poll.beginPoll(pad(true));
+    expect(first.payloads).toEqual([
+      expect.objectContaining({
+        phase: 'InputBegan', key: 'ButtonA', type: 'Gamepad1',
+      }),
+    ]);
+    expect(poll.recordResult(
+      first.generation, first.payloads[0]!, true)).toBe(true);
+    expect(poll.movement(first.generation, pad(true)))
+      .toEqual({ forward: 0, right: 0, jump: false });
+    // Blur di tengah poll berikutnya: generasi lama basi,
+    // hasil terlambat + vektor lama dibuang.
+    const inflight = poll.beginPoll(pad(true));
+    poll.invalidate();
+    expect(poll.isCurrent(inflight.generation)).toBe(false);
+    expect(poll.recordResult(
+      inflight.generation, first.payloads[0]!, false)).toBe(false);
+    expect(poll.movement(inflight.generation, pad(true)))
+      .toBeNull();
+    // Refocus dengan ButtonA masih ditahan fisik: Begin
+    // baru (rekonsiliasi held yang ter-Cancel saat blur),
+    // keputusan Sink segar menentukan jump.
+    const refocus = poll.beginPoll(pad(true));
+    expect(refocus.payloads).toEqual([
+      expect.objectContaining({
+        phase: 'InputBegan', key: 'ButtonA', type: 'Gamepad1',
+      }),
+    ]);
+    expect(poll.recordResult(
+      refocus.generation, refocus.payloads[0]!, false)).toBe(true);
+    expect(poll.movement(refocus.generation, pad(true)))
+      .toEqual({ forward: 0, right: 0, jump: true });
+    // Disconnect: poll kosong tidak menghasilkan End basi
+    // (Luau sudah Cancel), reconnect tombol ditahan =
+    // Begin baru lagi.
+    poll.invalidate();
+    expect(poll.beginPoll([null]).payloads).toEqual([]);
+    const reconnect = poll.beginPoll(pad(true));
+    expect(reconnect.payloads).toEqual([
+      expect.objectContaining({
+        phase: 'InputBegan', key: 'ButtonA',
+      }),
+    ]);
+    // Lepas normal: End membersihkan Sink/jump.
+    poll.recordResult(
+      reconnect.generation, reconnect.payloads[0]!, true);
+    const release = poll.beginPoll(pad(false));
+    expect(release.payloads).toEqual([
+      expect.objectContaining({
+        phase: 'InputEnded', key: 'ButtonA',
+      }),
+    ]);
+    poll.recordResult(
+      release.generation, release.payloads[0]!, true);
+    expect(poll.movement(release.generation, pad(false)))
+      .toEqual({ forward: 0, right: 0, jump: false });
   });
 });
