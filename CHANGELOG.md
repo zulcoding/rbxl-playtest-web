@@ -22,8 +22,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Datamodel Luau service + Instance.new/Clone, exporter
   allowlist authored (kasus O), Studio create, save-back
   default round-trip Rojo+Lune, renderer nonRendered.
-  Bukti: 24 tes pathfinding (obstacle/jump/blocked/
-  cost/link/terrain/lifecycle/regresi Sol4/Sol5/Sol6) + exporter
+  Bukti: 25 tes pathfinding (obstacle/jump/blocked/
+  cost/link/terrain/lifecycle/regresi Sol4/Sol5/Sol6/Sol7) + exporter
   Lune kasus O
   + proof:pathfinding 3/3 assertion (Success 16 waypoint
   vs kontrol tanpa dinding 15; screenshot marker rute
@@ -31,7 +31,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   bukan navmesh Roblox (satu lapisan, AABB pembungkus),
   ComputeAsync sinkron, EmptyCutoff disimpan tidak
   dipakai, paritas Studio PC belum diverifikasi.
-  Full suite 52 file/1077 tes PASS, build produksi PASS.
+  Full suite 52 file/1078 tes PASS, build produksi PASS.
 
 - Mover lokal (slice20, ADR-0057): BodyVelocity/BodyForce/
   BodyGyro/BodyPosition (legacy BodyMover tanpa Enabled,

@@ -8,7 +8,7 @@
  * SwiftShader (bukan GPU asli).
  * Pakai: npm run proof:pathfinding [-- --out <dir>] [--skip-build]
  */
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -82,32 +82,22 @@ async function versionsMatch(source) {
 
 await mkdir(out, { recursive: true });
 const lockPath = join(out, '.proof.lock');
-// Lock kernel flock dipegang proses python yang mati saat
-// stdin ditutup (exit proof): OS-held, dilepas proses
-// mati, tanpa race reklamasi lock basi.
-const lockHolder = spawn('python3', ['-c',
-  'import fcntl,sys; f=open(sys.argv[1],"w");' +
-  'fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB);' +
-  'print("locked",flush=True); sys.stdin.read()',
-  lockPath], { stdio: ['pipe', 'pipe', 'ignore'] });
-const locked = await new Promise((resolveWait) => {
-  let data = '';
-  lockHolder.stdout.on('data', (chunk) => {
-    data += chunk;
-    if (data.includes('locked')) resolveWait(true);
-  });
-  lockHolder.on('exit', () => resolveWait(false));
-  setTimeout(() => resolveWait(false), 5000);
-});
-if (!locked) {
-  throw new Error(`proof lain memakai --out ${out}`);
+// Lock dipegang proses writer sendiri: re-exec di bawah
+// flock --no-fork, kernel melepas saat proses mati dan
+// tidak ada helper terpisah yang bisa mati duluan.
+if (process.env.ROPLAY_PATHFINDING_FLOCKED !== lockPath) {
+  const child = spawnSync('flock',
+    ['--no-fork', '-n', lockPath, process.execPath,
+      fileURLToPath(import.meta.url), ...process.argv.slice(2)],
+    { stdio: 'inherit',
+      env: { ...process.env, ROPLAY_PATHFINDING_FLOCKED: lockPath } });
+  if (child.error) throw child.error;
+  if (child.status !== 0) {
+    console.error(`proof lain memakai --out ${out} (flock)`);
+  }
+  process.exit(child.status ?? 1);
 }
-lockHolder.unref();
-lockHolder.stdin.unref?.();
-lockHolder.stdout.unref?.();
 let child, cdp, server, profile, distTmp;
-const release = () => { try { lockHolder.stdin.end(); } catch {} };
-process.once('exit', release);
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
   cdp?.close(); child?.kill('SIGTERM'); server?.close();
   if (profile) rmSync(profile, { recursive: true, force: true });
@@ -265,7 +255,14 @@ try {
   };
   const countOf = (shot) => Number(tokensOf(shot)[2]);
   const coordsOf = (shot) => tokensOf(shot)
-    .slice(3).map((token) => token.split(',').map(Number));
+    .slice(3).map((token) => {
+      const fields = token.split(',');
+      if (fields.length !== 3
+        || fields.some((f) => !/^-?\d+(\.\d+)?$/.test(f))) {
+        return [NaN, NaN, NaN];
+      }
+      return fields.map(Number);
+    });
   const routeValid = (shot) => {
     const tokens = tokensOf(shot);
     const coords = coordsOf(shot);

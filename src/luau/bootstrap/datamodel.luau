@@ -571,9 +571,7 @@ local function typedField(data, key)
 	elseif kind == "PathWaypoint" then
 		if key == "Position" then return data.position
 		elseif key == "Action" then return data.action
-		elseif key == "Label" then return data.label
-		elseif key == "ClassName" then return "PathWaypoint"
-		elseif key == "Name" then return "PathWaypoint" end
+		elseif key == "Label" then return data.label end
 	elseif kind == "Path" then
 		if key == "Status" then return data.status
 		elseif key == "Blocked" then return data.blocked
@@ -870,14 +868,7 @@ TYPED_METHODS.Path = {
 			or className == "ROOT"
 	end,
 }
-TYPED_METHODS.PathWaypoint = {
-	IsA = function(_, className)
-		return className == "PathWaypoint"
-			or className == "Instance"
-			or className == "Object"
-			or className == "ROOT"
-	end,
-}
+
 TYPED_METHODS.Vector2 = {
 	Dot = function(self, other)
 		local a, b = typedData[self], typedData[other]
@@ -5494,8 +5485,7 @@ local function stepHeadroomBlocked(boxes, stepBox,
 		end
 		if box == stepBox or box.passThrough then continue end
 		if box.miny > stepBox.maxy + 0.05
-			and box.miny < stepBox.maxy + params.height - 0.05
-			and box.maxy > stepBox.maxy + STEP_UP then
+			and box.miny < stepBox.maxy + params.height - 0.05 then
 			local u0, u1 = segmentInterval(
 				box, ax, az, bx, bz, clearance)
 			if u0 ~= nil and u0 < t1 - 0.000001
@@ -5628,19 +5618,12 @@ local function terrainClear(ax, az, bx, bz,
 			local terrainY, terrainLabel = terrainAt(
 				(x0 + x1) / 2, (z0 + z1) / 2)
 			if terrainY == nil then continue end
-			-- Interval t konservatif tempat kolom masuk
-			-- footprint: ambang dari kaki minimum interval,
-			-- bukan midpoint (Sol round6 P2).
-			local t0, t1 = 0, 1
-			if dist > 0 then
-				local tc = math.clamp(
-					(((x0 + x1) / 2 - ax) * (bx - ax)
-						+ ((z0 + z1) / 2 - az) * (bz - az))
-						/ (dist * dist), 0, 1)
-				local span = (cell * 0.7072 + clearance) / dist
-				t0 = math.max(0, tc - span)
-				t1 = math.min(1, tc + span)
-			end
+			-- Interval t masuk/keluar kolom diperluas
+			-- clearance: ambang dari kaki minimum interval
+			-- aktual, bukan midpoint/half-diagonal.
+			local t0, t1 = segmentInterval(
+				rect, ax, az, bx, bz, clearance)
+			if t0 == nil then t0, t1 = 0, 1 end
 			local feet0 = feetA + (feetB - feetA) * t0
 			local feet1 = feetA + (feetB - feetA) * t1
 			local minFeet = math.min(feet0, feet1)
@@ -5651,8 +5634,10 @@ local function terrainClear(ax, az, bx, bz,
 					return false
 				end
 			else
+				-- Jump diukur dari kaki takeoff (feetA),
+				-- bukan endpoint tertinggi.
 				local threshold = mode == "jump"
-					and (math.max(feetA, feetB) + JUMP_UP)
+					and (feetA + JUMP_UP)
 					or (minFeet + STEP_UP)
 				if terrainY > threshold then
 					return false
@@ -6068,10 +6053,16 @@ local function buildGrid(params, start, finish, boxes)
 					-- footprint mentah, supaya tidak gratis
 					-- dilewati (review Sol slice21 round5).
 					local endpointInBox =
-						(ax >= box.minx and ax <= box.maxx
-							and az >= box.minz and az <= box.maxz)
-						or (bx2 >= box.minx and bx2 <= box.maxx
-							and bz2 >= box.minz and bz2 <= box.maxz)
+						(grid.label[index] == box.label
+							and ax >= box.minx and ax <= box.maxx
+							and az >= box.minz and az <= box.maxz
+							and box.maxy > syA
+							and box.miny < syA + params.height)
+						or (grid.label[other] == box.label
+							and bx2 >= box.minx and bx2 <= box.maxx
+							and bz2 >= box.minz and bz2 <= box.maxz
+							and box.maxy > syB
+							and box.miny < syB + params.height)
 					if box.label ~= ""
 						and boxCost ~= 1
 						and not forbiddenCost(params, box.label)
@@ -6104,6 +6095,15 @@ local function buildGrid(params, start, finish, boxes)
 					local forbiddenStrip =
 						forbiddenCost(params, box.label)
 						and box.maxy > math.min(syA, syB)
+					if forbiddenStrip and box.passThrough then
+						local r0, r1 = segmentInterval(
+							box, ax, az, bx2, bz2, 0)
+						if r0 == nil or box.maxy <= math.min(
+							syA + (syB - syA) * r0,
+							syA + (syB - syA) * r1) then
+							continue
+						end
+					end
 					if box.maxy <= math.min(syA, syB) + STEP_UP
 						and not forbiddenStrip then
 						-- Step tipis tanpa headroom di atasnya
@@ -6126,6 +6126,12 @@ local function buildGrid(params, start, finish, boxes)
 								edgeBudget)
 						if exhausted then return nil end
 						if not headBlocked then continue end
+					elseif box.maxy <= math.min(
+						syA + (syB - syA) * t0,
+						syA + (syB - syA) * t1) then
+						-- Volume terlarang sepenuhnya di bawah
+						-- kaki sepanjang overlap: bukan obstacle.
+						continue
 					elseif box.miny >= math.max(
 						syA + (syB - syA) * t0,
 						syA + (syB - syA) * t1)
@@ -6603,10 +6609,16 @@ local function cellsToWaypoints(grid, params, cells,
 			-- berlabel finite yang dihindari A* (biaya edge
 			-- strip di antara pusat sel tidak gratis).
 			local endpointInBox =
-				(a.x >= box.minx and a.x <= box.maxx
-					and a.z >= box.minz and a.z <= box.maxz)
-				or (b.x >= box.minx and b.x <= box.maxx
-					and b.z >= box.minz and b.z <= box.maxz)
+				(box.label == (a.label or "")
+					and a.x >= box.minx and a.x <= box.maxx
+					and a.z >= box.minz and a.z <= box.maxz
+					and box.maxy > feetA
+					and box.miny < feetA + params.height)
+				or (box.label == (b.label or "")
+					and b.x >= box.minx and b.x <= box.maxx
+					and b.z >= box.minz and b.z <= box.maxz
+					and box.maxy > feetB
+					and box.miny < feetB + params.height)
 			if box.label ~= ""
 				and costOf(params, box.label) ~= 1
 				and not forbiddenCost(params, box.label)
@@ -6670,7 +6682,17 @@ local function cellsToWaypoints(grid, params, cells,
 					t0, t1 = math.max(t0, ta), math.min(t1, tb)
 				end
 			end
-			if hit and t0 <= t1
+			local raw0, raw1 = segmentInterval(
+				box, a.x, a.z, b.x, b.z, 0)
+			local forbiddenBelow = forbiddenStrip
+				and box.passThrough
+				and (raw0 == nil or box.maxy <= math.min(
+					feetA + (feetB - feetA) * raw0,
+					feetA + (feetB - feetA) * raw1))
+			if hit and t0 <= t1 and not forbiddenBelow
+				and box.maxy > math.min(
+					feetA + (feetB - feetA) * t0,
+					feetA + (feetB - feetA) * t1)
 				and box.miny < math.max(
 					feetA + (feetB - feetA) * t0,
 					feetA + (feetB - feetA) * t1)
@@ -6757,7 +6779,16 @@ local function cellsToWaypoints(grid, params, cells,
 			if grid.walkable[index]
 				and math.abs(grid.supportY[index]
 					- (y - params.height / 2)) <= STEP_UP then
-				y = grid.supportY[index] + params.height / 2
+				local raisedY = grid.supportY[index]
+					+ params.height / 2
+				-- Koreksi crest tidak boleh mengangkat
+				-- waypoint ke dalam beam/ceiling.
+				if not pointInsideObstacle(
+					grid.boxesNear(x, z,
+						grid.clearance + grid.cell),
+					{ x = x, y = raisedY, z = z }, params) then
+					y = raisedY
+				end
 			end
 			table.insert(spaced, {
 				x = x, y = y, z = z,
@@ -6875,6 +6906,7 @@ segmentClear = function(boxes, a, b, params, requireSupport,
 		if terrainMode ~= nil and not terrainClear(
 			a.x, a.z, b.x, b.z, feetA, feetB, params,
 			terrainMode) then
+			state.blockerTerrain = true
 			return false
 		end
 		local minFeet = math.min(feetA, feetB)
@@ -6883,8 +6915,7 @@ segmentClear = function(boxes, a, b, params, requireSupport,
 			if not box.passThrough
 				and box.miny > minFeet + 0.1
 				and box.miny < minFeet + STEP_UP
-					+ params.height
-				and box.maxy > minFeet + STEP_UP then
+					+ params.height then
 				table.insert(overhead, box)
 			end
 		end
@@ -6943,10 +6974,22 @@ segmentClear = function(boxes, a, b, params, requireSupport,
 			if state.headroomIndex == nil then
 				local i0, i1 = segmentInterval(
 					box, a.x, a.z, b.x, b.z, clearance)
-				if i0 ~= nil and box.miny < math.max(
-					feetA + (feetB - feetA) * i0,
-					feetA + (feetB - feetA) * i1)
-					+ params.height - 0.05 then
+				local raw0, raw1 = segmentInterval(
+					box, a.x, a.z, b.x, b.z, 0)
+				local forbiddenBelow = forbiddenStrip
+					and box.passThrough
+					and (raw0 == nil or box.maxy <= math.min(
+						feetA + (feetB - feetA) * raw0,
+						feetA + (feetB - feetA) * raw1))
+				if i0 ~= nil and not forbiddenBelow
+					and box.maxy > math.min(
+						feetA + (feetB - feetA) * i0,
+						feetA + (feetB - feetA) * i1)
+					and box.miny < math.max(
+						feetA + (feetB - feetA) * i0,
+						feetA + (feetB - feetA) * i1)
+						+ params.height - 0.05 then
+					state.blockerBox = box
 					return false
 				end
 				state.index += 1
@@ -6963,12 +7006,13 @@ segmentClear = function(boxes, a, b, params, requireSupport,
 			state.headroomIndex += 1
 			if other ~= box
 				and other.miny > box.maxy + 0.05
-				and other.miny < box.maxy + params.height - 0.05
-				and other.maxy > box.maxy + STEP_UP then
+				and other.miny < box.maxy + params.height - 0.05 then
 				local u0, u1 = segmentInterval(
 					other, a.x, a.z, b.x, b.z, clearance)
 				if u0 ~= nil and u0 < state.stepT1 - 0.000001
 					and state.stepT0 < u1 - 0.000001 then
+					state.blockerBox = other
+					state.blockerStepBox = box
 					return false
 				end
 			end
@@ -7243,9 +7287,22 @@ function pathApi.checkBlocked()
 		local bx1 = math.floor((x + radius) / 16)
 		local bz0 = math.floor((z - radius) / 16)
 		local bz1 = math.floor((z + radius) / 16)
-		-- Radius raksasa: pindai daftar box langsung
-		-- (ter-cap 30000) daripada ribuan bucket list.
-		if (bx1 - bx0 + 1) * (bz1 - bz0 + 1) > 1024 then
+		-- Radius raksasa / bucket padat: pindai daftar box
+		-- langsung (ter-cap 30000) daripada entri bucket
+		-- yang bisa >200000 sebelum dedupe.
+		local estimated = #wide
+		if (bx1 - bx0 + 1) * (bz1 - bz0 + 1) <= 1024 then
+			for bx = bx0, bx1 do
+				for bz = bz0, bz1 do
+					local list = buckets[bx .. ":" .. bz]
+					if list ~= nil then
+						estimated += #list
+					end
+				end
+			end
+		end
+		if (bx1 - bx0 + 1) * (bz1 - bz0 + 1) > 1024
+			or estimated > 60000 then
 			for _, box in boxes do
 				if box.maxx >= x - radius
 					and box.minx <= x + radius
@@ -7296,6 +7353,11 @@ function pathApi.checkBlocked()
 	local order = {}
 	for i = startAt, #snapshot do table.insert(order, i) end
 	for i = 1, startAt - 1 do table.insert(order, i) end
+	local function nextCursor(entry)
+		local at = table.find(pathApi.watch, entry) or 1
+		if #pathApi.watch <= 1 then return 1 end
+		return at % #pathApi.watch + 1
+	end
 	for orderPos, snapshotIndex in order do
 		local entry = snapshot[snapshotIndex]
 		if table.find(pathApi.watch, entry) == nil then
@@ -7348,40 +7410,66 @@ function pathApi.checkBlocked()
 					work = WORK_BUDGET - budget.remaining
 					if clear == nil then
 						entry.resumeWi = wi
-						pathApi.blockedCursor =
-							table.find(pathApi.watch, entry) or 1
+						pathApi.blockedCursor = nextCursor(entry)
 						return
 					end
 					local wasResumed = entry.segmentResumed
+					local blockerBox =
+						entry.segmentState.blockerBox
+					local blockerStepBox =
+						entry.segmentState.blockerStepBox
+					local blockerTerrain =
+						entry.segmentState.blockerTerrain
 					entry.segmentState = nil
 					entry.segmentWi = nil
 					entry.segmentBoxes = nil
 					entry.segmentResumed = nil
 					if not clear and wasResumed then
-						-- Revalidasi hasil snapshot lama
-						-- terhadap dunia sekarang sebelum fire.
-						local freshBudget = {
-							remaining = WORK_BUDGET,
-						}
-						local freshState = {}
-						local fresh = segmentClear(near, a, b,
-							params, false,
-							b.action == "Jump" and "jump"
-								or "walk",
-							freshState, freshBudget)
-						work += WORK_BUDGET
-							- freshBudget.remaining
-						if fresh == nil then
-							entry.segmentWi = wi
-							entry.segmentState = freshState
-							entry.segmentBoxes = near
-							entry.resumeWi = wi
-							pathApi.blockedCursor =
-								table.find(pathApi.watch, entry)
-									or 1
-							return
+						-- Revalidasi blocker spesifik hasil
+						-- snapshot lama terhadap dunia
+						-- sekarang: scan ulang penuh bisa
+						-- yield sebelum blocker dan loop.
+						if blockerTerrain then
+							clear = terrainClear(a.x, a.z,
+								b.x, b.z,
+								a.y - params.height / 2,
+								b.y - params.height / 2, params,
+								b.action == "Jump" and "jump"
+									or "walk")
+						elseif blockerBox ~= nil then
+							local function sameGeometry(x, y)
+								return x.minx == y.minx
+									and x.maxx == y.maxx
+									and x.miny == y.miny
+									and x.maxy == y.maxy
+									and x.minz == y.minz
+									and x.maxz == y.maxz
+									and x.label == y.label
+									and x.passThrough
+										== y.passThrough
+							end
+							local subset = {}
+							for _, box in near do
+								if sameGeometry(box, blockerBox)
+									or (blockerStepBox ~= nil
+										and sameGeometry(box,
+											blockerStepBox)) then
+									table.insert(subset, box)
+								end
+							end
+							if #subset == 0 then
+								clear = true
+							else
+								clear = segmentClear(subset,
+									a, b, params, false,
+									b.action == "Jump"
+										and "jump" or "walk",
+									{}, { remaining = 100000 })
+								if clear == nil then
+									clear = false
+								end
+							end
 						end
-						clear = fresh
 					end
 					if not clear then
 						blockedIndex = wi

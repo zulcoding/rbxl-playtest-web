@@ -211,9 +211,9 @@ wajib ada di body PR.
   FailStartNotEmpty/FailFinishNotEmpty/NoPath,
   PathfindingLink/Modifier label-biaya-PassThrough,
   Blocked berkala, cap grid/pindai/link/watch.
-- **Bukti**: 24 tes `pathfinding` (obstacle/jump/
+- **Bukti**: 25 tes `pathfinding` (obstacle/jump/
   blocked-unreachable/cost/link/terrain/lifecycle/
-  regresi Sol4/Sol5/Sol6/Studio/save-back) + exporter Lune kasus O +
+  regresi Sol4/Sol5/Sol6/Sol7/Studio/save-back) + exporter Lune kasus O +
   `npm run proof:pathfinding` 3/3 assertion, screenshot
   marker rute diinspeksi visual.
 - **Belum diverifikasi**: paritas Studio PC (navmesh

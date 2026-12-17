@@ -87,7 +87,7 @@ tidak terbaca refleksi Lune (missing default); disimpan
    (lookahead + budget LOS terbatas) lalu di-resample
    mengikuti WaypointSpacing dan profil support (crest
    terrain); posisi Y = support + AgentHeight/2.
-   `Path`/`PathWaypoint` membawa ClassName/Name/IsA
+   `Path` membawa ClassName/Name/IsA
    (Path/Instance/Object). `PathWaypoint`
    Position/Action/Label, `Path.Status` EnumItem.
 4. **Status jujur**: start/finish di dalam volume obstacle
@@ -150,7 +150,7 @@ tidak terbaca refleksi Lune (missing default); disimpan
 
 ## Bukti
 
-- `test/pathfinding.test.ts` (24 tes): fixture valid +
+- `test/pathfinding.test.ts` (25 tes): fixture valid +
   accounting nonRendered + script rute Success; obstacle
   detour mengelilingi dinding deterministik dua kali sama
   persis + EmptyCutoff; jump platform 4 stud perlu
@@ -189,7 +189,7 @@ tidak terbaca refleksi Lune (missing default); disimpan
   region lumpur menuju platform). Benchmark SwiftShader
   median ~1,5–2,3 FPS antar-run, bukan GPU asli; proof working-tree
   symlink node_modules = `build-working-tree-unverified`.
-- Full suite: 52 file, 1077 tes PASS. Build produksi PASS.
+- Full suite: 52 file, 1078 tes PASS. Build produksi PASS.
 
 ## Batasan
 
@@ -202,7 +202,8 @@ tidak terbaca refleksi Lune (missing default); disimpan
   interpolasi segitiga collision.
 - AgentCanClimb hanya menaikkan batas naik (16), tanpa
   deteksi TrussPart/dinding panjat; lompatan tidak
-  memeriksa lintasan parabola, hanya selisih tinggi.
+  memeriksa lintasan parabola; jump memakai batas tinggi
+  + clearance sederhana, bukan simulasi busur balistik.
   Drop >50 stud ditolak. EmptyCutoff disimpan, tidak
   memengaruhi grid.
 - ComputeAsync sinkron: script yang mengandalkan yield

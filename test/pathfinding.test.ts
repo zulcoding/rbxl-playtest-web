@@ -1104,7 +1104,7 @@ describe('PathfindingService lokal (ADR-0058)', () => {
         wall.Name = "LateWall"
         wall.Anchored = true
         wall.Size = Vector3.new(0.2, 10, 20)
-        wall.Position = Vector3.new(35, 5, 0)
+        wall.Position = Vector3.new(24, 5, 0)
         wall.Parent = workspace
       `, 'path-blocked-resume');
       await h.contexts.step(0.3);
@@ -1119,9 +1119,10 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       const lines = await h.run(
         'print("blockedAt", sharedBlockedAt)',
         'path-blocked-resume3');
-      expect(lines[0]!).toMatch(/blockedAt\s+3\s*$/);
+      expect(lines[0]!).toMatch(/blockedAt\s+2\s*$/);
       // Geometri: waypoint -40 -> 26 -> 40; slab padat
-      // x[-20,20] di segmen 1->2, LateWall x=35 di 2->3.
+      // x[-20,20] dan LateWall x=24 sama-sama di segmen
+      // 1->2, jadi resume tengah segmen yang terbukti.
       expect(h.output).toContain('wp\t-40\t0');
       expect(h.output).toContain('wp\t26\t0');
       expect(h.output).toContain('wp\t40\t0');
@@ -1143,14 +1144,14 @@ describe('PathfindingService lokal (ADR-0058)', () => {
         wall.Name = "LateWall"
         wall.Anchored = true
         wall.Size = Vector3.new(0.2, 10, 20)
-        wall.Position = Vector3.new(35, 5, 0)
+        wall.Position = Vector3.new(24, 5, 0)
         wall.Parent = workspace
       `, 'path-blocked-control');
       await hc.contexts.step(0.3);
       const control = await hc.run(
         'print("blockedAt", sharedBlockedAt)',
         'path-blocked-control2');
-      expect(control[0]!).toMatch(/blockedAt\s+3\s*$/);
+      expect(control[0]!).toMatch(/blockedAt\s+2\s*$/);
       hc.contexts.destroy();
     }, 60000);
 
@@ -1183,6 +1184,30 @@ describe('PathfindingService lokal (ADR-0058)', () => {
         /(-?\d+\.\d+),-?\d+\.\d+,(-?\d+\.\d+):/g)]
         .map((m) => [Number(m[1]), Number(m[2])] as const);
       expect(pts.some(([, z]) => Math.abs(z) > 1.5)).toBe(true);
+      // Setiap segmen membersihkan ridge x[-5,5] z[0.5,1.5]
+      // sejauh radius agen 2 (jarak segmen-rect capsule).
+      const pointRect = (px: number, pz: number) => Math.hypot(
+        Math.max(-5 - px, 0, px - 5),
+        Math.max(0.5 - pz, 0, pz - 1.5));
+      const pointSeg = (px: number, pz: number,
+        ax: number, az: number, bx: number, bz: number) => {
+        const dx = bx - ax; const dz = bz - az;
+        const t = Math.max(0, Math.min(1,
+          ((px - ax) * dx + (pz - az) * dz)
+            / (dx * dx + dz * dz || 1)));
+        return Math.hypot(px - (ax + dx * t), pz - (az + dz * t));
+      };
+      for (let i = 1; i < pts.length; i += 1) {
+        const [ax, az] = pts[i - 1]!;
+        const [bx, bz] = pts[i]!;
+        const dist = Math.min(
+          pointRect(ax, az), pointRect(bx, bz),
+          pointSeg(-5, 0.5, ax, az, bx, bz),
+          pointSeg(-5, 1.5, ax, az, bx, bz),
+          pointSeg(5, 0.5, ax, az, bx, bz),
+          pointSeg(5, 1.5, ax, az, bx, bz));
+        expect(dist).toBeGreaterThan(1.99);
+      }
       h.contexts.destroy();
 
       // Ceiling hanya overlap bagian rendah edge naik.
@@ -1218,10 +1243,28 @@ describe('PathfindingService lokal (ADR-0058)', () => {
           -24, 2.5, 0, 24, 2.5, 0))
       `);
       expect(lines3[0]!).toContain('Success');
-      const ys = [...lines3[0]!.matchAll(
-        /-?\d+\.\d+,(-?\d+\.\d+),-?\d+\.\d+:/g)]
-        .map((m) => Number(m[1]));
-      expect(Math.max(...ys)).toBeGreaterThan(7);
+      const crestPts = [...lines3[0]!.matchAll(
+        /(-?\d+\.\d+),(-?\d+\.\d+),(-?\d+\.\d+):/g)]
+        .map((m) => [Number(m[1]), Number(m[2]),
+          Number(m[3])] as const);
+      expect(Math.max(...crestPts.map(([, y]) => y)))
+        .toBeGreaterThan(6);
+      // Segmen yang overlap kolom crest x[-4,0] height 5:
+      // kaki minimum overlap + STEP_UP 2 harus >= 5.
+      for (let i = 1; i < crestPts.length; i += 1) {
+        const [ax, ay] = crestPts[i - 1]!;
+        const [bx, by] = crestPts[i]!;
+        if (bx === ax) continue;
+        const ta = (-4 - ax) / (bx - ax);
+        const tb = (0 - ax) / (bx - ax);
+        const lo = Math.max(0, Math.min(ta, tb));
+        const hi = Math.min(1, Math.max(ta, tb));
+        if (lo >= hi) continue;
+        const feetLo = ay - 2.5 + (by - ay) * lo;
+        const feetHi = ay - 2.5 + (by - ay) * hi;
+        expect(Math.min(feetLo, feetHi) + 2)
+          .toBeGreaterThanOrEqual(5 - 0.11);
+      }
       h3.contexts.destroy();
 
       // Strip lantai sempit hilang di tengah segmen Walk
@@ -1251,6 +1294,39 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       h4.contexts.destroy();
     });
 
+
+  it('regresi Sol7: slab rendah di atas step + forbidden di bawah',
+    async () => {
+      // Slab y2,6-2,9 di atas step 1,5: agen tinggi 2,5
+      // lolos pendekatan, menabrak sesudah step up.
+      const h = await harness(bundle([
+        part('floor', [0, -0.4, 0], [40, 0.8, 20]),
+        part('step', [5, 0.75, 0], [10, 1.5, 20]),
+        part('slab', [5, 2.75, 0], [10, 0.3, 20]),
+      ]));
+      const lines = await h.run(HELPERS + `
+        print(compute({ AgentRadius = 0.5, AgentHeight = 2.5,
+          AgentCanJump = false }, -10, 1.25, 0, 10, 2.75, 0))
+      `);
+      expect(lines[0]!).not.toContain('Success');
+      h.contexts.destroy();
+
+      // Volume forbidden PassThrough sepenuhnya di bawah
+      // kaki sepanjang overlap edge naik tidak memblokir.
+      const h2 = await harness(bundle([
+        part('floor', [0, -0.4, 0], [40, 0.8, 20]),
+        part('platform', [10, 1, 0], [20, 2, 20]),
+        part('buried', [2, 0.5, 0], [4, 1, 20]),
+        node('buried-mod', 'PathfindingModifier', 'buried',
+          'BuriedMod', { Label: 'Mud', PassThrough: true }),
+      ]));
+      const lines2 = await h2.run(HELPERS + `
+        print(compute({ Costs = { Mud = math.huge } },
+          -10, 2.5, 0, 10, 4.5, 0))
+      `);
+      expect(lines2[0]!).toContain('Success');
+      h2.contexts.destroy();
+    });
 
   it('Studio: buat Link/Modifier default Lune', () => {
     const model = new StudioEditModel(bundle([floor()]));
