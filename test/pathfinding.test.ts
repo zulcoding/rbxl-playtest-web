@@ -1725,6 +1725,123 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       h.contexts.destroy();
     }, 30000);
 
+  it('regresi Dot88 P2-02: dekorasi noncollidable '
+    + 'overlap >30000 tidak membuang scan watcher',
+    async () => {
+      // >30000 part CanCollide=false tanpa label overlap
+      // rute + dinding nyata: cap kandidat hanya menghitung
+      // collision/modifier/support, jadi scan multi-chunk
+      // selesai dan Blocked dinding tetap fire. Sebelum
+      // fix cap AABB mentah membuang tiap scan.
+      const filler: BundleInstance[] = [
+        node('rs', 'ReplicatedStorage', 'game',
+          'ReplicatedStorage'),
+        node('deco', 'Folder', 'rs', 'Deco'),
+      ];
+      for (let i = 0; i < 30001; i += 1) {
+        filler.push(part(`d${i}`, [0, 1, 0], [2, 2, 2],
+          'deco', { CanCollide: false }));
+      }
+      const h = await harness(bundle([floor(), ...filler]));
+      const lines = await h.run(HELPERS + `
+        sharedPath = PFS:CreatePath({ WaypointSpacing = 100 })
+        sharedBlockedAt = nil
+        sharedPath.Blocked:Connect(function(index)
+          sharedBlockedAt = index
+        end)
+        sharedPath:ComputeAsync(Vector3.new(-20, 2.5, 0),
+          Vector3.new(20, 2.5, 0))
+        print(sharedPath.Status.Name, #sharedPath:GetWaypoints())
+        local wall = Instance.new("Part")
+        wall.Name = "CrossWall"
+        wall.Anchored = true
+        wall.Size = Vector3.new(0.2, 10, 20)
+        wall.CFrame = CFrame.new(0, 5, 0)
+        wall.Parent = workspace
+        game:GetService("ReplicatedStorage").Deco.Parent =
+          workspace
+        print("deco", #workspace.Deco:GetChildren())
+      `, 'path-dot88-deco');
+      expect(lines[0]!).toContain('Success');
+      expect(lines[1]!).toMatch(/deco\s+30001\s*$/);
+      for (let i = 0; i < 5; i += 1) {
+        await h.contexts.step(0.3);
+      }
+      const lines2 = await h.run(
+        'print("blockedAt", sharedBlockedAt)',
+        'path-dot88-deco2');
+      expect(lines2[0]!).toMatch(/blockedAt\s+2\s*$/);
+      const degraded = h.output.filter(
+        (line) => line.includes('Blocked watcher degraded'));
+      expect(degraded).toHaveLength(1);
+      h.contexts.destroy();
+    }, 60000);
+
+  it('regresi Dot88 P2: seamless floor replacement '
+    + 'lintas chunk scan tidak false Blocked, '
+    + 'removal asli fire sekali', async () => {
+      // Lantai A awalnya di luar bounds (chunk awal
+      // melewatkannya), lantai B menopang rute. Sesudah
+      // chunk pertama scan multi-tick, A pindah persis ke
+      // posisi B dan B dihapus di tick yang sama: rute
+      // tetap tertopang, tidak boleh Blocked. Lalu A
+      // benar-benar dihapus: Blocked fire tepat sekali.
+      const filler: BundleInstance[] = [
+        node('rs', 'ReplicatedStorage', 'game',
+          'ReplicatedStorage'),
+        node('filler', 'Folder', 'rs', 'Filler'),
+      ];
+      for (let i = 0; i < 30001; i += 1) {
+        filler.push(node(`f${i}`, 'Folder', 'filler'));
+      }
+      const h = await harness(bundle([
+        part('floorA', [0, -0.4, 1000], [90, 0.8, 60]),
+        floor(),
+        ...filler,
+      ]));
+      const lines = await h.run(HELPERS + `
+        sharedPath = PFS:CreatePath({ WaypointSpacing = 100 })
+        sharedBlockedCount = 0
+        sharedBlockedAt = nil
+        sharedPath.Blocked:Connect(function(index)
+          sharedBlockedCount += 1
+          sharedBlockedAt = index
+        end)
+        sharedPath:ComputeAsync(Vector3.new(-20, 2.5, 0),
+          Vector3.new(20, 2.5, 0))
+        print(sharedPath.Status.Name, #sharedPath:GetWaypoints())
+        game:GetService("ReplicatedStorage").Filler.Parent =
+          workspace
+      `, 'path-dot88-seamless');
+      expect(lines[0]!).toContain('Success');
+      // Chunk pertama scan (budget habis di filler).
+      await h.contexts.step(0.3);
+      await h.run(`
+        workspace.floorA.CFrame = CFrame.new(0, -0.4, 0)
+        workspace.floor:Destroy()
+      `, 'path-dot88-seamless-swap');
+      // Scan selesai: validasi fresh menemukan lantai A.
+      await h.contexts.step(0.3);
+      await h.contexts.step(0.3);
+      const lines2 = await h.run(
+        'print("blocked", sharedBlockedCount, sharedBlockedAt)',
+        'path-dot88-seamless2');
+      expect(lines2[0]!).toMatch(/blocked\s+0\s+(nil|null)\s*$/);
+      // Removal asli: scan multi-chunk + validasi fresh
+      // tetap missing-support, fire tepat sekali (indeks 1:
+      // support waypoint pertama hilang).
+      await h.run('workspace.floorA:Destroy()',
+        'path-dot88-seamless-remove');
+      for (let i = 0; i < 4; i += 1) {
+        await h.contexts.step(0.3);
+      }
+      const lines3 = await h.run(
+        'print("blocked", sharedBlockedCount, sharedBlockedAt)',
+        'path-dot88-seamless3');
+      expect(lines3[0]!).toMatch(/blocked\s+1\s+1\s*$/);
+      h.contexts.destroy();
+    }, 60000);
+
   it('Studio: buat Link/Modifier default Lune', () => {
     const model = new StudioEditModel(bundle([floor()]));
     const linkId = model.createInstance('PathfindingLink', WS);

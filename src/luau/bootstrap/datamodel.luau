@@ -7557,10 +7557,173 @@ function pathApi.compute(self, startValue, finishValue)
 	end
 end
 
+-- Klasifikasi kandidat watcher: hanya part yang bisa
+-- memengaruhi rute (collision/support, atau berlabel
+-- modifier) dan bukan anggota rig Humanoid. Dipakai
+-- SEBELUM cap kandidat dipertahankan, supaya dekorasi
+-- noncollidable tanpa label / part rig yang overlap
+-- rute tidak menghabiskan cap dan membuang scan
+-- (review Dot PR#88 P2-02). Traversal tetap di-cap
+-- terpisah per chunk.
+local function watchNodeInfo(node, cache)
+	local cached = cache[node]
+	if cached ~= nil then return cached end
+	local modifiers, hasHumanoid = {}, false
+	for _, child in node.children do
+		if child.destroyed then continue end
+		if child.className == "Humanoid" then
+			hasHumanoid = true
+		elseif child.className == "PathfindingModifier" then
+			table.insert(modifiers, child)
+		end
+	end
+	table.sort(modifiers, function(x, y)
+		if x.name ~= y.name then return x.name < y.name end
+		return x.id < y.id
+	end)
+	local label, passThrough = "", false
+	for _, modifier in modifiers do
+		local mLabel = getPropertyValue(modifier, "Label")
+		if label == "" and type(mLabel) == "string" then
+			label = mLabel
+		end
+		if getPropertyValue(modifier, "PassThrough")
+			== true then
+			passThrough = true
+		end
+	end
+	local info = {
+		label = label, passThrough = passThrough,
+		hasHumanoid = hasHumanoid,
+	}
+	cache[node] = info
+	return info
+end
+local function classifyWatchPart(record, cache)
+	local workspace = serviceRecords.Workspace
+	local own = watchNodeInfo(record, cache)
+	local label, passThrough = own.label, own.passThrough
+	local inheritedLabel, inRig = "", false
+	local cursor = record.parent
+	while cursor ~= nil and cursor ~= workspace do
+		local info = watchNodeInfo(cursor, cache)
+		if info.hasHumanoid then inRig = true end
+		if cursor.className == "Model" then
+			if inheritedLabel == "" then
+				inheritedLabel = info.label
+			end
+			if info.passThrough then
+				passThrough = true
+			end
+		end
+		cursor = cursor.parent
+	end
+	if inRig then return nil end
+	if label == "" then label = inheritedLabel end
+	local canCollide = getPropertyValue(record, "CanCollide")
+		~= false
+	if not canCollide and label == "" then return nil end
+	if not canCollide then passThrough = true end
+	return label, passThrough
+end
+local function relevantToBounds(aabb, bounds)
+	for _, bound in bounds do
+		if aabb.maxx >= bound.minx
+			and aabb.minx <= bound.maxx
+			and aabb.maxz >= bound.minz
+			and aabb.minz <= bound.maxz
+			and aabb.maxy > bound.miny
+			and aabb.miny < bound.maxy then
+			return true
+		end
+	end
+	return false
+end
+local function watchBoxFromRecord(record, bounds, cache,
+	seenBox)
+	local workspace = serviceRecords.Workspace
+	if record.destroyed then return nil end
+	local cursor, inWorkspace = record, false
+	while cursor ~= nil do
+		if cursor == workspace then
+			inWorkspace = true
+			break
+		end
+		cursor = cursor.parent
+	end
+	if not inWorkspace then return nil end
+	local aabb = partAABB(record)
+	if aabb == nil
+		or not relevantToBounds(aabb, bounds) then
+		return nil
+	end
+	local label, passThrough =
+		classifyWatchPart(record, cache)
+	if label == nil then return nil end
+	local boxKey = table.concat({
+		aabb.minx, aabb.maxx, aabb.miny, aabb.maxy,
+		aabb.minz, aabb.maxz, label,
+		passThrough and "1" or "0",
+	}, ":")
+	if seenBox[boxKey] then return nil end
+	seenBox[boxKey] = true
+	aabb.id = record.id
+	aabb.label = label
+	aabb.passThrough = passThrough
+	return aabb
+end
+-- Pandangan otoritatif segar satu lintasan penuh, hanya
+-- untuk memvalidasi missing-support hasil scan
+-- multi-chunk sebelum Blocked terminal fire: membership
+-- chunk lama bisa melewatkan lantai pengganti yang
+-- masuk sesudah chunk-nya lewat (review Dot PR#88 P2
+-- baru). Cap traversal 10x cap chunk + cap box relevan
+-- yang sama; terlampaui = nil (jangan fire, tunda ke
+-- scan berikutnya, watcher tetap hidup).
+local function freshWatchBoxes(bounds)
+	local workspace = serviceRecords.Workspace
+	local frames = { { list = workspace.children, i = 1 } }
+	local boxes, seenBox, seen = {}, {}, {}
+	local cache = {}
+	local visited = 0
+	while #frames > 0 do
+		local frame = frames[#frames]
+		if frame.i > #frame.list then
+			table.remove(frames)
+		else
+			local record = frame.list[frame.i]
+			frame.i += 1
+			visited += 1
+			if visited > MAX_SCAN * 10 then return nil end
+			if not record.destroyed
+				and record.className ~= "Terrain"
+				and isAClass(record.className, "BasePart")
+				and not seen[record] then
+				seen[record] = true
+				local box = watchBoxFromRecord(record,
+					bounds, cache, seenBox)
+				if box ~= nil then
+					table.insert(boxes, box)
+					if #boxes > MAX_SCAN then
+						return nil
+					end
+				end
+			end
+			if #record.children > 0 then
+				table.insert(frames,
+					{ list = record.children, i = 1 })
+			end
+		end
+	end
+	table.sort(boxes, function(x, y) return x.id < y.id end)
+	return boxes
+end
+
 -- Geometri relevan watcher Blocked: traversal descendant
 -- Workspace dilanjutkan bertahap maks MAX_SCAN record
 -- per cek (resumable antar tick), tetapi hanya BasePart
--- yang AABB-nya menyentuh bbox rute diawasi (diperluas
+-- terklasifikasi collision/modifier/support yang
+-- AABB-nya menyentuh bbox rute diawasi (diperluas
 -- radius+2 XZ hanya untuk retensi kandidat, bukan
 -- semantik blokir; rentang kaki..kepala+step vertikal)
 -- yang dipertahankan, ter-cap MAX_SCAN kandidat
@@ -7573,6 +7736,8 @@ end
 -- melanjutkan/mengulang sampai bisa dievaluasi
 -- (review Dot PR#88 P2). ComputeAsync tetap memakai
 -- collectWorld ter-cap 30000 dan gagal tertutup NoPath.
+-- Return: boxes, jumlah chunk scan, bounds (untuk
+-- validasi fresh missing-support multi-chunk).
 local function collectWatchBoxes()
 	local workspace = serviceRecords.Workspace
 	local scan = pathApi.watchScan
@@ -7642,21 +7807,9 @@ local function collectWatchBoxes()
 			warn(message)
 		end
 	end
-	local function relevant(aabb)
-		for _, bound in scan.bounds do
-			if aabb.maxx >= bound.minx
-				and aabb.minx <= bound.maxx
-				and aabb.maxz >= bound.minz
-				and aabb.minz <= bound.maxz
-				and aabb.maxy > bound.miny
-				and aabb.miny < bound.maxy then
-				return true
-			end
-		end
-		return false
-	end
 	scan.chunks += 1
 	local budget = MAX_SCAN
+	local scanCache = {}
 	while #scan.frames > 0 and budget > 0 do
 		local frame = scan.frames[#scan.frames]
 		if frame.i > #frame.list then
@@ -7670,7 +7823,10 @@ local function collectWatchBoxes()
 				and isAClass(record.className, "BasePart")
 				and not scan.seen[record] then
 				local aabb = partAABB(record)
-				if aabb ~= nil and relevant(aabb) then
+				if aabb ~= nil
+					and relevantToBounds(aabb, scan.bounds)
+					and classifyWatchPart(record,
+						scanCache) ~= nil then
 					scan.seen[record] = true
 					table.insert(scan.candidates, record)
 					if #scan.candidates > MAX_SCAN then
@@ -7697,104 +7853,28 @@ local function collectWatchBoxes()
 			.. "dilanjutkan tick berikutnya")
 		return nil
 	end
+	local chunks, bounds = scan.chunks, scan.bounds
 	pathApi.watchScan = nil
-	if scan.chunks <= 1 then
+	if chunks <= 1 then
 		-- Pulih ke scan satu tick: degradasi berikutnya
 		-- boleh warn lagi.
 		pathApi.watchDegradedWarned = false
 	end
-	-- Resolusi kandidat relevan saja: rig Humanoid dan
-	-- modifier anak langsung/ancestor Model dibaca dari
-	-- children node terkait (memo per node), bukan dari
-	-- seluruh descendant dunia.
-	local nodeInfoCache = {}
-	local function nodeInfo(node)
-		local cached = nodeInfoCache[node]
-		if cached ~= nil then return cached end
-		local modifiers, hasHumanoid = {}, false
-		for _, child in node.children do
-			if child.destroyed then continue end
-			if child.className == "Humanoid" then
-				hasHumanoid = true
-			elseif child.className == "PathfindingModifier" then
-				table.insert(modifiers, child)
-			end
-		end
-		table.sort(modifiers, function(x, y)
-			if x.name ~= y.name then return x.name < y.name end
-			return x.id < y.id
-		end)
-		local label, passThrough = "", false
-		for _, modifier in modifiers do
-			local mLabel = getPropertyValue(modifier, "Label")
-			if label == "" and type(mLabel) == "string" then
-				label = mLabel
-			end
-			if getPropertyValue(modifier, "PassThrough")
-				== true then
-				passThrough = true
-			end
-		end
-		local info = {
-			label = label, passThrough = passThrough,
-			hasHumanoid = hasHumanoid,
-		}
-		nodeInfoCache[node] = info
-		return info
-	end
+	-- Resolusi kandidat relevan saja dengan geometri +
+	-- klasifikasi final (rig/modifier anak langsung/
+	-- ancestor Model dibaca dari children node terkait,
+	-- memo per node).
+	local cache = {}
 	local boxes, seenBox = {}, {}
 	for _, record in scan.candidates do
-		if record.destroyed then continue end
-		local cursor, inWorkspace = record, false
-		while cursor ~= nil do
-			if cursor == workspace then
-				inWorkspace = true
-				break
-			end
-			cursor = cursor.parent
+		local box = watchBoxFromRecord(record, bounds,
+			cache, seenBox)
+		if box ~= nil then
+			table.insert(boxes, box)
 		end
-		if not inWorkspace then continue end
-		local aabb = partAABB(record)
-		if aabb == nil or not relevant(aabb) then
-			continue
-		end
-		local own = nodeInfo(record)
-		local label, passThrough = own.label, own.passThrough
-		local inheritedLabel, inRig = "", false
-		cursor = record.parent
-		while cursor ~= nil and cursor ~= workspace do
-			local info = nodeInfo(cursor)
-			if info.hasHumanoid then inRig = true end
-			if cursor.className == "Model" then
-				if inheritedLabel == "" then
-					inheritedLabel = info.label
-				end
-				if info.passThrough then
-					passThrough = true
-				end
-			end
-			cursor = cursor.parent
-		end
-		if inRig then continue end
-		if label == "" then label = inheritedLabel end
-		local canCollide = getPropertyValue(record, "CanCollide")
-			~= false
-		if not canCollide and label == "" then continue end
-		if not canCollide then passThrough = true end
-		local boxKey = table.concat({
-			aabb.minx, aabb.maxx, aabb.miny, aabb.maxy,
-			aabb.minz, aabb.maxz, label,
-			passThrough and "1" or "0",
-		}, ":")
-		if seenBox[boxKey] then continue end
-		seenBox[boxKey] = true
-		aabb.id = record.id
-		aabb.label = label
-		aabb.passThrough = passThrough
-		table.insert(boxes, aabb)
 	end
 	table.sort(boxes, function(x, y) return x.id < y.id end)
-	return boxes
+	return boxes, chunks, bounds
 end
 
 -- Blocked: obstacle baru menutup waypoint path sukses.
@@ -7808,8 +7888,23 @@ function pathApi.checkBlocked()
 	end
 	if virtualTime - pathApi.lastCheck < 0.25 then return end
 	pathApi.lastCheck = virtualTime
-	local boxes = collectWatchBoxes()
+	local boxes, scanChunks, watchBounds =
+		collectWatchBoxes()
 	if boxes == nil then return end
+	-- Validasi fresh missing-support multi-chunk:
+	-- membership chunk lama + geometri final bisa
+	-- false Blocked (lantai pengganti masuk sesudah
+	-- chunk-nya). Fresh nil (cap terlampaui) = tunda,
+	-- jangan fire terminal dari snapshot basi.
+	local freshBoxes, freshTried = nil, false
+	local function freshSupportBoxes()
+		if scanChunks <= 1 then return nil end
+		if not freshTried then
+			freshTried = true
+			freshBoxes = freshWatchBoxes(watchBounds)
+		end
+		return freshBoxes
+	end
 	-- Bucket spasial ter-cap entri: box selebihnya masuk
 	-- daftar wide yang difilter bbox per query, bukan
 	-- menekan semua cek (review Sol slice21).
@@ -8061,10 +8156,20 @@ function pathApi.checkBlocked()
 						return
 					end
 					work += #near * 2
-					if not supportCovered(near, a.x, a.z,
-						b.x, b.z,
+					local covered = supportCovered(near,
+						a.x, a.z, b.x, b.z,
 						a.y - params.height / 2,
-						b.y - params.height / 2, params) then
+						b.y - params.height / 2, params)
+					if not covered and scanChunks > 1 then
+						local fresh = freshSupportBoxes()
+						covered = fresh == nil
+							or supportCovered(fresh,
+								a.x, a.z, b.x, b.z,
+								a.y - params.height / 2,
+								b.y - params.height / 2,
+								params)
+					end
+					if not covered then
 						blockedIndex = wi
 						break
 					end
@@ -8077,8 +8182,15 @@ function pathApi.checkBlocked()
 			local nearPoint, scannedPoint = nearBoxes(
 				b.x, b.z, params.radius + 2)
 			work += scannedPoint + #nearPoint * 2
+			local supported =
+				pointSupported(nearPoint, b, params)
+			if not supported and scanChunks > 1 then
+				local fresh = freshSupportBoxes()
+				supported = fresh == nil
+					or pointSupported(fresh, b, params)
+			end
 			if pointInsideObstacle(nearPoint, b, params)
-				or not pointSupported(nearPoint, b, params) then
+				or not supported then
 				blockedIndex = wi
 				break
 			end

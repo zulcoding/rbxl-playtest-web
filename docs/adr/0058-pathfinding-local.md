@@ -126,12 +126,21 @@ tidak terbaca refleksi Lune (missing default); disimpan
    antar path, termasuk terrain Walk/Jump. Watcher
    tidak memakai snapshot ComputeAsync ter-cap total:
    traversal descendant Workspace dilanjutkan bertahap
-   maks 30000 record per cek dan hanya geometri yang
+   maks 30000 record per cek dan hanya geometri
+   terklasifikasi collision/modifier/support (bukan
+   rig Humanoid, bukan noncollidable tanpa label) yang
    menyentuh bbox rute diawasi (XZ diperluas radius+2
    hanya untuk retensi kandidat relevan, bukan
    semantik blokir; vertikal kaki..kepala+step, maks
-   30000 kandidat relevan) yang
-   dipertahankan/diresolusi modifier+rig. Evaluasi
+   30000 kandidat relevan; klasifikasi sebelum cap,
+   traversal di-cap terpisah) yang dipertahankan.
+   Missing-support dari scan multi-chunk divalidasi
+   terhadap pandangan otoritatif segar satu lintasan
+   (cap traversal 300000 + cap box relevan sama)
+   sebelum `Blocked` terminal fire, supaya lantai
+   pengganti yang masuk sesudah chunk-nya tidak
+   false Blocked; validasi terlampaui cap = tunda ke
+   scan berikutnya, bukan fire dari snapshot basi. Evaluasi
    Blocked-nya tetap center-footprint untuk forbidden
    PassThrough seperti di atas.
    Dunia >30000 descendant karena itu tidak menghentikan
@@ -214,9 +223,12 @@ tidak terbaca refleksi Lune (missing default); disimpan
   PassThrough center-footprint search/LOS/Blocked/
   titik start-finish (non-cross dalam radius boleh,
   cross terblokir, lereng interval vertikal mentah,
-  kontras obstacle fisik radius) dan watcher >30000
+  kontras obstacle fisik radius), watcher >30000
   descendant degraded-warn lalu Blocked dinding
-  menyeberangi rute; Studio
+  menyeberangi rute, dekorasi noncollidable overlap
+  >30000 + dinding tetap Blocked, dan seamless floor
+  replacement lintas chunk tanpa false Blocked lalu
+  removal asli fire sekali; Studio
   create Link/Modifier; save-back Rojo+Lune round-trip
   fixture dibuka lagi Lune (label/ref endpoint persis
   nama+parent/PassThrough).
@@ -258,7 +270,8 @@ tidak terbaca refleksi Lune (missing default); disimpan
   relevan bertahap deteksi bisa tertunda beberapa tick
   pada scene sangat padat/>30000 descendant; geometri
   yang berubah di tengah scan multi-tick tertangkap
-  pada siklus scan berikutnya, bukan seketika.
+  pada siklus scan berikutnya, bukan seketika, kecuali
+  missing-support yang divalidasi fresh sebelum fire.
 - Paritas Studio PC (bentuk rute, angka biaya/jump
   persis Roblox) dan FPS GPU asli belum diverifikasi;
   gate PC tetap akhir.

@@ -27,10 +27,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (search/LOS/Blocked/titik; non-cross dalam radius
   boleh, clearance radius hanya obstacle fisik),
   watcher
-  Blocked memindai geometri relevan bertahap sehingga
-  dunia >30000 descendant degraded-warn lalu tetap
-  mendeteksi, bukan berhenti diam (Dot PR#88 P2).
-  Bukti: 27 tes pathfinding (obstacle/jump/blocked/
+  Blocked memindai geometri relevan bertahap (cap
+  kandidat sesudah klasifikasi collision/modifier/
+  support, dekorasi noncollidable overlap tidak
+  membuang scan; missing-support multi-chunk
+  divalidasi fresh sebelum fire) sehingga dunia
+  >30000 descendant degraded-warn lalu tetap
+  mendeteksi, bukan berhenti diam/false Blocked
+  (Dot PR#88 P2).
+  Bukti: 29 tes pathfinding (obstacle/jump/blocked/
   cost/link/terrain/lifecycle/regresi Sol4/Sol5/Sol6/Sol7/Dot88) + exporter
   Lune kasus O
   + proof:pathfinding 3/3 assertion (Success 16 waypoint
@@ -39,7 +44,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   bukan navmesh Roblox (satu lapisan, AABB pembungkus),
   ComputeAsync sinkron, EmptyCutoff disimpan tidak
   dipakai, paritas Studio PC belum diverifikasi.
-  Full suite bersih 52 file/1080 tes PASS,
+  Full suite bersih 52 file/1082 tes PASS,
   build produksi PASS.
 
 - Mover lokal (slice20, ADR-0057): BodyVelocity/BodyForce/
