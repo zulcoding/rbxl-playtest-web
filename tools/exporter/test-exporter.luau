@@ -628,6 +628,86 @@ do
 	end
 end
 
+-- ------------------------------------------------------------ case H
+-- Mesh lokal (ADR-0050): MeshPart/SpecialMesh FileMesh/Block/Cylinder
+-- properti non-default, manifest asset-map lokal valid, path cloud
+-- ditolak jadi placeholder, konflik kind placeholder, tanpa cut-list.
+do
+	local game, workspace = newPlace()
+	local mp = roblox.Instance.new("MeshPart")
+	mp.Name = "StarPart"
+	mp.MeshId = "rbxassetid://111"
+	mp.TextureID = "rbxassetid://222"
+	mp.DoubleSided = true
+	mp.RenderFidelity = roblox.Enum.RenderFidelity.Precise
+	mp.Parent = workspace
+	local host = addPart(workspace, "Host", "host")
+	local sm = roblox.Instance.new("SpecialMesh")
+	sm.Name = "FileMesh"
+	sm.MeshType = roblox.Enum.MeshType.FileMesh
+	sm.MeshId = "rbxassetid://333"
+	sm.TextureId = "rbxassetid://222"
+	sm.Scale = roblox.Vector3.new(2, 1, 1)
+	sm.Offset = roblox.Vector3.new(0, 1, 0)
+	sm.VertexColor = roblox.Vector3.new(1, 0.5, 0)
+	sm.Parent = host
+	local block = roblox.Instance.new("BlockMesh")
+	block.Name = "Block"
+	block.Bevel = 0.2
+	block.Parent = host
+	local cyl = roblox.Instance.new("CylinderMesh")
+	cyl.Name = "Cyl"
+	cyl.Bulge = 0.3
+	cyl.Parent = workspace
+	local conflict = roblox.Instance.new("Decal")
+	conflict.Name = "ConflictDecal"
+	conflict.Texture = "rbxassetid://111"
+	conflict.Parent = host
+	local rbxlPath = workDir .. "/mesh.rbxl"
+	local jsonPath = workDir .. "/mesh.json"
+	local mapPath = workDir .. "/mesh-assets.json"
+	fs.writeFile(rbxlPath, roblox.serializePlace(game))
+	fs.writeFile(mapPath, serde.encode("json", {
+		["rbxassetid://111"] = "assets-local/star.obj",
+		["rbxassetid://222"] = "assets-local/checker.png",
+		["rbxassetid://333"] = "https://example.com/wedge.gltf",
+	}))
+	local result = process.exec(luneBin, {
+		"run", "tools/exporter/export.luau", "--", rbxlPath, jsonPath,
+		"--deterministic", "--asset-map", mapPath,
+	})
+	check(result.ok, "H: mesh diekspor" .. (if result.ok then "" else " (stderr: " .. tostring(result.stderr) .. ")"))
+	if result.ok then
+		local bundle = serde.decode("json", fs.readFile(jsonPath))
+		local map = byId(bundle)
+		local mpProps = (map["game/workspace/starpart"] or {}).properties or {}
+		check(mpProps.MeshId == "rbxassetid://111" and mpProps.TextureID == "rbxassetid://222"
+			and mpProps.DoubleSided == true
+			and mpProps.RenderFidelity.value.name == "Precise", "H: MeshPart props")
+		local smProps = (map["game/workspace/host/filemesh"] or {}).properties or {}
+		check(smProps.MeshType.value.name == "FileMesh"
+			and smProps.Scale.value[1] == 2 and smProps.Offset.value[2] == 1
+			and smProps.VertexColor.value[2] == 0.5, "H: SpecialMesh props")
+		local blockProps = (map["game/workspace/host/block"] or {}).properties or {}
+		local cylProps = (map["game/workspace/cyl"] or {}).properties or {}
+		check(math.abs(blockProps.Bevel - 0.2) < 0.001
+			and math.abs(cylProps.Bulge - 0.3) < 0.001, "H: Bevel/Bulge")
+		local assets = {}
+		for _, asset in bundle.assets do assets[asset.assetId] = asset end
+		check(assets["rbxassetid://111"].placeholder == true,
+			"H: konflik kind mesh/image jadi placeholder")
+		check(assets["rbxassetid://222"].placeholder == false
+			and assets["rbxassetid://222"].localPath == "assets-local/checker.png",
+			"H: asset-map lokal valid")
+		check(assets["rbxassetid://333"].placeholder == true,
+			"H: asset-map cloud ditolak placeholder")
+		local codes = {}
+		for _, warning in bundle.warnings or {} do codes[warning.code] = true end
+		check(codes["asset-kind-conflict"] and codes["asset-map-invalid"]
+			and not codes["unsupported-class"], "H: warning konflik/invalid, tanpa cut-list")
+	end
+end
+
 -- Combined fixture for CI shape coverage: id collision + marker
 -- attributes in one bundle (schema + TS validator run in CI).
 if fixturePath ~= nil then

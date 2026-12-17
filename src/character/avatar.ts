@@ -211,7 +211,8 @@ export function disposeAccessoryHolder(root: THREE.Object3D): void {
 function disposeMeshTree(root: THREE.Object3D): void {
   const geometry = new Set<THREE.BufferGeometry>(), materials = new Set<THREE.Material>(), textures = new Set<THREE.Texture>();
   root.traverse((obj) => {
-    if (!(obj instanceof THREE.Mesh)) return;
+    // Registry mesh scene memiliki visual Handle pengganti, bukan rig.
+    if (!(obj instanceof THREE.Mesh) || obj.userData.meshRegistryOwned) return;
     geometry.add(obj.geometry);
     for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) materials.add(mat);
   });

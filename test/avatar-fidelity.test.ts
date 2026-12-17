@@ -249,8 +249,8 @@ it('publish MeshPart aksesori tertunda memakai dirty Color/Transparency/Size ter
   resolveMesh(mesh);
   await built.ready;
   const holder = npc.group.getObjectByName('AccessoryHandle:backpack')!;
-  expect(holder.children).toContain(mesh);
-  // Base Size backpack [0.9,1.3,0.5] -> skala persis [2,0.5,3].
+  expect(holder.getObjectById(mesh.id)).toBe(mesh);
+  // Anchor mempertahankan skala Handle untuk rig, mesh refit uniform sendiri.
   expect(holder.scale.x).toBeCloseTo(2, 12);
   expect(holder.scale.y).toBeCloseTo(0.5, 12);
   expect(holder.scale.z).toBeCloseTo(3, 12);
@@ -295,13 +295,15 @@ it('publish MeshPart umum tertunda memakai dirty terakhir; destroy saat tertunda
     new THREE.MeshStandardMaterial());
   const goneGeo = vi.spyOn(gone.geometry, 'dispose');
   const goneMat = vi.spyOn(standard(gone), 'dispose');
-  resolvers[0]!(mesh);
-  resolvers[1]!(gone);
+  // Registry memulai job berdasarkan id: delayed-gone sebelum delayed-mesh.
+  resolvers[0]!(gone);
+  resolvers[1]!(mesh);
   await built.ready;
   const holder = built.objectsById.get('delayed-mesh')!;
   expect(holder.scale.x).toBeCloseTo(2, 12);
   expect(holder.scale.y).toBeCloseTo(0.5, 12);
   expect(holder.scale.z).toBeCloseTo(3, 12);
+  expect(built.scene.getObjectById(mesh.id)).toBe(mesh);
   const mat = standard(mesh);
   expect(mat.opacity).toBe(0.375);
   expect(mat.transparent).toBe(true);
@@ -449,12 +451,14 @@ it('Accessory Parent pindah/detach: pending terinvalidasi, attached di-rebind pe
 
 it('mesh aksesori tertunda mengikuti Parent: pindah B dan detach-reattach (Dot PR65 loop2)', async () => {
   const build = () => {
-    let resolveMesh!: (obj: THREE.Object3D) => void;
+    const resolvers: ((obj: THREE.Object3D) => void)[] = [];
     const built = buildScene(bundle(), {
       loadDecalImage: async () => new THREE.Texture(),
-      loadMeshObject: () => new Promise<THREE.Object3D>((resolve) => { resolveMesh = resolve; }),
+      loadMeshObject: () => new Promise<THREE.Object3D>((resolve) => { resolvers.push(resolve); }),
     });
-    return { built, resolveMesh: (obj: THREE.Object3D) => resolveMesh(obj) };
+    // Antrean per generasi load: resolver lama tidak boleh
+    // ikut menunjuk load tujuan sesudah Handle pindah.
+    return { built, resolveMesh: (obj: THREE.Object3D) => resolvers.shift()!(obj) };
   };
   // Pindah A->B selama mesh dimuat: publish di B, bukan A.
   {
@@ -468,7 +472,7 @@ it('mesh aksesori tertunda mengikuti Parent: pindah B dan detach-reattach (Dot P
       new THREE.MeshStandardMaterial());
     resolveMesh(mesh);
     await built.ready;
-    expect(npc2.group.getObjectByName('AccessoryHandle:backpack')!.children).toContain(mesh);
+    expect(npc2.group.getObjectByName('AccessoryHandle:backpack')!.getObjectById(mesh.id)).toBe(mesh);
     expect(npc1.group.getObjectByName('AccessoryHandle:backpack')).toBeUndefined();
     disposeScene(built.scene);
   }
@@ -493,7 +497,7 @@ it('mesh aksesori tertunda mengikuti Parent: pindah B dan detach-reattach (Dot P
     expect(mesh.parent).toBeNull();
     patch(dirty('backpack', 'Accessory', 'npc2', {}, false, ['Parent']));
     const holder = npc2.group.getObjectByName('AccessoryHandle:backpack')!;
-    expect(holder.children).toContain(mesh);
+    expect(holder.getObjectById(mesh.id)).toBe(mesh);
     expect(holder.scale.x).toBeCloseTo(2, 12);
     expect(holder.scale.y).toBeCloseTo(0.5, 12);
     expect(holder.scale.z).toBeCloseTo(3, 12);
@@ -1003,22 +1007,22 @@ it('Handle dikenal yang detach: snapshot parent basi props-saja tidak men-seed A
 
 it('mesh aksesori tertunda: Handle pindah/teardown membatalkan race ready, publish terlambat dibuang tepat sekali (Dot PR65 loop4)', async () => {
   const build = () => {
-    let resolveMesh!: (obj: THREE.Object3D) => void;
+    const resolvers: ((obj: THREE.Object3D) => void)[] = [];
     const built = buildScene(bundle(), {
       loadDecalImage: async () => new THREE.Texture(),
-      loadMeshObject: () => new Promise<THREE.Object3D>((resolve) => { resolveMesh = resolve; }),
+      loadMeshObject: () => new Promise<THREE.Object3D>((resolve) => { resolvers.push(resolve); }),
     });
-    return { built, resolveMesh: (obj: THREE.Object3D) => resolveMesh(obj) };
+    // Antrean per generasi load: resolver lama tidak boleh
+    // ikut menunjuk load tujuan sesudah Handle pindah.
+    return { built, resolveMesh: (obj: THREE.Object3D) => resolvers.shift()!(obj) };
   };
   const lateMesh = () => {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.3, 0.5),
       new THREE.MeshStandardMaterial());
     return { mesh, geo: vi.spyOn(mesh.geometry, 'dispose') };
   };
-  // Handle MeshPart sendiri pindah ke pending tujuan selama load:
-  // ready resolve tanpa menunggu loader, bucket ter-account
-  // fallback tepat sekali, mesh terlambat tidak dipublish ke
-  // pemilik lama maupun tujuan dan di-dispose tepat sekali.
+  // Pindah Handle mengganti holder: ready generasi lama bebas,
+  // hasil lama dibuang; tujuan dapat menyelesaikan generasinya sendiri.
   {
     const { built, resolveMesh } = build();
     await flush();
@@ -1027,6 +1031,8 @@ it('mesh aksesori tertunda: Handle pindah/teardown membatalkan race ready, publi
     const patch = (...entries: DirtyEntry[]) => applyDirtyToScene(built.scene, built.objectsById, entries);
     const box = npc1.group.getObjectByName('AccessoryHandle:backpack')!;
     const boxGeo = vi.spyOn((box.children[0] as THREE.Mesh).geometry, 'dispose');
+    const initialReady = built.ready;
+    const resolveOld = resolveMesh;
     patch(dirty('accDest', 'Accessory', 'npc2', { AccessoryType: 'Back' }));
     patch({ ...dirty('back-handle', 'MeshPart', 'accDest',
       { Size: [0.9, 1.3, 0.5], Color: [0, 1, 0] }, false, ['Parent']), name: 'Handle' });
@@ -1034,15 +1040,20 @@ it('mesh aksesori tertunda: Handle pindah/teardown membatalkan race ready, publi
     expect(boxGeo).toHaveBeenCalledTimes(1);
     const dest = npc2.group.getObjectByName('AccessoryHandle:accDest')!;
     expect(dest).toBeDefined();
-    await built.ready;
+    // Callback load pertama tidak boleh ditimpa oleh load tujuan.
+    await initialReady;
     expect(built.report.rendered + built.report.fallback + built.report.nonRendered)
       .toBe(built.report.total);
     const { mesh, geo } = lateMesh();
-    resolveMesh(mesh);
+    resolveOld(mesh);
     await flush();
     expect(mesh.parent).toBeNull();
-    expect(dest.children).not.toContain(mesh);
+    expect(dest.getObjectById(mesh.id)).toBeUndefined();
     expect(geo).toHaveBeenCalledTimes(1);
+    const replacement = lateMesh();
+    resolveMesh(replacement.mesh);
+    await built.ready;
+    expect(dest.getObjectById(replacement.mesh.id)).toBe(replacement.mesh);
     expect(built.report.rendered + built.report.fallback + built.report.nonRendered)
       .toBe(built.report.total);
     disposeScene(built.scene);

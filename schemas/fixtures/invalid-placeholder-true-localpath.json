@@ -130,7 +130,7 @@
       "assetId": "rbxassetid://123",
       "kind": "mesh",
       "placeholder": true,
-      "localPath": "assets-local/pad.mesh"
+      "localPath": "assets-local/pad.obj"
     }
   ],
   "terrainProxy": null

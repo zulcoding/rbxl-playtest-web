@@ -43,8 +43,9 @@ function world(input = bundle(), options?: BuildOptions) {
     rigs: () => scene.userData.characterRigs as SceneCharacterRig[],
     rig: (id: string) => scene.userData.avatarAssets.rigs.get(id) as CharacterRig | undefined,
     obj: (id: string) => objectsById.get(id)!,
-    boxes: (id: string) => scene.children.filter((o) => o instanceof THREE.Mesh && o.visible
-      && (o.userData.instanceId as string | undefined)?.startsWith(`${id}/`)),
+    boxes: (id: string) => scene.children.filter((o) => o.visible
+      && (o.userData.instanceId as string | undefined)?.startsWith(`${id}/`)
+      && (o instanceof THREE.Mesh || o.name.startsWith('__mesh:'))),
   };
 }
 afterEach(() => { for (const scene of scenes.splice(0)) disposeScene(scene); });

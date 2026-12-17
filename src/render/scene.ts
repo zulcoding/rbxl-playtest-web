@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DATA_MESH_CLASSES, LocalMeshes } from './mesh';
+export { clearMeshCache, loadMeshCached, MESH_TRIANGLE_BUDGET, MeshOverBudgetError } from './localMeshLoader';
 import {
   validateBundleSemantics,
   type BundleAsset,
@@ -8,7 +8,7 @@ import {
   type BundleWarning,
   type PlaytestBundle,
 } from '../bundle/validateBundle';
-import { cornerWedgeGeometry, geometryForShape, triangleCount, trussGeometry, wedgeGeometry, type ShapeKind } from './geometry';
+import { cornerWedgeGeometry, geometryForShape, trussGeometry, wedgeGeometry, type ShapeKind } from './geometry';
 import { applyRuntimeColor, BRICK_COLORS, materialColorPolicy, materialForInstance, materialOpacity } from './materials';
 import { animateCharacter, buildAvatar, disposeAccessoryHolder, disposeAvatarTexture, rigOf, PART_COLOR_KEY, R15_LIMB_NAMES, R6_LIMB_NAMES, type CharacterRig, type AccessoryHandleSpec, type BodyColorKey, type BodyColors, type LimbName, type RigType } from '../character/avatar';
 import { createFog, createLighting } from './lighting';
@@ -675,6 +675,22 @@ const FALLBACK_BOX_CLASSES = new Set(['UnionOperation', 'NegateOperation', 'Inte
  * proxy-nya heightfield terpisah, bukan box per dirty entry.
  */
 const MESH_CLASSES = new Set([...PART_CLASSES, ...FALLBACK_BOX_CLASSES, 'MeshPart']);
+const MESH_WARNING_DETAILS: Record<string, string> = {
+  'mesh-loading': 'Memuat mesh lokal; kotak sementara',
+  'mesh-placeholder': 'Mesh lokal OBJ/glTF tidak tersedia atau manifest tidak cocok; kotak pengganti',
+  'mesh-texture-placeholder': 'Tekstur mesh bukan gambar lokal yang tersedia',
+  'mesh-load-failed': 'Mesh lokal gagal dimuat; kotak pengganti',
+  'mesh-texture-load-failed': 'Tekstur lokal gagal dimuat',
+  'mesh-over-budget': 'Mesh lokal melampaui batas segitiga per mesh; kotak pengganti',
+  'mesh-tier-cap': 'Cap segitiga total tier tercapai; kotak pengganti',
+  'mesh-outside-workspace': 'Mesh di luar Workspace tidak dirender',
+  'mesh-duplicate': 'Anak mesh sebelumnya memenangkan slot visual BasePart',
+  'mesh-invalid-parent': 'DataModelMesh memerlukan parent BasePart',
+  'mesh-rig-limb-unsupported': 'Anggota rig prosedural tidak menggunakan DataModelMesh',
+  'mesh-abstract-class': 'DataModelMesh/BevelMesh abstrak tidak memiliki geometri',
+  'mesh-bevel-bulge-proxy': 'Bevel/Bulge belum direplikasi; bentuk dasar ditampilkan',
+  'mesh-primitive-unknown': 'MeshType tidak dikenal; kotak pengganti',
+};
 const NON_RENDERED_KNOWN = new Set([
   'DataModel', 'Workspace', 'Lighting', 'ReplicatedStorage', 'ServerScriptService',
   'ServerStorage', 'StarterGui', 'StarterPack', 'StarterPlayer', 'StarterCharacterScripts',
@@ -686,7 +702,7 @@ const NON_RENDERED_KNOWN = new Set([
   'UIPadding', 'UIListLayout', 'UIGridLayout', 'ProximityPrompt', 'Humanoid', 'ObjectValue',
   'StringValue', 'NumberValue', 'IntValue', 'BoolValue', 'Color3Value', 'Vector3Value',
   'Shirt', 'Pants', 'ShirtGraphic', 'BodyColors', 'CFrameValue', 'BrickColorValue', 'Attachment', 'Camera', 'Sound', 'Decal', 'Texture',
-  'SpecialMesh', 'BlockMesh', 'CylinderMesh', 'BillboardGui', 'SurfaceGui', 'ClickDetector',
+  'BillboardGui', 'SurfaceGui', 'ClickDetector',
   'BodyColors', 'Shirt', 'Pants', 'ShirtGraphic', 'CharacterMesh',
   'PointLight', 'SpotLight', 'SurfaceLight',
   'ParticleEmitter', 'Beam', 'Trail',
@@ -730,105 +746,6 @@ function kindForShape(shape: string): { kind: ShapeKind; warning?: string } {
   }
 }
 
-/** Polygon budget per local mesh (V3): over-budget -> placeholder+warning. */
-export const MESH_TRIANGLE_BUDGET = 50_000;
-
-/** Aset lokal lewat budget segitiga (termasuk instance GLB). */
-export class MeshOverBudgetError extends Error {
-  readonly triangles: number;
-  constructor(triangles: number) {
-    super(`local mesh ${triangles} triangles > budget ${MESH_TRIANGLE_BUDGET}`);
-    this.name = 'MeshOverBudgetError';
-    this.triangles = triangles;
-  }
-}
-
-/**
- * Cache per URL. Entri penolakan hanya menyimpan jumlah segitiga
- * (ringan): objek berat yang ditolak budget tidak boleh tinggal
- * di cache global selamanya (Dot PR#30 P2).
- */
-type MeshCacheEntry =
-  | { job: Promise<THREE.Object3D> }
-  | { overBudgetTriangles: number };
-const meshCache = new Map<string, MeshCacheEntry>();
-export function clearMeshCache(): void { meshCache.clear(); }
-async function rawLoadMesh(url: string): Promise<THREE.Object3D> {
-  if (/\.glb($|\?)/i.test(url) || /\.gltf($|\?)/i.test(url)) {
-    const gltf = await new GLTFLoader().loadAsync(url);
-    return gltf.scene;
-  }
-  return new OBJLoader().loadAsync(url);
-}
-/** Cache by URL (V3): reused across MeshParts, cloned per instance. */
-export async function loadMeshCached(
-  url: string, loader: (u: string) => Promise<THREE.Object3D> = rawLoadMesh,
-): Promise<THREE.Object3D> {
-  let entry = meshCache.get(url);
-  if (entry && 'overBudgetTriangles' in entry) {
-    throw new MeshOverBudgetError(entry.overBudgetTriangles);
-  }
-  if (!entry) {
-    const job = loader(url);
-    entry = { job };
-    meshCache.set(url, entry);
-    // Failure not cached; identity check supaya penolakan ringan
-    // yang menggantikan entri ini tidak ikut terhapus.
-    job.catch(() => { if (meshCache.get(url) === entry) meshCache.delete(url); });
-  }
-  const obj = await entry.job;
-  const tris = triangleCount(obj);
-  if (tris > MESH_TRIANGLE_BUDGET) {
-    if (meshCache.get(url) === entry) {
-      meshCache.set(url, { overBudgetTriangles: tris });
-    }
-    disposeScene(obj); // lepas geometri/material/instance buffer berat
-    throw new MeshOverBudgetError(tris);
-  }
-  return obj.clone(true);
-}
-const defaultLoadMesh = (url: string) => loadMeshCached(url);
-
-/**
- * Scale/center a loaded mesh to the MeshPart Size, tint if untextured.
- * castShadow comes from the instance (Dot T04 P3: the success path
- * used to force true, ignoring CastShadow=false).
- */
-function fitMeshToSize(
-  obj: THREE.Object3D, size: THREE.Vector3, tint: THREE.Material, castShadow: boolean,
-): void {
-  const box = new THREE.Box3().setFromObject(obj);
-  const dims = box.getSize(new THREE.Vector3());
-  const center = box.getCenter(new THREE.Vector3());
-  const scale = new THREE.Vector3(
-    dims.x > 0 ? size.x / dims.x : 1,
-    dims.y > 0 ? size.y / dims.y : 1,
-    dims.z > 0 ? size.z / dims.z : 1,
-  );
-  const uniform = Math.min(scale.x, scale.y, scale.z);
-  obj.scale.setScalar(uniform > 0 && Number.isFinite(uniform) ? uniform : 1);
-  obj.position.copy(center.multiplyScalar(-obj.scale.x));
-  const tiling = materialTiling(tint);
-  let authoredTint: THREE.Material | undefined;
-  obj.traverse((child) => {
-    if (child instanceof THREE.Mesh) {
-      child.castShadow = castShadow;
-      child.receiveShadow = true;
-      const mat = child.material as THREE.MeshStandardMaterial;
-      if (!mat || !('color' in mat) || (mat.map == null && mat.color?.getHex() === 0xffffff)) {
-        // r187 menyalin userData via JSON, bukan callback shader.
-        if (tiling && !authoredTint) {
-          authoredTint = tint.clone();
-          authoredTint.userData.colorPolicy = tint.userData.colorPolicy;
-          attachMaterialTiling(authoredTint, { ...tiling, studsPerTile: 0 });
-        }
-        child.material = authoredTint ?? tint;
-      }
-    }
-  });
-}
-
-
 /** Median per axis — robust center ignoring stray far-away parts. */
 function medianCenter(positions: THREE.Vector3[]): THREE.Vector3 {
   if (positions.length === 0) return new THREE.Vector3();
@@ -848,8 +765,8 @@ function robustRadius(positions: THREE.Vector3[], center: THREE.Vector3): number
 
 function countDrawCalls(scene: THREE.Scene): number {
   let n = 0;
-  scene.traverse((obj) => {
-    if ((obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) && obj.visible
+  scene.traverseVisible((obj) => {
+    if ((obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments)
       && obj.parent?.name !== '__decalPlanes') n++;
   });
   const decals = scene.userData.decals as DecalPlanes | undefined;
@@ -1238,23 +1155,8 @@ interface AccessoryEntry {
   rig: CharacterRig; id: string; holder: THREE.Object3D; size: THREE.Vector3; handleId: string;
   /** Parent Accessory terakhir (model rig bila terpasang, Workspace/lain bila detach). */
   parentId: string | null; attached: boolean;
-  /** Spec attach authored/runtime; publish mesh + reattach memakainya. */
+  /** Spec attach authored/runtime dipertahankan saat pindah rig. */
   spec: AccessoryHandleSpec;
-  /** Mesh lokal yang settle saat detach; dipasang saat reattach berikutnya. */
-  loadedMesh: THREE.Object3D | null;
-  /** Keadaan dirty terakhir Handle; publish mesh tertunda memakainya. */
-  currentSize: THREE.Vector3;
-  color: [number, number, number] | null; transparency: number;
-  /**
-   * Batalkan race job mesh authored (loop4): teardown (scene
-   * dispose, Accessory/Handle destroy, Handle pindah keluar,
-   * Handle tergantikan) menyelesaikan job yang terlihat `ready`
-   * walau loader tidak pernah settle, meng-account bucket
-   * fallback tepat sekali; hasil terlambat tetap di-dispose dan
-   * tidak pernah dipublish. Pindah Parent Accessory saja TIDAK
-   * membatalkan — mesh mengikuti rig tujuan / tersimpan (loop2).
-   */
-  cancelMeshJob?: (() => void) | undefined;
 }
 /** Accessory runtime yang Handle-nya belum (atau sudah tapi detach) terpasang. */
 interface PendingAccessory {
@@ -1568,38 +1470,6 @@ function trackFaceLoad(
 }
 
 /**
- * Pasang mesh lokal aksesori yang sudah settle ke rig terkini
- * entri, memakai dirty Color/Transparency/Size terakhir persis.
- * Holder kotak lama di-dispose addAccessory rig tujuan.
- */
-function installAccessoryMesh(
-  state: AccessoryEntry, mesh: THREE.Object3D,
-  objectsById: Map<string, THREE.Object3D>,
-): void {
-  if (state.color) mesh.traverse((obj) => {
-    if (!(obj instanceof THREE.Mesh)) return;
-    for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
-      if (mat instanceof THREE.MeshStandardMaterial) {
-        mat.color.setRGB(...state.color!, THREE.SRGBColorSpace);
-      }
-    }
-  });
-  state.holder = state.rig.addAccessory({ ...state.spec, meshObject: mesh,
-    ...(state.color
-      ? { color: new THREE.Color().setRGB(...state.color, THREE.SRGBColorSpace) }
-      : {}),
-    transparency: state.transparency });
-  state.holder.scale.set(
-    state.currentSize.x / Math.max(0.01, state.size.x),
-    state.currentSize.y / Math.max(0.01, state.size.y),
-    state.currentSize.z / Math.max(0.01, state.size.z));
-  state.loadedMesh = null;
-  for (const id of [state.id, state.handleId]) {
-    const dummy = objectsById.get(id);
-    if (dummy) dummy.userData.rigAccessoryMesh = state.holder;
-  }
-}
-/**
  * Accessory Parent pindah (Dot PR65 loop2): holder yang sama
  * di-rebind ke rig tujuan tanpa dispose; detach ke Workspace /
  * non-rig melepas holder dari rig dan menyimpannya persis untuk
@@ -1608,7 +1478,6 @@ function installAccessoryMesh(
  */
 function rebindAccessory(
   assets: SceneAvatarAssets, state: AccessoryEntry, parentId: string | null,
-  objectsById: Map<string, THREE.Object3D>,
 ): void {
   if (parentId === state.parentId) return;
   if (state.attached) state.rig.detachAccessory(state.id);
@@ -1617,7 +1486,6 @@ function rebindAccessory(
   if (rig && !rig.disposed && !rig.group.userData.runtimeNpc) {
     state.rig = rig; state.attached = true;
     rig.attachAccessory(state.id, state.spec.target, state.holder);
-    if (state.loadedMesh) installAccessoryMesh(state, state.loadedMesh, objectsById);
   } else {
     state.attached = false;
   }
@@ -1626,13 +1494,9 @@ function destroyAccessory(
   assets: SceneAvatarAssets, state: AccessoryEntry,
   objectsById: Map<string, THREE.Object3D>,
 ): void {
-  // Teardown membatalkan race mesh (loop4): ready tidak menunggu
-  // loader yang hasilnya pasti dibuang.
-  state.cancelMeshJob?.(); state.cancelMeshJob = undefined;
   if (state.attached) state.rig.removeAccessory(state.id);
   else disposeAccessoryHolder(state.holder);
-  if (state.loadedMesh) disposeAccessoryHolder(state.loadedMesh);
-  state.loadedMesh = null; state.attached = false;
+  state.attached = false;
   assets.accessories.delete(state.id);
   if (assets.handleOwners.get(state.handleId) === state.id) {
     assets.handleOwners.delete(state.handleId);
@@ -1655,9 +1519,10 @@ function removeGenericHandleProxy(
 ): void {
   const obj = objectsById.get(handleId);
   if (!obj || obj.userData.clothingEntry || obj.userData.pendingAccessory) return;
-  severInstancedRef(obj);
+  // Sever melepas material handle; jangan dispose ulang via traversal.
+  if (obj.userData.instancedRef) severInstancedRef(obj);
+  else disposeScene(obj);
   obj.removeFromParent();
-  disposeScene(obj);
   objectsById.delete(handleId);
 }
 /**
@@ -1673,11 +1538,9 @@ function clearAttachedHandle(
   assets: SceneAvatarAssets, state: AccessoryEntry,
   objectsById: Map<string, THREE.Object3D>,
 ): PendingAccessory {
-  state.cancelMeshJob?.(); state.cancelMeshJob = undefined;
   if (state.attached) state.rig.removeAccessory(state.id);
   else disposeAccessoryHolder(state.holder);
-  if (state.loadedMesh) disposeAccessoryHolder(state.loadedMesh);
-  state.loadedMesh = null; state.attached = false;
+  state.attached = false;
   assets.accessories.delete(state.id);
   if (assets.handleOwners.get(state.handleId) === state.id) {
     assets.handleOwners.delete(state.handleId);
@@ -1764,10 +1627,7 @@ function attachPendingAccessory(
     ...(kept?.rotation ? { rotation: kept.rotation.clone() } : {}),
     ...(transparency === undefined ? {} : { transparency }) };
   const state: AccessoryEntry = { rig, id, holder: rig.addAccessory(spec), size,
-    handleId: handle.id, parentId: pending.parentId, attached: true, spec, loadedMesh: null,
-    currentSize: size.clone(),
-    color: handle.props.Color ? [...handle.props.Color] : null,
-    transparency: transparency ?? 0 };
+    handleId: handle.id, parentId: pending.parentId, attached: true, spec };
   assets.pendingAccessories.delete(id);
   assets.accessories.set(id, state);
   assets.handleOwners.set(handle.id, id);
@@ -2067,7 +1927,7 @@ function toggleNpcProxy(obj: THREE.Object3D, hidden: boolean, limb?: THREE.Mesh)
   else delete obj.userData.rigLimbMesh;
   const ref = obj.userData.instancedRef as InstancedRef | undefined;
   if (ref) writeInstanceMatrix(ref, obj);
-  else obj.visible = !hidden && !obj.userData.outsideWorkspace;
+  else obj.visible = !hidden && !obj.userData.outsideWorkspace && !obj.userData.meshRegistryHidden;
 }
 
 /** Proxy part tetap sumber transform Roblox (lampu/collider juga
@@ -2351,7 +2211,7 @@ export function animateSceneCharacters(scene: THREE.Scene, dt: number): boolean 
 }
 
 export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): BuiltScene {
-  const errors = validateBundleSemantics(bundle);
+  const errors = validateBundleSemantics(bundle, { allowAssetFallback: true });
   if (errors.length > 0) {
     throw new Error(`bundle semantic validation failed: ${errors.join('; ')}`);
   }
@@ -2371,11 +2231,29 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   scene.userData.renderReport = report;
   const warn = (code: string, instanceId: string | null, detail: string) =>
     report.warnings.push({ code, instanceId, detail });
-  const count = (inst: BundleInstance, bucket: 'rendered' | 'fallback' | 'nonRendered') => {
+  type Bucket = 'rendered' | 'fallback' | 'nonRendered';
+  const baseMeshBuckets = new Map<string, Bucket>();
+  const meshBuckets = new Map<string, Bucket | null>();
+  const meshShapes = new Map<string, string>();
+  let activeMeshShapes = new Set<string>();
+  const meshWarnings = new Map<string, BundleWarning>();
+  const count = (inst: BundleInstance, bucket: Bucket) => {
     report[bucket]++;
     const entry = (report.byClass[inst.className] ??= { rendered: 0, fallback: 0, nonRendered: 0 });
     entry[bucket]++;
   };
+  const accountMesh = (inst: BundleInstance, bucket: Bucket | null, shape?: string) => {
+    const previous = meshBuckets.has(inst.id) ? meshBuckets.get(inst.id) : baseMeshBuckets.get(inst.id);
+    if (previous !== bucket) {
+      if (previous) { report[previous]--; report.byClass[inst.className]![previous]--; }
+      if (bucket) count(inst, bucket);
+      if (previous && !bucket) report.total--;
+      else if (!previous && bucket && (!authoredIds.has(inst.id) || meshBuckets.get(inst.id) === null)) report.total++;
+      meshBuckets.set(inst.id, bucket);
+    }
+    if (shape) meshShapes.set(inst.id, shape); else meshShapes.delete(inst.id);
+  };
+  const authoredIds = new Set(bundle.instances.map((i) => i.id));
 
   const assetsById = new Map(bundle.assets.map((a) => [a.assetId, a]));
   const objectsById = new Map<string, THREE.Object3D>();
@@ -2595,21 +2473,21 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         }
         objectsById.set(inst.id, dummy);
         if (!canonical && authoredTransparency < 1) {
-          count(inst, 'nonRendered');
+          count(inst, 'nonRendered'); baseMeshBuckets.set(inst.id, 'nonRendered');
           warn('player-custom-part', inst.id,
             'HumanoidRootPart StarterCharacter terlihat tidak digambar di rig player prosedural');
         } else if (canonical && !rig.partNames().includes(canonical)) {
           // Anggota rig lain tidak diwakili rig player ini.
-          count(inst, 'nonRendered');
+          count(inst, 'nonRendered'); baseMeshBuckets.set(inst.id, 'nonRendered');
           warn('player-custom-part', inst.id,
             `Anggota ${canonical} bukan bagian rig ${rig.rigType} player; tidak digambar`);
         } else {
-          count(inst, 'rendered');
+          count(inst, 'rendered'); baseMeshBuckets.set(inst.id, 'rendered');
         }
       }
       for (const inst of character.customParts) {
         avatarHandled.add(inst.id);
-        count(inst, 'nonRendered');
+        count(inst, 'nonRendered'); baseMeshBuckets.set(inst.id, 'nonRendered');
         warn('player-custom-part', inst.id,
           'Part kustom StarterCharacter tidak digambar di rig player prosedural');
       }
@@ -2712,13 +2590,12 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       }));
     }
     for (const accessory of character.accessories) {
-      const { inst, handle, attachments } = accessory;
+      const { inst, handle } = accessory;
       avatarHandled.add(inst.id); avatarHandled.add(handle.id);
       const spec = accessorySpec(character, accessory);
       const material = materialForInstance(handle).material;
       const state: AccessoryEntry = { rig, id: inst.id, holder: rig.addAccessory({ ...spec, material }), size: spec.size, handleId: handle.id,
-        parentId: character.modelId, attached: true, spec, loadedMesh: null,
-        currentSize: spec.size.clone(), color: null, transparency: spec.transparency ?? 0 };
+        parentId: character.modelId, attached: true, spec };
       avatarAssets.accessories.set(inst.id, state);
       avatarAssets.handleOwners.set(handle.id, inst.id);
       avatarAssets.handleParents.set(handle.id, inst.id);
@@ -2726,78 +2603,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         const dummy = new THREE.Object3D(); dummy.userData.clothingEntry = state;
         dummy.userData.rigAccessoryMesh = state.holder; objectsById.set(id, dummy);
       }
-      const account = (fallback: boolean) => { count(inst, fallback ? 'fallback' : 'rendered'); count(handle, fallback ? 'fallback' : 'rendered'); };
-      if (attachments.some((i) => i.className === 'SpecialMesh')) {
-        warn('accessory-specialmesh-placeholder', handle.id, 'SpecialMesh aksesori memakai kotak Handle'); account(true);
-      } else if (handle.className === 'MeshPart') {
-        const asset = assetsById.get(getString(handle, 'MeshId') ?? '');
-        const url = asset && avatarUrls.get(asset.assetId);
-        if (!asset || !url) { warn('accessory-placeholder', handle.id, 'Mesh lokal tidak tersedia; tidak mengambil aset cloud'); account(true); }
-        else {
-          // Race pembatalan mesh aksesori (Dot PR65 loop4, P3):
-          // job ini ikut `ready`, tapi teardown — scene dispose,
-          // Accessory/Handle destroy, Handle pindah keluar atau
-          // tergantikan — menyelesaikannya sekarang walau loader
-          // tidak pernah settle, dengan bucket fallback ter-account
-          // tepat sekali supaya total report lengkap saat `ready`
-          // resolve. Hasil terlambat loader tetap di-dispose di
-          // handler bawah dan tidak di-account / dipublish lagi.
-          // Pindah Parent Accessory saja tidak membatalkan (loop2).
-          let accounted = false;
-          const accountOnce = (fallback: boolean) => {
-            if (accounted) return;
-            accounted = true; account(fallback);
-          };
-          let cancelled = false;
-          let cancel!: () => void;
-          const cancelledJob = new Promise<void>((resolve) => { cancel = resolve; });
-          state.cancelMeshJob = () => {
-            if (cancelled) return;
-            cancelled = true;
-            accountOnce(true);
-            cancel();
-          };
-          const loadJob = Promise.resolve().then(() => (options.loadMeshObject ?? defaultLoadMesh)(url, asset)).then((mesh) => {
-            // Publish mengikuti kepemilikan TERKINI (Dot PR65 loop2):
-            // pindah A->B selama load memasang mesh di B; detach ke
-            // Workspace menyimpan mesh untuk reattach; destroy/scene
-            // dispose membuangnya. Rig authored lama tidak dipakai lagi.
-            // Handle yang sendiri pindah keluar/tergantikan (loop4)
-            // menginvalidasi publish ini persis sama.
-            if (cancelled || avatarAssets.accessories.get(inst.id) !== state
-              || avatarAssets.handleOwners.get(handle.id) !== inst.id
-              || state.rig.disposed || scene.userData.roplayDisposed) {
-              disposeScene(mesh); accountOnce(true); return;
-            }
-            const tris = triangleCount(mesh);
-            if (tris > MESH_TRIANGLE_BUDGET) { disposeScene(mesh); throw new Error('Budget segitiga terlampaui'); }
-            // Publish memakai keadaan dirty TERAKHIR selama mesh
-            // dimuat, bukan spec authored (Dot PR65): Color,
-            // Transparency, dan skala dari Size terakhir.
-            const tint = materialForInstance(handle).material;
-            if (state.color) tint.color.setRGB(...state.color, THREE.SRGBColorSpace);
-            fitMeshToSize(mesh, spec.size, tint, true);
-            report.localMeshesLoaded++; report.localMeshTriangles += tris;
-            if (state.attached) {
-              installAccessoryMesh(state, mesh, objectsById);
-              accountOnce(false);
-            } else {
-              // Belum tampil saat settle: bucket authored fallback,
-              // mesh disimpan entri dan dipasang saat reattach.
-              state.loadedMesh = mesh;
-              accountOnce(true);
-            }
-          }).catch(() => {
-            // Penolakan terlambat sesudah teardown sudah
-            // ter-account fallback saat pembatalan; jangan warn /
-            // account kedua kali.
-            if (cancelled) { accountOnce(true); return; }
-            warn('accessory-load-failed', handle.id, 'Mesh aksesori lokal gagal dimuat; memakai kotak');
-            accountOnce(true);
-          });
-          meshJobs.push(Promise.race([loadJob, cancelledJob]));
-        }
-      } else account(false);
+      for (const node of [inst, handle]) { count(node, 'rendered'); baseMeshBuckets.set(node.id, 'rendered'); }
     }
   }
 
@@ -2835,10 +2641,6 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     expandBounds(size, matrix);
   };
 
-  const placeMesh = (inst: BundleInstance, mesh: THREE.Object3D, size: THREE.Vector3) => {
-    placeObject(inst, mesh, size);
-    scene.add(mesh);
-  };
 
   /**
    * Queue a part into an InstancedMesh group. The handle Mesh (not
@@ -3074,7 +2876,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
         }
         placeObject(inst, dummy, size);
       }
-      count(inst, 'rendered');
+      count(inst, 'rendered'); baseMeshBuckets.set(inst.id, 'rendered');
       continue;
     }
     if (inst.className === 'Terrain') {
@@ -3100,117 +2902,14 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       if (!report.materialsUsed.includes(materialName)) report.materialsUsed.push(materialName);
 
       if (inst.className === 'MeshPart') {
-        const meshId = getString(inst, 'MeshId');
-        const asset = meshId ? assetsById.get(meshId) : undefined;
-        if (asset && !asset.placeholder && asset.localPath) {
-          // Counted ONLY when the loader settles: rendered +
-          // MeshPart(local) on success, fallback + placeholder on
-          // failure. Until `ready` resolves this instance is in no
-          // bucket yet — the report must never claim a local mesh
-          // that has not actually loaded.
-          const holder = new THREE.Group();
-          placeMesh(inst, holder, size);
-          const url = options.resolveAssetUrl ? options.resolveAssetUrl(asset.localPath) : asset.localPath;
-          const load = options.loadMeshObject ?? defaultLoadMesh;
-          // Publish tertunda memakai dirty terakhir (Dot PR65):
-          // Color/Transparency yang datang saat holder masih
-          // kosong dicatat applyDirtyToScene di userData holder;
-          // skala holder sudah membawa Size terakhir.
-          const publishLatest = () => {
-            const dirtyColor = holder.userData.dirtyColor as
-              [number, number, number] | undefined;
-            if (dirtyColor) applyRuntimeColor(material, dirtyColor);
-            if (holder.userData.dirtyOpacity) {
-              material.opacity = materialOpacity(
-                (holder.userData.transparency as number | undefined) ?? 0,
-                materialColorPolicy(material)?.opacityFactor ?? 1,
-                (holder.userData.localTransparencyModifier as number | undefined) ?? 0);
-              material.transparent = material.opacity < 1;
-              material.depthWrite = material.opacity >= 1;
-              material.needsUpdate = true;
-            }
-          };
-          const holderGone = () => scene.userData.roplayDisposed
-            || !holder.parent || objectsById.get(inst.id) !== holder;
-          meshJobs.push(
-            load(url, asset)
-              .then((obj) => {
-                if (holderGone()) {
-                  disposeScene(obj); material.dispose();
-                  count(inst, 'fallback');
-                  return;
-                }
-                const tris = triangleCount(obj);
-                if (tris > MESH_TRIANGLE_BUDGET) {
-                  warn('mesh-over-budget', inst.id,
-                    `local mesh '${asset.localPath}' ${tris} triangles > budget ${MESH_TRIANGLE_BUDGET}; colored box placeholder shown`);
-                  disposeScene(obj); // objek ditolak tidak ditahan
-                  publishLatest();
-                  const box = new THREE.Mesh(new THREE.BoxGeometry(size.x, size.y, size.z), material);
-                  box.userData.shadowCasterClass = shadowCasterClass(
-                    getBoolean(inst, 'CastShadow') ?? true, material.opacity, size.length());
-                  box.castShadow = shadowCasterAllowed(
-                    box.userData.shadowCasterClass, options.qualityTier ?? 'standard');
-                  box.receiveShadow = true;
-                  holder.add(box);
-                  count(inst, 'fallback');
-                  if (!report.shapesUsed.includes('MeshPart(placeholder)')) report.shapesUsed.push('MeshPart(placeholder)');
-                  report.drawCallsApprox = countDrawCalls(scene);
-                  return;
-                }
-                report.localMeshTriangles += tris;
-                publishLatest();
-                const meshCaster = shadowCasterClass(
-                  getBoolean(inst, 'CastShadow') ?? true, material.opacity, size.length());
-                fitMeshToSize(obj, size, material, shadowCasterAllowed(
-                  meshCaster, options.qualityTier ?? 'standard'));
-                obj.traverse((child) => {
-                  child.userData.shadowCasterClass = meshCaster;
-                });
-                holder.add(obj);
-                count(inst, 'rendered');
-                if (!report.shapesUsed.includes('MeshPart(local)')) report.shapesUsed.push('MeshPart(local)');
-                report.localMeshesLoaded++;
-                report.drawCallsApprox = countDrawCalls(scene);
-              })
-              .catch((err: unknown) => {
-                if (holderGone()) {
-                  material.dispose();
-                  count(inst, 'fallback');
-                  return;
-                }
-                // Penolakan budget dari cache (loadMeshCached)
-                // adalah mesh-over-budget, bukan kegagalan load.
-                if (err instanceof MeshOverBudgetError) {
-                  warn('mesh-over-budget', inst.id,
-                    `local mesh '${asset.localPath}' ${err.triangles} triangles > budget ${MESH_TRIANGLE_BUDGET}; colored box placeholder shown`);
-                } else {
-                  warn('mesh-load-failed', inst.id,
-                    `local mesh '${asset.localPath}' failed to load (${err instanceof Error ? err.message : String(err)}); colored box placeholder shown`);
-                }
-                publishLatest();
-                const box = new THREE.Mesh(new THREE.BoxGeometry(size.x, size.y, size.z), material);
-                box.userData.shadowCasterClass = shadowCasterClass(
-                  getBoolean(inst, 'CastShadow') ?? true, material.opacity, size.length());
-                box.castShadow = shadowCasterAllowed(
-                  box.userData.shadowCasterClass, options.qualityTier ?? 'standard');
-                box.receiveShadow = true;
-                holder.add(box);
-                count(inst, 'fallback');
-                if (!report.shapesUsed.includes('MeshPart(placeholder)')) report.shapesUsed.push('MeshPart(placeholder)');
-                report.drawCallsApprox = countDrawCalls(scene);
-              }),
-          );
-          continue;
-        }
-        warn('mesh-placeholder', inst.id,
-          `MeshPart '${inst.name}' has no local mesh asset (${meshId ?? 'no MeshId'}); colored box placeholder shown`);
-        placeInstanced(inst, 'Block', size, material);
-        count(inst, 'fallback');
-        if (!report.shapesUsed.includes('MeshPart(placeholder)')) report.shapesUsed.push('MeshPart(placeholder)');
+        // Handle transformasi untuk dirty/Decal/Studio; visual milik registry.
+        material.dispose();
+        const holder = new THREE.Group();
+        holder.userData.meshRegistryPart = true;
+        placeObject(inst, holder, size);
+        scene.add(holder);
         continue;
       }
-
       const shape = FALLBACK_BOX_CLASSES.has(inst.className) ? 'FallbackBox' : shapeForInstance(inst);
       const { kind, warning } = FALLBACK_BOX_CLASSES.has(inst.className)
         ? { kind: 'FallbackBox' as ShapeKind, warning: undefined }
@@ -3224,13 +2923,15 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
       }
       if (!report.shapesUsed.includes(kind)) report.shapesUsed.push(kind);
       placeInstanced(inst, kind, size, material);
-      count(inst, kind === 'FallbackBox' ? 'fallback' : 'rendered');
+      const bucket = kind === 'FallbackBox' ? 'fallback' : 'rendered';
+      count(inst, bucket);
+      baseMeshBuckets.set(inst.id, bucket);
       continue;
     }
 
     // Efek (ADR-0049) dihitung registry Effects sesudah objects
     // lengkap (jangkar/attachment harus ter-resolve dulu).
-    if (EFFECT_CLASSES.has(inst.className)) continue;
+    if (EFFECT_CLASSES.has(inst.className) || DATA_MESH_CLASSES.has(inst.className)) continue;
     // Everything else: counted, never silent.
     count(inst, 'nonRendered');
     if (CUT_LIST_NON_RENDERED.has(inst.className)) {
@@ -3647,7 +3348,66 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     count(inst, result.bucket);
     if (result.warning) warn(result.warning.code, id, result.warning.message);
   }
-  report.drawCallsApprox = countDrawCalls(scene);
+  const meshes = new LocalMeshes(bundle, buildTier, {
+    scene, partClasses: MESH_CLASSES,
+    target: (id) => {
+      const obj = objectsById.get(id);
+      const state = obj?.userData.clothingEntry as AccessoryEntry | undefined;
+      if (state?.holder && state.handleId === id) {
+        return { anchor: state.holder, supported: true, accessoryId: state.id, detached: !state.attached,
+          template: state.rig.group === playerGroup && state.attached };
+      }
+      const pending = !obj && avatarAssets.handleOwners.has(id);
+      const supported = (!avatarHandled.has(id) || avatarAssets.handleParents.has(id)) && !characters.has(id)
+        && !obj?.userData.avatarRig && !obj?.userData.runtimeNpcProxy;
+      return { anchor: obj ?? null, supported, pending };
+    },
+    hideBase: (id, hide) => {
+      const obj = objectsById.get(id);
+      if (!obj || obj.userData.avatarRig || obj.userData.runtimeNpcProxy) return;
+      const holder = obj.userData.rigAccessoryMesh as THREE.Object3D | undefined;
+      if (holder) {
+        for (const child of holder.children) if (!child.name.startsWith('__mesh:')) child.visible = !hide;
+      } else if (!obj.userData.meshRegistryPart) {
+        if (!!obj.userData.meshRegistryHidden === hide) return;
+        obj.userData.meshRegistryHidden = hide;
+        const ref = obj.userData.instancedRef as InstancedRef | undefined;
+        if (ref) writeInstanceMatrix(ref, obj);
+        else obj.visible = !hide && !obj.userData.outsideWorkspace;
+      }
+    },
+    removeBase: (id) => {
+      const obj = objectsById.get(id);
+      if (!obj || obj.userData.clothingEntry || obj.userData.avatarRig || obj.userData.runtimeNpcProxy) return;
+      removeGenericHandleProxy(objectsById, id);
+    },
+    account: accountMesh,
+    restoreAccount: (inst) => accountMesh(inst, baseMeshBuckets.get(inst.id) ?? 'rendered'),
+    warning: (id, code) => {
+      const previous = meshWarnings.get(id);
+      if (previous?.code === code) return;
+      if (previous) { report.warnings.splice(report.warnings.indexOf(previous), 1); meshWarnings.delete(id); }
+      if (code) {
+        const warning = { code, instanceId: id, detail: MESH_WARNING_DETAILS[code] ?? code };
+        meshWarnings.set(id, warning); report.warnings.push(warning);
+      }
+    },
+    changed: () => {
+      const stats = meshes.stats();
+      report.localMeshesLoaded = stats.localMeshesLoaded;
+      report.localMeshTriangles = stats.localMeshTriangles;
+      const next = new Set(meshShapes.values());
+      report.shapesUsed = report.shapesUsed.filter((s) => !activeMeshShapes.has(s) || next.has(s));
+      for (const shape of next) if (!report.shapesUsed.includes(shape)) report.shapesUsed.push(shape);
+      activeMeshShapes = next;
+      report.drawCallsApprox = countDrawCalls(scene);
+    },
+    ...(options.resolveAssetUrl ? { resolve: options.resolveAssetUrl } : {}),
+    ...(options.loadMeshObject ? { loadMesh: options.loadMeshObject } : {}),
+    loadImage: options.loadDecalImage ?? loadDecalImage,
+  });
+  scene.userData.localMeshes = meshes;
+  meshes.sync();
   const initialReady = Promise.all(meshJobs);
 
   return {
@@ -3660,7 +3420,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     // job pengganti pakaian yang sudah berjalan; job yang dimulai
     // sesudah akses ini tidak ikut menunggu.
     get ready(): Promise<void> {
-      const jobs = [...avatarAssets.pendingJobs];
+      const jobs = [...avatarAssets.pendingJobs, ...meshes.jobs];
       return Promise.all([initialReady, ...jobs]).then(() => {
         if (!scene.userData.roplayDisposed) report.drawCallsApprox = countDrawCalls(scene);
       });
@@ -3679,6 +3439,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
 export function disposeScene(root: THREE.Object3D): void {
   if (root.userData.roplayDisposed) return;
   root.userData.roplayDisposed = true;
+  (root.userData.localMeshes as LocalMeshes | undefined)?.dispose();
   const localLights = root.userData.localLightRegistry as LocalLightRegistry | undefined;
   if (localLights) {
     for (const state of localLights.lights.values()) detachLocalLight(state);
@@ -3700,13 +3461,7 @@ export function disposeScene(root: THREE.Object3D): void {
   // Holder aksesori detach + mesh simpanan tidak terjangkau
   // traversal scene; yang terpasang dilepas rig.dispose di bawah.
   for (const state of avatarAssets?.accessories.values() ?? []) {
-    // Teardown membatalkan race mesh aksesori (loop4): `ready`
-    // resolve tanpa menunggu loader, bucket fallback ter-account
-    // tepat sekali, hasil terlambat di-dispose handler load-nya.
-    state.cancelMeshJob?.(); state.cancelMeshJob = undefined;
     if (!state.attached) disposeAccessoryHolder(state.holder);
-    if (state.loadedMesh) disposeAccessoryHolder(state.loadedMesh);
-    state.loadedMesh = null;
   }
   // Wajah player milik entri wajah (rig meminjam), sama seperti
   // pakaian: batalkan load, kumpulkan tekstur untuk dilepas
@@ -3740,6 +3495,7 @@ export function disposeScene(root: THREE.Object3D): void {
   const materials = new Set<THREE.Material>();
   const textures = new Set<THREE.Texture>();
   root.traverse((obj) => {
+    if (obj.userData.meshRegistryOwned) return;
     if (obj instanceof THREE.DirectionalLight) obj.dispose();
     if (obj instanceof THREE.InstancedMesh) obj.dispose(); // instance buffers
     if (obj instanceof THREE.Points) {
@@ -3793,7 +3549,7 @@ export function applyShadowTier(scene: THREE.Scene, tier: QualityTier): void {
   scene.userData.qualityTier = tier;
   scene.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
-    if (obj.userData.transparentMerged || obj.userData.contactShadow) return;
+    if (obj.userData.transparentMerged || obj.userData.contactShadow || obj.userData.meshRegistryOwned) return;
     if (obj.parent?.name === '__sky' || obj.parent?.name === '__decalPlanes'
       || obj.parent?.name === '__effects'
       || obj.parent?.name === '__worldGui' || obj.name.startsWith('__studio_')) return;
@@ -3820,6 +3576,7 @@ export function applyShadowTier(scene: THREE.Scene, tier: QualityTier): void {
   });
   syncLocalLightShadows(scene);
   (scene.userData.effects as Effects | undefined)?.setTier(tier);
+  (scene.userData.localMeshes as LocalMeshes | undefined)?.setTier(tier);
 }
 
 /**
@@ -3997,7 +3754,7 @@ export function sortTransparentInstances(
 
 /** Write a handle's transform into its instance slot / merged entry. */
 function writeInstanceMatrix(ref: InstancedRef, handle: THREE.Object3D): void {
-  if (handle.userData.outsideWorkspace || handle.userData.runtimeNpcProxy) {
+  if (handle.userData.outsideWorkspace || handle.userData.runtimeNpcProxy || handle.userData.meshRegistryHidden) {
     // Parent keluar Workspace (loop2 P2): gerak CFrame /
     // distance-culling tidak boleh menghidupkan slot part
     // yang visualnya sudah keluar Workspace.
@@ -4153,9 +3910,13 @@ function promoteInstanced(
   }
   // Ancestry visual ikut pindah (loop2 P2): promosi saat part
   // di luar Workspace tidak boleh menampilkannya lagi.
+  if (handle.userData.meshRegistryHidden) {
+    mesh.userData.meshRegistryHidden = true;
+    mesh.visible = false;
+  }
   if (handle.userData.outsideWorkspace !== undefined) {
     mesh.userData.outsideWorkspace = handle.userData.outsideWorkspace;
-    mesh.visible = !handle.userData.outsideWorkspace;
+    mesh.visible = !handle.userData.outsideWorkspace && !handle.userData.meshRegistryHidden;
   }
   if (handle.userData.runtimeNpcProxy) {
     mesh.userData.runtimeNpcProxy = true;
@@ -4930,7 +4691,7 @@ export function applyDirtyToScene(
         const state = assets.accessories.get(entry.id);
         if (state) {
           if (entry.destroyed) destroyAccessory(assets, state, objectsById);
-          else if (parentChanged) rebindAccessory(assets, state, entry.parentId, objectsById);
+          else if (parentChanged) rebindAccessory(assets, state, entry.parentId);
           applied++; continue;
         }
         const existing = assets.pendingAccessories.get(entry.id);
@@ -5041,18 +4802,12 @@ export function applyDirtyToScene(
           if (accessory) {
             const changed = (key: string) => !entry.changed || entry.changed.includes(key);
             const { Size, Color, Transparency } = entry.props;
-            // Catat keadaan terakhir untuk publish mesh tertunda.
             if (Size && changed('Size')) {
-              accessory.currentSize.set(Size[0], Size[1], Size[2]);
               accessory.holder.scale.set(
                 Size[0] / Math.max(0.01, accessory.size.x), Size[1] / Math.max(0.01, accessory.size.y), Size[2] / Math.max(0.01, accessory.size.z));
             }
-            if (Color && changed('Color')) accessory.color = [...Color];
-            if (Transparency !== undefined && changed('Transparency')) {
-              accessory.transparency = Transparency;
-            }
             accessory.holder.traverse((obj) => {
-              if (!(obj instanceof THREE.Mesh)) return;
+              if (!(obj instanceof THREE.Mesh) || obj.userData.meshRegistryOwned) return;
               for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
                 if (Color && changed('Color') && mat instanceof THREE.MeshStandardMaterial) mat.color.setRGB(...Color, THREE.SRGBColorSpace);
                 if (Transparency !== undefined && changed('Transparency')) {
@@ -5118,7 +4873,7 @@ export function applyDirtyToScene(
       // Attachment/lampu/efek hanya punya state registry, tidak
       // punya mesh generik (efek diterapkan registry di akhir batch).
       if (entry.className === 'Attachment' || localLightKind(entry.className)
-        || EFFECT_CLASSES.has(entry.className)) {
+        || EFFECT_CLASSES.has(entry.className) || DATA_MESH_CLASSES.has(entry.className)) {
         applied++;
         continue;
       }
@@ -5165,10 +4920,11 @@ export function applyDirtyToScene(
         const runtimeShape = entry.className === 'WedgePart' ? 'Wedge'
           : entry.className === 'CornerWedgePart' ? 'CornerWedge'
           : entry.className === 'TrussPart' ? 'Truss' : 'Block';
-        const mesh = new THREE.Mesh(
+        const mesh = entry.className === 'MeshPart' ? new THREE.Group() : new THREE.Mesh(
           geometryForShape(runtimeShape, new THREE.Vector3(size[0], size[1], size[2])).geometry,
           new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0 }),
         );
+        if (entry.className === 'MeshPart') mesh.userData.meshRegistryPart = true;
         mesh.userData.shadowCasterClass = shadowCasterClass(
           true, 1, Math.hypot(size[0], size[1], size[2]));
         mesh.castShadow = shadowCasterAllowed(
@@ -5193,7 +4949,7 @@ export function applyDirtyToScene(
         // visibilitasnya milik rig, bukan proxy generik ini.
         obj.userData.outsideWorkspace = !entry.inWorkspace;
         if (!obj.userData.avatarRig && !obj.userData.rigLimbName) {
-          obj.visible = entry.inWorkspace && !obj.userData.runtimeNpcProxy;
+          obj.visible = entry.inWorkspace && !obj.userData.runtimeNpcProxy && !obj.userData.meshRegistryHidden;
         }
         const parentRef = obj.userData.instancedRef as
           InstancedRef | undefined;
@@ -5221,9 +4977,9 @@ export function applyDirtyToScene(
       ) {
         obj.userData.localTransparencyModifier = LocalTransparencyModifier;
       }
-      // MeshPart lokal yang masih dimuat: holder-nya grup kosong,
-      // jadi Color/opacity dirty dicatat untuk publish tertunda
-      // (Dot PR65), bukan hilang di traverse tanpa mesh.
+      // Warna/opacity dirty terakhir dicatat: sinkronisasi
+      // penampilan rig NPC runtime membacanya dari proxy anggota
+      // (kotak generik tersembunyi saat rig mewakili anggota).
       if (Color !== undefined && applies('Color')) {
         obj.userData.dirtyColor = [...Color];
       }
@@ -5818,7 +5574,7 @@ export function applyDirtyToScene(
           }
         } else {
           obj.traverse((child) => {
-            if (!(child instanceof THREE.Mesh)) return;
+            if (!(child instanceof THREE.Mesh) || child.userData.meshRegistryOwned) return;
             const mat = child.material as THREE.MeshStandardMaterial;
             if (!mat || !('color' in mat)) return;
             if (Color && applies('Color')) {
@@ -5853,5 +5609,6 @@ export function applyDirtyToScene(
     decals?.syncValidity();
     // Efek sesudah transform part final batch ini (ADR-0049).
     (scene.userData.effects as Effects | undefined)?.applyDirty(entries);
+    (scene.userData.localMeshes as LocalMeshes | undefined)?.applyDirty(entries);
     return applied;
   }

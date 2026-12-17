@@ -61,6 +61,11 @@ local CLASS_PARENT = {
 	BasePart = "Instance",
 	Part = "BasePart",
 	MeshPart = "BasePart",
+	DataModelMesh = "Instance",
+	BevelMesh = "DataModelMesh",
+	SpecialMesh = "DataModelMesh",
+	BlockMesh = "BevelMesh",
+	CylinderMesh = "BevelMesh",
 	WedgePart = "BasePart",
 	CornerWedgePart = "BasePart",
 	TrussPart = "BasePart",
@@ -195,6 +200,7 @@ end
 local CREATABLE = {}
 for _, name in {
 	"Part", "WedgePart", "CornerWedgePart", "TrussPart", "SpawnLocation",
+	"MeshPart", "SpecialMesh", "BlockMesh", "CylinderMesh",
 	"Seat", "Model", "Folder", "Configuration", "Tool", "Humanoid",
 	"Camera", "Attachment", "Decal", "Texture",
 	"Shirt", "Pants", "ShirtGraphic", "BodyColors", "Accessory", "Script", "LocalScript",
@@ -256,6 +262,10 @@ local ENUM_SUBSET = {
 		Foil = 1072, CorrodedMetal = 1040, Granite = 832, Slate = 800,
 		Sand = 1296, Fabric = 1312, Ice = 1536, ForceField = 1584 },
 	PartType = { Ball = 0, Block = 1, Cylinder = 2, Wedge = 3, CornerWedge = 4 },
+	MeshType = { Head = 0, Torso = 1, Wedge = 2, Sphere = 3, Cylinder = 4, FileMesh = 5,
+		Brick = 6, Prism = 7, Pyramid = 8, ParallelRamp = 9, RightAngleRamp = 10, CornerWedge = 11 },
+	CollisionFidelity = { Default = 0, Hull = 1, Box = 2, PreciseConvexDecomposition = 3, Tunable = 4 },
+	RenderFidelity = { Automatic = 0, Precise = 1, Performance = 2 },
 	KeyCode = { A = 97, B = 98, C = 99, D = 100, E = 101, F = 102,
 		G = 103, H = 104, I = 105, J = 106, K = 107, L = 108, M = 109,
 		N = 110, O = 111, P = 112, Q = 113, R = 114, S = 115, T = 116,
@@ -954,10 +964,22 @@ local PROPERTY_SCHEMA = {
 		Shape = P("Enum", TV("Enum", { enum = "PartType", name = "Block" })),
 	},
 	MeshPart = {
+		Size = P("Vector3", TV("Vector3", { 4, 1.2, 2 })),
 		MeshId = P("string", ""),
-		TextureId = P("string", ""),
+		TextureID = P("string", ""),
+		DoubleSided = P("boolean", false),
 		CollisionFidelity = P("Enum", TV("Enum", { enum = "CollisionFidelity", name = "Default" })),
 		RenderFidelity = P("Enum", TV("Enum", { enum = "RenderFidelity", name = "Automatic" })),
+	},
+	DataModelMesh = {
+		Scale = P("Vector3", TV("Vector3", { 1, 1, 1 })),
+		Offset = P("Vector3", TV("Vector3", { 0, 0, 0 })),
+		VertexColor = P("Vector3", TV("Vector3", { 1, 1, 1 })),
+	},
+	BevelMesh = { Bevel = P("number", 0), Bulge = P("number", 0) },
+	SpecialMesh = {
+		MeshId = P("string", ""), TextureId = P("string", ""),
+		MeshType = P("Enum", TV("Enum", { enum = "MeshType", name = "Head" })),
 	},
 	SpawnLocation = {
 		Size = P("Vector3", TV("Vector3", { 6, 1, 6 })),
@@ -1931,6 +1953,10 @@ local runLocalScriptsIn -- forward T09, diisi runner script
 local DIRTY_KEYS = {
 	CFrame = true, Position = true, Size = true, Color = true,
 	Transparency = true, LocalTransparencyModifier = true,
+	Material = true, CastShadow = true,
+	MeshId = true, TextureID = true, TextureId = true, DoubleSided = true,
+	CollisionFidelity = true, RenderFidelity = true, MeshType = true,
+	Scale = true, Offset = true, VertexColor = true, Bevel = true, Bulge = true,
 	-- CanQuery ikut dirty (Dot PR76 P2): toggle CanQuery saja
 	-- tanpa CFrame harus sampai ke bridge, kalau tidak grid
 	-- occlusion label + kamera memakai nilai basi selamanya
@@ -1995,6 +2021,7 @@ local function markDirty(record, key)
 		-- lolos: GUI + prompt (T10) semua tulis masuk dirty supaya
 		-- host me-refresh snapshot DOM/prompt (Enabled/teks/hold).
 	elseif isAClass(record.className, "BasePart")
+		or isAClass(record.className, "DataModelMesh")
 		or record.className == "Humanoid"
 		or record.className == "Attachment"
 		or record.className == "PointLight" or record.className == "SpotLight"
@@ -2180,6 +2207,18 @@ local function setPropertyValue(record, key, value)
 			`{record.className}.{key}`,
 			"property di luar kontrak Tier 1 (API-CONTRACT)"
 		)
+	end
+	if isAClass(record.className, "DataModelMesh") then
+		if key == "Scale" or key == "Offset" or key == "VertexColor" then
+			local v = typedData[value]
+			for _, n in { v.x, v.y, v.z } do
+				if n ~= n or math.abs(n) == math.huge then
+					error(`{record.className}.{key}: Vector3 harus finite`, 3)
+				end
+			end
+		elseif (key == "Bevel" or key == "Bulge") and (value ~= value or math.abs(value) == math.huge) then
+			error(`{record.className}.{key}: angka harus finite`, 3)
+		end
 	end
 	-- Nilai lampu/efek non-finite tidak boleh merusak satu flush
 	-- JSON (dirty maupun replikasi). Nilai finite dibatasi renderer.
@@ -5010,6 +5049,10 @@ for _, instance in BUNDLE.instances do
 			record.properties[key] = decodeTyped(value)
 		end
 	end
+	if instance.className == "MeshPart" then
+		if record.properties.TextureID == nil then record.properties.TextureID = record.properties.TextureId end
+		record.properties.TextureId = nil
+	end
 	if instance.className == "BodyColors" then
 		-- Kanonisasi alias authored (Dot PR75 P2): Color3 yang
 		-- ada menang (kanonis exporter/renderer), BrickColor
@@ -6353,6 +6396,32 @@ local function drainDirtyJson()
 				props.CanCollide = getPropertyValue(record, "CanCollide")
 				props.CanTouch = getPropertyValue(record, "CanTouch")
 				props.CanQuery = getPropertyValue(record, "CanQuery")
+				props.CastShadow = getPropertyValue(record, "CastShadow")
+				props.Material = typedData[getPropertyValue(record, "Material")].name
+				if record.className == "MeshPart" then
+					props.Mesh = {
+						MeshId = getPropertyValue(record, "MeshId"),
+						TextureID = getPropertyValue(record, "TextureID"),
+						DoubleSided = getPropertyValue(record, "DoubleSided"),
+						CollisionFidelity = typedData[getPropertyValue(record, "CollisionFidelity")].name,
+						RenderFidelity = typedData[getPropertyValue(record, "RenderFidelity")].name,
+					}
+				end
+			elseif isAClass(record.className, "DataModelMesh") then
+				local mesh = {}
+				for _, key in { "Scale", "Offset", "VertexColor" } do
+					local v = typedData[getPropertyValue(record, key)]
+					mesh[key] = jsonArray({ v.x, v.y, v.z })
+				end
+				if record.className == "SpecialMesh" then
+					mesh.MeshType = typedData[getPropertyValue(record, "MeshType")].name
+					mesh.MeshId = getPropertyValue(record, "MeshId")
+					mesh.TextureId = getPropertyValue(record, "TextureId")
+				elseif isAClass(record.className, "BevelMesh") then
+					mesh.Bevel = getPropertyValue(record, "Bevel")
+					mesh.Bulge = getPropertyValue(record, "Bulge")
+				end
+				props.Mesh = mesh
 			elseif record.className == "Humanoid" then
 				props.WalkSpeed = getPropertyValue(record, "WalkSpeed")
 				props.JumpHeight = getPropertyValue(record, "JumpHeight")

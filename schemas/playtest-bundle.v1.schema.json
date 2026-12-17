@@ -60,7 +60,7 @@
                     ]
                 },
                 "localPath": {
-                    "description": "Path relative to the bundle/assets-local folder. Required non-empty when placeholder is false; must be absent when placeholder is true.",
+                    "description": "Local relative or same-origin root-relative path (ASCII letters, digits, underscore, dot, slash, hyphen); no scheme, // prefix, .. segment, backslash, escaping, query or fragment. Mesh kind requires .obj, .gltf or .glb. Required when placeholder is false; absent when true.",
                     "minLength": 1,
                     "type": "string"
                 },

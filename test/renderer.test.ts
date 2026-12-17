@@ -450,7 +450,7 @@ describe('buildScene counting + warnings (fixture)', () => {
     await built.ready;
     let box: THREE.Mesh | undefined;
     built.scene.traverse((o) => {
-      if (o.name === 'StarMesh') o.traverse((c) => { if (c instanceof THREE.Mesh) box = c; });
+      if (o.name === `__mesh:${star.id}`) o.traverse((c) => { if (c instanceof THREE.Mesh) box = c; });
     });
     expect(box).toBeDefined();
     expect(box!.castShadow).toBe(false);
@@ -475,7 +475,7 @@ describe('buildScene counting + warnings (fixture)', () => {
     expect(built.report.localMeshesLoaded).toBe(1);
     const children: THREE.Mesh[] = [];
     built.scene.traverse((o) => {
-      if (o.name === 'StarMesh') o.traverse((c) => { if (c instanceof THREE.Mesh) children.push(c); });
+      if (o.name === `__mesh:${star.id}`) o.traverse((c) => { if (c instanceof THREE.Mesh) children.push(c); });
     });
     expect(children.length).toBe(2);
     for (const child of children) {

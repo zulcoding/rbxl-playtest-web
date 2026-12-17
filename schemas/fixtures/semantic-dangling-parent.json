@@ -3,7 +3,7 @@
     {
       "assetId": "rbxassetid://123",
       "kind": "mesh",
-      "localPath": "assets-local/pad.mesh",
+      "localPath": "assets-local/pad.obj",
       "placeholder": false
     },
     {

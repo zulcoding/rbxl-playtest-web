@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import type { PlaytestBundle } from '../bundle/validateBundle';
 import type { Effects, EffectsStats } from './effects';
+import type { LocalMeshes } from './mesh';
 import { animateSceneCharacters, applyDirtyToScene, applyShadowTier, buildScene, disposeScene, sortTransparentInstances, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
 import type { DirtyEntry, GuiNode, GuiWorldOverride } from '../luau/DataModel';
 import { authoredWorldGuiOptions, localImagePaths, WorldGui } from './worldGui';
@@ -993,6 +994,10 @@ export class ProxyRenderer {
   }
 
   /** Statistik efek visual untuk capture/proof (ADR-0049). */
+  meshStats(): ReturnType<LocalMeshes['stats']> | null {
+    return (this.scene?.userData.localMeshes as LocalMeshes | undefined)?.stats() ?? null;
+  }
+
   effectsStats(): EffectsStats | null {
     const effects = this.scene?.userData.effects as Effects | undefined;
     return effects ? effects.stats() : null;

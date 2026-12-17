@@ -315,8 +315,10 @@ local ALLOWLIST: { [string]: { string } } = {
 	BasePart = { "CFrame", "Size", "Color", "Material", "Transparency", "Reflectance", "Anchored", "CanCollide", "CanQuery", "CanTouch", "CastShadow", "Massless" },
 	Part = { "Shape" },
 	SpawnLocation = { "Neutral", "Enabled", "Duration", "TeamColor", "AllowTeamChangeOnTouch" },
-	MeshPart = { "MeshId", "TextureID", "DoubleSided" },
-	SpecialMesh = { "MeshId", "TextureId", "Scale", "MeshType", "Offset" },
+	MeshPart = { "MeshId", "TextureID", "DoubleSided", "CollisionFidelity", "RenderFidelity" },
+	DataModelMesh = { "Scale", "Offset", "VertexColor" },
+	BevelMesh = { "Bevel", "Bulge" },
+	SpecialMesh = { "MeshId", "TextureId", "MeshType" },
 	Shirt = { "ShirtTemplate" }, Pants = { "PantsTemplate" }, ShirtGraphic = { "Graphic" },
 	Accessory = { "AccessoryType" },
 	BodyColors = { "HeadColor", "HeadColor3", "TorsoColor", "TorsoColor3", "LeftArmColor", "LeftArmColor3", "RightArmColor", "RightArmColor3", "LeftLegColor", "LeftLegColor3", "RightLegColor", "RightLegColor3" },
@@ -412,6 +414,7 @@ local KNOWN_CLASSES = {
 	ColorCorrectionEffect = true, BloomEffect = true, BlurEffect = true,
 	DepthOfFieldEffect = true, SunRaysEffect = true,
 	MeshPart = true, SpecialMesh = true, Decal = true, Texture = true,
+	DataModelMesh = true, BevelMesh = true, BlockMesh = true, CylinderMesh = true,
 	Sound = true, Humanoid = true, ProximityPrompt = true, ScreenGui = true,
 	BillboardGui = true, SurfaceGui = true,
 }
@@ -430,7 +433,6 @@ local CUT_LIST = {
 	Fire = "fire effect is cut in v1; not rendered",
 	Smoke = "smoke effect is cut in v1; not rendered",
 	Sparkles = "sparkles effect is cut in v1; not rendered",
-	MeshPart = "mesh renders as box proxy in v1 unless a local mesh asset is provided",
 }
 
 -- Asset-bearing properties: assetId -> kind. Values that look like
@@ -562,8 +564,12 @@ local function registerAsset(assetId: string, kind: string, instanceId: string, 
 	if not (string.match(assetId, "^rbxassetid://") or string.match(assetId, "^rbxasset://") or string.match(assetId, "^https?://")) then
 		warn("asset-id-unrecognized", instanceId, prop .. " value '" .. assetId .. "' is not a recognized asset URI; kept in manifest as placeholder")
 	end
-	if assetsById[assetId] == nil then
+	local existing = assetsById[assetId]
+	if existing == nil then
 		assetsById[assetId] = { assetId = assetId, kind = kind }
+	elseif existing.kind ~= kind and not existing.conflict then
+		existing.conflict = true
+		warn("asset-kind-conflict", instanceId, assetId .. " dipakai dengan kind berbeda; diekspor sebagai placeholder")
 	end
 end
 
@@ -615,6 +621,9 @@ for _, entry in ordered do
 	for _, prop in propNames do
 		local ok, value = readPropertyOrDerived(instance, className, prop)
 		if not ok then
+			-- Refleksi Lune 0.11: CollisionFidelity Default tidak dapat
+			-- dibaca, tetapi nilai eksplisit non-default tetap terbaca.
+			if className == "MeshPart" and prop == "CollisionFidelity" then continue end
 			warn("property-unreadable", id, "property " .. prop .. " of " .. className .. " could not be read in Lune; omitted")
 			continue
 		end
@@ -625,6 +634,7 @@ for _, entry in ordered do
 		if omit then
 			continue
 		end
+		if className == "MeshPart" and prop == "CollisionFidelity" and value == roblox.Enum.CollisionFidelity.Default then continue end
 		if not ALWAYS[prop] and default ~= nil then
 			local okDefault, defaultValue = readPropertyOrDerived(default, className, prop)
 			if okDefault then
@@ -727,15 +737,27 @@ for assetId in assetsById do
 	table.insert(assetIds, assetId)
 end
 table.sort(assetIds)
+local function validLocalPath(path, kind)
+	if typeof(path) ~= "string" or string.sub(path, 1, 2) == "//"
+		or string.find(path, "[^%w_./-]") then return false end
+	local file = string.match(path, "([^/]+)$")
+	if file == nil or not string.find(file, "[%w_-]") then return false end
+	for segment in string.gmatch(path, "[^/]+") do
+		if segment == ".." then return false end
+	end
+	if kind ~= "mesh" then return true end
+	local ext = string.lower(string.match(path, "%.(%w+)$") or "")
+	return ext == "obj" or ext == "gltf" or ext == "glb"
+end
 local assetsOut = {}
 for _, assetId in assetIds do
 	local asset = assetsById[assetId]
 	local localPath = assetMap[assetId]
-	if typeof(localPath) == "string" and localPath ~= "" then
+	if not asset.conflict and validLocalPath(localPath, asset.kind) then
 		table.insert(assetsOut, { assetId = assetId, kind = asset.kind, placeholder = false, localPath = localPath })
 	else
-		if localPath ~= nil then
-			warn("asset-map-invalid", nil, "asset map entry for " .. assetId .. " is not a non-empty localPath; exported as placeholder")
+		if localPath ~= nil and not validLocalPath(localPath, asset.kind) then
+			warn("asset-map-invalid", nil, "asset map entry for " .. assetId .. " is not an allowed localPath; exported as placeholder")
 		end
 		table.insert(assetsOut, { assetId = assetId, kind = asset.kind, placeholder = true })
 	end

@@ -7,6 +7,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- MeshPart + SpecialMesh FileMesh lokal (slice13, ADR-0050):
+  registry mesh renderer untuk MeshPart authored/runtime dan
+  SpecialMesh/BlockMesh/CylinderMesh (FileMesh OBJ/glTF lokal
+  lewat manifest, primitif MeshType prosedural, Scale/Offset/
+  VertexColor/TextureId, DoubleSided, dirty MeshId swap generasi,
+  budget segitiga per tier + RenderFidelity, accounting tepat
+  sekali), manifest lokal-saja ditegakkan validator/exporter/
+  renderer (URL cloud/traversal ditolak placeholder, URI eksternal
+  glTF dibatasi relatif same-origin), datamodel Luau menambah
+  hierarki DataModelMesh + enum MeshType/CollisionFidelity/
+  RenderFidelity dan MeshPart creatable, exporter allowlist penuh
+  (MeshPart keluar cut-list), Studio create empat kelas, dan
+  save-back Rojo (CollisionFidelity lossy ter-warning karena Lune
+  tidak bisa membacanya kembali dari .rbxl). Collider MeshPart
+  tetap kotak Size untuk semua CollisionFidelity; Bevel/Bulge
+  bentuk dasar fallback ber-warning. Bukti: 10 tes baru termasuk
+  end-to-end Luau dan round-trip Rojo+Lune, exporter Lune kasus H,
+  `npm run proof:meshpart-local` 6/6 assertion piksel
+  (SwiftShader median 2,1 FPS, bukan GPU asli), full suite
+  44 file / 906 tes PASS.
 - ParticleEmitter, Beam, dan Trail runtime (slice12, ADR-0049):
   exporter membawa properti penuh tiga kelas (keluar cut-list),
   datamodel Luau menambah Trail + skema/enum efek dengan default

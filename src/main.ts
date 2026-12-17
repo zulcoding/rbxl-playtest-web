@@ -1223,6 +1223,7 @@ try {
       aerialLabels: hud.aerialReport(),
       decal: renderer.decalStats(),
       effects: renderer.effectsStats(),
+      meshes: renderer.meshStats(),
       avatarRig: renderer.avatarRigInfo(),
       playerRigType: renderer.avatarRigInfo()?.rigType ?? report.playerRigType,
     };

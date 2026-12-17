@@ -347,7 +347,7 @@ describe('V12 fix Dot PR51', () => {
         new THREE.MeshStandardMaterial({ color: 0xffffff })),
     });
     await meshBuilt.ready;
-    const holder = meshBuilt.objectsById.get('game/mesh-mid')!;
+    const holder = meshBuilt.scene.getObjectByName('__mesh:game/mesh-mid')!;
     let meshChild: THREE.Mesh | undefined;
     holder.traverse((o) => {
       if (o instanceof THREE.Mesh) meshChild = o;

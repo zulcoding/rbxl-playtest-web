@@ -1,0 +1,676 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "MeshPartLocalFixture",
+    "exportedAt": "1970-01-01T00:00:00Z",
+    "exporterVersion": "fixture-generator-1",
+    "sourceRbxl": "synthetic (tools/fixtures/make-meshpart-local-fixture.mjs)"
+  },
+  "instances": [
+    {
+      "id": "game",
+      "className": "DataModel",
+      "name": "DataModel",
+      "parentId": null
+    },
+    {
+      "id": "game/workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": "game"
+    },
+    {
+      "id": "game/lighting",
+      "className": "Lighting",
+      "name": "Lighting",
+      "parentId": "game",
+      "properties": {
+        "ClockTime": 12,
+        "Brightness": 2,
+        "Ambient": {
+          "$type": "Color3",
+          "value": [
+            0.35,
+            0.35,
+            0.38
+          ]
+        },
+        "OutdoorAmbient": {
+          "$type": "Color3",
+          "value": [
+            0.35,
+            0.35,
+            0.38
+          ]
+        },
+        "EnvironmentDiffuseScale": 0,
+        "EnvironmentSpecularScale": 0,
+        "GlobalShadows": false
+      }
+    },
+    {
+      "id": "game/workspace/floor",
+      "className": "Part",
+      "name": "Lantai",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              -0.4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            44,
+            0.8,
+            30
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.10196078431372549,
+            0.10980392156862745,
+            0.14901960784313725
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/back",
+      "className": "Part",
+      "name": "Dinding Belakang",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              7,
+              -10
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            44,
+            14,
+            0.6
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.0784313725490196,
+            0.09019607843137255,
+            0.12941176470588237
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/star",
+      "className": "MeshPart",
+      "name": "StarMeshPart",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -13,
+              5,
+              -2
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            5,
+            5,
+            1.4
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.5490196078431373,
+            0
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        },
+        "MeshId": "rbxassetid://fixture-star"
+      }
+    },
+    {
+      "id": "game/workspace/tri",
+      "className": "MeshPart",
+      "name": "TriMeshPart",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -6.5,
+              5,
+              -2
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4.6,
+            4.6,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.8235294117647058,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        },
+        "MeshId": "rbxassetid://fixture-tri",
+        "DoubleSided": true,
+        "RenderFidelity": {
+          "$type": "Enum",
+          "value": {
+            "enum": "RenderFidelity",
+            "name": "Precise"
+          }
+        },
+        "CollisionFidelity": {
+          "$type": "Enum",
+          "value": {
+            "enum": "CollisionFidelity",
+            "name": "Box"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/file-host",
+      "className": "Part",
+      "name": "FileMeshHost",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              4.4,
+              -2
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4,
+            4,
+            2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/file-host/file-mesh",
+      "className": "SpecialMesh",
+      "name": "FileMesh",
+      "parentId": "game/workspace/file-host",
+      "properties": {
+        "MeshType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "MeshType",
+            "name": "FileMesh"
+          }
+        },
+        "MeshId": "rbxassetid://fixture-wedge",
+        "Scale": {
+          "$type": "Vector3",
+          "value": [
+            1.15,
+            1.15,
+            1
+          ]
+        },
+        "Offset": {
+          "$type": "Vector3",
+          "value": [
+            0,
+            0.7,
+            0
+          ]
+        },
+        "VertexColor": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            0.15,
+            0.9
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/workspace/sphere-host",
+      "className": "Part",
+      "name": "SphereHost",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              6.5,
+              5,
+              -2
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            4,
+            4,
+            4
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.1568627450980392,
+            0.9019607843137255,
+            0.35294117647058826
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/sphere-host/sphere",
+      "className": "SpecialMesh",
+      "name": "SphereMesh",
+      "parentId": "game/workspace/sphere-host",
+      "properties": {
+        "MeshType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "MeshType",
+            "name": "Sphere"
+          }
+        },
+        "Scale": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "TextureId": "rbxassetid://fixture-checker"
+      }
+    },
+    {
+      "id": "game/workspace/block-host",
+      "className": "Part",
+      "name": "BlockHost",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              11.5,
+              3.4,
+              -2
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            3.4,
+            2.6,
+            3
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.8627450980392157,
+            0.23529411764705882
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/block-host/block",
+      "className": "BlockMesh",
+      "name": "BlockMesh",
+      "parentId": "game/workspace/block-host",
+      "properties": {
+        "Scale": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/workspace/cyl-host",
+      "className": "Part",
+      "name": "CylinderHost",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              11.5,
+              7.6,
+              -2
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            3,
+            3.6,
+            3
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.5882352941176471,
+            0.47058823529411764,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/cyl-host/cyl",
+      "className": "CylinderMesh",
+      "name": "CylinderMesh",
+      "parentId": "game/workspace/cyl-host",
+      "properties": {
+        "Scale": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/workspace/placeholder",
+      "className": "MeshPart",
+      "name": "PlaceholderMeshPart",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              16,
+              5,
+              -2
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            3,
+            3,
+            3
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.6666666666666666,
+            0.6666666666666666,
+            0.7058823529411765
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        },
+        "MeshId": "rbxassetid://fixture-missing"
+      }
+    }
+  ],
+  "scripts": [],
+  "assets": [
+    {
+      "assetId": "rbxassetid://fixture-star",
+      "kind": "mesh",
+      "placeholder": false,
+      "localPath": "/test/fixtures/assets-local/star.obj"
+    },
+    {
+      "assetId": "rbxassetid://fixture-tri",
+      "kind": "mesh",
+      "placeholder": false,
+      "localPath": "/test/fixtures/assets-local/tri.glb"
+    },
+    {
+      "assetId": "rbxassetid://fixture-wedge",
+      "kind": "mesh",
+      "placeholder": false,
+      "localPath": "/test/fixtures/assets-local/wedge.gltf"
+    },
+    {
+      "assetId": "rbxassetid://fixture-checker",
+      "kind": "image",
+      "placeholder": false,
+      "localPath": "/test/fixtures/assets-local/decal-checker.png"
+    },
+    {
+      "assetId": "rbxassetid://fixture-missing",
+      "kind": "mesh",
+      "placeholder": true
+    }
+  ],
+  "warnings": []
+}
