@@ -3435,7 +3435,9 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
           ? 'Audio lokal gagal dimuat/decode; Sound tidak berbunyi'
           : code === 'sound-cap'
             ? 'Cap sumber audio bersamaan tercapai; Sound ditahan'
-            : 'SoundId tanpa aset audio lokal di manifest; tidak di-fetch dari cloud',
+            : code === 'sound-over-budget'
+              ? 'PCM audio decoded melewati budget retained; Sound tidak ditahan'
+              : 'SoundId tanpa aset audio lokal di manifest; tidak di-fetch dari cloud',
       };
       soundWarnings.set(id, warning);
       report.warnings.push(warning);

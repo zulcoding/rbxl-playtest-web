@@ -89,7 +89,13 @@ export function stereoPan(
 
 // --- Permukaan WebAudio minimal (struktural, bisa di-fake di tes) ---
 
-export interface SoundBufferLike { duration: number }
+export interface SoundBufferLike {
+  duration: number;
+  /** Metadata PCM nyata AudioBuffer (frame per kanal). */
+  length?: number;
+  numberOfChannels?: number;
+  sampleRate?: number;
+}
 export interface SoundParamLike { value: number }
 export interface SoundNodeLike {
   connect(destination: SoundNodeLike): void;
@@ -160,6 +166,9 @@ export interface SoundStats {
   placeholders: number;
   muted: boolean;
   contextState: string;
+  /** Byte PCM decoded yang benar-benar ditahan (buffer bersama sekali). */
+  pcmBytes: number;
+  pcmBudgetBytes: number;
   sounds: SoundStatsEntry[];
 }
 
@@ -210,6 +219,9 @@ interface SoundState {
   startOffset: number;
   wrapped: boolean;
   source: SoundSourceLike | null;
+  /** Bermain logis tapi dibekukan capture: source fisik berhenti,
+   * offset/loopCount timeline dipertahankan sampai unmute. */
+  frozen: boolean;
   gainNode: SoundGainLike | null;
   panNode: SoundPannerLike | null;
   /** Playing diminta tapi lokasi tidak eligible / belum termuat. */
@@ -222,6 +234,30 @@ interface SoundState {
 
 const MAX_CONCURRENT_SOURCES = 64;
 const MAX_AUDIO_BYTES = 32 * 1024 * 1024;
+/** Plafon PCM decoded yang ditahan registry (cache + state). */
+export const SOUND_PCM_BUDGET_BYTES = 256 * 1024 * 1024;
+
+/**
+ * Byte PCM yang benar-benar ditahan AudioBuffer: frame x kanal x
+ * float32. Loader inject tanpa metadata frame memakai estimasi
+ * konservatif stereo 48 kHz dari durasi.
+ */
+function pcmBytes(buffer: SoundBufferLike): number {
+  const channels = buffer.numberOfChannels;
+  if (buffer.length !== undefined && Number.isFinite(buffer.length)
+    && buffer.length > 0 && channels !== undefined
+    && Number.isFinite(channels) && channels > 0) {
+    return buffer.length * channels * 4;
+  }
+  if (buffer.sampleRate !== undefined && Number.isFinite(buffer.sampleRate)
+    && buffer.sampleRate > 0 && channels !== undefined
+    && Number.isFinite(channels) && channels > 0
+    && Number.isFinite(buffer.duration) && buffer.duration >= 0) {
+    return Math.ceil(buffer.duration * buffer.sampleRate) * channels * 4;
+  }
+  return Number.isFinite(buffer.duration) && buffer.duration >= 0
+    ? buffer.duration * 48000 * 2 * 4 : Number.POSITIVE_INFINITY;
+}
 const GLOBAL_ANCESTORS = new Set(['SoundService', 'PlayerGui', 'StarterGui', 'Players']);
 const PART_CLASSES = new Set([
   'Part', 'MeshPart', 'WedgePart', 'CornerWedgePart', 'TrussPart',
@@ -349,7 +385,11 @@ export class LocalSounds {
   private didLoopCursor = 0;
   private loadedCounter = 0;
   private readonly completedUrls = new Set<string>();
-  private readonly bufferBytes = new Map<string, number>();
+  /** Buffer decoded yang ditahan cache per URL (akuntansi PCM). */
+  private readonly completedBuffers = new Map<string, SoundBufferLike>();
+  /** Keputusan admission per load bersama: semua waiter URL sama
+   * menerima verdict yang sama. */
+  private readonly pcmDecisions = new WeakMap<Promise<SoundBufferLike>, boolean>();
   private readonly loadQueue: (() => void)[] = [];
   private readonly events: SoundEvent[] = [];
   private context: SoundContextLike | null = null;
@@ -502,13 +542,18 @@ export class LocalSounds {
     });
   }
 
-  /** Capture/proof deterministik: master gain nol, statistik tetap. */
+  /**
+   * Capture/proof deterministik: master gain nol, statistik tetap,
+   * dan timeline logis dibekukan/dilanjutkan sinkron di sini —
+   * tidak menunggu transisi suspend/resume fisik settle.
+   */
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.master) this.master.gain.value = muted ? 0 : 1;
-    // Capture deterministik: bekukan clock audio juga. Transisi
-    // suspend/resume diserialkan supaya mute/unmute cepat tidak
-    // meninggalkan konteks suspended sesudah unmute (atau running
+    if (muted) this.freezeAll();
+    else this.unfreezeAll();
+    // Transisi fisik suspend/resume diserialkan supaya mute/unmute
+    // cepat tidak meninggalkan konteks suspended sesudah unmute (atau running
     // saat mute) oleh promise yang selesai terlambat.
     this.muteChain = this.muteChain.then(async () => {
       const context = this.context;
@@ -568,8 +613,8 @@ export class LocalSounds {
       }
       return false;
     }
-    // DidLoop tercatat sebelum Ended source yang sama tetap sah.
-    return !!state.source
+    // DidLoop tercatat sebelum Ended/freeze source yang sama tetap sah.
+    return !!state.source || state.frozen
       || (state.status === 'stopped' && !state.spec.playing);
   }
 
@@ -595,7 +640,7 @@ export class LocalSounds {
       id, name, spec, bucket: null, warning: null,
       buffer: null, bufferUrl: null, loadGeneration: 0,
       status: 'stopped', offset: spec.timePosition, startedAt: 0, loopCount: 0, sourceSeq: 0, capWarning: false, startOffset: spec.timePosition, wrapped: false,
-      source: null, gainNode: null, panNode: null, pendingPlay: false,
+      source: null, frozen: false, gainNode: null, panNode: null, pendingPlay: false,
       lastGain: 0, lastPan: 0, lastDistance: null, lastSpatial: false,
     };
   }
@@ -615,32 +660,95 @@ export class LocalSounds {
     this.emitWarning(state);
   }
 
-  /** Anggaran PCM decoded: hitung cache + state unik; evikt
-   * hanya buffer yang semua pemakainya idle. */
-  private trimPcm(): void {
-    const budget = 256 * 1024 * 1024;
-    let total = [...this.bufferBytes.values()].reduce((a, b) => a + b, 0);
-    if (total <= budget) return;
-    for (const [url, bytes] of [...this.bufferBytes.entries()]) {
-      if (total <= budget) break;
-      const users = [...this.sounds.values()]
-        .filter((state) => state.bufferUrl === url && state.buffer);
-      if (users.some((state) => state.status !== 'stopped'
-        || state.spec.playing)) continue;
-      for (const state of users) {
-        this.setBuffer(state, null);
-        state.bufferUrl = null;
-        this.events.push({
-          id: state.id, soundId: state.spec.soundId,
-          kind: 'unloaded', timeLength: 0,
-        });
-        this.options.onChange?.();
-      }
-      this.bufferCache.delete(url);
-      this.completedUrls.delete(url);
-      this.bufferBytes.delete(url);
-      total -= bytes;
+  /**
+   * PCM yang benar-benar ditahan sekarang: buffer cache selesai +
+   * buffer state, didedupe per objek buffer (URL/Sound bersama
+   * dihitung sekali). Diturunkan dari referensi hidup, bukan
+   * ledger terpisah yang bisa basi saat cache dievikt/destroy.
+   */
+  private retainedPcm(): Map<SoundBufferLike, number> {
+    const retained = new Map<SoundBufferLike, number>();
+    for (const buffer of this.completedBuffers.values()) {
+      if (!retained.has(buffer)) retained.set(buffer, pcmBytes(buffer));
     }
+    for (const state of this.sounds.values()) {
+      if (state.buffer && !retained.has(state.buffer)) {
+        retained.set(state.buffer, pcmBytes(state.buffer));
+      }
+    }
+    return retained;
+  }
+
+  /** Buffer pinned: pemakai bermain/jeda/pending/frozen tidak
+   * boleh dievikt; admission baru yang harus mengalah. */
+  private isPcmPinned(buffer: SoundBufferLike): boolean {
+    for (const state of this.sounds.values()) {
+      if (state.buffer === buffer && (state.source || state.frozen
+        || state.status !== 'stopped' || state.spec.playing
+        || state.spec.paused || state.pendingPlay)) return true;
+    }
+    return false;
+  }
+
+  private evictPcm(buffer: SoundBufferLike): void {
+    for (const [url, cached] of [...this.completedBuffers.entries()]) {
+      if (cached !== buffer) continue;
+      this.completedBuffers.delete(url);
+      this.completedUrls.delete(url);
+      this.bufferCache.delete(url);
+    }
+    for (const state of this.sounds.values()) {
+      if (state.buffer !== buffer) continue;
+      this.setBuffer(state, null);
+      state.bufferUrl = null;
+      state.frozen = false;
+      this.events.push({
+        id: state.id, soundId: state.spec.soundId,
+        kind: 'unloaded', timeLength: 0,
+      });
+      this.options.onChange?.();
+    }
+  }
+
+  /**
+   * Admission PCM bounded: buffer decoded hanya ditahan bila
+   * total retained + buffer baru <= budget sesudah mengevikt
+   * buffer idle tertua. Buffer pinned tidak dievikt, jadi total
+   * tidak pernah melewati budget oleh suara bermain; yang tidak
+   * muat ditolak (fallback `sound-over-budget`, tidak di-cache,
+   * boleh retry saat pinned berhenti). Buffer yang sudah ditahan
+   * (bersama) selalu diterima tanpa biaya tambahan.
+   */
+  private admitPcm(url: string, buffer: SoundBufferLike): boolean {
+    const retained = this.retainedPcm();
+    if (retained.has(buffer)) {
+      this.completedBuffers.set(url, buffer);
+      this.completedUrls.add(url);
+      return true;
+    }
+    const bytes = pcmBytes(buffer);
+    if (!Number.isFinite(bytes) || bytes > SOUND_PCM_BUDGET_BYTES) return false;
+    let total = 0;
+    let pinned = 0;
+    for (const [candidate, candidateBytes] of retained) {
+      total += candidateBytes;
+      if (this.isPcmPinned(candidate)) pinned += candidateBytes;
+    }
+    // Kandidat yang tetap tidak muat sesudah semua idle dievikt
+    // ditolak tanpa mengorbankan buffer idle.
+    if (pinned + bytes > SOUND_PCM_BUDGET_BYTES) return false;
+    if (total + bytes > SOUND_PCM_BUDGET_BYTES) {
+      for (const [candidate, candidateBytes] of retained) {
+        if (total + bytes <= SOUND_PCM_BUDGET_BYTES) break;
+        if (this.isPcmPinned(candidate)) continue;
+        this.evictPcm(candidate);
+        total -= candidateBytes;
+      }
+    }
+    if (total + bytes > SOUND_PCM_BUDGET_BYTES) return false;
+    this.completedBuffers.set(url, buffer);
+    this.completedUrls.add(url);
+    return true;
   }
 
   private trimCache(): void {
@@ -652,6 +760,7 @@ export class LocalSounds {
       if (!inUse && this.completedUrls.has(key)) {
         this.bufferCache.delete(key);
         this.completedUrls.delete(key);
+        this.completedBuffers.delete(key);
       }
     }
   }
@@ -677,6 +786,7 @@ export class LocalSounds {
       const previousUrl = state.bufferUrl;
       state.bufferUrl = null;
       this.stopSource(state);
+      state.frozen = false;
       state.status = state.spec.paused ? 'paused' : 'stopped';
       state.pendingPlay = state.spec.playing;
       this.setBuffer(state, null);
@@ -692,6 +802,7 @@ export class LocalSounds {
       const previousUrl = state.bufferUrl;
       state.bufferUrl = null;
       this.stopSource(state);
+      state.frozen = false;
       state.status = state.spec.paused ? 'paused' : 'stopped';
       state.pendingPlay = state.spec.playing;
       this.setBuffer(state, null);
@@ -721,6 +832,7 @@ export class LocalSounds {
     // SoundId berganti: source lama berhenti sekarang, bukan
     // menunggu buffer baru (maybeStart akan melihat source lama).
     this.stopSource(state);
+    state.frozen = false;
     if (state.status === 'playing') {
       state.status = 'stopped';
       state.pendingPlay = state.spec.playing;
@@ -843,11 +955,29 @@ export class LocalSounds {
     const job = cached.then((buffer) => {
       if (this.disposed || state.loadGeneration !== generation
         || this.sounds.get(state.id) !== state) return;
+      let admitted = this.pcmDecisions.get(cached);
+      if (admitted === undefined) {
+        admitted = this.admitPcm(url, buffer);
+        this.pcmDecisions.set(cached, admitted);
+      } else if (admitted) {
+        this.completedBuffers.set(url, buffer);
+        this.completedUrls.add(url);
+      }
+      if (!admitted) {
+        // Over-budget: buffer tidak ditahan/di-cache; Play atau
+        // set ulang SoundId berikutnya mencoba admission lagi.
+        if (this.bufferCache.get(url) === cached) this.bufferCache.delete(url);
+        this.setBuffer(state, null);
+        state.bufferUrl = null;
+        state.frozen = false;
+        state.status = state.spec.paused ? 'paused' : 'stopped';
+        state.pendingPlay = state.spec.playing;
+        this.setBucket(state, 'fallback', 'sound-over-budget');
+        this.options.onChange?.();
+        return;
+      }
       this.setBuffer(state, buffer);
-      this.completedUrls.add(url);
-      this.bufferBytes.set(url, buffer.duration * 48000 * 2 * 4);
       this.trimCache();
-      this.trimPcm();
       this.events.push({
         id: state.id, soundId: state.spec.soundId,
         kind: 'loaded', timeLength: buffer.duration,
@@ -860,6 +990,7 @@ export class LocalSounds {
         || this.sounds.get(state.id) !== state) return;
       this.setBuffer(state, null);
       state.bufferUrl = null;
+      state.frozen = false;
       state.status = state.spec.paused ? 'paused' : 'stopped';
       state.pendingPlay = state.spec.playing;
       this.setBucket(state, 'fallback', 'sound-load-failed');
@@ -973,11 +1104,13 @@ export class LocalSounds {
 
   // --- playback ---
 
-  private stopSource(state: SoundState): void {
+  private stopSource(state: SoundState, preserveSeq = false): void {
     const source = state.source;
     state.source = null;
     if (source) {
-      state.sourceSeq++;
+      // Freeze capture mempertahankan seq supaya DidLoop yang
+      // sudah tercatat sebelum freeze tetap sah saat di-drain.
+      if (!preserveSeq) state.sourceSeq++;
       this.activeSources = Math.max(0, this.activeSources - 1);
       source.onended = null;
       try { source.stop(); } catch { /* sudah berhenti */ }
@@ -997,6 +1130,40 @@ export class LocalSounds {
     return state.offset + elapsed;
   }
 
+  /** Sumber logis untuk cap: fisik + frozen capture (slot frozen
+   * tetap terpesan supaya unmute tidak melewati cap). */
+  private logicalSources(): number {
+    let frozen = 0;
+    for (const state of this.sounds.values()) if (state.frozen) frozen++;
+    return this.activeSources + frozen;
+  }
+
+  /**
+   * Bekukan timeline logis SEKARANG, tanpa menunggu suspend()
+   * fisik settle: source berhenti (onended dilepas, tidak ada
+   * completion/Ended selama capture), offset mentah + loopCount
+   * dipertahankan, status tetap playing untuk statistik/proof.
+   * Suspend fisik sesudahnya hanya penghematan, bukan penentu
+   * posisi — transisi yang tertunda tidak menggeser timeline.
+   */
+  private freezeAll(): void {
+    for (const state of this.sounds.values()) {
+      if (!state.source) continue;
+      state.offset = this.rawOffset(state);
+      this.stopSource(state, true);
+      state.status = 'playing';
+      state.frozen = true;
+      state.pendingPlay = false;
+    }
+  }
+
+  /** Unmute: source fisik mulai lagi dari offset beku persis. */
+  private unfreezeAll(): void {
+    for (const state of this.sounds.values()) {
+      if (state.frozen) this.maybeStart(state);
+    }
+  }
+
   private currentOffset(state: SoundState): number {
     const position = this.rawOffset(state);
     const duration = state.buffer?.duration ?? 0;
@@ -1013,6 +1180,7 @@ export class LocalSounds {
     const wantsPlay = state.spec.playing && !state.spec.paused;
     if (!wantsPlay) {
       state.pendingPlay = false;
+      state.frozen = false;
       return;
     }
     const located = this.locate(state);
@@ -1025,6 +1193,7 @@ export class LocalSounds {
       state.offset = this.currentOffset(state);
       state.loopCount = 0;
       this.stopSource(state);
+      state.frozen = false;
       state.status = 'stopped';
       return;
     }
@@ -1037,6 +1206,7 @@ export class LocalSounds {
       // Belum termuat / tanpa WebAudio: niat Playing tercatat,
       // source mulai saat buffer siap (refreshAsset memanggil lagi).
       state.pendingPlay = true;
+      state.frozen = false;
       state.status = 'stopped';
       this.applyGainPan(state);
       return;
@@ -1045,13 +1215,35 @@ export class LocalSounds {
       this.applyGainPan(state);
       return;
     }
-    if (this.activeSources >= MAX_CONCURRENT_SOURCES) {
+    if (this.muted) {
+      // Capture freeze logis: bermain tanpa source fisik, jadi
+      // posisi tidak maju dan tidak ada completion walau suspend
+      // fisik belum settle / konteks masih running.
+      if (!state.frozen && this.logicalSources() >= MAX_CONCURRENT_SOURCES) {
+        state.pendingPlay = true;
+        state.status = 'stopped';
+        state.capWarning = true;
+        this.emitWarning(state);
+        return;
+      }
+      state.frozen = true;
+      state.status = 'playing';
+      state.pendingPlay = false;
+      if (state.capWarning) {
+        state.capWarning = false;
+        this.emitWarning(state);
+      }
+      this.applyGainPan(state);
+      return;
+    }
+    if (!state.frozen && this.logicalSources() >= MAX_CONCURRENT_SOURCES) {
       state.pendingPlay = true;
       state.status = 'stopped';
       state.capWarning = true;
       this.emitWarning(state);
       return;
     }
+    state.frozen = false;
     state.pendingPlay = false;
     if (state.capWarning) {
       state.capWarning = false;
@@ -1072,9 +1264,13 @@ export class LocalSounds {
     state.gainNode = gainNode;
     state.panNode = panNode;
     const duration = state.buffer.duration;
+    // Offset state adalah basis timeline mentah (boleh melewati
+    // durasi sesudah loop/freeze); source mulai di posisi modulo.
     let offset = state.offset;
-    if (duration > 0) offset = state.spec.looped ? offset % duration : Math.min(offset, duration);
-    state.offset = offset;
+    if (duration > 0) {
+      offset = state.spec.looped || state.wrapped
+        ? offset % duration : Math.min(offset, duration);
+    }
     state.startedAt = context.currentTime;
     state.status = 'playing';
     source.onended = () => {
@@ -1097,7 +1293,7 @@ export class LocalSounds {
       });
       // Slot cap bebas: suara pending lain boleh mulai.
       for (const other of this.sounds.values()) {
-        if (this.activeSources >= MAX_CONCURRENT_SOURCES) break;
+        if (this.logicalSources() >= MAX_CONCURRENT_SOURCES) break;
         if (other.pendingPlay) this.maybeStart(other);
       }
     };
@@ -1109,6 +1305,7 @@ export class LocalSounds {
     state.offset = this.currentOffset(state);
     state.loopCount = 0;
     this.stopSource(state);
+    state.frozen = false;
     state.status = 'paused';
     state.pendingPlay = false;
     if (state.capWarning) {
@@ -1119,6 +1316,7 @@ export class LocalSounds {
 
   private stop(state: SoundState): void {
     this.stopSource(state);
+    state.frozen = false;
     state.status = 'stopped';
     state.offset = 0;
     state.startOffset = 0;
@@ -1172,7 +1370,8 @@ export class LocalSounds {
     // eligibility + gain semua suara: rekonsiliasi sekali per batch.
     for (const state of this.sounds.values()) {
       if (state.spec.playing && !state.spec.paused
-        && (state.source || this.activeSources < MAX_CONCURRENT_SOURCES)) {
+        && (state.source || state.frozen
+          || this.logicalSources() < MAX_CONCURRENT_SOURCES)) {
         this.maybeStart(state);
       } else if (state.spec.playing && !state.spec.paused && !state.source
         && state.buffer && this.locate(state).eligible) {
@@ -1187,9 +1386,10 @@ export class LocalSounds {
           state.capWarning = false;
           this.emitWarning(state);
         }
-        if (state.source) {
+        if (state.source || state.frozen) {
           state.offset = this.currentOffset(state);
           this.stopSource(state);
+          state.frozen = false;
           state.status = state.spec.paused ? 'paused' : 'stopped';
           state.pendingPlay = state.spec.playing;
         }
@@ -1206,8 +1406,9 @@ export class LocalSounds {
     for (const op of ops) {
       if (op.startsWith('Seek:')) {
         const target = Math.max(0, finite(Number(op.slice(5)), 0));
-        const wasPlaying = state.status === 'playing' && !!state.source;
-        if (wasPlaying) this.stopSource(state);
+        const wasPlaying = state.status === 'playing'
+          && (!!state.source || state.frozen);
+        if (state.source) this.stopSource(state);
         state.offset = target;
         state.startOffset = target;
         state.wrapped = false;
@@ -1223,6 +1424,7 @@ export class LocalSounds {
         spec.paused = false;
         state.offset = this.currentOffset(state);
         this.stopSource(state);
+        state.frozen = false;
         state.status = 'stopped';
         state.pendingPlay = false;
         if (state.capWarning) {
@@ -1235,7 +1437,7 @@ export class LocalSounds {
           spec.playing = false;
           spec.paused = true;
           if (state.status === 'playing') this.pause(state);
-          else state.status = 'paused';
+          else { state.frozen = false; state.status = 'paused'; }
           continue;
         }
         spec.playing = false;
@@ -1247,8 +1449,8 @@ export class LocalSounds {
         this.pause(state);
       } else if (op === 'Play' || op === 'Resume' || op === 'PlayingTrue') {
         const resume = op === 'Resume';
-        if (op === 'Play' && state.source) {
-          this.stopSource(state);
+        if (op === 'Play' && (state.source || state.frozen)) {
+          if (state.source) this.stopSource(state);
           state.status = 'stopped';
           state.offset = props.commands?.length
             ? state.startOffset
@@ -1366,8 +1568,9 @@ export class LocalSounds {
       && !(props.commands && props.commands.length > 0)) {
       const target = Math.max(0, finite(props.timePosition, 0));
       if (Math.abs(target - this.currentOffset(state)) > 1e-6) {
-        const wasPlaying = state.status === 'playing' && !!state.source;
-        if (wasPlaying) this.stopSource(state);
+        const wasPlaying = state.status === 'playing'
+          && (!!state.source || state.frozen);
+        if (state.source) this.stopSource(state);
         state.offset = target;
         state.startOffset = target;
         state.wrapped = false;
@@ -1449,9 +1652,9 @@ export class LocalSounds {
       : [1, 0, 0];
     // Voice pending (cap/storage) dicoba lagi tiap update supaya
     // slot yang bebas tidak menunggu dirty baru.
-    if (this.activeSources < MAX_CONCURRENT_SOURCES) {
+    if (this.logicalSources() < MAX_CONCURRENT_SOURCES) {
       for (const state of this.sounds.values()) {
-        if (this.activeSources >= MAX_CONCURRENT_SOURCES) break;
+        if (this.logicalSources() >= MAX_CONCURRENT_SOURCES) break;
         if (state.pendingPlay && state.spec.playing && !state.source
           && state.status !== 'paused') {
           this.maybeStart(state);
@@ -1532,6 +1735,9 @@ export class LocalSounds {
       placeholders: [...this.sounds.values()].filter((s) => s.bucket === 'fallback').length,
       muted: this.muted,
       contextState: this.context?.state ?? 'unavailable',
+      pcmBytes: [...this.retainedPcm().values()]
+        .reduce((sum, bytes) => sum + bytes, 0),
+      pcmBudgetBytes: SOUND_PCM_BUDGET_BYTES,
       sounds,
     };
   }
@@ -1546,6 +1752,8 @@ export class LocalSounds {
     this.sounds.clear();
     this.loadedCounter = 0;
     this.bufferCache.clear();
+    this.completedUrls.clear();
+    this.completedBuffers.clear();
     for (const controller of this.loadControllers.values()) controller.abort();
     this.loadControllers.clear();
     this.master?.disconnect();

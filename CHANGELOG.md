@@ -64,6 +64,29 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- PCM budget + capture freeze Sound (Dot PR #81, 86/100, 2 P2,
+  ADR-0051): anggaran PCM decoded sebelumnya estimasi durasi
+  stereo 48 kHz yang hanya mengevikt sesudah decode, jadi buffer
+  pinned bermain bisa menahan retained melewati 256 MiB tanpa
+  batas dan ledger byte basi saat cache dievikt. Admission kini
+  menghitung byte aktual AudioBuffer (`length` x kanal x
+  float32) dari buffer yang benar-benar ditahan cache + state,
+  buffer bersama dihitung sekali, idle tertua dievikt
+  (`unloaded`), pinned bermain/jeda/pending/frozen tidak
+  dievikt, dan kandidat yang tidak muat bersama pinned ditolak
+  fallback `sound-over-budget` tanpa di-cache (retry admission
+  saat pinned berhenti); statistik `pcmBytes`/`pcmBudgetBytes`.
+  Capture freeze sebelumnya bergantung `suspend()` fisik:
+  transisi tertunda membiarkan posisi maju dan suara selesai
+  (`Ended`) di tengah capture. Mute kini membekukan timeline
+  logis sinkron (source berhenti, offset mentah + loopCount
+  dipertahankan, status tetap playing, slot cap frozen
+  terpesan, suara baru selama capture frozen tanpa source),
+  unmute lanjut tepat dari offset beku; suspend/resume fisik
+  hanya penghematan terserialisasi. +2 tes regresi (admission
+  aktual/bersama/pinned/eviksi/retry; suspend+resume tertunda
+  posisi beku tanpa completion + seek frozen + loopCount);
+  full suite 45 file / 919 tes PASS, build produksi PASS.
 - Admission budget mesh desktop Precise (Dot PR #80, 89/100, P2,
   ADR-0050): plafon admission cache per scene dan guard loader
   sebelumnya 100.000 (budget Automatic desktop), jadi mesh

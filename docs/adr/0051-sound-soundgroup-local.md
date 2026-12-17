@@ -32,6 +32,18 @@ manifest `kind: sound` tidak divalidasi ekstensinya sehingga
    bukan fetch cloud. Fetch hasil resolve wajib same-origin,
    tanpa redirect, cap 32 MB; buffer di-cache per URL, kegagalan
    decode tidak di-cache selamanya (`sound-load-failed`).
+   Admission PCM decoded bounded 256 MiB (fix Dot PR #81):
+   byte dihitung dari metadata nyata AudioBuffer
+   (`length` x `numberOfChannels` x float32; loader inject tanpa
+   metadata memakai estimasi stereo 48 kHz), total diturunkan
+   dari buffer yang benar-benar ditahan cache + state dan
+   didedupe per objek (buffer bersama dihitung sekali). Buffer
+   idle tertua dievikt untuk memberi ruang (`unloaded`), buffer
+   pinned (bermain/jeda/pending/frozen) tidak pernah dievikt —
+   kandidat yang tidak muat bersama pinned ditolak fallback
+   `sound-over-budget` tanpa di-cache dan boleh retry admission
+   saat pinned berhenti, jadi retained tidak pernah melewati
+   budget. Statistik mengekspos `pcmBytes`/`pcmBudgetBytes`.
 3. **WebAudio spasial deterministik**: satu BufferSource per Sound
    bermain -> GainNode (`Volume` x `SoundGroup.Volume` x rolloff)
    -> StereoPannerNode (pan = dot arah sumber dengan kanan kamera)
@@ -64,8 +76,17 @@ manifest `kind: sound` tidak divalidasi ekstensinya sehingga
 5. **Capture mute deterministik**: mode capture/proof memasang
    master gain nol (termasuk capture yang dipasang sebelum load
    bundle), statistik gain/pan tetap terhitung dari kamera
-   capture, dan konteks yang suspended membekukan posisi — proof
-   tidak bergantung bunyi atau timing perangkat. Gameplay
+   capture, dan timeline logis dibekukan sinkron saat mute
+   (fix Dot PR #81): source fisik berhenti dengan offset mentah
+   + `loopCount` dipertahankan dan status tetap playing, suara
+   yang mulai/termauat selama capture menjadi frozen tanpa
+   source, slot cap frozen tetap terpesan. Posisi tidak maju dan
+   tidak ada completion/`Ended` selama frozen walau transisi
+   `suspend()` fisik belum settle dan clock konteks masih
+   running; unmute memulai source lagi tepat dari offset beku.
+   Suspend/resume fisik tetap diserialkan sebagai penghematan,
+   bukan penentu posisi — proof tidak bergantung bunyi atau
+   timing perangkat. Gameplay
    melepas kebijakan autoplay pada gesture pointer/keyboard
    pertama (`unlock`).
 6. **Datamodel/exporter/studio/save-back**: kelas `SoundGroup`
@@ -79,13 +100,17 @@ manifest `kind: sound` tidak divalidasi ekstensinya sehingga
 
 ## Bukti
 
-- `test/sound-local.test.ts` (10 tes): rumus rolloff empat mode +
+- `test/sound-local.test.ts` (12 tes): rumus rolloff empat mode +
   pan, accounting fixture + gain/pan spasial kiri/kanan + global +
   mute capture, header WAV fixture nyata, manifest
   cloud/traversal/ekstensi ditolak validator + registry tanpa
   load, dirty Play/Pause/Resume/Stop + volume/pitch/loop/seek/
   group, lifecycle storage->Workspace->storage + destroy ancestor,
-  Studio create, end-to-end Luau `Play`/`Pause`/`Resume`/`Stop` +
+  admission PCM aktual/bersama-sekali/pinned-bounded/eviksi
+  idle/retry, capture freeze logis dengan suspend+resume
+  tertunda (posisi beku, tanpa completion, seek saat frozen,
+  loopCount bertahan), Studio create, end-to-end Luau
+  `Play`/`Pause`/`Resume`/`Stop` +
   `Instance.new` SoundGroup/Sound -> WorldBridge -> renderer +
   event Loaded host, dan round-trip save-back Rojo+Lune fixture.
 - Exporter Lune kasus I: properti non-default Sound/SoundGroup/

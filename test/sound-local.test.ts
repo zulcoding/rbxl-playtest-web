@@ -67,6 +67,9 @@ class FakeSource implements SoundSourceLike {
 class FakeContext implements SoundContextLike {
   currentTime = 0;
   state = 'running';
+  /** Gerbang transisi fisik: promise belum settle = suspend/resume tertunda. */
+  suspendGate: Promise<void> | null = null;
+  resumeGate: Promise<void> | null = null;
   destination = { connect(): void {}, disconnect(): void {} };
   sources: FakeSource[] = [];
   gains: { gain: { value: number }; connect(): void; disconnect(): void }[] = [];
@@ -84,7 +87,14 @@ class FakeContext implements SoundContextLike {
     return { pan: { value: 0 }, connect(): void {}, disconnect(): void {} };
   }
   async decodeAudioData(): Promise<{ duration: number }> { return { duration: 2 }; }
-  async resume(): Promise<void> { this.state = 'running'; }
+  async suspend(): Promise<void> {
+    if (this.suspendGate) await this.suspendGate;
+    this.state = 'suspended';
+  }
+  async resume(): Promise<void> {
+    if (this.resumeGate) await this.resumeGate;
+    this.state = 'running';
+  }
   async close(): Promise<void> { this.state = 'closed'; }
 }
 
@@ -369,6 +379,194 @@ describe('Sound + SoundGroup lokal (ADR-0051)', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(attempts).toBe(2);
     expect(retry.sounds.stats()).toMatchObject({ loaded: 1, playing: 1, placeholders: 0 });
+  });
+
+  it('admission PCM: aktual retained, bersama sekali, pinned bounded, eviksi idle, retry', async () => {
+    // Metadata frame/kanal nyata menentukan byte, bukan estimasi
+    // durasi stereo 48k: mono 22050Hz 2000 dtk = 176,4 MB aktual
+    // (estimasi lama 768 MB) tetap diterima di bawah budget 256 MiB.
+    const mono = bundle(node('s', 'Sound', WS, {
+      SoundId: 'rbxassetid://tone', Playing: true,
+    }));
+    const monoBuilt = build(mono, {
+      loadSoundBuffer: async () => ({
+        duration: 2000, length: 44_100_000, numberOfChannels: 1, sampleRate: 22050,
+      }),
+    });
+    await monoBuilt.ready;
+    expect(monoBuilt.sounds.stats()).toMatchObject({
+      loaded: 1, playing: 1, pcmBytes: 44_100_000 * 4,
+    });
+    expect(monoBuilt.sounds.stats().pcmBytes)
+      .toBeLessThanOrEqual(monoBuilt.sounds.stats().pcmBudgetBytes);
+
+    // Pinned bermain 240 MB + kandidat 80 MB melewati budget:
+    // kandidat ditolak fallback, total retained tidak melewati
+    // plafon. Sound kedua URL sama berbagi buffer (sekali hitung).
+    const input = bundle(
+      node('a', 'Sound', WS, { SoundId: 'rbxassetid://a', Playing: true }),
+      node('a2', 'Sound', WS, { SoundId: 'rbxassetid://a', Playing: true }),
+      node('b', 'Sound', WS, { SoundId: 'rbxassetid://b', Playing: true }),
+    );
+    input.assets = [
+      { assetId: 'rbxassetid://a', kind: 'sound', placeholder: false, localPath: 'assets/a.wav' },
+      { assetId: 'rbxassetid://b', kind: 'sound', placeholder: false, localPath: 'assets/b.wav' },
+    ];
+    const loads: string[] = [];
+    const built = build(input, {
+      loadSoundBuffer: async (url) => {
+        loads.push(url);
+        return url.endsWith('a.wav')
+          ? { duration: 100, length: 30_000_000, numberOfChannels: 2, sampleRate: 48000 }
+          : { duration: 100, length: 10_000_000, numberOfChannels: 2, sampleRate: 48000 };
+      },
+    });
+    await built.ready;
+    await new Promise((r) => setTimeout(r, 0));
+    let stats = built.sounds.stats();
+    expect(loads.sort()).toEqual(['assets/a.wav', 'assets/b.wav']);
+    expect(stats).toMatchObject({ loaded: 2, playing: 2, placeholders: 1 });
+    expect(stats.pcmBytes).toBe(30_000_000 * 2 * 4);
+    expect(stats.pcmBytes).toBeLessThanOrEqual(stats.pcmBudgetBytes);
+    expect(built.report.warnings.map((w) => w.code)).toContain('sound-over-budget');
+    expect(built.report.byClass.Sound).toEqual({ rendered: 2, fallback: 1, nonRendered: 0 });
+
+    // Pinned berhenti -> Play kandidat retry admission: buffer
+    // lama yang kini idle dievikt, kandidat masuk dan bermain.
+    const specFor = (soundId: string, playing: boolean) => ({
+      Sound: {
+        soundId, volume: 0.5, playbackSpeed: 1, looped: false,
+        playing, paused: false, timePosition: 0, rollOffMode: 'Inverse' as const,
+        rollOffMinDistance: 10, rollOffMaxDistance: 10000,
+        commands: [playing ? 'Play' : 'Stop'],
+      },
+    });
+    built.apply(dirty('a', 'Sound', WS, specFor('rbxassetid://a', false), ['Stop', 'Playing']));
+    built.apply(dirty('a2', 'Sound', WS, specFor('rbxassetid://a', false), ['Stop', 'Playing']));
+    built.apply(dirty('b', 'Sound', WS, specFor('rbxassetid://b', true), ['Play', 'Playing']));
+    await new Promise((r) => setTimeout(r, 0));
+    stats = built.sounds.stats();
+    expect(stats).toMatchObject({ loaded: 1, playing: 1, placeholders: 0 });
+    expect(stats.pcmBytes).toBe(10_000_000 * 2 * 4);
+    expect(stats.sounds.find((s) => s.id === 'b')!.loaded).toBe(true);
+    expect(built.sounds.drainEvents().some((e) => e.kind === 'unloaded')).toBe(true);
+
+    // Idle dievikt untuk memberi ruang; buffer tunggal di atas
+    // budget ditolak walau tidak ada pinned.
+    const idle = bundle(
+      node('x', 'Sound', WS, { SoundId: 'rbxassetid://x' }),
+      node('y', 'Sound', WS, { SoundId: 'rbxassetid://y' }),
+      node('z', 'Sound', WS, { SoundId: 'rbxassetid://z', Playing: true }),
+    );
+    idle.assets = ['x', 'y', 'z'].map((name) => ({
+      assetId: `rbxassetid://${name}`, kind: 'sound' as const,
+      placeholder: false, localPath: `assets/${name}.wav`,
+    }));
+    const idleBuilt = build(idle, {
+      loadSoundBuffer: async (url) => ({
+        duration: 100,
+        length: url.endsWith('z.wav') ? 40_000_000 : 25_000_000,
+        numberOfChannels: 2, sampleRate: 48000,
+      }),
+    });
+    await idleBuilt.ready;
+    await new Promise((r) => setTimeout(r, 0));
+    const idleStats = idleBuilt.sounds.stats();
+    // x (200 MB idle) dievikt saat y (200 MB) masuk; z 320 MB ditolak.
+    expect(idleStats.sounds.find((s) => s.id === 'x')!.loaded).toBe(false);
+    expect(idleStats.sounds.find((s) => s.id === 'y')!.loaded).toBe(true);
+    expect(idleStats.sounds.find((s) => s.id === 'z')!.loaded).toBe(false);
+    expect(idleStats.pcmBytes).toBe(25_000_000 * 2 * 4);
+    expect(idleStats.pcmBytes).toBeLessThanOrEqual(idleStats.pcmBudgetBytes);
+  });
+
+  it('capture freeze logis: suspend tertunda tidak menggeser posisi / completion', async () => {
+    const input = bundle(node('s', 'Sound', WS, {
+      SoundId: 'rbxassetid://tone', Playing: true,
+    }));
+    const built = build(input);
+    await built.ready;
+    expect(built.sounds.stats().sounds[0]).toMatchObject({ playing: true, timePosition: 0 });
+    built.context.currentTime = 0.5;
+    expect(built.sounds.stats().sounds[0]!.timePosition).toBeCloseTo(0.5);
+    built.sounds.drainEvents();
+
+    // Suspend fisik tertunda: konteks masih running dan clock
+    // terus maju melewati durasi (2 dtk), tapi timeline logis
+    // beku di 0,5 dan tidak ada Ended/completion.
+    let settleSuspend!: () => void;
+    built.context.suspendGate = new Promise<void>((resolve) => { settleSuspend = resolve; });
+    built.sounds.setMuted(true);
+    expect(built.context.sources[0]!.stopped).toBe(true);
+    expect(built.context.sources[0]!.onended).toBeNull();
+    built.context.currentTime = 10;
+    built.sounds.update([0, 0, 0], [1, 0, 0]);
+    let entry = built.sounds.stats().sounds[0]!;
+    expect(entry).toMatchObject({ playing: true, paused: false });
+    expect(entry.timePosition).toBeCloseTo(0.5);
+    expect(built.context.state).toBe('running'); // belum settle
+    expect(built.sounds.drainEvents()).toEqual([]);
+
+    // Seek saat frozen menggeser timeline beku, tetap tanpa maju.
+    built.apply(dirty('s', 'Sound', WS, {
+      Sound: {
+        soundId: 'rbxassetid://tone', volume: 0.5, playbackSpeed: 1, looped: false,
+        playing: true, paused: false, timePosition: 1.25,
+        rollOffMode: 'Inverse' as const, rollOffMinDistance: 10, rollOffMaxDistance: 10000,
+      },
+    }, ['TimePosition']));
+    built.context.currentTime = 20;
+    expect(built.sounds.stats().sounds[0]!.timePosition).toBeCloseTo(1.25);
+    expect(built.sounds.drainEvents()).toEqual([]);
+
+    // Suspend settle, lalu unmute dengan resume tertunda: source
+    // baru mulai tepat di offset beku, posisi menunggu clock fisik.
+    settleSuspend();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(built.context.state).toBe('suspended');
+    let settleResume!: () => void;
+    built.context.resumeGate = new Promise<void>((resolve) => { settleResume = resolve; });
+    built.sounds.setMuted(false);
+    const resumed = built.context.sources.at(-1)!;
+    expect(resumed.started!.offset).toBeCloseTo(1.25);
+    expect(built.sounds.stats().sounds[0]!.timePosition).toBeCloseTo(1.25);
+    settleResume();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(built.context.state).toBe('running');
+    built.context.currentTime = 20.25;
+    expect(built.sounds.stats().sounds[0]!.timePosition).toBeCloseTo(1.5);
+    // Completion hanya sesudah unfreeze.
+    resumed.onended?.();
+    entry = built.sounds.stats().sounds[0]!;
+    expect(entry.playing).toBe(false);
+    expect(built.sounds.drainEvents().some((e) => e.kind === 'ended')).toBe(true);
+
+    // Loop: loopCount + posisi modulo bertahan lintas freeze.
+    const looped = build(bundle(node('s', 'Sound', WS, {
+      SoundId: 'rbxassetid://tone', Playing: true, Looped: true,
+    })));
+    await looped.ready;
+    looped.context.currentTime = 2.5;
+    looped.sounds.update([0, 0, 0], [1, 0, 0]);
+    let settleLoopSuspend!: () => void;
+    looped.context.suspendGate = new Promise<void>((resolve) => { settleLoopSuspend = resolve; });
+    looped.sounds.setMuted(true);
+    // DidLoop sebelum freeze tetap sah saat di-drain selama frozen.
+    expect(looped.sounds.drainEvents()
+      .filter((e) => e.kind === 'didLoop').map((e) => e.loopCount)).toEqual([1]);
+    looped.context.currentTime = 100;
+    looped.sounds.update([0, 0, 0], [1, 0, 0]);
+    expect(looped.sounds.stats().sounds[0]!.timePosition).toBeCloseTo(0.5);
+    expect(looped.sounds.drainEvents()).toEqual([]);
+    settleLoopSuspend();
+    await new Promise((r) => setTimeout(r, 0));
+    looped.sounds.setMuted(false);
+    await new Promise((r) => setTimeout(r, 0));
+    looped.context.currentTime = 101.6;
+    looped.sounds.update([0, 0, 0], [1, 0, 0]);
+    expect(looped.sounds.stats().sounds[0]!.timePosition).toBeCloseTo(0.1);
+    expect(looped.sounds.drainEvents()
+      .filter((e) => e.kind === 'didLoop').map((e) => e.loopCount)).toEqual([2]);
   });
 
   it('Studio: buat Sound/SoundGroup', () => {
