@@ -10,8 +10,8 @@
  */
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, renameSync, rmSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
@@ -82,63 +82,31 @@ async function versionsMatch(source) {
 
 await mkdir(out, { recursive: true });
 const lockPath = join(out, '.proof.lock');
-// Lock berisi pid pemilik: lock basi (proses mati, mis.
-// SIGKILL) direklamasi, lock proses hidup tetap ditolak.
-async function acquireLock() {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      const handle = await open(lockPath, 'wx');
-      await handle.writeFile(String(process.pid));
-      await handle.close();
-      return;
-    } catch (err) {
-      if (err.code !== 'EEXIST') throw err;
-      const before = await lstat(lockPath).catch(() => null);
-      if (!before) continue;
-      let owner = NaN;
-      try {
-        owner = Number(readFileSync(lockPath, 'utf8').trim());
-      } catch { continue; }
-      let alive = false;
-      if (Number.isInteger(owner) && owner > 0) {
-        try { process.kill(owner, 0); alive = true; }
-        catch (killErr) { alive = killErr.code === 'EPERM'; }
-      } else if (Date.now() - before.mtimeMs < 10000) {
-        // Lock baru dibuat, pid belum tertulis: anggap hidup.
-        alive = true;
-      }
-      if (alive || attempt === 2) {
-        throw new Error(`proof lain memakai --out ${out}`, { cause: err });
-      }
-      // Reklamasi lock basi: rename atomik + verifikasi
-      // inode supaya lock pengganti milik pereklamasi lain
-      // tidak ikut terhapus.
-      const stalePath = `${lockPath}.stale-${process.pid}-${attempt}`;
-      try {
-        renameSync(lockPath, stalePath);
-      } catch (renameErr) {
-        if (renameErr.code === 'ENOENT') continue;
-        throw renameErr;
-      }
-      const renamed = await lstat(stalePath).catch(() => null);
-      if (!renamed || renamed.ino !== before.ino
-        || renamed.dev !== before.dev) {
-        try { renameSync(stalePath, lockPath); } catch { /* abaikan */ }
-        throw new Error(`proof lain memakai --out ${out}`, { cause: err });
-      }
-      rmSync(stalePath, { force: true });
-    }
-  }
+// Lock kernel flock dipegang proses python yang mati saat
+// stdin ditutup (exit proof): OS-held, dilepas proses
+// mati, tanpa race reklamasi lock basi.
+const lockHolder = spawn('python3', ['-c',
+  'import fcntl,sys; f=open(sys.argv[1],"w");' +
+  'fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB);' +
+  'print("locked",flush=True); sys.stdin.read()',
+  lockPath], { stdio: ['pipe', 'pipe', 'ignore'] });
+const locked = await new Promise((resolveWait) => {
+  let data = '';
+  lockHolder.stdout.on('data', (chunk) => {
+    data += chunk;
+    if (data.includes('locked')) resolveWait(true);
+  });
+  lockHolder.on('exit', () => resolveWait(false));
+  setTimeout(() => resolveWait(false), 5000);
+});
+if (!locked) {
+  throw new Error(`proof lain memakai --out ${out}`);
 }
-await acquireLock();
+lockHolder.unref();
+lockHolder.stdin.unref?.();
+lockHolder.stdout.unref?.();
 let child, cdp, server, profile, distTmp;
-const release = () => {
-  try {
-    if (readFileSync(lockPath, 'utf8').trim() === String(process.pid)) {
-      rmSync(lockPath, { force: true });
-    }
-  } catch { /* lock sudah bukan milik run ini */ }
-};
+const release = () => { try { lockHolder.stdin.end(); } catch {} };
 process.once('exit', release);
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
   cdp?.close(); child?.kill('SIGTERM'); server?.close();
@@ -301,22 +269,23 @@ try {
   const routeValid = (shot) => {
     const tokens = tokensOf(shot);
     const coords = coordsOf(shot);
-    const near = (point, x, z) => Array.isArray(point)
+    const near = (point, x, y, z) => Array.isArray(point)
       && Math.abs(point[0] - x) <= 0.6
-      && Math.abs(point[1] - z) <= 0.6;
+      && Math.abs(point[1] - y) <= 0.6
+      && Math.abs(point[2] - z) <= 0.6;
     return tokens[1] === 'Success'
       && Number.isInteger(countOf(shot))
       && countOf(shot) > 4
       && coords.length === countOf(shot)
-      && coords.every((point) => point.length === 2
+      && coords.every((point) => point.length === 3
         && point.every(Number.isFinite))
-      && near(coords[0], -24, 0)
-      && near(coords[coords.length - 1], 24, 10);
+      && near(coords[0], -24, 2.5, 0)
+      && near(coords[coords.length - 1], 24, 4.5, 10);
   };
   // Dinding tengah x[-1,1] z[-20,4] diperluas clearance
-  // AgentRadius 2 - epsilon 0,05 = 1,95.
-  const wallBox = { minx: -2.95, maxx: 2.95, minz: -21.95, maxz: 5.95 };
-  const segmentHitsWall = ([ax, az], [bx, bz]) => {
+  // AgentRadius 2 - epsilon kontak.
+  const wallBox = { minx: -2.9999, maxx: 2.9999, minz: -21.9999, maxz: 5.9999 };
+  const segmentHitsWall = ([ax, , az], [bx, , bz]) => {
     let t0 = 0; let t1 = 1;
     for (const [a, d, mn, mx] of [
       [ax, bx - ax, wallBox.minx, wallBox.maxx],
@@ -358,14 +327,15 @@ try {
   report.assertionCounts = { passed: report.assertions.filter((a) => a.pass).length, total: report.assertions.length };
   const assertionsPassed = report.assertionCounts.passed === report.assertionCounts.total;
   report.gitTrackedDirty ||= await worktreeChanged() || digest(await snapshot()) !== report.sourceDigest;
+  // Build dari live tree tidak pernah dilabeli build HEAD:
+  // edit sesaat di tengah build bisa lolos snapshot.
   report.proofMode = values['skip-build'] ? 'skip-build-unverified'
-    : report.gitTrackedDirty ? 'build-working-tree-unverified'
-      : depsVerified ? 'build-head-deps-version-matched' : 'build-deps-unverified';
-  report.directDepsVersionMatched = report.proofMode === 'build-head-deps-version-matched';
-  report.unverifiedReason = report.directDepsVersionMatched ? null
-    : values['skip-build'] ? '--skip-build: dist tidak dibangun pada run ini'
-      : report.gitTrackedDirty ? 'build dari working tree, bukan HEAD bersih'
-        : 'dependensi langsung tidak terverifikasi terhadap lockfile (termasuk symlink node_modules)';
+    : 'build-working-tree-unverified';
+  report.directDepsVersionMatched = false;
+  report.depsVersionMatched = depsVerified;
+  report.unverifiedReason = values['skip-build']
+    ? '--skip-build: dist tidak dibangun pada run ini'
+    : 'build dari live working tree, bukan isolated checkout HEAD';
   report.status = assertionsPassed ? 'complete' : 'failed-assertions';
   await saveReport();
   for (const { label, pass, detail } of report.assertions) console.log(`${pass ? 'PASS' : 'FAIL'} ${label}: ${detail}`);

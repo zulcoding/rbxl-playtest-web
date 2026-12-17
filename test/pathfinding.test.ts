@@ -917,42 +917,55 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       // Strip Mud finite di antara pusat sel tidak gratis.
       const hStrip = await harness(bundle([
         part('floor', [0, -0.4, 0], [60, 0.8, 24]),
-        part('mud', [1, 0.1, 0], [1, 0.2, 16]),
+        part('mud', [1, 0.02, 0], [1, 0.04, 16]),
         node('mud-mod', 'PathfindingModifier', 'mud',
           'MudMod', { Label: 'Mud', PassThrough: false }),
       ]));
       const linesStrip = await hStrip.run(HELPERS + `
         print(compute({ Costs = { Mud = 50 } },
           -20, 2.5, 0, 20, 2.5, 0))
+        print(compute(nil, -20, 2.5, 0, 20, 2.5, 0))
       `);
       expect(linesStrip[0]!).toContain('Success');
       const stripPts = [...linesStrip[0]!.matchAll(
         /(-?\d+\.\d+),-?\d+\.\d+,(-?\d+\.\d+):/g)]
         .map((m) => [Number(m[1]), Number(m[2])] as const);
       expect(stripPts.some(([, z]) => Math.abs(z) > 8)).toBe(true);
-      for (let i = 1; i < stripPts.length; i += 1) {
-        const [ax, az] = stripPts[i - 1]!;
-        const [bx, bz] = stripPts[i]!;
-        const crossesX = Math.min(ax, bx) < 1.5
-          && Math.max(ax, bx) > 0.5;
-        const inZ = Math.min(az, bz) < 8
-          && Math.max(az, bz) > -8;
-        // Segmen detour boleh menyeberang x strip hanya
-        // di luar rentang z strip.
-        if (crossesX && Math.abs(az) <= 8 && Math.abs(bz) <= 8) {
-          expect(inZ).toBe(false);
+      const segHitsStrip = (
+        pts: readonly (readonly [number, number])[],
+      ) => pts.some(([ax, az], i) => {
+        if (i === 0) return false;
+        const [bx, bz] = pts[i - 1]!;
+        let t0 = 0; let t1 = 1; let hit = true;
+        for (const [a, d, mn, mx] of [
+          [ax, bx - ax, 0.5, 1.5], [az, bz - az, -8, 8],
+        ] as const) {
+          if (d === 0) { if (a < mn || a > mx) hit = false; }
+          else {
+            let ta = (mn - a) / d; let tb = (mx - a) / d;
+            if (ta > tb) [ta, tb] = [tb, ta];
+            t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+          }
         }
-      }
+        return hit && t0 < t1;
+      });
+      expect(segHitsStrip(stripPts)).toBe(false);
+      // Kontrol biaya default menyeberangi strip yang sama.
+      const stripDefault = [...linesStrip[1]!.matchAll(
+        /(-?\d+\.\d+),-?\d+\.\d+,(-?\d+\.\d+):/g)]
+        .map((m) => [Number(m[1]), Number(m[2])] as const);
+      expect(linesStrip[1]!).toContain('Success');
+      expect(segHitsStrip(stripDefault)).toBe(true);
       hStrip.contexts.destroy();
 
-      // Koridor 3,8 stud tidak muat AgentRadius 2;
+      // Koridor 3,92 stud tidak muat AgentRadius 2;
       // koridor 4,2 muat.
       const corridor = (half: number) => bundle([
         floor(),
         part('wallN', [0, 5, half + 8], [60, 10, 16]),
         part('wallS', [0, 5, -half - 8], [60, 10, 16]),
       ]);
-      const hNarrow = await harness(corridor(1.9));
+      const hNarrow = await harness(corridor(1.96));
       const linesNarrow = await hNarrow.run(HELPERS + `
         print(compute({ AgentRadius = 2 },
           -20, 2.5, 0, 20, 2.5, 0))
@@ -1041,8 +1054,13 @@ describe('PathfindingService lokal (ADR-0058)', () => {
         await h2.contexts.step(0.3);
       }
       const lines2 = await h2.run(
-        'print("first", watchBlocked[1])', 'path-watch-cap2');
-      expect(lines2[0]!).toMatch(/first\s+\d+/);
+        'print("first", watchBlocked[1], watchBlocked[32], '
+        + 'watchBlocked[33], watchPaths[33].Status.Name)',
+        'path-watch-cap2');
+      // 32 watch pertama fire, path 33 Success tapi
+      // tidak diawasi (cap), bukan evict yang lama.
+      expect(lines2[0]!).toMatch(
+        /first\s+\d+\s+\d+\s+null\s+Success/);
       h2.contexts.destroy();
     });
 
@@ -1071,6 +1089,9 @@ describe('PathfindingService lokal (ADR-0058)', () => {
         sharedPath:ComputeAsync(Vector3.new(-40, 2.5, 0),
           Vector3.new(40, 2.5, 0))
         print(sharedPath.Status.Name, #sharedPath:GetWaypoints())
+        for _, wp in sharedPath:GetWaypoints() do
+          print("wp", wp.Position.X, wp.Position.Z)
+        end
         -- Aktifkan slab + overhead: scan headroom tiap
         -- slab mahal; dinding asli di ujung segmen.
         for _, child in workspace:GetChildren() do
@@ -1099,8 +1120,136 @@ describe('PathfindingService lokal (ADR-0058)', () => {
         'print("blockedAt", sharedBlockedAt)',
         'path-blocked-resume3');
       expect(lines[0]!).toMatch(/blockedAt\s+3\s*$/);
+      // Geometri: waypoint -40 -> 26 -> 40; slab padat
+      // x[-20,20] di segmen 1->2, LateWall x=35 di 2->3.
+      expect(h.output).toContain('wp\t-40\t0');
+      expect(h.output).toContain('wp\t26\t0');
+      expect(h.output).toContain('wp\t40\t0');
       h.contexts.destroy();
+      // Kontrol dinding saja (tanpa slab padat) fire
+      // pada step pertama yang sama.
+      const hc = await harness(bundle([
+        part('floor', [0, -0.4, 0], [120, 0.8, 40]),
+      ]));
+      await hc.run(HELPERS + `
+        sharedPath = PFS:CreatePath({ WaypointSpacing = 100 })
+        sharedBlockedAt = nil
+        sharedPath.Blocked:Connect(function(index)
+          sharedBlockedAt = index
+        end)
+        sharedPath:ComputeAsync(Vector3.new(-40, 2.5, 0),
+          Vector3.new(40, 2.5, 0))
+        local wall = Instance.new("Part")
+        wall.Name = "LateWall"
+        wall.Anchored = true
+        wall.Size = Vector3.new(0.2, 10, 20)
+        wall.Position = Vector3.new(35, 5, 0)
+        wall.Parent = workspace
+      `, 'path-blocked-control');
+      await hc.contexts.step(0.3);
+      const control = await hc.run(
+        'print("blockedAt", sharedBlockedAt)',
+        'path-blocked-control2');
+      expect(control[0]!).toMatch(/blockedAt\s+3\s*$/);
+      hc.contexts.destroy();
     }, 60000);
+
+  it('regresi Sol6: terrain swept, ceiling naik, crest, lantai hilang',
+    async () => {
+      // Ridge terrain 1 stud z[0.5,1.5) di dalam footprint
+      // agen radius 2 sepanjang z=0 tidak boleh ditembus.
+      const heights: number[][] = [];
+      const materials: string[][] = [];
+      for (let gz = 0; gz < 41; gz += 1) {
+        heights.push([]); materials.push([]);
+        for (let gx = 0; gx < 61; gx += 1) {
+          const ridge = gz === 21 && gx >= 25 && gx <= 35;
+          heights[gz]!.push(ridge ? 12 : -4);
+          materials[gz]!.push('Grass');
+        }
+      }
+      const h = await harness(bundle([
+        part('floor', [0, -0.4, 0], [90, 0.8, 36]),
+      ], {
+        cellSize: 1,
+        bounds: { min: [-30, 0, -20], max: [30, 12, 20] },
+        heights, materials,
+      }));
+      const lines = await h.run(HELPERS + `
+        print(compute(nil, -20, 2.5, 0, 20, 2.5, 0))
+      `);
+      expect(lines[0]!).toContain('Success');
+      const pts = [...lines[0]!.matchAll(
+        /(-?\d+\.\d+),-?\d+\.\d+,(-?\d+\.\d+):/g)]
+        .map((m) => [Number(m[1]), Number(m[2])] as const);
+      expect(pts.some(([, z]) => Math.abs(z) > 1.5)).toBe(true);
+      h.contexts.destroy();
+
+      // Ceiling hanya overlap bagian rendah edge naik.
+      const h2 = await harness(bundle([
+        part('floor', [0, -0.4, 0], [40, 0.8, 20]),
+        part('platform', [6, 0.75, 0], [9, 1.5, 20]),
+        part('ceiling', [0.75, 6.3, 0], [0.3, 1, 20]),
+      ]));
+      const lines2 = await h2.run(HELPERS + `
+        print(compute({ AgentRadius = 0.5 },
+          -10, 2.5, 0, 10, 4, 0))
+      `);
+      expect(lines2[0]!).toContain('Success');
+      h2.contexts.destroy();
+
+      // Crest terrain: shortcut spacing besar tidak
+      // meninggalkan waypoint di dalam ridge.
+      const crestHeights: number[][] = [];
+      const crestMaterials: string[][] = [];
+      const profile = [0, 0, 0, 1, 2, 3, 4, 5, 4, 3,
+        2, 1, 0, 0, 0, 0];
+      for (let gz = 0; gz < 11; gz += 1) {
+        crestHeights.push([...profile]);
+        crestMaterials.push(profile.map(() => 'Grass'));
+      }
+      const h3 = await harness(bundle([], {
+        cellSize: 4,
+        bounds: { min: [-30, 0, -20], max: [30, 5, 20] },
+        heights: crestHeights, materials: crestMaterials,
+      }));
+      const lines3 = await h3.run(HELPERS + `
+        print(compute({ WaypointSpacing = 100 },
+          -24, 2.5, 0, 24, 2.5, 0))
+      `);
+      expect(lines3[0]!).toContain('Success');
+      const ys = [...lines3[0]!.matchAll(
+        /-?\d+\.\d+,(-?\d+\.\d+),-?\d+\.\d+:/g)]
+        .map((m) => Number(m[1]));
+      expect(Math.max(...ys)).toBeGreaterThan(7);
+      h3.contexts.destroy();
+
+      // Strip lantai sempit hilang di tengah segmen Walk
+      // terdeteksi Blocked (support kontinu).
+      const h4 = await harness(bundle([
+        part('floorW', [-10, -0.4, 0], [20, 0.8, 20]),
+        part('tile', [0.5, -0.4, 0], [1, 0.8, 20]),
+        part('floorE', [10.5, -0.4, 0], [19, 0.8, 20]),
+      ]));
+      await h4.run(HELPERS + `
+        sharedPath = PFS:CreatePath({ WaypointSpacing = 100 })
+        sharedBlockedAt = nil
+        sharedPath.Blocked:Connect(function(index)
+          sharedBlockedAt = index
+        end)
+        sharedPath:ComputeAsync(Vector3.new(-16, 2.5, 0),
+          Vector3.new(16, 2.5, 0))
+        print(sharedPath.Status.Name, #sharedPath:GetWaypoints())
+        workspace.tile:Destroy()
+      `, 'path-floor-strip');
+      await h4.contexts.step(0.3);
+      await h4.contexts.step(0.3);
+      const lines4 = await h4.run(
+        'print("blockedAt", sharedBlockedAt)',
+        'path-floor-strip2');
+      expect(lines4[0]!).toMatch(/blockedAt\s+2\s*$/);
+      h4.contexts.destroy();
+    });
 
 
   it('Studio: buat Link/Modifier default Lune', () => {

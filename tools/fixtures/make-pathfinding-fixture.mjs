@@ -116,8 +116,9 @@ path:ComputeAsync(Vector3.new(-24, 2.5, 0), Vector3.new(24, 4.5, 10))
 local waypoints = path:GetWaypoints()
 local coords = {}
 for _, waypoint in waypoints do
-\ttable.insert(coords, string.format("%.1f,%.1f",
-\t\twaypoint.Position.X, waypoint.Position.Z))
+\ttable.insert(coords, string.format("%.4f,%.4f,%.4f",
+\t\twaypoint.Position.X, waypoint.Position.Y,
+\t\twaypoint.Position.Z))
 end
 print("pathfinding-fixture", path.Status.Name, #waypoints,
 \ttable.concat(coords, " "))

@@ -5,8 +5,10 @@ Studio PC dan navmesh Roblox asli belum diverifikasi.
 
 ## Konteks
 
-`PathfindingService` sebelumnya Tier 2: `GetService` gagal
-Tier 3, NPC hanya `Humanoid:MoveTo` garis lurus dan bisa
+`PathfindingService` sebelumnya belum terimplementasi:
+`GetService` gagal Tier 3 (kontrak lama menyebut fallback
+garis lurus yang tidak pernah terpasang runtime), NPC
+hanya `Humanoid:MoveTo` garis lurus dan bisa
 nyangkut di rintangan (gap T11). Pola NPC Roblox standar —
 `CreatePath(agentParameters)`, `path:ComputeAsync(start,
 finish)`, `path.Status`, `path:GetWaypoints()`,
@@ -47,13 +49,13 @@ tidak terbaca refleksi Lune (missing default); disimpan
 2. **Satu lapisan permukaan per sel**: kandidat support =
    permukaan atas box + terrain, dipilih tertinggi yang
    punya headroom AgentHeight dan clearance radius
-   (obstacle diperluas AgentRadius−0,05 epsilon kontak). Box yang
+   (obstacle diperluas AgentRadius penuh, epsilon kontak 0,0001). Box yang
    puncaknya dalam step-up 2 stud dari support adalah
    anak tangga/region tipis, bukan dinding — kecuali
    tidak ada headroom AgentHeight di atasnya (slab tipis
    di bawah ceiling rendah tetap dinding). Terrain solid
-   di atas kaki adalah obstacle (interval kolom terrain
-   eksak di garis tengah + offset footprint clearance,
+   di atas kaki adalah obstacle (enumerasi kolom terrain
+   dalam capsule footprint tersapu clearance,
    ridge sudut diagonal tidak ditembus), pose tertanam terrain
    bukan support, dan Water dengan `Costs.Water =
    math.huge` menutup segmen di/bawah permukaan air.
@@ -148,7 +150,7 @@ tidak terbaca refleksi Lune (missing default); disimpan
 
 ## Bukti
 
-- `test/pathfinding.test.ts` (23 tes): fixture valid +
+- `test/pathfinding.test.ts` (24 tes): fixture valid +
   accounting nonRendered + script rute Success; obstacle
   detour mengelilingi dinding deterministik dua kali sama
   persis + EmptyCutoff; jump platform 4 stud perlu
@@ -171,7 +173,8 @@ tidak terbaca refleksi Lune (missing default); disimpan
   Folder vs Model, overflow biaya finite, strip antar
   pusat sel, koridor clearance, terrain sudut diagonal,
   watch lama dipertahankan, Blocked resume tengah
-  segmen padat; Studio
+  segmen padat; regresi Sol6 terrain swept, ceiling
+  edge naik, crest, lantai hilang; Studio
   create Link/Modifier; save-back Rojo+Lune round-trip
   fixture dibuka lagi Lune (label/ref endpoint persis
   nama+parent/PassThrough).
@@ -184,9 +187,9 @@ tidak terbaca refleksi Lune (missing default); disimpan
   screenshot overview + nowall diinspeksi visual (marker
   neon rute mengelilingi ujung dinding dan menghindari
   region lumpur menuju platform). Benchmark SwiftShader
-  median ~1,7 FPS, bukan GPU asli; proof working-tree
+  median ~1,5–2,3 FPS antar-run, bukan GPU asli; proof working-tree
   symlink node_modules = `build-working-tree-unverified`.
-- Full suite: 52 file, 1076 tes PASS. Build produksi PASS.
+- Full suite: 52 file, 1077 tes PASS. Build produksi PASS.
 
 ## Batasan
 
