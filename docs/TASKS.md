@@ -200,6 +200,25 @@ wajib ada di body PR.
 
 ## Lanjutan fidelitas
 
+### Slice21 — PathfindingService lokal (ADR-0058)
+
+- **Pathfinding**: CreatePath agent params
+  (radius/height/canJump/canClimb/spacing/Costs) +
+  ComputeAsync nav grid 2,5D deterministik dari collision
+  AABB Workspace + terrain heightfield, waypoint
+  Walk/Jump/Custom + label, status
+  Success/ClosestNoPath/ClosestOutOfRange/
+  FailStartNotEmpty/FailFinishNotEmpty/NoPath,
+  PathfindingLink/Modifier label-biaya-PassThrough,
+  Blocked berkala, cap grid/pindai/link/watch.
+- **Bukti**: 15 tes `pathfinding` (obstacle/jump/
+  blocked-unreachable/cost/link/terrain/lifecycle/
+  Studio/save-back) + exporter Lune kasus O +
+  `npm run proof:pathfinding` 3/3 assertion, screenshot
+  marker rute diinspeksi visual.
+- **Belum diverifikasi**: paritas Studio PC (navmesh
+  asli) dan FPS GPU asli.
+
 ### Slice20 — Mover lokal (ADR-0057)
 
 - **Mover**: BodyVelocity/BodyForce/BodyGyro/BodyPosition

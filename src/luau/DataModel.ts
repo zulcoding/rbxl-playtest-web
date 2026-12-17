@@ -973,6 +973,10 @@ export function buildDataModelBootstrap(
   const width = Math.max(1, Math.round(guiViewport.width) || 1280);
   const height = Math.max(1, Math.round(guiViewport.height) || 720);
   const bundleLiteral = luauLiteral({
+    // Pathfinding lokal (ADR-0058): heightfield terrain ikut
+    // bootstrap supaya nav grid Luau membaca permukaan yang
+    // sama dengan collision host (ADR-0047).
+    terrainProxy: bundle.terrainProxy ?? null,
     instances: bundle.instances,
     scripts: bundle.scripts.map(({ instanceId, runContext }) => ({
       instanceId,

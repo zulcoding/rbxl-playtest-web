@@ -1084,6 +1084,13 @@ const CLASS_DEFAULTS = {
     RelativeTo: dEnum('ActuatorRelativeTo', 'World'),
     ReactionTorqueEnabled: false,
   },
+  // Pathfinding lokal (ADR-0058): default Lune.
+  PathfindingLink: {
+    Attachment0: dRefNull(), Attachment1: dRefNull(),
+    Label: '', IsBidirectional: true,
+  },
+  PathfindingModifier: { Label: '', PassThrough: false },
+  PathfindingService: { EmptyCutoff: 0.16 },
   Workspace: { Gravity: 196.2, FallenPartsDestroyHeight: -500 },
   Weld: {
     Part0: dRefNull(), Part1: dRefNull(), Enabled: true,

@@ -1,0 +1,768 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "PathfindingFixture",
+    "exportedAt": "1970-01-01T00:00:00Z",
+    "exporterVersion": "fixture-generator-1",
+    "sourceRbxl": "synthetic (tools/fixtures/make-pathfinding-fixture.mjs)"
+  },
+  "instances": [
+    {
+      "id": "game",
+      "className": "DataModel",
+      "name": "DataModel",
+      "parentId": null
+    },
+    {
+      "id": "game/workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": "game",
+      "properties": {
+        "Gravity": 196.2,
+        "FallenPartsDestroyHeight": -500
+      }
+    },
+    {
+      "id": "game/lighting",
+      "className": "Lighting",
+      "name": "Lighting",
+      "parentId": "game",
+      "properties": {
+        "ClockTime": 12,
+        "Brightness": 2,
+        "Ambient": {
+          "$type": "Color3",
+          "value": [
+            0.35,
+            0.35,
+            0.38
+          ]
+        },
+        "OutdoorAmbient": {
+          "$type": "Color3",
+          "value": [
+            0.35,
+            0.35,
+            0.38
+          ]
+        },
+        "EnvironmentDiffuseScale": 0,
+        "EnvironmentSpecularScale": 0,
+        "GlobalShadows": false
+      }
+    },
+    {
+      "id": "game/sss",
+      "className": "ServerScriptService",
+      "name": "ServerScriptService",
+      "parentId": "game"
+    },
+    {
+      "id": "game/pathfinding",
+      "className": "PathfindingService",
+      "name": "PathfindingService",
+      "parentId": "game",
+      "properties": {
+        "EmptyCutoff": 0.16
+      }
+    },
+    {
+      "id": "game/workspace/floor",
+      "className": "Part",
+      "name": "Lantai",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              -0.4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            72,
+            0.8,
+            44
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.10196078431372549,
+            0.14901960784313725,
+            0.13333333333333333
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/wall",
+      "className": "Part",
+      "name": "Dinding Tengah",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              5,
+              -8
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            10,
+            24
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.7843137254901961,
+            0.35294117647058826,
+            0.27450980392156865
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/back",
+      "className": "Part",
+      "name": "Dinding Belakang",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              7,
+              -21
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            72,
+            14,
+            0.6
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.0784313725490196,
+            0.09019607843137255,
+            0.12941176470588237
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/platform",
+      "className": "Part",
+      "name": "Platform",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              24,
+              1,
+              10
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            12,
+            2,
+            10
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.5490196078431373,
+            0.8627450980392157
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/mud",
+      "className": "Part",
+      "name": "Lumpur",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -16,
+              0.1,
+              12
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            18,
+            0.2,
+            12
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.43137254901960786,
+            0.3137254901960784,
+            0.17647058823529413
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/mud/modifier",
+      "className": "PathfindingModifier",
+      "name": "MudModifier",
+      "parentId": "game/workspace/mud",
+      "properties": {
+        "Label": "Mud",
+        "PassThrough": false
+      }
+    },
+    {
+      "id": "game/workspace/gate",
+      "className": "Part",
+      "name": "Gerbang Tembus",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -28,
+              3,
+              -10
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            6,
+            8
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.3137254901960784,
+            0.8627450980392157,
+            0.6274509803921569
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Neon"
+          }
+        },
+        "Transparency": 0.4
+      }
+    },
+    {
+      "id": "game/workspace/gate/modifier",
+      "className": "PathfindingModifier",
+      "name": "GateModifier",
+      "parentId": "game/workspace/gate",
+      "properties": {
+        "Label": "Gate",
+        "PassThrough": true
+      }
+    },
+    {
+      "id": "game/workspace/link-a",
+      "className": "Part",
+      "name": "LinkA",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -24,
+              0.5,
+              -16
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            3,
+            1,
+            3
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.803921568627451,
+            0.18823529411764706
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/link-a/att",
+      "className": "Attachment",
+      "name": "LinkAttA",
+      "parentId": "game/workspace/link-a",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              1,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/link-b",
+      "className": "Part",
+      "name": "LinkB",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              24,
+              2.5,
+              10
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            3,
+            1,
+            3
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.803921568627451,
+            0.18823529411764706
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/link-b/att",
+      "className": "Attachment",
+      "name": "LinkAttB",
+      "parentId": "game/workspace/link-b",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              1,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Visible": false
+      }
+    },
+    {
+      "id": "game/workspace/link",
+      "className": "PathfindingLink",
+      "name": "PortalLink",
+      "parentId": "game/workspace",
+      "properties": {
+        "Attachment0": {
+          "$type": "Ref",
+          "value": "game/workspace/link-a/att"
+        },
+        "Attachment1": {
+          "$type": "Ref",
+          "value": "game/workspace/link-b/att"
+        },
+        "Label": "Portal",
+        "IsBidirectional": true
+      }
+    },
+    {
+      "id": "game/workspace/start-post",
+      "className": "Part",
+      "name": "Start",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -24,
+              2,
+              -3
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            4,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.3137254901960784,
+            1,
+            0.47058823529411764
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Neon"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/finish-post",
+      "className": "Part",
+      "name": "Finish",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              24,
+              4,
+              13
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            4,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.35294117647058826,
+            0.35294117647058826
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "Neon"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/spawn",
+      "className": "SpawnLocation",
+      "name": "SpawnLocation",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -30,
+              0.5,
+              16
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            1,
+            6
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.35294117647058826,
+            0.39215686274509803
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/sss/report",
+      "className": "Script",
+      "name": "ReportPath",
+      "parentId": "game/sss"
+    }
+  ],
+  "scripts": [
+    {
+      "instanceId": "game/sss/report",
+      "runContext": "server",
+      "source": "\nlocal PathfindingService = game:GetService(\"PathfindingService\")\nlocal path = PathfindingService:CreatePath({\n\tAgentRadius = 2, AgentHeight = 5, AgentCanJump = true,\n\tWaypointSpacing = 4, Costs = { Mud = 8 },\n})\npath:ComputeAsync(Vector3.new(-24, 2.5, 0), Vector3.new(24, 4.5, 10))\nlocal waypoints = path:GetWaypoints()\nprint(\"pathfinding-fixture\", path.Status.Name, #waypoints)\nfor i, waypoint in waypoints do\n\tlocal marker = Instance.new(\"Part\")\n\tmarker.Name = \"Waypoint\" .. i\n\tmarker.Shape = Enum.PartType.Ball\n\tmarker.Size = Vector3.new(1.4, 1.4, 1.4)\n\tmarker.Anchored = true\n\tmarker.CanCollide = false\n\tmarker.Material = Enum.Material.Neon\n\tmarker.Color = waypoint.Action == Enum.PathWaypointAction.Jump\n\t\tand Color3.fromRGB(255, 205, 48)\n\t\tor Color3.fromRGB(80, 220, 255)\n\tmarker.Position = waypoint.Position\n\tmarker.Parent = workspace\nend\n"
+    }
+  ],
+  "assets": [],
+  "warnings": []
+}

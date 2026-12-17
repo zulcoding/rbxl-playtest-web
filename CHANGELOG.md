@@ -7,6 +7,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- PathfindingService lokal (slice21, ADR-0058):
+  `CreatePath` agent params (AgentRadius/AgentHeight/
+  AgentCanJump/AgentCanClimb/WaypointSpacing/Costs) +
+  `Path:ComputeAsync`/`GetWaypoints`/`Status`/`Blocked`
+  di atas nav grid 2,5D deterministik dari collision
+  AABB Workspace live + terrain heightfield bundle,
+  waypoint Walk/Jump/Custom berlabel, status jujur
+  (ClosestNoPath/ClosestOutOfRange/FailStartNotEmpty/
+  FailFinishNotEmpty/NoPath), PathfindingLink edge
+  Attachment0/1 + PathfindingModifier label biaya/
+  PassThrough, cap grid 220x220/pindai/link/watch.
+  Datamodel Luau service + Instance.new/Clone, exporter
+  allowlist authored (kasus O), Studio create, save-back
+  default round-trip Rojo+Lune, renderer nonRendered.
+  Bukti: 15 tes pathfinding (obstacle/jump/blocked/
+  cost/link/terrain/lifecycle) + exporter Lune kasus O
+  + proof:pathfinding 3/3 assertion (Success 16 waypoint
+  vs kontrol tanpa dinding 15; screenshot marker rute
+  diinspeksi; SwiftShader bukan GPU asli). Batasan:
+  bukan navmesh Roblox (satu lapisan, AABB pembungkus),
+  ComputeAsync sinkron, EmptyCutoff disimpan tidak
+  dipakai, paritas Studio PC belum diverifikasi.
+  Full suite 52 file/1068 tes PASS, build produksi PASS.
+
 - Mover lokal (slice20, ADR-0057): BodyVelocity/BodyForce/
   BodyGyro/BodyPosition (legacy BodyMover tanpa Enabled,
   parent BasePart langsung, frame dunia, gain P/D absolut
