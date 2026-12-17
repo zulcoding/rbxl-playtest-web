@@ -74,13 +74,20 @@ export interface CharacterInput {
   forward: number;
   /** -1..1, +1 = right. */
   right: number;
-  /** Level jump ditahan (Space/ButtonA Pass masih ditekan). */
+  /**
+   * Level jump ditahan yang SUDAH disetujui CAS
+   * (ButtonA Pass ter-ack poll / Space ack Pass untuk
+   * press yang sama, Dot PR85 88 P2-1). Produsen input
+   * tidak boleh memasukkan tombol fisik yang ack-nya
+   * belum Pass: controller takeoff dari level ini, jadi
+   * level belum ter-ack = lompat sebelum keputusan Sink.
+   */
   jump: boolean;
   /**
-   * Level jump ditahan yang sudah disetujui CAS (gamepad
-   * Pass / Space ack Pass): hanya rising edge level ini
-   * yang mempersenjatai buffer; Space fisik belum ter-ack
-   * tidak. Default = jump untuk input lama/tes.
+   * Rising edge level disetujui ini mempersenjatai
+   * buffer. Produsen renderer kini membuat jump seluruhnya
+   * disetujui, jadi jumpApproved = jump; field dipertahankan
+   * untuk kontrak buffer + input lama/tes (default = jump).
    */
   jumpApproved?: boolean;
   /** Pulsa diskret Begin+End sebelum tick; lihat di atas. */

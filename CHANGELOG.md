@@ -86,17 +86,41 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   berubah. Audit kelas yang sama: satu-satunya one-shot
   yang menyeberangi snapshot replaceable adalah pulsa
   ini; Space tap yang lepas sebelum tick/ack CAS Pass
-  kini ikut di-latch (press yang sudah dilihat tick
-  sebagai level tidak dobel) dan prompt tap sebelum ack
-  di-replay berpasangan keyDown+keyUp, sedangkan
+  ikut di-latch dan prompt tap sebelum ack di-replay
+  berpasangan keyDown+keyUp, sedangkan
   wheel/pointer/mouse-move adalah event langsung/
   delta terakumulasi, bukan snapshot.
-  Bukti: 31 tes input (2 regresi renderer+controller
-  loop4) termasuk benchmark dispatch 200 aksi median
-  ~13 ms (shared-machine), exporter Lune kasus M,
+  Fix lanjutan Dot PR #85 (88/100 CHANGES REQUESTED,
+  2 P2 independen; latch pulsa loop4 tertutup,
+  exact-head CI sebelumnya 50047949982 hijau 1012
+  passed + 1 skipped, 31 tes input): Space di-gate per
+  press sampai ack CAS press yang sama — level fisik
+  belum ter-ack tidak masuk avatar (capture segar
+  sesudah keydown sebelum ack tidak takeoff, ditahan
+  banyak frame sebelum Sink tetap nol), Pass press
+  yang sama = level disetujui + pulsa coalesce tepat
+  satu lompat (termasuk ack sesudah mendarat dan tap
+  lepas sebelum ack), Sink/processed/cancel blur/
+  konsol/ack gagal = nol, tanpa binding CAS ack Pass
+  jadi lompat default sesudah ack, binding muncul/
+  hilang di tengah press hanya menilai press
+  berikutnya, ketik TextBox processed bukan press
+  avatar; dan target prompt keyboard dipin saat
+  keydown lalu direvalidasi saat ack Pass tanpa
+  fallback prompt lain (tap A lalu B terdekat saat ack
+  = B nol trigger, tanpa prompt saat press lalu B
+  muncul = nol, target destroy/disable/keluar jarak/
+  ganti tombol = nol, identitas pin stabil melewati
+  rebuild overlay, hold dihitung dari ack dan hold
+  lepas sebelum ack nol, prompt tombol Space berbagi
+  gate ack yang sama dengan lompat).
+  Bukti: 33 tes input (2 regresi gate/ack Dot 88) +
+  25 tes prompt (3 regresi pin replay) termasuk
+  benchmark dispatch 200 aksi median ~13 ms
+  (shared-machine), exporter Lune kasus M,
   `npm run proof:input-context` 10/10 assertion
   (SwiftShader, bukan GPU asli), full suite lokal 49
-  file: 1013 passed, 0 skipped, 1013 total; build
+  file: 1018 passed, 0 skipped, 1018 total; build
   produksi lulus. Paritas Studio PC belum diverifikasi.
 - GUI advanced lokal (slice17, ADR-0054): layout mirror
   Luau=DomHud (flow hanya GuiObject Visible, UIPadding ikut

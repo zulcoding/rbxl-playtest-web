@@ -149,15 +149,44 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
    konsumsi tanpa efek, dan held jump (termasuk
    mendarat sambil ditahan) tidak berubah. Audit
    one-shot lain: hanya pulsa ini yang menyeberangi
-   snapshot replaceable; Space tap yang lepas sebelum
-   tick/ack CAS Pass ikut di-latch renderer (press yang
-   sudah dilihat tick sebagai level tidak dobel, Sink/
-   processed/blur/konsol sebelum ack tidak me-latch)
-   dan prompt tap sebelum ack di-replay berpasangan
-   keyDown+keyUp (target prompt dinilai saat replay,
-   hold yang sudah lepas sebelum ack tidak memicu),
-   sedangkan wheel/pointer adalah event langsung dan
-   mouse-move delta terakumulasi, bukan snapshot.
+   snapshot replaceable. Space di-gate per press sampai
+   ack CAS press yang sama (Dot PR85 88 P2-1): level
+   Space fisik yang belum ter-ack tidak masuk input
+   avatar sama sekali, jadi frame segar sesudah keydown
+   sebelum ack tidak takeoff duluan dan Sink yang tiba
+   belakangan tidak perlu membatalkan lompat. Ack Pass
+   press yang sama menjadikannya level disetujui bila
+   masih ditahan (held re-jump saat mendarat) plus pulsa
+   diskret yang coalesce dengan level/edge tick itu,
+   jadi tap yang lepas sebelum ack dan ack yang tiba
+   sesudah mendarat tetap tepat satu lompat/buffer;
+   Sink/processed/cancel blur-konsol/ack gagal = nol
+   lompat untuk press itu. Tanpa binding CAS ack-nya
+   Pass, jadi lompat default tetap jalan sesudah ack
+   (gate menunggu keputusan, bukan mematikannya).
+   Keputusan adalah snapshot dispatch Begin press itu:
+   binding yang muncul/hilang di tengah press tidak
+   mengubah press yang sudah diputuskan, press
+   berikutnya dinilai binding terkini. Ketik Space di
+   TextBox fokus adalah processed, bukan press avatar
+   (tidak ada identitas press/pin untuk ack-nya).
+   Prompt keyboard dipin per press saat keydown fisik
+   (Dot PR85 88 P2-2): token press host menyimpan id
+   target prompt terpilih untuk tombol itu (atau null),
+   ack Pass hanya mengaktifkan target pin itu sesudah
+   revalidasi keadaan terkini (masih terlihat terpilih:
+   Enabled/jarak/LOS/eksklusivitas/belakang kamera, dan
+   KeyboardKeyCode masih tombol press ini) — target
+   destroy/disable/keluar jarak/kalah eksklusivitas/
+   ganti tombol atau pin null berarti nol aktivasi,
+   tanpa fallback ke prompt lain yang kini terdekat.
+   Identitas pin adalah id instance, stabil melewati
+   rebuild elemen overlay. Hold mulai saat ack replay
+   (durasi dihitung dari ack), hold yang sudah lepas
+   sebelum ack di-replay berpasangan keyDown+keyUp dan
+   reset tanpa trigger. Wheel/pointer adalah event
+   langsung dan mouse-move delta terakumulasi, bukan
+   snapshot.
    ButtonA/Thumbstick1 yang di-Sink menahan jump/gerak
    avatar core; E yang di-Sink menahan prompt; wheel Sink
    menahan zoom; klik kiri Sink membatalkan drag orbit
@@ -209,7 +238,7 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
 
 ## Bukti
 
-- `test/input-context.test.ts`: 31 tes (enum/readonly,
+- `test/input-context.test.ts`: 33 tes (enum/readonly,
   priority/tie/Sink, Pass/JumpRequest/preferred, mouse,
   touch/TextBox, gamepad, bind atomik/info, lifecycle
   Cancel, tombol CAS, dirty snapshot, fixture, benchmark
@@ -233,7 +262,7 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
   kontrol Enabled=false), benchmark SwiftShader median
   ~2,2 FPS (bukan GPU asli), screenshot overview/capture/
   interacted/disabled diperiksa visual.
-- Full suite lokal 49 file: 1013 passed, 0 skipped, 1013
+- Full suite lokal 49 file: 1018 passed, 0 skipped, 1018
   total; build produksi lulus (juga di dalam proof).
 - Loop Sol CCS (Max disconnect 2x ~271 dtk, lalu High
   79/100, 1 P1 + 7 P2 + 1 P3; loop lanjut 85/85/88/89, fix pointerId bridge, terminal fan-out, agregat gamepad per pad, token penekanan, chord mouse, magnitude Euclidean; re-review akhir tanpa blocker pada blok agregasi): hover tidak lagi memblokir
@@ -287,3 +316,30 @@ tidak bisa jalan. Enum gamepad KeyCode lama juga salah nilai
   tick. Tes regresi loop4 di `test/input-context.test.ts`
   (31 tes input); full suite lokal 1013 passed,
   0 skipped, 1013 total.
+- Fix lanjutan Dot PR #85 (88/100 CHANGES REQUESTED,
+  2 P2 independen; latch pulsa loop4 tertutup, Sol High
+  loop sebelumnya 92 APPROVE, exact-head CI sebelumnya
+  50047949982 hijau 1012 passed + 1 skipped, 31 tes
+  input): (P2-1) Space tidak lagi takeoff sebelum
+  keputusan CAS — level fisik press yang ack-nya belum
+  Pass tidak masuk avatar, Pass press yang sama =
+  level disetujui + pulsa coalesce tepat satu lompat,
+  Sink/processed/cancel/ack gagal = nol, tanpa binding
+  ack Pass jadi lompat default sesudah ack, keputusan
+  snapshot Begin (binding muncul/hilang tengah press
+  hanya menilai press berikutnya), TextBox processed
+  bukan press avatar; (P2-2) replay prompt dipin ke
+  target saat keydown dan direvalidasi saat ack tanpa
+  fallback prompt lain (A->B dan tanpa-prompt->B nol
+  trigger B, destroy/disable/keluar jarak/ganti tombol
+  nol, identitas stabil melewati rebuild, hold dari
+  ack; revalidasi memakai snapshot prompt segar sesudah
+  dispatch CAS, bukan frame render terakhir, dan cleanup
+  lepas replay hanya untuk press yang mengaktifkan —
+  ack tap lama urutan terbalik tidak membatalkan hold
+  press baru, Sol Max CCS). Baris batasan lama yang
+  menerima kedua perilaku itu dihapus/diganti keputusan
+  di atas. Tes regresi di
+  `test/input-context.test.ts` (33 tes input) +
+  `test/prompt-npc.test.ts` (25 tes); full suite lokal
+  1018 passed, 0 skipped, 1018 total.

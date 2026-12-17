@@ -114,25 +114,16 @@ export class ProxyRenderer {
    * currentInput), cancel pemilik/fokus yang membuang.
    */
   private jumpPulses = new JumpPulseLatch();
-  // Identitas penekanan Space terakhir + yang sudah
-  // dilihat tick sebagai level ditahan: ack CAS Pass
-  // penekanan yang sudah melompat lewat level tidak
-  // me-latch pulsa kedua, tap yang belum dilihat tick
-  // tetap di-latch (audit kelas yang sama, loop4).
+  // Identitas penekanan Space terakhir + press yang ack
+  // CAS-nya Pass. Level Space fisik yang belum ter-ack
+  // TIDAK masuk input avatar sama sekali (Dot PR85 88
+  // P2-1): frame segar sesudah keydown tapi sebelum ack
+  // tidak boleh takeoff duluan lalu Sink datang terlambat.
+  // Hanya press yang sama yang sudah Pass yang menjadi
+  // level ditahan; tap yang lepas sebelum ack tetap
+  // di-latch sebagai pulsa saat Pass tiba.
   private spacePressSeq = 0;
-  // Set persis press yang sudah dilihat tick (bukan
-  // watermark: tap lama yang belum dilihat tick tidak
-  // boleh tertutup press baru yang sudah dilihat, Sol
-  // loop4). Entri dibuang saat ack press itu resolve.
-  private spaceDeliveries = new Map<number, {
-    canJump: boolean; edgeArmed: boolean;
-  }>();
   private spaceApprovedSeqs = new Set<number>();
-  // Press Space yang ack CAS-nya belum resolve: hanya
-  // press ini yang dicatat tick-seen, jadi ack yang
-  // resolve sebelum tick tidak meninggalkan entri seen
-  // yang tumbuh tiap press (Sol loop4).
-  private spaceUnresolvedSeqs = new Set<number>();
   // Identitas press yang terakhir disampaikan tick
   // sebagai level: press segar berikutnya = edge buffer
   // walau level agregat tidak pernah turun.
@@ -843,8 +834,10 @@ export class ProxyRenderer {
     if (e.code === 'Space') {
       e.preventDefault();
       if (!this.keys.has('Space')) {
+        // Press baru = identitas baru yang belum disetujui:
+        // levelnya ditahan dari avatar sampai ack Pass
+        // press ini (latchKeyboardJumpPulse).
         this.spacePressSeq += 1;
-        this.spaceUnresolvedSeqs.add(this.spacePressSeq);
       }
     }
     this.keys.add(e.code);
@@ -862,8 +855,6 @@ export class ProxyRenderer {
     this.gamepadInput = { forward: 0, right: 0, jump: false };
     this.gamepadHeldPressIds.clear();
     this.spaceApprovedSeqs.clear();
-    this.spaceDeliveries.clear();
-    this.spaceUnresolvedSeqs.clear();
     // Pulsa belum terkonsumsi ikut batal saat fokus
     // hilang (loop4), bukan melompat sesudah refocus.
     this.jumpPulses.clear();
@@ -875,8 +866,6 @@ export class ProxyRenderer {
     this.gamepadInput = { forward: 0, right: 0, jump: false };
     this.gamepadHeldPressIds.clear();
     this.spaceApprovedSeqs.clear();
-    this.spaceDeliveries.clear();
-    this.spaceUnresolvedSeqs.clear();
     this.jumpPulses.clear();
   }
 
@@ -892,13 +881,18 @@ export class ProxyRenderer {
   }
 
   /**
-   * Latch pulsa Space sesudah ack CAS Pass (loop4): tap
-   * yang dilepas sebelum tick/ack tetap melompat sekali.
-   * Penekanan yang sudah dilihat tick sebagai level
-   * ditahan tidak di-latch lagi (satu press satu lompat);
-   * Sink/processed tidak pernah sampai sini, blur/konsol
-   * sebelum ack membatalkan token host, sesudah latch
-   * dibersihkan releaseKeys/setInputSuspended.
+   * Ack CAS Pass untuk satu press Space (Dot PR85 88
+   * P2-1): baru di sini press itu boleh melompat. Bila
+   * masih ditahan, press yang sama menjadi level
+   * disetujui (held re-jump saat mendarat); pulsa diskret
+   * di-latch juga supaya tap yang sudah lepas sebelum
+   * ack — atau ack yang tiba sesudah mendarat — tetap
+   * tepat satu lompat/buffer. Tick yang menyampaikan
+   * level press ini memensiunkan pulsanya (consume),
+   * jadi level+pulsa tidak dobel. Sink/processed/cancel
+   * tidak pernah sampai sini; blur/konsol sebelum ack
+   * membatalkan token host, sesudah latch dibersihkan
+   * releaseKeys/setInputSuspended.
    */
   /** Identitas penekanan Space terakhir (0 = belum ada). */
   currentSpacePressSeq(): number {
@@ -907,21 +901,7 @@ export class ProxyRenderer {
 
   latchKeyboardJumpPulse(pressSeq?: number): void {
     const seq = pressSeq ?? this.spacePressSeq;
-    this.spaceUnresolvedSeqs.delete(seq);
-    const delivery = this.spaceDeliveries.get(seq);
-    this.spaceDeliveries.delete(seq);
     if (this.inputSuspended) return;
-    // Ack Pass = press disetujui CAS. Bila tick sudah
-    // menyampaikan press ini dan lompatnya sudah terjadi
-    // (canJump) atau edge buffer-nya sudah dipersenjatai,
-    // tidak ada pulsa kedua. Bila tick menyampaikannya
-    // di udara sebelum ack (edge belum boleh dipersenjatai
-    // sebelum persetujuan, Sol loop4), pulsa ini yang
-    // mempersenjatai buffer. Tap belum dilihat tick juga
-    // lewat pulsa ini.
-    if (delivery && (delivery.canJump || delivery.edgeArmed)) {
-      return;
-    }
     if (seq > 0 && seq === this.spacePressSeq
       && this.keys.has('Space')) {
       this.spaceApprovedSeqs.add(seq);
@@ -930,12 +910,13 @@ export class ProxyRenderer {
   }
 
   /**
-   * Ack Space bukan Pass (Sink/processed/cancel): buang
-   * catatan tick-seen press itu supaya set tidak tumbuh.
+   * Ack Space bukan Pass (Sink/processed/cancel/gagal):
+   * press itu tidak pernah disetujui, jadi tidak ada
+   * level/pulsa yang perlu dibatalkan — cukup pastikan
+   * tidak ada persetujuan basi untuk identitasnya.
+   * Press baru identitas lain tidak disentuh.
    */
   resolveSpacePress(pressSeq: number): void {
-    this.spaceUnresolvedSeqs.delete(pressSeq);
-    this.spaceDeliveries.delete(pressSeq);
     this.spaceApprovedSeqs.delete(pressSeq);
   }
 
@@ -997,8 +978,6 @@ export class ProxyRenderer {
       this.gamepadInput = { forward: 0, right: 0, jump: false };
       this.gamepadHeldPressIds.clear();
       this.spaceApprovedSeqs.clear();
-      this.spaceDeliveries.clear();
-      this.spaceUnresolvedSeqs.clear();
       // Konsol sebelum tick membatalkan latch (loop4).
       this.jumpPulses.clear();
     }
@@ -1055,20 +1034,19 @@ export class ProxyRenderer {
     // capture menunggu frame berikut; pemilik sama
     // coalesce ke entri tertangkapnya.
     const capture = this.jumpPulses.capture();
-    // Press Space yang mulai sesudah capture tidak masuk
-    // frame ini sebelum ack Pass: level live hanya untuk
-    // press yang sudah ditahan saat capture (pembatalan
-    // tetap live), press baru menunggu frame berikut atau
-    // ack-nya (Sol loop4).
-    const capturedSpaceSeq = this.keys.has('Space')
-      ? this.spacePressSeq : 0;
+    // Gate ack per press (Dot PR85 88 P2-1): Space fisik
+    // yang ditahan tapi ack CAS press-nya belum Pass
+    // bukan level jump — frame segar yang menangkap
+    // sesudah keydown sebelum ack tidak takeoff, berapa
+    // pun frame lewat sebelum Sink/Pass tiba. Dibaca
+    // live saat tick mengakses: ack Pass sesudah capture
+    // tapi sebelum step mengaktifkan press yang sama di
+    // frame ini, blur/konsol/release sesudah capture
+    // membatalkannya.
     const spaceEligible = (): boolean => this.keys.has('Space')
-      && (this.spacePressSeq === capturedSpaceSeq
-        || this.spaceApprovedSeqs.has(this.spacePressSeq));
+      && this.spaceApprovedSeqs.has(this.spacePressSeq);
     let edge = false;
     const gamepadJumpHeld = (): boolean => this.gamepadInput.jump;
-    const thisSpaceApproved = (): boolean =>
-      this.spaceApprovedSeqs.has(this.spacePressSeq);
     return {
       forward: Math.max(-1, Math.min(1,
         (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0)
@@ -1088,9 +1066,11 @@ export class ProxyRenderer {
         return spaceEligible() || gamepadJumpHeld();
       },
       get jumpApproved(): boolean {
-        return gamepadJumpHeld()
-          || (k.has('Space')
-            && thisSpaceApproved());
+        // Level jump kini seluruhnya sudah disetujui CAS
+        // (Space per press di atas, ButtonA per ack poll),
+        // jadi jumpApproved = jump; dipertahankan sebagai
+        // kontrak controller untuk rising edge buffer.
+        return spaceEligible() || gamepadJumpHeld();
       },
       jumpPulse: {
         get pending(): boolean { return capture.pending; },
@@ -1106,38 +1086,21 @@ export class ProxyRenderer {
           const aggregateRising = approvedNow
             && !this.lastApprovedJump;
           this.lastApprovedJump = approvedNow;
-          // Tick menyampaikan press yang sedang ditahan
-          // sebagai level: pensiunkan entri latch press
-          // yang sama (ack/publish sesudah capture tidak
-          // ikut capture ini) supaya tidak terkirim kedua
-          // kali, dan press segar yang disetujui CAS =
-          // edge buffer walau level agregat tidak pernah
-          // turun. Press Space belum ter-ack tidak
-          // mempersenjatai edge: Sink tidak boleh buffer.
+          // Tick menyampaikan press Space yang sudah Pass
+          // sebagai level: press segar = edge buffer walau
+          // level agregat tidak pernah turun, dan pulsa
+          // ack press yang sama yang datang sesudah
+          // capture dipensiunkan supaya tidak terkirim
+          // kedua kali sesudah level/edge tick ini. Press
+          // belum ter-ack tidak sampai sini sama sekali:
+          // tidak ada level, edge, maupun buffer untuk
+          // press yang mungkin di-Sink.
           if (spaceEligible()) {
             const seq = this.spacePressSeq;
             const fresh = seq !== this.spaceLevelSeq;
-            const approved = this.spaceApprovedSeqs.has(seq);
-            const spaceEdge = fresh && approved;
-            if (spaceEdge) edge = true;
+            if (fresh) edge = true;
             this.spaceLevelSeq = seq;
-            const prior = this.spaceDeliveries.get(seq);
-            if (this.spaceUnresolvedSeqs.has(seq)) {
-              this.spaceDeliveries.set(seq, {
-                canJump: canJump || (prior?.canJump ?? false),
-                edgeArmed: spaceEdge
-                  || (prior?.edgeArmed ?? false),
-              });
-            }
-            // Pensiunkan pulsa ack terlambat hanya bila
-            // tick ini benar-benar menyampaikan press ini
-            // sebagai lompat/edge buffer (atau tick
-            // sebelumnya sudah): ack Pass sesudah capture
-            // untuk press yang sudah disampaikan di udara
-            // tanpa edge harus tetap pending untuk buffer
-            // tick berikut (Sol loop4).
-            if (spaceEdge || canJump || aggregateRising
-              || prior?.edgeArmed || prior?.canJump) {
+            if (fresh || canJump || aggregateRising) {
               capture.retire('Keyboard', seq);
             }
           } else {

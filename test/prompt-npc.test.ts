@@ -1,11 +1,14 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import type {
   BundleInstance,
   PlaytestBundle,
 } from '../src/bundle/validateBundle';
 import { vec3, type Collider } from '../src/character/aabb';
-import { CharacterController, IDLE_INPUT } from '../src/character/controller';
+import {
+  CharacterController, IDLE_INPUT, type CharacterInput,
+} from '../src/character/controller';
+import { ProxyRenderer } from '../src/render/ProxyRenderer';
 import {
   dispatchPromptTrigger,
   mergePromptEntries,
@@ -1084,5 +1087,378 @@ describe('T10 player MoveTo + Touched', () => {
     controller.step(IDLE_INPUT);
     drain();
     expect(events.filter((e) => e === 'TouchEnded:PadA')).toHaveLength(2);
+  });
+});
+
+describe('prompt pin replay ack CAS (Dot PR85 88 P2-2)', () => {
+  const entryA = (over: Partial<PromptEntry> = {}) => promptEntry({
+    id: 'pa', name: 'PromptA', position: [0, 1, 0], ...over,
+  });
+  const entryB = (over: Partial<PromptEntry> = {}) => promptEntry({
+    id: 'pb', name: 'PromptB', position: [3, 1, 0], ...over,
+  });
+  const nearA = vec3(0, 1, 2);
+  const nearB = vec3(3, 1, 2);
+
+  it('A->B dan tanpa-prompt->B: B nol trigger tanpa press baru; press kedua di B jalan', () => {
+    const triggered: string[] = [];
+    const overlay = new PromptOverlay(
+      installFakeDom() as unknown as HTMLElement,
+      { onTrigger: (id) => triggered.push(id) },
+    );
+    const camera = cameraAt([0, 4, 14]);
+    // Tap E di prompt A, lepas sebelum ack CAS; avatar/UI
+    // pindah sehingga B terdekat saat ack Pass tiba.
+    overlay.update([entryA(), entryB()], nearA, camera, VIEWPORT, [], 0);
+    expect(overlay.visibleIds).toEqual(['pa']);
+    const pinA = overlay.pinKeyTarget('KeyE');
+    expect(pinA).toBe('pa');
+    overlay.keyUp('KeyE');
+    overlay.update([entryA(), entryB()], nearB, camera, VIEWPORT, [], 0);
+    expect(overlay.visibleIds).toEqual(['pb']);
+    // Replay ack hanya target pin A: A tidak lagi terpilih,
+    // B tidak boleh ikut terpicu tanpa press kedua.
+    expect(overlay.keyDownPinned('KeyE', pinA)).toBe(false);
+    overlay.keyUp('KeyE');
+    expect(triggered).toEqual([]);
+    // Press kedua yang nyata di B memin B dan memicu B.
+    const pinB = overlay.pinKeyTarget('KeyE');
+    expect(pinB).toBe('pb');
+    expect(overlay.keyDownPinned('KeyE', pinB)).toBe(true);
+    overlay.keyUp('KeyE');
+    expect(triggered).toEqual(['pb']);
+    // Tanpa prompt saat press: pin null; B muncul sebelum
+    // ack tidak terpicu replay press lama itu.
+    overlay.update([], nearB, camera, VIEWPORT, [], 0);
+    const pinNone = overlay.pinKeyTarget('KeyE');
+    expect(pinNone).toBeNull();
+    overlay.keyUp('KeyE');
+    overlay.update([entryA(), entryB()], nearB, camera, VIEWPORT, [], 0);
+    expect(overlay.keyDownPinned('KeyE', pinNone)).toBe(false);
+    overlay.keyUp('KeyE');
+    expect(triggered).toEqual(['pb']);
+    // A masih valid saat ack: tepat sekali, replay pin
+    // sama saat masih ditahan tidak mengulang.
+    overlay.update([entryA(), entryB()], nearA, camera, VIEWPORT, [], 0);
+    const pinValid = overlay.pinKeyTarget('KeyE');
+    overlay.update([entryA(), entryB()], nearA, camera, VIEWPORT, [], 0);
+    expect(overlay.keyDownPinned('KeyE', pinValid)).toBe(true);
+    expect(overlay.keyDownPinned('KeyE', pinValid)).toBe(false);
+    overlay.keyUp('KeyE');
+    expect(triggered).toEqual(['pb', 'pa']);
+    // AlwaysShow A tetap terlihat saat B terdekat: replay
+    // pin A memicu A, bukan B yang kini terdekat.
+    const alwaysA = entryA({ exclusivity: 'AlwaysShow' });
+    overlay.update([alwaysA, entryB()], nearA, camera, VIEWPORT, [], 0);
+    const pinAlways = overlay.pinKeyTarget('KeyE');
+    expect(pinAlways).toBe('pa');
+    overlay.update([alwaysA, entryB()], nearB, camera, VIEWPORT, [], 0);
+    expect(overlay.visibleIds).toEqual(['pb', 'pa']);
+    expect(overlay.keyDownPinned('KeyE', pinAlways)).toBe(true);
+    overlay.keyUp('KeyE');
+    expect(triggered).toEqual(['pb', 'pa', 'pa']);
+  });
+
+  it('revalidasi ack: destroy/disable/keluar jarak/ganti tombol nol, rebuild identitas stabil, hold utuh', () => {
+    const triggered: string[] = [];
+    const phases: string[] = [];
+    const overlay = new PromptOverlay(
+      installFakeDom() as unknown as HTMLElement,
+      {
+        onTrigger: (id) => triggered.push(id),
+        onHoldPhase: (id, phase) => phases.push(`${phase}:${id}`),
+      },
+    );
+    const camera = cameraAt([0, 4, 14]);
+    // A destroyed (hilang snapshot) sebelum ack: nol,
+    // B yang tersisa tidak terpicu.
+    overlay.update([entryA(), entryB()], nearA, camera, VIEWPORT, [], 0);
+    let pin = overlay.pinKeyTarget('KeyE');
+    overlay.keyUp('KeyE');
+    overlay.update([entryB()], nearB, camera, VIEWPORT, [], 0);
+    expect(overlay.keyDownPinned('KeyE', pin)).toBe(false);
+    overlay.keyUp('KeyE');
+    // A disabled sebelum ack: nol walau B kini terpilih.
+    overlay.update([entryA(), entryB()], nearA, camera, VIEWPORT, [], 0);
+    pin = overlay.pinKeyTarget('KeyE');
+    overlay.keyUp('KeyE');
+    overlay.update(
+      [entryA({ enabled: false }), entryB()],
+      nearA, camera, VIEWPORT, [], 0,
+    );
+    expect(overlay.visibleIds).toEqual(['pb']);
+    expect(overlay.keyDownPinned('KeyE', pin)).toBe(false);
+    overlay.keyUp('KeyE');
+    // A keluar jarak sebelum ack: nol.
+    overlay.update([entryA(), entryB()], nearA, camera, VIEWPORT, [], 0);
+    pin = overlay.pinKeyTarget('KeyE');
+    overlay.keyUp('KeyE');
+    overlay.update(
+      [entryA(), entryB()], vec3(3, 1, 12), camera, VIEWPORT, [], 0,
+    );
+    expect(overlay.keyDownPinned('KeyE', pin)).toBe(false);
+    overlay.keyUp('KeyE');
+    expect(triggered).toEqual([]);
+    // KeyboardKeyCode A ganti E->F sebelum ack: replay E
+    // nol; press F baru memin dan memicu A yang sama.
+    overlay.update([entryA(), entryB()], nearA, camera, VIEWPORT, [], 0);
+    pin = overlay.pinKeyTarget('KeyE');
+    overlay.keyUp('KeyE');
+    overlay.update(
+      [entryA({ keyboardKeyCode: 'F' }), entryB()],
+      nearA, camera, VIEWPORT, [], 0,
+    );
+    expect(overlay.keyDownPinned('KeyE', pin)).toBe(false);
+    overlay.keyUp('KeyE');
+    expect(triggered).toEqual([]);
+    const pinF = overlay.pinKeyTarget('KeyF');
+    expect(pinF).toBe('pa');
+    expect(overlay.keyDownPinned('KeyF', pinF)).toBe(true);
+    overlay.keyUp('KeyF');
+    expect(triggered).toEqual(['pa']);
+    // Identitas stabil melewati rebuild elemen: pin saat
+    // elemen lama ada, overlay kosong (elemen dicabut),
+    // A muncul lagi sebagai elemen baru, replay tetap A.
+    overlay.update([entryA(), entryB()], nearA, camera, VIEWPORT, [], 0);
+    pin = overlay.pinKeyTarget('KeyE');
+    const elementBefore = overlay.elementFor('pa');
+    overlay.update([], nearA, camera, VIEWPORT, [], 0);
+    expect(overlay.elementCount).toBe(0);
+    overlay.update([entryA(), entryB()], nearA, camera, VIEWPORT, [], 0);
+    expect(overlay.elementFor('pa')).toBeDefined();
+    expect(overlay.elementFor('pa')).not.toBe(elementBefore);
+    expect(overlay.keyDownPinned('KeyE', pin)).toBe(true);
+    overlay.keyUp('KeyE');
+    expect(triggered).toEqual(['pa', 'pa']);
+    // Hold duration utuh: hold mulai saat ack replay,
+    // progress dari ack, trigger tepat sekali sesudah
+    // durasi penuh; B tidak ikut.
+    const holdA = entryA({ holdDuration: 0.5 });
+    overlay.update([holdA, entryB()], nearA, camera, VIEWPORT, [], 0);
+    pin = overlay.pinKeyTarget('KeyE');
+    expect(overlay.keyDownPinned('KeyE', pin)).toBe(true);
+    overlay.update([holdA, entryB()], nearA, camera, VIEWPORT, [], 0.25);
+    expect(overlay.holdProgress).toBeCloseTo(0.5);
+    expect(triggered).toEqual(['pa', 'pa']);
+    overlay.update([holdA, entryB()], nearA, camera, VIEWPORT, [], 0.25);
+    expect(triggered).toEqual(['pa', 'pa', 'pa']);
+    overlay.keyUp('KeyE');
+    // Hold yang sudah lepas sebelum ack: replay berpasangan
+    // keyDown+keyUp reset tanpa trigger.
+    overlay.update([holdA, entryB()], nearA, camera, VIEWPORT, [], 0);
+    pin = overlay.pinKeyTarget('KeyE');
+    overlay.keyUp('KeyE');
+    expect(overlay.keyDownPinned('KeyE', pin)).toBe(true);
+    overlay.keyUp('KeyE');
+    overlay.update([holdA, entryB()], nearA, camera, VIEWPORT, [], 1);
+    expect(triggered).toEqual(['pa', 'pa', 'pa']);
+    // Hold A->B sebelum ack: replay nol, tidak ada hold B.
+    overlay.update([holdA, entryB()], nearA, camera, VIEWPORT, [], 0);
+    pin = overlay.pinKeyTarget('KeyE');
+    overlay.update([holdA, entryB()], nearB, camera, VIEWPORT, [], 0);
+    expect(overlay.keyDownPinned('KeyE', pin)).toBe(false);
+    expect(overlay.holdProgress).toBe(0);
+    overlay.update([holdA, entryB()], nearB, camera, VIEWPORT, [], 1);
+    overlay.keyUp('KeyE');
+    expect(triggered).toEqual(['pa', 'pa', 'pa']);
+    // Revalidasi snapshot segar tanpa overlay update:
+    // callback CAS Begin mengubah tombol A E->F (lalu
+    // Enabled=false) sebelum frame render berikutnya;
+    // replay pin E nol walau visible basi masih E (Sol).
+    overlay.update([entryA(), entryB()], nearA, camera, VIEWPORT, [], 0);
+    pin = overlay.pinKeyTarget('KeyE');
+    overlay.keyUp('KeyE');
+    const fresh = (entries: PromptEntry[]) => ({
+      entries, avatar: nearA, colliders: [],
+      camera, viewport: VIEWPORT,
+    });
+    expect(overlay.replayPinned('KeyE', pin, true, fresh(
+      [entryA({ keyboardKeyCode: 'F' }), entryB()],
+    ))).toBe(false);
+    expect(overlay.replayPinned('KeyE', pin, true, fresh(
+      [entryA({ enabled: false }), entryB()],
+    ))).toBe(false);
+    expect(triggered).toEqual(['pa', 'pa', 'pa']);
+    // Pilihan segar replay tidak diterbitkan ke pin press
+    // berikutnya sebelum overlay update: snapshot segar
+    // memilih B (avatar pindah), pin A ditolak, tetapi
+    // keydown kedua sebelum update tetap memin A yang
+    // masih ter-render/dilihat pemain (Sol).
+    expect(overlay.replayPinned('KeyE', pin, true, {
+      entries: [entryA(), entryB()], avatar: nearB,
+      colliders: [], camera, viewport: VIEWPORT,
+    })).toBe(false);
+    expect(overlay.pinKeyTarget('KeyE')).toBe('pa');
+    overlay.keyUp('KeyE');
+    // Ack urutan terbalik: tap lama pin A lepas pre-ack,
+    // press baru E di B mulai hold dan ack-nya tiba duluan;
+    // ack tap lama belakangan ditolak dan cleanup lepasnya
+    // tidak membatalkan hold press baru (Sol).
+    overlay.update([entryA(), entryB()], nearA, camera, VIEWPORT, [], 0);
+    const oldPin = overlay.pinKeyTarget('KeyE');
+    overlay.keyUp('KeyE');
+    const holdB = entryB({ holdDuration: 0.5 });
+    overlay.update([entryA(), holdB], nearB, camera, VIEWPORT, [], 0);
+    const newPin = overlay.pinKeyTarget('KeyE');
+    expect(newPin).toBe('pb');
+    expect(overlay.keyDownPinned('KeyE', newPin)).toBe(true);
+    expect(overlay.replayPinned('KeyE', oldPin, true)).toBe(false);
+    overlay.update([entryA(), holdB], nearB, camera, VIEWPORT, [], 0.25);
+    expect(overlay.holdProgress).toBeCloseTo(0.5);
+    overlay.update([entryA(), holdB], nearB, camera, VIEWPORT, [], 0.25);
+    expect(triggered).toEqual(['pa', 'pa', 'pa', 'pb']);
+    overlay.keyUp('KeyE');
+    // Hold dihitung sejak ack CAS dengan kredit cap
+    // 250 ms: hold pendek 0,2 dtk yang ditahan melewati
+    // snapshot lalu lepas tetap trigger sekali; kredit
+    // 0,1 dtk belum cukup; hold panjang 0,5 tidak selesai
+    // oleh kredit cap walau snapshot 0,6 dtk (validitas
+    // selama interval panjang tidak terpantau, Sol).
+    const shortHold = entryA({ holdDuration: 0.2 });
+    overlay.update([shortHold, entryB()], nearA, camera, VIEWPORT, [], 0);
+    pin = overlay.pinKeyTarget('KeyE');
+    expect(overlay.replayPinned(
+      'KeyE', pin, true, undefined, 0.6)).toBe(true);
+    expect(triggered).toEqual(['pa', 'pa', 'pa', 'pb', 'pa']);
+    overlay.keyUp('KeyE');
+    overlay.update([shortHold, entryB()], nearA, camera, VIEWPORT, [], 0);
+    pin = overlay.pinKeyTarget('KeyE');
+    expect(overlay.replayPinned(
+      'KeyE', pin, true, undefined, 0.1)).toBe(true);
+    overlay.update([shortHold, entryB()], nearA, camera, VIEWPORT, [], 1);
+    expect(triggered).toEqual(['pa', 'pa', 'pa', 'pb', 'pa']);
+    overlay.update([holdA, entryB()], nearA, camera, VIEWPORT, [], 0);
+    pin = overlay.pinKeyTarget('KeyE');
+    expect(overlay.replayPinned(
+      'KeyE', pin, true, undefined, 0.6)).toBe(true);
+    expect(triggered).toEqual(['pa', 'pa', 'pa', 'pb', 'pa']);
+    overlay.keyUp('KeyE');
+    // Masih ditahan saat replay sesudah snapshot lambat:
+    // kredit sejak ack yang sama menyelesaikan hold
+    // pendek, bukan mulai dari nol (Sol).
+    overlay.update([shortHold, entryB()], nearA, camera, VIEWPORT, [], 0);
+    pin = overlay.pinKeyTarget('KeyE');
+    expect(overlay.replayPinned(
+      'KeyE', pin, false, undefined, 0.6)).toBe(true);
+    expect(triggered).toEqual(['pa', 'pa', 'pa', 'pb', 'pa', 'pa']);
+    overlay.keyUp('KeyE');
+    // Dua press valid tombol sama, ack terbalik: press
+    // baru replay duluan (consumed), tap lama yang pinnya
+    // masih valid tetap trigger sekali tanpa menghapus
+    // state press baru (Sol).
+    overlay.update([entryA(), entryB()], nearA, camera, VIEWPORT, [], 0);
+    const tapPin = overlay.pinKeyTarget('KeyE');
+    overlay.keyUp('KeyE');
+    const newerPin = overlay.pinKeyTarget('KeyE');
+    expect(overlay.replayPinned('KeyE', newerPin, false)).toBe(true);
+    expect(overlay.replayPinned('KeyE', tapPin, true)).toBe(true);
+    expect(triggered).toEqual(
+      ['pa', 'pa', 'pa', 'pb', 'pa', 'pa', 'pa', 'pa']);
+    // Press baru masih consumed sesudah replay tap lama.
+    expect(overlay.keyDownPinned('KeyE', newerPin)).toBe(false);
+    overlay.keyUp('KeyE');
+    // Kredit ack tidak dobel dengan dt frame berikutnya:
+    // ack 18ms, replay 30ms kredit 12ms, update 32ms
+    // dt 16ms -> elapsed 14ms sejak ack, bukan 28ms (Sol).
+    overlay.update([holdA, entryB()], nearA, camera, VIEWPORT, [], 0);
+    pin = overlay.pinKeyTarget('KeyE');
+    const nowSpy = vi.spyOn(performance, 'now')
+      .mockReturnValue(1030);
+    expect(overlay.replayPinned(
+      'KeyE', pin, false, undefined, 0.012)).toBe(true);
+    nowSpy.mockReturnValue(1032);
+    overlay.update([holdA, entryB()], nearA, camera, VIEWPORT, [], 0.016);
+    expect(overlay.holdProgress).toBeCloseTo(0.014 / 0.5);
+    nowSpy.mockRestore();
+    overlay.keyUp('KeyE');
+    // Replay tap E lama yang sudah lepas tidak
+    // membatalkan hold F aktif tombol lain (Sol): E
+    // instan trigger sekali, hold F utuh sampai selesai.
+    const holdF = entryB({ keyboardKeyCode: 'F', holdDuration: 0.5 });
+    overlay.update(
+      [entryA({ exclusivity: 'AlwaysShow' }), holdF],
+      nearA, camera, VIEWPORT, [], 0);
+    const tapE = overlay.pinKeyTarget('KeyE');
+    overlay.keyUp('KeyE');
+    const pinF2 = overlay.pinKeyTarget('KeyF');
+    expect(pinF2).toBe('pb');
+    expect(overlay.keyDownPinned('KeyF', pinF2)).toBe(true);
+    expect(overlay.replayPinned('KeyE', tapE, true)).toBe(true);
+    overlay.update(
+      [entryA({ exclusivity: 'AlwaysShow' }), holdF],
+      nearA, camera, VIEWPORT, [], 0.5);
+    expect(triggered).toEqual(
+      ['pa', 'pa', 'pa', 'pb', 'pa', 'pa', 'pa', 'pa', 'pa', 'pb']);
+    overlay.keyUp('KeyF');
+    expect(phases).toEqual([
+      'PromptButtonHoldBegan:pa', 'PromptButtonHoldEnded:pa',
+      'PromptButtonHoldBegan:pa', 'PromptButtonHoldEnded:pa',
+      'PromptButtonHoldBegan:pb', 'PromptButtonHoldEnded:pb',
+      'PromptButtonHoldBegan:pa', 'PromptButtonHoldEnded:pa',
+      'PromptButtonHoldBegan:pa', 'PromptButtonHoldEnded:pa',
+      'PromptButtonHoldBegan:pa', 'PromptButtonHoldEnded:pa',
+      'PromptButtonHoldBegan:pa', 'PromptButtonHoldEnded:pa',
+      'PromptButtonHoldBegan:pa', 'PromptButtonHoldEnded:pa',
+      'PromptButtonHoldBegan:pb', 'PromptButtonHoldEnded:pb',
+    ]);
+  });
+
+  it('prompt tombol Space + gate lompat: Sink nol keduanya, Pass tepat satu keduanya', () => {
+    const triggered: string[] = [];
+    const overlay = new PromptOverlay(
+      installFakeDom() as unknown as HTMLElement,
+      { onTrigger: (id) => triggered.push(id) },
+    );
+    const camera = cameraAt([0, 4, 14]);
+    const spacePrompt = entryA({ keyboardKeyCode: 'Space' });
+    overlay.update([spacePrompt], nearA, camera, VIEWPORT, [], 0);
+    // State renderer minimal pola latchHarness input-context.
+    const state = Object.assign(
+      Object.create(ProxyRenderer.prototype), {
+        keys: new Set<string>(),
+        gamepadInput: { forward: 0, right: 0, jump: false },
+        jumpPulses: new JumpPulseLatch(),
+        spacePressSeq: 0,
+        spaceApprovedSeqs: new Set<number>(),
+        spaceLevelSeq: 0,
+        gamepadHeldPressIds: new Map<string, number>(),
+        gamepadLevelPressIds: new Set<string>(),
+        lastApprovedJump: false,
+        inputSuspended: false,
+        thirdPerson: { yaw: 0 },
+      });
+    const proto = ProxyRenderer.prototype as unknown as
+      Record<string, (...args: never[]) => unknown>;
+    const call = (name: string, ...args: unknown[]): unknown =>
+      proto[name]!.call(state, ...args as never[]);
+    const jumpLevel = (): boolean =>
+      (call('currentInput') as CharacterInput).jump;
+    // Press Space: pin prompt + identitas press, sebelum
+    // ack tidak ada lompat maupun trigger prompt.
+    let pin = overlay.pinKeyTarget('Space');
+    expect(pin).toBe('pa');
+    state.spacePressSeq = 1;
+    state.keys.add('Space');
+    expect(jumpLevel()).toBe(false);
+    expect(triggered).toEqual([]);
+    // Ack Sink jalur main: resolve + releaseKey, replay
+    // prompt tidak dipanggil = nol keduanya.
+    call('resolveSpacePress', 1);
+    call('releaseKey', 'Space');
+    expect(jumpLevel()).toBe(false);
+    expect(triggered).toEqual([]);
+    overlay.keyUp('Space');
+    // Tekan lagi + ack Pass: latch lompat press ini dan
+    // aktivasi prompt pin press ini, masing-masing satu.
+    pin = overlay.pinKeyTarget('Space');
+    state.spacePressSeq = 2;
+    state.keys.add('Space');
+    expect(jumpLevel()).toBe(false);
+    call('latchKeyboardJumpPulse', 2);
+    expect(overlay.keyDownPinned('Space', pin)).toBe(true);
+    expect(triggered).toEqual(['pa']);
+    expect(jumpLevel()).toBe(true);
+    expect(state.jumpPulses.owners()).toEqual(['Keyboard']);
+    overlay.keyUp('Space');
   });
 });

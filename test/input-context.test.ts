@@ -103,9 +103,7 @@ function latchHarness() {
     gamepadInput: { forward: 0, right: 0, jump: false },
     jumpPulses: new JumpPulseLatch(),
     spacePressSeq: 0,
-    spaceDeliveries: new Map(),
     spaceApprovedSeqs: new Set<number>(),
-    spaceUnresolvedSeqs: new Set<number>(),
     spaceLevelSeq: 0,
     gamepadHeldPressIds: new Map<string, number>(),
     gamepadLevelPressIds: new Set<string>(),
@@ -139,9 +137,21 @@ function latchHarness() {
     expect(controller.grounded).toBe(true);
     return apex;
   };
+  // Press Space fisik seperti onKeyDown renderer: identitas
+  // press baru, belum disetujui ack CAS mana pun.
+  const pressSpace = (): number => {
+    if (!state.keys.has('Space')) state.spacePressSeq += 1;
+    state.keys.add('Space');
+    return state.spacePressSeq;
+  };
+  // Lepas fisik seperti onKeyUp renderer.
+  const releaseSpace = (): void => {
+    state.keys.delete('Space');
+    state.spaceApprovedSeqs.delete(state.spacePressSeq);
+  };
   return {
     controller, state, renderer, call, publish, neutral,
-    frame, land,
+    frame, land, pressSpace, releaseSpace,
   };
 }
 
@@ -2599,28 +2609,16 @@ describe('slice18 host input murni', () => {
     const blurred = latchHarness();
     blurred.publish(pulseMove('Gamepad1'));
     blurred.state.spaceApprovedSeqs.add(1);
-    blurred.state.spaceUnresolvedSeqs.add(2);
-    blurred.state.spaceDeliveries.set(2, {
-      canJump: false, edgeArmed: false,
-    });
     blurred.call('releaseKeys');
     expect(blurred.state.spaceApprovedSeqs.size).toBe(0);
-    expect(blurred.state.spaceUnresolvedSeqs.size).toBe(0);
-    expect(blurred.state.spaceDeliveries.size).toBe(0);
     blurred.publish(blurred.neutral);
     blurred.frame();
     expect(blurred.controller.grounded).toBe(true);
     const consoleH = latchHarness();
     consoleH.publish(pulseMove('Gamepad1'));
     consoleH.state.spaceApprovedSeqs.add(1);
-    consoleH.state.spaceUnresolvedSeqs.add(2);
-    consoleH.state.spaceDeliveries.set(2, {
-      canJump: false, edgeArmed: false,
-    });
     consoleH.call('setInputSuspended', true);
     expect(consoleH.state.spaceApprovedSeqs.size).toBe(0);
-    expect(consoleH.state.spaceUnresolvedSeqs.size).toBe(0);
-    expect(consoleH.state.spaceDeliveries.size).toBe(0);
     consoleH.publish(pulseMove('Gamepad2'));
     consoleH.frame();
     expect(consoleH.controller.grounded).toBe(true);
@@ -2691,11 +2689,11 @@ describe('slice18 host input murni', () => {
     held.frame();
     expect(held.controller.grounded).toBe(true);
     // Space tap (audit kelas sama): ack Pass sesudah lepas
-    // sebelum tick di-latch; press yang sudah dilihat tick
-    // sebagai level tidak di-latch kedua kali.
+    // sebelum tick di-latch tepat satu lompat; press
+    // ditahan sebelum ack tidak melompat (gate Dot 88),
+    // sesudah ack Pass level+pulsa coalesce satu lompat.
     const space = latchHarness();
     space.state.spacePressSeq += 1;
-    space.state.spaceUnresolvedSeqs.add(1);
     space.state.keys.add('Space');
     space.state.keys.delete('Space');
     space.call('latchKeyboardJumpPulse');
@@ -2704,52 +2702,63 @@ describe('slice18 host input murni', () => {
     expect(space.controller.grounded).toBe(false);
     space.land();
     space.state.spacePressSeq += 1;
-    space.state.spaceUnresolvedSeqs.add(2);
     space.state.keys.add('Space');
     space.frame();
-    expect(space.controller.grounded).toBe(false);
-    space.state.keys.delete('Space');
+    expect(space.controller.grounded).toBe(true);
     space.call('latchKeyboardJumpPulse');
+    space.frame();
+    expect(space.controller.grounded).toBe(false);
     expect(space.state.jumpPulses.size).toBe(0);
+    space.state.keys.delete('Space');
+    space.state.spaceApprovedSeqs.delete(2);
     space.land();
     for (let i = 0; i < 10; i++) {
       space.frame();
       expect(space.controller.grounded).toBe(true);
     }
-    // Identitas ack Space (Sol loop4): press A dilihat
-    // tick, tap B belum, ack Pass A yang terlambat tidak
-    // me-latch lompat kedua; ack B tetap me-latch.
+    // Identitas ack Space (Dot PR85 88): ack Pass tap A
+    // yang terlambat melompat sekali walau press B kini
+    // ditahan, tapi level B yang belum ter-ack tidak
+    // ikut disetujui (mendarat sambil B ditahan tidak
+    // melompat lagi); ack Pass B sendiri baru melompat.
     const identity = latchHarness();
     identity.state.spacePressSeq = 1;
-    identity.state.spaceUnresolvedSeqs.add(1);
     identity.state.keys.add('Space');
+    identity.frame();
+    expect(identity.controller.grounded).toBe(true);
+    identity.state.keys.delete('Space');
+    identity.state.spacePressSeq = 2;
+    identity.state.keys.add('Space');
+    identity.call('latchKeyboardJumpPulse', 1);
+    expect(identity.state.jumpPulses.owners())
+      .toEqual(['Keyboard']);
+    expect(identity.state.spaceApprovedSeqs.size).toBe(0);
+    identity.frame();
+    expect(identity.controller.grounded).toBe(false);
+    identity.land();
+    for (let i = 0; i < 10; i++) {
+      identity.frame();
+      expect(identity.controller.grounded).toBe(true);
+    }
+    identity.call('latchKeyboardJumpPulse', 2);
     identity.frame();
     expect(identity.controller.grounded).toBe(false);
     identity.state.keys.delete('Space');
+    identity.state.spaceApprovedSeqs.delete(2);
     identity.land();
-    identity.state.spacePressSeq = 2;
-    identity.state.spaceUnresolvedSeqs.add(2);
-    identity.call('latchKeyboardJumpPulse', 1);
-    expect(identity.state.jumpPulses.size).toBe(0);
-    identity.frame();
-    expect(identity.controller.grounded).toBe(true);
-    identity.call('latchKeyboardJumpPulse', 2);
-    expect(identity.state.jumpPulses.owners())
-      .toEqual(['Keyboard']);
-    identity.frame();
-    expect(identity.controller.grounded).toBe(false);
-    identity.land();
-    // Kebalikannya: tap A belum dilihat tick, press B
-    // dilihat tick, ack Pass A terlambat tetap me-latch
-    // (set persis, bukan watermark).
+    // Kebalikannya: tap A, press B ditahan dan ack Pass B
+    // duluan melompat; ack Pass A yang lebih terlambat
+    // tetap pulsa tap-nya sendiri tepat sekali.
     const inverse = latchHarness();
     inverse.state.spacePressSeq = 2;
-    inverse.state.spaceUnresolvedSeqs.add(1);
-    inverse.state.spaceUnresolvedSeqs.add(2);
     inverse.state.keys.add('Space');
+    inverse.frame();
+    expect(inverse.controller.grounded).toBe(true);
+    inverse.call('latchKeyboardJumpPulse', 2);
     inverse.frame();
     expect(inverse.controller.grounded).toBe(false);
     inverse.state.keys.delete('Space');
+    inverse.state.spaceApprovedSeqs.delete(2);
     inverse.land();
     inverse.call('latchKeyboardJumpPulse', 1);
     expect(inverse.state.jumpPulses.owners())
@@ -2757,13 +2766,16 @@ describe('slice18 host input murni', () => {
     inverse.frame();
     expect(inverse.controller.grounded).toBe(false);
     inverse.land();
+    for (let i = 0; i < 10; i++) {
+      inverse.frame();
+      expect(inverse.controller.grounded).toBe(true);
+    }
     // Ack Pass di antara capture dan step: frame
     // menyampaikan press sebagai level dan memensiunkan
     // entri latch press yang sama, frame berikut tidak
     // menyampaikan kedua kali sesudah lepas.
     const between = latchHarness();
     between.state.spacePressSeq = 1;
-    between.state.spaceUnresolvedSeqs.add(1);
     between.state.keys.add('Space');
     const betweenInput = between.call(
       'currentInput') as CharacterInput;
@@ -2799,20 +2811,20 @@ describe('slice18 host input murni', () => {
       latePad.frame();
       expect(latePad.controller.grounded).toBe(true);
     }
-    // Ack Pass resolve sebelum tick ditahan: seen-set
-    // tidak ditambah lagi oleh tick berikutnya (Sol
-    // loop4), set tidak tumbuh tiap press normal.
+    // Ack Pass resolve sebelum tick ditahan: hanya satu
+    // entri persetujuan press itu, tick berikutnya tidak
+    // menambah catatan per press (gate Dot 88 membuang
+    // seen-set lama), lepas membersihkannya.
     const resolved = latchHarness();
     resolved.state.spacePressSeq = 1;
-    resolved.state.spaceUnresolvedSeqs.add(1);
     resolved.state.keys.add('Space');
     resolved.call('latchKeyboardJumpPulse', 1);
     resolved.frame();
     expect(resolved.controller.grounded).toBe(false);
     for (let i = 0; i < 5; i++) resolved.frame();
-    expect(resolved.state.spaceDeliveries.size).toBe(0);
-    expect(resolved.state.spaceUnresolvedSeqs.size).toBe(0);
+    expect([...resolved.state.spaceApprovedSeqs]).toEqual([1]);
     resolved.state.keys.delete('Space');
+    resolved.state.spaceApprovedSeqs.delete(1);
     resolved.land();
     // Repress Space tanpa tick level rendah (Sol loop4):
     // press B segar sesaat sebelum mendarat = edge buffer
@@ -2820,8 +2832,8 @@ describe('slice18 host input murni', () => {
     // Pass-nya tidak perlu pulsa kedua.
     const repressSpace = latchHarness();
     repressSpace.state.spacePressSeq = 1;
-    repressSpace.state.spaceUnresolvedSeqs.add(1);
     repressSpace.state.keys.add('Space');
+    repressSpace.call('latchKeyboardJumpPulse', 1);
     repressSpace.frame();
     expect(repressSpace.controller.grounded).toBe(false);
     for (let i = 0; i < 240
@@ -2832,7 +2844,6 @@ describe('slice18 host input murni', () => {
     expect(repressSpace.controller.grounded).toBe(false);
     repressSpace.call('resolveSpacePress', 1);
     repressSpace.state.spacePressSeq = 2;
-    repressSpace.state.spaceUnresolvedSeqs.add(2);
     repressSpace.frame();
     repressSpace.state.keys.delete('Space');
     repressSpace.call('latchKeyboardJumpPulse', 2);
@@ -2854,8 +2865,8 @@ describe('slice18 host input murni', () => {
     // tidak me-latch, mendarat tanpa lompat buffer.
     const sinkSpace = latchHarness();
     sinkSpace.state.spacePressSeq = 1;
-    sinkSpace.state.spaceUnresolvedSeqs.add(1);
     sinkSpace.state.keys.add('Space');
+    sinkSpace.call('latchKeyboardJumpPulse', 1);
     sinkSpace.frame();
     for (let i = 0; i < 240
       && !(sinkSpace.controller.velocity.y < 0
@@ -2864,7 +2875,6 @@ describe('slice18 host input murni', () => {
     }
     sinkSpace.call('resolveSpacePress', 1);
     sinkSpace.state.spacePressSeq = 2;
-    sinkSpace.state.spaceUnresolvedSeqs.add(2);
     sinkSpace.frame();
     sinkSpace.state.keys.delete('Space');
     sinkSpace.call('resolveSpacePress', 2);
@@ -2880,7 +2890,6 @@ describe('slice18 host input murni', () => {
     // diperbarui tiap substep.
     const deadline = latchHarness();
     deadline.state.spacePressSeq = 1;
-    deadline.state.spaceUnresolvedSeqs.add(1);
     deadline.state.keys.add('Space');
     deadline.call('latchKeyboardJumpPulse', 1);
     deadline.frame();
@@ -2891,7 +2900,6 @@ describe('slice18 host input murni', () => {
       deadline.frame();
     }
     deadline.state.spacePressSeq = 2;
-    deadline.state.spaceUnresolvedSeqs.add(2);
     deadline.call('latchKeyboardJumpPulse', 2);
     const deadlineInput = deadline.call(
       'currentInput') as CharacterInput;
@@ -2958,7 +2966,6 @@ describe('slice18 host input murni', () => {
       sinkRising.frame();
     }
     sinkRising.state.spacePressSeq = 1;
-    sinkRising.state.spaceUnresolvedSeqs.add(1);
     sinkRising.state.keys.add('Space');
     sinkRising.frame();
     sinkRising.state.keys.delete('Space');
@@ -2988,7 +2995,6 @@ describe('slice18 host input murni', () => {
       latePass.frame();
     }
     latePass.state.spacePressSeq = 1;
-    latePass.state.spaceUnresolvedSeqs.add(1);
     latePass.state.keys.add('Space');
     latePass.publish({ ...lateHeld, jumpPulses: [] });
     latePass.frame();
@@ -3011,8 +3017,10 @@ describe('slice18 host input murni', () => {
     latePass.land();
     // Urutan async: capture frame sebelum ack Pass,
     // ack datang sebelum step saat Space masih ditahan
-    // dan pad disetujui masih ditahan (Sol loop4):
-    // pulsa ack tetap pending untuk buffer tick berikut.
+    // dan pad disetujui masih ditahan: tick itu
+    // menyampaikan level press segar + edge buffer dan
+    // memensiunkan pulsa ack-nya (gate Dot 88), buffer
+    // tick itu yang melompat saat mendarat.
     const lateAsync = latchHarness();
     lateAsync.publish(lateHeld);
     lateAsync.frame();
@@ -3023,7 +3031,6 @@ describe('slice18 host input murni', () => {
       lateAsync.frame();
     }
     lateAsync.state.spacePressSeq = 1;
-    lateAsync.state.spaceUnresolvedSeqs.add(1);
     lateAsync.state.keys.add('Space');
     lateAsync.publish({ ...lateHeld, jumpPulses: [] });
     lateAsync.frame();
@@ -3031,7 +3038,7 @@ describe('slice18 host input murni', () => {
       'currentInput') as CharacterInput;
     lateAsync.call('latchKeyboardJumpPulse', 1);
     lateAsync.controller.advance(1 / 60, lateAsyncInput);
-    expect(lateAsync.state.jumpPulses.size).toBe(1);
+    expect(lateAsync.state.jumpPulses.size).toBe(0);
     lateAsync.state.keys.delete('Space');
     let lateAsyncRejump = false;
     for (let i = 0; i < 60 && !lateAsyncRejump; i++) {
@@ -3059,7 +3066,6 @@ describe('slice18 host input murni', () => {
       lateNoPad.frame();
     }
     lateNoPad.state.spacePressSeq = 1;
-    lateNoPad.state.spaceUnresolvedSeqs.add(1);
     lateNoPad.state.keys.add('Space');
     lateNoPad.publish(lateNoPad.neutral);
     lateNoPad.frame();
@@ -3081,7 +3087,6 @@ describe('slice18 host input murni', () => {
     const neutralInput = capturedNeutral.call(
       'currentInput') as CharacterInput;
     capturedNeutral.state.spacePressSeq = 1;
-    capturedNeutral.state.spaceUnresolvedSeqs.add(1);
     capturedNeutral.state.keys.add('Space');
     capturedNeutral.controller.advance(1 / 60, neutralInput);
     expect(capturedNeutral.controller.grounded).toBe(true);
@@ -3095,7 +3100,6 @@ describe('slice18 host input murni', () => {
     const tapInput = capturedTap.call(
       'currentInput') as CharacterInput;
     capturedTap.state.spacePressSeq = 1;
-    capturedTap.state.spaceUnresolvedSeqs.add(1);
     capturedTap.state.keys.add('Space');
     capturedTap.controller.advance(1 / 60, tapInput);
     expect(capturedTap.controller.grounded).toBe(true);
@@ -3110,7 +3114,6 @@ describe('slice18 host input murni', () => {
     const passInput = capturedPass.call(
       'currentInput') as CharacterInput;
     capturedPass.state.spacePressSeq = 1;
-    capturedPass.state.spaceUnresolvedSeqs.add(1);
     capturedPass.state.keys.add('Space');
     capturedPass.call('latchKeyboardJumpPulse', 1);
     capturedPass.controller.advance(1 / 60, passInput);
@@ -3150,4 +3153,212 @@ describe('slice18 host input murni', () => {
     expect(bufferedRejump).toBe(true);
     buffered.land();
   });
+  it('gate Space per press: capture segar sebelum ack Sink nol lompat, Pass tepat satu (Dot PR85 88 P2-1)', () => {
+    const countTakeoffs = (
+      h: ReturnType<typeof latchHarness>,
+      frames: number,
+      onTakeoff?: (count: number) => void,
+    ): number => {
+      let count = 0;
+      for (let i = 0; i < frames; i++) {
+        const wasGrounded = h.controller.grounded;
+        h.frame();
+        if (wasGrounded && !h.controller.grounded) {
+          count += 1;
+          onTakeoff?.(count);
+        }
+      }
+      return count;
+    };
+    // Repro persis Dot: grounded, keydown Space, capture
+    // frame SEGAR sesudah keydown tapi sebelum ack, tick
+    // jalan — avatar tidak boleh takeoff duluan. Ditahan
+    // banyak frame sebelum ack juga nol, lalu ack Sink
+    // (jalur main: resolve + releaseKey) tetap nol.
+    const sink = latchHarness();
+    expect(sink.controller.grounded).toBe(true);
+    const sinkSeq = sink.pressSpace();
+    const freshInput = sink.call(
+      'currentInput') as CharacterInput;
+    expect(freshInput.jump).toBe(false);
+    expect(freshInput.jumpApproved).toBe(false);
+    sink.controller.advance(1 / 60, freshInput);
+    expect(sink.controller.grounded).toBe(true);
+    expect(sink.controller.position.y).toBeCloseTo(2.5, 9);
+    expect(countTakeoffs(sink, 30)).toBe(0);
+    expect(sink.controller.position.y).toBeCloseTo(2.5, 9);
+    sink.call('resolveSpacePress', sinkSeq);
+    sink.call('releaseKey', 'Space');
+    expect(countTakeoffs(sink, 30)).toBe(0);
+    sink.releaseSpace();
+    // Sink lalu tekan lagi + ack Pass: tepat satu lompat,
+    // dan frame sebelum ack press baru juga nol.
+    const repressSeq = sink.pressSpace();
+    expect(repressSeq).toBe(sinkSeq + 1);
+    expect(countTakeoffs(sink, 10)).toBe(0);
+    sink.call('latchKeyboardJumpPulse', repressSeq);
+    expect(countTakeoffs(sink, 1)).toBe(1);
+    sink.releaseSpace();
+    sink.land();
+    expect(countTakeoffs(sink, 30)).toBe(0);
+    // Pass sesudah ditahan banyak frame: satu takeoff
+    // saat ack, held re-jump sekali saat mendarat sambil
+    // ditahan, lepas di udara lalu mendarat tanpa lompat
+    // ketiga dari press yang sama.
+    const pass = latchHarness();
+    const passSeq = pass.pressSpace();
+    expect(countTakeoffs(pass, 30)).toBe(0);
+    pass.call('latchKeyboardJumpPulse', passSeq);
+    const passTakeoffs = countTakeoffs(pass, 400, (count) => {
+      if (count === 2) pass.releaseSpace();
+    });
+    expect(passTakeoffs).toBe(2);
+    expect(pass.controller.grounded).toBe(true);
+    expect(pass.state.jumpPulses.size).toBe(0);
+    // Pass tiba sesudah mendarat: press di udara sebelum
+    // ack tidak buffer/takeoff saat touchdown, ack Pass
+    // sesudah mendarat (masih ditahan) tepat satu lompat.
+    const late = latchHarness();
+    const lateFirst = late.pressSpace();
+    late.call('latchKeyboardJumpPulse', lateFirst);
+    late.frame();
+    expect(late.controller.grounded).toBe(false);
+    late.releaseSpace();
+    const lateSeq = late.pressSpace();
+    late.land();
+    expect(countTakeoffs(late, 30)).toBe(0);
+    late.call('latchKeyboardJumpPulse', lateSeq);
+    expect(countTakeoffs(late, 1)).toBe(1);
+    late.releaseSpace();
+    late.land();
+    expect(countTakeoffs(late, 30)).toBe(0);
+    // Varian lepas sebelum ack sesudah mendarat: pulsa
+    // ack tetap tepat satu lompat tap.
+    const lateTap = latchHarness();
+    const tapFirst = lateTap.pressSpace();
+    lateTap.call('latchKeyboardJumpPulse', tapFirst);
+    lateTap.frame();
+    lateTap.releaseSpace();
+    const tapSeq = lateTap.pressSpace();
+    lateTap.land();
+    lateTap.releaseSpace();
+    expect(countTakeoffs(lateTap, 10)).toBe(0);
+    lateTap.call('latchKeyboardJumpPulse', tapSeq);
+    expect(countTakeoffs(lateTap, 1)).toBe(1);
+    lateTap.land();
+    expect(countTakeoffs(lateTap, 30)).toBe(0);
+    // Blur sebelum ack: releaseKeys jalur main + ack basi
+    // dibuang token generasi (hanya resolve, latch tidak
+    // dipanggil) = nol; press baru sesudah refocus Pass
+    // melompat normal.
+    const blur = latchHarness();
+    const blurSeq = blur.pressSpace();
+    expect(countTakeoffs(blur, 10)).toBe(0);
+    blur.call('releaseKeys');
+    blur.call('resolveSpacePress', blurSeq);
+    expect(countTakeoffs(blur, 30)).toBe(0);
+    const blurSeq2 = blur.pressSpace();
+    blur.call('latchKeyboardJumpPulse', blurSeq2);
+    expect(countTakeoffs(blur, 1)).toBe(1);
+    blur.releaseSpace();
+    blur.land();
+    // Binding muncul di tengah press yang sudah Pass:
+    // keputusan press itu snapshot saat Begin, held
+    // re-jump press yang sama tidak dibatalkan; press
+    // BERIKUTNYA yang dinilai binding baru (Sink = nol),
+    // dan binding hilang lagi membuat press berikutnya
+    // Pass lagi. Ack binding->keputusan dibuktikan tes
+    // Luau di bawah.
+    const binding = latchHarness();
+    const bindSeq1 = binding.pressSpace();
+    binding.call('latchKeyboardJumpPulse', bindSeq1);
+    const bindingTakeoffs = countTakeoffs(
+      binding, 400, (count) => {
+        if (count === 2) binding.releaseSpace();
+      });
+    expect(bindingTakeoffs).toBe(2);
+    const bindSeq2 = binding.pressSpace();
+    expect(countTakeoffs(binding, 10)).toBe(0);
+    binding.call('resolveSpacePress', bindSeq2);
+    binding.call('releaseKey', 'Space');
+    expect(countTakeoffs(binding, 30)).toBe(0);
+    binding.releaseSpace();
+    const bindSeq3 = binding.pressSpace();
+    binding.call('latchKeyboardJumpPulse', bindSeq3);
+    expect(countTakeoffs(binding, 1)).toBe(1);
+    binding.releaseSpace();
+    binding.land();
+    // TextBox fokus: ketik Space tidak masuk keys/seq
+    // renderer (form target) dan ack processed main
+    // memakai spaceSeq 0, jadi resolve-nya no-op dan
+    // tidak ada press avatar yang bisa melompat.
+    const box = latchHarness();
+    expect(box.state.spacePressSeq).toBe(0);
+    expect(box.state.keys.size).toBe(0);
+    box.call('resolveSpacePress', 0);
+    expect(countTakeoffs(box, 30)).toBe(0);
+    expect(box.state.jumpPulses.size).toBe(0);
+  });
+
+  it('ack Space: tanpa binding Pass, binding Sink muncul/hilang, TextBox processed (Dot PR85 88 P2-1)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local UIS = game:GetService("UserInputService")
+      UIS.JumpRequest:Connect(function()
+        record("jump-request")
+      end)
+      function bindSink()
+        CAS:BindAction("SinkSpace", function(_, state)
+          record("sink-action", state.Name)
+          return Enum.ContextActionResult.Sink
+        end, false, Enum.KeyCode.Space)
+      end
+      function bindPass()
+        CAS:BindAction("PassSpace", function(_, state)
+          record("pass-action", state.Name)
+          return Enum.ContextActionResult.Pass
+        end, false, Enum.KeyCode.Space)
+      end
+      function unbind(name) CAS:UnbindAction(name) end
+    `, 'input');
+    const begin = () => ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'Space', type: 'Keyboard',
+    });
+    const end = () => ctx.client.fireUserInput({
+      phase: 'InputEnded', key: 'Space', type: 'Keyboard',
+    });
+    // Tanpa binding CAS sama sekali: ack Pass, lompat
+    // default tetap jalan sesudah ack (gate bukan
+    // mematikan lompat, hanya menunggu keputusan ini).
+    expect((await begin()).gameProcessed).toBe(false);
+    await end();
+    expect(records).toEqual([['jump-request']]);
+    // Binding Sink muncul: press berikutnya di-Sink.
+    await ctx.client.run('bindSink()', 'input');
+    expect((await begin()).gameProcessed).toBe(true);
+    await end();
+    // Binding hilang: press berikutnya Pass lagi.
+    await ctx.client.run('unbind("SinkSpace")', 'input');
+    expect((await begin()).gameProcessed).toBe(false);
+    await end();
+    // Binding Pass: tetap Pass.
+    await ctx.client.run('bindPass()', 'input');
+    expect((await begin()).gameProcessed).toBe(false);
+    await end();
+    await ctx.client.run('unbind("PassSpace")', 'input');
+    // TextBox fokus (host processed=true): CAS tidak
+    // dipanggil, ack processed, tidak ada JumpRequest.
+    const before = records.length;
+    expect((await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'Space', type: 'Keyboard',
+      processed: true,
+    })).gameProcessed).toBe(true);
+    await end();
+    expect(records.length).toBe(before);
+    expect(records.filter(
+      (r) => r[0] === 'jump-request')).toHaveLength(3);
+  });
+
 });

@@ -464,6 +464,20 @@ try {
   const heldUserKeys = new Map<string, {
     keyName: string;
     state: 'held' | 'released' | 'cancelled';
+    generation: number;
+    /** Identitas press Space renderer (0 = bukan Space
+     *  game; ketik TextBox tidak punya press avatar). */
+    spaceSeq: number;
+    /** Target prompt yang dipin saat keydown press ini
+     *  (Dot PR85 88 P2-2); null = tidak ada prompt untuk
+     *  tombol ini saat ditekan, replay ack tidak boleh
+     *  mengaktifkan prompt yang muncul belakangan. */
+    promptPin: string | null;
+    /** Waktu ack Pass + keyup (ms): kredit hold prompt
+     *  dihitung sejak ack, bukan sejak snapshot
+     *  revalidasi selesai (Sol PR85). */
+    ackAt: number;
+    releasedAt: number;
   }>();
   // Generasi cancel blur/konsol: token yang sudah lepas
   // normal tidak lagi di heldUserKeys, jadi ack-nya yang
@@ -614,41 +628,121 @@ try {
       generation: pressCancelGeneration,
       // Identitas Space renderer untuk penekanan ini
       // (handler renderer capture jalan lebih dulu).
-      spaceSeq: event.code === 'Space'
+      // Ketik di TextBox bukan press avatar: renderer
+      // mengabaikan form target, jadi seq-nya basi milik
+      // press lama dan tidak boleh dipakai ack ini.
+      spaceSeq: event.code === 'Space' && !textEditor
         ? renderer.currentSpacePressSeq() : 0,
+      // Pin target prompt SEKARANG, saat keydown fisik
+      // (Dot PR85 88 P2-2): ack Pass belakangan hanya
+      // mengaktifkan target ini sesudah revalidasi, bukan
+      // prompt terdekat saat replay. Ketik TextBox tidak
+      // memin apa pun.
+      promptPin: textEditor
+        ? null : promptOverlay.pinKeyTarget(event.code),
+      ackAt: 0,
+      releasedAt: 0,
     };
     heldUserKeys.set(event.code, pressToken);
     void contexts.client.fireUserInput({
       phase: 'InputBegan', key: keyName, type: 'Keyboard',
       processed: textEditor,
-    }).then((result) => {
+    }).then(async (result) => {
       // Ack CAS penekanan yang dibatalkan blur/konsol
       // dibuang. Lepas normal sebelum ack bukan cancel
       // (loop4, kelas yang sama dengan pulsa gamepad):
-      // Pass tetap di-latch Space / di-replay prompt
-      // berpasangan keyDown+keyUp, Sink/processed tidak.
+      // Pass tetap melatch Space press ini / mengaktifkan
+      // prompt yang dipin press ini berpasangan
+      // keyDown+keyUp, Sink/processed tidak mengaktifkan
+      // apa pun — dan sebelum ack ini avatar/prompt juga
+      // belum bergerak untuk press ini (gate per press).
       if (pressToken.state === 'cancelled'
         || pressToken.generation !== pressCancelGeneration) {
-        if (event.code === 'Space') {
+        if (pressToken.spaceSeq > 0) {
           renderer.resolveSpacePress(pressToken.spaceSeq);
         }
       } else if (result.gameProcessed) {
-        if (event.code === 'Space') {
+        if (pressToken.spaceSeq > 0) {
           renderer.resolveSpacePress(pressToken.spaceSeq);
         }
         if (pressToken.state === 'held') {
           renderer.releaseKey(event.code);
         }
       } else {
-        if (event.code === 'Space') {
+        pressToken.ackAt = performance.now();
+        if (pressToken.spaceSeq > 0) {
           renderer.latchKeyboardJumpPulse(pressToken.spaceSeq);
         }
-        promptOverlay.keyDown(event.code, false);
-        if (pressToken.state === 'released') {
-          promptOverlay.keyUp(event.code);
+        if (pressToken.promptPin) {
+          // Revalidasi pin terhadap snapshot prompt segar
+          // sesudah dispatch CAS (callback Begin bisa
+          // mengubah prompt sebelum frame render berikut,
+          // Sol PR85), bukan pilihan frame terakhir.
+          // Kegagalan snapshot hanya melewatkan replay
+          // prompt; keputusan Pass/lompat press ini yang
+          // sudah diterima tidak ikut dibatalkan catch luar.
+          let freshEntries;
+          try {
+            // Sekuensial, client terakhir: CAS keyboard
+            // jalan di client, jadi snapshot client yang
+            // diambil sesudah server adalah state pemilik
+            // keputusan terbaru; hasil lokal replay saja,
+            // tidak menimpa promptEntries frame render.
+            const serverPrompts =
+              await contexts.server.promptSnapshot();
+            const clientPrompts =
+              await contexts.client.promptSnapshot();
+            freshEntries = mergePromptEntries(
+              serverPrompts, clientPrompts);
+          } catch (error: unknown) {
+            output.push(
+              `[input] snapshot prompt ${keyName} gagal: ${
+                error instanceof Error
+                  ? error.message : String(error)}`);
+            refreshInputSoon();
+            return;
+          }
+          // Cancel blur/konsol selama snapshot diambil
+          // membatalkan replay press ini juga.
+          const stateNow: string = pressToken.state;
+          if (stateNow !== 'cancelled'
+            && pressToken.generation === pressCancelGeneration) {
+            promptOverlay.replayPinned(
+              event.code, pressToken.promptPin,
+              pressToken.state === 'released', {
+                entries: freshEntries,
+                avatar: controller.position,
+                colliders: controller.colliders,
+                camera: renderer.activeCamera,
+                viewport: {
+                  width: viewEl.clientWidth,
+                  height: viewEl.clientHeight,
+                },
+              },
+              // Kredit hold sejak ack: lepas sebelum ack
+              // = 0 (tap); lepas sesudah ack selama
+              // snapshot maupun masih ditahan saat replay
+              // = durasi tahan nyata sejak ack sampai
+              // keyup/sekarang (Sol PR85).
+              Math.max(0, (
+                (pressToken.state === 'released'
+                  ? pressToken.releasedAt : performance.now())
+                - pressToken.ackAt) / 1000));
+          }
         }
       }
       refreshInputSoon();
+    }).catch((error: unknown) => {
+      // Dispatch ack gagal = tidak ada keputusan Pass
+      // untuk press ini: jangan lompat/prompt dari press
+      // yang keputusannya tidak diketahui (lepas+tekan
+      // lagi membuat press baru). Press lain tidak disentuh.
+      output.push(
+        `[input] ack CAS ${keyName} gagal: ${
+          error instanceof Error ? error.message : String(error)}`);
+      if (pressToken.spaceSeq > 0) {
+        renderer.resolveSpacePress(pressToken.spaceSeq);
+      }
     });
   }, true);
   window.addEventListener('keyup', (event) => {
@@ -659,6 +753,7 @@ try {
     const held = heldUserKeys.get(event.code);
     if (held) {
       held.state = 'released';
+      held.releasedAt = performance.now();
       heldUserKeys.delete(event.code);
       promptOverlay.keyUp(event.code);
       void contexts.client.fireUserInput({
