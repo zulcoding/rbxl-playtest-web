@@ -139,6 +139,15 @@ local CLASS_PARENT = {
 	UITextSizeConstraint = "Instance",
 	Sound = "Instance",
 	SoundGroup = "Instance",
+	Animation = "Instance",
+	Animator = "Instance",
+	AnimationController = "Instance",
+	AnimationClip = "Instance",
+	KeyframeSequence = "AnimationClip",
+	Keyframe = "Instance",
+	Pose = "Instance",
+	KeyframeMarker = "Instance",
+	AnimationTrack = "Instance",
 	PointLight = "Instance",
 	SpotLight = "Instance",
 	SurfaceLight = "Instance",
@@ -214,7 +223,9 @@ for _, name in {
 	"TextButton", "TextBox", "ImageLabel", "ImageButton",
 	"ScrollingFrame", "ViewportFrame", "UICorner", "UIStroke",
 	"UIPadding", "UIListLayout", "UIGridLayout", "UIAspectRatioConstraint",
-	"UISizeConstraint", "UITextSizeConstraint", "Sound", "SoundGroup", "PointLight",
+	"UISizeConstraint", "UITextSizeConstraint", "Sound", "SoundGroup",
+	"Animation", "Animator", "AnimationController", "KeyframeSequence",
+	"Keyframe", "Pose", "KeyframeMarker", "PointLight",
 	"SpotLight", "SurfaceLight", "WeldConstraint", "Weld", "Motor6D",
 	"Team", "Sky", "Atmosphere", "ColorCorrectionEffect",
 	"BloomEffect", "BlurEffect", "DepthOfFieldEffect", "SunRaysEffect",
@@ -339,6 +350,12 @@ local ENUM_SUBSET = {
 		Grid8x8 = 3, Custom = 4 },
 	ParticleFlipbookMode = { Loop = 0, OneShot = 1, PingPong = 2,
 		Random = 3 },
+	-- Enum animasi (ADR-0052; nilai terverifikasi Lune).
+	AnimationPriority = { Idle = 0, Movement = 1, Action = 2,
+		Action2 = 3, Action3 = 4, Action4 = 5, Core = 1000 },
+	PoseEasingStyle = { Linear = 0, Constant = 1, Elastic = 2,
+		Cubic = 3, Bounce = 4, CubicV2 = 5 },
+	PoseEasingDirection = { In = 0, Out = 1, InOut = 2 },
 	HumanoidStateType = { FallingDown = 0, Ragdoll = 1, GettingUp = 2,
 		Jumping = 3, Swimming = 4, Freefall = 5, Flying = 6, Landed = 7,
 		Running = 8, RunningNoPhysics = 10, StrafingNoPhysics = 11,
@@ -1301,6 +1318,45 @@ local PROPERTY_SCHEMA = {
 	SoundGroup = {
 		Volume = P("number", 0.5),
 	},
+	-- Animasi lokal (ADR-0052): default terverifikasi Lune
+	-- Instance.new (KeyframeSequence Loop=true Priority=Action
+	-- AuthoredHipHeight=2; Pose Weight=1 Linear/In).
+	Animation = {
+		AnimationId = P("string", ""),
+	},
+	Animator = {},
+	AnimationController = {},
+	KeyframeSequence = {
+		Loop = P("boolean", true),
+		Priority = P("Enum", TV("Enum", { enum = "AnimationPriority", name = "Action" })),
+		AuthoredHipHeight = P("number", 2),
+	},
+	Keyframe = {
+		Time = P("number", 0),
+	},
+	Pose = {
+		CFrame = P("CFrame", IDENTITY_CFRAME),
+		Weight = P("number", 1),
+		EasingStyle = P("Enum", TV("Enum", { enum = "PoseEasingStyle", name = "Linear" })),
+		EasingDirection = P("Enum", TV("Enum", { enum = "PoseEasingDirection", name = "In" })),
+	},
+	KeyframeMarker = {
+		Value = P("string", ""),
+	},
+	-- AnimationTrack hanya lahir dari LoadAnimation; IsPlaying/
+	-- Length/WeightCurrent diisi host, TimePosition diekstrapolasi
+	-- dari sinkronisasi host terakhir.
+	AnimationTrack = {
+		Animation = P("Ref", nil),
+		IsPlaying = P("boolean", false),
+		Length = P("number", 0),
+		Looped = P("boolean", true),
+		Priority = P("Enum", TV("Enum", { enum = "AnimationPriority", name = "Action" })),
+		Speed = P("number", 1),
+		TimePosition = P("number", 0),
+		WeightCurrent = P("number", 0),
+		WeightTarget = P("number", 1),
+	},
 	SoundService = {
 		AmbientReverb = P("Enum", TV("Enum", { enum = "ReverbType", name = "NoReverb" })),
 		DistanceFactor = P("number", 3.33),
@@ -1733,6 +1789,9 @@ local EVENT_NAMES = {
 	-- Event Sound (ADR-0051).
 	Ended = true, Loaded = true, Paused = true, Played = true,
 	Resumed = true, Stopped = true, DidLoop = true,
+	-- Event animasi (ADR-0052).
+	KeyframeReached = true, AnimationPlayed = true,
+	AnimationStopped = true,
 	MouseEnter = true, MouseLeave = true, MouseMoved = true,
 }
 local EVENT_CLASS = {
@@ -1747,8 +1806,8 @@ local EVENT_CLASS = {
 	Touched = "BasePart", TouchEnded = "BasePart",
 	MouseButton1Click = "GuiButton", MouseButton1Down = "GuiButton",
 	MouseButton1Up = "GuiButton", Activated = "GuiButton",
-	Ended = "Sound", Paused = "Sound", Played = "Sound",
-	Resumed = "Sound", Stopped = "Sound", DidLoop = "Sound",
+	Paused = "Sound", Resumed = "Sound",
+	KeyframeReached = "AnimationTrack",
 	Heartbeat = "RunService", RenderStepped = "RunService",
 	Stepped = "RunService", Event = "BindableEvent",
 }
@@ -1766,6 +1825,16 @@ local function eventAllowed(record, key)
 	if key == "Loaded" then
 		return record.className == "Sound"
 			or record.className == "DataModel"
+	end
+	if key == "Ended" or key == "DidLoop" or key == "Played"
+		or key == "Stopped" then
+		return record.className == "Sound"
+			or record.className == "AnimationTrack"
+	end
+	if key == "AnimationPlayed" or key == "AnimationStopped" then
+		return record.className == "Animator"
+			or record.className == "AnimationController"
+			or record.className == "Humanoid"
 	end
 	local cls = EVENT_CLASS[key]
 	return cls == nil or isAClass(record.className, cls)
@@ -1976,8 +2045,9 @@ end)()
 -- (player) dan mem-fire MoveToFinished. Satu request per Humanoid:
 -- MoveTo baru menggantikan yang lama TANPA MoveToFinished untuk
 -- yang lama (semantik Roblox, gate T10).
-local moveRequestQueue = {}
-local moveRequestByHumanoid = {}
+-- Satu local untuk antrean+indeks MoveTo (chunk di batas
+-- local Luau; slot bebas dipakai animationApi ADR-0052).
+local moveState = { queue = {}, byHumanoid = {} }
 local playerRecord = nil
 local characterRecord = nil
 local humanoidRecord = nil
@@ -2032,6 +2102,11 @@ local DIRTY_KEYS = {
 	RollOffMaxDistance = true, SoundGroup = true,
 	RolloffScale = true,
 	Play = true, Stop = true, Pause = true, Resume = true,
+	-- Animasi lokal (ADR-0052).
+	AnimationId = true, Loop = true, Priority = true,
+	AuthoredHipHeight = true, Time = true, Weight = true,
+	EasingStyle = true, EasingDirection = true, Value = true,
+	LoadAnimation = true, AdjustSpeed = true, AdjustWeight = true,
 }
 -- key opsional: Position/CFrame menandai positionChanged eksplisit
 -- pada entry ter-coalesce (Dot PR#8 B1) — mutasi visual saja
@@ -2133,6 +2208,16 @@ local function markDirty(record, key)
 		or record.className == "SoundService" then
 		-- Audio hidup host (ADR-0051).
 		if key ~= nil and not DIRTY_KEYS[key] then return end
+	elseif record.className == "Animation"
+		or record.className == "Animator"
+		or record.className == "AnimationController"
+		or record.className == "AnimationTrack"
+		or record.className == "KeyframeSequence"
+		or record.className == "Keyframe"
+		or record.className == "Pose"
+		or record.className == "KeyframeMarker" then
+		-- Animasi hidup host (ADR-0052).
+		if key ~= nil and not DIRTY_KEYS[key] then return end
 	elseif record.className == "Model" and key == "PrimaryPart" then
 		-- Jangkar lampu Model berubah.
 	else
@@ -2140,6 +2225,7 @@ local function markDirty(record, key)
 	end
 	local flags = dirtySet[record]
 	if flags == nil then
+		if #dirtyOrder == 0 and __dirtyNotify then __dirtyNotify() end
 		flags = { positionChanged = false, changed = {}, changedSet = {} }
 		dirtySet[record] = flags
 		table.insert(dirtyOrder, record)
@@ -2284,6 +2370,24 @@ local function setPropertyValue(record, key, value)
 			or record.className == "SoundService") then
 		error(`{record.className}.{key}: angka harus finite`, 3)
 	end
+	-- Animasi lokal (ADR-0052): angka non-finite tidak boleh
+	-- merusak flush JSON; properti turunan track read-only untuk
+	-- script (host/method internal menulis dengan flag/suppress).
+	if type(value) == "number"
+		and (value ~= value or value == math.huge or value == -math.huge)
+		and (record.className == "AnimationTrack"
+			or record.className == "KeyframeSequence"
+			or record.className == "Keyframe"
+			or record.className == "Pose") then
+		error(`{record.className}.{key}: angka harus finite`, 3)
+	end
+	if record.className == "AnimationTrack"
+		and (key == "IsPlaying" or key == "Length"
+			or key == "WeightCurrent" or key == "WeightTarget"
+			or key == "Speed" or key == "Animation")
+		and suppressDirty == 0 and not record._animMethod then
+		error(`AnimationTrack.{key} is read-only`, 3)
+	end
 	local old = getPropertyValue(record, key)
 	-- Alias BodyColors (Dot PR75 P2 loop2): nilai kanonis
 	-- pasangan dihitung sebelum cek same-value. Tulis alias
@@ -2320,6 +2424,33 @@ local function setPropertyValue(record, key, value)
 			if getPropertyValue(record, "TimeLength") ~= 0 then
 				setPropertyValue(record, "TimeLength", 0)
 			end
+		end
+		-- Tulis Looped/Priority nilai sama = override eksplisit.
+		if record.className == "AnimationTrack"
+			and (key == "Looped" or key == "Priority")
+			and suppressDirty == 0 and not record._animMethod then
+			record._animCommandRevision =
+				(record._animCommandRevision or 0) + 1
+			record._animOps = record._animOps or {}
+			table.insert(record._animOps,
+				key == "Looped" and `SetLooped:{value}`
+					or `SetPriority:{typedData[value].name}`)
+			markDirty(record, key)
+		end
+		-- Set ulang AnimationId sama = retry muat klip lokal.
+		if record.className == "Animation" and key == "AnimationId"
+			and suppressDirty == 0 then
+			markDirty(record, "AnimationId")
+		end
+		-- TimePosition track sama = seek eksplisit ke posisi itu.
+		if record.className == "AnimationTrack" and key == "TimePosition"
+			and suppressDirty == 0 and not record._animMethod then
+			record._animCommandRevision =
+				(record._animCommandRevision or 0) + 1
+			record._animSyncVirtual = virtualTime
+			record._animOps = record._animOps or {}
+			table.insert(record._animOps, "Seek:" .. tostring(value))
+			markDirty(record, "TimePosition")
 		end
 		return
 	end
@@ -2414,6 +2545,33 @@ local function setPropertyValue(record, key, value)
 		if getPropertyValue(record, "TimeLength") ~= 0 then
 			setPropertyValue(record, "TimeLength", 0)
 		end
+	end
+	if record.className == "AnimationTrack" and key == "TimePosition"
+		and suppressDirty == 0 and not record._animMethod then
+		record._animCommandRevision =
+			(record._animCommandRevision or 0) + 1
+		record._animSyncVirtual = virtualTime
+		record._animOps = record._animOps or {}
+		table.insert(record._animOps, "Seek:" .. tostring(value))
+		markDirty(record, "TimePosition")
+	end
+	if record.className == "AnimationTrack"
+		and (key == "Looped" or key == "Priority")
+		and suppressDirty == 0 and not record._animMethod then
+		record._animCommandRevision =
+			(record._animCommandRevision or 0) + 1
+		record._animOps = record._animOps or {}
+		table.insert(record._animOps,
+			key == "Looped" and `SetLooped:{value}`
+				or `SetPriority:{typedData[value].name}`)
+		markDirty(record, key)
+	end
+	if record.className == "AnimationTrack" and key == "Speed"
+		and suppressDirty == 0 and not record._animMethod then
+		record._animSyncVirtual = virtualTime
+		record._animOps = record._animOps or {}
+		table.insert(record._animOps, "AdjustSpeed:" .. tostring(value))
+		markDirty(record, "AdjustSpeed")
 	end
 	if record.className == "Humanoid" and key == "Health" then
 		if value <= 0 and not record._diedFired then
@@ -2563,6 +2721,9 @@ local function removeTag(record, tag)
 	end
 end
 
+-- Animasi lokal (ADR-0052): implementasi diisi sesudah newRecord
+-- (CLASS_METHODS/destroyRecord hanya memanggil lewat tabel ini).
+local animationApi = {}
 local cancelTweensFor = function() end -- diisi blok Tween T08
 destroyRecord = function(record, replicaRemoved)
 	if record.destroyed then
@@ -2574,6 +2735,11 @@ destroyRecord = function(record, replicaRemoved)
 		destroyRecord(child, replicaRemoved)
 	end
 	record.children = {}
+	-- Animator/AnimationController hancur: track-nya ikut
+	-- hancur (ADR-0052); track hancur lepas dari Animator.
+	if animationApi.onDestroy then
+		animationApi.onDestroy(record)
+	end
 	-- Waiter WaitForChild pada instance ini: resume nil + warn,
 	-- tidak ada thread bocor (stats childWaiters kembali 0).
 	SchedulerLib._cancelChildWaiters(record.proxy, "parent destroyed")
@@ -2607,12 +2773,12 @@ destroyRecord = function(record, replicaRemoved)
 	-- (Humanoid/HRP/Model) dibatalkan diam — Destroy tidak pernah
 	-- mem-fire MoveToFinished. Request yang sudah di host
 	-- dibatalkan bridge dari dirty Destroyed.
-	for i = #moveRequestQueue, 1, -1 do
-		local req = moveRequestQueue[i]
+	for i = #moveState.queue, 1, -1 do
+		local req = moveState.queue[i]
 		if req.humanoid == record or req.hrp == record
 			or req.model == record then
-			moveRequestByHumanoid[req.humanoid] = nil
-			table.remove(moveRequestQueue, i)
+			moveState.byHumanoid[req.humanoid] = nil
+			table.remove(moveState.queue, i)
 		end
 	end
 	record.destroyed = true
@@ -3925,6 +4091,17 @@ local CLASS_METHODS = {
 		end,
 	},
 	Humanoid = {
+		-- Animasi lokal (ADR-0052): Humanoid:LoadAnimation
+		-- mendelegasikan ke Animator anak (dibuat bila belum ada).
+		LoadAnimation = function(self, source)
+			local record = assertRecord(self, "Humanoid:LoadAnimation")
+			return animationApi.loadForOwner(record, source)
+		end,
+		GetPlayingAnimationTracks = function(self)
+			local record = assertRecord(self,
+				"Humanoid:GetPlayingAnimationTracks")
+			return animationApi.playingForOwner(record)
+		end,
 		TakeDamage = function(self, amount)
 			local record = assertRecord(self, "Humanoid:TakeDamage")
 			setPropertyValue(record, "Health",
@@ -4002,17 +4179,17 @@ local CLASS_METHODS = {
 				position = { cf.x, cf.y, cf.z },
 				partIds = partIds,
 			}
-			local old = moveRequestByHumanoid[record]
+			local old = moveState.byHumanoid[record]
 			if old ~= nil then
-				for i, queued in moveRequestQueue do
+				for i, queued in moveState.queue do
 					if queued == old then
-						table.remove(moveRequestQueue, i)
+						table.remove(moveState.queue, i)
 						break
 					end
 				end
 			end
-			moveRequestByHumanoid[record] = request
-			table.insert(moveRequestQueue, request)
+			moveState.byHumanoid[record] = request
+			table.insert(moveState.queue, request)
 		end,
 	},
 	Player = {
@@ -4224,6 +4401,97 @@ local CLASS_METHODS = {
 					(record._emitQueue or 0) + n, 10000)
 				markDirty(record, "Emit")
 			end
+		end,
+	},
+	-- Animasi lokal (ADR-0052): implementasi di animationApi
+	-- (diisi sesudah newRecord).
+	Animator = {
+		LoadAnimation = function(self, source)
+			local record = assertRecord(self, "Animator:LoadAnimation")
+			return animationApi.load(record, source)
+		end,
+		GetPlayingAnimationTracks = function(self)
+			local record = assertRecord(self,
+				"Animator:GetPlayingAnimationTracks")
+			return animationApi.playing(record)
+		end,
+		GetAnimationTrackByName = function(self, name)
+			local record = assertRecord(self,
+				"Animator:GetAnimationTrackByName")
+			return animationApi.trackByName(record, name)
+		end,
+	},
+	AnimationController = {
+		LoadAnimation = function(self, source)
+			local record = assertRecord(self,
+				"AnimationController:LoadAnimation")
+			return animationApi.loadForOwner(record, source)
+		end,
+		GetPlayingAnimationTracks = function(self)
+			local record = assertRecord(self,
+				"AnimationController:GetPlayingAnimationTracks")
+			return animationApi.playingForOwner(record)
+		end,
+	},
+	AnimationTrack = {
+		Play = function(self, fadeTime, weight, speed)
+			local record = assertRecord(self, "AnimationTrack:Play")
+			animationApi.play(record, fadeTime, weight, speed)
+		end,
+		Stop = function(self, fadeTime)
+			local record = assertRecord(self, "AnimationTrack:Stop")
+			animationApi.stop(record, fadeTime)
+		end,
+		AdjustSpeed = function(self, speed)
+			local record = assertRecord(self,
+				"AnimationTrack:AdjustSpeed")
+			animationApi.adjustSpeed(record, speed)
+		end,
+		AdjustWeight = function(self, weight, fadeTime)
+			local record = assertRecord(self,
+				"AnimationTrack:AdjustWeight")
+			animationApi.adjustWeight(record, weight, fadeTime)
+		end,
+		GetMarkerReachedSignal = function(self, name)
+			local record = assertRecord(self,
+				"AnimationTrack:GetMarkerReachedSignal")
+			return animationApi.markerSignal(record, name)
+		end,
+		GetTimeOfKeyframe = function(self, name)
+			local record = assertRecord(self,
+				"AnimationTrack:GetTimeOfKeyframe")
+			return animationApi.timeOfKeyframe(record, name)
+		end,
+	},
+	KeyframeSequence = {
+		GetKeyframes = function(self)
+			local record = assertRecord(self,
+				"KeyframeSequence:GetKeyframes")
+			return animationApi.keyframes(record)
+		end,
+		AddKeyframe = function(self, keyframe)
+			local record = assertRecord(self,
+				"KeyframeSequence:AddKeyframe")
+			animationApi.addKeyframe(record, keyframe)
+		end,
+		RemoveKeyframe = function(self, keyframe)
+			local record = assertRecord(self,
+				"KeyframeSequence:RemoveKeyframe")
+			animationApi.removeKeyframe(record, keyframe)
+		end,
+	},
+	Keyframe = {
+		AddMarker = function(self, name, value)
+			local record = assertRecord(self, "Keyframe:AddMarker")
+			return animationApi.addMarker(record, name, value)
+		end,
+		GetMarkers = function(self)
+			local record = assertRecord(self, "Keyframe:GetMarkers")
+			return animationApi.markers(record)
+		end,
+		RemoveMarker = function(self, name)
+			local record = assertRecord(self, "Keyframe:RemoveMarker")
+			animationApi.removeMarker(record, name)
 		end,
 	},
 	Tool = {
@@ -5016,6 +5284,47 @@ makeProxy = function(record)
 				return record.parent and record.parent.proxy or nil
 			elseif eventAllowed(record, key) then
 				return getSignal(record, key)
+			elseif record.className == "AnimationTrack"
+				and key == "TimePosition" then
+				-- Ekstrapolasi dari sinkronisasi host terakhir
+				-- (ADR-0052); host tetap otoritatif untuk pose.
+				local base = getPropertyValue(record, "TimePosition")
+				if getPropertyValue(record, "IsPlaying")
+					and record._animEligible ~= false
+					and record._animSyncVirtual ~= nil then
+					local length = getPropertyValue(record, "Length")
+					local pos = length < 1e-9 and base
+						or base + (virtualTime
+							- record._animSyncVirtual)
+							* getPropertyValue(record, "Speed")
+					if length >= 1e-9 then
+						if getPropertyValue(record, "Looped")
+							and getPropertyValue(record, "Speed") ~= 0
+							and virtualTime ~= record._animSyncVirtual then
+							pos %= length
+						else
+							pos = math.clamp(pos, 0, length)
+						end
+					end
+					return math.max(pos, 0)
+				end
+				return base
+			elseif record.className == "AnimationTrack"
+				and key == "WeightCurrent"
+				and record._animEligible ~= false
+				and record._animFadeFrom ~= nil
+				and record._animSyncVirtual ~= nil then
+				local fade = record._animFadeTime or 0
+				if fade <= 0 then
+					return getPropertyValue(record, "WeightCurrent")
+				end
+				local alpha = math.clamp((virtualTime
+					- (record._animFadeVirtual
+						or record._animSyncVirtual)) / fade, 0, 1)
+				return record._animFadeFrom
+					+ ((record._animFadeTo
+						or getPropertyValue(record, "WeightCurrent"))
+						- record._animFadeFrom) * alpha
 			elseif key == "LocalPlayer" and record.className == "Players" then
 				-- Roblox: LocalPlayer hanya di client; server nil.
 				if CONTEXT_NAME == "client" and playerRecord ~= nil then
@@ -5179,6 +5488,518 @@ local function newRecord(id, className, name)
 		objectValues[record] = true
 	end
 	return record
+end
+
+do
+-- Animasi lokal (ADR-0052): LoadAnimation/Play/Stop/dll.
+-- Track tidak ber-Parent; host mengunci track logis per
+-- Animator+sumber+ordinal supaya server+client tidak dobel.
+local function animFinite(value, label, defaultValue)
+	if value == nil then return defaultValue end
+	if type(value) ~= "number" or value ~= value
+		or value == math.huge or value == -math.huge then
+		error(`{label} harus angka finite`, 3)
+	end
+	return value
+end
+
+local function animSet(track, key, value)
+	track._animMethod = true
+	local ok, err = pcall(setPropertyValue, track, key, value)
+	track._animMethod = false
+	if not ok then error(err, 3) end
+end
+
+local function animOp(track, op, dirtyKey)
+	track._animOps = track._animOps or {}
+	table.insert(track._animOps, op)
+	markDirty(track, dirtyKey)
+end
+
+local function animKeyframeLength(ks)
+	local length = 0
+	for _, child in ks.children do
+		if child.className == "Keyframe" and not child.destroyed then
+			length = math.max(length, getPropertyValue(child, "Time"))
+		end
+	end
+	return length
+end
+
+local function animEligible(track)
+	local cursor = track._animator
+	while cursor ~= nil do
+		if cursor.className == "Workspace" then return true end
+		cursor = cursor.parent
+	end
+	return false
+end
+
+local function animAnimatorFor(owner, create)
+	for _, child in owner.children do
+		if child.className == "Animator" and not child.destroyed then
+			return child
+		end
+	end
+	if not create then return nil end
+	local animator = newRecord(nextRuntimeId(), "Animator", "Animator")
+	setParent(animator, owner)
+	return animator
+end
+
+function animationApi.load(animator, sourceProxy)
+	if animator.destroyed then
+		error("Animator:LoadAnimation: Animator sudah Destroy", 3)
+	end
+	local source = assertRecord(sourceProxy, "LoadAnimation source")
+	if source.className ~= "Animation"
+		and source.className ~= "KeyframeSequence" then
+		error("LoadAnimation: argumen harus Animation atau "
+			.. "KeyframeSequence lokal", 3)
+	end
+	if source.destroyed then
+		error("LoadAnimation: sumber sudah Destroy", 3)
+	end
+	animator._animTracks = animator._animTracks or {}
+	animator._animOrdinals = animator._animOrdinals or {}
+	local ordinal = (animator._animOrdinals[source.id] or 0) + 1
+	animator._animOrdinals[source.id] = ordinal
+	local track = newRecord(nextRuntimeId(), "AnimationTrack", source.name)
+	track._animator = animator
+	track._source = source
+	if source.className == "KeyframeSequence" then
+		track._sourceLoop = getPropertyValue(source, "Loop")
+		track._sourcePriority = typedData[
+			getPropertyValue(source, "Priority")].name
+	end
+	track._ordinal = ordinal
+	track._animOps = {}
+	track._markerSignals = {}
+	track._animGeneration = 0
+	table.insert(animator._animTracks, track)
+	animSet(track, "Animation", source.proxy)
+	if source.className == "KeyframeSequence" then
+		animSet(track, "Looped", getPropertyValue(source, "Loop"))
+		animSet(track, "Priority", getPropertyValue(source, "Priority"))
+		animSet(track, "Length", animKeyframeLength(source))
+	end
+	markDirty(track, "LoadAnimation")
+	return track.proxy
+end
+
+function animationApi.loadForOwner(owner, sourceProxy)
+	if owner.destroyed then
+		error(`{owner.className}:LoadAnimation: sudah Destroy`, 3)
+	end
+	return animationApi.load(animAnimatorFor(owner, true), sourceProxy)
+end
+
+function animationApi.playing(animator)
+	local out = {}
+	for _, track in animator._animTracks or {} do
+		if not track.destroyed
+			and getPropertyValue(track, "IsPlaying") then
+			table.insert(out, track.proxy)
+		end
+	end
+	return out
+end
+
+function animationApi.playingForOwner(owner)
+	local animator = animAnimatorFor(owner, false)
+	if animator == nil then return {} end
+	return animationApi.playing(animator)
+end
+
+function animationApi.trackByName(animator, name)
+	for _, track in animator._animTracks or {} do
+		if not track.destroyed and not track._animRejected
+			and track.name == name then
+			return track.proxy
+		end
+	end
+	return nil
+end
+
+local function animFadeCurrent(track)
+	local fade = track._animFadeTime or 0
+	if fade <= 0 or track._animFadeFrom == nil
+		or track._animFadeVirtual == nil then
+		return getPropertyValue(track, "WeightCurrent")
+	end
+	local alpha = math.clamp((virtualTime
+		- track._animFadeVirtual) / fade, 0, 1)
+	return track._animFadeFrom
+		+ ((track._animFadeTo or 0) - track._animFadeFrom) * alpha
+end
+
+function animationApi.play(track, fadeTime, weight, speed)
+	if track._animRejected then
+		error("AnimationTrack:Play: track ditolak cap host", 3)
+	end
+	if track.destroyed then
+		error("AnimationTrack:Play: track sudah Destroy", 3)
+	end
+	fadeTime = math.max(animFinite(fadeTime, "Play fadeTime", 0.1), 0)
+	weight = math.clamp(animFinite(weight, "Play weight", 1), 0, 2)
+	speed = math.clamp(animFinite(speed, "Play speed", 1), -10, 10)
+	local wasPlaying = getPropertyValue(track, "IsPlaying")
+	if wasPlaying and track._animEligible ~= false
+		and track._animSyncVirtual ~= nil then
+		local length = getPropertyValue(track, "Length")
+		local pos = length < 1e-9
+			and getPropertyValue(track, "TimePosition")
+			or getPropertyValue(track, "TimePosition")
+				+ (virtualTime - track._animSyncVirtual)
+					* getPropertyValue(track, "Speed")
+		if length >= 1e-9 then
+			if getPropertyValue(track, "Looped")
+				and getPropertyValue(track, "Speed") ~= 0
+				and virtualTime ~= track._animSyncVirtual then
+				pos %= length
+			elseif not getPropertyValue(track, "Looped") then
+				pos = math.clamp(pos, 0, length)
+			end
+		end
+		animSet(track, "TimePosition", math.max(pos, 0))
+	end
+	track._animGeneration = (track._animGeneration or 0) + 1
+	track._animFadeFrom = animFadeCurrent(track)
+	track._animFadeTo = weight
+	track._animFadeTime = fadeTime
+	track._animSyncVirtual = virtualTime
+	track._animFadeVirtual = virtualTime
+	track._animEligible = animEligible(track)
+	animSet(track, "IsPlaying", true)
+	animSet(track, "Speed", speed)
+	animSet(track, "WeightTarget", weight)
+	if fadeTime == 0 then
+		animSet(track, "WeightCurrent", weight)
+	end
+	track._animCommandRevision = (track._animCommandRevision or 0) + 1
+	animOp(track, `Play:{fadeTime}:{weight}:{speed}`, "Play")
+	if not wasPlaying then
+		-- Event played host berikutnya adalah echo Play lokal ini;
+		-- konteks pasangan yang tidak Play menerima fan-out-nya.
+		track._animLocalPlayed = true
+		fireSignal(track, "Played")
+		local animator = track._animator
+		if animator ~= nil and not animator.destroyed then
+			fireSignal(animator, "AnimationPlayed", track.proxy)
+			local owner = animator.parent
+			if owner ~= nil and (owner.className == "Humanoid"
+				or owner.className == "AnimationController") then
+				fireSignal(owner, "AnimationPlayed", track.proxy)
+			end
+		end
+	end
+end
+
+function animationApi.stop(track, fadeTime)
+	if track._animRejected then
+		error("AnimationTrack:Stop: track ditolak cap host", 3)
+	end
+	track._animLocalPlayed = false
+	if track.destroyed then
+		error("AnimationTrack:Stop: track sudah Destroy", 3)
+	end
+	fadeTime = math.max(animFinite(fadeTime, "Stop fadeTime", 0.1), 0)
+	track._animGeneration = (track._animGeneration or 0) + 1
+	track._animFadeFrom = animFadeCurrent(track)
+	track._animFadeTo = 0
+	track._animFadeTime = fadeTime
+	track._animSyncVirtual = virtualTime
+	track._animFadeVirtual = virtualTime
+	animSet(track, "IsPlaying", false)
+	if fadeTime == 0 then
+		animSet(track, "WeightCurrent", 0)
+	end
+	track._animCommandRevision = (track._animCommandRevision or 0) + 1
+	animOp(track, `Stop:{fadeTime}`, "Stop")
+	-- Stopped di-fire host saat fade selesai (otoritatif).
+end
+
+function animationApi.adjustSpeed(track, speed)
+	if track._animRejected then
+		error("AnimationTrack:AdjustSpeed: track ditolak cap host", 3)
+	end
+	if track.destroyed then
+		error("AnimationTrack:AdjustSpeed: track sudah Destroy", 3)
+	end
+	speed = math.clamp(animFinite(speed, "AdjustSpeed speed", 1), -10, 10)
+	-- Rebase posisi ekstrapolasi sebelum speed berubah supaya
+	-- getter tidak mundur ke snapshot lama.
+	if getPropertyValue(track, "IsPlaying")
+		and track._animEligible ~= false
+		and track._animSyncVirtual ~= nil then
+		local length = getPropertyValue(track, "Length")
+		local pos = length < 1e-9
+			and getPropertyValue(track, "TimePosition")
+			or getPropertyValue(track, "TimePosition")
+				+ (virtualTime - track._animSyncVirtual)
+					* getPropertyValue(track, "Speed")
+		if length >= 1e-9 then
+			if getPropertyValue(track, "Looped")
+				and getPropertyValue(track, "Speed") ~= 0
+				and virtualTime ~= track._animSyncVirtual then
+				pos %= length
+			elseif not getPropertyValue(track, "Looped") then
+				pos = math.clamp(pos, 0, length)
+			end
+		end
+		animSet(track, "TimePosition", math.max(pos, 0))
+		track._animSyncVirtual = virtualTime
+	end
+	animSet(track, "Speed", speed)
+	track._animCommandRevision = (track._animCommandRevision or 0) + 1
+	animOp(track, `AdjustSpeed:{speed}`, "AdjustSpeed")
+end
+
+function animationApi.adjustWeight(track, weight, fadeTime)
+	if track._animRejected then
+		error("AnimationTrack:AdjustWeight: track ditolak cap host", 3)
+	end
+	if track.destroyed then
+		error("AnimationTrack:AdjustWeight: track sudah Destroy", 3)
+	end
+	weight = math.clamp(animFinite(weight, "AdjustWeight weight", 1), 0, 2)
+	fadeTime = math.max(
+		animFinite(fadeTime, "AdjustWeight fadeTime", 0.1), 0)
+	track._animFadeFrom = animFadeCurrent(track)
+	track._animFadeTo = weight
+	track._animFadeTime = fadeTime
+	track._animFadeVirtual = virtualTime
+	animSet(track, "WeightTarget", weight)
+	if fadeTime == 0 then
+		animSet(track, "WeightCurrent", weight)
+	end
+	track._animCommandRevision = (track._animCommandRevision or 0) + 1
+	animOp(track, `AdjustWeight:{weight}:{fadeTime}`, "AdjustWeight")
+end
+
+function animationApi.markerSignal(track, name)
+	if type(name) ~= "string" or name == "" then
+		error("GetMarkerReachedSignal: nama harus string", 3)
+	end
+	track._markerSignals = track._markerSignals or {}
+	local signal = track._markerSignals[name]
+	if signal == nil then
+		signal = SignalClass.new()
+		track._markerSignals[name] = signal
+	end
+	return signal
+end
+
+function animationApi.timeOfKeyframe(track, name)
+	local source = track._source
+	if source ~= nil and source.className == "KeyframeSequence" then
+		for _, child in source.children do
+			if child.className == "Keyframe" and child.name == name then
+				return getPropertyValue(child, "Time")
+			end
+		end
+		error(`GetTimeOfKeyframe: keyframe "{tostring(name)}" tidak ada`, 3)
+	end
+	error("GetTimeOfKeyframe: klip manifest tidak dikenal Luau; "
+		.. "pakai KeyframeSequence lokal", 3)
+end
+
+function animationApi.keyframes(ks)
+	local out = {}
+	for _, child in ks.children do
+		if child.className == "Keyframe" and not child.destroyed then
+			table.insert(out, child)
+		end
+	end
+	table.sort(out, function(a, b)
+		return getPropertyValue(a, "Time") < getPropertyValue(b, "Time")
+	end)
+	local proxies = {}
+	for _, child in out do table.insert(proxies, child.proxy) end
+	return proxies
+end
+
+function animationApi.addKeyframe(ks, keyframeProxy)
+	local keyframe = assertRecord(keyframeProxy, "AddKeyframe")
+	if keyframe.className ~= "Keyframe" then
+		error("AddKeyframe: argumen harus Keyframe", 3)
+	end
+	setParent(keyframe, ks)
+end
+
+function animationApi.removeKeyframe(ks, keyframeProxy)
+	local keyframe = assertRecord(keyframeProxy, "RemoveKeyframe")
+	if keyframe.className ~= "Keyframe" then
+		error("RemoveKeyframe: argumen harus Keyframe", 3)
+	end
+	if keyframe.parent == ks then
+		setParent(keyframe, nil)
+	end
+end
+
+function animationApi.addMarker(keyframe, name, value)
+	if type(name) ~= "string" then
+		-- API Roblox: AddMarker(KeyframeMarker instance).
+		local marker = assertRecord(name, "AddMarker")
+		if marker.className ~= "KeyframeMarker" then
+			error("AddMarker: argumen harus KeyframeMarker", 3)
+		end
+		setParent(marker, keyframe)
+		return
+	end
+	if name == "" then
+		error("AddMarker: nama harus string", 3)
+	end
+	local marker = newRecord(nextRuntimeId(), "KeyframeMarker", name)
+	if value ~= nil then
+		setPropertyValue(marker, "Value", tostring(value))
+	end
+	setParent(marker, keyframe)
+	return marker.proxy
+end
+
+function animationApi.markers(keyframe)
+	local out = {}
+	for _, child in keyframe.children do
+		if child.className == "KeyframeMarker" and not child.destroyed then
+			table.insert(out, child.proxy)
+		end
+	end
+	return out
+end
+
+function animationApi.removeMarker(keyframe, name)
+	if type(name) ~= "string" then
+		-- API Roblox: RemoveMarker(KeyframeMarker instance)
+		-- melepas instance itu saja (nama sama lain tetap).
+		local marker = assertRecord(name, "RemoveMarker")
+		if marker.className ~= "KeyframeMarker" then
+			error("RemoveMarker: argumen harus KeyframeMarker", 3)
+		end
+		if marker.parent == keyframe then
+			setParent(marker, nil)
+		end
+		return
+	end
+	for _, child in table.clone(keyframe.children) do
+		if child.className == "KeyframeMarker" and child.name == name then
+			destroyRecord(child)
+		end
+	end
+end
+
+function animationApi.onDestroy(record)
+	if record.className == "Animator" then
+		for _, track in table.clone(record._animTracks or {}) do
+			if not track.destroyed then destroyRecord(track) end
+		end
+		record._animTracks = {}
+	elseif record.className == "AnimationTrack" then
+		local animator = record._animator
+		if animator ~= nil and animator._animTracks ~= nil then
+			for i, track in animator._animTracks do
+				if track == record then
+					table.remove(animator._animTracks, i)
+					break
+				end
+			end
+		end
+	end
+end
+
+-- Event host -> Luau (ADR-0052): sinkronisasi state tanpa echo
+-- dirty, lalu sinyal otoritatif host.
+function animationApi.hostEvent(track, payload)
+	if track.destroyed then return false end
+	-- Snapshot lama (seq lebih kecil, mis. sync terkoaleskan di
+	-- slot lama atau pendingSync) tidak menimpa state terbaru;
+	-- sinyalnya tetap dikirim di bawah.
+	local ack = (payload.ackById and payload.ackById[track.id]) or 0
+	local freshSnapshot = payload.kind == "rejected"
+		or ((payload.seq == nil
+			or track._animSnapshotSeq == nil
+			or payload.seq > track._animSnapshotSeq)
+			and ack >= (track._animCommandRevision or 0))
+	if freshSnapshot and payload.seq ~= nil then
+		track._animSnapshotSeq = payload.seq
+	end
+	suppressDirty += 1
+	local ok, err = pcall(function()
+		if not freshSnapshot then return end
+		setPropertyValue(track, "Length", payload.length or 0)
+		setPropertyValue(track, "IsPlaying", payload.isPlaying == true)
+		setPropertyValue(track, "TimePosition", payload.timePosition or 0)
+		setPropertyValue(track, "Speed", payload.speed or 1)
+		setPropertyValue(track, "Looped", payload.looped == true)
+		if payload.priority ~= nil then
+			setPropertyValue(track, "Priority",
+				enumItem("AnimationPriority", payload.priority))
+		end
+		setPropertyValue(track, "WeightTarget", payload.weightTarget or 0)
+		setPropertyValue(track, "WeightCurrent", payload.weightCurrent or 0)
+	end)
+	suppressDirty -= 1
+	if not ok then error(err) end
+	if freshSnapshot then
+		track._animSyncVirtual = virtualTime
+		if payload.eligible ~= nil then
+			track._animEligible = payload.eligible == true
+		end
+		track._animFadeFrom = payload.weightCurrent or 0
+		track._animFadeTo = payload.fadeTo or payload.weightTarget or 0
+		track._animFadeTime = payload.fadeTime or 0
+		track._animFadeVirtual = virtualTime
+	end
+	local kind = payload.kind
+	if kind == "played" then
+		if payload.playSession ~= nil
+			and track._animPlayedSession == payload.playSession then
+			return true
+		end
+		track._animPlayedSession = payload.playSession
+		if track._animLocalPlayed then
+			track._animLocalPlayed = false
+		else
+			fireSignal(track, "Played")
+			local animator = track._animator
+			if animator ~= nil and not animator.destroyed then
+				fireSignal(animator, "AnimationPlayed", track.proxy)
+				local owner = animator.parent
+				if owner ~= nil and (owner.className == "Humanoid"
+					or owner.className == "AnimationController") then
+					fireSignal(owner, "AnimationPlayed", track.proxy)
+				end
+			end
+		end
+	elseif kind == "stopped" then
+		track._animLocalPlayed = false
+		fireSignal(track, "Stopped")
+		local animator = track._animator
+		if animator ~= nil and not animator.destroyed then
+			fireSignal(animator, "AnimationStopped", track.proxy)
+			local owner = animator.parent
+			if owner ~= nil and (owner.className == "Humanoid"
+				or owner.className == "AnimationController") then
+				fireSignal(owner, "AnimationStopped", track.proxy)
+			end
+		end
+	elseif kind == "ended" or kind == "rejected" then
+		track._animLocalPlayed = false
+		if kind == "rejected" then track._animRejected = true end
+		fireSignal(track, "Ended")
+	elseif kind == "didLoop" then
+		fireSignal(track, "DidLoop")
+	elseif kind == "keyframeReached" then
+		fireSignal(track, "KeyframeReached", payload.name)
+	elseif kind == "markerReached" then
+		local signal = (track._markerSignals or {})[payload.name]
+		if signal ~= nil then
+			signal:Fire(payload.value)
+		end
+	end
+	return true
+end
+
 end
 
 -- Hidrasi bundle -------------------------------------------------------
@@ -6703,6 +7524,73 @@ local function drainDirtyJson()
 				props.Sound = {
 					rolloffScale = getPropertyValue(record, "RolloffScale"),
 				}
+			elseif record.className == "Animation"
+				or record.className == "Animator"
+				or record.className == "AnimationController"
+				or record.className == "AnimationTrack"
+				or record.className == "KeyframeSequence"
+				or record.className == "Keyframe"
+				or record.className == "Pose"
+				or record.className == "KeyframeMarker" then
+				-- Animasi lokal (ADR-0052): snapshot per kelas;
+				-- host menerapkan hanya key di `changed`.
+				local anim = {}
+				if record.className == "Animation" then
+					anim.animationId = getPropertyValue(record, "AnimationId")
+				elseif record.className == "KeyframeSequence" then
+					anim.looped = getPropertyValue(record, "Loop")
+					anim.priority = typedData[
+						getPropertyValue(record, "Priority")].name
+					anim.authoredHipHeight = getPropertyValue(
+						record, "AuthoredHipHeight")
+				elseif record.className == "Keyframe" then
+					anim.time = getPropertyValue(record, "Time")
+				elseif record.className == "Pose" then
+					local cf = typedData[getPropertyValue(record, "CFrame")]
+					anim.cframe = {
+						position = jsonArray({ cf.x, cf.y, cf.z }),
+						rotation = jsonArray(table.clone(cf.r)),
+					}
+					anim.weight = getPropertyValue(record, "Weight")
+					anim.easingStyle = typedData[
+						getPropertyValue(record, "EasingStyle")].name
+					anim.easingDirection = typedData[
+						getPropertyValue(record, "EasingDirection")].name
+				elseif record.className == "KeyframeMarker" then
+					anim.value = getPropertyValue(record, "Value")
+				elseif record.className == "AnimationTrack" then
+					if record._animator ~= nil then
+						anim.animatorId = record._animator.id
+					end
+					if record._source ~= nil then
+						anim.sourceId = record._source.id
+						anim.sourceKind = record._source.className
+							== "KeyframeSequence"
+							and "keyframeSequence" or "animation"
+					end
+					anim.ordinal = record._ordinal or 1
+					anim.commandRevision =
+						record._animCommandRevision or 0
+					anim.sourceLoop = record._sourceLoop
+					anim.sourcePriority = record._sourcePriority
+					anim.isPlaying = getPropertyValue(record, "IsPlaying")
+					anim.length = getPropertyValue(record, "Length")
+					anim.speed = getPropertyValue(record, "Speed")
+					anim.looped = getPropertyValue(record, "Looped")
+					anim.priority = typedData[
+						getPropertyValue(record, "Priority")].name
+					anim.timePosition = getPropertyValue(
+						record, "TimePosition")
+					anim.weightCurrent = getPropertyValue(
+						record, "WeightCurrent")
+					anim.weightTarget = getPropertyValue(
+						record, "WeightTarget")
+					if record._animOps ~= nil and #record._animOps > 0 then
+						anim.commands = jsonArray(record._animOps)
+						record._animOps = {}
+					end
+				end
+				props.Animation = anim
 			elseif record.className == "Model" then
 				-- PrimaryPart nil = field absen; host membacanya
 				-- bersama `changed` (PrimaryPart berubah + absen
@@ -6825,7 +7713,7 @@ end
 -- Drain antrean MoveTo (T10) -> JSON untuk host bridge.
 local function drainMoveRequestsJson()
 	local out = {}
-	for _, req in moveRequestQueue do
+	for _, req in moveState.queue do
 		table.insert(out, {
 			humanoidId = req.humanoidId, hrpId = req.hrpId,
 			modelId = req.modelId, isPlayer = req.isPlayer,
@@ -6836,8 +7724,8 @@ local function drainMoveRequestsJson()
 			partIds = jsonArray(req.partIds),
 		})
 	end
-	moveRequestQueue = {}
-	moveRequestByHumanoid = {}
+	moveState.queue = {}
+	moveState.byHumanoid = {}
 	return jsonEncodePlain(jsonArray(out))
 end
 
@@ -7641,6 +8529,29 @@ return function(action, ...)
 			return false
 		end
 		return true
+	elseif action == "fireAnimationEvent" then
+		-- Event AnimationTrack host (ADR-0052) tanpa dirty echo.
+		local id, payloadJson = ...
+		local payload = stripJsonMarkers(jsonDecode(payloadJson))
+		if payload.kind == "rejected" and type(payload.ids) == "table" then
+			local any = false
+			for _, rejectedId in payload.ids do
+				local rejected = recordsById[rejectedId]
+				if rejected ~= nil and not rejected.destroyed
+					and rejected.className == "AnimationTrack" then
+					if animationApi.hostEvent(rejected, payload) then
+						any = true
+					end
+				end
+			end
+			return any
+		end
+		local record = recordsById[id]
+		if record == nil or record.destroyed
+			or record.className ~= "AnimationTrack" then
+			return false
+		end
+		return animationApi.hostEvent(record, payload)
 	elseif action == "drainDirty" then
 		return drainDirtyJson()
 	elseif action == "setGuiViewport" then

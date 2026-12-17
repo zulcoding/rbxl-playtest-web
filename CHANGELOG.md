@@ -7,6 +7,31 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Animation + Animator keyframe lokal (slice15, ADR-0052):
+  registry animasi untuk Animation/Animator/AnimationTrack/
+  KeyframeSequence authored/runtime (klip manifest JSON lokal
+  saja, AnimationId cloud ditolak placeholder tanpa fetch, atau
+  KeyframeSequence instance lokal), sampling pose easing
+  Linear/Constant/Cubic/CubicV2/Elastic/Bounce, blend
+  AnimationPriority + weight/coverage menimpa pose prosedural
+  rig R6/R15 dengan mapping antar-rig, Play/Stop/AdjustSpeed
+  (reverse)/AdjustWeight/seek/loop sebagai perintah dirty
+  eksplisit, event Played/Stopped/Ended/DidLoop/KeyframeReached/
+  marker ke Luau (batas awal sesi Play saat Animator held di
+  storage ditunda satu entry niat awal/ujung/detik-tengah,
+  fire tepat sekali saat eligible termasuk load selesai saat
+  held dan reverse start; swap klip berdurasi beda saat held
+  resolve niat + posisi track ke klip aktual, tanpa marker
+  basi di detik klip lama), track
+  logis server+client tidak double-blend,
+  lifecycle reparent/destroy, capture advance deterministik
+  0,5 detik, datamodel Luau kelas/enum animasi terverifikasi
+  Lune, exporter allowlist + manifest kind animation, Studio
+  create tujuh kelas, dan save-back Rojo. Bukti: 18 tes baru
+  termasuk end-to-end Luau dan round-trip Rojo+Lune, exporter
+  Lune kasus J, `npm run proof:animation-local` 6/6 assertion
+  (SwiftShader median 1,3 FPS, bukan GPU asli), full suite
+  46 file / 940 tes PASS.
 - Sound + SoundGroup lokal spasial (slice14, ADR-0051): registry
   audio WebAudio untuk Sound authored/runtime (manifest lokal
   `.wav`/`.mp3`/`.ogg` saja, URL cloud/traversal ditolak

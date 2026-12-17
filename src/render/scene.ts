@@ -31,6 +31,9 @@ import { EFFECT_CLASSES, Effects } from './effects';
 import {
   LocalSounds, type LoadSoundBuffer, type SoundBucket, type SoundContextLike,
 } from '../audio/sound';
+import {
+  LocalAnimations, type AnimationBucket, type LoadAnimationClip,
+} from '../animation/animation';
 import { setClothingBodyColor } from '../character/clothing';
 import { localImagePaths, surfaceFaceAxes } from './worldGui';
 import { attachMaterialTiling, materialTiling, refreshMeshTiling, TILING_FACE_ATTRIBUTE, TILING_MODE, tilingModeForShape, tilingUvScale, type TilingMode } from './tiling';
@@ -91,6 +94,8 @@ export interface RenderReport {
   localMeshesLoaded: number;
   /** Sound lokal yang buffer-nya selesai decode (ADR-0051). */
   localSoundsLoaded: number;
+  /** Animation lokal yang klip JSON-nya selesai dimuat (ADR-0052). */
+  localAnimationsLoaded: number;
   /** Triangles of loaded local meshes (V3 budget accounting). */
   localMeshTriangles: number;
   warnings: BundleWarning[];
@@ -120,6 +125,8 @@ export interface BuildOptions {
   /** Test hook audio lokal (ADR-0051); default fetch+decode WebAudio. */
   loadSoundBuffer?: LoadSoundBuffer;
   createAudioContext?: () => SoundContextLike | null;
+  /** Test hook klip animasi lokal (ADR-0052); default fetch JSON. */
+  loadAnimationClip?: LoadAnimationClip;
   /** Batas sumbu tekstur GPU; ProxyRenderer mengisi dari capabilities. */
   maxTextureSize?: number;
   shadowMapSize?: number;
@@ -714,6 +721,8 @@ const NON_RENDERED_KNOWN = new Set([
   'BodyColors', 'Shirt', 'Pants', 'ShirtGraphic', 'CharacterMesh',
   'PointLight', 'SpotLight', 'SurfaceLight',
   'ParticleEmitter', 'Beam', 'Trail',
+  'Animator', 'AnimationController', 'AnimationTrack',
+  'KeyframeSequence', 'Keyframe', 'Pose', 'KeyframeMarker',
 ]);
 const CUT_LIST_NON_RENDERED = new Set([
   'WeldConstraint', 'Weld', 'Motor6D', 'HingeConstraint',
@@ -2232,6 +2241,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     rendered: 0, fallback: 0, nonRendered: 0,
     byClass: {}, materialsUsed: [], shapesUsed: [],
     localMeshesLoaded: 0, localMeshTriangles: 0, localSoundsLoaded: 0,
+    localAnimationsLoaded: 0,
     warnings: [...(bundle.warnings ?? [])],
     drawCallsApprox: 0, instancedGroups: 0, instancedParts: 0, distanceCullCandidates: 0, characterRigs: 0,
     playerRigType: 'R6',
@@ -2940,7 +2950,7 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     // Efek (ADR-0049) dihitung registry Effects sesudah objects
     // lengkap (jangkar/attachment harus ter-resolve dulu).
     if (EFFECT_CLASSES.has(inst.className) || DATA_MESH_CLASSES.has(inst.className)
-      || inst.className === 'Sound') continue;
+      || inst.className === 'Sound' || inst.className === 'Animation') continue;
     // Everything else: counted, never silent.
     count(inst, 'nonRendered');
     if (CUT_LIST_NON_RENDERED.has(inst.className)) {
@@ -3489,6 +3499,74 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
   });
   scene.userData.localSounds = sounds;
   report.localSoundsLoaded = sounds!.stats().loaded;
+  // Animasi lokal (ADR-0052): registry terpisah seperti audio;
+  // Animation authored/runtime dihitung rendered bila klip
+  // manifest lokal valid, fallback placeholder bila tidak.
+  const animationBuckets = new Map<string, AnimationBucket>();
+  const animationWarnings = new Map<string, BundleWarning>();
+  const setAnimationWarning = (id: string, code: string | null) => {
+    const previous = animationWarnings.get(id);
+    if (previous?.code === code) return;
+    if (previous) {
+      report.warnings.splice(report.warnings.indexOf(previous), 1);
+      animationWarnings.delete(id);
+    }
+    if (code) {
+      const warning = {
+        code, instanceId: id,
+        detail: code === 'animation-load-failed'
+          ? 'Klip animasi lokal gagal dimuat/parse; Animation tidak berpose'
+          : code === 'animation-cap'
+            ? 'Cap AnimationTrack bersamaan tercapai; track ditahan'
+            : 'AnimationId tanpa klip KeyframeSequence lokal di manifest; tidak di-fetch dari cloud',
+      };
+      animationWarnings.set(id, warning);
+      report.warnings.push(warning);
+    }
+  };
+  let animations: LocalAnimations | undefined;
+  animations = new LocalAnimations(bundle, {
+    ...(options.resolveAssetUrl ? { resolve: options.resolveAssetUrl } : {}),
+    ...(options.loadAnimationClip ? { loadClip: options.loadAnimationClip } : {}),
+    resolveRig: (_animatorId, ancestorIds) => {
+      for (const id of ancestorIds) {
+        const rig = avatarAssets.rigs.get(id)
+          ?? avatarAssets.humanoidOwners.get(id)?.rig;
+        if (rig && !rig.disposed) return rig;
+      }
+      return null;
+    },
+    onAccount: (id, bucket, warning) => {
+      const authored = soundInstanceIndex.get(id);
+      const inst = authored
+        ?? { id, className: 'Animation', name: id, parentId: null };
+      const previous = animationBuckets.get(id);
+      if (previous !== bucket) {
+        if (previous) {
+          report[previous]--;
+          report.byClass[inst.className]![previous]--;
+        }
+        if (bucket) {
+          if (!authored && !previous) report.total++;
+          count(inst, bucket);
+          animationBuckets.set(id, bucket);
+        } else {
+          animationBuckets.delete(id);
+          report.total--;
+        }
+      }
+      setAnimationWarning(id, warning);
+      report.localAnimationsLoaded = animations?.loadedCount()
+        ?? report.localAnimationsLoaded;
+    },
+    onWarning: (id, code) => setAnimationWarning(id, code),
+    onChange: () => {
+      report.localAnimationsLoaded = animations?.loadedCount()
+        ?? report.localAnimationsLoaded;
+    },
+  });
+  scene.userData.localAnimations = animations;
+  report.localAnimationsLoaded = animations!.stats().loaded;
   const initialReady = Promise.all(meshJobs);
 
   return {
@@ -3501,11 +3579,13 @@ export function buildScene(bundle: PlaytestBundle, options: BuildOptions = {}): 
     // job pengganti pakaian yang sudah berjalan; job yang dimulai
     // sesudah akses ini tidak ikut menunggu.
     get ready(): Promise<void> {
-      const jobs = [...avatarAssets.pendingJobs, ...meshes.jobs, ...sounds!.jobs];
+      const jobs = [...avatarAssets.pendingJobs, ...meshes.jobs,
+        ...sounds!.jobs, ...animations!.jobs];
       return Promise.all([initialReady, ...jobs]).then(() => {
         if (!scene.userData.roplayDisposed) {
           report.drawCallsApprox = countDrawCalls(scene);
           report.localSoundsLoaded = sounds!.stats().loaded;
+          report.localAnimationsLoaded = animations!.stats().loaded;
         }
       });
     },
@@ -3572,6 +3652,7 @@ export function disposeScene(root: THREE.Object3D): void {
   (root.userData.decals as DecalPlanes | undefined)?.dispose();
   (root.userData.effects as Effects | undefined)?.dispose();
   (root.userData.localSounds as LocalSounds | undefined)?.dispose();
+  (root.userData.localAnimations as LocalAnimations | undefined)?.dispose();
   (root.userData.skyEnvironment as SkyEnvironment | undefined)?.dispose();
   delete root.userData.runtimeNpcs;
   const batchContext = root.userData.batchContext as BatchContext | undefined;
@@ -5696,5 +5777,6 @@ export function applyDirtyToScene(
     (scene.userData.effects as Effects | undefined)?.applyDirty(entries);
     (scene.userData.localMeshes as LocalMeshes | undefined)?.applyDirty(entries);
     (scene.userData.localSounds as LocalSounds | undefined)?.applyDirty(entries);
+    (scene.userData.localAnimations as LocalAnimations | undefined)?.applyDirty(entries);
     return applied;
   }

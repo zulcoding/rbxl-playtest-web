@@ -785,6 +785,93 @@ do
 	end
 end
 
+-- J. Animasi lokal (ADR-0052): Animation/Animator/KS/Keyframe/
+-- Pose/Marker diekspor; AnimationId masuk manifest kind
+-- animation, asset-map .json valid, ekstensi salah placeholder.
+do
+	local game, workspace = newPlace()
+	local replicated = roblox.Instance.new("ReplicatedStorage")
+	replicated.Name = "ReplicatedStorage"
+	replicated.Parent = game
+	local npc = roblox.Instance.new("Model")
+	npc.Name = "Npc"
+	npc.Parent = workspace
+	local humanoid = roblox.Instance.new("Humanoid")
+	humanoid.Parent = npc
+	local animator = roblox.Instance.new("Animator")
+	animator.Parent = humanoid
+	local wave = roblox.Instance.new("Animation")
+	wave.Name = "Wave"
+	wave.AnimationId = "rbxassetid://777"
+	wave.Parent = animator
+	local missing = roblox.Instance.new("Animation")
+	missing.Name = "Missing"
+	missing.AnimationId = "rbxassetid://888"
+	missing.Parent = replicated
+	local ks = roblox.Instance.new("KeyframeSequence")
+	ks.Name = "Step"
+	ks.Loop = false
+	ks.Priority = roblox.Enum.AnimationPriority.Movement
+	ks.AuthoredHipHeight = 3
+	ks.Parent = replicated
+	local kf = roblox.Instance.new("Keyframe")
+	kf.Name = "StepPeak"
+	kf.Time = 0.5
+	kf.Parent = ks
+	local pose = roblox.Instance.new("Pose")
+	pose.Name = "RightUpperArm"
+	pose.Weight = 0.5
+	pose.EasingStyle = roblox.Enum.PoseEasingStyle.Cubic
+	pose.EasingDirection = roblox.Enum.PoseEasingDirection.Out
+	pose.Parent = kf
+	local marker = roblox.Instance.new("KeyframeMarker")
+	marker.Name = "Step"
+	marker.Value = "peak"
+	marker.Parent = kf
+	local rbxlPath = workDir .. "/animation.rbxl"
+	local jsonPath = workDir .. "/animation.json"
+	local mapPath = workDir .. "/animation-assets.json"
+	fs.writeFile(rbxlPath, roblox.serializePlace(game))
+	fs.writeFile(mapPath, serde.encode("json", {
+		["rbxassetid://777"] = "assets-local/wave.json",
+		["rbxassetid://888"] = "assets-local/wave.wav",
+	}))
+	local result = process.exec(luneBin, {
+		"run", "tools/exporter/export.luau", "--", rbxlPath, jsonPath,
+		"--deterministic", "--asset-map", mapPath,
+	})
+	check(result.ok, "J: animasi diekspor" .. (if result.ok then "" else " (stderr: " .. tostring(result.stderr) .. ")"))
+	if result.ok then
+		local bundle = serde.decode("json", fs.readFile(jsonPath))
+		local map = byId(bundle)
+		local waveProps = (map["game/workspace/npc/humanoid/animator/wave"] or {}).properties or {}
+		check(waveProps.AnimationId == "rbxassetid://777", "J: Animation props")
+		local ksProps = (map["game/replicatedstorage/step"] or {}).properties or {}
+		check(ksProps.Loop == false and ksProps.Priority.value.name == "Movement"
+			and ksProps.AuthoredHipHeight == 3, "J: KeyframeSequence props")
+		local kfProps = (map["game/replicatedstorage/step/steppeak"] or {}).properties or {}
+		local poseProps = (map["game/replicatedstorage/step/steppeak/rightupperarm"] or {}).properties or {}
+		local markerProps = (map["game/replicatedstorage/step/steppeak/step"] or {}).properties or {}
+		check(kfProps.Time == 0.5 and poseProps.Weight == 0.5
+			and poseProps.EasingStyle.value.name == "Cubic"
+			and poseProps.EasingDirection.value.name == "Out"
+			and poseProps.CFrame ~= nil and markerProps.Value == "peak",
+			"J: Keyframe/Pose/Marker props")
+		local assets = {}
+		for _, asset in bundle.assets do assets[asset.assetId] = asset end
+		check(assets["rbxassetid://777"].kind == "animation"
+			and assets["rbxassetid://777"].placeholder == false
+			and assets["rbxassetid://777"].localPath == "assets-local/wave.json",
+			"J: asset-map json lokal valid")
+		check(assets["rbxassetid://888"].placeholder == true,
+			"J: asset-map ekstensi salah ditolak placeholder")
+		local codes = {}
+		for _, warning in bundle.warnings or {} do codes[warning.code] = true end
+		check(codes["asset-map-invalid"] and not codes["unsupported-class"]
+			and not codes["unknown-class"], "J: warning invalid, tanpa cut-list/unknown")
+	end
+end
+
 -- Combined fixture for CI shape coverage: id collision + marker
 -- attributes in one bundle (schema + TS validator run in CI).
 if fixturePath ~= nil then

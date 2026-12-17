@@ -8,7 +8,7 @@
  * (Lune is not installed in CI — see ADR-0004).
  */
 
-import { isLocalAssetPath, isLocalMeshPath, isLocalSoundPath } from './localAssets.ts';
+import { isLocalAnimationPath, isLocalAssetPath, isLocalMeshPath, isLocalSoundPath } from './localAssets.ts';
 
 export interface BundleInstance {
   id: string;
@@ -155,6 +155,7 @@ export function validateBundleSemantics(
 
   const meshIds = new Set<string>();
   const soundIds = new Set<string>();
+  const animationIds = new Set<string>();
   for (const inst of bundle.instances) {
     if (inst.className === 'MeshPart' || inst.className === 'SpecialMesh') {
       const id = inst.properties?.MeshId;
@@ -163,6 +164,10 @@ export function validateBundleSemantics(
     if (inst.className === 'Sound') {
       const id = inst.properties?.SoundId;
       if (typeof id === 'string' && id) soundIds.add(id);
+    }
+    if (inst.className === 'Animation') {
+      const id = inst.properties?.AnimationId;
+      if (typeof id === 'string' && id) animationIds.add(id);
     }
   }
   const assetIds = new Set<string>();
@@ -182,10 +187,14 @@ export function validateBundleSemantics(
     if (!options.allowAssetFallback && asset.localPath) {
       const mesh = asset.kind === 'mesh' || (asset.kind === undefined && meshIds.has(asset.assetId));
       const sound = asset.kind === 'sound' || (asset.kind === undefined && soundIds.has(asset.assetId));
+      const animation = asset.kind === 'animation'
+        || (asset.kind === undefined && animationIds.has(asset.assetId));
       const valid = mesh ? isLocalMeshPath(asset.localPath)
-        : sound ? isLocalSoundPath(asset.localPath) : isLocalAssetPath(asset.localPath);
+        : sound ? isLocalSoundPath(asset.localPath)
+          : animation ? isLocalAnimationPath(asset.localPath)
+            : isLocalAssetPath(asset.localPath);
       if (!valid) {
-        errors.push(`asset '${asset.assetId}' has forbidden localPath${mesh ? ' (requires .obj, .gltf or .glb)' : sound ? ' (requires .wav, .mp3 or .ogg)' : ''}`);
+        errors.push(`asset '${asset.assetId}' has forbidden localPath${mesh ? ' (requires .obj, .gltf or .glb)' : sound ? ' (requires .wav, .mp3 or .ogg)' : animation ? ' (requires .json)' : ''}`);
       }
     }
     if (asset.placeholder === true && asset.localPath !== undefined) {
