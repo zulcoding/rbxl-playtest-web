@@ -337,6 +337,9 @@ describe('PathfindingService lokal (ADR-0058)', () => {
     `);
     expect(lines[0]!).toContain('Success');
     expect(lines[0]!).toContain(':Custom:Portal');
+    // Konektor attachment eksplisit sebelum/sesudah Custom.
+    expect(lines[0]!).toContain('-24.0,1.5,0.0:Walk:');
+    expect(lines[0]!).toContain('24.0,1.5,0.0:Custom:Portal');
     // Satu arah: timur -> barat tidak bisa.
     expect(lines[1]!).not.toContain('Success');
     expect(lines[2]!).not.toContain('Success');
@@ -1008,12 +1011,25 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       const pts = [...lines[0]!.matchAll(
         /(-?\d+\.\d+),-?\d+\.\d+,(-?\d+\.\d+):/g)]
         .map((m) => [Number(m[1]), Number(m[2])] as const);
+      // Kolom terrain tinggi footprint x[-4,0] z[-2,2]:
+      // jarak segmen-rect harus >= radius agen 2.
+      const pointRect = (px: number, pz: number) => Math.hypot(
+        Math.max(-4 - px, 0, px - 0),
+        Math.max(-2 - pz, 0, pz - 2));
+      const pointSeg = (px: number, pz: number,
+        ax: number, az: number, bx: number, bz: number) => {
+        const dx = bx - ax; const dz = bz - az;
+        const t = Math.max(0, Math.min(1,
+          ((px - ax) * dx + (pz - az) * dz)
+            / (dx * dx + dz * dz || 1)));
+        return Math.hypot(px - (ax + dx * t), pz - (az + dz * t));
+      };
       for (let i = 1; i < pts.length; i += 1) {
         const [ax, az] = pts[i - 1]!;
         const [bx, bz] = pts[i]!;
         let t0 = 0; let t1 = 1; let hit = true;
         for (const [a, d, mn, mx] of [
-          [ax, bx - ax, -3.9, 3.9], [az, bz - az, -3.9, 3.9],
+          [ax, bx - ax, -4, 0], [az, bz - az, -2, 2],
         ] as const) {
           if (d === 0) { if (a < mn || a > mx) hit = false; }
           else {
@@ -1022,7 +1038,13 @@ describe('PathfindingService lokal (ADR-0058)', () => {
             t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
           }
         }
-        expect(hit && t0 < t1).toBe(false);
+        const dist = hit && t0 <= t1 ? 0 : Math.min(
+          pointRect(ax, az), pointRect(bx, bz),
+          pointSeg(-4, -2, ax, az, bx, bz),
+          pointSeg(-4, 2, ax, az, bx, bz),
+          pointSeg(0, -2, ax, az, bx, bz),
+          pointSeg(0, 2, ax, az, bx, bz));
+        expect(dist).toBeGreaterThan(1.89);
       }
       h.contexts.destroy();
 

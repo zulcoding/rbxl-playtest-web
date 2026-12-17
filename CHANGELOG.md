@@ -31,7 +31,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   bukan navmesh Roblox (satu lapisan, AABB pembungkus),
   ComputeAsync sinkron, EmptyCutoff disimpan tidak
   dipakai, paritas Studio PC belum diverifikasi.
-  Full suite 52 file/1078 tes PASS, build produksi PASS.
+  Full suite bersih 52 file/1078 tes PASS di c4c21ec
+  (run paralel sesudahnya flaky), build produksi PASS.
 
 - Mover lokal (slice20, ADR-0057): BodyVelocity/BodyForce/
   BodyGyro/BodyPosition (legacy BodyMover tanpa Enabled,

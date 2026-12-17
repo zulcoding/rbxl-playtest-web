@@ -5348,14 +5348,9 @@ local function collectWorld()
 			or not finite(hz) then
 			continue
 		end
-		-- Cull menurut overlap AABB dengan domain query,
-		-- bukan pusat: dinding berpusat di luar cutoff
-		-- yang menjangkau ke dalam tetap obstacle.
-		if cf.x + hx < -1000000 or cf.x - hx > 1000000
-			or cf.y + hy < -1000000 or cf.y - hy > 1000000
-			or cf.z + hz < -1000000 or cf.z - hz > 1000000 then
-			continue
-		end
+		-- Tanpa cutoff koordinat tetap: box jauh yang
+		-- menjangkau volume agen tetap obstacle; grid
+		-- memotong bounds ke start/finish +/-256.
 		local boxKey = table.concat({
 			cf.x - hx, cf.x + hx, cf.y - hy, cf.y + hy,
 			cf.z - hz, cf.z + hz, label,
@@ -5651,6 +5646,24 @@ local function terrainClear(ax, az, bx, bz,
 			local terrainY, terrainLabel = terrainAt(
 				(x0 + x1) / 2, (z0 + z1) / 2)
 			if terrainY == nil then continue end
+			-- Lewati interval solving bila batas endpoint
+			-- sudah menentukan hasil.
+			if terrainLabel ~= "Water" then
+				local loThreshold = mode == "jump"
+					and (feetA + JUMP_UP)
+					or (math.min(feetA, feetB) + STEP_UP)
+				local hiThreshold = mode == "jump"
+					and (feetA + JUMP_UP)
+					or (math.max(feetA, feetB) + STEP_UP)
+				if terrainY <= loThreshold then continue end
+				if terrainY > hiThreshold then
+					return false
+				end
+			elseif mode == "walk" and params ~= nil
+				and forbiddenCost(params, "Water")
+				and math.min(feetA, feetB) > terrainY + 0.05 then
+				continue
+			end
 			-- Interval t kontak capsule-kolom aktual
 			-- (rounded rect): biseksi jarak titik segmen
 			-- ke rect, bukan interval kotak diperluas.
@@ -5717,6 +5730,28 @@ local function terrainClear(ax, az, bx, bz,
 		end
 	end
 	return true
+end
+
+-- Tinggi terrain solid maksimum sepanjang subsegmen
+-- (untuk headroom di atas step terrain).
+local function terrainMaxHeight(ax, az, bx, bz, t0, t1)
+	if type(BUNDLE.terrainProxy) ~= "table" then
+		return nil
+	end
+	local sx, sz = ax + (bx - ax) * t0, az + (bz - az) * t0
+	local ex, ez = ax + (bx - ax) * t1, az + (bz - az) * t1
+	local points = terrainBreakpoints(sx, sz, ex, ez)
+	if points == nil then return nil end
+	local best = nil
+	for i = 1, #points - 1 do
+		local t = (points[i] + points[i + 1]) / 2
+		local y, label = terrainAt(
+			sx + (ex - sx) * t, sz + (ez - sz) * t)
+		if y ~= nil and label ~= "Water" then
+			best = best == nil and y or math.max(best, y)
+		end
+	end
+	return best
 end
 
 -- Potong interval t ke bagian tempat |support - kaki(t)|
@@ -6138,8 +6173,7 @@ local function buildGrid(params, start, finish, boxes)
 						and grid.costBoxes[index][box.id] == true
 					local inB = grid.costBoxes[other] ~= nil
 						and grid.costBoxes[other][box.id] == true
-					local costFactor = (inA and inB) and 0
-						or ((inA or inB) and 0.5 or 1)
+					local costFactor = (inA and inB) and 0 or 1
 					if box.label ~= ""
 						and boxCost ~= 1
 						and not forbiddenCost(params, box.label)
@@ -6251,7 +6285,9 @@ local function buildGrid(params, start, finish, boxes)
 						continue
 					elseif box.miny >= math.max(
 						syA + (syB - syA) * t0,
-						syA + (syB - syA) * t1)
+						syA + (syB - syA) * t1,
+						terrainMaxHeight(ax, az, bx2, bz2,
+							t0, t1) or -math.huge)
 						+ params.height - 0.05 then
 						-- Ceiling hanya di atas interval overlap:
 						-- edge naik yang overlap di bagian rendah
@@ -6551,8 +6587,13 @@ local function search(grid, params, startIndex, goalIndex, links)
 				* costOf(params, link.label)
 			-- Finite besar tetap usable; hanya huge terlarang.
 			if not forbiddenCost(params, link.label) then
+				local connectorCost =
+					math.sqrt((link.a.x - ax) ^ 2
+						+ (link.a.z - az) ^ 2) * grid.cost[aIndex]
+					+ math.sqrt((link.b.x - bx) ^ 2
+						+ (link.b.z - bz) ^ 2) * grid.cost[bIndex]
 				local edgeCost = math.max(
-					math.min(cost, 1e15), 0.01)
+					math.min(cost, 1e15), 0.01) + connectorCost
 				linkEdges[aIndex] = linkEdges[aIndex] or {}
 				table.insert(linkEdges[aIndex], {
 					to = bIndex, cost = edgeCost,
@@ -6648,7 +6689,7 @@ local function search(grid, params, startIndex, goalIndex, links)
 				* math.sqrt(dir[1] ^ 2 + dir[2] ^ 2)
 			local dy = grid.supportY[toIndex] - fromY
 			local stepCost = dist
-				* (grid.cost[index] + grid.cost[toIndex]) / 2
+				* math.min(grid.cost[index], grid.cost[toIndex])
 				+ edgeCostExtraBetween(grid, index, dir[1], dir[2])
 				+ (isJump and 4 or 0)
 				+ (dy < -STEP_UP and math.min(-dy, 10) * 0.1 or 0)
@@ -6861,7 +6902,9 @@ local function cellsToWaypoints(grid, params, cells,
 					feetA + (feetB - feetA) * t1)
 				and box.miny < math.max(
 					feetA + (feetB - feetA) * t0,
-					feetA + (feetB - feetA) * t1)
+					feetA + (feetB - feetA) * t1,
+					terrainMaxHeight(a.x, a.z, b.x, b.z,
+						t0, t1) or -math.huge)
 					+ params.height - 0.05 then
 				return false
 			end
@@ -7080,7 +7123,8 @@ segmentClear = function(boxes, a, b, params, requireSupport,
 		local minFeet = math.min(feetA, feetB)
 		local overhead = {}
 		for _, box in boxes do
-			if not box.passThrough
+			if (not box.passThrough
+					or forbiddenCost(params, box.label))
 				and box.miny > minFeet + 0.1
 				and box.miny < minFeet + STEP_UP
 					+ params.height then
@@ -7147,20 +7191,24 @@ segmentClear = function(boxes, a, b, params, requireSupport,
 					box, a.x, a.z, b.x, b.z, clearance)
 				local raw0, raw1 = segmentInterval(
 					box, a.x, a.z, b.x, b.z, 0)
-				local c0, c1 = raw0, raw1
-				if c0 == nil then c0, c1 = i0, i1 end
-				local forbiddenBelow = forbiddenStrip
-					and box.passThrough
-					and box.maxy <= math.min(
+				local forbiddenBelow = false
+				if i0 ~= nil and forbiddenStrip
+					and box.passThrough then
+					local c0, c1 = raw0, raw1
+					if c0 == nil then c0, c1 = i0, i1 end
+					forbiddenBelow = box.maxy <= math.min(
 						feetA + (feetB - feetA) * c0,
 						feetA + (feetB - feetA) * c1)
+				end
 				if i0 ~= nil and not forbiddenBelow
 					and box.maxy > math.min(
 						feetA + (feetB - feetA) * i0,
 						feetA + (feetB - feetA) * i1)
 					and box.miny < math.max(
 						feetA + (feetB - feetA) * i0,
-						feetA + (feetB - feetA) * i1)
+						feetA + (feetB - feetA) * i1,
+						terrainMaxHeight(a.x, a.z, b.x, b.z,
+							i0, i1) or -math.huge)
 						+ params.height - 0.05 then
 					state.blockerBox = box
 					return false

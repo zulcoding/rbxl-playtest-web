@@ -20,7 +20,10 @@ import { parseArgs } from 'node:util';
 import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const { values } = parseArgs({ options: {
+const isWorker = process.argv.includes('--proof-worker');
+const argv = process.argv.slice(2)
+  .filter((arg) => arg !== '--proof-worker');
+const { values } = parseArgs({ args: argv, options: {
   out: { type: 'string', default: '/tmp/roplay-pathfinding' },
   'skip-build': { type: 'boolean', default: false },
 } });
@@ -85,12 +88,11 @@ const lockPath = join(out, '.proof.lock');
 // Lock dipegang proses writer sendiri: re-exec di bawah
 // flock --no-fork, kernel melepas saat proses mati dan
 // tidak ada helper terpisah yang bisa mati duluan.
-if (process.env.ROPLAY_PATHFINDING_FLOCKED !== lockPath) {
+if (!isWorker) {
   const writer = spawn('flock',
     ['--no-fork', '-n', '-E', '75', lockPath, process.execPath,
-      fileURLToPath(import.meta.url), ...process.argv.slice(2)],
-    { stdio: 'inherit',
-      env: { ...process.env, ROPLAY_PATHFINDING_FLOCKED: lockPath } });
+      fileURLToPath(import.meta.url), '--proof-worker', ...argv],
+    { stdio: 'inherit' });
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.on(signal, () => writer.kill(signal));
   }
@@ -104,11 +106,12 @@ if (process.env.ROPLAY_PATHFINDING_FLOCKED !== lockPath) {
   }
   process.exit(status);
 }
-let child, cdp, server, profile, distTmp;
+let child, cdp, server, profile, distTmp, buildChild;
+let cancelled = false;
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
+  cancelled = true;
+  buildChild?.kill('SIGTERM');
   cdp?.close(); child?.kill('SIGTERM'); server?.close();
-  if (profile) rmSync(profile, { recursive: true, force: true });
-  process.exit(1);
 });
 const reportPath = join(out, 'report.json');
 const report = { status: 'running', gitHead: getHead(), proofMode: 'running-unverified' };
@@ -125,9 +128,20 @@ try {
     // Build ke direktori unik per run: run lain tidak bisa
     // menimpa dist bersama di antara build dan snapshot.
     distTmp = await mkdtemp(join(tmpdir(), 'roplay-pathfinding-dist-'));
-    execFileSync('npm', ['run', 'build', '--', '--configLoader', 'native',
-      '--outDir', distTmp, '--emptyOutDir'],
-    { cwd: root, stdio: 'inherit' });
+    await new Promise((resolveBuild, rejectBuild) => {
+      buildChild = spawn('npm', ['run', 'build', '--',
+        '--configLoader', 'native',
+        '--outDir', distTmp, '--emptyOutDir'],
+      { cwd: root, stdio: 'inherit' });
+      buildChild.once('error', rejectBuild);
+      buildChild.once('exit', (code, signal) => {
+        if (cancelled) {
+          rejectBuild(new Error(`proof dibatalkan (${signal ?? code})`));
+        } else if (code === 0) resolveBuild();
+        else rejectBuild(new Error(`build gagal exit ${code}`));
+      });
+    });
+    buildChild = undefined;
   }
   const source = await snapshot();
   report.sourceDigest = digest(source);

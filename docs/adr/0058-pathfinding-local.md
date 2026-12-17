@@ -59,7 +59,9 @@ tidak terbaca refleksi Lune (missing default); disimpan
    ridge sudut diagonal tidak ditembus), pose tertanam terrain
    bukan support, dan Water dengan `Costs.Water =
    math.huge` menutup segmen di/bawah permukaan air.
-   Modifier anak langsung part atau ancestor Model
+   Region modifier berlaku menurut footprint pusat agen
+   (bukan disc clearance semata). Modifier anak langsung
+   part atau ancestor Model
    berlaku (semantik Roblox), prioritas part sendiri
    lalu ancestor terdekat. Ini bukan
    navmesh dan bukan multi-lantai: ruang di bawah
@@ -188,9 +190,11 @@ tidak terbaca refleksi Lune (missing default); disimpan
   screenshot overview + nowall diinspeksi visual (marker
   neon rute mengelilingi ujung dinding dan menghindari
   region lumpur menuju platform). Benchmark SwiftShader
-  median ~1,5–2,3 FPS antar-run, bukan GPU asli; proof working-tree
+  median ~1,2–2,3 FPS antar-run (terakhir 1,2), bukan GPU asli; proof working-tree
   symlink node_modules = `build-working-tree-unverified`.
-- Full suite: 52 file, 1078 tes PASS. Build produksi PASS.
+- Full suite bersih 52 file/1078 tes PASS di c4c21ec;
+  run paralel sesudahnya flaky (capture hang + timeout
+  Sol6, timeout dinaikkan), bukan clean rerun. Build produksi PASS.
 
 ## Batasan
 
