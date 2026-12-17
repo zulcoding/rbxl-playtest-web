@@ -1,0 +1,248 @@
+{
+  "name": "Wave",
+  "loop": true,
+  "priority": "Action",
+  "authoredHipHeight": 2,
+  "keyframes": [
+    {
+      "time": 0,
+      "name": "Start",
+      "poses": [
+        {
+          "name": "RightArm",
+          "cframe": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          },
+          "weight": 1,
+          "easingStyle": "Linear",
+          "easingDirection": "In"
+        },
+        {
+          "name": "LeftArm",
+          "cframe": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          },
+          "weight": 1,
+          "easingStyle": "Linear",
+          "easingDirection": "In"
+        },
+        {
+          "name": "Head",
+          "cframe": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          },
+          "weight": 1,
+          "easingStyle": "Linear",
+          "easingDirection": "In"
+        }
+      ]
+    },
+    {
+      "time": 0.5,
+      "name": "WaveTop",
+      "markers": [
+        {
+          "name": "WaveTop",
+          "value": "peak"
+        }
+      ],
+      "poses": [
+        {
+          "name": "RightArm",
+          "cframe": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              -0.7373937155412454,
+              0.675463180551151,
+              0,
+              -0.675463180551151,
+              -0.7373937155412454
+            ]
+          },
+          "weight": 1,
+          "easingStyle": "Linear",
+          "easingDirection": "In"
+        },
+        {
+          "name": "LeftArm",
+          "cframe": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              0.6967067093471654,
+              -0.7173560908995228,
+              0,
+              0.7173560908995228,
+              0.6967067093471654
+            ]
+          },
+          "weight": 1,
+          "easingStyle": "Linear",
+          "easingDirection": "In"
+        },
+        {
+          "name": "Head",
+          "cframe": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              0.955336489125606,
+              -0.29552020666133955,
+              0,
+              0.29552020666133955,
+              0.955336489125606,
+              0,
+              0,
+              0,
+              1
+            ]
+          },
+          "weight": 1,
+          "easingStyle": "Linear",
+          "easingDirection": "In"
+        }
+      ]
+    },
+    {
+      "time": 1,
+      "name": "End",
+      "poses": [
+        {
+          "name": "RightArm",
+          "cframe": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          },
+          "weight": 1,
+          "easingStyle": "Linear",
+          "easingDirection": "In"
+        },
+        {
+          "name": "LeftArm",
+          "cframe": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          },
+          "weight": 1,
+          "easingStyle": "Linear",
+          "easingDirection": "In"
+        },
+        {
+          "name": "Head",
+          "cframe": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          },
+          "weight": 1,
+          "easingStyle": "Linear",
+          "easingDirection": "In"
+        }
+      ]
+    }
+  ]
+}

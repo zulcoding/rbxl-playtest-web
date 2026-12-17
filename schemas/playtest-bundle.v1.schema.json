@@ -56,11 +56,12 @@
                         "mesh",
                         "image",
                         "sound",
+                        "animation",
                         "other"
                     ]
                 },
                 "localPath": {
-                    "description": "Local relative or same-origin root-relative path (ASCII letters, digits, underscore, dot, slash, hyphen); no scheme, // prefix, .. segment, backslash, escaping, query or fragment. Mesh kind requires .obj, .gltf or .glb; sound kind requires .wav, .mp3 or .ogg. Required when placeholder is false; absent when true.",
+                    "description": "Local relative or same-origin root-relative path (ASCII letters, digits, underscore, dot, slash, hyphen); no scheme, // prefix, .. segment, backslash, escaping, query or fragment. Mesh kind requires .obj, .gltf or .glb; sound kind requires .wav, .mp3 or .ogg; animation kind requires .json. Required when placeholder is false; absent when true.",
                     "minLength": 1,
                     "type": "string"
                 },

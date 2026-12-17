@@ -827,6 +827,21 @@ const CLASS_DEFAULTS = {
     RollOffMinDistance: 10, RollOffMaxDistance: 10000,
     SoundGroup: { $type: 'Ref', value: null },
   },
+  // Default animasi terverifikasi Lune Instance.new (ADR-0052).
+  Animation: { AnimationId: '' },
+  Animator: {},
+  AnimationController: {},
+  KeyframeSequence: {
+    Loop: true, Priority: dEnum('AnimationPriority', 'Action'),
+    AuthoredHipHeight: 2,
+  },
+  Keyframe: { Time: 0 },
+  Pose: {
+    CFrame: dCFrameIdentity(), Weight: 1,
+    EasingStyle: dEnum('PoseEasingStyle', 'Linear'),
+    EasingDirection: dEnum('PoseEasingDirection', 'In'),
+  },
+  KeyframeMarker: { Value: '' },
   Attachment: {
     CFrame: dCFrameIdentity(), Position: dV3(0, 0, 0), Visible: false,
   },

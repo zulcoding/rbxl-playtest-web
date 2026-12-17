@@ -5,6 +5,9 @@ import type { PlaytestBundle } from '../bundle/validateBundle';
 import type { Effects, EffectsStats } from './effects';
 import type { LocalMeshes } from './mesh';
 import type { LocalSounds, SoundEvent, SoundStats } from '../audio/sound';
+import type {
+  AnimationEvent, AnimationStats, LocalAnimations,
+} from '../animation/animation';
 import { animateSceneCharacters, applyDirtyToScene, applyShadowTier, buildScene, disposeScene, sortTransparentInstances, updateDistanceCulling, type BuildOptions, type RenderReport } from './scene';
 import type { DirtyEntry, GuiNode, GuiWorldOverride } from '../luau/DataModel';
 import { authoredWorldGuiOptions, localImagePaths, WorldGui } from './worldGui';
@@ -122,6 +125,7 @@ export class ProxyRenderer {
   private lastRenderedAt: number | null = null;
   private lastAnimElapsed = 0;
   private lastEffectsElapsed = 0;
+  private lastTrackElapsed = 0;
   private frames = 0;
   private elapsed = 0;
   private fpsEma = 0;
@@ -280,6 +284,8 @@ export class ProxyRenderer {
     // Capture/proof yang dipasang sebelum load tetap mute audio.
     (this.scene.userData.localSounds as LocalSounds | undefined)
       ?.setMuted(this.captureFrozen || this.proofFrozen);
+    (this.scene.userData.localAnimations as LocalAnimations | undefined)
+      ?.setCaptureMode(this.captureFrozen || this.proofFrozen);
     this.scene.traverse((obj) => rigOf(obj)?.setContactShadowTier(this.quality === 'low' ? 'off' : this.quality));
     this.decals?.setLayers(this.decalLayers);
     this.lastRenderedAt = null;
@@ -669,14 +675,19 @@ export class ProxyRenderer {
    *  screenshot supaya frame surface di PNG persis frame stamp. */
   setProofFrozen(frozen: boolean): void {
     this.proofFrozen = frozen;
-    // Capture/proof deterministik: audio mute (ADR-0051).
+    // Capture/proof deterministik: audio mute (ADR-0051),
+    // animasi maju sekali 0,5 detik lalu beku (ADR-0052).
     (this.scene?.userData.localSounds as LocalSounds | undefined)?.setMuted(this.captureFrozen || this.proofFrozen);
+    (this.scene?.userData.localAnimations as LocalAnimations | undefined)
+      ?.setCaptureMode(this.captureFrozen || this.proofFrozen);
   }
 
   setCaptureFrozen(frozen: boolean): void {
     this.captureFrozen = frozen;
     (this.scene?.userData.localSounds as LocalSounds | undefined)
       ?.setMuted(this.captureFrozen || this.proofFrozen);
+    (this.scene?.userData.localAnimations as LocalAnimations | undefined)
+      ?.setCaptureMode(this.captureFrozen || this.proofFrozen);
     this.resize();
   }
 
@@ -1029,6 +1040,26 @@ export class ProxyRenderer {
     return sounds ? sounds.validateEvent(event) : false;
   }
 
+  /** Statistik animasi lokal untuk capture/proof (ADR-0052). */
+  animationStats(): AnimationStats | null {
+    const animations = this.scene?.userData.localAnimations as
+      LocalAnimations | undefined;
+    return animations ? animations.stats() : null;
+  }
+
+  /** Event animasi host untuk diteruskan WorldBridge ke Luau. */
+  drainAnimationEvents(): AnimationEvent[] {
+    const animations = this.scene?.userData.localAnimations as
+      LocalAnimations | undefined;
+    return animations ? animations.drainEvents() : [];
+  }
+
+  validateAnimationEvent(event: AnimationEvent): boolean {
+    const animations = this.scene?.userData.localAnimations as
+      LocalAnimations | undefined;
+    return animations ? animations.validateEvent(event) : false;
+  }
+
   effectsStats(): EffectsStats | null {
     const effects = this.scene?.userData.effects as Effects | undefined;
     return effects ? effects.stats() : null;
@@ -1096,6 +1127,20 @@ export class ProxyRenderer {
       }
     }
     this.lastEffectsElapsed = this.elapsed;
+    // AnimationTrack lokal (ADR-0052): waktu hanya dari elapsed
+    // render; capture/proof maju sekali deterministik lalu beku,
+    // pengukuran FPS tidak memajukan track.
+    const animations = this.scene.userData.localAnimations as
+      LocalAnimations | undefined;
+    if (animations) {
+      if (this.captureFrozen || this.proofFrozen) {
+        animations.advanceCapture();
+      } else if (!this.measuring) {
+        animations.update(Math.min(
+          Math.max(this.elapsed - this.lastTrackElapsed, 0), 0.25));
+      }
+    }
+    this.lastTrackElapsed = this.elapsed;
     // Audio spasial (ADR-0051): listener = kamera, kanan kamera
     // untuk pan; capture tetap mute tapi gain/pan terhitung.
     const sounds = this.scene.userData.localSounds as LocalSounds | undefined;

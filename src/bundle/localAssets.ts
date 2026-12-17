@@ -12,3 +12,8 @@ export function isLocalMeshPath(path: unknown): path is string {
 export function isLocalSoundPath(path: unknown): path is string {
   return isLocalAssetPath(path) && /\.(wav|mp3|ogg)$/i.test(path);
 }
+
+/** Klip animasi lokal = dokumen KeyframeSequence JSON (ADR-0052). */
+export function isLocalAnimationPath(path: unknown): path is string {
+  return isLocalAssetPath(path) && /\.json$/i.test(path);
+}

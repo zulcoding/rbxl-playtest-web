@@ -30,6 +30,8 @@ export const CREATABLE_CLASSES = [
   'Attachment', 'ParticleEmitter', 'Beam', 'Trail',
   'MeshPart', 'SpecialMesh', 'BlockMesh', 'CylinderMesh',
   'Sound', 'SoundGroup',
+  'Animation', 'Animator', 'AnimationController',
+  'KeyframeSequence', 'Keyframe', 'Pose', 'KeyframeMarker',
 ] as const;
 
 const clone = <T>(value: T): T => structuredClone(value);
@@ -81,6 +83,29 @@ function defaultProperties(className: string): Record<string, unknown> {
       };
     case 'SoundGroup':
       return { Volume: 0.5 };
+    case 'Animation':
+      return { AnimationId: '' };
+    case 'Animator': case 'AnimationController':
+      return {};
+    case 'KeyframeSequence':
+      return {
+        Loop: true,
+        Priority: { $type: 'Enum', value: { enum: 'AnimationPriority', name: 'Action' } },
+        AuthoredHipHeight: 2,
+      };
+    case 'Keyframe':
+      return { Time: 0 };
+    case 'Pose':
+      return {
+        CFrame: { $type: 'CFrame', value: {
+          position: [0, 0, 0], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+        } },
+        Weight: 1,
+        EasingStyle: { $type: 'Enum', value: { enum: 'PoseEasingStyle', name: 'Linear' } },
+        EasingDirection: { $type: 'Enum', value: { enum: 'PoseEasingDirection', name: 'In' } },
+      };
+    case 'KeyframeMarker':
+      return { Value: '' };
     case 'ProximityPrompt':
       return { ActionText: 'Interaksi', ObjectText: '', MaxActivationDistance: 10 };
     case 'TextLabel': case 'TextButton':

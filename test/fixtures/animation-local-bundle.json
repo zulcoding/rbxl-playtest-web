@@ -1,0 +1,1952 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "AnimationLocalFixture",
+    "exportedAt": "1970-01-01T00:00:00Z",
+    "exporterVersion": "fixture-generator-1",
+    "sourceRbxl": "synthetic (tools/fixtures/make-animation-local-fixture.mjs)"
+  },
+  "instances": [
+    {
+      "id": "game",
+      "className": "DataModel",
+      "name": "DataModel",
+      "parentId": null
+    },
+    {
+      "id": "game/workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": "game"
+    },
+    {
+      "id": "game/lighting",
+      "className": "Lighting",
+      "name": "Lighting",
+      "parentId": "game",
+      "properties": {
+        "ClockTime": 12,
+        "Brightness": 2,
+        "Ambient": {
+          "$type": "Color3",
+          "value": [
+            0.35,
+            0.35,
+            0.38
+          ]
+        },
+        "OutdoorAmbient": {
+          "$type": "Color3",
+          "value": [
+            0.35,
+            0.35,
+            0.38
+          ]
+        },
+        "EnvironmentDiffuseScale": 0,
+        "EnvironmentSpecularScale": 0,
+        "GlobalShadows": false
+      }
+    },
+    {
+      "id": "game/storage",
+      "className": "ServerStorage",
+      "name": "ServerStorage",
+      "parentId": "game"
+    },
+    {
+      "id": "game/replicated",
+      "className": "ReplicatedStorage",
+      "name": "ReplicatedStorage",
+      "parentId": "game"
+    },
+    {
+      "id": "game/sss",
+      "className": "ServerScriptService",
+      "name": "ServerScriptService",
+      "parentId": "game"
+    },
+    {
+      "id": "game/workspace/floor",
+      "className": "Part",
+      "name": "Lantai",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              -0.4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            44,
+            0.8,
+            26
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.10196078431372549,
+            0.10980392156862745,
+            0.14901960784313725
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/back",
+      "className": "Part",
+      "name": "Dinding Belakang",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              7,
+              -8
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            44,
+            14,
+            0.6
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.0784313725490196,
+            0.09019607843137255,
+            0.12941176470588237
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r6",
+      "className": "Model",
+      "name": "NpcR6",
+      "parentId": "game/workspace"
+    },
+    {
+      "id": "game/workspace/npc-r6/humanoid",
+      "className": "Humanoid",
+      "name": "Humanoid",
+      "parentId": "game/workspace/npc-r6",
+      "properties": {
+        "RigType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "HumanoidRigType",
+            "name": "R6"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r6/humanoid/animator",
+      "className": "Animator",
+      "name": "Animator",
+      "parentId": "game/workspace/npc-r6/humanoid"
+    },
+    {
+      "id": "game/workspace/npc-r6/humanoid/animator/wave",
+      "className": "Animation",
+      "name": "Wave",
+      "parentId": "game/workspace/npc-r6/humanoid/animator",
+      "properties": {
+        "AnimationId": "rbxassetid://fixture-wave"
+      }
+    },
+    {
+      "id": "game/workspace/npc-r6/hrp",
+      "className": "Part",
+      "name": "HumanoidRootPart",
+      "parentId": "game/workspace/npc-r6",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -6,
+              3,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.35294117647058826,
+            0.39215686274509803
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r6/torso",
+      "className": "Part",
+      "name": "Torso",
+      "parentId": "game/workspace/npc-r6",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -6,
+              3,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.5490196078431373,
+            0
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r6/head",
+      "className": "Part",
+      "name": "Head",
+      "parentId": "game/workspace/npc-r6",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -6,
+              4.6,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.2,
+            1.2,
+            1.2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.9607843137254902,
+            0.803921568627451,
+            0.18823529411764706
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r6/left-arm",
+      "className": "Part",
+      "name": "LeftArm",
+      "parentId": "game/workspace/npc-r6",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -7.5,
+              3,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            2,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.9607843137254902,
+            0.803921568627451,
+            0.18823529411764706
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r6/right-arm",
+      "className": "Part",
+      "name": "RightArm",
+      "parentId": "game/workspace/npc-r6",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -4.5,
+              3,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            2,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.9607843137254902,
+            0.803921568627451,
+            0.18823529411764706
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r6/left-leg",
+      "className": "Part",
+      "name": "LeftLeg",
+      "parentId": "game/workspace/npc-r6",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -6.5,
+              1,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            2,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.1568627450980392,
+            0.47058823529411764,
+            0.8627450980392157
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r6/right-leg",
+      "className": "Part",
+      "name": "RightLeg",
+      "parentId": "game/workspace/npc-r6",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -5.5,
+              1,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1,
+            2,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.1568627450980392,
+            0.47058823529411764,
+            0.8627450980392157
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15",
+      "className": "Model",
+      "name": "NpcR15",
+      "parentId": "game/workspace"
+    },
+    {
+      "id": "game/workspace/npc-r15/humanoid",
+      "className": "Humanoid",
+      "name": "Humanoid",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "RigType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "HumanoidRigType",
+            "name": "R15"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15/humanoid/animator",
+      "className": "Animator",
+      "name": "Animator",
+      "parentId": "game/workspace/npc-r15/humanoid"
+    },
+    {
+      "id": "game/workspace/npc-r15/hrp",
+      "className": "Part",
+      "name": "HumanoidRootPart",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              6,
+              3,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            2,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.35294117647058826,
+            0.39215686274509803
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15/lower-torso",
+      "className": "Part",
+      "name": "LowerTorso",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              6,
+              2.6,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            1,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.7058823529411765,
+            0.5490196078431373
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15/upper-torso",
+      "className": "Part",
+      "name": "UpperTorso",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              6,
+              3.8,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            2,
+            1.4,
+            1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.8235294117647058,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15/head",
+      "className": "Part",
+      "name": "Head",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              6,
+              5.1,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.2,
+            1.2,
+            1.2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.9607843137254902,
+            0.803921568627451,
+            0.18823529411764706
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15/left-upper-arm",
+      "className": "Part",
+      "name": "LeftUpperArm",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              4.4,
+              4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.8,
+            1,
+            0.8
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.9607843137254902,
+            0.803921568627451,
+            0.18823529411764706
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15/left-lower-arm",
+      "className": "Part",
+      "name": "LeftLowerArm",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              4.4,
+              3,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.8,
+            1,
+            0.8
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.9411764705882353,
+            0.7450980392156863,
+            0.1568627450980392
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15/left-hand",
+      "className": "Part",
+      "name": "LeftHand",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              4.4,
+              2.2,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.7,
+            0.6,
+            0.7
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.9607843137254902,
+            0.803921568627451,
+            0.18823529411764706
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15/left-upper-leg",
+      "className": "Part",
+      "name": "LeftUpperLeg",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              5.5,
+              1.7,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.9,
+            1,
+            0.9
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.47058823529411764,
+            0.3137254901960784,
+            0.8627450980392157
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15/left-lower-leg",
+      "className": "Part",
+      "name": "LeftLowerLeg",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              5.5,
+              0.8,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.8,
+            0.9,
+            0.8
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.39215686274509803,
+            0.2549019607843137,
+            0.7843137254901961
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15/left-foot",
+      "className": "Part",
+      "name": "LeftFoot",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              5.5,
+              0.2,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.8,
+            0.4,
+            1.1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.23529411764705882,
+            0.23529411764705882,
+            0.27450980392156865
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15/right-upper-arm",
+      "className": "Part",
+      "name": "RightUpperArm",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              7.6,
+              4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.8,
+            1,
+            0.8
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.9607843137254902,
+            0.803921568627451,
+            0.18823529411764706
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15/right-lower-arm",
+      "className": "Part",
+      "name": "RightLowerArm",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              7.6,
+              3,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.8,
+            1,
+            0.8
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.9411764705882353,
+            0.7450980392156863,
+            0.1568627450980392
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15/right-hand",
+      "className": "Part",
+      "name": "RightHand",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              7.6,
+              2.2,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.7,
+            0.6,
+            0.7
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.9607843137254902,
+            0.803921568627451,
+            0.18823529411764706
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15/right-upper-leg",
+      "className": "Part",
+      "name": "RightUpperLeg",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              6.5,
+              1.7,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.9,
+            1,
+            0.9
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.47058823529411764,
+            0.3137254901960784,
+            0.8627450980392157
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15/right-lower-leg",
+      "className": "Part",
+      "name": "RightLowerLeg",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              6.5,
+              0.8,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.8,
+            0.9,
+            0.8
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.39215686274509803,
+            0.2549019607843137,
+            0.7843137254901961
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/npc-r15/right-foot",
+      "className": "Part",
+      "name": "RightFoot",
+      "parentId": "game/workspace/npc-r15",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              6.5,
+              0.2,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            0.8,
+            0.4,
+            1.1
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.23529411764705882,
+            0.23529411764705882,
+            0.27450980392156865
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/replicated/step",
+      "className": "KeyframeSequence",
+      "name": "Step",
+      "parentId": "game/replicated",
+      "properties": {
+        "Loop": true,
+        "Priority": {
+          "$type": "Enum",
+          "value": {
+            "enum": "AnimationPriority",
+            "name": "Movement"
+          }
+        },
+        "AuthoredHipHeight": 2
+      }
+    },
+    {
+      "id": "game/replicated/step/kf0",
+      "className": "Keyframe",
+      "name": "Start",
+      "parentId": "game/replicated/step",
+      "properties": {
+        "Time": 0
+      }
+    },
+    {
+      "id": "game/replicated/step/kf0/rightupperarm",
+      "className": "Pose",
+      "name": "RightUpperArm",
+      "parentId": "game/replicated/step/kf0",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Weight": 1,
+        "EasingStyle": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingStyle",
+            "name": "Linear"
+          }
+        },
+        "EasingDirection": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingDirection",
+            "name": "In"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/replicated/step/kf0/rightlowerarm",
+      "className": "Pose",
+      "name": "RightLowerArm",
+      "parentId": "game/replicated/step/kf0",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Weight": 1,
+        "EasingStyle": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingStyle",
+            "name": "Linear"
+          }
+        },
+        "EasingDirection": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingDirection",
+            "name": "In"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/replicated/step/kf0/leftupperleg",
+      "className": "Pose",
+      "name": "LeftUpperLeg",
+      "parentId": "game/replicated/step/kf0",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Weight": 1,
+        "EasingStyle": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingStyle",
+            "name": "Linear"
+          }
+        },
+        "EasingDirection": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingDirection",
+            "name": "In"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/replicated/step/kf1",
+      "className": "Keyframe",
+      "name": "StepPeak",
+      "parentId": "game/replicated/step",
+      "properties": {
+        "Time": 0.5
+      }
+    },
+    {
+      "id": "game/replicated/step/kf1/rightupperarm",
+      "className": "Pose",
+      "name": "RightUpperArm",
+      "parentId": "game/replicated/step/kf1",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              -0.2272020946930871,
+              0.9738476308781951,
+              0,
+              -0.9738476308781951,
+              -0.2272020946930871
+            ]
+          }
+        },
+        "Weight": 1,
+        "EasingStyle": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingStyle",
+            "name": "Linear"
+          }
+        },
+        "EasingDirection": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingDirection",
+            "name": "In"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/replicated/step/kf1/rightlowerarm",
+      "className": "Pose",
+      "name": "RightLowerArm",
+      "parentId": "game/replicated/step/kf1",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              0.6216099682706644,
+              0.7833269096274834,
+              0,
+              -0.7833269096274834,
+              0.6216099682706644
+            ]
+          }
+        },
+        "Weight": 1,
+        "EasingStyle": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingStyle",
+            "name": "Linear"
+          }
+        },
+        "EasingDirection": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingDirection",
+            "name": "In"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/replicated/step/kf1/leftupperleg",
+      "className": "Pose",
+      "name": "LeftUpperLeg",
+      "parentId": "game/replicated/step/kf1",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              0.7648421872844885,
+              0.644217687237691,
+              0,
+              -0.644217687237691,
+              0.7648421872844885
+            ]
+          }
+        },
+        "Weight": 1,
+        "EasingStyle": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingStyle",
+            "name": "Linear"
+          }
+        },
+        "EasingDirection": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingDirection",
+            "name": "In"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/replicated/step/kf1/marker-step",
+      "className": "KeyframeMarker",
+      "name": "Step",
+      "parentId": "game/replicated/step/kf1",
+      "properties": {
+        "Value": "peak"
+      }
+    },
+    {
+      "id": "game/replicated/step/kf2",
+      "className": "Keyframe",
+      "name": "End",
+      "parentId": "game/replicated/step",
+      "properties": {
+        "Time": 1
+      }
+    },
+    {
+      "id": "game/replicated/step/kf2/rightupperarm",
+      "className": "Pose",
+      "name": "RightUpperArm",
+      "parentId": "game/replicated/step/kf2",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Weight": 1,
+        "EasingStyle": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingStyle",
+            "name": "Linear"
+          }
+        },
+        "EasingDirection": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingDirection",
+            "name": "In"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/replicated/step/kf2/rightlowerarm",
+      "className": "Pose",
+      "name": "RightLowerArm",
+      "parentId": "game/replicated/step/kf2",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Weight": 1,
+        "EasingStyle": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingStyle",
+            "name": "Linear"
+          }
+        },
+        "EasingDirection": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingDirection",
+            "name": "In"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/replicated/step/kf2/leftupperleg",
+      "className": "Pose",
+      "name": "LeftUpperLeg",
+      "parentId": "game/replicated/step/kf2",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Weight": 1,
+        "EasingStyle": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingStyle",
+            "name": "Linear"
+          }
+        },
+        "EasingDirection": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PoseEasingDirection",
+            "name": "In"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/storage/placeholder",
+      "className": "Animation",
+      "name": "PlaceholderAnimation",
+      "parentId": "game/storage",
+      "properties": {
+        "AnimationId": "rbxassetid://fixture-missing-animation"
+      }
+    },
+    {
+      "id": "game/storage/template",
+      "className": "Animation",
+      "name": "TemplateWave",
+      "parentId": "game/storage",
+      "properties": {
+        "AnimationId": "rbxassetid://fixture-wave"
+      }
+    },
+    {
+      "id": "game/sss/play",
+      "className": "Script",
+      "name": "PlayAnimations",
+      "parentId": "game/sss"
+    }
+  ],
+  "scripts": [
+    {
+      "instanceId": "game/sss/play",
+      "runContext": "server",
+      "source": "\nlocal workspace = game:GetService(\"Workspace\")\nlocal replicated = game:GetService(\"ReplicatedStorage\")\nlocal r6 = workspace:WaitForChild(\"NpcR6\")\nlocal r15 = workspace:WaitForChild(\"NpcR15\")\nlocal wave = r6.Humanoid.Animator.Wave\nlocal waveTrack = r6.Humanoid.Animator:LoadAnimation(wave)\nwaveTrack:Play(0, 1, 1)\nlocal stepTrack = r15.Humanoid:LoadAnimation(replicated.Step)\nstepTrack:Play(0, 1, 1)\n"
+    }
+  ],
+  "assets": [
+    {
+      "assetId": "rbxassetid://fixture-wave",
+      "kind": "animation",
+      "placeholder": false,
+      "localPath": "/test/fixtures/assets-local/wave.json"
+    },
+    {
+      "assetId": "rbxassetid://fixture-missing-animation",
+      "kind": "animation",
+      "placeholder": true
+    }
+  ],
+  "warnings": []
+}

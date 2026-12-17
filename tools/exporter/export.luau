@@ -366,6 +366,15 @@ local ALLOWLIST: { [string]: { string } } = {
 	LocalScript = { "Disabled" },
 	Sound = { "SoundId", "Volume", "Looped", "PlaybackSpeed", "Playing", "TimePosition", "RollOffMode", "RollOffMinDistance", "RollOffMaxDistance", "SoundGroup" },
 	SoundGroup = { "Volume" },
+	-- Animasi lokal (ADR-0052): AnimationId masuk manifest kind
+	-- animation (klip KeyframeSequence JSON lokal); KS authored
+	-- diekspor apa adanya. Animator/AnimationController tidak
+	-- membawa properti authored.
+	Animation = { "AnimationId" },
+	KeyframeSequence = { "Loop", "Priority", "AuthoredHipHeight" },
+	Keyframe = { "Time" },
+	Pose = { "CFrame", "Weight", "EasingStyle", "EasingDirection" },
+	KeyframeMarker = { "Value" },
 	SoundService = { "AmbientReverb", "DistanceFactor", "DopplerScale", "RolloffScale", "RespectFilteringEnabled" },
 	-- Attachment CFrame lokal wajib ikut: PointLight/prompt di
 	-- bawahnya berposisi dunia part x offset ini (Dot PR49).
@@ -417,7 +426,8 @@ local KNOWN_CLASSES = {
 	DepthOfFieldEffect = true, SunRaysEffect = true,
 	MeshPart = true, SpecialMesh = true, Decal = true, Texture = true,
 	DataModelMesh = true, BevelMesh = true, BlockMesh = true, CylinderMesh = true,
-	Sound = true, SoundGroup = true, Humanoid = true, ProximityPrompt = true, ScreenGui = true,
+	Sound = true, SoundGroup = true, Humanoid = true,
+	Animator = true, AnimationController = true, AnimationTrack = true, ProximityPrompt = true, ScreenGui = true,
 	BillboardGui = true, SurfaceGui = true,
 }
 
@@ -447,6 +457,7 @@ local ASSET_PROPS: { [string]: string } = {
 	Texture = "image",
 	Image = "image",
 	SoundId = "sound",
+	AnimationId = "animation",
 	SkyboxBk = "image", SkyboxDn = "image", SkyboxFt = "image",
 	SkyboxLf = "image", SkyboxRt = "image", SkyboxUp = "image",
 	SunTextureId = "image", MoonTextureId = "image",
@@ -753,6 +764,9 @@ local function validLocalPath(path, kind)
 	end
 	if kind == "sound" then
 		return ext == "wav" or ext == "mp3" or ext == "ogg"
+	end
+	if kind == "animation" then
+		return ext == "json"
 	end
 	return true
 end

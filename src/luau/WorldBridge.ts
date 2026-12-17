@@ -502,7 +502,10 @@ export class WorldBridge {
       for (const [index, event] of events.entries()) {
         // Callback event sebelumnya bisa Play() baru: terapkan
         // dirty-nya dan validasi ulang event berikut.
-        if (index > 0) applied += await this.#flushDirtyOnce();
+        if (index > 0 && (this.contexts.server.dirtyPending
+          || this.contexts.client.dirtyPending)) {
+          applied += await this.#flushDirtyOnce();
+        }
         if (this.renderer.validateSoundEvent
           && !this.renderer.validateSoundEvent(event)) continue;
         await this.contexts.server.fireSoundEvent(
@@ -510,7 +513,38 @@ export class WorldBridge {
         await this.contexts.client.fireSoundEvent(
           event.id, event.kind, event.timeLength, event.loopCount ?? 0, event.soundId, event.endPosition ?? 0);
       }
-      if (events.length > 0) return applied + await this.#flushDirtyOnce();
+      if (events.length > 0) applied += await this.#flushDirtyOnce();
+      // Event AnimationTrack host (ADR-0052): pola sama; track
+      // logis server+client berbagi satu event dengan dua id
+      // record, tiap konteks hanya menerima id miliknya.
+      const animationEvents = this.renderer.drainAnimationEvents?.() ?? [];
+      for (const [index, event] of animationEvents.entries()) {
+        if (this.renderer.validateAnimationEvent
+          && !this.renderer.validateAnimationEvent(event)) continue;
+        if (index > 0 && (this.contexts.server.dirtyPending
+          || this.contexts.client.dirtyPending)) {
+          applied += await this.#flushDirtyOnce();
+        }
+        if (this.renderer.validateAnimationEvent
+          && !this.renderer.validateAnimationEvent(event)) continue;
+        const payload = JSON.stringify(event);
+        if (event.kind === 'rejected') {
+          // Satu dispatch per konteks untuk seluruh batch id.
+          const firstId = event.ids[0];
+          if (firstId) {
+            await this.contexts.server.fireAnimationEvent(firstId, payload);
+            await this.contexts.client.fireAnimationEvent(firstId, payload);
+          }
+        } else {
+          for (const id of event.ids) {
+            await this.contexts.server.fireAnimationEvent(id, payload);
+            await this.contexts.client.fireAnimationEvent(id, payload);
+          }
+        }
+      }
+      if (animationEvents.length > 0) {
+        return applied + await this.#flushDirtyOnce();
+      }
     }
     return applied;
   }

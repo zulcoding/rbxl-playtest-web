@@ -17,8 +17,9 @@ import {
  * geometri tambahan. Handle, graphic, dan blob dihitung terpisah.
  *
  * Animasi prosedural idle/walk/jump digerakkan kecepatan nyata
- * karakter (player: controller; NPC: delta posisi anchor), bukan
- * AnimationTrack cloud. R15 menambah tekukan siku/lutut yang
+ * karakter (player: controller; NPC: delta posisi anchor);
+ * AnimationTrack lokal (ADR-0052) menimpa pose prosedural per
+ * anggota sebanding coverage bobotnya. R15 menambah tekukan siku/lutut yang
  * berlawanan fase dengan ayunan bahu/pinggul saat jalan, tekukan
  * ringan saat idle, dan pose lompat bersegmen.
  */
@@ -131,6 +132,15 @@ export interface AvatarOptions {
 }
 
 export type CharacterPose = 'idle' | 'walk' | 'jump';
+
+/** Pose AnimationTrack lokal per anggota (ADR-0052): kuaternion +
+ * offset posisi pivot sendi, coverage 0..1 = seberapa penuh pose
+ * ini menggantikan pose prosedural anggota tersebut. */
+export interface AnimationPoseSample {
+  quaternion: THREE.Quaternion;
+  position: THREE.Vector3;
+  coverage: number;
+}
 
 export interface CharacterMotion {
   /** Kecepatan horizontal stud/dtk. */
@@ -278,6 +288,8 @@ export class CharacterRig {
   private walkBlend = 0;
   private jumpBlend = 0;
   pose: CharacterPose = 'idle';
+  /** Pose AnimationTrack aktif per anggota; null = prosedural murni. */
+  private animationPose: Map<LimbName, AnimationPoseSample> | null = null;
 
   constructor(options: AvatarOptions = {}) {
     this.rigType = options.rigType ?? 'R6';
@@ -354,6 +366,7 @@ export class CharacterRig {
       const pivot = new THREE.Group();
       pivot.name = `${name}Pivot`;
       pivot.position.set(pivotX, pivotY, 0);
+      pivot.userData.baseX = pivotX;
       pivot.userData.baseY = pivotY;
       // Bob hanya di pivot akar: pivot bersarang R15 mengikuti
       // induknya, bob ganda akan menggeser segmen dua kali.
@@ -1233,6 +1246,26 @@ export class CharacterRig {
     return this.pivots.get(name)!.rotation.z;
   }
 
+  /**
+   * Pasang pose AnimationTrack lokal (ADR-0052) di atas pose
+   * prosedural terakhir; null mengembalikan prosedural murni.
+   * Dipanggil registry animasi tiap update/capture; anggota yang
+   * tidak ada di map tetap prosedural.
+   */
+  setAnimationPose(
+    pose: ReadonlyMap<LimbName, AnimationPoseSample> | null,
+  ): void {
+    if (this.disposed) return;
+    this.animationPose = pose && pose.size > 0
+      ? new Map(pose) : null;
+    this.applyPose(this.lastVerticalSpeed);
+  }
+
+  /** Coverage pose animasi satu anggota (tes/statistik), 0 bila tidak ada. */
+  animationCoverage(name: LimbName): number {
+    return this.animationPose?.get(name)?.coverage ?? 0;
+  }
+
   update(dt: number, motion: CharacterMotion): void {
     const step = Math.min(Math.max(dt, 0), 0.25);
     this.time += step;
@@ -1261,8 +1294,7 @@ export class CharacterRig {
     const set = (name: LimbName, x: number, z = 0) => {
       const pivot = this.pivots.get(name);
       if (!pivot) return;
-      pivot.rotation.x = x;
-      pivot.rotation.z = z;
+      pivot.rotation.set(x, 0, z);
     };
     if (this.rigType === 'R6') {
       // Jalan: lengan & kaki berlawanan fase (kiri depan = kanan belakang).
@@ -1319,6 +1351,29 @@ export class CharacterRig {
     for (const pivot of this.pivots.values()) {
       if (pivot.userData.bobRoot) {
         pivot.position.y = (pivot.userData.baseY as number) + bob;
+      }
+      // Reset offset pivot non-bob/animasi sebelum override di
+      // bawah: pose animasi yang dilepas tidak meninggalkan
+      // geseran sisa pada pivot mana pun.
+      pivot.position.x = pivot.userData.baseX as number;
+      pivot.position.z = 0;
+      if (!pivot.userData.bobRoot) {
+        pivot.position.y = pivot.userData.baseY as number;
+      }
+    }
+    // AnimationTrack lokal (ADR-0052): blend kuaternion prosedural
+    // -> pose track sebanding coverage; offset posisi pivot
+    // diskalakan coverage yang sama.
+    if (this.animationPose) {
+      for (const [name, sample] of this.animationPose) {
+        const pivot = this.pivots.get(name);
+        if (!pivot) continue;
+        const coverage = Math.min(1, Math.max(0, sample.coverage));
+        if (coverage <= 0) continue;
+        pivot.quaternion.slerp(sample.quaternion, coverage);
+        pivot.position.x += sample.position.x * coverage;
+        pivot.position.y += sample.position.y * coverage;
+        pivot.position.z += sample.position.z * coverage;
       }
     }
   }

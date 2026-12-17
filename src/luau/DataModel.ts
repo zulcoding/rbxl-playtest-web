@@ -169,6 +169,54 @@ export interface SoundDirtyProps {
   commands?: string[];
 }
 
+/** Spesifikasi Animation/Animator/AnimationTrack/KeyframeSequence
+ * runtime (ADR-0052). Satu snapshot datar per kelas; host merge
+ * per-property dari `changed` seperti Sound. */
+export interface AnimationDirtyProps {
+  /** Animation.AnimationId. */
+  animationId?: string;
+  /** KeyframeSequence.Loop / AnimationTrack.Looped. */
+  looped?: boolean;
+  /** Enum.AnimationPriority (KeyframeSequence/AnimationTrack). */
+  priority?: string;
+  /** KeyframeSequence.AuthoredHipHeight. */
+  authoredHipHeight?: number;
+  /** Keyframe.Time. */
+  time?: number;
+  /** Pose.CFrame lokal sendi. */
+  cframe?: { position: [number, number, number]; rotation: number[] };
+  /** Pose.Weight. */
+  weight?: number;
+  /** Enum.PoseEasingStyle / PoseEasingDirection. */
+  easingStyle?: string;
+  easingDirection?: string;
+  /** KeyframeMarker.Value. */
+  value?: string;
+  /** AnimationTrack: Animator pemilik (track tidak ber-Parent). */
+  animatorId?: string;
+  /** Revisi command absolut per record (ACK snapshot). */
+  commandRevision?: number;
+  /** Default Loop/Priority sumber KS saat LoadAnimation. */
+  sourceLoop?: boolean;
+  sourcePriority?: string;
+  /** AnimationTrack: instance Animation/KeyframeSequence sumber. */
+  sourceId?: string;
+  sourceKind?: 'animation' | 'keyframeSequence';
+  /** Ordinal load per Animator+sumber: track logis yang sama di
+   * konteks server+client berbagi ordinal yang sama. */
+  ordinal?: number;
+  isPlaying?: boolean;
+  length?: number;
+  speed?: number;
+  timePosition?: number;
+  weightCurrent?: number;
+  weightTarget?: number;
+  /** Operasi berurutan satu flush: Play:fade:weight:speed,
+   * Stop:fade, AdjustSpeed:speed, AdjustWeight:weight:fade,
+   * Seek:time. */
+  commands?: string[];
+}
+
 export interface DirtyEntry {
   id: string;
   className: string;
@@ -273,6 +321,8 @@ export interface DirtyEntry {
     Effect?: EffectDirtyProps;
     /** Sound/SoundGroup/SoundService runtime (ADR-0051). */
     Sound?: SoundDirtyProps;
+    /** Animation/Animator/Track/Keyframe/Pose runtime (ADR-0052). */
+    Animation?: AnimationDirtyProps;
     ShirtTemplate?: string;
     PantsTemplate?: string;
     Graphic?: string;
@@ -568,6 +618,9 @@ export class DataModelContext {
   /** Transport Remote dipasang PlaytestContexts; konteks tunggal
    *  tanpa pasangan mengantre di outbox (tidak terkirim). */
   remoteTransport: ((message: RemoteMessage) => void) | null = null;
+  /** Ada dirty Luau belum di-drain (notifikasi host __dirtyNotify);
+   * bridge melewati flush antar-event bila kedua konteks bersih. */
+  dirtyPending = false;
   readonly remoteOutbox: RemoteMessage[] = [];
 
   private constructor(
@@ -614,6 +667,10 @@ export class DataModelContext {
           const ctx = remoteBox.ctx;
           if (ctx?.remoteTransport) ctx.remoteTransport(message);
           else ctx?.remoteOutbox.push(message);
+        },
+        __dirtyNotify: () => {
+          const ctx = remoteBox.ctx;
+          if (ctx) ctx.dirtyPending = true;
         },
         __telemetry: (tier: number, api: string, detail: string) => {
           const entry: TelemetryEntry = {
@@ -728,6 +785,7 @@ export class DataModelContext {
 
   /** Drain dirty queue mutasi Luau (coalesce per instance). */
   async drainDirty(): Promise<DirtyEntry[]> {
+    this.dirtyPending = false;
     const [json] = await this.#dispatch('drainDirty');
     const entries = JSON.parse(String(json)) as DirtyEntry[];
     // JSON Luau menghilangkan field nil: instance unparented
@@ -905,6 +963,17 @@ export class DataModelContext {
     const [ok] = await this.#dispatch(
       'fireSoundEvent', instanceId, kind, timeLength, loopCount, soundId,
       endPosition);
+    return ok as boolean;
+  }
+
+  /** Event animasi host -> Luau (ADR-0052): played/stopped/ended/
+   * didLoop/keyframeReached/markerReached/sync/loaded. Payload
+   * JSON supaya satu dispatch membawa seluruh state track. */
+  async fireAnimationEvent(
+    instanceId: string, payloadJson: string,
+  ): Promise<boolean> {
+    const [ok] = await this.#dispatch(
+      'fireAnimationEvent', instanceId, payloadJson);
     return ok as boolean;
   }
 
