@@ -174,7 +174,8 @@ tidak terbaca refleksi Lune (missing default); disimpan
   pusat sel, koridor clearance, terrain sudut diagonal,
   watch lama dipertahankan, Blocked resume tengah
   segmen padat; regresi Sol6 terrain swept, ceiling
-  edge naik, crest, lantai hilang; Studio
+  edge naik, crest, lantai hilang; regresi Sol7 slab
+  rendah di atas step + forbidden di bawah kaki; Studio
   create Link/Modifier; save-back Rojo+Lune round-trip
   fixture dibuka lagi Lune (label/ref endpoint persis
   nama+parent/PassThrough).

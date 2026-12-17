@@ -8,7 +8,7 @@
  * SwiftShader (bukan GPU asli).
  * Pakai: npm run proof:pathfinding [-- --out <dir>] [--skip-build]
  */
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -86,16 +86,23 @@ const lockPath = join(out, '.proof.lock');
 // flock --no-fork, kernel melepas saat proses mati dan
 // tidak ada helper terpisah yang bisa mati duluan.
 if (process.env.ROPLAY_PATHFINDING_FLOCKED !== lockPath) {
-  const child = spawnSync('flock',
-    ['--no-fork', '-n', lockPath, process.execPath,
+  const writer = spawn('flock',
+    ['--no-fork', '-n', '-E', '75', lockPath, process.execPath,
       fileURLToPath(import.meta.url), ...process.argv.slice(2)],
     { stdio: 'inherit',
       env: { ...process.env, ROPLAY_PATHFINDING_FLOCKED: lockPath } });
-  if (child.error) throw child.error;
-  if (child.status !== 0) {
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, () => writer.kill(signal));
+  }
+  const status = await new Promise((resolveWait) => {
+    writer.once('error', () => resolveWait(1));
+    writer.once('exit', (code, signal) => resolveWait(
+      code ?? (signal === 'SIGINT' ? 130 : 143)));
+  });
+  if (status === 75) {
     console.error(`proof lain memakai --out ${out} (flock)`);
   }
-  process.exit(child.status ?? 1);
+  process.exit(status);
 }
 let child, cdp, server, profile, distTmp;
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {

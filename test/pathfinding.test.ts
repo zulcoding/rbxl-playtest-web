@@ -1153,6 +1153,43 @@ describe('PathfindingService lokal (ADR-0058)', () => {
         'path-blocked-control2');
       expect(control[0]!).toMatch(/blockedAt\s+2\s*$/);
       hc.contexts.destroy();
+      // Kontrol padat tanpa dinding: scan selesai tanpa
+      // fire, jadi event di atas memang dari LateWall.
+      const denseInstances: BundleInstance[] = [
+        part('floor', [0, -0.4, 0], [120, 0.8, 40]),
+      ];
+      for (let i = 0; i < 500; i += 1) {
+        denseInstances.push(part(`Slab${i}`,
+          [i * 0.001, 0.1, 0], [40, 0.2, 4], WS,
+          { CanCollide: false }));
+        denseInstances.push(part(`Over${i}`,
+          [i * 0.001, 3, 10], [40, 1, 4], WS,
+          { CanCollide: false }));
+      }
+      const hd = await harness(bundle(denseInstances));
+      await hd.run(HELPERS + `
+        sharedPath = PFS:CreatePath({ WaypointSpacing = 100 })
+        sharedBlockedAt = nil
+        sharedPath.Blocked:Connect(function(index)
+          sharedBlockedAt = index
+        end)
+        sharedPath:ComputeAsync(Vector3.new(-40, 2.5, 0),
+          Vector3.new(40, 2.5, 0))
+        for _, child in workspace:GetChildren() do
+          local prefix = string.sub(child.Name, 1, 4)
+          if prefix == "Slab" or prefix == "Over" then
+            child.CanCollide = true
+          end
+        end
+      `, 'path-blocked-dense-control');
+      for (let i = 0; i < 40; i += 1) {
+        await hd.contexts.step(0.3);
+      }
+      const denseControl = await hd.run(
+        'print("blockedAt", sharedBlockedAt)',
+        'path-blocked-dense-control2');
+      expect(denseControl[0]!).toContain('null');
+      hd.contexts.destroy();
     }, 60000);
 
   it('regresi Sol6: terrain swept, ceiling naik, crest, lantai hilang',
@@ -1187,7 +1224,7 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       // Setiap segmen membersihkan ridge x[-5,5] z[0.5,1.5]
       // sejauh radius agen 2 (jarak segmen-rect capsule).
       const pointRect = (px: number, pz: number) => Math.hypot(
-        Math.max(-5 - px, 0, px - 5),
+        Math.max(-5.5 - px, 0, px - 5.5),
         Math.max(0.5 - pz, 0, pz - 1.5));
       const pointSeg = (px: number, pz: number,
         ax: number, az: number, bx: number, bz: number) => {
@@ -1200,12 +1237,23 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       for (let i = 1; i < pts.length; i += 1) {
         const [ax, az] = pts[i - 1]!;
         const [bx, bz] = pts[i]!;
-        const dist = Math.min(
+        let t0 = 0; let t1 = 1; let hit = true;
+        for (const [a, d, mn, mx] of [
+          [ax, bx - ax, -5.5, 5.5], [az, bz - az, 0.5, 1.5],
+        ] as const) {
+          if (d === 0) { if (a < mn || a > mx) hit = false; }
+          else {
+            let ta = (mn - a) / d; let tb = (mx - a) / d;
+            if (ta > tb) [ta, tb] = [tb, ta];
+            t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+          }
+        }
+        const dist = hit && t0 <= t1 ? 0 : Math.min(
           pointRect(ax, az), pointRect(bx, bz),
-          pointSeg(-5, 0.5, ax, az, bx, bz),
-          pointSeg(-5, 1.5, ax, az, bx, bz),
-          pointSeg(5, 0.5, ax, az, bx, bz),
-          pointSeg(5, 1.5, ax, az, bx, bz));
+          pointSeg(-5.5, 0.5, ax, az, bx, bz),
+          pointSeg(-5.5, 1.5, ax, az, bx, bz),
+          pointSeg(5.5, 0.5, ax, az, bx, bz),
+          pointSeg(5.5, 1.5, ax, az, bx, bz));
         expect(dist).toBeGreaterThan(1.99);
       }
       h.contexts.destroy();
@@ -1301,14 +1349,18 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       // lolos pendekatan, menabrak sesudah step up.
       const h = await harness(bundle([
         part('floor', [0, -0.4, 0], [40, 0.8, 20]),
-        part('step', [5, 0.75, 0], [10, 1.5, 20]),
+        part('step', [10, 0.75, 0], [20, 1.5, 20]),
         part('slab', [5, 2.75, 0], [10, 0.3, 20]),
       ]));
       const lines = await h.run(HELPERS + `
         print(compute({ AgentRadius = 0.5, AgentHeight = 2.5,
-          AgentCanJump = false }, -10, 1.25, 0, 10, 2.75, 0))
+          AgentCanJump = false }, -10, 1.25, 0, 15, 2.75, 0))
+        workspace.slab:Destroy()
+        print(compute({ AgentRadius = 0.5, AgentHeight = 2.5,
+          AgentCanJump = false }, -10, 1.25, 0, 15, 2.75, 0))
       `);
       expect(lines[0]!).not.toContain('Success');
+      expect(lines[1]!).toContain('Success');
       h.contexts.destroy();
 
       // Volume forbidden PassThrough sepenuhnya di bawah
