@@ -624,6 +624,84 @@ describe('regresi review Sol slice15', () => {
       ['keyframeReached:End', 'markerReached:Finish']);
   });
 
+  // Dot PR82 loop2 P2: batas awal tertunda menyimpan niat
+  // (ujung klip), bukan detik klip lama; swap ke durasi tidak
+  // sama saat held harus resolve ke ujung klip aktual, tepat
+  // sekali, tanpa marker basi di posisi lama.
+  it('held reverse: swap klip durasi beda resolve ujung aktual, sekali, tanpa basi', async () => {
+    const clipAt = (end: number, staleAt: number) => ({
+      name: 'Boundary', loop: true, priority: 'Action',
+      keyframes: [
+        { time: 0, name: 'Start', markers: [{ name: 'Begin', value: 'go' }],
+          poses: [{ name: 'RightArm', cframe: { rotation: rotX(0) } }] },
+        { time: staleAt, name: 'Stale', markers: [{ name: 'Stale', value: '' }],
+          poses: [{ name: 'RightArm', cframe: { rotation: rotX(-1) } }] },
+        { time: end, name: 'End', markers: [{ name: 'Finish', value: '' }],
+          poses: [{ name: 'RightArm', cframe: { rotation: rotX(0) } }] },
+      ],
+    });
+    const input = boundaryInput();
+    (input.assets as unknown[]).push(
+      { assetId: 'rbxassetid://long', kind: 'animation',
+        placeholder: false, localPath: 'assets/long.json' },
+      { assetId: 'rbxassetid://short', kind: 'animation',
+        placeholder: false, localPath: 'assets/short.json' });
+    const built = build(input, {
+      loadAnimationClip: async (url) => url.includes('long')
+        ? clipAt(2, 1)
+        : url.includes('short') ? clipAt(0.5, 0.25) : boundaryClip(),
+    });
+    await built.ready;
+    const swap = async (animationId: string) => {
+      built.apply(dirty('anim', 'Animation', 'npc/humanoid/animator',
+        { Animation: { animationId } }, ['AnimationId'], false, 'Wave'));
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
+    };
+    const trackStats = () => built.animations.stats().trackList[0]!;
+    // Reverse non-loop held dari ujung klip 1 detik, lalu swap
+    // ke klip 2 detik: posisi basi 1 detik adalah Stale di klip
+    // baru, bukan batas awal sesi.
+    moveAnimator(built, 'storage');
+    built.apply(trackDirty('npc/humanoid/animator', 'anim',
+      ['SetLooped:false', 'Play:0:1:-1'], { looped: false, speed: -1 },
+      ['Looped', 'Play']));
+    await swap('rbxassetid://long');
+    built.animations.update(0.5);
+    expect(boundaryNames(built)).toEqual([]);
+    expect(trackStats().length).toBe(2);
+    moveAnimator(built, 'npc/humanoid');
+    expect(boundaryNames(built)).toEqual(
+      ['keyframeReached:End', 'markerReached:Finish']);
+    expect(trackStats()).toMatchObject({ length: 2, timePosition: 2 });
+    built.animations.update(0.1);
+    expect(boundaryNames(built)).toEqual([]);
+    expect(trackStats().timePosition).toBeCloseTo(1.9);
+    moveAnimator(built, 'storage');
+    moveAnimator(built, 'npc/humanoid');
+    expect(boundaryNames(built)).toEqual([]);
+    // Arah sebaliknya: reverse held dari ujung 2 detik, swap ke
+    // klip 0,5 detik; detik basi 2 tidak ada di klip baru.
+    built.apply(trackDirty('npc/humanoid/animator', 'anim',
+      ['Stop:0'], { isPlaying: false }, ['Stop']));
+    moveAnimator(built, 'storage');
+    built.apply(trackDirty('npc/humanoid/animator', 'anim',
+      ['Play:0:1:-1'], { looped: false, speed: -1 }, ['Play']));
+    await swap('rbxassetid://short');
+    built.animations.update(0.5);
+    expect(boundaryNames(built)).toEqual([]);
+    expect(trackStats().length).toBe(0.5);
+    moveAnimator(built, 'npc/humanoid');
+    expect(boundaryNames(built)).toEqual(
+      ['keyframeReached:End', 'markerReached:Finish']);
+    expect(trackStats()).toMatchObject({ length: 0.5, timePosition: 0.5 });
+    built.animations.update(0.1);
+    expect(boundaryNames(built)).toEqual([]);
+    expect(trackStats().timePosition).toBeCloseTo(0.4);
+    moveAnimator(built, 'storage');
+    moveAnimator(built, 'npc/humanoid');
+    expect(boundaryNames(built)).toEqual([]);
+  });
+
   it('blend bobot 0,5: pose gabungan penuh, coverage 0,5 (tidak dobel)', () => {
     const clip = parseAnimationClip(waveClip)!;
     const blended = blendTrackSamples([

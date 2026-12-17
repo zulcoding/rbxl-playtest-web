@@ -502,6 +502,14 @@ interface AnimationState {
   status: 'loaded' | 'loading' | 'placeholder' | 'failed';
   generation: number;
 }
+/** Niat posisi batas awal sesi Play: awal/ujung klip atau detik
+ * eksplisit di tengah. Disimpan sebagai niat, bukan detik klip
+ * saat Play, supaya swap klip berdurasi beda sebelum eligible
+ * resolve ke posisi klip aktual, bukan posisi basi klip lama. */
+type StartBoundaryIntent =
+  | { kind: 'start' }
+  | { kind: 'end' }
+  | { kind: 'at'; time: number };
 interface TrackState {
   key: string;
   ids: Set<string>;
@@ -529,10 +537,11 @@ interface TrackState {
   lastEligible: boolean | null;
   pendingReverseStart: boolean;
   pendingStartSpeed: number;
-  /** Posisi batas awal sesi Play yang ditunda karena Animator
+  /** Niat batas awal sesi Play yang ditunda karena Animator
    * belum eligible (held di storage); satu entry per sesi,
-   * fire tepat sekali saat eligible. Null = tidak tertunda. */
-  pendingStartBoundary: number | null;
+   * resolve ke klip aktual dan fire tepat sekali saat
+   * eligible. Null = tidak tertunda. */
+  pendingStartBoundary: StartBoundaryIntent | null;
   revision: number;
   ackById: Map<string, number>;
   pendingCommands: string[];
@@ -819,9 +828,10 @@ export class LocalAnimations {
     for (const track of this.tracks.values()) {
       if (track.sourceKind !== 'animation' || track.sourceId !== state.id) continue;
       if (invalidate && track.clip !== state.clip) track.generation++;
-      // Batas awal tertunda dipertahankan melewati swap/load
-      // klip: sesi belum pernah eligible, jadi tetap fire
-      // tepat sekali saat eligible dengan klip saat itu.
+      // Niat batas awal tertunda dipertahankan melewati
+      // swap/load klip: sesi belum pernah eligible, jadi tetap
+      // fire tepat sekali saat eligible, resolve ke posisi
+      // klip aktual (durasi boleh beda dari klip saat Play).
       track.clip = state.clip;
       if (track.clip) {
         // Klip manifest baru termuat: Loop/Priority klip menjadi
@@ -1077,28 +1087,62 @@ export class LocalAnimations {
     }
   }
 
+  /** Tangkap niat batas awal dari posisi mulai terhadap klip
+   * saat Play: 0 = awal, length = ujung (mis. reverse
+   * non-loop), di antaranya detik eksplisit. */
+  private startBoundaryIntent(
+    track: TrackState, time: number,
+  ): StartBoundaryIntent {
+    const length = track.clip?.length ?? 0;
+    if (time <= 0) return { kind: 'start' };
+    if (length > 0 && time >= length) return { kind: 'end' };
+    return { kind: 'at', time };
+  }
+
+  /** Resolve niat ke posisi klip aktual saat fire dan pindahkan
+   * track ke posisi itu: swap durasi beda saat held tidak
+   * meninggalkan posisi/marker basi klip lama. Posisi tengah
+   * eksplisit tetap detik absolut, di-clamp ke klip aktual. */
+  private resolveStartBoundary(
+    track: TrackState, intent: StartBoundaryIntent,
+  ): number {
+    const length = Math.max(track.clip?.length ?? 0, 0);
+    const time = intent.kind === 'start' ? 0
+      : intent.kind === 'end' ? length
+        : clamp(intent.time, 0, length);
+    track.time = time;
+    return time;
+  }
+
   /** Batas awal sesi Play (keyframe/marker di posisi mulai):
    * fire langsung hanya bila Animator eligible; saat held
-   * ditunda sebagai satu entry — Play berulang tidak menumpuk
-   * dan tidak menggeser posisi awal sesi. */
+   * ditunda sebagai satu entry niat — Play berulang tidak
+   * menumpuk dan tidak menggeser posisi awal sesi. */
   private startBoundary(track: TrackState, time: number): void {
     if (this.eligible(track.animatorId)) {
       const pending = track.pendingStartBoundary;
-      track.pendingStartBoundary = null;
-      this.fireAtTime(track, pending ?? time);
+      if (pending === null) {
+        this.fireAtTime(track, time);
+      } else if (track.clip) {
+        track.pendingStartBoundary = null;
+        this.fireAtTime(track, this.resolveStartBoundary(track, pending));
+      }
+      // Klip sedang swap/load: niat tetap tertunda sampai klip
+      // aktual tiba, bukan dibuang atau fire di detik basi.
     } else if (track.pendingStartBoundary === null) {
-      track.pendingStartBoundary = time;
+      track.pendingStartBoundary = this.startBoundaryIntent(track, time);
     }
   }
 
-  /** Fire batas awal tertunda tepat sekali saat eligible. */
+  /** Fire batas awal tertunda tepat sekali saat eligible,
+   * resolve niat terhadap klip aktual saat itu. */
   private flushStartBoundary(track: TrackState): void {
     if (track.pendingStartBoundary === null || !track.clip
       || !track.playing || track.stopping
       || !this.eligible(track.animatorId)) return;
-    const time = track.pendingStartBoundary;
+    const intent = track.pendingStartBoundary;
     track.pendingStartBoundary = null;
-    this.fireAtTime(track, time);
+    this.fireAtTime(track, this.resolveStartBoundary(track, intent));
   }
 
   private play(track: TrackState, fadeTime: number, weight: number, speed: number): void {

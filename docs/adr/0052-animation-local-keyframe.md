@@ -73,9 +73,14 @@ melanggar aturan lokal-saja.
    Track hanya maju/berpose bila Animator descendant Workspace
    atau karakter lokal; di storage niat Playing ditahan.
    Keyframe/marker batas awal sesi Play tidak fire saat held:
-   ditunda sebagai satu entry per sesi (Play berulang tidak
-   menumpuk, termasuk klip yang selesai load atau di-swap
-   sebelum eligible, dan reverse start di ujung klip), fire
+   ditunda sebagai satu entry niat per sesi — awal klip, ujung
+   klip (reverse start), atau detik eksplisit di tengah —
+   bukan detik klip saat Play (Play berulang tidak menumpuk,
+   termasuk klip yang selesai load atau di-swap sebelum
+   eligible). Saat fire, niat resolve ke posisi klip aktual
+   dan posisi track dipindah ke sana, jadi swap ke klip
+   berdurasi beda saat held tidak fire marker basi di detik
+   klip lama dan reverse mulai dari ujung klip baru. Fire
    tepat sekali saat Animator eligible (reparent ancestor satu
    entry pun, load selesai sesudah masuk, atau tick advance
    pertama), dan dibatalkan Stop/Seek/sesi Play baru. Cap 256
@@ -109,14 +114,16 @@ melanggar aturan lokal-saja.
 
 ## Bukti
 
-- `test/animation-local.test.ts`: 17 tes (parser/easing/sampling/
+- `test/animation-local.test.ts`: 18 tes (parser/easing/sampling/
   blend/mapping, fixture accounting + cache, manifest
   cloud/traversal/ekstensi ditolak, dirty
   Play/loop/marker/keyframe/seek/reverse/stop-fade/ended, capture
   advance deterministik, lifecycle reparent/destroy, batas awal
   held ditunda satu entry dan fire sekali saat reparent masuk
   (termasuk load selesai saat held, reverse start, seek batal,
-  swap klip sebelum eligible), Studio
+  swap klip sebelum eligible, reverse held swap durasi beda
+  dua arah resolve ujung aktual tepat sekali tanpa marker
+  basi), Studio
   create, save-back Rojo+Lune round-trip, end-to-end Luau
   Animation/Animator/Track/KS runtime -> WorldBridge -> pose rig
   R6+R15 + event marker).
@@ -129,7 +136,7 @@ melanggar aturan lokal-saja.
   priority/loop/speed, tanpa script error), benchmark
   SwiftShader median 1,3 FPS / 37 draw calls (bukan GPU asli),
   screenshot overview + no-local diperiksa visual.
-- Full suite 46 file / 939 tes PASS; `npm run build` PASS.
+- Full suite 46 file / 940 tes PASS; `npm run build` PASS.
 
 ## Batasan
 
