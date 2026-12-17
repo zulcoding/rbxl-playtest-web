@@ -64,7 +64,12 @@ properti advanced.
    di wrapper, klik label non-interaktif tembus ke editor;
    MultiLine mengganti hanya editor, wrapper/anak tetap,
    fokus+nilai+seleksi diteruskan tanpa Focused/FocusLost
-   baru), placeholder + warna, readOnly
+   baru; nilai sesudah swap dipilih sekali sebelum
+   refocus — authored segar yang berlaku menggugurkan
+   draft lokal + seleksinya termasuk reset ke teks
+   identik dengan authored lama, sedangkan authored
+   superseded/ack basi tidak menggugurkan draft),
+   placeholder + warna, readOnly
    dari `TextEditable`, `ClearTextOnFocus`, Enter
    (single-line) = blur `enterPressed=true`, Escape = blur,
    kursor/seleksi 1-based. Snapshot tidak menimpa ketikan
@@ -137,7 +142,7 @@ properti advanced.
 
 ## Bukti
 
-- `test/gui-advanced.test.ts`: 25 tes (default/enum Lune,
+- `test/gui-advanced.test.ts`: 26 tes (default/enum Lune,
   computed AbsoluteContent/Canvas/Window + TextBounds/Fits
   read-only, grid fit + wraps/Stretch/tie-break, TextBox
   dispatch sekali + editable + kursor, pointer/scroll
@@ -237,6 +242,20 @@ properti advanced.
   gui-advanced 10/10 assertion (wrapper div + input),
   full suite 48 file / 980 tes PASS. Gate merge >=90
   belum terpenuhi sampai review ulang Dot.
+- Review Dot PR #84 loop2 89/100 (1 P2): swap MultiLine
+  bersamaan reset authored ke teks identik menghidupkan
+  lagi draft lokal (kesamaan nilai dibaca "tidak
+  berubah" di dua tempat). Nilai sesudah swap kini
+  dipilih sekali sebelum refocus: authored segar yang
+  berlaku menggugurkan draft + seleksi, authored
+  superseded/tanpa authored segar mempertahankan draft,
+  snapshot identik diulang tanpa refocus/event baru.
+  Tes kombinasi native Luau (handler ack reset identik
+  + MultiLine -> snapshot -> DomHud, kontrol negatif
+  swap tanpa authored segar + superseded) — total 26
+  tes slice17, full suite 48 file / 981 tes PASS,
+  `npm run build` PASS. Gate merge >=90 belum terpenuhi
+  sampai review ulang Dot.
 
 ## Batasan
 

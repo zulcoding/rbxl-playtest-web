@@ -1370,12 +1370,14 @@ export class DomHud {
       state.enterBlur = false;
       if (state.preserveFocus) {
         // Pengganti MultiLine: bukan fokus baru, jangan
-        // ClearTextOnFocus / Focused ulang.
+        // ClearTextOnFocus / Focused ulang. Nilai sudah
+        // dipilih sekali sebelum refocus (styleObject):
+        // preservedValue = draft lokal, atau teks authored
+        // segar bila draft digugurkan reset script — termasuk
+        // reset ke nilai identik (Dot PR84 loop2). Di sini
+        // tidak menilai ulang dari kesamaan teks.
         state.preserveFocus = false;
-        if (str(currentNode().props.Text) ===
-            state.preservedOldText) {
-          input.value = state.preservedValue;
-        }
+        input.value = state.preservedValue;
         const [selStart, selEnd, selDir] = state.preservedSelection;
         if (typeof selStart === 'number' &&
             typeof selEnd === 'number' &&
@@ -2437,6 +2439,26 @@ export class DomHud {
               textSeq >= state.reportedTextCount)) {
           state.appliedTextAuthoredSeq = authoredSeq;
         }
+        // Swap MultiLine yang menunggu refocus: pilih nilai
+        // SEKALI di sini, sebelum refocus (Dot PR84 loop2).
+        // Authored segar yang berlaku menggugurkan draft
+        // lokal + seleksinya, termasuk reset script ke teks
+        // yang identik dengan authored lama — kesamaan nilai
+        // bukan bukti "tidak berubah", seq authored yang
+        // bicara. Authored superseded/ack basi tidak
+        // menggugurkan: ketikan lokal lebih baru menang.
+        // Snapshot legacy tanpa seq authored: perubahan teks
+        // dari sebelum swap tetap dianggap authored menang.
+        if (state.preservePending || state.preserveFocus) {
+          if (authoredApplicable ||
+              (authoredSeq === null &&
+                text !== state.preservedOldText)) {
+            state.preservedValue = text;
+            state.preservedSelection = [null, null, null];
+          }
+          state.preservedOldText = text;
+          state.lastReportedText = state.preservedValue;
+        }
         input.placeholder = str(props.PlaceholderText);
         input.readOnly = !bool(props.TextEditable, true);
         el.dataset.placeholderColor =
@@ -2460,9 +2482,9 @@ export class DomHud {
               node.id, 'focusLost', state.preservedValue,
               str(props.FocusAction) === 'releaseSubmitted', -1, -1);
           } else {
-            if (text === state.preservedOldText) {
-              input.value = state.preservedValue;
-            }
+            // Nilai pilihan tunggal di atas; onFocus hanya
+            // menerapkan preservedValue yang sama.
+            input.value = state.preservedValue;
             input.focus();
             if (state.focused) state.focusSeq = focusSeq;
           }

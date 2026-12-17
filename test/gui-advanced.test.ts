@@ -1621,4 +1621,127 @@ describe('slice17 regresi Dot PR84 (3 P2)', () => {
     expect(events.at(-1)?.[1]).toBe('text');
     expect(events.at(-1)?.[2]).toBe('rizky\nbaru');
   });
+
+  it('MultiLine + reset authored identik (Luau native): draft gugur', async () => {
+    // Kombinasi native Luau -> snapshot -> DomHud: handler ack
+    // mereset Text ke nilai authored lama yang IDENTIK dan
+    // membalik MultiLine pada turn yang sama (Dot PR84 loop2).
+    // Kesamaan nilai tidak boleh dibaca "tidak berubah":
+    // seq authored segar menggugurkan draft lokal sebelum
+    // refocus, tanpa Focused/FocusLost tambahan.
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "Gui"
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local box = Instance.new("TextBox")
+      box.Name = "Box"
+      box.Text = "awal"
+      box.ClearTextOnFocus = false
+      box.Parent = gui
+      box:GetPropertyChangedSignal("Text"):Connect(function()
+        if box.Text == "rizky" then
+          box.Text = "awal"
+          box.MultiLine = true
+        end
+      end)
+    `, 'gui-advanced');
+    const container = installFakeDom();
+    const events: unknown[][] = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+      onTextBox: (...args) => events.push(args),
+    });
+    let snapshot = await ctx.client.guiSnapshot();
+    const boxId = findNode(snapshot.screen, 'Box')!.id;
+    hud.update(snapshot, { width: 960, height: 640 });
+    let editor = hud.textEditorFor(boxId) as unknown as FakeElement;
+    expect(editor.tagName).toBe('input');
+    expect(editor.value).toBe('awal');
+    editor.focus(); // laporan host 1: focused
+    editor.value = 'rizky';
+    editor.selectionStart = 1;
+    editor.selectionEnd = 4;
+    editor.selectionDirection = 'forward';
+    editor.dispatch('input'); // laporan host 2: text draft
+    const eventsBefore = events.length;
+    // Ack ke Luau memicu reset identik + MultiLine bersamaan.
+    expect(await ctx.client.fireGuiTextBox(
+      boxId, 'focused', 'awal', false, 5, -1)).toBe(true);
+    expect(await ctx.client.fireGuiTextBox(
+      boxId, 'text', 'rizky', false, 5, -1)).toBe(true);
+    snapshot = await ctx.client.guiSnapshot();
+    const reset = findNode(snapshot.screen, 'Box')!;
+    expect(reset.props.Text).toBe('awal'); // identik nilai lama
+    expect(reset.props.MultiLine).toBe(true);
+    hud.update(snapshot, { width: 960, height: 640 });
+    editor = hud.textEditorFor(boxId) as unknown as FakeElement;
+    expect(editor.tagName).toBe('textarea');
+    // Reset authored segar menang atas draft lokal; seleksi
+    // draft ikut gugur, fokus diteruskan tanpa event baru.
+    expect(editor.value).toBe('awal');
+    expect([editor.selectionStart, editor.selectionEnd])
+      .not.toEqual([1, 4]);
+    expect(events.length).toBe(eventsBefore);
+    // Snapshot identik diulang: tidak refocus/report ulang,
+    // nilai reset tidak ditimpa draft yang sudah gugur.
+    const sameEditor = editor;
+    hud.update(snapshot, { width: 960, height: 640 });
+    expect(hud.textEditorFor(boxId)).toBe(
+      sameEditor as unknown as HTMLElement);
+    expect(editor.value).toBe('awal');
+    expect(events.length).toBe(eventsBefore);
+    // Tanpa authored segar, swap MultiLine berikutnya tetap
+    // mempertahankan draft lokal + seleksi (kontrol negatif).
+    editor.value = 'lagi';
+    editor.selectionStart = 1;
+    editor.selectionEnd = 3;
+    editor.selectionDirection = 'forward';
+    editor.dispatch('input');
+    const eventsBeforeSwap = events.length;
+    await ctx.client.run(`
+      game:GetService("Players").LocalPlayer.PlayerGui.Gui.Box.MultiLine = false
+    `, 'gui-advanced');
+    snapshot = await ctx.client.guiSnapshot();
+    expect(findNode(snapshot.screen, 'Box')!.props.Text)
+      .toBe('awal');
+    hud.update(snapshot, { width: 960, height: 640 });
+    editor = hud.textEditorFor(boxId) as unknown as FakeElement;
+    expect(editor.tagName).toBe('input');
+    expect(editor.value).toBe('lagi');
+    expect([editor.selectionStart, editor.selectionEnd])
+      .toEqual([1, 3]);
+    expect(events.length).toBe(eventsBeforeSwap);
+
+    // Authored yang sudah dilewati ketikan lebih baru
+    // (superseded: AtAck < laporan host) tidak menggugurkan
+    // draft, walau nilainya identik dengan authored lama.
+    const hud2 = new DomHud(
+      installFakeDom() as unknown as HTMLElement, {
+        onButtonClick: () => {},
+        onTextBox: (...args) => events.push(args),
+      });
+    hud2.update(screen([boxNode({
+      TextSeq: 0, TextAuthoredSeq: 1, TextAuthoredAtAck: 0,
+    })]), { width: 960, height: 640 });
+    let editor2 = hud2.textEditorFor('box') as unknown as FakeElement;
+    editor2.focus(); // laporan 1
+    editor2.value = 'draft';
+    editor2.selectionStart = 1;
+    editor2.selectionEnd = 4;
+    editor2.selectionDirection = 'forward';
+    editor2.dispatch('input'); // laporan 2, sesudah authored
+    const eventsBeforeSuperseded = events.length;
+    hud2.update(screen([boxNode({
+      MultiLine: true,
+      TextSeq: 1, TextAuthoredSeq: 2, TextAuthoredAtAck: 1,
+    })]), { width: 960, height: 640 });
+    editor2 = hud2.textEditorFor('box') as unknown as FakeElement;
+    expect(editor2.tagName).toBe('textarea');
+    expect(editor2.value).toBe('draft');
+    expect([editor2.selectionStart, editor2.selectionEnd])
+      .toEqual([1, 4]);
+    expect(events.length).toBe(eventsBeforeSuperseded);
+  });
 });
