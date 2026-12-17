@@ -76,6 +76,9 @@ local CLASS_PARENT = {
 	Terrain = "BasePart",
 	Model = "Instance",
 	Workspace = "Model",
+	-- GUI advanced (ADR-0054): WorldModel = wadah scene
+	-- ViewportFrame; IsA Model seperti Roblox.
+	WorldModel = "Model",
 	Folder = "Instance",
 	Configuration = "Instance",
 	Tool = "Instance",
@@ -230,7 +233,8 @@ for _, name in {
 	"Color3Value", "Vector3Value", "CFrameValue", "BrickColorValue",
 	"ScreenGui", "BillboardGui", "SurfaceGui", "Frame", "TextLabel",
 	"TextButton", "TextBox", "ImageLabel", "ImageButton",
-	"ScrollingFrame", "ViewportFrame", "UICorner", "UIStroke",
+	"ScrollingFrame", "ViewportFrame", "WorldModel",
+	"UICorner", "UIStroke",
 	"UIPadding", "UIListLayout", "UIGridLayout", "UIAspectRatioConstraint",
 	"UISizeConstraint", "UITextSizeConstraint", "Sound", "SoundGroup",
 	"Animation", "Animator", "AnimationController", "KeyframeSequence",
@@ -351,6 +355,15 @@ local ENUM_SUBSET = {
 	FrameStyle = { Custom = 0, ChatBlue = 1, RobloxSquare = 2,
 		RobloxRound = 3, ChatGreen = 4, ChatRed = 5, DropShadow = 6 },
 	StartCorner = { TopLeft = 0, TopRight = 1, BottomLeft = 2, BottomRight = 3 },
+	-- Enum GUI advanced (ADR-0054; nilai terverifikasi Lune).
+	ScrollingDirection = { X = 1, Y = 2, XY = 4 },
+	ElasticBehavior = { WhenScrollable = 0, Always = 1, Never = 2 },
+	ScrollBarInset = { None = 0, ScrollBar = 1, Always = 2 },
+	VerticalScrollBarPosition = { Right = 0, Left = 1 },
+	ItemLineAlignment = { Automatic = 0, Start = 1, Center = 2,
+		End = 3, Stretch = 4 },
+	LineJoinMode = { Round = 0, Bevel = 1, Miter = 2 },
+	ResamplerMode = { Default = 0, Pixelated = 1 },
 	ProximityPromptExclusivity = { OnePerButton = 0, OneGlobally = 1, AlwaysShow = 2 },
 	ProximityPromptStyle = { Default = 0, Custom = 1 },
 	-- Enum efek (ADR-0049; nilai terverifikasi Lune Instance.new).
@@ -1242,6 +1255,10 @@ local PROPERTY_SCHEMA = {
 		ClearTextOnFocus = P("boolean", true),
 		MultiLine = P("boolean", false),
 		TextEditable = P("boolean", true),
+		-- Posisi kursor/seleksi host DOM (ADR-0054); -1 = tidak
+		-- fokus/tidak ada seleksi, seperti Roblox.
+		CursorPosition = P("number", -1),
+		SelectionStart = P("number", -1),
 	},
 	ImageLabel = {
 		Image = P("string", ""),
@@ -1249,15 +1266,29 @@ local PROPERTY_SCHEMA = {
 		ImageTransparency = P("number", 0),
 		ScaleType = P("Enum", TV("Enum", { enum = "ScaleType", name = "Stretch" })),
 		SliceScale = P("number", 1),
+		SliceCenter = P("Rect", TV("Rect",
+			{ min = { 0, 0 }, max = { 0, 0 } })),
 		TileSize = P("UDim2", TV("UDim2", { 1, 0, 1, 0 })),
+		ImageRectOffset = P("Vector2", TV("Vector2", { 0, 0 })),
+		ImageRectSize = P("Vector2", TV("Vector2", { 0, 0 })),
+		ResampleMode = P("Enum", TV("Enum",
+			{ enum = "ResamplerMode", name = "Default" })),
 	},
 	ImageButton = {
 		Image = P("string", ""),
+		HoverImage = P("string", ""),
+		PressedImage = P("string", ""),
 		ImageColor3 = P("Color3", TV("Color3", { 1, 1, 1 })),
 		ImageTransparency = P("number", 0),
 		ScaleType = P("Enum", TV("Enum", { enum = "ScaleType", name = "Stretch" })),
 		SliceScale = P("number", 1),
+		SliceCenter = P("Rect", TV("Rect",
+			{ min = { 0, 0 }, max = { 0, 0 } })),
 		TileSize = P("UDim2", TV("UDim2", { 1, 0, 1, 0 })),
+		ImageRectOffset = P("Vector2", TV("Vector2", { 0, 0 })),
+		ImageRectSize = P("Vector2", TV("Vector2", { 0, 0 })),
+		ResampleMode = P("Enum", TV("Enum",
+			{ enum = "ResamplerMode", name = "Default" })),
 		AutoButtonColor = P("boolean", true),
 	},
 	LayerCollector = {
@@ -1300,6 +1331,9 @@ local PROPERTY_SCHEMA = {
 		Thickness = P("number", 1),
 		Transparency = P("number", 0),
 		ApplyStrokeMode = P("Enum", TV("Enum", { enum = "ApplyStrokeMode", name = "Contextual" })),
+		LineJoinMode = P("Enum", TV("Enum",
+			{ enum = "LineJoinMode", name = "Round" })),
+		ZIndex = P("number", 1),
 	},
 	UIPadding = {
 		PaddingTop = P("UDim", TV("UDim", { 0, 0 })),
@@ -1314,6 +1348,8 @@ local PROPERTY_SCHEMA = {
 		Wraps = P("boolean", false),
 		Padding = P("UDim", TV("UDim", { 0, 0 })),
 		SortOrder = P("Enum", TV("Enum", { enum = "SortOrder", name = "Name" })),
+		ItemLineAlignment = P("Enum", TV("Enum",
+			{ enum = "ItemLineAlignment", name = "Automatic" })),
 	},
 	UIGridLayout = {
 		CellSize = P("UDim2", TV("UDim2", { 0, 100, 0, 100 })),
@@ -1785,7 +1821,40 @@ local PROPERTY_SCHEMA = {
 		ScrollingEnabled = P("boolean", true),
 		AutomaticCanvasSize = P("Enum",
 			TV("Enum", { enum = "AutomaticSize", name = "None" })),
+		-- Scrolling advanced (ADR-0054; default Lune).
+		ScrollingDirection = P("Enum", TV("Enum",
+			{ enum = "ScrollingDirection", name = "XY" })),
+		ElasticBehavior = P("Enum", TV("Enum",
+			{ enum = "ElasticBehavior", name = "WhenScrollable" })),
+		ScrollBarImageColor3 = P("Color3", TV("Color3", { 1, 1, 1 })),
+		ScrollBarImageTransparency = P("number", 0),
+		TopImage = P("string",
+			"rbxasset://textures/ui/Scroll/scroll-top.png"),
+		MidImage = P("string",
+			"rbxasset://textures/ui/Scroll/scroll-middle.png"),
+		BottomImage = P("string",
+			"rbxasset://textures/ui/Scroll/scroll-bottom.png"),
+		VerticalScrollBarPosition = P("Enum", TV("Enum",
+			{ enum = "VerticalScrollBarPosition", name = "Right" })),
+		VerticalScrollBarInset = P("Enum", TV("Enum",
+			{ enum = "ScrollBarInset", name = "None" })),
+		HorizontalScrollBarInset = P("Enum", TV("Enum",
+			{ enum = "ScrollBarInset", name = "None" })),
 	},
+	-- ViewportFrame (ADR-0054; default Lune Instance.new,
+	-- ImageTransparency=0). CurrentCamera = Ref Camera anak;
+	-- scene WorldModel/Model/BasePart dirender host DOM canvas.
+	ViewportFrame = {
+		CurrentCamera = P("Ref", nil),
+		Ambient = P("Color3",
+			TV("Color3", { 0.78431374, 0.78431374, 0.78431374 })),
+		LightColor = P("Color3",
+			TV("Color3", { 0.54901963, 0.54901963, 0.54901963 })),
+		LightDirection = P("Vector3", TV("Vector3", { -1, -1, -1 })),
+		ImageColor3 = P("Color3", TV("Color3", { 1, 1, 1 })),
+		ImageTransparency = P("number", 0),
+	},
+	WorldModel = {},
 	UserInputService = {
 		-- T11: props statis desktop; sinyal InputBegan/Ended/
 		-- Changed di-fire host lewat dispatch fireUserInput.
@@ -1944,6 +2013,8 @@ local EVENT_NAMES = {
 	KeyframeReached = true, AnimationPlayed = true,
 	AnimationStopped = true,
 	MouseEnter = true, MouseLeave = true, MouseMoved = true,
+	-- TextBox editable (ADR-0054).
+	Focused = true, FocusLost = true,
 }
 local EVENT_CLASS = {
 	Died = "Humanoid", CharacterAdded = "Player",
@@ -1972,6 +2043,9 @@ local function eventAllowed(record, key)
 	if key == "MouseEnter" or key == "MouseLeave"
 		or key == "MouseMoved" then
 		return isAClass(record.className, "GuiObject")
+	end
+	if key == "Focused" or key == "FocusLost" then
+		return record.className == "TextBox"
 	end
 	if key == "Loaded" then
 		return record.className == "Sound"
@@ -2305,13 +2379,39 @@ local GUI_CLASSES = {
 local function isGuiClass(className)
 	return GUI_CLASSES[className] == true
 end
+-- Scene ViewportFrame (ADR-0054): mutasi part/camera di dalam
+-- viewport adalah dirty GUI (snapshot canvas host), bukan
+-- dirty dunia Workspace.
+local function inViewportFrame(record)
+	local cursor = record.parent
+	local guard = 0
+	while cursor ~= nil and guard < 64 do
+		guard += 1
+		if cursor.className == "ViewportFrame" then return true end
+		cursor = cursor.parent
+	end
+	-- CurrentCamera authored di luar subtree viewport tetap
+	-- menggerakkan scene: mutasinya dirty GUI.
+	if record.className == "Camera" then
+		for _, candidate in recordsById do
+			if candidate.className == "ViewportFrame"
+				and not candidate.destroyed
+				and candidate.properties.CurrentCamera
+					== record.proxy then
+				return true
+			end
+		end
+	end
+	return false
+end
 local function markDirty(record, key)
 	if suppressDirty > 0 then return end
 	-- GUI (T09): semua tulis property + ancestry/destroy masuk dirty
 	-- supaya host me-refresh snapshot DOM; world part tetap terfilter
 	-- DIRTY_KEYS supaya mutasi visual non-bridge tidak membanjiri.
 	if isGuiClass(record.className)
-		or record.className == "ProximityPrompt" then
+		or record.className == "ProximityPrompt"
+		or inViewportFrame(record) then
 		-- lolos: GUI + prompt (T10) semua tulis masuk dirty supaya
 		-- host me-refresh snapshot DOM/prompt (Enabled/teks/hold).
 	elseif isAClass(record.className, "BasePart")
@@ -2494,6 +2594,14 @@ local function assertRecord(value, api)
 end
 
 local function setPropertyValue(record, key, value)
+	-- Tulis ack host (scroll/ketikan pengguna) ditandai
+	-- _hostWriteKey dan dikonsumsi di pintu masuk, SEBELUM
+	-- sinyal Changed fire: handler script yang me-reset
+	-- CanvasPosition/Text di dalam sinyal ack adalah tulis
+	-- authored baru, bukan bagian ack (Dot PR84).
+	local hostWrite = record._hostWriteKey == key
+	if hostWrite then record._hostWriteKey = nil end
+	record._computedOldValue = getPropertyValue(record, key)
 	if record.destroyed then
 		error(`{record.className}.{key}: instance is destroyed`, 3)
 	end
@@ -2597,6 +2705,25 @@ local function setPropertyValue(record, key, value)
 		and (key == "MaxForce" or key == "MotorMaxAcceleration") then
 		value = 1e12
 	end
+	-- Seq authored script terpisah dari seq ack pengguna
+	-- (Dot PR84): naik pada setiap tulis script TextBox.Text /
+	-- ScrollingFrame.CanvasPosition, termasuk tulis nilai
+	-- sama (reset eksplisit), beserta posisi ack terakhir
+	-- saat tulis itu terjadi. Host memakai pasangan ini untuk
+	-- membedakan reset same-turn sesudah ack dari ack basi /
+	-- authored yang sudah dilewati laporan pengguna lebih baru.
+	if suppressDirty == 0 and not hostWrite then
+		if record.className == "TextBox" and key == "Text" then
+			record._textAuthoredSeq =
+				(record._textAuthoredSeq or 0) + 1
+			record._textAuthoredAtAck = record._textSeq or 0
+		elseif record.className == "ScrollingFrame"
+			and key == "CanvasPosition" then
+			record._canvasAuthoredSeq =
+				(record._canvasAuthoredSeq or 0) + 1
+			record._canvasAuthoredAtAck = record._scrollSeq or 0
+		end
+	end
 	local old = getPropertyValue(record, key)
 	-- Alias BodyColors (Dot PR75 P2 loop2): nilai kanonis
 	-- pasangan dihitung sebelum cek same-value. Tulis alias
@@ -2617,7 +2744,93 @@ local function setPropertyValue(record, key, value)
 	end
 	if old == value and not aliasChanged then
 		-- TimePosition sama = seek eksplisit ke posisi itu.
-		if record.className == "Sound" and key == "TimePosition"
+		do
+		-- Notifikasi properti terhitung GUI (ADR-0054): sinyal
+		-- AbsoluteContent/Canvas/Window/TextBounds/TextFits
+		-- fire untuk record + ancestor + descendant terkait
+		-- saat input layout/teks berubah.
+		local computedKeys = {
+			Text = true, TextSize = true, LineHeight = true,
+			Size = true, Position = true, AnchorPoint = true,
+			Visible = true, LayoutOrder = true,
+			AutomaticSize = true, AutomaticCanvasSize = true,
+			CanvasSize = true, CanvasPosition = true,
+			FillDirection = true, Wraps = true, SortOrder = true,
+			ItemLineAlignment = true, CellSize = true,
+			CellPadding = true, FillDirectionMaxCells = true,
+			Padding = true, PaddingLeft = true, PaddingRight = true,
+			PaddingTop = true, PaddingBottom = true,
+			ScrollingDirection = true, ScrollingEnabled = true,
+			ScrollBarThickness = true,
+			VerticalScrollBarInset = true,
+			HorizontalScrollBarInset = true,
+			MinSize = true, MaxSize = true,
+			AspectRatio = true, DominantAxis = true,
+			MinTextSize = true, MaxTextSize = true,
+		}
+		if computedKeys[key] and record._computedOldValue ~= value
+			and (isGuiClass(record.className)
+				or (record.parent ~= nil
+					and isGuiClass(record.parent.className))) then
+			local notified = {}
+			local function fireComputed(node)
+				if notified[node] then return end
+				notified[node] = true
+				for _, name in {
+					"AbsoluteContentSize", "AbsoluteCanvasSize",
+					"AbsoluteWindowSize", "TextBounds", "TextFits",
+				} do
+					local signal = node.propSignals[name]
+					if signal ~= nil then
+						-- TextBounds estimasi sama (panjang/
+						-- baris sama) bukan perubahan.
+						local skip = false
+						if node == record and key == "Text"
+							and (name == "TextBounds"
+								or name == "TextFits")
+							and type(record._computedOldValue) == "string"
+							and type(value) == "string" then
+							local function shape(text)
+								local lines, longest = 1, 0
+								for line in string.gmatch(
+									text .. "\n", "(.-)\n") do
+									local count = 0
+									for i = 1, #line do
+										local byte = string.byte(line, i)
+										if byte < 128 or byte >= 192 then
+											count += 1
+										end
+									end
+									longest = math.max(longest, count)
+									lines += 1
+								end
+								return longest, lines - 1
+							end
+							local ow, oh = shape(record._computedOldValue)
+							local nw, nh = shape(value)
+							skip = ow == nw and oh == nh
+						end
+						if not skip then signal:Fire() end
+					end
+				end
+			end
+			fireComputed(record)
+			local cursor = record.parent
+			local guard = 0
+			while cursor ~= nil and guard < 64 do
+				guard += 1
+				fireComputed(cursor)
+				for _, sibling in cursor.children do
+					if sibling ~= record then fireComputed(sibling) end
+				end
+				cursor = cursor.parent
+			end
+			for _, descendant in descendantsOf(record) do
+				fireComputed(descendant)
+			end
+		end
+	end
+	if record.className == "Sound" and key == "TimePosition"
 			and suppressDirty == 0 and not record._soundMethod then
 			record._soundOps = record._soundOps or {}
 			table.insert(record._soundOps, "Seek:" .. tostring(value))
@@ -2661,6 +2874,15 @@ local function setPropertyValue(record, key, value)
 			table.insert(record._animOps, "Seek:" .. tostring(value))
 			markDirty(record, "TimePosition")
 		end
+		-- Reset authored nilai sama (Dot PR84): seq authored
+		-- sudah naik di atas; dirty wajib supaya snapshot
+		-- membawa seq baru itu ke host DOM.
+		if suppressDirty == 0 and not hostWrite
+			and ((record.className == "TextBox" and key == "Text")
+				or (record.className == "ScrollingFrame"
+					and key == "CanvasPosition")) then
+			markDirty(record, key)
+		end
 		return
 	end
 	-- Position menulis CFrame.Position, rotasi dipertahankan;
@@ -2697,6 +2919,7 @@ local function setPropertyValue(record, key, value)
 	-- berjalan sesudah callback dan merebut ekor `changed`
 	-- (renderer akan menerapkan representasi penulis luar
 	-- atas nilai akhir callback).
+	record._computedOldValue = record.properties[key]
 	record.properties[key] = value
 	if aliasKey ~= nil and aliasChanged then
 		record.properties[aliasKey] = aliasValue
@@ -2723,6 +2946,92 @@ local function setPropertyValue(record, key, value)
 		for _, descendant in descendantsOf(record) do
 			if isGuiClass(descendant.className) then
 				fireAbsolute(descendant)
+			end
+		end
+	end
+	do
+		-- Notifikasi properti terhitung GUI (ADR-0054): sinyal
+		-- AbsoluteContent/Canvas/Window/TextBounds/TextFits
+		-- fire untuk record + ancestor + descendant terkait
+		-- saat input layout/teks berubah.
+		local computedKeys = {
+			Text = true, TextSize = true, LineHeight = true,
+			Size = true, Position = true, AnchorPoint = true,
+			Visible = true, LayoutOrder = true,
+			AutomaticSize = true, AutomaticCanvasSize = true,
+			CanvasSize = true, CanvasPosition = true,
+			FillDirection = true, Wraps = true, SortOrder = true,
+			ItemLineAlignment = true, CellSize = true,
+			CellPadding = true, FillDirectionMaxCells = true,
+			Padding = true, PaddingLeft = true, PaddingRight = true,
+			PaddingTop = true, PaddingBottom = true,
+			ScrollingDirection = true, ScrollingEnabled = true,
+			ScrollBarThickness = true,
+			VerticalScrollBarInset = true,
+			HorizontalScrollBarInset = true,
+			MinSize = true, MaxSize = true,
+			AspectRatio = true, DominantAxis = true,
+			MinTextSize = true, MaxTextSize = true,
+		}
+		if computedKeys[key] and record._computedOldValue ~= value
+			and (isGuiClass(record.className)
+				or (record.parent ~= nil
+					and isGuiClass(record.parent.className))) then
+			local notified = {}
+			local function fireComputed(node)
+				if notified[node] then return end
+				notified[node] = true
+				for _, name in {
+					"AbsoluteContentSize", "AbsoluteCanvasSize",
+					"AbsoluteWindowSize", "TextBounds", "TextFits",
+				} do
+					local signal = node.propSignals[name]
+					if signal ~= nil then
+						-- TextBounds estimasi sama (panjang/
+						-- baris sama) bukan perubahan.
+						local skip = false
+						if node == record and key == "Text"
+							and (name == "TextBounds"
+								or name == "TextFits")
+							and type(record._computedOldValue) == "string"
+							and type(value) == "string" then
+							local function shape(text)
+								local lines, longest = 1, 0
+								for line in string.gmatch(
+									text .. "\n", "(.-)\n") do
+									local count = 0
+									for i = 1, #line do
+										local byte = string.byte(line, i)
+										if byte < 128 or byte >= 192 then
+											count += 1
+										end
+									end
+									longest = math.max(longest, count)
+									lines += 1
+								end
+								return longest, lines - 1
+							end
+							local ow, oh = shape(record._computedOldValue)
+							local nw, nh = shape(value)
+							skip = ow == nw and oh == nh
+						end
+						if not skip then signal:Fire() end
+					end
+				end
+			end
+			fireComputed(record)
+			local cursor = record.parent
+			local guard = 0
+			while cursor ~= nil and guard < 64 do
+				guard += 1
+				fireComputed(cursor)
+				for _, sibling in cursor.children do
+					if sibling ~= record then fireComputed(sibling) end
+				end
+				cursor = cursor.parent
+			end
+			for _, descendant in descendantsOf(record) do
+				fireComputed(descendant)
 			end
 		end
 	end
@@ -2883,6 +3192,55 @@ setParent = function(record, newParent)
 		)
 	end
 	firePropertyChanged(record, "Parent", newParent and newParent.proxy or nil)
+	-- Keluar dari ViewportFrame: viewport lama wajib invalidasi
+	-- walau ancestry baru bukan GUI (dirty record saja tidak
+	-- cukup, host me-refresh snapshot dari entry gui).
+	if oldParent ~= nil then
+		local cursor = oldParent
+		local guard = 0
+		while cursor ~= nil and guard < 64 do
+			guard += 1
+			if cursor.className == "ViewportFrame" then
+				markDirty(cursor, "ViewportScene")
+				break
+			end
+			cursor = cursor.parent
+		end
+	end
+	do
+		local notifiedComputed = {}
+		local function fireComputedAncestors(start)
+			local cursor = start
+			local guard = 0
+			while cursor ~= nil and guard < 64 do
+				guard += 1
+				if not notifiedComputed[cursor] then
+					notifiedComputed[cursor] = true
+					for _, name in {
+						"AbsoluteContentSize", "AbsoluteCanvasSize",
+						"AbsoluteWindowSize", "TextBounds", "TextFits",
+					} do
+						local signal = cursor.propSignals[name]
+						if signal ~= nil then signal:Fire() end
+					end
+				end
+				cursor = cursor.parent
+			end
+		end
+		fireComputedAncestors(oldParent)
+		fireComputedAncestors(newParent)
+		fireComputedAncestors(record)
+		if newParent ~= nil then
+			for _, sibling in newParent.children do
+				fireComputedAncestors(sibling)
+			end
+		end
+		if oldParent ~= nil then
+			for _, sibling in oldParent.children do
+				fireComputedAncestors(sibling)
+			end
+		end
+	end
 	-- Ancestry berubah: part keturunan ikut dirty supaya host
 	-- menambah/mencabut collider saat ancestor pindah masuk/keluar
 	-- Workspace (Dot PR#8 B2), bukan hanya record yang di-reparent.
@@ -3004,6 +3362,18 @@ destroyRecord = function(record, replicaRemoved)
 			table.remove(moveState.queue, i)
 		end
 	end
+	if parent ~= nil then
+		local cursor = parent
+		local guard = 0
+		while cursor ~= nil and guard < 64 do
+			guard += 1
+			if cursor.className == "ViewportFrame" then
+				markDirty(cursor, "ViewportScene")
+				break
+			end
+			cursor = cursor.parent
+		end
+	end
 	record.destroyed = true
 	record.replicaRemoved = replicaRemoved
 	replicationState.mark(record, "destroy")
@@ -3059,7 +3429,7 @@ local makeProxy -- forward
 
 local function finishClone(record, idMap)
 	local copy = idMap[record]
-	makeProxy(copy)
+	if copy.proxy == nil then makeProxy(copy) end
 	recordsById[copy.id] = copy
 	registerLiveRecord(copy)
 	liveCount += 1
@@ -3106,6 +3476,12 @@ local function cloneSubtreeWithMap(record)
 		end
 	end
 	build(record)
+	-- Proxy semua salinan dulu: Ref ke descendant (mis.
+	-- ViewportFrame.CurrentCamera) di-remap saat property
+	-- disalin, sebelum finishClone descendant itu berjalan.
+	for _, copy in idMap do
+		if copy.proxy == nil then makeProxy(copy) end
+	end
 	-- Pass 2: proxy + property + tag + hierarki. Listener lama tidak
 	-- ikut: semua sinyal salinan baru/kosong, Parent clone = nil.
 	return finishClone(record, idMap), idMap
@@ -3660,8 +4036,9 @@ end
 -- AutomaticSize extent konten/teks, UISizeConstraint,
 -- UIAspectRatioConstraint, ScrollingFrame CanvasSize/
 -- AutomaticCanvasSize. Satu tabel helper (limit local chunk).
-local absoluteSizeOf
-local absolutePositionOf
+-- Satu tabel untuk tiga fungsi (limit 200 local chunk):
+-- size/position/computed (AbsoluteContent/Canvas/Window).
+local guiAbsolute = {}
 do
 local guiLayout = {}
 guiLayout.modifiers = {
@@ -3704,17 +4081,52 @@ function guiLayout.childOfClass(record, className)
 	return nil
 end
 function guiLayout.objects(record)
+	-- Hanya GuiObject yang ikut layout (ADR-0054): anak
+	-- Sound/WorldModel/Camera/dll bukan kotak GUI 100x100.
 	local objects = {}
 	for _, child in record.children do
-		if not guiLayout.modifiers[child.className] then
+		if isAClass(child.className, "GuiObject") then
 			table.insert(objects, child)
 		end
 	end
 	return objects
 end
+function guiLayout.flowObjects(record)
+	-- UIList/UIGrid mengabaikan Visible=false (reflow saat
+	-- toggle, semantik Roblox); posisi absolut tetap ada.
+	local objects = {}
+	for _, child in guiLayout.objects(record) do
+		if getPropertyValue(child, "Visible") ~= false then
+			table.insert(objects, child)
+		end
+	end
+	return objects
+end
+function guiLayout.paddingOf(record, parentW, parentH)
+	local padding = guiLayout.childOfClass(record, "UIPadding")
+	if padding == nil then return 0, 0, 0, 0 end
+	return guiLayout.udimPx(padding, "PaddingLeft", parentW),
+		guiLayout.udimPx(padding, "PaddingRight", parentW),
+		guiLayout.udimPx(padding, "PaddingTop", parentH),
+		guiLayout.udimPx(padding, "PaddingBottom", parentH)
+end
+function guiLayout.textLen(line)
+	local count = 0
+	for i = 1, #line do
+		local byte = string.byte(line, i)
+		if byte < 128 or byte >= 192 then count += 1 end
+	end
+	return count
+end
 -- Cermin DomHud.contentSize.
 function guiLayout.contentSize(record, parentW, parentH)
-	local objects = guiLayout.objects(record)
+	local padL, padR, padT, padB =
+		guiLayout.paddingOf(record, parentW, parentH)
+	local list0 = guiLayout.childOfClass(record, "UIListLayout")
+	local grid0 = guiLayout.childOfClass(record, "UIGridLayout")
+	local objects = (list0 ~= nil or grid0 ~= nil)
+		and guiLayout.sortedObjects(record, list0 or grid0)
+		or guiLayout.objects(record)
 	if #objects == 0 then
 		if record.className == "TextLabel"
 			or record.className == "TextButton"
@@ -3723,36 +4135,48 @@ function guiLayout.contentSize(record, parentW, parentH)
 			local fontSize = guiLayout.num(record, "TextSize", 8)
 			local lines, longest = 1, 0
 			for line in string.gmatch(text .. "\n", "(.-)\n") do
-				longest = math.max(longest, #line)
+				longest = math.max(longest, guiLayout.textLen(line))
 				lines += 1
 			end
 			lines -= 1
-			return math.ceil(longest * fontSize * 0.58),
+			return math.ceil(longest * fontSize * 0.58) + padL + padR,
 				math.ceil(lines * fontSize
 					* guiLayout.num(record, "LineHeight", 1) * 1.2)
+					+ padT + padB
 		end
-		return 0, 0
+		return padL + padR, padT + padB
 	end
 	local list = guiLayout.childOfClass(record, "UIListLayout")
 	local grid = guiLayout.childOfClass(record, "UIGridLayout")
+	-- Ukur terhadap ruang dalam sesudah padding, sama seperti
+	-- penempatan guiLayout.box/layoutChildren DomHud.
+	local basisW, basisH = parentW, parentH
+	if record.className == "ScrollingFrame" then
+		local autoCanvas =
+			guiLayout.enum(record, "AutomaticCanvasSize", "None")
+		local xs, xo, ys, yo =
+			guiLayout.udim2(record, "CanvasSize", 0, 0, 2, 0)
+		if autoCanvas ~= "X" and autoCanvas ~= "XY" then
+			basisW = math.max(parentW, xs * parentW + xo)
+		end
+		if autoCanvas ~= "Y" and autoCanvas ~= "XY" then
+			basisH = math.max(parentH, ys * parentH + yo)
+		end
+	end
+	local innerW = math.max(0, basisW - padL - padR)
+	local innerH = math.max(0, basisH - padT - padB)
 	local sizes = {}
 	for _, child in objects do
 		local xs, xo, ys, yo =
 			guiLayout.udim2(child, "Size", 0, 100, 0, 100)
-		local w = math.max(0, xs * parentW + xo)
-		local h = math.max(0, ys * parentH + yo)
-		local auto = guiLayout.enum(child, "AutomaticSize", "None")
-		if auto ~= "None" then
-			local cw, ch =
-				guiLayout.contentSize(child, parentW, parentH)
-			if auto == "X" or auto == "XY" then w = cw end
-			if auto == "Y" or auto == "XY" then h = ch end
-		end
+		local w = math.max(0, xs * innerW + xo)
+		local h = math.max(0, ys * innerH + yo)
+		w, h = guiLayout.applyModifiers(child, w, h, innerW, innerH)
 		local pxs, pxo, pys, pyo =
 			guiLayout.udim2(child, "Position", 0, 0, 0, 0)
 		table.insert(sizes, {
 			w = w, h = h,
-			left = pxs * parentW + pxo, top = pys * parentH + pyo,
+			left = pxs * innerW + pxo, top = pys * innerH + pyo,
 		})
 	end
 	if list ~= nil then
@@ -3760,46 +4184,69 @@ function guiLayout.contentSize(record, parentW, parentH)
 			guiLayout.enum(list, "FillDirection", "Vertical")
 				== "Horizontal"
 		local gap = guiLayout.udimPx(list, "Padding",
-			horizontal and parentW or parentH)
-		local main, cross = 0, 0
-		for _, item in sizes do
-			main += horizontal and item.w or item.h
-			cross = math.max(cross, horizontal and item.h or item.w)
+			horizontal and innerW or innerH)
+		local wraps = getPropertyValue(list, "Wraps") == true
+		local limit = horizontal and innerW or innerH
+		local main, cross, lineMain, lineCross, lineCount = 0, 0, 0, 0, 0
+		for i, item in sizes do
+			local itemMain = horizontal and item.w or item.h
+			local itemCross = horizontal and item.h or item.w
+			if wraps and lineCount > 0
+				and lineMain + gap + itemMain > limit then
+				main = math.max(main, lineMain)
+				cross += lineCross + gap
+				lineMain, lineCross, lineCount = 0, 0, 0
+			end
+			lineMain += (lineCount > 0 and gap or 0) + itemMain
+			lineCount += 1
+			lineCross = math.max(lineCross, itemCross)
 		end
-		main += gap * math.max(0, #sizes - 1)
-		if horizontal then return main, cross end
-		return cross, main
+		main = math.max(main, lineMain)
+		cross += lineCross
+		if horizontal then
+			return main + padL + padR, cross + padT + padB
+		end
+		return cross + padL + padR, main + padT + padB
 	end
 	if grid ~= nil then
 		local cxs, cxo, cys, cyo =
 			guiLayout.udim2(grid, "CellSize", 0, 100, 0, 100)
 		local pxs, pxo, pys, pyo =
 			guiLayout.udim2(grid, "CellPadding", 0, 5, 0, 5)
-		local cellW = math.max(1, cxs * parentW + cxo)
-		local cellH = math.max(1, cys * parentH + cyo)
-		local gapX = pxs * parentW + pxo
-		local gapY = pys * parentH + pyo
+		local cellW = math.max(1, cxs * innerW + cxo)
+		local cellH = math.max(1, cys * innerH + cyo)
+		local gapX = pxs * innerW + pxo
+		local gapY = pys * innerH + pyo
 		local horizontal =
 			guiLayout.enum(grid, "FillDirection", "Horizontal")
 				~= "Vertical"
 		local maxCells =
 			guiLayout.num(grid, "FillDirectionMaxCells", 0)
-		local perLine = maxCells > 0 and maxCells
-			or math.max(1, #objects)
+		-- Fit terhadap lebar/tinggi parent seperti layoutChildren
+		-- (dulu satu baris tak berujung saat MaxCells=0).
+		local fit = horizontal
+			and math.max(1, math.floor(
+				(innerW + gapX) / (cellW + gapX)))
+			or math.max(1, math.floor(
+				(innerH + gapY) / (cellH + gapY)))
+		local perLine = maxCells > 0 and math.min(maxCells, fit)
+			or fit
 		local lines = math.ceil(#objects / perLine)
 		local cols = horizontal and math.min(perLine, #objects)
 			or lines
 		local rows = horizontal and lines
 			or math.min(perLine, #objects)
-		return cols * cellW + math.max(0, cols - 1) * gapX,
+		return cols * cellW + math.max(0, cols - 1) * gapX
+				+ padL + padR,
 			rows * cellH + math.max(0, rows - 1) * gapY
+				+ padT + padB
 	end
 	local w, h = 0, 0
 	for _, item in sizes do
 		w = math.max(w, item.left + item.w)
 		h = math.max(h, item.top + item.h)
 	end
-	return w, h
+	return w + padL + padR, h + padT + padB
 end
 -- Cermin DomHud.applySizeModifiers (ukuran saja).
 function guiLayout.applyModifiers(record, width, height, parentW, parentH)
@@ -3839,7 +4286,7 @@ end
 -- Ukuran konten parent (padding + kanvas ScrollingFrame) +
 -- padding, cermin awal DomHud.layoutChildren.
 function guiLayout.parentContent(parent)
-	local parentW, parentH = absoluteSizeOf(parent)
+	local parentW, parentH = guiAbsolute.size(parent)
 	local padding = guiLayout.childOfClass(parent, "UIPadding")
 	local pad = { top = 0, bottom = 0, left = 0, right = 0 }
 	if padding ~= nil then
@@ -3850,6 +4297,24 @@ function guiLayout.parentContent(parent)
 		pad.right =
 			guiLayout.udimPx(padding, "PaddingRight", parentW)
 	end
+	local canvasW, canvasH =
+		guiLayout.canvasSize(parent, parentW, parentH)
+	if parent.className == "ScrollingFrame" then
+		local autoCanvas =
+			guiLayout.enum(parent, "AutomaticCanvasSize", "None")
+		if autoCanvas == "X" or autoCanvas == "XY" then
+			canvasW = parentW
+		end
+		if autoCanvas == "Y" or autoCanvas == "XY" then
+			canvasH = parentH
+		end
+	end
+	return math.max(0, canvasW - pad.left - pad.right),
+		math.max(0, canvasH - pad.top - pad.bottom), pad
+end
+-- AbsoluteCanvasSize ScrollingFrame (ADR-0054): CanvasSize
+-- authored vs AutomaticCanvasSize extent konten+padding.
+function guiLayout.canvasSize(parent, parentW, parentH)
 	local canvasW, canvasH = parentW, parentH
 	if parent.className == "ScrollingFrame" then
 		local xs, xo, ys, yo =
@@ -3869,18 +4334,25 @@ function guiLayout.parentContent(parent)
 			end
 		end
 	end
-	return math.max(0, canvasW - pad.left - pad.right),
-		math.max(0, canvasH - pad.top - pad.bottom), pad
+	return canvasW, canvasH
 end
 function guiLayout.sortedObjects(parent, flow)
-	local objects = guiLayout.objects(parent)
-	if flow == nil then return objects end
+	if flow == nil then return guiLayout.objects(parent) end
+	local objects = guiLayout.flowObjects(parent)
 	local byName =
 		guiLayout.enum(flow, "SortOrder", "Name") == "Name"
+	-- Tie-break nama lalu id: urutan sama persis DomHud walau
+	-- LayoutOrder/nama duplikat (sort Luau tidak stabil).
 	table.sort(objects, function(a, b)
-		if byName then return a.name < b.name end
-		return guiLayout.num(a, "LayoutOrder", 0)
-			< guiLayout.num(b, "LayoutOrder", 0)
+		if byName then
+			if a.name ~= b.name then return a.name < b.name end
+		else
+			local la = guiLayout.num(a, "LayoutOrder", 0)
+			local lb = guiLayout.num(b, "LayoutOrder", 0)
+			if la ~= lb then return la < lb end
+			if a.name ~= b.name then return a.name < b.name end
+		end
+		return a.id < b.id
 	end)
 	return objects
 end
@@ -3927,68 +4399,88 @@ function guiLayout.box(record)
 		for _, item in sizes do
 			total += horizontal and item.w or item.h
 		end
-		local cursorX, cursorY = pad.left, pad.top
-		if not wraps then
-			if horizontal then
-				local align = guiLayout.enum(
-					list, "HorizontalAlignment", "Left")
-				if align == "Center" then
-					cursorX += math.max(0, (contentW - total) / 2)
-				elseif align == "Right" then
-					cursorX += math.max(0, contentW - total)
-				end
-			else
-				local align = guiLayout.enum(
-					list, "VerticalAlignment", "Top")
-				if align == "Center" then
-					cursorY += math.max(0, (contentH - total) / 2)
-				elseif align == "Bottom" then
-					cursorY += math.max(0, contentH - total)
-				end
+		-- Dua pass (ADR-0054): garis wraps + cross tiap garis
+		-- diketahui sebelum penempatan, jadi ItemLineAlignment
+		-- (Start/Center/End/Stretch; Automatic = alignment
+		-- sumbu silang) berlaku juga saat Wraps.
+		local lines = {}
+		local lineStart, lineMain, lineCross = 1, 0, 0
+		for i, item in sizes do
+			local itemMain = horizontal and item.w or item.h
+			local itemCross = horizontal and item.h or item.w
+			local limit = horizontal and contentW or contentH
+			if wraps and i > lineStart
+				and lineMain + gap + itemMain > limit then
+				table.insert(lines, { first = lineStart,
+					last = i - 1, cross = lineCross })
+				lineStart, lineMain, lineCross = i, 0, 0
 			end
+			lineMain += (i > lineStart and gap or 0) + itemMain
+			lineCross = math.max(lineCross, itemCross)
 		end
-		local lineCross = 0
-		for i, child in sorted do
-			local w, h = sizes[i].w, sizes[i].h
-			if wraps and horizontal and cursorX > pad.left
-				and cursorX + w > pad.left + contentW then
-				cursorX = pad.left
-				cursorY += lineCross + gap
-				lineCross = 0
-			end
-			if wraps and not horizontal and cursorY > pad.top
-				and cursorY + h > pad.top + contentH then
-				cursorY = pad.top
-				cursorX += lineCross + gap
-				lineCross = 0
-			end
-			local left, top = cursorX, cursorY
-			if horizontal then
-				if not wraps then
-					local align = guiLayout.enum(
-						list, "VerticalAlignment", "Top")
-					if align == "Center" then
-						top += (contentH - h) / 2
-					elseif align == "Bottom" then
-						top += contentH - h
-					end
-				end
-				cursorX += w + gap
-				lineCross = math.max(lineCross, h)
-			else
-				if not wraps then
+		if #sizes > 0 then
+			table.insert(lines, { first = lineStart,
+				last = #sizes, cross = lineCross })
+		end
+		local itemAlign = guiLayout.enum(
+			list, "ItemLineAlignment", "Automatic")
+		local crossAlign = horizontal
+			and guiLayout.enum(list, "VerticalAlignment", "Top")
+			or guiLayout.enum(list, "HorizontalAlignment", "Left")
+		local cursorCross = horizontal and pad.top or pad.left
+		for _, line in lines do
+			local availCross = wraps and line.cross
+				or (horizontal and contentH or contentW)
+			local cursorMain = horizontal and pad.left or pad.top
+			if not wraps then
+				if horizontal then
 					local align = guiLayout.enum(
 						list, "HorizontalAlignment", "Left")
 					if align == "Center" then
-						left += (contentW - w) / 2
+						cursorMain += math.max(0,
+							(contentW - total) / 2)
 					elseif align == "Right" then
-						left += contentW - w
+						cursorMain += math.max(0, contentW - total)
+					end
+				else
+					local align = guiLayout.enum(
+						list, "VerticalAlignment", "Top")
+					if align == "Center" then
+						cursorMain += math.max(0,
+							(contentH - total) / 2)
+					elseif align == "Bottom" then
+						cursorMain += math.max(0, contentH - total)
 					end
 				end
-				cursorY += h + gap
-				lineCross = math.max(lineCross, w)
 			end
-			if child == record then return left, top, w, h end
+			for i = line.first, line.last do
+				local child = sorted[i]
+				local w, h = sizes[i].w, sizes[i].h
+				local itemCross = horizontal and h or w
+				local offset = 0
+				if itemAlign == "Center"
+					or (itemAlign == "Automatic"
+						and crossAlign == "Center") then
+					offset = (availCross - itemCross) / 2
+				elseif itemAlign == "End"
+					or (itemAlign == "Automatic"
+						and (crossAlign == "Bottom"
+							or crossAlign == "Right")) then
+					offset = availCross - itemCross
+				elseif itemAlign == "Stretch" then
+					if horizontal then h = availCross
+					else w = availCross end
+				end
+				local left = horizontal and cursorMain
+					or cursorCross + offset
+				local top = horizontal and cursorCross + offset
+					or cursorMain
+				if child == record then
+					return left, top, w, h
+				end
+				cursorMain += (horizontal and w or h) + gap
+			end
+			cursorCross += line.cross + gap
 		end
 	elseif grid ~= nil and inFlow then
 		local cxs, cxo, cys, cyo =
@@ -4065,7 +4557,7 @@ function guiLayout.box(record)
 	return pad.left + pxs * contentW + pxo - ax * w,
 		pad.top + pys * contentH + pyo - ay * h, w, h
 end
-absoluteSizeOf = function(record)
+guiAbsolute.size = function(record)
 	if record.className == "ScreenGui" then
 		return GUI_VIEWPORT.x, GUI_VIEWPORT.y
 	end
@@ -4083,7 +4575,7 @@ absoluteSizeOf = function(record)
 	local _, _, w, h = guiLayout.box(record)
 	return w, h
 end
-absolutePositionOf = function(record)
+guiAbsolute.position = function(record)
 	if record.className == "ScreenGui" then
 		return 0, 0
 	end
@@ -4092,13 +4584,90 @@ absolutePositionOf = function(record)
 	if not isGuiContainer(parent) then
 		return left, top
 	end
-	local px, py = absolutePositionOf(parent)
+	local px, py = guiAbsolute.position(parent)
 	-- ScrollingFrame: DOM scroll CanvasPosition menggeser visual.
 	if parent.className == "ScrollingFrame" then
 		local cx, cy = guiLayout.vec2(parent, "CanvasPosition")
 		return px + left - cx, py + top - cy
 	end
 	return px + left, py + top
+end
+-- Properti terhitung GUI advanced (ADR-0054), read-only.
+guiAbsolute.computed = function(record, key)
+	if key == "AbsoluteContentSize"
+		and (record.className == "UIListLayout"
+			or record.className == "UIGridLayout") then
+		local parent = record.parent
+		if parent == nil
+			or not isAClass(parent.className, "GuiObject") then
+			return makeTyped("Vector2", { x = 0, y = 0 })
+		end
+		local pw, ph = guiAbsolute.size(parent)
+		local cw, ch = guiLayout.contentSize(parent, pw, ph)
+		-- AbsoluteContentSize = extent layout saja, tanpa
+		-- UIPadding (padding ikut AutomaticSize/AbsoluteCanvas).
+		local padL, padR, padT, padB =
+			guiLayout.paddingOf(parent, pw, ph)
+		return makeTyped("Vector2", {
+			x = math.max(0, cw - padL - padR),
+			y = math.max(0, ch - padT - padB) })
+	elseif key == "AbsoluteCanvasSize"
+		and record.className == "ScrollingFrame" then
+		local pw, ph = guiAbsolute.size(record)
+		local cw, ch = guiLayout.canvasSize(record, pw, ph)
+		return makeTyped("Vector2", { x = cw, y = ch })
+	elseif key == "AbsoluteWindowSize"
+		and record.className == "ScrollingFrame" then
+		local pw, ph = guiAbsolute.size(record)
+		local cw, ch = guiLayout.canvasSize(record, pw, ph)
+		local dir = guiLayout.enum(
+			record, "ScrollingDirection", "XY")
+		local thick = math.max(0,
+			guiLayout.num(record, "ScrollBarThickness", 12))
+		local enabled =
+			getPropertyValue(record, "ScrollingEnabled") ~= false
+		-- Inset None = scrollbar melayang di atas konten,
+		-- window tetap penuh; ScrollBar/Always memakan ruang
+		-- hanya bila sumbu itu benar-benar bisa scroll.
+		local vInset = guiLayout.enum(
+			record, "VerticalScrollBarInset", "None")
+		local hInset = guiLayout.enum(
+			record, "HorizontalScrollBarInset", "None")
+		local w, h = pw, ph
+		if enabled and vInset ~= "None" and ch > ph
+			and (dir == "Y" or dir == "XY") then
+			w = math.max(0, w - thick)
+		end
+		if enabled and hInset ~= "None" and cw > pw
+			and (dir == "X" or dir == "XY") then
+			h = math.max(0, h - thick)
+		end
+		return makeTyped("Vector2", { x = w, y = h })
+	elseif (key == "TextBounds" or key == "TextFits")
+		and (record.className == "TextLabel"
+			or record.className == "TextButton"
+			or record.className == "TextBox") then
+		-- Estimasi teks yang sama dengan AutomaticSize/DomHud
+		-- (bukan shaping font asli; dicatat ADR-0054).
+		local pw, ph = guiAbsolute.size(record)
+		-- TextBounds dari teks saja, bukan extent anak.
+		local text = getPropertyValue(record, "Text") or ""
+		local fontSize = guiLayout.num(record, "TextSize", 8)
+		local lines, longest = 1, 0
+		for line in string.gmatch(text .. "\n", "(.-)\n") do
+			longest = math.max(longest, guiLayout.textLen(line))
+			lines += 1
+		end
+		lines -= 1
+		local bw = math.ceil(longest * fontSize * 0.58)
+		local bh = math.ceil(lines * fontSize
+			* guiLayout.num(record, "LineHeight", 1) * 1.2)
+		if key == "TextBounds" then
+			return makeTyped("Vector2", { x = bw, y = bh })
+		end
+		return bw <= pw and bh <= ph
+	end
+	return nil
 end
 end -- do guiLayout
 
@@ -4276,6 +4845,50 @@ local function makeDataStore(name)
 end
 
 local CLASS_METHODS = {
+	-- TextBox editable (ADR-0054): CaptureFocus/ReleaseFocus
+	-- adalah perintah ke host DOM lewat seq di snapshot GUI;
+	-- IsFocused = state fokus host terakhir yang dilaporkan.
+	TextBox = {
+		CaptureFocus = function(self)
+			local record = assertRecord(self, "TextBox:CaptureFocus")
+			if record.destroyed then
+				error("TextBox:CaptureFocus: TextBox sudah Destroy", 2)
+			end
+			record._focusSeq = (record._focusSeq or 0) + 1
+			record._focusAction = "capture"
+			-- IsFocused/CursorPosition langsung mencerminkan
+			-- perintah fokus; event Focused tetap dari host
+			-- saat input DOM benar-benar fokus.
+			record._focusPending = true
+			local text = getPropertyValue(record, "Text") or ""
+			do
+				local count = 0
+				for i = 1, #text do
+					local byte = string.byte(text, i)
+					if byte < 128 or byte >= 192 then count += 1 end
+				end
+				setPropertyValue(record, "CursorPosition", count + 1)
+			end
+			markDirty(record, "CaptureFocus")
+		end,
+		ReleaseFocus = function(self, submitted)
+			local record = assertRecord(self, "TextBox:ReleaseFocus")
+			if record.destroyed then
+				error("TextBox:ReleaseFocus: TextBox sudah Destroy", 2)
+			end
+			record._focusSeq = (record._focusSeq or 0) + 1
+			record._focusAction = submitted == true
+				and "releaseSubmitted" or "release"
+			record._focusPending = false
+			markDirty(record, "ReleaseFocus")
+		end,
+		IsFocused = function(self)
+			local record = assertRecord(self, "TextBox:IsFocused")
+			-- Hanya fokus terkonfirmasi host; CaptureFocus
+			-- pending (tersembunyi) belum fokus.
+			return record._guiFocused == true
+		end,
+	},
 	RemoteEvent = {
 		FireServer = function(self, ...)
 			local record = assertRecord(self, "RemoteEvent:FireServer")
@@ -5181,6 +5794,10 @@ function METHODS.GetPropertyChangedSignal(self, name)
 		and record.properties[name] == nil
 		and name ~= "Name" and name ~= "Parent"
 		and name ~= "AbsoluteSize" and name ~= "AbsolutePosition"
+		and name ~= "AbsoluteContentSize"
+		and name ~= "AbsoluteCanvasSize"
+		and name ~= "AbsoluteWindowSize"
+		and name ~= "TextBounds" and name ~= "TextFits"
 		and name ~= "WorldPivot" and name ~= "WorldPosition"
 	then
 		failTier3(
@@ -5591,13 +6208,22 @@ makeProxy = function(record)
 			elseif key == "AbsoluteSize"
 				and (isAClass(record.className, "GuiObject")
 					or isAClass(record.className, "LayerCollector")) then
-				local w, h = absoluteSizeOf(record)
+				local w, h = guiAbsolute.size(record)
 				return makeTyped("Vector2", { x = w, y = h })
 			elseif key == "AbsolutePosition"
 				and (isAClass(record.className, "GuiObject")
 					or isAClass(record.className, "LayerCollector")) then
-				local x, y = absolutePositionOf(record)
+				local x, y = guiAbsolute.position(record)
 				return makeTyped("Vector2", { x = x, y = y })
+			elseif key == "AbsoluteContentSize"
+				or key == "AbsoluteCanvasSize"
+				or key == "AbsoluteWindowSize"
+				or key == "TextBounds" or key == "TextFits" then
+				local computed = guiAbsolute.computed(record, key)
+				if computed ~= nil then return computed end
+				failTier3(
+					`{record.className}.{key}`,
+					"properti terhitung GUI di luar kelasnya")
 			end
 			-- Method service menang atas method Instance generik:
 			-- CollectionService:AddTag(instance, tag) beda tanda
@@ -5736,7 +6362,11 @@ makeProxy = function(record)
 						xAxis[2], yAxis[2], zAxis[2],
 						xAxis[3], yAxis[3], zAxis[3] },
 				}))
-			elseif (key == "AbsoluteSize" or key == "AbsolutePosition"
+		elseif (key == "AbsoluteSize" or key == "AbsolutePosition"
+			or key == "AbsoluteContentSize"
+			or key == "AbsoluteCanvasSize"
+			or key == "AbsoluteWindowSize"
+			or key == "TextBounds" or key == "TextFits"
 				or key == "WorldPosition" or key == "WorldCFrame") then
 				error(`{record.className}.{key} is read-only`, 2)
 			elseif key == "LocalPlayer" and record.className == "Players" then
@@ -6676,6 +7306,9 @@ local function encodeGuiValue(value)
 		return { __t = kind, v = jsonArray({ data.xs, data.xo, data.ys, data.yo }) }
 	elseif kind == "EnumItem" then return { __enum = data.name }
 	elseif kind == "BrickColor" then return { __t = kind, v = data.number }
+	elseif kind == "Rect" then
+		return { __t = kind, v = jsonArray(
+			{ data.minx, data.miny, data.maxx, data.maxy }) }
 	elseif kind == "CFrame" then
 		return { __t = kind, v = {
 			position = jsonArray({ data.x, data.y, data.z }),
@@ -6740,6 +7373,20 @@ local GUI_SNAPSHOT_PROPS = {
 	Thickness = true, TileSize = true, Transparency = true,
 	VerticalAlignment = true, Visible = true, Wraps = true,
 	ZIndex = true, ZIndexBehavior = true,
+	-- GUI advanced (ADR-0054).
+	Ambient = true, LightColor = true, LightDirection = true,
+	CurrentCamera = true, HoverImage = true, PressedImage = true,
+	ImageRectOffset = true, ImageRectSize = true,
+	SliceCenter = true, ResampleMode = true,
+	AutoButtonColor = true, ClearTextOnFocus = true,
+	MultiLine = true, TextEditable = true,
+	CursorPosition = true, SelectionStart = true,
+	ScrollingDirection = true, ElasticBehavior = true,
+	ScrollBarImageColor3 = true, ScrollBarImageTransparency = true,
+	TopImage = true, MidImage = true, BottomImage = true,
+	VerticalScrollBarPosition = true,
+	VerticalScrollBarInset = true, HorizontalScrollBarInset = true,
+	ItemLineAlignment = true, LineJoinMode = true,
 }
 
 local function guiNode(record)
@@ -6758,10 +7405,102 @@ local function guiNode(record)
 			table.insert(children, guiNode(child))
 		end
 	end
-	return {
+	local node = {
 		id = record.id, className = record.className, name = record.name,
 		props = props, children = jsonArray(children),
 	}
+	if record.className == "TextBox" then
+		-- Perintah fokus Luau -> host (seq monoton; host hanya
+		-- menjalankan seq yang belum pernah dijalankan).
+		props.FocusSeq = record._focusSeq or 0
+		props.FocusAction = record._focusAction or ""
+		props.TextSeq = record._textSeq or 0
+		props.TextAuthoredSeq = record._textAuthoredSeq or 0
+		props.TextAuthoredAtAck = record._textAuthoredAtAck or 0
+	end
+	if record.className == "ScrollingFrame" then
+		props.ScrollSeq = record._scrollSeq or 0
+		props.CanvasAuthoredSeq = record._canvasAuthoredSeq or 0
+		props.CanvasAuthoredAtAck =
+			record._canvasAuthoredAtAck or 0
+	end
+	if record.className == "ViewportFrame" then
+		-- Scene viewport (ADR-0054): descendant BasePart
+		-- (WorldModel/Model) + kamera CurrentCamera/descendant
+		-- pertama. Cap 256 part, total+truncated jujur.
+		local parts = {}
+		local total = 0
+		local cameraNode = nil
+		local current = getPropertyValue(record, "CurrentCamera")
+		local currentRecord = type(current) == "table"
+			and proxyToRecord[current] or nil
+		local function walk(current2)
+			for _, child in current2.children do
+				if child.destroyed then continue end
+				if child.className == "Camera"
+					and cameraNode == nil then
+					local cf = typedData[
+						getPropertyValue(child, "CFrame")]
+					cameraNode = {
+						id = child.id,
+						position = jsonArray({ cf.x, cf.y, cf.z }),
+						rotation = jsonArray(table.clone(cf.r)),
+						fieldOfView = getPropertyValue(
+							child, "FieldOfView") or 70,
+					}
+				end
+				if isAClass(child.className, "BasePart") then
+					total += 1
+					if #parts < 256 then
+						local cf = typedData[
+							getPropertyValue(child, "CFrame")]
+						local size = typedData[
+							getPropertyValue(child, "Size")]
+						local color = typedData[
+							getPropertyValue(child, "Color")]
+						local shape = getPropertyValue(child, "Shape")
+						local shapeData = type(shape) == "table"
+							and typedData[shape] or nil
+						table.insert(parts, {
+							id = child.id,
+							className = child.className,
+							name = child.name,
+							position = jsonArray(
+								{ cf.x, cf.y, cf.z }),
+							rotation = jsonArray(table.clone(cf.r)),
+							size = jsonArray(
+								{ size.x, size.y, size.z }),
+							color = jsonArray(
+								{ color.r, color.g, color.b }),
+							transparency = getPropertyValue(
+								child, "Transparency") or 0,
+							shape = shapeData and shapeData.name
+								or "Block",
+						})
+					end
+				end
+				walk(child)
+			end
+		end
+		walk(record)
+		if currentRecord ~= nil and not currentRecord.destroyed
+			and currentRecord.className == "Camera" then
+			local cf = typedData[
+				getPropertyValue(currentRecord, "CFrame")]
+			cameraNode = {
+				id = currentRecord.id,
+				position = jsonArray({ cf.x, cf.y, cf.z }),
+				rotation = jsonArray(table.clone(cf.r)),
+				fieldOfView = getPropertyValue(
+					currentRecord, "FieldOfView") or 70,
+			}
+		end
+		node.viewport = {
+			parts = jsonArray(parts), total = total,
+			truncated = total > #parts, camera = cameraNode,
+		}
+	end
+	return node
 end
 
 local function adorneeOf(record)
@@ -8009,7 +8748,8 @@ local function drainDirtyJson()
 			inWorkspace = isInWorkspace(record),
 			positionChanged = flags ~= nil and flags.positionChanged or false,
 			changed = jsonArray(flags ~= nil and flags.changed or {}),
-			gui = isGuiClass(record.className),
+			gui = isGuiClass(record.className)
+				or inViewportFrame(record),
 			props = props,
 		})
 	end
@@ -9241,11 +9981,315 @@ return function(action, ...)
 			and record.className ~= "ImageButton" then
 			return false
 		end
+		do
+			local cursor = record
+			local eligible = false
+			local guard = 0
+			while cursor ~= nil and guard < 64 do
+				guard += 1
+				if isAClass(cursor.className, "GuiObject")
+					and getPropertyValue(cursor, "Visible") == false then
+					break
+				end
+				if cursor.className == "ScreenGui"
+					or cursor.className == "BillboardGui"
+					or cursor.className == "SurfaceGui" then
+					eligible = getPropertyValue(cursor, "Enabled") ~= false
+					if eligible then
+						local mount = cursor.parent
+						local mounted = false
+						local mountGuard = 0
+						while mount ~= nil and mountGuard < 64 do
+							mountGuard += 1
+							if (cursor.className == "ScreenGui"
+									and mount.className == "PlayerGui")
+								or (cursor.className ~= "ScreenGui"
+									and mount.className == "Workspace") then
+								mounted = true
+								break
+							end
+							mount = mount.parent
+						end
+						eligible = mounted
+					end
+					break
+				end
+				cursor = cursor.parent
+			end
+			if not eligible then return false end
+		end
 		-- Urutan Roblox: Down -> Up -> Click -> Activated.
 		getSignal(record, "MouseButton1Down"):Fire()
 		getSignal(record, "MouseButton1Up"):Fire()
 		getSignal(record, "MouseButton1Click"):Fire()
 		getSignal(record, "Activated"):Fire()
+		return true
+	elseif action == "fireGuiTextBox" then
+		-- Eligibility: TextBox harus di bawah GUI aktif terlihat.
+		do
+			local target = recordsById[(...)]
+			if target ~= nil and target.className == "TextBox" then
+				target._textSeq = (target._textSeq or 0) + 1
+				target._textSeqAcked = true
+			end
+			if target ~= nil then
+				local cursor = target
+				local eligible = false
+				local guard = 0
+				while cursor ~= nil and guard < 64 do
+					guard += 1
+					if isAClass(cursor.className, "GuiObject")
+						and getPropertyValue(cursor, "Visible") == false then
+						break
+					end
+					if cursor.className == "ScreenGui"
+						or cursor.className == "BillboardGui"
+						or cursor.className == "SurfaceGui" then
+						eligible = getPropertyValue(cursor, "Enabled") ~= false
+					if eligible then
+						local mount = cursor.parent
+						local mounted = false
+						local mountGuard = 0
+						while mount ~= nil and mountGuard < 64 do
+							mountGuard += 1
+							if (cursor.className == "ScreenGui"
+									and mount.className == "PlayerGui")
+								or (cursor.className ~= "ScreenGui"
+									and mount.className == "Workspace") then
+								mounted = true
+								break
+							end
+							mount = mount.parent
+						end
+						eligible = mounted
+					end
+						break
+					end
+					cursor = cursor.parent
+				end
+				local phaseArg = select(2, ...)
+				if not eligible
+					and not (phaseArg == "focusLost"
+						and target._guiFocused == true) then
+					return false
+				end
+			end
+		end
+		-- TextBox editable host DOM (ADR-0054): phase
+		-- focused/text/focusLost. Text hanya berubah bila
+		-- TextEditable; Focused/FocusLost(enter, inputObject)
+		-- semantik Roblox. Host adalah sumber kebenaran fokus.
+		local id, phase, text, enterPressed, cursor, selection = ...
+		local record = recordsById[id]
+		if record == nil or record.destroyed
+			or record.className ~= "TextBox" then
+			return false
+		end
+		if not record._textSeqAcked then
+			record._textSeq = (record._textSeq or 0) + 1
+		end
+		record._textSeqAcked = nil
+		if (phase == "text" or phase == "selection")
+			and record._guiFocused ~= true
+			and record._focusPending ~= true then
+			return false
+		end
+		local function applyText()
+			if type(text) == "string"
+				and getPropertyValue(record, "TextEditable") ~= false
+				and getPropertyValue(record, "Text") ~= text then
+				record._hostWriteKey = "Text"
+				setPropertyValue(record, "Text", text)
+			end
+			if type(cursor) == "number" then
+				setPropertyValue(record, "CursorPosition", cursor)
+			end
+			if type(selection) == "number" then
+				setPropertyValue(record, "SelectionStart", selection)
+			end
+		end
+		if phase == "focused" then
+			-- Fokus bukan edit: jangan replay nilai DOM basi
+			-- menimpa Text yang ditulis handler/script.
+			if type(cursor) == "number" then
+				setPropertyValue(record, "CursorPosition", cursor)
+			end
+			record._focusPending = false
+			if record._guiFocused ~= true then
+				record._guiFocused = true
+				getSignal(record, "Focused"):Fire()
+			end
+			return true
+		elseif phase == "text" then
+			applyText()
+			return true
+		elseif phase == "selection" then
+			if type(cursor) == "number" then
+				setPropertyValue(record, "CursorPosition", cursor)
+			end
+			if type(selection) == "number" then
+				setPropertyValue(record, "SelectionStart", selection)
+			end
+			return true
+		elseif phase == "focusLost" then
+			-- Blur bukan edit; edit nyata datang fase text.
+			setPropertyValue(record, "CursorPosition", -1)
+			setPropertyValue(record, "SelectionStart", -1)
+			if record._guiFocused == true then
+				record._guiFocused = false
+				getSignal(record, "FocusLost"):Fire(
+					enterPressed == true, {
+						UserInputType = enumItem(
+							"UserInputType", "Keyboard"),
+						UserInputState = enumItem(
+							"UserInputState", "End"),
+						KeyCode = enumItem("KeyCode",
+							enterPressed == true and "Return"
+								or "Unknown"),
+						Position = makeTyped("Vector3",
+							{ x = mousePosition.x,
+								y = mousePosition.y, z = 0 }),
+						Delta = makeTyped("Vector3",
+							{ x = 0, y = 0, z = 0 }),
+					})
+			end
+			return true
+		end
+		return false
+	elseif action == "fireGuiScroll" then
+		-- Scroll pengguna DOM -> CanvasPosition Luau (ADR-0054).
+		-- Hanya bila berubah nyata; echo snapshot tidak menggeser
+		-- scroll host karena DomHud membandingkan authored.
+		local id, x, y = ...
+		local record = recordsById[id]
+		if record == nil or record.destroyed
+			or record.className ~= "ScrollingFrame" then
+			return false
+		end
+		if type(x) ~= "number" or type(y) ~= "number"
+			or x ~= x or y ~= y then
+			return false
+		end
+		-- Ack seq naik walau ditolak eligibility, supaya
+		-- hitungan host/Luau tidak divergen permanen.
+		record._scrollSeq = (record._scrollSeq or 0) + 1
+		do
+			local cursor = record
+			local eligible = false
+			local guard = 0
+			while cursor ~= nil and guard < 64 do
+				guard += 1
+				if isAClass(cursor.className, "GuiObject")
+					and getPropertyValue(cursor, "Visible") == false then
+					break
+				end
+				if cursor.className == "ScreenGui"
+					or cursor.className == "BillboardGui"
+					or cursor.className == "SurfaceGui" then
+					eligible = getPropertyValue(cursor, "Enabled") ~= false
+					if eligible then
+						local mount = cursor.parent
+						local mounted = false
+						local mountGuard = 0
+						while mount ~= nil and mountGuard < 64 do
+							mountGuard += 1
+							if (cursor.className == "ScreenGui"
+									and mount.className == "PlayerGui")
+								or (cursor.className ~= "ScreenGui"
+									and mount.className == "Workspace") then
+								mounted = true
+								break
+							end
+							mount = mount.parent
+						end
+						eligible = mounted
+					end
+					break
+				end
+				cursor = cursor.parent
+			end
+			if not eligible then return false end
+		end
+		if getPropertyValue(record, "ScrollingEnabled") == false then
+			return false
+		end
+		local current = typedData[
+			getPropertyValue(record, "CanvasPosition")]
+		local nx, ny = math.max(0, x), math.max(0, y)
+		if current ~= nil and math.abs(current.x - nx) < 0.5
+			and math.abs(current.y - ny) < 0.5 then
+			return true
+		end
+		record._hostWriteKey = "CanvasPosition"
+		setPropertyValue(record, "CanvasPosition",
+			makeTyped("Vector2", { x = nx, y = ny }))
+		return true
+	elseif action == "fireGuiPointer" then
+		-- Pointer host (ADR-0054): enter/leave/down/up untuk
+		-- GuiObject, click = MouseButton1Click+Activated saja
+		-- (Down/Up sudah di-fire fase pointer, tanpa dobel).
+		local id, phase = ...
+		local record = recordsById[id]
+		if record == nil or record.destroyed
+			or not isAClass(record.className, "GuiObject") then
+			return false
+		end
+		do
+			local cursor = record
+			local eligible = false
+			local guard = 0
+			while cursor ~= nil and guard < 64 do
+				guard += 1
+				if isAClass(cursor.className, "GuiObject")
+					and getPropertyValue(cursor, "Visible") == false then
+					break
+				end
+				if cursor.className == "ScreenGui"
+					or cursor.className == "BillboardGui"
+					or cursor.className == "SurfaceGui" then
+					eligible = getPropertyValue(cursor, "Enabled") ~= false
+					if eligible then
+						local mount = cursor.parent
+						local mounted = false
+						local mountGuard = 0
+						while mount ~= nil and mountGuard < 64 do
+							mountGuard += 1
+							if (cursor.className == "ScreenGui"
+									and mount.className == "PlayerGui")
+								or (cursor.className ~= "ScreenGui"
+									and mount.className == "Workspace") then
+								mounted = true
+								break
+							end
+							mount = mount.parent
+						end
+						eligible = mounted
+					end
+					break
+				end
+				cursor = cursor.parent
+			end
+			if not eligible and phase ~= "leave" then return false end
+		end
+		if phase == "enter" then
+			getSignal(record, "MouseEnter"):Fire(
+				mousePosition.x, mousePosition.y)
+		elseif phase == "leave" then
+			getSignal(record, "MouseLeave"):Fire(
+				mousePosition.x, mousePosition.y)
+		elseif phase == "down"
+			and isAClass(record.className, "GuiButton") then
+			getSignal(record, "MouseButton1Down"):Fire()
+		elseif phase == "up"
+			and isAClass(record.className, "GuiButton") then
+			getSignal(record, "MouseButton1Up"):Fire()
+		elseif phase == "click"
+			and isAClass(record.className, "GuiButton") then
+			getSignal(record, "MouseButton1Click"):Fire()
+			getSignal(record, "Activated"):Fire()
+		else
+			return false
+		end
 		return true
 	elseif action == "fireUserInput" then
 		-- Input fisik host (T11): phase InputBegan/InputEnded/

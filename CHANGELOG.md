@@ -7,6 +7,53 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- GUI advanced lokal (slice17, ADR-0054): layout mirror
+  Luau=DomHud (flow hanya GuiObject Visible, UIPadding ikut
+  AutomaticSize/canvas, UIGrid fit, UIList Wraps +
+  ItemLineAlignment, tie-break deterministik),
+  AbsoluteContentSize/AbsoluteCanvasSize/
+  AbsoluteWindowSize/TextBounds/TextFits read-only,
+  ScrollingFrame arah/elastic/scrollbar + scroll pengguna
+  ke CanvasPosition tanpa echo loop, TextBox editable
+  input/textarea asli (Focused/FocusLost/CaptureFocus/
+  ReleaseFocus/IsFocused, ClearTextOnFocus, Enter/Escape,
+  kursor/seleksi), pointer MouseEnter/Leave/Down/Up tanpa
+  dobel klik, ImageButton Hover/Pressed/AutoButtonColor/
+  ImageRect/SliceCenter/ResampleMode, UIStroke
+  LineJoinMode/ZIndex, UIScale berporos AnchorPoint, dan
+  ViewportFrame+WorldModel+Camera dengan canvas 2D
+  software projection deterministik (cap 256 part,
+  shading Ambient/LightColor/LightDirection, dirty GUI
+  untuk mutasi part/kamera). Exporter allowlist + aset
+  hover/scrollbar, Studio create 19 kelas GUI, save-back
+  Rojo (CurrentCamera tidak terbaca refleksi Lune =
+  warning jujur + fallback Camera descendant pertama).
+  Bukti: 26 tes baru termasuk benchmark layout 500 anak
+  median ~7 ms dan poligon viewport 256 part median
+  ~1,1 ms (shared-machine) + round-trip Rojo+Lune,
+  exporter Lune kasus L, `npm run proof:gui-advanced`
+  10/10 assertion (SwiftShader, bukan GPU asli), full
+  suite 48 file / 981 tes PASS. Loop Dot PR #84
+  (80/100, 3 P2): extent spacer ScrollingFrame
+  dimaterialisasi sebelum scroll/retry (ter-clamp extent
+  atau tersembunyi = pending retry, dibatalkan scroll
+  pengguna; extent AutomaticCanvasSize dari konten
+  anak), seq authored script terpisah dari seq ack
+  pengguna untuk CanvasPosition/TextBox.Text (reset
+  same-turn sesudah ack diterapkan, ack
+  basi/superseded tidak me-rewind, tulis nilai sama
+  menaikkan seq + dirty GUI), dan TextBox wrapper div
+  dengan editor input/textarea native sebagai saudara
+  anak GuiObject bersarang (label ter-render, klik
+  tembus ke editor, MultiLine mengganti editor saja
+  menjaga fokus/nilai/seleksi). Loop2 Dot PR #84
+  (89/100, 1 P2): swap MultiLine bersamaan reset
+  authored ke teks identik tidak lagi menghidupkan
+  draft lokal — nilai dipilih sekali sebelum refocus,
+  authored segar menggugurkan draft+seleksi, authored
+  superseded/tanpa authored segar mempertahankan
+  draft, snapshot identik tanpa refocus/event baru
+  (tes kombinasi native Luau -> snapshot -> DomHud).
 - Constraint physics lokal (slice16, ADR-0053): solver
   rigid-body deterministik fixed-step 1/60 (2 substep, XPBD-ish)
   untuk WeldConstraint, HingeConstraint, SpringConstraint,

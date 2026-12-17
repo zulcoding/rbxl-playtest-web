@@ -493,7 +493,8 @@ describe('V9 DomHud styling parity', () => {
     expect(el(hud, 'g1').style.left).toBe('110px');
     expect(el(hud, 'g1').style.top).toBe('60px');
     // ScrollingFrame: overflow auto, anak terhadap CanvasSize 400.
-    expect(el(hud, 'scroll').style.overflow).toBe('auto');
+    expect(el(hud, 'scroll').style.overflowX).toBe('auto');
+    expect(el(hud, 'scroll').style.overflowY).toBe('auto');
     expect(el(hud, 'scroll-child').style.top).toBe('200px');
     // UISizeConstraint 120 lalu aspect 2:1 -> 120x60.
     expect(el(hud, 'aspect').style.width).toBe('120px');

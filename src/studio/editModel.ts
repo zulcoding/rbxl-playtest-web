@@ -27,6 +27,13 @@ export const CREATABLE_CLASSES = [
   'Folder', 'SpawnLocation', 'ProximityPrompt', 'Script',
   'LocalScript', 'ModuleScript', 'RemoteEvent', 'TextLabel',
   'TextButton', 'Frame', 'PointLight', 'SpotLight', 'SurfaceLight', 'Humanoid',
+  // GUI advanced (ADR-0054).
+  'ScreenGui', 'ScrollingFrame', 'CanvasGroup', 'TextBox',
+  'ImageLabel', 'ImageButton', 'ViewportFrame', 'WorldModel',
+  'Camera', 'UICorner', 'UIStroke', 'UIPadding', 'UIListLayout',
+  'UIGridLayout', 'UIGradient', 'UIScale',
+  'UIAspectRatioConstraint', 'UISizeConstraint',
+  'UITextSizeConstraint',
   'Attachment', 'ParticleEmitter', 'Beam', 'Trail',
   'MeshPart', 'SpecialMesh', 'BlockMesh', 'CylinderMesh',
   'Sound', 'SoundGroup',
@@ -189,11 +196,99 @@ function defaultProperties(className: string): Record<string, unknown> {
         Size: { $type: 'UDim2', value: [0, 200, 0, 40] },
         Position: { $type: 'UDim2', value: [0, 16, 0, 16] },
       };
-    case 'Frame':
+    case 'Frame': case 'ScrollingFrame': case 'CanvasGroup':
+    case 'ViewportFrame':
       return {
         Size: { $type: 'UDim2', value: [0, 200, 0, 120] },
         Position: { $type: 'UDim2', value: [0, 16, 0, 16] },
+        ...(className === 'ScrollingFrame' ? {
+          CanvasSize: { $type: 'UDim2', value: [0, 0, 2, 0] },
+          CanvasPosition: { $type: 'Vector2', value: [0, 0] },
+          ScrollBarThickness: 12, ScrollingEnabled: true,
+          ScrollingDirection: { $type: 'Enum', value: { enum: 'ScrollingDirection', name: 'XY' } },
+        } : {}),
+        ...(className === 'ViewportFrame' ? {
+          Ambient: { $type: 'Color3', value: [0.78431374, 0.78431374, 0.78431374] },
+          LightColor: { $type: 'Color3', value: [0.54901963, 0.54901963, 0.54901963] },
+          LightDirection: { $type: 'Vector3', value: [-1, -1, -1] },
+          ImageColor3: { $type: 'Color3', value: [1, 1, 1] },
+          ImageTransparency: 0,
+          CurrentCamera: { $type: 'Ref', value: null },
+        } : {}),
       };
+    case 'ScreenGui':
+      return { Enabled: true, DisplayOrder: 0, ResetOnSpawn: true };
+    case 'TextBox':
+      return {
+        Text: '', PlaceholderText: 'Ketik di sini', TextSize: 18,
+        Size: { $type: 'UDim2', value: [0, 200, 0, 40] },
+        Position: { $type: 'UDim2', value: [0, 16, 0, 16] },
+        ClearTextOnFocus: true, MultiLine: false, TextEditable: true,
+      };
+    case 'ImageLabel': case 'ImageButton':
+      return {
+        Image: '',
+        ...(className === 'ImageButton'
+          ? { HoverImage: '', PressedImage: '', AutoButtonColor: true }
+          : {}),
+        Size: { $type: 'UDim2', value: [0, 100, 0, 100] },
+        Position: { $type: 'UDim2', value: [0, 16, 0, 16] },
+      };
+    case 'WorldModel':
+      return {};
+    case 'Camera':
+      return {
+        FieldOfView: 70,
+        CFrame: { $type: 'CFrame', value: {
+          position: [0, 3, 10], rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+        } },
+      };
+    case 'UICorner':
+      return { CornerRadius: { $type: 'UDim', value: [0, 8] } };
+    case 'UIStroke':
+      return {
+        Enabled: true, Thickness: 1, Transparency: 0,
+        Color: { $type: 'Color3', value: [0, 0, 0] },
+        ApplyStrokeMode: { $type: 'Enum', value: { enum: 'ApplyStrokeMode', name: 'Contextual' } },
+        LineJoinMode: { $type: 'Enum', value: { enum: 'LineJoinMode', name: 'Round' } },
+      };
+    case 'UIPadding':
+      return {
+        PaddingLeft: { $type: 'UDim', value: [0, 8] },
+        PaddingRight: { $type: 'UDim', value: [0, 8] },
+        PaddingTop: { $type: 'UDim', value: [0, 8] },
+        PaddingBottom: { $type: 'UDim', value: [0, 8] },
+      };
+    case 'UIListLayout':
+      return {
+        FillDirection: { $type: 'Enum', value: { enum: 'FillDirection', name: 'Vertical' } },
+        Padding: { $type: 'UDim', value: [0, 4] },
+        SortOrder: { $type: 'Enum', value: { enum: 'SortOrder', name: 'LayoutOrder' } },
+        ItemLineAlignment: { $type: 'Enum', value: { enum: 'ItemLineAlignment', name: 'Automatic' } },
+      };
+    case 'UIGridLayout':
+      return {
+        CellSize: { $type: 'UDim2', value: [0, 64, 0, 64] },
+        CellPadding: { $type: 'UDim2', value: [0, 5, 0, 5] },
+        SortOrder: { $type: 'Enum', value: { enum: 'SortOrder', name: 'LayoutOrder' } },
+      };
+    case 'UIGradient':
+      return {
+        Enabled: true, Rotation: 0,
+        Color: { $type: 'ColorSequence', value: [[0, [1, 1, 1]], [1, [1, 1, 1]]] },
+        Transparency: { $type: 'NumberSequence', value: [[0, 0, 0], [1, 0, 0]] },
+      };
+    case 'UIScale':
+      return { Scale: 1 };
+    case 'UIAspectRatioConstraint':
+      return { AspectRatio: 1 };
+    case 'UISizeConstraint':
+      return {
+        MinSize: { $type: 'Vector2', value: [0, 0] },
+        MaxSize: { $type: 'Vector2', value: [1000000000, 1000000000] },
+      };
+    case 'UITextSizeConstraint':
+      return { MinTextSize: 1, MaxTextSize: 100 };
     case 'PointLight': case 'SpotLight': case 'SurfaceLight':
       return {
         Brightness: 1, Enabled: true, Shadows: false,

@@ -1,0 +1,3362 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "GuiAdvancedFixture",
+    "exportedAt": "1970-01-01T00:00:00Z",
+    "exporterVersion": "fixture-generator-1",
+    "sourceRbxl": "synthetic (tools/fixtures/make-gui-advanced-fixture.mjs)"
+  },
+  "instances": [
+    {
+      "id": "game",
+      "className": "DataModel",
+      "name": "DataModel",
+      "parentId": null
+    },
+    {
+      "id": "game/workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": "game",
+      "properties": {
+        "Gravity": 196.2
+      }
+    },
+    {
+      "id": "game/lighting",
+      "className": "Lighting",
+      "name": "Lighting",
+      "parentId": "game",
+      "properties": {
+        "ClockTime": 12,
+        "Brightness": 2,
+        "Ambient": {
+          "$type": "Color3",
+          "value": [
+            0.4,
+            0.4,
+            0.45
+          ]
+        },
+        "OutdoorAmbient": {
+          "$type": "Color3",
+          "value": [
+            0.4,
+            0.4,
+            0.45
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui",
+      "className": "StarterGui",
+      "name": "StarterGui",
+      "parentId": "game"
+    },
+    {
+      "id": "game/workspace/floor",
+      "className": "Part",
+      "name": "Lantai",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              -0.4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            40,
+            0.8,
+            24
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.11764705882352941,
+            0.13333333333333333,
+            0.18823529411764706
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/spawn",
+      "className": "SpawnLocation",
+      "name": "SpawnLocation",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0.5,
+              6
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            1,
+            6
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.35294117647058826,
+            0.39215686274509803
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui",
+      "className": "ScreenGui",
+      "name": "GuiAdvanced",
+      "parentId": "game/startergui",
+      "properties": {
+        "ResetOnSpawn": false,
+        "DisplayOrder": 5
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel",
+      "className": "Frame",
+      "name": "Panel",
+      "parentId": "game/startergui/gui",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            16,
+            0,
+            8
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            928,
+            0,
+            438
+          ]
+        },
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.07058823529411765,
+            0.09411764705882353,
+            0.17254901960784313
+          ]
+        },
+        "BackgroundTransparency": 0.08,
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            18
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/stroke",
+      "className": "UIStroke",
+      "name": "Stroke",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Enabled": true,
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.8235294117647058,
+            1
+          ]
+        },
+        "Thickness": 2,
+        "Transparency": 0,
+        "ApplyStrokeMode": {
+          "$type": "Enum",
+          "value": {
+            "enum": "ApplyStrokeMode",
+            "name": "Border"
+          }
+        },
+        "LineJoinMode": {
+          "$type": "Enum",
+          "value": {
+            "enum": "LineJoinMode",
+            "name": "Round"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gradient",
+      "className": "UIGradient",
+      "name": "Gradient",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Enabled": true,
+        "Rotation": 35,
+        "Color": {
+          "$type": "ColorSequence",
+          "value": [
+            [
+              0,
+              [
+                0.09411764705882353,
+                0.16470588235294117,
+                0.3607843137254902
+              ]
+            ],
+            [
+              1,
+              [
+                0.2823529411764706,
+                0.10980392156862745,
+                0.43137254901960786
+              ]
+            ]
+          ]
+        },
+        "Transparency": {
+          "$type": "NumberSequence",
+          "value": [
+            [
+              0,
+              0.05,
+              0
+            ],
+            [
+              1,
+              0.05,
+              0
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/padding",
+      "className": "UIPadding",
+      "name": "Padding",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "PaddingLeft": {
+          "$type": "UDim",
+          "value": [
+            0,
+            14
+          ]
+        },
+        "PaddingRight": {
+          "$type": "UDim",
+          "value": [
+            0,
+            14
+          ]
+        },
+        "PaddingTop": {
+          "$type": "UDim",
+          "value": [
+            0,
+            14
+          ]
+        },
+        "PaddingBottom": {
+          "$type": "UDim",
+          "value": [
+            0,
+            14
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/title",
+      "className": "TextLabel",
+      "name": "Title",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            560,
+            0,
+            38
+          ]
+        },
+        "Text": "GUI ADVANCED",
+        "TextSize": 34,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "FredokaOne"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/status",
+      "className": "TextLabel",
+      "name": "Status",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            560,
+            0,
+            2
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            340,
+            0,
+            34
+          ]
+        },
+        "Text": "status: siap",
+        "TextSize": 18,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.5490196078431373,
+            1,
+            0.7450980392156863
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Right"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll",
+      "className": "ScrollingFrame",
+      "name": "ScrollList",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            44
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            270,
+            0,
+            300
+          ]
+        },
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.047058823529411764,
+            0.07058823529411765,
+            0.13333333333333333
+          ]
+        },
+        "BorderSizePixel": 0,
+        "ClipsDescendants": true,
+        "CanvasSize": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "AutomaticCanvasSize": {
+          "$type": "Enum",
+          "value": {
+            "enum": "AutomaticSize",
+            "name": "Y"
+          }
+        },
+        "CanvasPosition": {
+          "$type": "Vector2",
+          "value": [
+            0,
+            0
+          ]
+        },
+        "ScrollBarThickness": 10,
+        "ScrollingEnabled": true,
+        "ScrollingDirection": {
+          "$type": "Enum",
+          "value": {
+            "enum": "ScrollingDirection",
+            "name": "Y"
+          }
+        },
+        "ElasticBehavior": {
+          "$type": "Enum",
+          "value": {
+            "enum": "ElasticBehavior",
+            "name": "Never"
+          }
+        },
+        "ScrollBarImageColor3": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.8235294117647058,
+            1
+          ]
+        },
+        "VerticalScrollBarInset": {
+          "$type": "Enum",
+          "value": {
+            "enum": "ScrollBarInset",
+            "name": "ScrollBar"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/scroll",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            10
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/padding",
+      "className": "UIPadding",
+      "name": "Padding",
+      "parentId": "game/startergui/gui/panel/scroll",
+      "properties": {
+        "PaddingLeft": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        },
+        "PaddingRight": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        },
+        "PaddingTop": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        },
+        "PaddingBottom": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/layout",
+      "className": "UIListLayout",
+      "name": "Layout",
+      "parentId": "game/startergui/gui/panel/scroll",
+      "properties": {
+        "FillDirection": {
+          "$type": "Enum",
+          "value": {
+            "enum": "FillDirection",
+            "name": "Vertical"
+          }
+        },
+        "Padding": {
+          "$type": "UDim",
+          "value": [
+            0,
+            6
+          ]
+        },
+        "SortOrder": {
+          "$type": "Enum",
+          "value": {
+            "enum": "SortOrder",
+            "name": "LayoutOrder"
+          }
+        },
+        "ItemLineAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "ItemLineAlignment",
+            "name": "Center"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item1",
+      "className": "Frame",
+      "name": "Item1",
+      "parentId": "game/startergui/gui/panel/scroll",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            238,
+            0,
+            52
+          ]
+        },
+        "LayoutOrder": 1,
+        "Visible": true,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.5490196078431373,
+            0
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item1/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/scroll/item1",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item1/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/scroll/item1",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            10,
+            0,
+            8
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            200,
+            0,
+            36
+          ]
+        },
+        "Text": "Item 1",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item2",
+      "className": "Frame",
+      "name": "Item2",
+      "parentId": "game/startergui/gui/panel/scroll",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            238,
+            0,
+            52
+          ]
+        },
+        "LayoutOrder": 2,
+        "Visible": true,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.8235294117647058,
+            1
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item2/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/scroll/item2",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item2/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/scroll/item2",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            10,
+            0,
+            8
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            200,
+            0,
+            36
+          ]
+        },
+        "Text": "Item 2",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item3",
+      "className": "Frame",
+      "name": "Item3",
+      "parentId": "game/startergui/gui/panel/scroll",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            238,
+            0,
+            52
+          ]
+        },
+        "LayoutOrder": 3,
+        "Visible": false,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.7843137254901961,
+            0.5490196078431373
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item3/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/scroll/item3",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item3/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/scroll/item3",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            10,
+            0,
+            8
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            200,
+            0,
+            36
+          ]
+        },
+        "Text": "Item 3",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item4",
+      "className": "Frame",
+      "name": "Item4",
+      "parentId": "game/startergui/gui/panel/scroll",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            238,
+            0,
+            52
+          ]
+        },
+        "LayoutOrder": 4,
+        "Visible": true,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.35294117647058826,
+            0.35294117647058826
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item4/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/scroll/item4",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item4/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/scroll/item4",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            10,
+            0,
+            8
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            200,
+            0,
+            36
+          ]
+        },
+        "Text": "Item 4",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item5",
+      "className": "Frame",
+      "name": "Item5",
+      "parentId": "game/startergui/gui/panel/scroll",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            238,
+            0,
+            52
+          ]
+        },
+        "LayoutOrder": 5,
+        "Visible": true,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.8627450980392157,
+            0.3137254901960784
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item5/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/scroll/item5",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item5/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/scroll/item5",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            10,
+            0,
+            8
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            200,
+            0,
+            36
+          ]
+        },
+        "Text": "Item 5",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item6",
+      "className": "Frame",
+      "name": "Item6",
+      "parentId": "game/startergui/gui/panel/scroll",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            238,
+            0,
+            52
+          ]
+        },
+        "LayoutOrder": 6,
+        "Visible": true,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.6666666666666666,
+            0.47058823529411764,
+            1
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item6/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/scroll/item6",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item6/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/scroll/item6",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            10,
+            0,
+            8
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            200,
+            0,
+            36
+          ]
+        },
+        "Text": "Item 6",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item7",
+      "className": "Frame",
+      "name": "Item7",
+      "parentId": "game/startergui/gui/panel/scroll",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            238,
+            0,
+            52
+          ]
+        },
+        "LayoutOrder": 7,
+        "Visible": true,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.7843137254901961,
+            1
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item7/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/scroll/item7",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item7/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/scroll/item7",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            10,
+            0,
+            8
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            200,
+            0,
+            36
+          ]
+        },
+        "Text": "Item 7",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item8",
+      "className": "Frame",
+      "name": "Item8",
+      "parentId": "game/startergui/gui/panel/scroll",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            238,
+            0,
+            52
+          ]
+        },
+        "LayoutOrder": 8,
+        "Visible": true,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.6274509803921569,
+            0.7843137254901961
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item8/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/scroll/item8",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item8/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/scroll/item8",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            10,
+            0,
+            8
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            200,
+            0,
+            36
+          ]
+        },
+        "Text": "Item 8",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item9",
+      "className": "Frame",
+      "name": "Item9",
+      "parentId": "game/startergui/gui/panel/scroll",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            238,
+            0,
+            52
+          ]
+        },
+        "LayoutOrder": 9,
+        "Visible": true,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.5490196078431373,
+            1,
+            0.6666666666666666
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item9/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/scroll/item9",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item9/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/scroll/item9",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            10,
+            0,
+            8
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            200,
+            0,
+            36
+          ]
+        },
+        "Text": "Item 9",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item10",
+      "className": "Frame",
+      "name": "Item10",
+      "parentId": "game/startergui/gui/panel/scroll",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            238,
+            0,
+            52
+          ]
+        },
+        "LayoutOrder": 10,
+        "Visible": true,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.7450980392156863,
+            0.47058823529411764
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item10/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/scroll/item10",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/scroll/item10/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/scroll/item10",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            10,
+            0,
+            8
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            200,
+            0,
+            36
+          ]
+        },
+        "Text": "Item 10",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe",
+      "className": "Frame",
+      "name": "GridFrame",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            290,
+            0,
+            44
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            300,
+            0,
+            190
+          ]
+        },
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.047058823529411764,
+            0.07058823529411765,
+            0.13333333333333333
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/gridframe",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            10
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/padding",
+      "className": "UIPadding",
+      "name": "Padding",
+      "parentId": "game/startergui/gui/panel/gridframe",
+      "properties": {
+        "PaddingLeft": {
+          "$type": "UDim",
+          "value": [
+            0,
+            10
+          ]
+        },
+        "PaddingRight": {
+          "$type": "UDim",
+          "value": [
+            0,
+            10
+          ]
+        },
+        "PaddingTop": {
+          "$type": "UDim",
+          "value": [
+            0,
+            10
+          ]
+        },
+        "PaddingBottom": {
+          "$type": "UDim",
+          "value": [
+            0,
+            10
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/layout",
+      "className": "UIGridLayout",
+      "name": "Layout",
+      "parentId": "game/startergui/gui/panel/gridframe",
+      "properties": {
+        "CellSize": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            48
+          ]
+        },
+        "CellPadding": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            8,
+            0,
+            8
+          ]
+        },
+        "FillDirection": {
+          "$type": "Enum",
+          "value": {
+            "enum": "FillDirection",
+            "name": "Horizontal"
+          }
+        },
+        "SortOrder": {
+          "$type": "Enum",
+          "value": {
+            "enum": "SortOrder",
+            "name": "LayoutOrder"
+          }
+        },
+        "StartCorner": {
+          "$type": "Enum",
+          "value": {
+            "enum": "StartCorner",
+            "name": "TopLeft"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell1",
+      "className": "Frame",
+      "name": "Cell1",
+      "parentId": "game/startergui/gui/panel/gridframe",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            48
+          ]
+        },
+        "LayoutOrder": 1,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.5490196078431373,
+            0
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell1/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/gridframe/cell1",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell1/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/gridframe/cell1",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            10
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            28
+          ]
+        },
+        "Text": "1",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell2",
+      "className": "Frame",
+      "name": "Cell2",
+      "parentId": "game/startergui/gui/panel/gridframe",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            48
+          ]
+        },
+        "LayoutOrder": 2,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.8235294117647058,
+            1
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell2/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/gridframe/cell2",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell2/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/gridframe/cell2",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            10
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            28
+          ]
+        },
+        "Text": "2",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell3",
+      "className": "Frame",
+      "name": "Cell3",
+      "parentId": "game/startergui/gui/panel/gridframe",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            48
+          ]
+        },
+        "LayoutOrder": 3,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.7843137254901961,
+            0.5490196078431373
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell3/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/gridframe/cell3",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell3/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/gridframe/cell3",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            10
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            28
+          ]
+        },
+        "Text": "3",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell4",
+      "className": "Frame",
+      "name": "Cell4",
+      "parentId": "game/startergui/gui/panel/gridframe",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            48
+          ]
+        },
+        "LayoutOrder": 4,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.35294117647058826,
+            0.35294117647058826
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell4/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/gridframe/cell4",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell4/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/gridframe/cell4",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            10
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            28
+          ]
+        },
+        "Text": "4",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell5",
+      "className": "Frame",
+      "name": "Cell5",
+      "parentId": "game/startergui/gui/panel/gridframe",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            48
+          ]
+        },
+        "LayoutOrder": 5,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.8627450980392157,
+            0.3137254901960784
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell5/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/gridframe/cell5",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell5/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/gridframe/cell5",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            10
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            28
+          ]
+        },
+        "Text": "5",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell6",
+      "className": "Frame",
+      "name": "Cell6",
+      "parentId": "game/startergui/gui/panel/gridframe",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            48
+          ]
+        },
+        "LayoutOrder": 6,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.6666666666666666,
+            0.47058823529411764,
+            1
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell6/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/gridframe/cell6",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell6/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/gridframe/cell6",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            10
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            28
+          ]
+        },
+        "Text": "6",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell7",
+      "className": "Frame",
+      "name": "Cell7",
+      "parentId": "game/startergui/gui/panel/gridframe",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            48
+          ]
+        },
+        "LayoutOrder": 7,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.7843137254901961,
+            1
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell7/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/gridframe/cell7",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell7/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/gridframe/cell7",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            10
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            28
+          ]
+        },
+        "Text": "7",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell8",
+      "className": "Frame",
+      "name": "Cell8",
+      "parentId": "game/startergui/gui/panel/gridframe",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            48
+          ]
+        },
+        "LayoutOrder": 8,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.6274509803921569,
+            0.7843137254901961
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell8/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/gridframe/cell8",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell8/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/gridframe/cell8",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            10
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            28
+          ]
+        },
+        "Text": "8",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell9",
+      "className": "Frame",
+      "name": "Cell9",
+      "parentId": "game/startergui/gui/panel/gridframe",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            48
+          ]
+        },
+        "LayoutOrder": 9,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.5490196078431373,
+            1,
+            0.6666666666666666
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell9/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/gridframe/cell9",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/gridframe/cell9/label",
+      "className": "TextLabel",
+      "name": "Label",
+      "parentId": "game/startergui/gui/panel/gridframe/cell9",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            10
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            86,
+            0,
+            28
+          ]
+        },
+        "Text": "9",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.0784313725490196,
+            0.12549019607843137
+          ]
+        },
+        "BackgroundTransparency": 1
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/textbox",
+      "className": "TextBox",
+      "name": "NameBox",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            290,
+            0,
+            246
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            300,
+            0,
+            44
+          ]
+        },
+        "Text": "halo",
+        "PlaceholderText": "ketik nama…",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "PlaceholderColor3": {
+          "$type": "Color3",
+          "value": [
+            0.6274509803921569,
+            0.6666666666666666,
+            0.7450980392156863
+          ]
+        },
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.0392156862745098,
+            0.054901960784313725,
+            0.10980392156862745
+          ]
+        },
+        "BorderSizePixel": 0,
+        "ClearTextOnFocus": false,
+        "MultiLine": false,
+        "TextEditable": true,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/textbox/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/textbox",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            10
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/textbox/stroke",
+      "className": "UIStroke",
+      "name": "Stroke",
+      "parentId": "game/startergui/gui/panel/textbox",
+      "properties": {
+        "Enabled": true,
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.8235294117647058,
+            1
+          ]
+        },
+        "Thickness": 2,
+        "ApplyStrokeMode": {
+          "$type": "Enum",
+          "value": {
+            "enum": "ApplyStrokeMode",
+            "name": "Border"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/imagebutton",
+      "className": "ImageButton",
+      "name": "PlayButton",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            290,
+            0,
+            302
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            140,
+            0,
+            56
+          ]
+        },
+        "Image": "rbxassetid://1001",
+        "HoverImage": "rbxassetid://1002",
+        "PressedImage": "rbxassetid://1003",
+        "AutoButtonColor": true,
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.6666666666666666,
+            0.35294117647058826
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/imagebutton/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/imagebutton",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            12
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/badge",
+      "className": "TextLabel",
+      "name": "Badge",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            450,
+            0,
+            302
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            140,
+            0,
+            56
+          ]
+        },
+        "Text": "UIScale",
+        "TextSize": 20,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.5882352941176471,
+            0.23529411764705882,
+            0.7843137254901961
+          ]
+        },
+        "BorderSizePixel": 0,
+        "AnchorPoint": {
+          "$type": "Vector2",
+          "value": [
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/badge/scale",
+      "className": "UIScale",
+      "name": "Scale",
+      "parentId": "game/startergui/gui/panel/badge",
+      "properties": {
+        "Scale": 1.15
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/badge/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/badge",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            12
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/viewport",
+      "className": "ViewportFrame",
+      "name": "Preview",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            620,
+            0,
+            44
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            280,
+            0,
+            314
+          ]
+        },
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.06274509803921569,
+            0.10196078431372549,
+            0.18823529411764706
+          ]
+        },
+        "BorderSizePixel": 0,
+        "Ambient": {
+          "$type": "Color3",
+          "value": [
+            0.55,
+            0.55,
+            0.6
+          ]
+        },
+        "LightColor": {
+          "$type": "Color3",
+          "value": [
+            0.8,
+            0.8,
+            0.8
+          ]
+        },
+        "LightDirection": {
+          "$type": "Vector3",
+          "value": [
+            -1,
+            -1,
+            -1
+          ]
+        },
+        "ImageColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "ImageTransparency": 0,
+        "CurrentCamera": {
+          "$type": "Ref",
+          "value": "game/startergui/gui/panel/viewport/camera"
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/viewport/corner",
+      "className": "UICorner",
+      "name": "Corner",
+      "parentId": "game/startergui/gui/panel/viewport",
+      "properties": {
+        "CornerRadius": {
+          "$type": "UDim",
+          "value": [
+            0,
+            12
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/viewport/stroke",
+      "className": "UIStroke",
+      "name": "Stroke",
+      "parentId": "game/startergui/gui/panel/viewport",
+      "properties": {
+        "Enabled": true,
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.8627450980392157,
+            0.3137254901960784
+          ]
+        },
+        "Thickness": 2,
+        "ApplyStrokeMode": {
+          "$type": "Enum",
+          "value": {
+            "enum": "ApplyStrokeMode",
+            "name": "Border"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/viewport/world",
+      "className": "WorldModel",
+      "name": "World",
+      "parentId": "game/startergui/gui/panel/viewport"
+    },
+    {
+      "id": "game/startergui/gui/panel/viewport/decoycamera",
+      "className": "Camera",
+      "name": "DecoyCamera",
+      "parentId": "game/startergui/gui/panel/viewport",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              8,
+              6,
+              4
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "FieldOfView": 30,
+        "CameraType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "CameraType",
+            "name": "Scriptable"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/viewport/camera",
+      "className": "Camera",
+      "name": "Camera",
+      "parentId": "game/startergui/gui/panel/viewport",
+      "properties": {
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              1.2,
+              12
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "FieldOfView": 55,
+        "CameraType": {
+          "$type": "Enum",
+          "value": {
+            "enum": "CameraType",
+            "name": "Scriptable"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/viewport/world/cube",
+      "className": "Part",
+      "name": "KubusMerah",
+      "parentId": "game/startergui/gui/panel/viewport/world",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -2.2,
+              0,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            3,
+            3,
+            3
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.9215686274509803,
+            0.23529411764705882,
+            0.23529411764705882
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/viewport/world/ball",
+      "className": "Part",
+      "name": "BolaHijau",
+      "parentId": "game/startergui/gui/panel/viewport/world",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              2.2,
+              0.4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            3,
+            3,
+            3
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.1568627450980392,
+            0.8627450980392157,
+            0.47058823529411764
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        },
+        "Shape": {
+          "$type": "Enum",
+          "value": {
+            "enum": "PartType",
+            "name": "Ball"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/viewport/world/base",
+      "className": "Part",
+      "name": "AlasBiru",
+      "parentId": "game/startergui/gui/panel/viewport/world",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              -2.2,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            9,
+            0.8,
+            5
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.19607843137254902,
+            0.43137254901960786,
+            1
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/viewport/world/pillar",
+      "className": "Part",
+      "name": "PilarKuning",
+      "parentId": "game/startergui/gui/panel/viewport/world",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              2.6,
+              -1.5
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            1.2,
+            4.5,
+            1.2
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.8627450980392157,
+            0.3137254901960784
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/panel/footer",
+      "className": "TextLabel",
+      "name": "Footer",
+      "parentId": "game/startergui/gui/panel",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            0,
+            0,
+            370
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            900,
+            0,
+            32
+          ]
+        },
+        "Text": "Scroll • Grid • TextBox • ImageButton • ViewportFrame",
+        "TextSize": 18,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            0.7450980392156863,
+            0.803921568627451,
+            0.9215686274509803
+          ]
+        },
+        "BackgroundTransparency": 1,
+        "TextXAlignment": {
+          "$type": "Enum",
+          "value": {
+            "enum": "TextXAlignment",
+            "name": "Left"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui/client",
+      "className": "LocalScript",
+      "name": "GuiClient",
+      "parentId": "game/startergui/gui"
+    }
+  ],
+  "scripts": [
+    {
+      "instanceId": "game/startergui/gui/client",
+      "runContext": "client",
+      "source": "\nlocal gui = script.Parent\nlocal panel = gui:WaitForChild(\"Panel\")\nlocal status = panel:WaitForChild(\"Status\")\nlocal box = panel:WaitForChild(\"NameBox\")\nlocal button = panel:WaitForChild(\"PlayButton\")\nlocal scroll = panel:WaitForChild(\"ScrollList\")\nlocal layout = scroll:WaitForChild(\"Layout\")\nbox.FocusLost:Connect(function(enterPressed)\n  status.Text = \"status: textbox=\" .. box.Text ..\n    \" enter=\" .. tostring(enterPressed)\nend)\nlocal clicks = 0\nbutton.Activated:Connect(function()\n  clicks += 1\n  status.Text = \"status: klik=\" .. clicks\nend)\nscroll:GetPropertyChangedSignal(\"CanvasPosition\"):Connect(function()\n  status.Text = \"status: scroll=\" ..\n    math.floor(scroll.CanvasPosition.Y)\nend)\nprint(\"gui-advanced-fixture\", layout.AbsoluteContentSize,\n  scroll.AbsoluteCanvasSize, scroll.AbsoluteWindowSize,\n  box:IsFocused())\n"
+    }
+  ],
+  "assets": [],
+  "warnings": []
+}
