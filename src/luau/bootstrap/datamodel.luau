@@ -5089,8 +5089,11 @@ end
 -- bukan multi-lantai di bawah platform). A* 8 arah + edge
 -- PathfindingLink, biaya label PathfindingModifier/Costs,
 -- Jump untuk kenaikan > step, Blocked dicek berkala di
--- __tweenStep. Cap keras: grid 220x220 sel, 30000 record
--- dipindai, 256 link, 32 path diawasi, jarak 2048 stud.
+-- __tweenStep. Cap keras: grid 220x220 sel, ComputeAsync
+-- memindai maks 30000 record (gagal tertutup), watcher
+-- Blocked memindai bertahap 30000 record/cek dan hanya
+-- mempertahankan geometri relevan rute (maks 30000),
+-- 256 link, 32 path diawasi, jarak 2048 stud.
 -- ComputeAsync sinkron (preseden DataStore mock): tidak yield,
 -- Status/Waypoints langsung final saat kembali.
 do
@@ -5116,6 +5119,39 @@ local function vec3Data(value, what)
 		error(`{what} harus Vector3 finite`, 3)
 	end
 	return d
+end
+
+-- World-AABB BasePart (rotasi = AABB pembungkus), nil
+-- bila CFrame/Size non-finite atau ukuran nol.
+local function partAABB(record)
+	local cf = typedData[getPropertyValue(record, "CFrame")]
+	local size = typedData[getPropertyValue(record, "Size")]
+	if cf == nil or size == nil
+		or not (finite(cf.x) and finite(cf.y) and finite(cf.z)
+			and finite(size.x) and finite(size.y)
+			and finite(size.z)) then
+		return nil
+	end
+	local r = cf.r
+	local hx = (math.abs(r[1]) * size.x
+		+ math.abs(r[2]) * size.y
+		+ math.abs(r[3]) * size.z) / 2
+	local hy = (math.abs(r[4]) * size.x
+		+ math.abs(r[5]) * size.y
+		+ math.abs(r[6]) * size.z) / 2
+	local hz = (math.abs(r[7]) * size.x
+		+ math.abs(r[8]) * size.y
+		+ math.abs(r[9]) * size.z) / 2
+	if hx <= 0 or hy <= 0 or hz <= 0
+		or not finite(hx) or not finite(hy)
+		or not finite(hz) then
+		return nil
+	end
+	return {
+		minx = cf.x - hx, maxx = cf.x + hx,
+		miny = cf.y - hy, maxy = cf.y + hy,
+		minz = cf.z - hz, maxz = cf.z + hz,
+	}
 end
 
 -- Kumpulkan collision box + link dari tree live Workspace.
@@ -5326,45 +5362,22 @@ local function collectWorld()
 			~= false
 		if not canCollide and label == "" then continue end
 		if not canCollide then passThrough = true end
-		local cf = typedData[getPropertyValue(record, "CFrame")]
-		local size = typedData[getPropertyValue(record, "Size")]
-		if not (finite(cf.x) and finite(cf.y) and finite(cf.z)
-			and finite(size.x) and finite(size.y)
-			and finite(size.z)) then
-			continue
-		end
-		local r = cf.r
-		local hx = (math.abs(r[1]) * size.x
-			+ math.abs(r[2]) * size.y
-			+ math.abs(r[3]) * size.z) / 2
-		local hy = (math.abs(r[4]) * size.x
-			+ math.abs(r[5]) * size.y
-			+ math.abs(r[6]) * size.z) / 2
-		local hz = (math.abs(r[7]) * size.x
-			+ math.abs(r[8]) * size.y
-			+ math.abs(r[9]) * size.z) / 2
-		if hx <= 0 or hy <= 0 or hz <= 0
-			or not finite(hx) or not finite(hy)
-			or not finite(hz) then
-			continue
-		end
+		local aabb = partAABB(record)
+		if aabb == nil then continue end
 		-- Tanpa cutoff koordinat tetap: box jauh yang
 		-- menjangkau volume agen tetap obstacle; grid
 		-- memotong bounds ke start/finish +/-256.
 		local boxKey = table.concat({
-			cf.x - hx, cf.x + hx, cf.y - hy, cf.y + hy,
-			cf.z - hz, cf.z + hz, label,
+			aabb.minx, aabb.maxx, aabb.miny, aabb.maxy,
+			aabb.minz, aabb.maxz, label,
 			passThrough and "1" or "0",
 		}, ":")
 		if seenBox[boxKey] then continue end
 		seenBox[boxKey] = true
-		table.insert(boxes, {
-			id = record.id,
-			minx = cf.x - hx, maxx = cf.x + hx,
-			miny = cf.y - hy, maxy = cf.y + hy,
-			minz = cf.z - hz, maxz = cf.z + hz,
-			label = label, passThrough = passThrough,
-		})
+		aabb.id = record.id
+		aabb.label = label
+		aabb.passThrough = passThrough
+		table.insert(boxes, aabb)
 	end
 	table.sort(boxes, function(x, y) return x.id < y.id end)
 	table.sort(links, function(x, y) return x.id < y.id end)
@@ -6241,20 +6254,18 @@ local function buildGrid(params, start, finish, boxes)
 						end
 						continue
 					end
+					-- Forbidden PassThrough: badan agen
+					-- (footprint diperluas clearance) tidak
+					-- boleh menyentuh volume, bukan hanya
+					-- pusat yang menyeberangi XZ mentah.
+					-- Cek "di bawah kaki" di elseif memakai
+					-- interval t diperluas yang sama, jadi
+					-- lereng turun yang baru menembus sesudah
+					-- pusat keluar XZ mentah tetap terblokir
+					-- (review Dot PR#88 P2).
 					local forbiddenStrip =
 						forbiddenCost(params, box.label)
 						and box.maxy > math.min(syA, syB)
-					if forbiddenStrip and box.passThrough then
-						local r0, r1 = segmentInterval(
-							box, ax, az, bx2, bz2, 0)
-						local c0, c1 = r0, r1
-						if c0 == nil then c0, c1 = t0, t1 end
-						if box.maxy <= math.min(
-							syA + (syB - syA) * c0,
-							syA + (syB - syA) * c1) then
-							continue
-						end
-					end
 					if box.maxy <= math.min(syA, syB) + STEP_UP
 						and not forbiddenStrip then
 						-- Step tipis tanpa headroom di atasnya
@@ -6440,13 +6451,29 @@ local function snapCell(grid, point, params, validate)
 	return nil
 end
 
+-- Occupancy titik memakai footprint badan agen
+-- (XZ diperluas clearance), bukan pusat mentah:
+-- obstacle fisik di atas step-up dan volume
+-- forbidden PassThrough (Costs = math.huge) yang
+-- disentuh radius agen sama-sama menutup titik
+-- (review Dot PR#88 P2).
 local function pointInsideObstacle(boxes, point, params)
 	local feetY = point.y - params.height / 2
+	local clearance = math.max(params.radius - 0.0001, 0)
 	for _, box in boxes do
-		if not box.passThrough
-			and point.x >= box.minx and point.x <= box.maxx
-			and point.z >= box.minz and point.z <= box.maxz
-			and box.maxy > feetY + STEP_UP
+		if point.x < box.minx - clearance
+			or point.x > box.maxx + clearance
+			or point.z < box.minz - clearance
+			or point.z > box.maxz + clearance then
+			continue
+		end
+		if box.passThrough then
+			if forbiddenCost(params, box.label)
+				and box.maxy > feetY
+				and box.miny < feetY + params.height - 0.05 then
+				return true
+			end
+		elseif box.maxy > feetY + STEP_UP
 			and box.miny < feetY + params.height - 0.1 then
 			return true
 		end
@@ -6887,16 +6914,13 @@ local function cellsToWaypoints(grid, params, cells,
 					t0, t1 = math.max(t0, ta), math.min(t1, tb)
 				end
 			end
-			local raw0, raw1 = segmentInterval(
-				box, a.x, a.z, b.x, b.z, 0)
-			local c0, c1 = raw0, raw1
-			if c0 == nil then c0, c1 = t0, t1 end
-			local forbiddenBelow = forbiddenStrip
-				and box.passThrough
-				and box.maxy <= math.min(
-					feetA + (feetB - feetA) * c0,
-					feetA + (feetB - feetA) * c1)
-			if hit and t0 <= t1 and not forbiddenBelow
+			-- Interval t diperluas clearance (badan
+			-- agen) yang menentukan vertikal, termasuk
+			-- forbidden PassThrough: pengecualian XZ
+			-- mentah lama meloloskan lereng yang baru
+			-- menembus sesudah pusat keluar volume
+			-- (review Dot PR#88 P2).
+			if hit and t0 <= t1
 				and box.maxy > math.min(
 					feetA + (feetB - feetA) * t0,
 					feetA + (feetB - feetA) * t1)
@@ -7187,20 +7211,14 @@ segmentClear = function(boxes, a, b, params, requireSupport,
 				continue
 			end
 			if state.headroomIndex == nil then
+				-- Sama seperti edge/LOS: interval
+				-- diperluas clearance menentukan
+				-- vertikal forbidden PassThrough,
+				-- bukan XZ mentah pusat agen
+				-- (review Dot PR#88 P2).
 				local i0, i1 = segmentInterval(
 					box, a.x, a.z, b.x, b.z, clearance)
-				local raw0, raw1 = segmentInterval(
-					box, a.x, a.z, b.x, b.z, 0)
-				local forbiddenBelow = false
-				if i0 ~= nil and forbiddenStrip
-					and box.passThrough then
-					local c0, c1 = raw0, raw1
-					if c0 == nil then c0, c1 = i0, i1 end
-					forbiddenBelow = box.maxy <= math.min(
-						feetA + (feetB - feetA) * c0,
-						feetA + (feetB - feetA) * c1)
-				end
-				if i0 ~= nil and not forbiddenBelow
+				if i0 ~= nil
 					and box.maxy > math.min(
 						feetA + (feetB - feetA) * i0,
 						feetA + (feetB - feetA) * i1)
@@ -7348,14 +7366,14 @@ function pathApi.compute(self, startValue, finishValue)
 		data.waypoints = {}
 		return
 	end
-	if pointInsideObstacle(
-		grid.boxesNear(start.x, start.z, 2), start, params) then
+	if pointInsideObstacle(grid.boxesNear(
+		start.x, start.z, params.radius + 2), start, params) then
 		data.status = enumItem("PathStatus", "FailStartNotEmpty")
 		data.waypoints = {}
 		return
 	end
-	if pointInsideObstacle(
-		grid.boxesNear(finish.x, finish.z, 2), finish, params) then
+	if pointInsideObstacle(grid.boxesNear(
+		finish.x, finish.z, params.radius + 2), finish, params) then
 		data.status = enumItem("PathStatus", "FailFinishNotEmpty")
 		data.waypoints = {}
 		return
@@ -7489,15 +7507,256 @@ function pathApi.compute(self, startValue, finishValue)
 	end
 end
 
+-- Geometri relevan watcher Blocked: traversal descendant
+-- Workspace dilanjutkan bertahap maks MAX_SCAN record
+-- per cek (resumable antar tick), tetapi hanya BasePart
+-- yang AABB-nya menyentuh bbox rute diawasi (diperluas
+-- radius+2 XZ, rentang kaki..kepala+step vertikal) yang
+-- dipertahankan, ter-cap MAX_SCAN kandidat relevan.
+-- Dunia >30000 descendant tidak lagi menghentikan
+-- watcher diam-diam: scan multi-tick / kandidat relevan
+-- terlampaui = degraded yang di-warn sekali sampai
+-- pulih, pengawasan tetap hidup dan cek berikutnya
+-- melanjutkan/mengulang sampai bisa dievaluasi
+-- (review Dot PR#88 P2). ComputeAsync tetap memakai
+-- collectWorld ter-cap 30000 dan gagal tertutup NoPath.
+local function collectWatchBoxes()
+	local workspace = serviceRecords.Workspace
+	local scan = pathApi.watchScan
+	local same = scan ~= nil
+		and #scan.entries == #pathApi.watch
+	if same then
+		for i, entry in pathApi.watch do
+			if scan.entries[i] ~= entry
+				or scan.waypointRefs[i]
+					~= entry.data.waypoints then
+				same = false
+				break
+			end
+		end
+	end
+	if not same then
+		local bounds = {}
+		for _, entry in pathApi.watch do
+			local params = entry.params
+			local bound = nil
+			for _, point in entry.data.waypoints do
+				local feet = point.y - params.height / 2
+				local expand = params.radius + 2.05
+				if bound == nil then
+					bound = {
+						minx = point.x - expand,
+						maxx = point.x + expand,
+						minz = point.z - expand,
+						maxz = point.z + expand,
+						miny = feet - STEP_UP - 0.05,
+						maxy = feet + params.height
+							+ STEP_UP,
+					}
+				else
+					bound.minx = math.min(bound.minx,
+						point.x - expand)
+					bound.maxx = math.max(bound.maxx,
+						point.x + expand)
+					bound.minz = math.min(bound.minz,
+						point.z - expand)
+					bound.maxz = math.max(bound.maxz,
+						point.z + expand)
+					bound.miny = math.min(bound.miny,
+						feet - STEP_UP - 0.05)
+					bound.maxy = math.max(bound.maxy,
+						feet + params.height + STEP_UP)
+				end
+			end
+			if bound ~= nil then
+				table.insert(bounds, bound)
+			end
+		end
+		scan = {
+			entries = table.clone(pathApi.watch),
+			waypointRefs = {}, bounds = bounds,
+			frames = { { list = workspace.children, i = 1 } },
+			candidates = {}, seen = {}, chunks = 0,
+		}
+		for i, entry in pathApi.watch do
+			scan.waypointRefs[i] = entry.data.waypoints
+		end
+		pathApi.watchScan = scan
+	end
+	local function warnDegraded(message)
+		if not pathApi.watchDegradedWarned then
+			pathApi.watchDegradedWarned = true
+			warn(message)
+		end
+	end
+	local function relevant(aabb)
+		for _, bound in scan.bounds do
+			if aabb.maxx >= bound.minx
+				and aabb.minx <= bound.maxx
+				and aabb.maxz >= bound.minz
+				and aabb.minz <= bound.maxz
+				and aabb.maxy > bound.miny
+				and aabb.miny < bound.maxy then
+				return true
+			end
+		end
+		return false
+	end
+	scan.chunks += 1
+	local budget = MAX_SCAN
+	while #scan.frames > 0 and budget > 0 do
+		local frame = scan.frames[#scan.frames]
+		if frame.i > #frame.list then
+			table.remove(scan.frames)
+		else
+			local record = frame.list[frame.i]
+			frame.i += 1
+			budget -= 1
+			if not record.destroyed
+				and record.className ~= "Terrain"
+				and isAClass(record.className, "BasePart")
+				and not scan.seen[record] then
+				local aabb = partAABB(record)
+				if aabb ~= nil and relevant(aabb) then
+					scan.seen[record] = true
+					table.insert(scan.candidates, record)
+					if #scan.candidates > MAX_SCAN then
+						warnDegraded("Path Blocked watcher "
+							.. "degraded: geometri relevan "
+							.. "melebihi cap, deteksi "
+							.. "tertunda sampai relevan "
+							.. "berkurang")
+						pathApi.watchScan = nil
+						return nil
+					end
+				end
+			end
+			if #record.children > 0 then
+				table.insert(scan.frames,
+					{ list = record.children, i = 1 })
+			end
+		end
+	end
+	if #scan.frames > 0 then
+		warnDegraded("Path Blocked watcher degraded: "
+			.. "descendant Workspace melebihi cap scan "
+			.. "per cek, scan geometri relevan "
+			.. "dilanjutkan tick berikutnya")
+		return nil
+	end
+	pathApi.watchScan = nil
+	if scan.chunks <= 1 then
+		-- Pulih ke scan satu tick: degradasi berikutnya
+		-- boleh warn lagi.
+		pathApi.watchDegradedWarned = false
+	end
+	-- Resolusi kandidat relevan saja: rig Humanoid dan
+	-- modifier anak langsung/ancestor Model dibaca dari
+	-- children node terkait (memo per node), bukan dari
+	-- seluruh descendant dunia.
+	local nodeInfoCache = {}
+	local function nodeInfo(node)
+		local cached = nodeInfoCache[node]
+		if cached ~= nil then return cached end
+		local modifiers, hasHumanoid = {}, false
+		for _, child in node.children do
+			if child.destroyed then continue end
+			if child.className == "Humanoid" then
+				hasHumanoid = true
+			elseif child.className == "PathfindingModifier" then
+				table.insert(modifiers, child)
+			end
+		end
+		table.sort(modifiers, function(x, y)
+			if x.name ~= y.name then return x.name < y.name end
+			return x.id < y.id
+		end)
+		local label, passThrough = "", false
+		for _, modifier in modifiers do
+			local mLabel = getPropertyValue(modifier, "Label")
+			if label == "" and type(mLabel) == "string" then
+				label = mLabel
+			end
+			if getPropertyValue(modifier, "PassThrough")
+				== true then
+				passThrough = true
+			end
+		end
+		local info = {
+			label = label, passThrough = passThrough,
+			hasHumanoid = hasHumanoid,
+		}
+		nodeInfoCache[node] = info
+		return info
+	end
+	local boxes, seenBox = {}, {}
+	for _, record in scan.candidates do
+		if record.destroyed then continue end
+		local cursor, inWorkspace = record, false
+		while cursor ~= nil do
+			if cursor == workspace then
+				inWorkspace = true
+				break
+			end
+			cursor = cursor.parent
+		end
+		if not inWorkspace then continue end
+		local aabb = partAABB(record)
+		if aabb == nil or not relevant(aabb) then
+			continue
+		end
+		local own = nodeInfo(record)
+		local label, passThrough = own.label, own.passThrough
+		local inheritedLabel, inRig = "", false
+		cursor = record.parent
+		while cursor ~= nil and cursor ~= workspace do
+			local info = nodeInfo(cursor)
+			if info.hasHumanoid then inRig = true end
+			if cursor.className == "Model" then
+				if inheritedLabel == "" then
+					inheritedLabel = info.label
+				end
+				if info.passThrough then
+					passThrough = true
+				end
+			end
+			cursor = cursor.parent
+		end
+		if inRig then continue end
+		if label == "" then label = inheritedLabel end
+		local canCollide = getPropertyValue(record, "CanCollide")
+			~= false
+		if not canCollide and label == "" then continue end
+		if not canCollide then passThrough = true end
+		local boxKey = table.concat({
+			aabb.minx, aabb.maxx, aabb.miny, aabb.maxy,
+			aabb.minz, aabb.maxz, label,
+			passThrough and "1" or "0",
+		}, ":")
+		if seenBox[boxKey] then continue end
+		seenBox[boxKey] = true
+		aabb.id = record.id
+		aabb.label = label
+		aabb.passThrough = passThrough
+		table.insert(boxes, aabb)
+	end
+	table.sort(boxes, function(x, y) return x.id < y.id end)
+	return boxes
+end
+
 -- Blocked: obstacle baru menutup waypoint path sukses.
 -- Dicek throttled dari __tweenStep; fire sekali per path
 -- (indeks waypoint 1-based) lalu pengawasan berhenti.
 function pathApi.checkBlocked()
-	if #pathApi.watch == 0 then return end
+	if #pathApi.watch == 0 then
+		pathApi.watchScan = nil
+		pathApi.watchDegradedWarned = false
+		return
+	end
 	if virtualTime - pathApi.lastCheck < 0.25 then return end
 	pathApi.lastCheck = virtualTime
-	local boxes, _, truncated = collectWorld()
-	if truncated then return end
+	local boxes = collectWatchBoxes()
+	if boxes == nil then return end
 	-- Bucket spasial ter-cap entri: box selebihnya masuk
 	-- daftar wide yang difilter bbox per query, bukan
 	-- menekan semua cek (review Sol slice21).

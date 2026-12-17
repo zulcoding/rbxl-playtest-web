@@ -1097,8 +1097,13 @@ describe('PathfindingService lokal (ADR-0058)', () => {
         instances.push(part(`Slab${i}`,
           [i * 0.001, 0.1, 0], [40, 0.2, 4], WS,
           { CanCollide: false }));
+        // Overhead z3..7: relevan bbox rute watcher
+        // (radius+2) sehingga tetap dipertahankan scan
+        // geometri relevan, tetapi di luar footprint
+        // clearance segmen z-2..2 sehingga tidak
+        // memblokir headroom sendiri.
         instances.push(part(`Over${i}`,
-          [i * 0.001, 3, 10], [40, 1, 4], WS,
+          [i * 0.001, 3, 5], [40, 1, 4], WS,
           { CanCollide: false }));
       }
       const h = await harness(bundle(instances));
@@ -1384,12 +1389,17 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       expect(lines[1]!).toContain('Success');
       h.contexts.destroy();
 
-      // Volume forbidden PassThrough sepenuhnya di bawah
-      // kaki sepanjang overlap edge naik tidak memblokir.
+      // Volume forbidden PassThrough di bawah kaki
+      // sepanjang overlap footprint radius edge naik
+      // tidak memblokir (x2..6 top1: overlap radius
+      // mulai saat kaki chord sudah >=1). Volume yang
+      // sama digeser ke tepi platform x0..4 memblokir
+      // karena radius menyentuhnya saat kaki masih <1
+      // (regresi Dot88 di bawah).
       const h2 = await harness(bundle([
         part('floor', [0, -0.4, 0], [40, 0.8, 20]),
         part('platform', [10, 1, 0], [20, 2, 20]),
-        part('buried', [2, 0.5, 0], [4, 1, 20]),
+        part('buried', [4, 0.5, 0], [4, 1, 20]),
         node('buried-mod', 'PathfindingModifier', 'buried',
           'BuriedMod', { Label: 'Mud', PassThrough: true }),
       ]));
@@ -1400,6 +1410,204 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       expect(lines2[0]!).toContain('Success');
       h2.contexts.destroy();
     });
+
+  it('regresi Dot88: forbidden PassThrough radius fisik '
+    + 'search/LOS/Blocked', async () => {
+      // Lereng bertangga top 4->0. Volume forbidden
+      // PassThrough x-18..-16 top 3,55: chord LOS
+      // start->finish di atas top sepanjang XZ mentah
+      // (kaki 3,82..3,64), tetapi footprint radius 2
+      // masih menyentuh volume sampai x-14 saat kaki
+      // chord turun ke 3,47 < 3,55. Shortcut itu harus
+      // ditolak; rute Success tidak boleh punya segmen
+      // yang footprint-nya menembus volume.
+      const bands = [
+        part('band4', [-20, 2, 0], [20, 4, 40]),
+        part('band3', [-5, 1.5, 0], [10, 3, 40]),
+        part('band2', [5, 1, 0], [10, 2, 40]),
+        part('band1', [15, 0.5, 0], [10, 1, 40]),
+        part('band0', [25, -0.4, 0], [10, 0.8, 40]),
+      ];
+      const forbidden = part(
+        'forbidden', [-17, 1.775, 0], [2, 3.55, 20]);
+      const forbiddenMod = node(
+        'forbidden-mod', 'PathfindingModifier', 'forbidden',
+        'ForbiddenMod', { Label: 'Mud', PassThrough: true });
+      const h = await harness(bundle(
+        [...bands, forbidden, forbiddenMod]));
+      const lines = await h.run(HELPERS + `
+        print(compute({ WaypointSpacing = 100,
+          Costs = { Mud = math.huge } },
+          -20, 6.5, 0, 25, 2.5, 0))
+      `);
+      expect(lines[0]!).toContain('Success');
+      const pts = [...lines[0]!.matchAll(
+        /(-?\d+\.\d+),(-?\d+\.\d+),(-?\d+\.\d+):/g)]
+        .map((m) => [Number(m[1]), Number(m[2]),
+          Number(m[3])] as const);
+      expect(pts.length).toBeGreaterThan(2);
+      for (let i = 1; i < pts.length; i += 1) {
+        const [ax, ay, az] = pts[i - 1]!;
+        const [bx, by, bz] = pts[i]!;
+        // Interval t segmen vs XZ volume diperluas
+        // clearance radius 2 (x-20..-14, z-12..12).
+        let t0 = 0; let t1 = 1; let hit = true;
+        for (const [a, d, mn, mx] of [
+          [ax, bx - ax, -20, -14],
+          [az, bz - az, -12, 12],
+        ] as const) {
+          if (d === 0) { if (a < mn || a > mx) hit = false; }
+          else {
+            let ta = (mn - a) / d; let tb = (mx - a) / d;
+            if (ta > tb) [ta, tb] = [tb, ta];
+            t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+          }
+        }
+        if (hit && t0 <= t1) {
+          const feet0 = ay - 2.5 + (by - ay) * t0;
+          const feet1 = ay - 2.5 + (by - ay) * t1;
+          expect(Math.min(feet0, feet1))
+            .toBeGreaterThanOrEqual(3.55 - 0.051);
+        }
+      }
+      h.contexts.destroy();
+
+      // Blocked cross-mentah yang sama: rute dihitung
+      // sebelum volume ada, volume ditambah sesudahnya.
+      const h2 = await harness(bundle(bands));
+      await h2.run(HELPERS + `
+        sharedPath = PFS:CreatePath({ WaypointSpacing = 100,
+          Costs = { Mud = math.huge } })
+        sharedBlockedAt = nil
+        sharedPath.Blocked:Connect(function(index)
+          sharedBlockedAt = index
+        end)
+        sharedPath:ComputeAsync(Vector3.new(-20, 6.5, 0),
+          Vector3.new(25, 2.5, 0))
+        print(sharedPath.Status.Name, #sharedPath:GetWaypoints())
+        local box = Instance.new("Part")
+        box.Name = "Forbidden"
+        box.Anchored = true
+        box.Size = Vector3.new(2, 3.55, 20)
+        box.CFrame = CFrame.new(-17, 1.775, 0)
+        box.Parent = workspace
+        local mod = Instance.new("PathfindingModifier")
+        mod.Label = "Mud"
+        mod.PassThrough = true
+        mod.Parent = box
+      `, 'path-dot88-blocked-cross');
+      await h2.contexts.step(0.3);
+      await h2.contexts.step(0.3);
+      const lines2 = await h2.run(
+        'print("blockedAt", sharedBlockedAt)',
+        'path-dot88-blocked-cross2');
+      expect(lines2[0]!).toMatch(/blockedAt\s+2\s*$/);
+      h2.contexts.destroy();
+
+      // Blocked non-cross: pusat segmen z=0 tidak
+      // menyeberangi XZ mentah volume z1..3, tetapi
+      // footprint radius 2 menyentuhnya di atas kaki.
+      const h3 = await harness(bundle([floor()]));
+      await h3.run(HELPERS + `
+        sharedPath = PFS:CreatePath({ WaypointSpacing = 100,
+          Costs = { Mud = math.huge } })
+        sharedBlockedAt = nil
+        sharedPath.Blocked:Connect(function(index)
+          sharedBlockedAt = index
+        end)
+        sharedPath:ComputeAsync(Vector3.new(-20, 2.5, 0),
+          Vector3.new(20, 2.5, 0))
+        print(sharedPath.Status.Name, #sharedPath:GetWaypoints())
+        local box = Instance.new("Part")
+        box.Name = "ForbiddenSide"
+        box.Anchored = true
+        box.Size = Vector3.new(2, 2, 2)
+        box.CFrame = CFrame.new(0, 0, 2)
+        box.Parent = workspace
+        local mod = Instance.new("PathfindingModifier")
+        mod.Label = "Mud"
+        mod.PassThrough = true
+        mod.Parent = box
+      `, 'path-dot88-blocked-noncross');
+      await h3.contexts.step(0.3);
+      await h3.contexts.step(0.3);
+      const lines3 = await h3.run(
+        'print("blockedAt", sharedBlockedAt)',
+        'path-dot88-blocked-noncross2');
+      expect(lines3[0]!).toMatch(/blockedAt\s+2\s*$/);
+      h3.contexts.destroy();
+
+      // Titik start di luar XZ mentah volume forbidden
+      // (x1,5..3,5) tetapi di dalam footprint radius:
+      // FailStartNotEmpty, bukan Success dari snap.
+      const h4 = await harness(bundle([
+        floor(),
+        part('forbidden', [2.5, 1.5, 0], [2, 3, 10]),
+        node('forbidden-mod', 'PathfindingModifier',
+          'forbidden', 'ForbiddenMod',
+          { Label: 'Mud', PassThrough: true }),
+      ]));
+      const lines4 = await h4.run(HELPERS + `
+        print(compute({ Costs = { Mud = math.huge } },
+          0, 2.5, 0, 20, 2.5, 0))
+      `);
+      expect(lines4[0]!).toContain('FailStartNotEmpty');
+      h4.contexts.destroy();
+    }, 20000);
+
+  it('regresi Dot88: watcher >30000 descendant degraded '
+    + 'lalu Blocked', async () => {
+      // Compute saat dunia di bawah cap, lalu dinding
+      // menyeberangi rute + >30000 descendant pengisi
+      // ditambah. Watcher tidak boleh berhenti diam:
+      // warn degraded sekali, scan relevan dilanjutkan
+      // tick berikutnya, Blocked tetap fire indeks 2.
+      // Pengisi awal di ReplicatedStorage (tidak dihitung
+      // scan Workspace ComputeAsync), dipindah utuh ke
+      // Workspace sesudah compute: satu reparent subtree,
+      // bukan 30001 Instance.new yang O(n^2) di harness.
+      const filler: BundleInstance[] = [
+        node('rs', 'ReplicatedStorage', 'game',
+          'ReplicatedStorage'),
+        node('filler', 'Folder', 'rs', 'Filler'),
+      ];
+      for (let i = 0; i < 30001; i += 1) {
+        filler.push(node(`f${i}`, 'Folder', 'filler'));
+      }
+      const h = await harness(bundle([floor(), ...filler]));
+      const lines = await h.run(HELPERS + `
+        sharedPath = PFS:CreatePath({ WaypointSpacing = 100 })
+        sharedBlockedAt = nil
+        sharedPath.Blocked:Connect(function(index)
+          sharedBlockedAt = index
+        end)
+        sharedPath:ComputeAsync(Vector3.new(-20, 2.5, 0),
+          Vector3.new(20, 2.5, 0))
+        print(sharedPath.Status.Name, #sharedPath:GetWaypoints())
+        local wall = Instance.new("Part")
+        wall.Name = "CrossWall"
+        wall.Anchored = true
+        wall.Size = Vector3.new(0.2, 10, 20)
+        wall.CFrame = CFrame.new(0, 5, 0)
+        wall.Parent = workspace
+        game:GetService("ReplicatedStorage").Filler.Parent =
+          workspace
+        print("filler", #workspace.Filler:GetChildren())
+      `, 'path-dot88-watcher');
+      expect(lines[0]!).toContain('Success');
+      expect(lines[1]!).toMatch(/filler\s+30001\s*$/);
+      for (let i = 0; i < 4; i += 1) {
+        await h.contexts.step(0.3);
+      }
+      const lines2 = await h.run(
+        'print("blockedAt", sharedBlockedAt)',
+        'path-dot88-watcher2');
+      expect(lines2[0]!).toMatch(/blockedAt\s+2\s*$/);
+      const degraded = h.output.filter(
+        (line) => line.includes('Blocked watcher degraded'));
+      expect(degraded).toHaveLength(1);
+      h.contexts.destroy();
+    }, 30000);
 
   it('Studio: buat Link/Modifier default Lune', () => {
     const model = new StudioEditModel(bundle([floor()]));

@@ -59,8 +59,17 @@ tidak terbaca refleksi Lune (missing default); disimpan
    ridge sudut diagonal tidak ditembus), pose tertanam terrain
    bukan support, dan Water dengan `Costs.Water =
    math.huge` menutup segmen di/bawah permukaan air.
-   Region modifier berlaku menurut footprint pusat agen
-   (bukan disc clearance semata). Modifier anak langsung
+   Biaya finite region modifier berlaku menurut
+   footprint pusat agen, tetapi region terlarang
+   (`Costs[label] = math.huge`, termasuk PassThrough)
+   memakai footprint fisik badan agen: XZ diperluas
+   clearance AgentRadius dan vertikal dievaluasi
+   sepanjang interval segmen yang diperluas itu di
+   edge search, shortcut LOS, segmen konektor/Blocked,
+   dan occupancy titik start/finish/waypoint — bukan
+   hanya saat pusat menyeberangi XZ mentah volume
+   (cross maupun non-cross; review Dot PR#88 P2).
+   Modifier anak langsung
    part atau ancestor Model
    berlaku (semantik Roblox), prioritas part sendiri
    lalu ancestor terdekat. Ini bukan
@@ -109,7 +118,19 @@ tidak terbaca refleksi Lune (missing default); disimpan
    path >20000 waypoint tidak diawasi); cek throttled
    0,25 detik virtual di `__tweenStep` dengan budget
    kerja per tick + resume di tengah segmen/round-robin
-   antar path, termasuk terrain Walk/Jump —
+   antar path, termasuk terrain Walk/Jump. Watcher
+   tidak memakai snapshot ComputeAsync ter-cap total:
+   traversal descendant Workspace dilanjutkan bertahap
+   maks 30000 record per cek dan hanya geometri yang
+   menyentuh bbox rute diawasi (XZ diperluas radius+2,
+   vertikal kaki..kepala+step, maks 30000 kandidat
+   relevan) yang dipertahankan/diresolusi modifier+rig.
+   Dunia >30000 descendant karena itu tidak menghentikan
+   watcher diam-diam: scan multi-tick atau kandidat
+   relevan terlampaui adalah degraded yang di-`warn`
+   sekali sampai pulih, pengawasan tetap hidup, dan
+   evaluasi berjalan sesudah scan selesai/relevan
+   berkurang (review Dot PR#88 P2) —
    obstacle baru yang menutup waypoint (termasuk path
    satu waypoint dan kedatangan Custom) atau segmen
    antar waypoint, atau lantai yang hilang, mem-fire
@@ -125,12 +146,14 @@ tidak terbaca refleksi Lune (missing default); disimpan
    (sel membesar bila area luas, resolusi turun — ini
    satu-satunya penurunan fidelitas yang tetap bisa
    Success), bounds dunia dipotong start/finish ±256
-   stud, pindai maks 30000 record, 256 link usable
+   stud, ComputeAsync memindai maks 30000 record,
+   256 link usable
    (link dangling tidak menghitung cap), bucket spasial
    16 stud (box raksasa dicatat terpisah), budget kerja
    kandidat×box/edge/support/bucket. Bila pindai/link/
-   budget terlampaui, snapshot dianggap parsial dan
-   ComputeAsync gagal tertutup `NoPath` dengan waypoint
+   budget ComputeAsync terlampaui, snapshot dianggap
+   parsial dan ComputeAsync gagal tertutup `NoPath`
+   dengan waypoint
    kosong — bukan Success dari dunia parsial; caller
    membedakan dari ClosestNoPath (rute parsial ke sel
    terdekat dari snapshot utuh).
@@ -152,7 +175,7 @@ tidak terbaca refleksi Lune (missing default); disimpan
 
 ## Bukti
 
-- `test/pathfinding.test.ts` (25 tes): fixture valid +
+- `test/pathfinding.test.ts` (27 tes): fixture valid +
   accounting nonRendered + script rute Success; obstacle
   detour mengelilingi dinding deterministik dua kali sama
   persis + EmptyCutoff; jump platform 4 stud perlu
@@ -177,7 +200,12 @@ tidak terbaca refleksi Lune (missing default); disimpan
   watch lama dipertahankan, Blocked resume tengah
   segmen padat; regresi Sol6 terrain swept, ceiling
   edge naik, crest, lantai hilang; regresi Sol7 slab
-  rendah di atas step + forbidden di bawah kaki; Studio
+  rendah di atas step + forbidden di bawah kaki
+  sepanjang footprint radius; regresi Dot88 forbidden
+  PassThrough radius fisik search/LOS/Blocked
+  cross+non-cross+titik start dan watcher >30000
+  descendant degraded-warn lalu Blocked dinding
+  menyeberangi rute; Studio
   create Link/Modifier; save-back Rojo+Lune round-trip
   fixture dibuka lagi Lune (label/ref endpoint persis
   nama+parent/PassThrough).
@@ -216,8 +244,11 @@ tidak terbaca refleksi Lune (missing default); disimpan
   dan Status tetap semantik yang sama.
 - Blocked memeriksa waypoint + segmen antar waypoint
   (Custom hanya kedatangan), berhenti sesudah fire
-  pertama, dan dengan budget per tick deteksi bisa
-  tertunda beberapa tick pada scene sangat padat.
+  pertama, dan dengan budget per tick + scan geometri
+  relevan bertahap deteksi bisa tertunda beberapa tick
+  pada scene sangat padat/>30000 descendant; geometri
+  yang berubah di tengah scan multi-tick tertangkap
+  pada siklus scan berikutnya, bukan seketika.
 - Paritas Studio PC (bentuk rute, angka biaya/jump
   persis Roblox) dan FPS GPU asli belum diverifikasi;
   gate PC tetap akhir.

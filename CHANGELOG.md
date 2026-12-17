@@ -22,8 +22,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Datamodel Luau service + Instance.new/Clone, exporter
   allowlist authored (kasus O), Studio create, save-back
   default round-trip Rojo+Lune, renderer nonRendered.
-  Bukti: 25 tes pathfinding (obstacle/jump/blocked/
-  cost/link/terrain/lifecycle/regresi Sol4/Sol5/Sol6/Sol7) + exporter
+  Region terlarang PassThrough memakai footprint
+  radius fisik agen (search/LOS/Blocked/titik), watcher
+  Blocked memindai geometri relevan bertahap sehingga
+  dunia >30000 descendant degraded-warn lalu tetap
+  mendeteksi, bukan berhenti diam (Dot PR#88 P2).
+  Bukti: 27 tes pathfinding (obstacle/jump/blocked/
+  cost/link/terrain/lifecycle/regresi Sol4/Sol5/Sol6/Sol7/Dot88) + exporter
   Lune kasus O
   + proof:pathfinding 3/3 assertion (Success 16 waypoint
   vs kontrol tanpa dinding 15; screenshot marker rute
