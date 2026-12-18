@@ -149,9 +149,35 @@ tidak terbaca refleksi Lune (missing default); disimpan
    cek support/obstacle dibebankan ke satu budget
    kerja 200000/tick — bukan lintasan fresh sinkron
    300000 record atau cek segmen terhadap daftar box
-   semua rute (review Dot PR#88 P2 budget). Scan satu
-   chunk sinkron dalam tick yang sama terkonfirmasi
-   langsung. Selama belum terkonfirmasi, `warn`
+   semua rute (review Dot PR#88 P2 budget). Scan
+   konfirmasi juga harus stabil: revisi
+   topologi/geometri route-local per entry naik hanya
+   bila mutasi funnel sentral (CFrame/Position/Size/
+   CanCollide, Label/PassThrough/rename modifier,
+   Parent konteks lama+baru, Destroy) menyentuh AABB
+   lama/baru part non-rig di Workspace yang overlap
+   bbox rute entry itu (scan subtree topologi ter-cap
+   2048 record, lebih besar = relevan untuk semua
+   entry; perubahan jauh dari rute/part rig/di luar
+   Workspace tidak mengganggu). Scan yang revisinya
+   berubah di tengah jalan — termasuk lantai
+   pengganti yang masuk sesudah chunk-nya pada scan
+   konfirmasi terakhir — tidak menciptakan/menaikkan
+   hitungan konfirmasi: klaim pending dipertahankan
+   nonterminal uncertain sampai scan stabil berikutnya
+   menemukan support atau mengonfirmasi hilang
+   (review Dot PR#88 P2 final-confirmation). Hasil
+   Blocked yang geometri relevannya berubah sesudah
+   box diresolusi (callback entry lain) juga tidak
+   fire dari hasil basi. Revalidasi blocker segmen
+   resumed dicadangkan di dalam budget tick bersama
+   sebelum scan resumed jalan, maks langkahnya di-pin
+   ke sisa budget bersama aktual (cap 100000) dan
+   di-debit langkah aktual terpakai — bukan budget
+   terpisah 100000 yang baru di-debit sesudah
+   melampaui budget bersama (review Dot PR#88 P3).
+   Scan satu chunk sinkron dalam tick yang sama
+   terkonfirmasi langsung bila stabil. Selama belum terkonfirmasi, `warn`
    diagnostik sekali per episode membedakan
    missing-support belum terkonfirmasi (lengkap
    hitungan chunk/kandidat) dari terkonfirmasi;
@@ -213,7 +239,7 @@ tidak terbaca refleksi Lune (missing default); disimpan
 
 ## Bukti
 
-- `test/pathfinding.test.ts` (30 tes): fixture valid +
+- `test/pathfinding.test.ts` (32 tes): fixture valid +
   accounting nonRendered + script rute Success; obstacle
   detour mengelilingi dinding deterministik dua kali sama
   persis + EmptyCutoff; jump platform 4 stud perlu
@@ -250,10 +276,15 @@ tidak terbaca refleksi Lune (missing default); disimpan
   replacement lintas chunk tanpa false Blocked lalu
   removal asli fire sekali sesudah dua scan
   konfirmasi (terhitung tick, warn belum
-  terkonfirmasi per episode), dan regresi Dot89 P2
+  terkonfirmasi per episode), regresi Dot89 P2
   validasi missing-support resumable berbagi budget
   (path dinding lain fire tick evaluasi pertama,
-  path lantai hilang fire tick ke-6 tepat sekali);
+  path lantai hilang fire tick ke-6 tepat sekali),
+  regresi Dot89 P2 swap lantai pada scan konfirmasi
+  terakhir tanpa false Blocked lalu removal asli
+  fire tepat sekali, dan regresi Dot89 P3 revalidasi
+  blocker resumed berbagi budget tick (belum fire
+  tick ke-2, fire tick ke-3);
   Studio
   create Link/Modifier; save-back Rojo+Lune round-trip
   fixture dibuka lagi Lune (label/ref endpoint persis
@@ -298,11 +329,13 @@ tidak terbaca refleksi Lune (missing default); disimpan
   yang berubah di tengah scan multi-tick tertangkap
   pada siklus scan berikutnya, bukan seketika;
   missing-support multi-chunk memerlukan dua scan
-  konfirmasi, jadi lantai pengganti yang masuk di
-  tengah scan konfirmasi terakhir sesudah chunk-nya
-  masih bisa berbalapan dengan fire terminal —
-  support yang stabil hilang terdeteksi eventual,
-  bukan atomik.
+  konfirmasi stabil, jadi perubahan relevan rute yang
+  terus terjadi di setiap scan menunda konfirmasi
+  tanpa batas (nonterminal uncertain, warn degraded)
+  sampai support stabil hilang/ada selama satu scan
+  penuh — deteksi eventual, bukan atomik, tetapi
+  lantai pengganti yang masuk di tengah scan
+  konfirmasi terakhir tidak lagi false Blocked.
 - Paritas Studio PC (bentuk rute, angka biaya/jump
   persis Roblox) dan FPS GPU asli belum diverifikasi;
   gate PC tetap akhir.

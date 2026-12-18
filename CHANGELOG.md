@@ -31,16 +31,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   kandidat sesudah klasifikasi collision/modifier/
   support, dekorasi noncollidable overlap tidak
   membuang scan; missing-support multi-chunk
-  divalidasi dua scan konfirmasi resumable berbagi
-  budget traversal/bucket/kandidat lokal rute/support
-  yang sama — tanpa lintasan fresh sinkron atau cek
-  daftar semua rute, warn belum terkonfirmasi,
-  fairness path lain) sehingga dunia
+  divalidasi dua scan konfirmasi resumable stabil
+  berbagi budget traversal/bucket/kandidat lokal
+  rute/support yang sama — revisi topologi/geometri
+  route-local membatalkan hitungan scan yang berubah
+  di tengah jalan termasuk swap lantai pada scan
+  konfirmasi terakhir, tanpa lintasan fresh sinkron
+  atau cek daftar semua rute, warn belum
+  terkonfirmasi, fairness path lain; revalidasi
+  blocker resumed dicadangkan/di-pin ke sisa budget
+  tick bersama dan di-debit aktual, bukan budget
+  terpisah 100000) sehingga dunia
   >30000 descendant degraded-warn lalu tetap
   mendeteksi, bukan berhenti diam/false Blocked
   (Dot PR#88 P2).
-  Bukti: 30 tes pathfinding (obstacle/jump/blocked/
-  cost/link/terrain/lifecycle/regresi Sol4/Sol5/Sol6/Sol7/Dot88) + exporter
+  Bukti: 32 tes pathfinding (obstacle/jump/blocked/
+  cost/link/terrain/lifecycle/regresi Sol4/Sol5/Sol6/Sol7/Dot88/Dot89) + exporter
   Lune kasus O
   + proof:pathfinding 3/3 assertion (Success 16 waypoint
   vs kontrol tanpa dinding 15; screenshot marker rute
@@ -48,7 +54,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   bukan navmesh Roblox (satu lapisan, AABB pembungkus),
   ComputeAsync sinkron, EmptyCutoff disimpan tidak
   dipakai, paritas Studio PC belum diverifikasi.
-  Full suite bersih 52 file/1083 tes PASS,
+  Full suite bersih 52 file/1085 tes PASS,
   build produksi PASS.
 
 - Mover lokal (slice20, ADR-0057): BodyVelocity/BodyForce/

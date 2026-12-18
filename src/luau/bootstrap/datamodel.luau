@@ -2937,6 +2937,17 @@ local function setPropertyValue(record, key, value)
 	-- authored baru, bukan bagian ack (Dot PR84).
 	local hostWrite = record._hostWriteKey == key
 	if hostWrite then record._hostWriteKey = nil end
+	-- Revisi geometri rute watcher Blocked (ADR-0058):
+	-- AABB lama ditangkap sebelum commit supaya part yang
+	-- keluar bounds rute tetap terdeteksi relevan.
+	local pathOldBox = nil
+	if #pathApi.watch > 0 and pathApi.noteWorldChange ~= nil
+		and (key == "CFrame" or key == "Position"
+			or key == "Size" or key == "CanCollide")
+		and record.className ~= "Terrain"
+		and isAClass(record.className, "BasePart") then
+		pathOldBox = pathApi.partAABB(record)
+	end
 	record._computedOldValue = getPropertyValue(record, key)
 	if record.destroyed then
 		error(`{record.className}.{key}: instance is destroyed`, 3)
@@ -3289,6 +3300,9 @@ local function setPropertyValue(record, key, value)
 		end
 		record.properties.CFrame = cf
 		record.properties.Position = typedField(typedData[cf], "Position")
+		if pathApi.noteWorldChange ~= nil then
+			pathApi.noteWorldChange(record, key, pathOldBox)
+		end
 		markDirty(record, key)
 		replicationState.mark(record, "prop", "CFrame")
 		replicationState.mark(record, "prop", "Position")
@@ -3310,6 +3324,11 @@ local function setPropertyValue(record, key, value)
 	-- atas nilai akhir callback).
 	record._computedOldValue = record.properties[key]
 	record.properties[key] = value
+	if pathApi.noteWorldChange ~= nil
+		and (key == "Size" or key == "CanCollide"
+			or key == "Label" or key == "PassThrough") then
+		pathApi.noteWorldChange(record, key, pathOldBox)
+	end
 	if aliasKey ~= nil and aliasChanged then
 		record.properties[aliasKey] = aliasValue
 		markDirty(record, aliasKey)
@@ -3526,6 +3545,13 @@ setParent = function(record, newParent)
 	if oldParent == newParent then
 		return
 	end
+	-- Revisi rute: konteks lama (sebelum pindah) dan baru
+	-- (sesudah pindah di akhir fungsi) sama-sama dicatat;
+	-- lantai yang masuk/keluar Workspace atau rig tidak
+	-- boleh lolos dari stabilitas scan Blocked.
+	if pathApi.noteWorldChange ~= nil then
+		pathApi.noteWorldChange(record, "Parent", nil, oldParent)
+	end
 	if oldParent ~= nil then
 		for i, child in oldParent.children do
 			if child == record then
@@ -3635,6 +3661,9 @@ setParent = function(record, newParent)
 	-- Workspace (Dot PR#8 B2), bukan hanya record yang di-reparent.
 	markDirty(record, "Parent")
 	replicationState.mark(record, "parent")
+	if pathApi.noteWorldChange ~= nil then
+		pathApi.noteWorldChange(record, "Parent", nil, newParent)
+	end
 	for _, descendant in descendantsOf(record) do
 		markDirty(descendant, "Parent")
 		-- Ancestry saja: drain snapshot bila baru masuk root
@@ -3698,6 +3727,19 @@ local cancelTweensFor = function() end -- diisi blok Tween T08
 destroyRecord = function(record, replicaRemoved)
 	if record.destroyed then
 		return
+	end
+	-- Budget scan subtree revisi rute dibagi satu
+	-- kaskade Destroy (termasuk Destroy bersarang dari
+	-- callback): habis = relevan untuk semua entry,
+	-- bukan scan kuadratik per descendant.
+	local pathDestroyOuter = not pathApi._inDestroy
+	if pathDestroyOuter then
+		pathApi._inDestroy = true
+		pathApi._destroyNoteBudget = 2048
+	end
+	if pathApi.noteWorldChange ~= nil then
+		pathApi.noteWorldChange(record, "Destroy", nil,
+			record.parent)
 	end
 	-- Anak dulu (rekursif), lalu lepas dari parent.
 	local children = table.clone(record.children)
@@ -3792,6 +3834,10 @@ destroyRecord = function(record, replicaRemoved)
 	record.signals = {}
 	record.attrSignals = {}
 	record.propSignals = {}
+	if pathDestroyOuter then
+		pathApi._inDestroy = nil
+		pathApi._destroyNoteBudget = nil
+	end
 end
 
 cloneRecord = function(record, idMap)
@@ -5153,6 +5199,9 @@ local function partAABB(record)
 		minz = cf.z - hz, maxz = cf.z + hz,
 	}
 end
+-- Funnel mutasi di luar blok ini menangkap AABB lama
+-- untuk revisi rute watcher Blocked.
+pathApi.partAABB = partAABB
 
 -- Kumpulkan collision box + link dari tree live Workspace.
 -- Part model ber-Humanoid (karakter/NPC) dikecualikan supaya
@@ -7672,6 +7721,229 @@ local function watchBoxFromRecord(record, bounds, cache,
 	aabb.passThrough = passThrough
 	return aabb
 end
+-- Bbox rute satu entry watcher (cache per referensi
+-- waypoint): XZ diperluas radius+2,05 hanya retensi
+-- kandidat/relevansi revisi, vertikal kaki-step..kepala
+-- +step. Dipakai scan + revisi route-local.
+local function routeBound(entry)
+	if entry.boundsRef == entry.data.waypoints
+		and entry.bounds ~= nil then
+		return entry.bounds
+	end
+	local params, bound = entry.params, nil
+	for _, point in entry.data.waypoints do
+		local feet = point.y - params.height / 2
+		local expand = params.radius + 2.05
+		if bound == nil then
+			bound = {
+				minx = point.x - expand,
+				maxx = point.x + expand,
+				minz = point.z - expand,
+				maxz = point.z + expand,
+				miny = feet - STEP_UP - 0.05,
+				maxy = feet + params.height + STEP_UP,
+			}
+		else
+			bound.minx = math.min(bound.minx,
+				point.x - expand)
+			bound.maxx = math.max(bound.maxx,
+				point.x + expand)
+			bound.minz = math.min(bound.minz,
+				point.z - expand)
+			bound.maxz = math.max(bound.maxz,
+				point.z + expand)
+			bound.miny = math.min(bound.miny,
+				feet - STEP_UP - 0.05)
+			bound.maxy = math.max(bound.maxy,
+				feet + params.height + STEP_UP)
+		end
+	end
+	entry.bounds, entry.boundsRef =
+		bound, entry.data.waypoints
+	return bound
+end
+-- Revisi topologi/geometri route-local (review Dot
+-- PR#88 P2 final-confirmation): scan multi-chunk bukan
+-- snapshot atomik -- lantai pengganti yang masuk
+-- sesudah chunk-nya tetapi sebelum scan konfirmasi
+-- terakhir selesai bisa terlewat membership kandidat
+-- dan mem-fire Blocked palsu. Funnel mutasi sentral
+-- (setPropertyValue CFrame/Position/Size/CanCollide/
+-- Label/PassThrough, setParent konteks lama+baru,
+-- destroyRecord, rename modifier) menaikkan entry.rev
+-- hanya bila AABB lama/baru part non-rig di Workspace
+-- menyentuh bbox rute entry itu; scan yang revisinya
+-- berubah di tengah jalan tidak menghitung konfirmasi
+-- missing-support (nonterminal uncertain, warn
+-- degraded), scan stabil berikutnya yang memutuskan.
+-- Perubahan jauh dari rute / part rig / di luar
+-- Workspace tidak mengganggu konfirmasi (liveness).
+-- Scan subtree topologi ter-cap 2048 record: subtree
+-- lebih besar diperlakukan relevan untuk semua entry
+-- (konservatif, kerja mutasi tetap terbatas).
+local function inWorkspaceRecord(record)
+	local workspace = serviceRecords.Workspace
+	local cursor, guard = record, 0
+	while cursor ~= nil and guard < 1024 do
+		if cursor == workspace then return true end
+		cursor = cursor.parent
+		guard += 1
+	end
+	return cursor ~= nil
+end
+local function nodeHasHumanoid(node, budget)
+	for i, child in node.children do
+		if i > budget then return false end
+		if child.className == "Humanoid"
+			and not child.destroyed then
+			return true
+		end
+	end
+	return false
+end
+local function inRigRecord(record)
+	local workspace = serviceRecords.Workspace
+	local cursor, checks = record.parent, 4096
+	while cursor ~= nil and cursor ~= workspace
+		and checks > 0 do
+		local scan = math.min(#cursor.children, checks)
+		if nodeHasHumanoid(cursor, scan) then
+			return true
+		end
+		checks -= scan
+		cursor = cursor.parent
+	end
+	return false
+end
+local function bumpRevForBox(box)
+	if box == nil then return end
+	for _, entry in pathApi.watch do
+		local bound = routeBound(entry)
+		if bound ~= nil
+			and relevantToBounds(box, { bound }) then
+			entry.rev = (entry.rev or 0) + 1
+		end
+	end
+end
+local function bumpRevAll()
+	for _, entry in pathApi.watch do
+		entry.rev = (entry.rev or 0) + 1
+	end
+end
+local function bumpRevSubtree(root, includeRoot, ignoreRig)
+	if root == nil or not inWorkspaceRecord(root) then
+		return
+	end
+	local cap = 2048
+	if pathApi._inDestroy then
+		cap = pathApi._destroyNoteBudget or 0
+		if cap <= 0 then
+			bumpRevAll()
+			return
+		end
+	end
+	-- Frame iterator sibling: daftar anak lebar tidak
+	-- disalin ke stack sebelum cap dicek.
+	local frames = { {
+		list = { root }, i = 1,
+		rig = not ignoreRig and inRigRecord(root),
+	} }
+	local visited = 0
+	while #frames > 0 do
+		local frame = frames[#frames]
+		if frame.i > #frame.list then
+			table.remove(frames)
+		else
+			local node = frame.list[frame.i]
+			frame.i += 1
+			visited += 1
+			if visited > cap then
+				if pathApi._inDestroy then
+					pathApi._destroyNoteBudget = 0
+				end
+				bumpRevAll()
+				return
+			end
+			-- Rig = ancestor punya Humanoid (sama
+			-- seperti classifyWatchPart); Humanoid anak
+			-- node sendiri hanya me-rig descendant-nya.
+			local rig = frame.rig
+			if (includeRoot or node ~= root)
+				and not node.destroyed
+				and node.className ~= "Terrain"
+				and isAClass(node.className, "BasePart")
+				and (ignoreRig or not rig) then
+				bumpRevForBox(partAABB(node))
+			end
+			if #node.children > 0 then
+				table.insert(frames, {
+					list = node.children, i = 1,
+					rig = rig or (not ignoreRig
+						and nodeHasHumanoid(node, 2048)),
+				})
+			end
+		end
+	end
+	if pathApi._inDestroy then
+		pathApi._destroyNoteBudget =
+			(pathApi._destroyNoteBudget or 0) - visited
+	end
+end
+pathApi.noteWorldChange = function(record, key, oldBox,
+	rootOverride)
+	if #pathApi.watch == 0 then return end
+	if key == "Parent" or key == "Destroy" then
+		if record.className == "PathfindingModifier"
+			or record.className == "Humanoid" then
+			-- Klasifikasi part di subtree parent lama/
+			-- baru berubah (label/rig): abaikan status
+			-- rig saat ini, kedua sisi relevan.
+			bumpRevSubtree(rootOverride, true, true)
+		elseif record.className ~= "Terrain"
+			and isAClass(record.className, "BasePart") then
+			if inWorkspaceRecord(record)
+				and not inRigRecord(record) then
+				bumpRevForBox(partAABB(record))
+			end
+		elseif key == "Parent" then
+			bumpRevSubtree(record, false, false)
+		end
+		-- Destroy container: descendant part/modifier/
+		-- humanoid mencatat dirinya sendiri saat
+		-- destroyRecord rekursif mencapainya, jadi tidak
+		-- ada scan subtree per container.
+		return
+	end
+	if record.className == "PathfindingModifier" then
+		if key == "Label" or key == "PassThrough"
+			or key == "Name" then
+			bumpRevSubtree(record.parent, true, false)
+		end
+		return
+	end
+	if record.className == "Terrain"
+		or not isAClass(record.className, "BasePart")
+		or not inWorkspaceRecord(record)
+		or inRigRecord(record) then
+		return
+	end
+	local newBox = partAABB(record)
+	if key == "CanCollide" then
+		bumpRevForBox(newBox or oldBox)
+		return
+	end
+	if oldBox ~= nil and newBox ~= nil
+		and oldBox.minx == newBox.minx
+		and oldBox.maxx == newBox.maxx
+		and oldBox.miny == newBox.miny
+		and oldBox.maxy == newBox.maxy
+		and oldBox.minz == newBox.minz
+		and oldBox.maxz == newBox.maxz then
+		return
+	end
+	bumpRevForBox(oldBox)
+	bumpRevForBox(newBox)
+end
 -- Geometri relevan watcher Blocked: traversal descendant
 -- Workspace dilanjutkan bertahap maks MAX_SCAN record
 -- per cek (resumable antar tick), tetapi hanya BasePart
@@ -7690,13 +7962,18 @@ end
 -- (review Dot PR#88 P2). ComputeAsync tetap memakai
 -- collectWorld ter-cap 30000 dan gagal tertutup NoPath.
 -- Return: boxes, jumlah chunk scan, generasi scan,
--- jumlah kandidat. Generasi naik tiap scan selesai;
--- missing-support multi-chunk hanya terkonfirmasi
--- sesudah hilang pada dua scan konfirmasi berikutnya
--- (validasi resumable berbagi budget traversal +
--- indeks spasial + kandidat lokal rute yang sama,
--- bukan lintasan fresh sinkron terpisah; review
--- Dot PR#88 P2 budget).
+-- jumlah kandidat, revisi route-local per entry saat
+-- scan mulai + saat scan selesai. Generasi naik tiap
+-- scan selesai; missing-support multi-chunk hanya
+-- terkonfirmasi sesudah hilang pada dua scan
+-- konfirmasi berikutnya yang stabil (revisi rute
+-- tidak berubah selama scan: lantai pengganti yang
+-- masuk di tengah scan konfirmasi terakhir membatalkan
+-- hitungan scan itu, bukan fire palsu; review Dot
+-- PR#88 P2 final-confirmation). Validasi resumable
+-- berbagi budget traversal + indeks spasial +
+-- kandidat lokal rute yang sama, bukan lintasan fresh
+-- sinkron terpisah (review Dot PR#88 P2 budget).
 local function collectWatchBoxes()
 	local workspace = serviceRecords.Workspace
 	local scan = pathApi.watchScan
@@ -7713,45 +7990,18 @@ local function collectWatchBoxes()
 		end
 	end
 	if not same then
-		local bounds = {}
+		local bounds, startRev = {}, {}
 		for _, entry in pathApi.watch do
-			local params = entry.params
-			local bound = nil
-			for _, point in entry.data.waypoints do
-				local feet = point.y - params.height / 2
-				local expand = params.radius + 2.05
-				if bound == nil then
-					bound = {
-						minx = point.x - expand,
-						maxx = point.x + expand,
-						minz = point.z - expand,
-						maxz = point.z + expand,
-						miny = feet - STEP_UP - 0.05,
-						maxy = feet + params.height
-							+ STEP_UP,
-					}
-				else
-					bound.minx = math.min(bound.minx,
-						point.x - expand)
-					bound.maxx = math.max(bound.maxx,
-						point.x + expand)
-					bound.minz = math.min(bound.minz,
-						point.z - expand)
-					bound.maxz = math.max(bound.maxz,
-						point.z + expand)
-					bound.miny = math.min(bound.miny,
-						feet - STEP_UP - 0.05)
-					bound.maxy = math.max(bound.maxy,
-						feet + params.height + STEP_UP)
-				end
-			end
+			local bound = routeBound(entry)
 			if bound ~= nil then
 				table.insert(bounds, bound)
 			end
+			startRev[entry] = entry.rev or 0
 		end
 		scan = {
 			entries = table.clone(pathApi.watch),
 			waypointRefs = {}, bounds = bounds,
+			startRev = startRev,
 			frames = { { list = workspace.children, i = 1 } },
 			candidates = {}, seen = {}, chunks = 0,
 		}
@@ -7835,8 +8085,12 @@ local function collectWatchBoxes()
 		end
 	end
 	table.sort(boxes, function(x, y) return x.id < y.id end)
+	local completeRev = {}
+	for _, entry in scan.entries do
+		completeRev[entry] = entry.rev or 0
+	end
 	return boxes, chunks, pathApi.watchScanGen,
-		candidateCount
+		candidateCount, scan.startRev, completeRev
 end
 
 -- Blocked: obstacle baru menutup waypoint path sukses.
@@ -7851,8 +8105,8 @@ function pathApi.checkBlocked()
 	end
 	if virtualTime - pathApi.lastCheck < 0.25 then return end
 	pathApi.lastCheck = virtualTime
-	local boxes, scanChunks, scanGen, candidateCount =
-		collectWatchBoxes()
+	local boxes, scanChunks, scanGen, candidateCount,
+		scanStartRev, scanCompleteRev = collectWatchBoxes()
 	if boxes == nil then return end
 	-- Validasi missing-support multi-chunk resumable:
 	-- membership chunk lama bisa melewatkan lantai
@@ -7868,10 +8122,17 @@ function pathApi.checkBlocked()
 	-- 300000 record atau cek segmen terhadap daftar
 	-- semua rute (review Dot PR#88 P2 budget). Scan
 	-- satu chunk sinkron dalam tick yang sama =
-	-- terkonfirmasi langsung. Selama belum
-	-- terkonfirmasi entry lain tetap dievaluasi pada
-	-- tick yang sama (fairness) dan obstacle nyata
-	-- pada entry yang sama tetap bisa fire.
+	-- terkonfirmasi langsung. Scan yang revisi
+	-- route-local-nya berubah di tengah jalan (lantai
+	-- pengganti masuk sesudah chunk-nya, termasuk pada
+	-- scan konfirmasi terakhir) tidak menciptakan /
+	-- menaikkan hitungan konfirmasi: klaim pending
+	-- dipertahankan nonterminal sampai scan stabil
+	-- berikutnya menemukan support (klaim gugur) atau
+	-- mengonfirmasi hilang. Selama belum terkonfirmasi
+	-- entry lain tetap dievaluasi pada tick yang sama
+	-- (fairness) dan obstacle nyata pada entry yang
+	-- sama tetap bisa fire.
 	local function supportFound(entry, wi, kind)
 		local pending = entry.supportPending
 		if pending ~= nil and pending.wi == wi
@@ -7879,8 +8140,25 @@ function pathApi.checkBlocked()
 			entry.supportPending = nil
 		end
 	end
+	local unstableMissing = false
 	-- true = missing-support terkonfirmasi, boleh fire.
 	local function missingSupport(entry, wi, kind)
+		if (entry.rev or 0) ~= (scanStartRev[entry] or 0) then
+			unstableMissing = true
+			if not pathApi.supportUnconfirmedWarned then
+				pathApi.supportUnconfirmedWarned = true
+				warn("Path Blocked watcher degraded: "
+					.. "missing-support belum "
+					.. "terkonfirmasi (scan "
+					.. scanChunks .. " chunk, kandidat "
+					.. candidateCount
+					.. ", perubahan relevan rute di "
+					.. "tengah scan), validasi "
+					.. "resumable scan stabil "
+					.. "berikutnya; belum fire")
+			end
+			return false
+		end
 		if scanChunks <= 1 then
 			entry.supportPending = nil
 			return true
@@ -8077,8 +8355,26 @@ function pathApi.checkBlocked()
 					else
 						entry.segmentResumed = true
 					end
+					-- Segmen resumed yang menemukan blocker
+					-- wajib revalidasi blocker spesifik
+					-- terhadap dunia sekarang (di bawah):
+					-- cadangkan budget revalidasi itu di
+					-- dalam budget tick bersama SEBELUM
+					-- scan segmen jalan (pindai subset
+					-- #near + segmentClear subset <=2 box
+					-- ter-charge 8192 terrain + <=8 langkah),
+					-- supaya revalidasi tidak memakai
+					-- budget terpisah yang baru di-debit
+					-- sesudah melampaui budget bersama
+					-- (review Dot PR#88 P3). Scan segmen
+					-- yield lebih awal; resume berikutnya
+					-- menyelesaikan + revalidasi dalam
+					-- budget yang sama.
+					local reserve = entry.segmentResumed
+						and (#near + 8208) or 0
 					local budget = {
-						remaining = WORK_BUDGET - work,
+						remaining = WORK_BUDGET - work
+							- reserve,
 					}
 					-- Cursor + daftar kandidat dari snapshot
 					-- yang sama selama resume.
@@ -8087,7 +8383,8 @@ function pathApi.checkBlocked()
 						false,
 						b.action == "Jump" and "jump" or "walk",
 						entry.segmentState, budget)
-					work = WORK_BUDGET - budget.remaining
+					work = WORK_BUDGET - reserve
+						- budget.remaining
 					if clear == nil then
 						entry.resumeWi = resumeAt(entry, wi)
 						pathApi.blockedCursor = nextCursor(entry)
@@ -8110,6 +8407,9 @@ function pathApi.checkBlocked()
 						-- sekarang: scan ulang penuh bisa
 						-- yield sebelum blocker dan loop.
 						if blockerTerrain then
+							-- Charge terrain tetap dibebankan
+							-- sebelum jalan, dari cadangan.
+							work += 8192
 							clear = terrainClear(a.x, a.z,
 								b.x, b.z,
 								a.y - params.height / 2,
@@ -8128,6 +8428,8 @@ function pathApi.checkBlocked()
 									and x.passThrough
 										== y.passThrough
 							end
+							-- Pindai subset dibebankan sebelum
+							-- loop, dari cadangan di atas.
 							work += #near
 							local subset, seenGeo = {}, {}
 							local foundBlocker, foundStep =
@@ -8158,18 +8460,32 @@ function pathApi.checkBlocked()
 							if not foundBlocker or not foundStep then
 								clear = true
 							else
+								-- Maks langkah revalidasi di-pin
+								-- ke sisa budget bersama aktual
+								-- sebelum jalan (cap 100000
+								-- tetap), lalu debit hanya
+								-- langkah aktual terpakai --
+								-- bukan budget terpisah 100000
+								-- yang melampaui tick bersama
+								-- (review Dot PR#88 P3). Cadangan
+								-- resumed menjamin sisa >=8208
+								-- di titik ini.
+								local pinned = math.min(100000,
+									WORK_BUDGET - work)
 								local reBudget =
-									{ remaining = 100000 }
+									{ remaining = pinned }
 								clear = segmentClear(subset,
 									a, b, params, false,
 									b.action == "Jump"
 										and "jump" or "walk",
 									{}, reBudget)
-								work += 100000
+								work += pinned
 									- reBudget.remaining
 								if clear == nil then
 									-- Budget habis bukan bukti
-									-- collision: jangan fire.
+									-- collision: jangan fire,
+									-- scan berikutnya menilai
+									-- ulang (nonterminal).
 									clear = true
 								end
 							end
@@ -8248,10 +8564,19 @@ function pathApi.checkBlocked()
 		entry.segmentWi = nil
 		entry.segmentBoxes = nil
 		entry.segmentDoneWi = nil
-		if blockedIndex ~= nil then
+		if blockedIndex ~= nil
+			and (entry.rev or 0)
+				== (scanCompleteRev[entry] or 0) then
 			local at = table.find(pathApi.watch, entry)
 			if at ~= nil then table.remove(pathApi.watch, at) end
 			data.blocked:Fire(blockedIndex)
+		elseif blockedIndex ~= nil then
+			-- Callback Blocked entry lain mengubah
+			-- geometri relevan rute ini sesudah box
+			-- diresolusi: hasil basi tidak fire,
+			-- evaluasi ulang scan berikutnya.
+			entry.resumeWi = entry.supportPending ~= nil
+				and entry.supportPending.wi or 1
 		end
 		if work > WORK_BUDGET and orderPos < #order then
 			local nextEntry = snapshot[order[orderPos + 1]]
@@ -8267,7 +8592,7 @@ function pathApi.checkBlocked()
 			break
 		end
 	end
-	if not anyPending then
+	if not anyPending and not unstableMissing then
 		pathApi.supportUnconfirmedWarned = false
 	end
 	pathApi.blockedCursor = firstDeferred ~= nil
@@ -9949,6 +10274,9 @@ makeProxy = function(record)
 					return
 				end
 				record.name = value
+				if pathApi.noteWorldChange ~= nil then
+					pathApi.noteWorldChange(record, "Name")
+				end
 				markDirty(record, "Name")
 				replicationState.mark(record, "name")
 				firePropertyChanged(record, "Name", value)
@@ -12867,6 +13195,9 @@ function replicationState.apply(json)
 			if record ~= nil and not record.destroyed then
 				if entry.name ~= nil and record.name ~= entry.name then
 					record.name = entry.name
+					if pathApi.noteWorldChange ~= nil then
+						pathApi.noteWorldChange(record, "Name")
+					end
 					if not isNew then
 						markDirty(record, "Name")
 						firePropertyChanged(record, "Name", entry.name)

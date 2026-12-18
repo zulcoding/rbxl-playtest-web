@@ -1833,11 +1833,16 @@ describe('PathfindingService lokal (ADR-0058)', () => {
         'print("blocked", sharedBlockedCount, sharedBlockedAt)',
         'path-dot88-seamless2');
       expect(lines2[0]!).toMatch(/blocked\s+0\s+(nil|null)\s*$/);
-      // Removal asli: hilang pada scan deteksi + dua
-      // scan konfirmasi resumable (2 chunk/scan = fire
-      // pada tick ke-6, bukan sinkron pada tick evaluasi
-      // pertama), fire tepat sekali (indeks 1: support
-      // waypoint pertama hilang).
+      // Removal asli terjadi di tengah scan berjalan
+      // (chunk pertama scan berikutnya sudah lewat saat
+      // floorA di-Destroy): revisi route-local berubah
+      // di tengah scan, jadi scan itu tidak dihitung
+      // (nonterminal uncertain), lalu hilang pada scan
+      // deteksi stabil + dua scan konfirmasi resumable
+      // (2 chunk/scan = fire pada tick ke-8, bukan
+      // sinkron pada tick evaluasi pertama), fire tepat
+      // sekali (indeks 1: support waypoint pertama
+      // hilang).
       await h.run('workspace.floorA:Destroy()',
         'path-dot88-seamless-remove');
       for (let i = 0; i < 4; i += 1) {
@@ -1847,6 +1852,13 @@ describe('PathfindingService lokal (ADR-0058)', () => {
         'print("blocked", sharedBlockedCount, sharedBlockedAt)',
         'path-dot88-seamless-mid');
       expect(linesMid[0]!).toMatch(/blocked\s+0\s+(nil|null)\s*$/);
+      await h.contexts.step(0.3);
+      await h.contexts.step(0.3);
+      const linesStill = await h.run(
+        'print("blocked", sharedBlockedCount, sharedBlockedAt)',
+        'path-dot88-seamless-still');
+      expect(linesStill[0]!).toMatch(
+        /blocked\s+0\s+(nil|null)\s*$/);
       await h.contexts.step(0.3);
       await h.contexts.step(0.3);
       const lines3 = await h.run(
@@ -1948,6 +1960,163 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       expect(unconfirmed).toHaveLength(1);
       expect(unconfirmed[0]!).toMatch(
         /scan 2 chunk, kandidat \d+/);
+      h.contexts.destroy();
+    }, 60000);
+
+  it('regresi Dot89 P2: swap lantai pada scan '
+    + 'konfirmasi terakhir tidak false Blocked, '
+    + 'removal asli fire sekali', async () => {
+      // Lantai B dihapus sebelum scan pertama: klaim
+      // missing-support pending + satu konfirmasi stabil.
+      // Pada scan konfirmasi terakhir (chunk pertama
+      // sudah lewat, lantai A masih di luar bounds saat
+      // chunk-nya), A pindah persis menggantikan B:
+      // membership kandidat scan itu melewatkan A, tetapi
+      // revisi route-local berubah di tengah scan jadi
+      // hitungan konfirmasi scan itu dibatalkan
+      // (nonterminal uncertain), bukan fire palsu.
+      // Scan stabil berikutnya menemukan A. Lalu A
+      // benar-benar dihapus sebelum scan berikutnya:
+      // deteksi + dua konfirmasi stabil fire tepat
+      // sekali.
+      const filler: BundleInstance[] = [
+        node('rs', 'ReplicatedStorage', 'game',
+          'ReplicatedStorage'),
+        node('filler', 'Folder', 'rs', 'Filler'),
+      ];
+      for (let i = 0; i < 30001; i += 1) {
+        filler.push(node(`f${i}`, 'Folder', 'filler'));
+      }
+      const h = await harness(bundle([
+        part('floorA', [0, -0.4, 1000], [90, 0.8, 60]),
+        floor(),
+        ...filler,
+      ]));
+      const lines = await h.run(HELPERS + `
+        sharedPath = PFS:CreatePath({ WaypointSpacing = 100 })
+        sharedBlockedCount = 0
+        sharedBlockedAt = nil
+        sharedPath.Blocked:Connect(function(index)
+          sharedBlockedCount += 1
+          sharedBlockedAt = index
+        end)
+        sharedPath:ComputeAsync(Vector3.new(-20, 2.5, 0),
+          Vector3.new(20, 2.5, 0))
+        print(sharedPath.Status.Name, #sharedPath:GetWaypoints())
+        game:GetService("ReplicatedStorage").Filler.Parent =
+          workspace
+        workspace.floor:Destroy()
+      `, 'path-dot89-final-swap');
+      expect(lines[0]!).toContain('Success');
+      // Tick 1-2 scan deteksi (pending), 3-4 konfirmasi
+      // pertama, 5 chunk pertama konfirmasi terakhir.
+      for (let i = 0; i < 5; i += 1) {
+        await h.contexts.step(0.3);
+      }
+      await h.run(
+        'workspace.floorA.CFrame = CFrame.new(0, -0.4, 0)',
+        'path-dot89-final-swap-in');
+      // Tick 6 scan konfirmasi terakhir selesai tanpa
+      // A di kandidat: tidak fire. Tick 7-12 scan stabil
+      // menemukan A dan membersihkan klaim; tetap 0.
+      for (let i = 0; i < 7; i += 1) {
+        await h.contexts.step(0.3);
+      }
+      const lines2 = await h.run(
+        'print("blocked", sharedBlockedCount, sharedBlockedAt)',
+        'path-dot89-final-swap2');
+      expect(lines2[0]!).toMatch(/blocked\s+0\s+(nil|null)\s*$/);
+      // Removal asli sebelum scan berikutnya mulai:
+      // tick 1-2 deteksi, 3-4 konfirmasi pertama (belum
+      // fire), 5-6 konfirmasi kedua fire tepat sekali.
+      await h.run('workspace.floorA:Destroy()',
+        'path-dot89-final-remove');
+      for (let i = 0; i < 4; i += 1) {
+        await h.contexts.step(0.3);
+      }
+      const linesMid = await h.run(
+        'print("blocked", sharedBlockedCount, sharedBlockedAt)',
+        'path-dot89-final-mid');
+      expect(linesMid[0]!).toMatch(/blocked\s+0\s+(nil|null)\s*$/);
+      await h.contexts.step(0.3);
+      await h.contexts.step(0.3);
+      const lines3 = await h.run(
+        'print("blocked", sharedBlockedCount, sharedBlockedAt)',
+        'path-dot89-final3');
+      expect(lines3[0]!).toMatch(/blocked\s+1\s+1\s*$/);
+      await h.contexts.step(0.3);
+      await h.contexts.step(0.3);
+      const lines4 = await h.run(
+        'print("blocked", sharedBlockedCount, sharedBlockedAt)',
+        'path-dot89-final4');
+      expect(lines4[0]!).toMatch(/blocked\s+1\s+1\s*$/);
+      const unconfirmed = h.output.filter(
+        (line) => line.includes('missing-support belum '
+          + 'terkonfirmasi'));
+      expect(unconfirmed).toHaveLength(2);
+      h.contexts.destroy();
+    }, 60000);
+
+  it('regresi Dot89 P3: revalidasi blocker resumed '
+    + 'berbagi budget tick, bukan 100000 terpisah',
+    async () => {
+      // Segmen padat 600 slab x 600 overhead: scan
+      // headroom resumed menemukan LateWall di akhir
+      // segmen. Budget revalidasi blocker dicadangkan
+      // di dalam budget tick bersama sebelum scan
+      // resumed jalan dan maks langkahnya di-pin ke
+      // sisa budget bersama aktual, jadi scan resumed
+      // yield satu tick lebih awal daripada memakai
+      // budget terpisah 100000 yang baru di-debit
+      // sesudah melampaui budget bersama: belum fire
+      // pada tick ke-2, fire tepat sekali tick ke-3.
+      const instances: BundleInstance[] = [
+        part('floor', [0, -0.4, 0], [120, 0.8, 40]),
+      ];
+      for (let i = 0; i < 600; i += 1) {
+        instances.push(part(`Slab${i}`,
+          [i * 0.001, 0.1, 0], [40, 0.2, 4], WS,
+          { CanCollide: false }));
+        instances.push(part(`Over${i}`,
+          [i * 0.001, 3, 5], [40, 1, 4], WS,
+          { CanCollide: false }));
+      }
+      const h = await harness(bundle(instances));
+      await h.run(HELPERS + `
+        sharedPath = PFS:CreatePath({ WaypointSpacing = 100 })
+        sharedBlockedCount = 0
+        sharedBlockedAt = nil
+        sharedPath.Blocked:Connect(function(index)
+          sharedBlockedCount += 1
+          sharedBlockedAt = index
+        end)
+        sharedPath:ComputeAsync(Vector3.new(-40, 2.5, 0),
+          Vector3.new(40, 2.5, 0))
+        print(sharedPath.Status.Name, #sharedPath:GetWaypoints())
+        for _, child in workspace:GetChildren() do
+          local prefix = string.sub(child.Name, 1, 4)
+          if prefix == "Slab" or prefix == "Over" then
+            child.CanCollide = true
+          end
+        end
+        local wall = Instance.new("Part")
+        wall.Name = "LateWall"
+        wall.Anchored = true
+        wall.Size = Vector3.new(0.2, 10, 20)
+        wall.Position = Vector3.new(24, 5, 0)
+        wall.Parent = workspace
+      `, 'path-dot89-rebudget');
+      await h.contexts.step(0.3);
+      await h.contexts.step(0.3);
+      const early = await h.run(
+        'print("early", sharedBlockedCount, sharedBlockedAt)',
+        'path-dot89-rebudget2');
+      expect(early[0]!).toMatch(/early\s+0\s+(nil|null)\s*$/);
+      await h.contexts.step(0.3);
+      const late = await h.run(
+        'print("late", sharedBlockedCount, sharedBlockedAt)',
+        'path-dot89-rebudget3');
+      expect(late[0]!).toMatch(/late\s+1\s+2\s*$/);
       h.contexts.destroy();
     }, 60000);
 
