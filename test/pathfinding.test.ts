@@ -66,6 +66,20 @@ function bundle(
   } as unknown as PlaytestBundle;
 }
 const floor = () => part('floor', [0, -0.4, 0], [90, 0.8, 60]);
+// Pengisi >cap scan watcher di ReplicatedStorage:
+// dipindah utuh ke Workspace sesudah ComputeAsync
+// supaya scan Blocked jadi multi-chunk (2 tick/scan).
+function multiChunkFiller(): BundleInstance[] {
+  const filler: BundleInstance[] = [
+    node('rs', 'ReplicatedStorage', 'game',
+      'ReplicatedStorage'),
+    node('filler', 'Folder', 'rs', 'Filler'),
+  ];
+  for (let i = 0; i < 30001; i += 1) {
+    filler.push(node(`f${i}`, 'Folder', 'filler'));
+  }
+  return filler;
+}
 
 interface Harness {
   contexts: PlaytestContexts;
@@ -2118,6 +2132,243 @@ describe('PathfindingService lokal (ADR-0058)', () => {
         'path-dot89-rebudget3');
       expect(late[0]!).toMatch(/late\s+1\s+2\s*$/);
       h.contexts.destroy();
+    }, 60000);
+
+  it('regresi Dot88 P2: insert subtree BasePart '
+    + 'beranak lantai pada scan konfirmasi terakhir '
+    + 'tidak false Blocked, removal asli fire sekali',
+    async () => {
+      // Carrier adalah BasePart jauh dari rute, lantai
+      // pengganti adalah anaknya. Insert carrier ke
+      // Holder yang chunk-nya sudah lewat pada scan
+      // konfirmasi terakhir: membership scan itu
+      // melewatkan lantai anak, jadi revisi route-local
+      // wajib naik dari traversal descendant subtree
+      // (bukan hanya box carrier sendiri). Varian cap:
+      // subtree >2048 record dengan lantai sesudah cap
+      // diperlakukan relevan konservatif untuk semua
+      // entry. Removal subtree asli lalu fire sekali.
+      for (const capped of [false, true]) {
+        const carrierChildren: BundleInstance[] = [];
+        if (capped) {
+          for (let i = 0; i < 2049; i += 1) {
+            carrierChildren.push(
+              node(`c${i}`, 'Folder', 'carrier'));
+          }
+        }
+        const h = await harness(bundle([
+          node('holder', 'Folder', WS, 'Holder'),
+          floor(),
+          ...multiChunkFiller(),
+          part('carrier', [0, 10, 1000], [2, 2, 2], 'rs'),
+          ...carrierChildren,
+          part('floorA', [0, -0.4, 0], [90, 0.8, 60],
+            'carrier'),
+        ]));
+        const lines = await h.run(HELPERS + `
+          sharedPath = PFS:CreatePath({ WaypointSpacing = 100 })
+          sharedBlockedCount = 0
+          sharedBlockedAt = nil
+          sharedPath.Blocked:Connect(function(index)
+            sharedBlockedCount += 1
+            sharedBlockedAt = index
+          end)
+          sharedPath:ComputeAsync(Vector3.new(-20, 2.5, 0),
+            Vector3.new(20, 2.5, 0))
+          print(sharedPath.Status.Name,
+            #sharedPath:GetWaypoints())
+          game:GetService("ReplicatedStorage").Filler.Parent =
+            workspace
+          workspace.floor:Destroy()
+        `, 'path-dot88-subtree-insert');
+        expect(lines[0]!).toContain('Success');
+        // Tick 1-2 deteksi, 3-4 konfirmasi pertama,
+        // 5 chunk pertama konfirmasi terakhir (Holder
+        // sudah ter-scan, masih kosong).
+        for (let i = 0; i < 5; i += 1) {
+          await h.contexts.step(0.3);
+        }
+        await h.run(
+          'game:GetService("ReplicatedStorage")'
+            + '.carrier.Parent = workspace.Holder',
+          'path-dot88-subtree-insert-in');
+        // Tick 6 konfirmasi terakhir selesai tanpa
+        // lantai anak di kandidat: tidak fire. Scan
+        // stabil berikutnya menemukannya; tetap 0.
+        for (let i = 0; i < 7; i += 1) {
+          await h.contexts.step(0.3);
+        }
+        const lines2 = await h.run(
+          'print("blocked", sharedBlockedCount, '
+            + 'sharedBlockedAt)',
+          'path-dot88-subtree-insert2');
+        expect(lines2[0]!).toMatch(
+          /blocked\s+0\s+(nil|null)\s*$/);
+        // Removal asli subtree: deteksi + dua
+        // konfirmasi stabil, fire tepat sekali.
+        await h.run('workspace.Holder.carrier:Destroy()',
+          'path-dot88-subtree-remove');
+        for (let i = 0; i < 4; i += 1) {
+          await h.contexts.step(0.3);
+        }
+        const linesMid = await h.run(
+          'print("blocked", sharedBlockedCount, '
+            + 'sharedBlockedAt)',
+          'path-dot88-subtree-mid');
+        expect(linesMid[0]!).toMatch(
+          /blocked\s+0\s+(nil|null)\s*$/);
+        await h.contexts.step(0.3);
+        await h.contexts.step(0.3);
+        const lines3 = await h.run(
+          'print("blocked", sharedBlockedCount, '
+            + 'sharedBlockedAt)',
+          'path-dot88-subtree3');
+        expect(lines3[0]!).toMatch(/blocked\s+1\s+1\s*$/);
+        await h.contexts.step(0.3);
+        await h.contexts.step(0.3);
+        const lines4 = await h.run(
+          'print("blocked", sharedBlockedCount, '
+            + 'sharedBlockedAt)',
+          'path-dot88-subtree4');
+        expect(lines4[0]!).toMatch(/blocked\s+1\s+1\s*$/);
+        const unconfirmed = h.output.filter(
+          (line) => line.includes(
+            'missing-support belum terkonfirmasi'));
+        expect(unconfirmed).toHaveLength(2);
+        h.contexts.destroy();
+      }
+    }, 60000);
+
+  it('regresi Dot88 P2: animasi dekorasi '
+    + 'noncollidable tanpa label tidak menunda '
+    + 'konfirmasi, flip CanCollide tetap invalidasi',
+    async () => {
+      // Dekorasi CanCollide=false tanpa label overlap
+      // rute dianimasikan tiap tick sesudah lantai
+      // asli hilang: klasifikasinya terbukti tidak
+      // relevan sebelum+sesudah mutasi geometri, jadi
+      // revisi route-local tidak boleh naik dan
+      // konfirmasi missing-support tidak starve --
+      // fire tepat sekali pada tick ke-6 walau animasi
+      // berlanjut.
+      const h = await harness(bundle([
+        floor(),
+        part('deco', [0, 1, 0], [2, 2, 2], WS,
+          { CanCollide: false }),
+        ...multiChunkFiller(),
+      ]));
+      const lines = await h.run(HELPERS + `
+        sharedPath = PFS:CreatePath({ WaypointSpacing = 100 })
+        sharedBlockedCount = 0
+        sharedBlockedAt = nil
+        sharedPath.Blocked:Connect(function(index)
+          sharedBlockedCount += 1
+          sharedBlockedAt = index
+        end)
+        sharedPath:ComputeAsync(Vector3.new(-20, 2.5, 0),
+          Vector3.new(20, 2.5, 0))
+        print(sharedPath.Status.Name, #sharedPath:GetWaypoints())
+        game:GetService("ReplicatedStorage").Filler.Parent =
+          workspace
+        workspace.floor:Destroy()
+      `, 'path-dot88-deco-anim');
+      expect(lines[0]!).toContain('Success');
+      const animateStep = async (tick: number) => {
+        await h.run(
+          `workspace.deco.CFrame = CFrame.new(${
+            tick % 2 === 0 ? -1 : 1}, 1, 0)`,
+          'path-dot88-deco-anim-step');
+        await h.contexts.step(0.3);
+      };
+      for (let i = 0; i < 4; i += 1) await animateStep(i);
+      const early = await h.run(
+        'print("blocked", sharedBlockedCount, '
+          + 'sharedBlockedAt)',
+        'path-dot88-deco-anim2');
+      expect(early[0]!).toMatch(
+        /blocked\s+0\s+(nil|null)\s*$/);
+      await animateStep(4);
+      await animateStep(5);
+      const late = await h.run(
+        'print("blocked", sharedBlockedCount, '
+          + 'sharedBlockedAt)',
+        'path-dot88-deco-anim3');
+      expect(late[0]!).toMatch(/blocked\s+1\s+1\s*$/);
+      await animateStep(6);
+      await animateStep(7);
+      const still = await h.run(
+        'print("blocked", sharedBlockedCount, '
+          + 'sharedBlockedAt)',
+        'path-dot88-deco-anim4');
+      expect(still[0]!).toMatch(/blocked\s+1\s+1\s*$/);
+      h.contexts.destroy();
+
+      // Perubahan eligibilitas dipertahankan: lantai
+      // pengganti awalnya CanCollide=false tanpa label
+      // (tidak relevan, terlewat kandidat chunk awal),
+      // flip CanCollide=true pada scan konfirmasi
+      // terakhir wajib menaikkan revisi sehingga tidak
+      // false Blocked; scan stabil berikutnya
+      // menemukannya. Removal asli fire sekali.
+      const h2 = await harness(bundle([
+        part('floorA', [0, -0.4, 0], [90, 0.8, 60], WS,
+          { CanCollide: false }),
+        floor(),
+        ...multiChunkFiller(),
+      ]));
+      const linesB = await h2.run(HELPERS + `
+        sharedPath = PFS:CreatePath({ WaypointSpacing = 100 })
+        sharedBlockedCount = 0
+        sharedBlockedAt = nil
+        sharedPath.Blocked:Connect(function(index)
+          sharedBlockedCount += 1
+          sharedBlockedAt = index
+        end)
+        sharedPath:ComputeAsync(Vector3.new(-20, 2.5, 0),
+          Vector3.new(20, 2.5, 0))
+        print(sharedPath.Status.Name, #sharedPath:GetWaypoints())
+        game:GetService("ReplicatedStorage").Filler.Parent =
+          workspace
+        workspace.floor:Destroy()
+      `, 'path-dot88-deco-flip');
+      expect(linesB[0]!).toContain('Success');
+      for (let i = 0; i < 5; i += 1) {
+        await h2.contexts.step(0.3);
+      }
+      await h2.run('workspace.floorA.CanCollide = true',
+        'path-dot88-deco-flip-in');
+      for (let i = 0; i < 7; i += 1) {
+        await h2.contexts.step(0.3);
+      }
+      const linesB2 = await h2.run(
+        'print("blocked", sharedBlockedCount, '
+          + 'sharedBlockedAt)',
+        'path-dot88-deco-flip2');
+      expect(linesB2[0]!).toMatch(
+        /blocked\s+0\s+(nil|null)\s*$/);
+      await h2.run('workspace.floorA:Destroy()',
+        'path-dot88-deco-flip-remove');
+      for (let i = 0; i < 4; i += 1) {
+        await h2.contexts.step(0.3);
+      }
+      const linesBMid = await h2.run(
+        'print("blocked", sharedBlockedCount, '
+          + 'sharedBlockedAt)',
+        'path-dot88-deco-flip-mid');
+      expect(linesBMid[0]!).toMatch(
+        /blocked\s+0\s+(nil|null)\s*$/);
+      await h2.contexts.step(0.3);
+      await h2.contexts.step(0.3);
+      const linesB3 = await h2.run(
+        'print("blocked", sharedBlockedCount, '
+          + 'sharedBlockedAt)',
+        'path-dot88-deco-flip3');
+      expect(linesB3[0]!).toMatch(/blocked\s+1\s+1\s*$/);
+      const unconfirmedB = h2.output.filter(
+        (line) => line.includes(
+          'missing-support belum terkonfirmasi'));
+      expect(unconfirmedB).toHaveLength(2);
+      h2.contexts.destroy();
     }, 60000);
 
   it('Studio: buat Link/Modifier default Lune', () => {

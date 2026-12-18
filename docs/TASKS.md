@@ -211,7 +211,7 @@ wajib ada di body PR.
   FailStartNotEmpty/FailFinishNotEmpty/NoPath,
   PathfindingLink/Modifier label-biaya-PassThrough,
   Blocked berkala, cap grid/pindai/link/watch.
-- **Bukti**: 32 tes `pathfinding` (obstacle/jump/
+- **Bukti**: 34 tes `pathfinding` (obstacle/jump/
   blocked-unreachable/cost/link/terrain/lifecycle/
   regresi Sol4/Sol5/Sol6/Sol7/Dot88 P2-1 forbidden
   center-footprint (non-cross/cross/lereng mentah) +
@@ -219,7 +219,11 @@ wajib ada di body PR.
   >30000 + seamless floor replacement lintas chunk +
   Dot89 validasi missing-support resumable/fairness/
   swap konfirmasi terakhir + revalidasi blocker
-  berbagi budget/Studio/save-back) + exporter Lune kasus O +
+  berbagi budget + Dot88 insert subtree BasePart
+  beranak lantai cap konservatif + animasi dekorasi
+  tidak relevan tidak men-starve/flip CanCollide
+  tetap invalidasi/Studio/save-back) + exporter Lune
+  kasus O +
   `npm run proof:pathfinding` 3/3 assertion, screenshot
   marker rute diinspeksi visual.
 - **Belum diverifikasi**: paritas Studio PC (navmesh

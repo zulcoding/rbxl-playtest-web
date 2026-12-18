@@ -7613,10 +7613,19 @@ end
 -- noncollidable tanpa label / part rig yang overlap
 -- rute tidak menghabiskan cap dan membuang scan
 -- (review Dot PR#88 P2-02). Traversal tetap di-cap
--- terpisah per chunk.
-local function watchNodeInfo(node, cache)
+-- terpisah per chunk. Budget bukti opsional (mutasi
+-- geometri): daftar anak yang tidak muat budget =
+-- false (tidak terbukti), pemanggil memperlakukannya
+-- relevan konservatif; scan kandidat tanpa budget.
+local function watchNodeInfo(node, cache, budget)
 	local cached = cache[node]
 	if cached ~= nil then return cached end
+	if budget ~= nil then
+		if #node.children > budget.left then
+			return false
+		end
+		budget.left -= #node.children
+	end
 	local modifiers, hasHumanoid = {}, false
 	for _, child in node.children do
 		if child.destroyed then continue end
@@ -7648,14 +7657,16 @@ local function watchNodeInfo(node, cache)
 	cache[node] = info
 	return info
 end
-local function classifyWatchPart(record, cache)
+local function classifyWatchPart(record, cache, budget)
 	local workspace = serviceRecords.Workspace
-	local own = watchNodeInfo(record, cache)
+	local own = watchNodeInfo(record, cache, budget)
+	if own == false then return false end
 	local label, passThrough = own.label, own.passThrough
 	local inheritedLabel, inRig = "", false
 	local cursor = record.parent
 	while cursor ~= nil and cursor ~= workspace do
-		local info = watchNodeInfo(cursor, cache)
+		local info = watchNodeInfo(cursor, cache, budget)
+		if info == false then return false end
 		if info.hasHumanoid then inRig = true end
 		if cursor.className == "Model" then
 			if inheritedLabel == "" then
@@ -7667,11 +7678,16 @@ local function classifyWatchPart(record, cache)
 		end
 		cursor = cursor.parent
 	end
-	if inRig then return nil end
+	-- Alasan tidak relevan ikut dikembalikan: rig tetap
+	-- tidak relevan sesudah flip CanCollide, dekorasi
+	-- tanpa label berubah eligibilitas saat flip.
+	if inRig then return nil, "rig" end
 	if label == "" then label = inheritedLabel end
 	local canCollide = getPropertyValue(record, "CanCollide")
 		~= false
-	if not canCollide and label == "" then return nil end
+	if not canCollide and label == "" then
+		return nil, "unlabeled"
+	end
 	if not canCollide then passThrough = true end
 	return label, passThrough
 end
@@ -7771,16 +7787,29 @@ end
 -- (setPropertyValue CFrame/Position/Size/CanCollide/
 -- Label/PassThrough, setParent konteks lama+baru,
 -- destroyRecord, rename modifier) menaikkan entry.rev
--- hanya bila AABB lama/baru part non-rig di Workspace
+-- hanya bila AABB lama/baru part relevan di Workspace
 -- menyentuh bbox rute entry itu; scan yang revisinya
 -- berubah di tengah jalan tidak menghitung konfirmasi
 -- missing-support (nonterminal uncertain, warn
 -- degraded), scan stabil berikutnya yang memutuskan.
 -- Perubahan jauh dari rute / part rig / di luar
 -- Workspace tidak mengganggu konfirmasi (liveness).
--- Scan subtree topologi ter-cap 2048 record: subtree
--- lebih besar diperlakukan relevan untuk semua entry
--- (konservatif, kerja mutasi tetap terbatas).
+-- Reparent node nonleaf apa pun (termasuk BasePart
+-- carrier) men-traverse descendant-nya: lantai anak
+-- yang masuk sesudah chunk-nya pada scan konfirmasi
+-- terakhir tidak boleh terlewat hanya karena box
+-- carrier sendiri jauh dari rute (review Dot PR#88
+-- P2 subtree). Scan subtree topologi ter-cap 2048
+-- record: subtree lebih besar diperlakukan relevan
+-- untuk semua entry (konservatif, kerja mutasi tetap
+-- terbatas). Mutasi geometri dekorasi yang terbukti
+-- tidak relevan sebelum+sesudah (klasifikasi watcher
+-- yang sama, budget bukti 4096 anak; tidak terbukti =
+-- relevan konservatif) tidak menaikkan revisi, supaya
+-- animasi dekorasi noncollidable tanpa label tidak
+-- men-starve konfirmasi; flip CanCollide yang
+-- mengubah eligibilitas tetap menaikkan revisi
+-- (review Dot PR#88 P2 dekorasi).
 local function inWorkspaceRecord(record)
 	local workspace = serviceRecords.Workspace
 	local cursor, guard = record, 0
@@ -7824,6 +7853,17 @@ local function bumpRevForBox(box)
 			entry.rev = (entry.rev or 0) + 1
 		end
 	end
+end
+local function boxTouchesRoute(box)
+	if box == nil then return false end
+	for _, entry in pathApi.watch do
+		local bound = routeBound(entry)
+		if bound ~= nil
+			and relevantToBounds(box, { bound }) then
+			return true
+		end
+	end
+	return false
 end
 local function bumpRevAll()
 	for _, entry in pathApi.watch do
@@ -7899,14 +7939,18 @@ pathApi.noteWorldChange = function(record, key, oldBox,
 			-- baru berubah (label/rig): abaikan status
 			-- rig saat ini, kedua sisi relevan.
 			bumpRevSubtree(rootOverride, true, true)
+		elseif key == "Parent" and #record.children > 0 then
+			-- Nonleaf apa pun, termasuk BasePart carrier
+			-- beranak lantai/modifier: descendant ikut
+			-- dicatat di konteks lama+baru, ter-cap
+			-- konservatif di bumpRevSubtree.
+			bumpRevSubtree(record, true, false)
 		elseif record.className ~= "Terrain"
 			and isAClass(record.className, "BasePart") then
 			if inWorkspaceRecord(record)
 				and not inRigRecord(record) then
 				bumpRevForBox(partAABB(record))
 			end
-		elseif key == "Parent" then
-			bumpRevSubtree(record, false, false)
 		end
 		-- Destroy container: descendant part/modifier/
 		-- humanoid mencatat dirinya sendiri saat
@@ -7923,22 +7967,43 @@ pathApi.noteWorldChange = function(record, key, oldBox,
 	end
 	if record.className == "Terrain"
 		or not isAClass(record.className, "BasePart")
-		or not inWorkspaceRecord(record)
-		or inRigRecord(record) then
+		or not inWorkspaceRecord(record) then
 		return
 	end
 	local newBox = partAABB(record)
-	if key == "CanCollide" then
-		bumpRevForBox(newBox or oldBox)
+	if not boxTouchesRoute(oldBox)
+		and not boxTouchesRoute(newBox) then
 		return
 	end
-	if oldBox ~= nil and newBox ~= nil
+	if key ~= "CanCollide" and oldBox ~= nil
+		and newBox ~= nil
 		and oldBox.minx == newBox.minx
 		and oldBox.maxx == newBox.maxx
 		and oldBox.miny == newBox.miny
 		and oldBox.maxy == newBox.maxy
 		and oldBox.minz == newBox.minz
 		and oldBox.maxz == newBox.maxz then
+		return
+	end
+	-- Klasifikasi watcher yang sama membuktikan part
+	-- tidak relevan (rig, atau CanCollide=false tanpa
+	-- label): mutasi geometri tidak mengubah
+	-- eligibilitas, jadi tidak relevan sebelum+sesudah
+	-- dan animasi dekorasi tidak men-starve konfirmasi.
+	-- false = budget bukti habis, relevan konservatif.
+	local label, reason = classifyWatchPart(record, {},
+		{ left = 4096 })
+	if label == nil then
+		-- Flip CanCollide dekorasi tanpa label ke
+		-- false kehilangan eligibilitas (sebelumnya
+		-- support): pertahankan invalidasi. Rig tidak
+		-- relevan di kedua sisi flip.
+		if key ~= "CanCollide" or reason == "rig" then
+			return
+		end
+	end
+	if key == "CanCollide" then
+		bumpRevForBox(newBox or oldBox)
 		return
 	end
 	bumpRevForBox(oldBox)
