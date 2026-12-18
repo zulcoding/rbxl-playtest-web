@@ -2371,6 +2371,215 @@ describe('PathfindingService lokal (ADR-0058)', () => {
       h2.contexts.destroy();
     }, 60000);
 
+  it('regresi Dot89 P2: cache klasifikasi ancestor '
+    + 'dibagi antar tulis geometri sibling banyak, '
+    + 'invalidasi modifier/Humanoid, removal sekali',
+    async () => {
+      // 5000 sibling dekorasi noncollidable tanpa label
+      // di satu Model overlap rute, dianimasikan sesudah
+      // lantai hilang (batch 500 tulis di tengah konfirmasi). Daftar anak
+      // Model (5000) melebihi budget bukti per tulis
+      // (4096), jadi tulis geometri hanya terbukti tidak
+      // relevan bila info ancestor Model di-cache sekali
+      // (scan watcher pertama) dan dibagi semua tulis
+      // berikutnya: kunjungan anak Model sekali pindai
+      // + cache-hit per tulis, bukan pindai sibling per
+      // tulis (4000x4000). Tanpa cache bersama tiap
+      // tulis tidak terbukti -> revisi naik -> konfirmasi
+      // missing-support starve. Dengan cache: fire tepat
+      // sekali tick ke-6 walau animasi berlanjut.
+      const instances: BundleInstance[] = [
+        floor(),
+        node('decoModel', 'Model', WS, 'DecoModel'),
+        ...multiChunkFiller(),
+      ];
+      for (let i = 0; i < 5000; i += 1) {
+        instances.push(part(`d${i}`, [0, 1, 0], [2, 2, 2],
+          'decoModel', { CanCollide: false }));
+      }
+      const h = await harness(bundle(instances));
+      const lines = await h.run(HELPERS + `
+        sharedPath = PFS:CreatePath({ WaypointSpacing = 100 })
+        sharedBlockedCount = 0
+        sharedBlockedAt = nil
+        sharedPath.Blocked:Connect(function(index)
+          sharedBlockedCount += 1
+          sharedBlockedAt = index
+        end)
+        sharedPath:ComputeAsync(Vector3.new(-20, 2.5, 0),
+          Vector3.new(20, 2.5, 0))
+        print(sharedPath.Status.Name,
+          #sharedPath:GetWaypoints())
+        game:GetService("ReplicatedStorage").Filler.Parent =
+          workspace
+        workspace.floor:Destroy()
+      `, 'path-dot89-sibling-cache');
+      expect(lines[0]!).toContain('Success');
+      // Satu batch animasi 500 sibling di tengah scan
+      // konfirmasi (tick ke-3) + satu sibling tiap tick
+      // lain: batch membuktikan bound dibagi antar
+      // banyak tulis (cache-hit per tulis, bukan pindai
+      // 5000 anak per tulis), tick tunggal menjaga
+      // urutan konfirmasi deterministik.
+      const animateAll = async (tick: number) => {
+        await h.run(
+          'local kids = workspace.DecoModel:GetChildren()\n'
+            + 'for i = 1, 500 do kids[i].CFrame = '
+            + `CFrame.new(${tick % 2 === 0 ? -1 : 1}, 1, 0) end`,
+          'path-dot89-sibling-anim');
+        await h.contexts.step(0.3);
+      };
+      const animateOne = async (tick: number) => {
+        await h.run(
+          'workspace.DecoModel.d0.CFrame = '
+            + `CFrame.new(${tick % 2 === 0 ? -1 : 1}, 1, 0)`,
+          'path-dot89-sibling-anim-one');
+        await h.contexts.step(0.3);
+      };
+      await animateOne(0);
+      await animateOne(1);
+      await animateAll(2);
+      await animateOne(3);
+      const early = await h.run(
+        'print("blocked", sharedBlockedCount, '
+          + 'sharedBlockedAt)',
+        'path-dot89-sibling-early');
+      expect(early[0]!).toMatch(
+        /blocked\s+0\s+(nil|null)\s*$/);
+      await animateOne(4);
+      await animateOne(5);
+      const late = await h.run(
+        'print("blocked", sharedBlockedCount, '
+          + 'sharedBlockedAt)',
+        'path-dot89-sibling-late');
+      expect(late[0]!).toMatch(/blocked\s+1\s+1\s*$/);
+      await animateAll(6);
+      await animateOne(7);
+      const still = await h.run(
+        'print("blocked", sharedBlockedCount, '
+          + 'sharedBlockedAt)',
+        'path-dot89-sibling-still');
+      expect(still[0]!).toMatch(/blocked\s+1\s+1\s*$/);
+      h.contexts.destroy();
+
+      // Invalidasi dua arah Label modifier: cache diisi
+      // tulis geometri sebelum mutasi. Rute A label
+      // Mud->"" (relevan->tidak relevan: animasi tidak
+      // lagi menaikkan revisi, fire tick ke-6), rute B
+      // label ""->Mud (tidak relevan->relevan: animasi
+      // menaikkan revisi, starve selama animasi lalu
+      // fire sekali sesudah animasi berhenti). Cache
+      // basi membalik kedua hasil.
+      const h2 = await harness(bundle([
+        part('floor', [0, -0.4, 50], [90, 0.8, 160]),
+        node('modelA', 'Model', WS, 'ModelA'),
+        node('modA', 'PathfindingModifier', 'modelA',
+          'ModA', { Label: 'Mud', PassThrough: false }),
+        part('decoA', [0, 1, 0], [2, 2, 2], 'modelA',
+          { CanCollide: false }),
+        node('modelB', 'Model', WS, 'ModelB'),
+        node('modB', 'PathfindingModifier', 'modelB',
+          'ModB', { Label: '', PassThrough: false }),
+        part('decoB', [0, 1, 100], [2, 2, 2], 'modelB',
+          { CanCollide: false }),
+        ...multiChunkFiller(),
+      ]));
+      await h2.run(HELPERS + `
+        pathA = PFS:CreatePath({ WaypointSpacing = 100 })
+        pathB = PFS:CreatePath({ WaypointSpacing = 100 })
+        countA = 0
+        countB = 0
+        pathA.Blocked:Connect(function() countA += 1 end)
+        pathB.Blocked:Connect(function() countB += 1 end)
+        pathA:ComputeAsync(Vector3.new(-20, 2.5, 0),
+          Vector3.new(20, 2.5, 0))
+        pathB:ComputeAsync(Vector3.new(-20, 2.5, 100),
+          Vector3.new(20, 2.5, 100))
+        print(pathA.Status.Name, pathB.Status.Name)
+        game:GetService("ReplicatedStorage").Filler.Parent =
+          workspace
+        workspace.floor:Destroy()
+        workspace.ModelA.decoA.CFrame = CFrame.new(1, 1, 0)
+        workspace.ModelB.decoB.CFrame =
+          CFrame.new(1, 1, 100)
+        workspace.ModelA.ModA.Label = ""
+        workspace.ModelB.ModB.Label = "Mud"
+      `, 'path-dot89-label-flip');
+      const animateBoth = async (tick: number) => {
+        const x = tick % 2 === 0 ? -1 : 1;
+        await h2.run(
+          `workspace.ModelA.decoA.CFrame = `
+            + `CFrame.new(${x}, 1, 0)\n`
+            + `workspace.ModelB.decoB.CFrame = `
+            + `CFrame.new(${x}, 1, 100)`,
+          'path-dot89-label-anim');
+        await h2.contexts.step(0.3);
+      };
+      for (let i = 0; i < 6; i += 1) await animateBoth(i);
+      const flip = await h2.run(
+        'print("counts", countA, countB)',
+        'path-dot89-label-flip2');
+      expect(flip[0]!).toMatch(/counts\s+1\s+0\s*$/);
+      for (let i = 0; i < 6; i += 1) {
+        await h2.contexts.step(0.3);
+      }
+      const flipLate = await h2.run(
+        'print("counts", countA, countB)',
+        'path-dot89-label-flip3');
+      expect(flipLate[0]!).toMatch(/counts\s+1\s+1\s*$/);
+      h2.contexts.destroy();
+
+      // Invalidasi topologi Humanoid/Modifier: cache
+      // terisi label Mud sebelum mutasi; sesudah
+      // Humanoid masuk Model (rig) atau modifier
+      // di-Destroy, animasi dekorasi tidak relevan lagi
+      // dan konfirmasi fire tepat sekali tick ke-6.
+      // Cache basi tetap berlabel relevan -> starve.
+      for (const mutate of [
+        'local hum = Instance.new("Humanoid")\n'
+          + 'hum.Parent = workspace.DecoModel',
+        'workspace.DecoModel.Mod:Destroy()',
+      ]) {
+        const h3 = await harness(bundle([
+          floor(),
+          node('decoModel', 'Model', WS, 'DecoModel'),
+          node('mod', 'PathfindingModifier', 'decoModel',
+            'Mod', { Label: 'Mud', PassThrough: false }),
+          part('deco', [0, 1, 0], [2, 2, 2], 'decoModel',
+            { CanCollide: false }),
+          ...multiChunkFiller(),
+        ]));
+        await h3.run(HELPERS + `
+          sharedPath = PFS:CreatePath(
+            { WaypointSpacing = 100 })
+          sharedBlockedCount = 0
+          sharedPath.Blocked:Connect(function()
+            sharedBlockedCount += 1
+          end)
+          sharedPath:ComputeAsync(Vector3.new(-20, 2.5, 0),
+            Vector3.new(20, 2.5, 0))
+          print(sharedPath.Status.Name)
+          game:GetService("ReplicatedStorage")
+            .Filler.Parent = workspace
+          workspace.floor:Destroy()
+          workspace.DecoModel.deco.CFrame =
+            CFrame.new(1, 1, 0)
+        ` + mutate, 'path-dot89-topology-flip');
+        for (let i = 0; i < 6; i += 1) {
+          await h3.run(
+            'workspace.DecoModel.deco.CFrame = '
+              + `CFrame.new(${i % 2 === 0 ? -1 : 1}, 1, 0)`,
+            'path-dot89-topology-anim');
+          await h3.contexts.step(0.3);
+        }
+        const topo = await h3.run(
+          'print("blocked", sharedBlockedCount)',
+          'path-dot89-topology-flip2');
+        expect(topo[0]!).toMatch(/blocked\s+1\s*$/);
+        h3.contexts.destroy();
+      }
+    }, 60000);
+
   it('Studio: buat Link/Modifier default Lune', () => {
     const model = new StudioEditModel(bundle([floor()]));
     const linkId = model.createInstance('PathfindingLink', WS);

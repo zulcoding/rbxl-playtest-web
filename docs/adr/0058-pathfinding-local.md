@@ -163,10 +163,21 @@ tidak terbaca refleksi Lune (missing default); disimpan
    2048 record, lebih besar = relevan untuk semua
    entry; mutasi geometri dekorasi yang terbukti
    tidak relevan sebelum+sesudah oleh klasifikasi
-   watcher yang sama — budget bukti 4096 anak, tidak
-   terbukti = relevan konservatif — tidak menaikkan
-   revisi, supaya animasi dekorasi noncollidable
-   tanpa label tidak men-starve konfirmasi, sedangkan
+   watcher yang sama — info ancestor (label/
+   PassThrough modifier anak langsung + Humanoid anak
+   langsung) di-cache persisten weak-key per node dan
+   dibagi scan watcher + hook revisi, terinvalidasi
+   hanya Parent/Destroy Humanoid/Modifier (konteks
+   lama+baru dan lepas Destroy, termasuk saat watch
+   kosong) serta Label/PassThrough/Name modifier,
+   sehingga animasi sibling banyak di satu Model
+   memindai daftar anaknya sekali (cache-hit per
+   tulis), bukan kuadratik sibling per tulis geometri;
+   budget bukti 4096 kunjungan node+anak cache-miss,
+   tidak terbukti = relevan konservatif — tidak
+   menaikkan revisi, supaya animasi dekorasi
+   noncollidable tanpa label tidak men-starve
+   konfirmasi, sedangkan
    flip CanCollide yang mengubah eligibilitas tetap
    menaikkan revisi; perubahan jauh dari rute/part
    rig/di luar Workspace tidak mengganggu). Scan yang
@@ -249,7 +260,7 @@ tidak terbaca refleksi Lune (missing default); disimpan
 
 ## Bukti
 
-- `test/pathfinding.test.ts` (34 tes): fixture valid +
+- `test/pathfinding.test.ts` (35 tes): fixture valid +
   accounting nonRendered + script rute Success; obstacle
   detour mengelilingi dinding deterministik dua kali sama
   persis + EmptyCutoff; jump platform 4 stud perlu
@@ -302,7 +313,13 @@ tidak terbaca refleksi Lune (missing default); disimpan
   tanpa label tidak men-starve konfirmasi (fire
   tick ke-6 tepat sekali) + flip CanCollide lantai
   pengganti pada scan konfirmasi terakhir tetap
-  invalidasi tanpa false Blocked;
+  invalidasi tanpa false Blocked, dan regresi Dot89
+  P2 cache klasifikasi ancestor dibagi antar tulis
+  geometri (5000 sibling dekorasi satu Model, batch
+  500 tulis di tengah konfirmasi, removal lantai
+  fire tick ke-6 tepat sekali) + invalidasi Label
+  modifier dua arah dan topologi Humanoid masuk/
+  modifier Destroy;
   Studio
   create Link/Modifier; save-back Rojo+Lune round-trip
   fixture dibuka lagi Lune (label/ref endpoint persis

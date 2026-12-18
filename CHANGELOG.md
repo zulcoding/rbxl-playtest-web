@@ -41,7 +41,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   cap 2048 konservatif), sedangkan animasi dekorasi
   noncollidable tanpa label yang terbukti tidak
   relevan sebelum+sesudah tidak menaikkan revisi
-  (flip CanCollide eligibilitas tetap invalidasi),
+  (info ancestor di-cache persisten dibagi scan +
+  hook revisi, terinvalidasi topologi Humanoid/
+  Modifier dan Label/PassThrough/Name modifier,
+  jadi animasi sibling banyak tidak memindai daftar
+  anak ancestor per tulis geometri; flip CanCollide
+  eligibilitas tetap invalidasi),
   tanpa lintasan fresh sinkron
   atau cek daftar semua rute, warn belum
   terkonfirmasi, fairness path lain; revalidasi
@@ -51,7 +56,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   >30000 descendant degraded-warn lalu tetap
   mendeteksi, bukan berhenti diam/false Blocked
   (Dot PR#88 P2).
-  Bukti: 34 tes pathfinding (obstacle/jump/blocked/
+  Bukti: 35 tes pathfinding (obstacle/jump/blocked/
   cost/link/terrain/lifecycle/regresi Sol4/Sol5/Sol6/Sol7/Dot88/Dot89) + exporter
   Lune kasus O
   + proof:pathfinding 3/3 assertion (Success 16 waypoint

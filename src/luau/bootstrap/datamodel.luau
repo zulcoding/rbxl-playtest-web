@@ -3771,6 +3771,19 @@ destroyRecord = function(record, replicaRemoved)
 			end
 		end
 		record.parent = nil
+		-- Cache info pathfinding (ADR-0058): invalidasi
+		-- lagi sesudah lepas dari parent -- refill
+		-- handler di tengah kaskade Destroy bisa
+		-- membaca Humanoid/Modifier yang saat itu
+		-- belum lepas/belum destroyed.
+		if pathApi.dropNodeInfo ~= nil then
+			pathApi.dropNodeInfo(record)
+			if record.className == "Humanoid"
+				or record.className
+					== "PathfindingModifier" then
+				pathApi.dropNodeInfo(parent)
+			end
+		end
 		fireSignal(parent, "ChildRemoved", record.proxy)
 	end
 	-- ObjectValue yang menunjuk ke sini menjadi nil + Changed(nil).
@@ -7613,11 +7626,42 @@ end
 -- noncollidable tanpa label / part rig yang overlap
 -- rute tidak menghabiskan cap dan membuang scan
 -- (review Dot PR#88 P2-02). Traversal tetap di-cap
--- terpisah per chunk. Budget bukti opsional (mutasi
--- geometri): daftar anak yang tidak muat budget =
--- false (tidak terbukti), pemanggil memperlakukannya
--- relevan konservatif; scan kandidat tanpa budget.
-local function watchNodeInfo(node, cache, budget)
+-- terpisah per chunk. Info node (label/PassThrough
+-- modifier anak langsung + ada Humanoid anak langsung)
+-- di-cache persisten weak-key per node, dibagi scan
+-- watcher dan hook revisi geometri: animasi 4000
+-- sibling dekorasi di bawah satu Model hanya memindai
+-- daftar anak Model sekali, bukan 4000x4000 kunjungan
+-- anak (review Dot PR#88 P2 sibling scan). Info hanya
+-- berubah oleh anak Humanoid/PathfindingModifier
+-- langsung, jadi invalidasi cukup pada Parent/Destroy
+-- Humanoid/Modifier (konteks lama+baru, plus lepas
+-- Destroy) dan Label/PassThrough/Name modifier --
+-- lihat noteWorldChange/destroyRecord; mutasi lain
+-- (geometri/CanCollide/topologi kelas lain) tidak
+-- mengubah info. Budget bukti opsional (mutasi
+-- geometri): kunjungan node+anak cache-miss yang
+-- tidak muat budget = false (tidak terbukti, tidak
+-- di-cache), pemanggil memperlakukannya relevan
+-- konservatif; cache-hit hanya debit 1 kunjungan
+-- node. Scan kandidat tanpa budget mengisi cache
+-- yang sama, jadi sibling >budget tetap terbukti
+-- dari cache sesudah scan pertama.
+pathApi.dropNodeInfo = function(node)
+	if node ~= nil and pathApi._nodeInfo ~= nil then
+		pathApi._nodeInfo[node] = nil
+	end
+end
+local function watchNodeInfo(node, budget)
+	local cache = pathApi._nodeInfo
+	if cache == nil then
+		cache = setmetatable({}, { __mode = "k" })
+		pathApi._nodeInfo = cache
+	end
+	if budget ~= nil then
+		if budget.left < 1 then return false end
+		budget.left -= 1
+	end
 	local cached = cache[node]
 	if cached ~= nil then return cached end
 	if budget ~= nil then
@@ -7657,15 +7701,15 @@ local function watchNodeInfo(node, cache, budget)
 	cache[node] = info
 	return info
 end
-local function classifyWatchPart(record, cache, budget)
+local function classifyWatchPart(record, budget)
 	local workspace = serviceRecords.Workspace
-	local own = watchNodeInfo(record, cache, budget)
+	local own = watchNodeInfo(record, budget)
 	if own == false then return false end
 	local label, passThrough = own.label, own.passThrough
 	local inheritedLabel, inRig = "", false
 	local cursor = record.parent
 	while cursor ~= nil and cursor ~= workspace do
-		local info = watchNodeInfo(cursor, cache, budget)
+		local info = watchNodeInfo(cursor, budget)
 		if info == false then return false end
 		if info.hasHumanoid then inRig = true end
 		if cursor.className == "Model" then
@@ -7704,8 +7748,7 @@ local function relevantToBounds(aabb, bounds)
 	end
 	return false
 end
-local function watchBoxFromRecord(record, bounds, cache,
-	seenBox)
+local function watchBoxFromRecord(record, bounds, seenBox)
 	local workspace = serviceRecords.Workspace
 	if record.destroyed then return nil end
 	local cursor, inWorkspace = record, false
@@ -7722,8 +7765,7 @@ local function watchBoxFromRecord(record, bounds, cache,
 		or not relevantToBounds(aabb, bounds) then
 		return nil
 	end
-	local label, passThrough =
-		classifyWatchPart(record, cache)
+	local label, passThrough = classifyWatchPart(record)
 	if label == nil then return nil end
 	local boxKey = table.concat({
 		aabb.minx, aabb.maxx, aabb.miny, aabb.maxy,
@@ -7804,8 +7846,10 @@ end
 -- untuk semua entry (konservatif, kerja mutasi tetap
 -- terbatas). Mutasi geometri dekorasi yang terbukti
 -- tidak relevan sebelum+sesudah (klasifikasi watcher
--- yang sama, budget bukti 4096 anak; tidak terbukti =
--- relevan konservatif) tidak menaikkan revisi, supaya
+-- yang sama, cache info ancestor dibagi antar-tulis,
+-- budget bukti 4096 kunjungan node+anak cache-miss;
+-- tidak terbukti = relevan konservatif) tidak
+-- menaikkan revisi, supaya
 -- animasi dekorasi noncollidable tanpa label tidak
 -- men-starve konfirmasi; flip CanCollide yang
 -- mengubah eligibilitas tetap menaikkan revisi
@@ -7820,26 +7864,18 @@ local function inWorkspaceRecord(record)
 	end
 	return cursor ~= nil
 end
-local function nodeHasHumanoid(node, budget)
-	for i, child in node.children do
-		if i > budget then return false end
-		if child.className == "Humanoid"
-			and not child.destroyed then
-			return true
-		end
-	end
-	return false
-end
+-- Rig ancestor dari cache info yang sama (bukan pindai
+-- sibling per mutasi): budget 4096 kunjungan dibagi
+-- semua ancestor, cache-hit 1/node; tidak terbukti =
+-- bukan rig (relevan konservatif).
 local function inRigRecord(record)
 	local workspace = serviceRecords.Workspace
-	local cursor, checks = record.parent, 4096
-	while cursor ~= nil and cursor ~= workspace
-		and checks > 0 do
-		local scan = math.min(#cursor.children, checks)
-		if nodeHasHumanoid(cursor, scan) then
-			return true
-		end
-		checks -= scan
+	local cursor = record.parent
+	local budget = { left = 4096 }
+	while cursor ~= nil and cursor ~= workspace do
+		local info = watchNodeInfo(cursor, budget)
+		if info == false then return false end
+		if info.hasHumanoid then return true end
 		cursor = cursor.parent
 	end
 	return false
@@ -7889,6 +7925,10 @@ local function bumpRevSubtree(root, includeRoot, ignoreRig)
 		rig = not ignoreRig and inRigRecord(root),
 	} }
 	local visited = 0
+	-- Budget kunjungan anak cache-miss dibagi satu
+	-- traversal subtree (info rig dari cache bersama);
+	-- habis = rig tidak terbukti = relevan konservatif.
+	local infoBudget = { left = cap }
 	while #frames > 0 do
 		local frame = frames[#frames]
 		if frame.i > #frame.list then
@@ -7916,10 +7956,16 @@ local function bumpRevSubtree(root, includeRoot, ignoreRig)
 				bumpRevForBox(partAABB(node))
 			end
 			if #node.children > 0 then
+				local childRig = rig
+				if not childRig and not ignoreRig then
+					local info = watchNodeInfo(node,
+						infoBudget)
+					childRig = info ~= false
+						and info.hasHumanoid
+				end
 				table.insert(frames, {
 					list = node.children, i = 1,
-					rig = rig or (not ignoreRig
-						and nodeHasHumanoid(node, 2048)),
+					rig = childRig,
 				})
 			end
 		end
@@ -7931,6 +7977,27 @@ local function bumpRevSubtree(root, includeRoot, ignoreRig)
 end
 pathApi.noteWorldChange = function(record, key, oldBox,
 	rootOverride)
+	-- Invalidasi cache info ancestor SEBELUM cek watch
+	-- kosong: topologi/modifier/Humanoid yang berubah
+	-- saat tidak ada watcher tidak boleh meninggalkan
+	-- info basi untuk watcher berikutnya. Parent
+	-- dicatat konteks lama (sebelum pindah) dan baru
+	-- (sesudah pindah); Destroy konteks parent sebelum
+	-- lepas, destroyRecord menginvalidasi lagi sesudah
+	-- lepas (refill handler di tengah kaskade bisa
+	-- membaca anak yang belum lepas). Label/
+	-- PassThrough/Name modifier sudah ter-commit saat
+	-- note ini dipanggil.
+	if (key == "Parent" or key == "Destroy")
+		and (record.className == "Humanoid"
+			or record.className
+				== "PathfindingModifier") then
+		pathApi.dropNodeInfo(rootOverride)
+	elseif record.className == "PathfindingModifier"
+		and (key == "Label" or key == "PassThrough"
+			or key == "Name") then
+		pathApi.dropNodeInfo(record.parent)
+	end
 	if #pathApi.watch == 0 then return end
 	if key == "Parent" or key == "Destroy" then
 		if record.className == "PathfindingModifier"
@@ -7991,7 +8058,7 @@ pathApi.noteWorldChange = function(record, key, oldBox,
 	-- eligibilitas, jadi tidak relevan sebelum+sesudah
 	-- dan animasi dekorasi tidak men-starve konfirmasi.
 	-- false = budget bukti habis, relevan konservatif.
-	local label, reason = classifyWatchPart(record, {},
+	local label, reason = classifyWatchPart(record,
 		{ left = 4096 })
 	if label == nil then
 		-- Flip CanCollide dekorasi tanpa label ke
@@ -8083,7 +8150,6 @@ local function collectWatchBoxes()
 	end
 	scan.chunks += 1
 	local budget = MAX_SCAN
-	local scanCache = {}
 	while #scan.frames > 0 and budget > 0 do
 		local frame = scan.frames[#scan.frames]
 		if frame.i > #frame.list then
@@ -8099,8 +8165,7 @@ local function collectWatchBoxes()
 				local aabb = partAABB(record)
 				if aabb ~= nil
 					and relevantToBounds(aabb, scan.bounds)
-					and classifyWatchPart(record,
-						scanCache) ~= nil then
+					and classifyWatchPart(record) ~= nil then
 					scan.seen[record] = true
 					table.insert(scan.candidates, record)
 					if #scan.candidates > MAX_SCAN then
@@ -8137,14 +8202,13 @@ local function collectWatchBoxes()
 		pathApi.watchDegradedWarned = false
 	end
 	-- Resolusi kandidat relevan saja dengan geometri +
-	-- klasifikasi final (rig/modifier anak langsung/
-	-- ancestor Model dibaca dari children node terkait,
-	-- memo per node).
-	local cache = {}
+	-- klasifikasi final (info rig/modifier ancestor
+	-- dari cache persisten yang terinvalidasi funnel
+	-- topologi/modifier/Humanoid).
 	local boxes, seenBox = {}, {}
 	for _, record in scan.candidates do
 		local box = watchBoxFromRecord(record, bounds,
-			cache, seenBox)
+			seenBox)
 		if box ~= nil then
 			table.insert(boxes, box)
 		end
