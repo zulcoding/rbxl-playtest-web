@@ -741,6 +741,9 @@ const NON_RENDERED_KNOWN = new Set([
   'BodyMover', 'BodyVelocity', 'BodyForce', 'BodyGyro',
   'BodyPosition', 'AlignPosition', 'AlignOrientation',
   'LinearVelocity', 'AngularVelocity',
+  'PathfindingService', 'PathfindingLink',
+  'PathfindingModifier', 'ContextActionService',
+  'UserInputService',
 ]);
 const CUT_LIST_NON_RENDERED = new Set([
   'Weld', 'Motor6D',

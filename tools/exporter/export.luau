@@ -425,6 +425,12 @@ local ALLOWLIST: { [string]: { string } } = {
 	AlignOrientation = { "Visible", "Attachment0", "Attachment1", "Mode", "CFrame", "MaxTorque", "MaxAngularVelocity", "Responsiveness", "RigidityEnabled", "ReactionTorqueEnabled", "PrimaryAxisOnly", "AlignType" },
 	LinearVelocity = { "Visible", "Attachment0", "Attachment1", "VectorVelocity", "PlaneVelocity", "LineVelocity", "VelocityConstraintMode", "MaxForce", "MaxAxesForce", "MaxPlanarAxesForce", "ForceLimitsEnabled", "ForceLimitMode", "RelativeTo", "LineDirection", "PrimaryTangentAxis", "SecondaryTangentAxis", "ReactionForceEnabled" },
 	AngularVelocity = { "Visible", "Attachment0", "Attachment1", "AngularVelocity", "MaxTorque", "RelativeTo", "ReactionTorqueEnabled" },
+	-- Pathfinding lokal (ADR-0058): label/biaya/link authored.
+	-- EmptyCutoff service tidak terbaca refleksi Lune
+	-- (missing default) dan tidak dipakai grid lokal:
+	-- tidak diekspor, bukan warning per place.
+	PathfindingLink = { "Attachment0", "Attachment1", "Label", "IsBidirectional" },
+	PathfindingModifier = { "Label", "PassThrough" },
 	Weld = { "Part0", "Part1", "C0", "C1", "Enabled" },
 	Motor6D = { "Part0", "Part1", "C0", "C1" },
 	-- Value objects (ObjectValue.Value is the Ref case)
@@ -451,6 +457,8 @@ local KNOWN_CLASSES = {
 	-- Input slice18 (ADR-0055): service runtime client, tanpa
 	-- properti authored yang diekspor.
 	UserInputService = true, ContextActionService = true,
+	PathfindingService = true, PathfindingLink = true,
+	PathfindingModifier = true,
 	RemoteEvent = true, RemoteFunction = true, BindableEvent = true,
 	BindableFunction = true, ModuleScript = true, Configuration = true,
 	Shirt = true, Pants = true, ShirtGraphic = true, BodyColors = true,
@@ -493,6 +501,8 @@ local CUT_LIST = {
 	-- Fire/Smoke/Sparkles preset lokal sejak ADR-0056.
 	-- Mover Body*/Align*/LinearVelocity/AngularVelocity
 	-- disimulasikan lokal sejak ADR-0057.
+	-- PathfindingService/Link/Modifier nav grid lokal
+	-- sejak ADR-0058.
 }
 
 -- Asset-bearing properties: assetId -> kind. Values that look like

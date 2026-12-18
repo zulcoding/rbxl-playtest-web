@@ -1380,6 +1380,76 @@ do
 	end
 end
 
+-- ------------------------------------------------------------ case O
+-- Pathfinding slice21 (ADR-0058): Link/Modifier diekspor
+-- properti authored, service bukan unknown/unsupported.
+do
+	local game, workspace = newPlace()
+	local part = addPart(workspace, "PathPart", "path")
+	local attA = roblox.Instance.new("Attachment")
+	attA.Name = "AttA"
+	attA.Parent = part
+	local attB = roblox.Instance.new("Attachment")
+	attB.Name = "AttB"
+	attB.Parent = part
+	local link = roblox.Instance.new("PathfindingLink")
+	link.Name = "Portal"
+	link.Attachment0 = attA
+	link.Attachment1 = attB
+	link.Label = "Portal"
+	link.IsBidirectional = false
+	link.Parent = workspace
+	local modifier = roblox.Instance.new("PathfindingModifier")
+	modifier.Name = "MudMod"
+	modifier.Label = "Mud"
+	modifier.PassThrough = true
+	modifier.Parent = part
+	local service = roblox.Instance.new("PathfindingService")
+	service.Name = "PathfindingService"
+	service.Parent = game
+	local ok, bundle, _, stderr = exportPlace(game, "pathfinding")
+	check(ok, "O: pathfinding diekspor"
+		.. (if ok then "" else " (stderr: " .. tostring(stderr) .. ")"))
+	if ok then
+		local map = byId(bundle)
+		local linkProps = (map["game/workspace/portal"] or {})
+			.properties or {}
+		check((map["game/workspace/portal"] or {}).className
+				== "PathfindingLink"
+			and linkProps.Label == "Portal"
+			and linkProps.IsBidirectional == false
+			and linkProps.Attachment0["$type"] == "Ref"
+			and linkProps.Attachment0.value
+				== "game/workspace/pathpart/atta"
+			and linkProps.Attachment1["$type"] == "Ref"
+			and linkProps.Attachment1.value
+				== "game/workspace/pathpart/attb",
+			"O: PathfindingLink props/ref")
+		-- Service row authored harus ada (bukan hanya tanpa
+		-- warning); EmptyCutoff tidak terbaca refleksi Lune
+		-- sehingga tidak diekspor (kehilangan tercatat ADR).
+		check((map["game/pathfindingservice"] or {}).className
+			== "PathfindingService",
+			"O: PathfindingService row ada")
+		local modProps = (map["game/workspace/pathpart/mudmod"]
+			or {}).properties or {}
+		check(modProps.Label == "Mud"
+			and modProps.PassThrough == true,
+			"O: PathfindingModifier props")
+		local bad = {}
+		for _, warning in bundle.warnings or {} do
+			if warning.code == "unknown-class"
+				or warning.code == "unsupported-class" then
+				bad[warning.instanceId] = true
+			end
+		end
+		check(not bad["game/workspace/portal"]
+			and not bad["game/workspace/pathpart/mudmod"]
+			and not bad["game/pathfindingservice"],
+			"O: pathfinding bukan unknown/unsupported")
+	end
+end
+
 -- Combined fixture for CI shape coverage: id collision + marker
 -- attributes in one bundle (schema + TS validator run in CI).
 if fixturePath ~= nil then

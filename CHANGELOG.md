@@ -7,6 +7,67 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- PathfindingService lokal (slice21, ADR-0058):
+  `CreatePath` agent params (AgentRadius/AgentHeight/
+  AgentCanJump/AgentCanClimb/WaypointSpacing/Costs) +
+  `Path:ComputeAsync`/`GetWaypoints`/`Status`/`Blocked`/
+  `Destroy`
+  di atas nav grid 2,5D deterministik dari collision
+  AABB Workspace live + terrain heightfield bundle,
+  waypoint Walk/Jump/Custom berlabel, status jujur
+  (ClosestNoPath/ClosestOutOfRange/FailStartNotEmpty/
+  FailFinishNotEmpty/NoPath), PathfindingLink edge
+  Attachment0/1 + PathfindingModifier label biaya/
+  PassThrough, cap grid 220x220/pindai/link/watch.
+  Datamodel Luau service + Instance.new/Clone, exporter
+  allowlist authored (kasus O), Studio create, save-back
+  default round-trip Rojo+Lune, renderer nonRendered.
+  Region terlarang PassThrough memakai
+  center-footprint XZ mentah + overlap vertikal
+  (search/LOS/Blocked/titik; non-cross dalam radius
+  boleh, clearance radius hanya obstacle fisik),
+  watcher
+  Blocked memindai geometri relevan bertahap (cap
+  kandidat sesudah klasifikasi collision/modifier/
+  support, dekorasi noncollidable overlap tidak
+  membuang scan; missing-support multi-chunk
+  divalidasi dua scan konfirmasi resumable stabil
+  berbagi budget traversal/bucket/kandidat lokal
+  rute/support yang sama — revisi topologi/geometri
+  route-local membatalkan hitungan scan yang berubah
+  di tengah jalan termasuk swap lantai pada scan
+  konfirmasi terakhir dan insert subtree BasePart
+  beranak lantai (traversal descendant nonleaf,
+  cap 2048 konservatif), sedangkan animasi dekorasi
+  noncollidable tanpa label yang terbukti tidak
+  relevan sebelum+sesudah tidak menaikkan revisi
+  (info ancestor di-cache persisten dibagi scan +
+  hook revisi, terinvalidasi topologi Humanoid/
+  Modifier dan Label/PassThrough/Name modifier,
+  jadi animasi sibling banyak tidak memindai daftar
+  anak ancestor per tulis geometri; flip CanCollide
+  eligibilitas tetap invalidasi),
+  tanpa lintasan fresh sinkron
+  atau cek daftar semua rute, warn belum
+  terkonfirmasi, fairness path lain; revalidasi
+  blocker resumed dicadangkan/di-pin ke sisa budget
+  tick bersama dan di-debit aktual, bukan budget
+  terpisah 100000) sehingga dunia
+  >30000 descendant degraded-warn lalu tetap
+  mendeteksi, bukan berhenti diam/false Blocked
+  (Dot PR#88 P2).
+  Bukti: 35 tes pathfinding (obstacle/jump/blocked/
+  cost/link/terrain/lifecycle/regresi Sol4/Sol5/Sol6/Sol7/Dot88/Dot89) + exporter
+  Lune kasus O
+  + proof:pathfinding 3/3 assertion (Success 16 waypoint
+  vs kontrol tanpa dinding 15; screenshot marker rute
+  diinspeksi; SwiftShader bukan GPU asli). Batasan:
+  bukan navmesh Roblox (satu lapisan, AABB pembungkus),
+  ComputeAsync sinkron, EmptyCutoff disimpan tidak
+  dipakai, paritas Studio PC belum diverifikasi.
+  Full suite bersih 52 file/1087 tes PASS,
+  build produksi PASS.
+
 - Mover lokal (slice20, ADR-0057): BodyVelocity/BodyForce/
   BodyGyro/BodyPosition (legacy BodyMover tanpa Enabled,
   parent BasePart langsung, frame dunia, gain P/D absolut

@@ -46,6 +46,7 @@ export const CREATABLE_CLASSES = [
   'BodyVelocity', 'BodyForce', 'BodyGyro', 'BodyPosition',
   'AlignPosition', 'AlignOrientation',
   'LinearVelocity', 'AngularVelocity',
+  'PathfindingLink', 'PathfindingModifier',
 ] as const;
 
 const clone = <T>(value: T): T => structuredClone(value);
@@ -260,6 +261,14 @@ function defaultProperties(className: string): Record<string, unknown> {
         MaxTorque: 0,
         RelativeTo: { $type: 'Enum', value: { enum: 'ActuatorRelativeTo', name: 'World' } },
         ReactionTorqueEnabled: false };
+    // Pathfinding lokal (ADR-0058): default Lune.
+    case 'PathfindingLink':
+      return {
+        Attachment0: { $type: 'Ref', value: null },
+        Attachment1: { $type: 'Ref', value: null },
+        Label: '', IsBidirectional: true };
+    case 'PathfindingModifier':
+      return { Label: '', PassThrough: false };
     case 'ProximityPrompt':
       return { ActionText: 'Interaksi', ObjectText: '', MaxActivationDistance: 10 };
     case 'TextLabel': case 'TextButton':
