@@ -134,13 +134,33 @@ tidak terbaca refleksi Lune (missing default); disimpan
    semantik blokir; vertikal kaki..kepala+step, maks
    30000 kandidat relevan; klasifikasi sebelum cap,
    traversal di-cap terpisah) yang dipertahankan.
-   Missing-support dari scan multi-chunk divalidasi
-   terhadap pandangan otoritatif segar satu lintasan
-   (cap traversal 300000 + cap box relevan sama)
-   sebelum `Blocked` terminal fire, supaya lantai
-   pengganti yang masuk sesudah chunk-nya tidak
-   false Blocked; validasi terlampaui cap = tunda ke
-   scan berikutnya, bukan fire dari snapshot basi. Evaluasi
+   Missing-support dari scan multi-chunk belum
+   terkonfirmasi (membership chunk lama bisa
+   melewatkan lantai pengganti yang masuk sesudah
+   chunk-nya): klaim yang sama (path+waypoint+jenis
+   segmen/titik) harus hilang lagi pada dua scan
+   konfirmasi berikutnya yang benar-benar dievaluasi
+   sebelum `Blocked` terminal fire. Scan konfirmasi
+   adalah scan watcher resumable yang sama — traversal
+   ter-cap 30000 record/tick, bucket spasial 16 stud
+   (entri ter-cap 65536, selebihnya daftar wide),
+   kandidat lokal rute per segmen/titik, resolusi
+   kandidat + pembangunan bucket + pindai bucket +
+   cek support/obstacle dibebankan ke satu budget
+   kerja 200000/tick — bukan lintasan fresh sinkron
+   300000 record atau cek segmen terhadap daftar box
+   semua rute (review Dot PR#88 P2 budget). Scan satu
+   chunk sinkron dalam tick yang sama terkonfirmasi
+   langsung. Selama belum terkonfirmasi, `warn`
+   diagnostik sekali per episode membedakan
+   missing-support belum terkonfirmasi (lengkap
+   hitungan chunk/kandidat) dari terkonfirmasi;
+   entry lain tetap dievaluasi tick yang sama dan
+   obstacle nyata pada entry yang sama tetap fire
+   (fairness), deteksi eventual sesudah support
+   stabil hilang selama konfirmasi. Kandidat relevan
+   terlampaui cap = tunda, bukan fire dari snapshot
+   basi. Evaluasi
    Blocked-nya tetap center-footprint untuk forbidden
    PassThrough seperti di atas.
    Dunia >30000 descendant karena itu tidak menghentikan
@@ -193,7 +213,7 @@ tidak terbaca refleksi Lune (missing default); disimpan
 
 ## Bukti
 
-- `test/pathfinding.test.ts` (27 tes): fixture valid +
+- `test/pathfinding.test.ts` (30 tes): fixture valid +
   accounting nonRendered + script rute Success; obstacle
   detour mengelilingi dinding deterministik dua kali sama
   persis + EmptyCutoff; jump platform 4 stud perlu
@@ -226,9 +246,15 @@ tidak terbaca refleksi Lune (missing default); disimpan
   kontras obstacle fisik radius), watcher >30000
   descendant degraded-warn lalu Blocked dinding
   menyeberangi rute, dekorasi noncollidable overlap
-  >30000 + dinding tetap Blocked, dan seamless floor
+  >30000 + dinding tetap Blocked, seamless floor
   replacement lintas chunk tanpa false Blocked lalu
-  removal asli fire sekali; Studio
+  removal asli fire sekali sesudah dua scan
+  konfirmasi (terhitung tick, warn belum
+  terkonfirmasi per episode), dan regresi Dot89 P2
+  validasi missing-support resumable berbagi budget
+  (path dinding lain fire tick evaluasi pertama,
+  path lantai hilang fire tick ke-6 tepat sekali);
+  Studio
   create Link/Modifier; save-back Rojo+Lune round-trip
   fixture dibuka lagi Lune (label/ref endpoint persis
   nama+parent/PassThrough).
@@ -243,8 +269,8 @@ tidak terbaca refleksi Lune (missing default); disimpan
   region lumpur menuju platform). Benchmark SwiftShader
   median ~1,2–2,3 FPS antar-run (terakhir 1,2), bukan GPU asli; proof working-tree
   symlink node_modules = `build-working-tree-unverified`.
-- Full suite bersih 52 file/1080 tes PASS sesudah
-  koreksi Dot88 P2-1. Build produksi PASS.
+- Full suite + build produksi: lihat CHANGELOG
+  (angka diperbarui tiap koreksi).
 
 ## Batasan
 
@@ -270,8 +296,13 @@ tidak terbaca refleksi Lune (missing default); disimpan
   relevan bertahap deteksi bisa tertunda beberapa tick
   pada scene sangat padat/>30000 descendant; geometri
   yang berubah di tengah scan multi-tick tertangkap
-  pada siklus scan berikutnya, bukan seketika, kecuali
-  missing-support yang divalidasi fresh sebelum fire.
+  pada siklus scan berikutnya, bukan seketika;
+  missing-support multi-chunk memerlukan dua scan
+  konfirmasi, jadi lantai pengganti yang masuk di
+  tengah scan konfirmasi terakhir sesudah chunk-nya
+  masih bisa berbalapan dengan fire terminal —
+  support yang stabil hilang terdeteksi eventual,
+  bukan atomik.
 - Paritas Studio PC (bentuk rute, angka biaya/jump
   persis Roblox) dan FPS GPU asli belum diverifikasi;
   gate PC tetap akhir.

@@ -1820,25 +1820,134 @@ describe('PathfindingService lokal (ADR-0058)', () => {
         workspace.floorA.CFrame = CFrame.new(0, -0.4, 0)
         workspace.floor:Destroy()
       `, 'path-dot88-seamless-swap');
-      // Scan selesai: validasi fresh menemukan lantai A.
-      await h.contexts.step(0.3);
-      await h.contexts.step(0.3);
+      // Scan selesai: missing-support hasil membership
+      // basi belum terkonfirmasi (warn diagnostik, belum
+      // fire); scan konfirmasi berikutnya menemukan
+      // lantai A dan membersihkan klaim pending, jadi
+      // tidak pernah fire walau dilewati dua siklus
+      // konfirmasi penuh (6 tick).
+      for (let i = 0; i < 6; i += 1) {
+        await h.contexts.step(0.3);
+      }
       const lines2 = await h.run(
         'print("blocked", sharedBlockedCount, sharedBlockedAt)',
         'path-dot88-seamless2');
       expect(lines2[0]!).toMatch(/blocked\s+0\s+(nil|null)\s*$/);
-      // Removal asli: scan multi-chunk + validasi fresh
-      // tetap missing-support, fire tepat sekali (indeks 1:
-      // support waypoint pertama hilang).
+      // Removal asli: hilang pada scan deteksi + dua
+      // scan konfirmasi resumable (2 chunk/scan = fire
+      // pada tick ke-6, bukan sinkron pada tick evaluasi
+      // pertama), fire tepat sekali (indeks 1: support
+      // waypoint pertama hilang).
       await h.run('workspace.floorA:Destroy()',
         'path-dot88-seamless-remove');
       for (let i = 0; i < 4; i += 1) {
         await h.contexts.step(0.3);
       }
+      const linesMid = await h.run(
+        'print("blocked", sharedBlockedCount, sharedBlockedAt)',
+        'path-dot88-seamless-mid');
+      expect(linesMid[0]!).toMatch(/blocked\s+0\s+(nil|null)\s*$/);
+      await h.contexts.step(0.3);
+      await h.contexts.step(0.3);
       const lines3 = await h.run(
         'print("blocked", sharedBlockedCount, sharedBlockedAt)',
         'path-dot88-seamless3');
       expect(lines3[0]!).toMatch(/blocked\s+1\s+1\s*$/);
+      // Diagnostik membedakan belum terkonfirmasi dari
+      // terkonfirmasi: satu warn per episode pending
+      // (swap + removal), lengkap hitungan chunk/kandidat.
+      const unconfirmed = h.output.filter(
+        (line) => line.includes('missing-support belum '
+          + 'terkonfirmasi'));
+      expect(unconfirmed).toHaveLength(2);
+      expect(unconfirmed[0]!).toMatch(
+        /scan 2 chunk, kandidat \d+/);
+      h.contexts.destroy();
+    }, 60000);
+
+  it('regresi Dot89 P2: validasi missing-support '
+    + 'resumable berbagi budget, fairness path lain, '
+    + 'deteksi eventual terhitung tick', async () => {
+      // Dunia multi-chunk (>30000 descendant): path A
+      // kehilangan lantai, path B kehilangan lantai +
+      // dinding nyata menyeberangi segmennya. Validasi
+      // missing-support A tidak boleh memindai 300000
+      // record sinkron / mengecek daftar semua rute:
+      // B fire pada tick evaluasi pertama (fairness,
+      // obstacle terkonfirmasi geometri final), A baru
+      // fire sesudah dua scan konfirmasi resumable
+      // (2 chunk/scan: tick 2 pending, 4 konfirmasi 1,
+      // 6 konfirmasi 2) tepat sekali.
+      const filler: BundleInstance[] = [
+        node('rs', 'ReplicatedStorage', 'game',
+          'ReplicatedStorage'),
+        node('filler', 'Folder', 'rs', 'Filler'),
+      ];
+      for (let i = 0; i < 30001; i += 1) {
+        filler.push(node(`f${i}`, 'Folder', 'filler'));
+      }
+      const h = await harness(bundle([
+        part('floor', [0, -0.4, 50], [90, 0.8, 160]),
+        ...filler,
+      ]));
+      const lines = await h.run(HELPERS + `
+        pathA = PFS:CreatePath({ WaypointSpacing = 100 })
+        pathB = PFS:CreatePath({ WaypointSpacing = 100 })
+        blockedA = nil
+        blockedB = nil
+        countA = 0
+        pathA.Blocked:Connect(function(index)
+          countA += 1
+          blockedA = index
+        end)
+        pathB.Blocked:Connect(function(index)
+          blockedB = index
+        end)
+        pathA:ComputeAsync(Vector3.new(-20, 2.5, 0),
+          Vector3.new(20, 2.5, 0))
+        pathB:ComputeAsync(Vector3.new(-20, 2.5, 100),
+          Vector3.new(20, 2.5, 100))
+        print(pathA.Status.Name, pathB.Status.Name)
+        workspace.floor:Destroy()
+        local wall = Instance.new("Part")
+        wall.Name = "WallB"
+        wall.Anchored = true
+        wall.Size = Vector3.new(0.2, 10, 20)
+        wall.CFrame = CFrame.new(0, 5, 100)
+        wall.Parent = workspace
+        game:GetService("ReplicatedStorage").Filler.Parent =
+          workspace
+      `, 'path-dot89-fairness');
+      expect(lines[0]!).toContain('Success');
+      // Tick 1 chunk scan pertama, tick 2 evaluasi:
+      // B fire dinding, A belum terkonfirmasi.
+      await h.contexts.step(0.3);
+      await h.contexts.step(0.3);
+      const early = await h.run(
+        'print("early", blockedA, blockedB)',
+        'path-dot89-fairness2');
+      expect(early[0]!).toMatch(
+        /early\s+(nil|null)\s+2\s*$/);
+      // Tick 3-4 konfirmasi pertama: A belum fire.
+      await h.contexts.step(0.3);
+      await h.contexts.step(0.3);
+      const mid = await h.run(
+        'print("mid", blockedA, countA)',
+        'path-dot89-fairness3');
+      expect(mid[0]!).toMatch(/mid\s+(nil|null)\s+0\s*$/);
+      // Tick 5-6 konfirmasi kedua: A fire tepat sekali.
+      await h.contexts.step(0.3);
+      await h.contexts.step(0.3);
+      const late = await h.run(
+        'print("late", blockedA, countA)',
+        'path-dot89-fairness4');
+      expect(late[0]!).toMatch(/late\s+1\s+1\s*$/);
+      const unconfirmed = h.output.filter(
+        (line) => line.includes('missing-support belum '
+          + 'terkonfirmasi'));
+      expect(unconfirmed).toHaveLength(1);
+      expect(unconfirmed[0]!).toMatch(
+        /scan 2 chunk, kandidat \d+/);
       h.contexts.destroy();
     }, 60000);
 

@@ -7672,53 +7672,6 @@ local function watchBoxFromRecord(record, bounds, cache,
 	aabb.passThrough = passThrough
 	return aabb
 end
--- Pandangan otoritatif segar satu lintasan penuh, hanya
--- untuk memvalidasi missing-support hasil scan
--- multi-chunk sebelum Blocked terminal fire: membership
--- chunk lama bisa melewatkan lantai pengganti yang
--- masuk sesudah chunk-nya lewat (review Dot PR#88 P2
--- baru). Cap traversal 10x cap chunk + cap box relevan
--- yang sama; terlampaui = nil (jangan fire, tunda ke
--- scan berikutnya, watcher tetap hidup).
-local function freshWatchBoxes(bounds)
-	local workspace = serviceRecords.Workspace
-	local frames = { { list = workspace.children, i = 1 } }
-	local boxes, seenBox, seen = {}, {}, {}
-	local cache = {}
-	local visited = 0
-	while #frames > 0 do
-		local frame = frames[#frames]
-		if frame.i > #frame.list then
-			table.remove(frames)
-		else
-			local record = frame.list[frame.i]
-			frame.i += 1
-			visited += 1
-			if visited > MAX_SCAN * 10 then return nil end
-			if not record.destroyed
-				and record.className ~= "Terrain"
-				and isAClass(record.className, "BasePart")
-				and not seen[record] then
-				seen[record] = true
-				local box = watchBoxFromRecord(record,
-					bounds, cache, seenBox)
-				if box ~= nil then
-					table.insert(boxes, box)
-					if #boxes > MAX_SCAN then
-						return nil
-					end
-				end
-			end
-			if #record.children > 0 then
-				table.insert(frames,
-					{ list = record.children, i = 1 })
-			end
-		end
-	end
-	table.sort(boxes, function(x, y) return x.id < y.id end)
-	return boxes
-end
-
 -- Geometri relevan watcher Blocked: traversal descendant
 -- Workspace dilanjutkan bertahap maks MAX_SCAN record
 -- per cek (resumable antar tick), tetapi hanya BasePart
@@ -7736,8 +7689,14 @@ end
 -- melanjutkan/mengulang sampai bisa dievaluasi
 -- (review Dot PR#88 P2). ComputeAsync tetap memakai
 -- collectWorld ter-cap 30000 dan gagal tertutup NoPath.
--- Return: boxes, jumlah chunk scan, bounds (untuk
--- validasi fresh missing-support multi-chunk).
+-- Return: boxes, jumlah chunk scan, generasi scan,
+-- jumlah kandidat. Generasi naik tiap scan selesai;
+-- missing-support multi-chunk hanya terkonfirmasi
+-- sesudah hilang pada dua scan konfirmasi berikutnya
+-- (validasi resumable berbagi budget traversal +
+-- indeks spasial + kandidat lokal rute yang sama,
+-- bukan lintasan fresh sinkron terpisah; review
+-- Dot PR#88 P2 budget).
 local function collectWatchBoxes()
 	local workspace = serviceRecords.Workspace
 	local scan = pathApi.watchScan
@@ -7854,7 +7813,9 @@ local function collectWatchBoxes()
 		return nil
 	end
 	local chunks, bounds = scan.chunks, scan.bounds
+	local candidateCount = #scan.candidates
 	pathApi.watchScan = nil
+	pathApi.watchScanGen = (pathApi.watchScanGen or 0) + 1
 	if chunks <= 1 then
 		-- Pulih ke scan satu tick: degradasi berikutnya
 		-- boleh warn lagi.
@@ -7874,7 +7835,8 @@ local function collectWatchBoxes()
 		end
 	end
 	table.sort(boxes, function(x, y) return x.id < y.id end)
-	return boxes, chunks, bounds
+	return boxes, chunks, pathApi.watchScanGen,
+		candidateCount
 end
 
 -- Blocked: obstacle baru menutup waypoint path sukses.
@@ -7884,26 +7846,84 @@ function pathApi.checkBlocked()
 	if #pathApi.watch == 0 then
 		pathApi.watchScan = nil
 		pathApi.watchDegradedWarned = false
+		pathApi.supportUnconfirmedWarned = false
 		return
 	end
 	if virtualTime - pathApi.lastCheck < 0.25 then return end
 	pathApi.lastCheck = virtualTime
-	local boxes, scanChunks, watchBounds =
+	local boxes, scanChunks, scanGen, candidateCount =
 		collectWatchBoxes()
 	if boxes == nil then return end
-	-- Validasi fresh missing-support multi-chunk:
-	-- membership chunk lama + geometri final bisa
-	-- false Blocked (lantai pengganti masuk sesudah
-	-- chunk-nya). Fresh nil (cap terlampaui) = tunda,
-	-- jangan fire terminal dari snapshot basi.
-	local freshBoxes, freshTried = nil, false
-	local function freshSupportBoxes()
-		if scanChunks <= 1 then return nil end
-		if not freshTried then
-			freshTried = true
-			freshBoxes = freshWatchBoxes(watchBounds)
+	-- Validasi missing-support multi-chunk resumable:
+	-- membership chunk lama bisa melewatkan lantai
+	-- pengganti yang masuk sesudah chunk-nya, jadi
+	-- hilang pada scan multi-chunk belum terkonfirmasi.
+	-- Klaim yang sama (entry+waypoint+jenis) harus
+	-- hilang lagi pada dua scan konfirmasi berikutnya
+	-- yang benar-benar dievaluasi; scan konfirmasi
+	-- berbagi traversal ter-cap 30000 record/tick,
+	-- bucket spasial, kandidat lokal rute (nearBoxes),
+	-- dan budget kerja tick yang sama dengan watcher
+	-- biasa -- tidak ada lintasan fresh sinkron
+	-- 300000 record atau cek segmen terhadap daftar
+	-- semua rute (review Dot PR#88 P2 budget). Scan
+	-- satu chunk sinkron dalam tick yang sama =
+	-- terkonfirmasi langsung. Selama belum
+	-- terkonfirmasi entry lain tetap dievaluasi pada
+	-- tick yang sama (fairness) dan obstacle nyata
+	-- pada entry yang sama tetap bisa fire.
+	local function supportFound(entry, wi, kind)
+		local pending = entry.supportPending
+		if pending ~= nil and pending.wi == wi
+			and pending.kind == kind then
+			entry.supportPending = nil
 		end
-		return freshBoxes
+	end
+	-- true = missing-support terkonfirmasi, boleh fire.
+	local function missingSupport(entry, wi, kind)
+		if scanChunks <= 1 then
+			entry.supportPending = nil
+			return true
+		end
+		local pending = entry.supportPending
+		if pending ~= nil and (pending.wi ~= wi
+			or pending.kind ~= kind) then
+			-- Klaim pending paling awal dipertahankan;
+			-- klaim lain tidak menimpanya.
+			return false
+		end
+		if pending == nil then
+			entry.supportPending = {
+				wi = wi, kind = kind,
+				confirmations = 0, lastGen = scanGen,
+			}
+			if not pathApi.supportUnconfirmedWarned then
+				pathApi.supportUnconfirmedWarned = true
+				warn("Path Blocked watcher degraded: "
+					.. "missing-support belum "
+					.. "terkonfirmasi (scan "
+					.. scanChunks .. " chunk, kandidat "
+					.. candidateCount .. "), validasi "
+					.. "resumable dua scan konfirmasi; "
+					.. "belum fire")
+			end
+			return false
+		end
+		if pending.lastGen == scanGen then return false end
+		pending.lastGen = scanGen
+		pending.confirmations += 1
+		if pending.confirmations >= 2 then
+			entry.supportPending = nil
+			return true
+		end
+		return false
+	end
+	local function resumeAt(entry, wi)
+		local pending = entry.supportPending
+		if pending ~= nil then
+			return math.min(wi, pending.wi)
+		end
+		return wi
 	end
 	-- Bucket spasial ter-cap entri: box selebihnya masuk
 	-- daftar wide yang difilter bbox per query, bukan
@@ -7916,7 +7936,7 @@ function pathApi.checkBlocked()
 		local bz0 = math.floor(box.minz / 16)
 		local bz1 = math.floor(box.maxz / 16)
 		local span = (bx1 - bx0 + 1) * (bz1 - bz0 + 1)
-		if span > 256 or bucketEntries + span > 262144 then
+		if span > 256 or bucketEntries + span > 65536 then
 			table.insert(wide, box)
 		else
 			bucketEntries += span
@@ -7940,8 +7960,9 @@ function pathApi.checkBlocked()
 		-- Radius raksasa / bucket padat: pindai daftar box
 		-- langsung (ter-cap 30000) daripada entri bucket
 		-- yang bisa >200000 sebelum dedupe.
+		local cells = (bx1 - bx0 + 1) * (bz1 - bz0 + 1)
 		local estimated = #wide
-		if (bx1 - bx0 + 1) * (bz1 - bz0 + 1) <= 1024 then
+		if cells <= 1024 then
 			for bx = bx0, bx1 do
 				for bz = bz0, bz1 do
 					local list = buckets[bx .. ":" .. bz]
@@ -7951,8 +7972,7 @@ function pathApi.checkBlocked()
 				end
 			end
 		end
-		if (bx1 - bx0 + 1) * (bz1 - bz0 + 1) > 1024
-			or estimated > 60000 then
+		if cells > 1024 or estimated > 60000 then
 			for _, box in boxes do
 				if box.maxx >= x - radius
 					and box.minx <= x + radius
@@ -7961,8 +7981,9 @@ function pathApi.checkBlocked()
 					table.insert(out, box)
 				end
 			end
-			return out, #boxes
+			return out, #boxes + math.min(cells, 1024)
 		end
+		scanned += cells
 		for bx = bx0, bx1 do
 			for bz = bz0, bz1 do
 				local list = buckets[bx .. ":" .. bz]
@@ -7996,7 +8017,15 @@ function pathApi.checkBlocked()
 	-- kelaparan permanen. Snapshot: callback Blocked yang
 	-- recompute/Destroy path lain tidak menggeser iterasi.
 	local WORK_BUDGET = 200000
-	local work = 0
+	-- Resolusi kandidat + pembangunan bucket dibebankan
+	-- ke budget yang sama (masing-masing ter-cap 30000
+	-- kandidat / 65536 entri bucket, selebihnya wide
+	-- yang dipindai per query dan dibebankan scanned):
+	-- sisa budget selalu cukup untuk kemajuan evaluasi
+	-- satu segmen/titik, tidak ada kerja tak terbebankan
+	-- berskala daftar semua rute.
+	local work = candidateCount + bucketEntries
+	local firstDeferred = nil
 	local snapshot = table.clone(pathApi.watch)
 	local startAt = math.clamp(pathApi.blockedCursor or 1,
 		1, math.max(#snapshot, 1))
@@ -8022,6 +8051,7 @@ function pathApi.checkBlocked()
 			entry.segmentWi = nil
 			entry.segmentBoxes = nil
 			entry.segmentDoneWi = nil
+			entry.supportPending = nil
 		end
 		local wi = entry.resumeWi or 1
 		while wi <= #data.waypoints do
@@ -8059,7 +8089,7 @@ function pathApi.checkBlocked()
 						entry.segmentState, budget)
 					work = WORK_BUDGET - budget.remaining
 					if clear == nil then
-						entry.resumeWi = wi
+						entry.resumeWi = resumeAt(entry, wi)
 						pathApi.blockedCursor = nextCursor(entry)
 						return
 					end
@@ -8098,6 +8128,7 @@ function pathApi.checkBlocked()
 									and x.passThrough
 										== y.passThrough
 							end
+							work += #near
 							local subset, seenGeo = {}, {}
 							local foundBlocker, foundStep =
 								false, blockerStepBox == nil
@@ -8127,11 +8158,15 @@ function pathApi.checkBlocked()
 							if not foundBlocker or not foundStep then
 								clear = true
 							else
+								local reBudget =
+									{ remaining = 100000 }
 								clear = segmentClear(subset,
 									a, b, params, false,
 									b.action == "Jump"
 										and "jump" or "walk",
-									{}, { remaining = 100000 })
+									{}, reBudget)
+								work += 100000
+									- reBudget.remaining
 								if clear == nil then
 									-- Budget habis bukan bukti
 									-- collision: jangan fire.
@@ -8150,28 +8185,27 @@ function pathApi.checkBlocked()
 				-- kontinu interval, bukan sampel 2 stud.
 				if b.action == "Walk" then
 					if work + #near * 2 > WORK_BUDGET then
-						entry.resumeWi = wi
+						entry.resumeWi = resumeAt(entry, wi)
 						pathApi.blockedCursor =
-							table.find(pathApi.watch, entry) or 1
+							nextCursor(entry)
 						return
 					end
+					-- Kandidat lokal rute saja (nearBoxes),
+					-- dibebankan per kandidat; tidak pernah
+					-- daftar box semua rute.
 					work += #near * 2
 					local covered = supportCovered(near,
 						a.x, a.z, b.x, b.z,
 						a.y - params.height / 2,
 						b.y - params.height / 2, params)
-					if not covered and scanChunks > 1 then
-						local fresh = freshSupportBoxes()
-						covered = fresh == nil
-							or supportCovered(fresh,
-								a.x, a.z, b.x, b.z,
-								a.y - params.height / 2,
-								b.y - params.height / 2,
-								params)
-					end
-					if not covered then
+					if covered then
+						supportFound(entry, wi, "segment")
+					elseif missingSupport(entry, wi,
+						"segment") then
 						blockedIndex = wi
 						break
+					elseif firstDeferred == nil then
+						firstDeferred = entry
 					end
 				end
 				entry.segmentDoneWi = nil
@@ -8184,26 +8218,32 @@ function pathApi.checkBlocked()
 			work += scannedPoint + #nearPoint * 2
 			local supported =
 				pointSupported(nearPoint, b, params)
-			if not supported and scanChunks > 1 then
-				local fresh = freshSupportBoxes()
-				supported = fresh == nil
-					or pointSupported(fresh, b, params)
+			if supported then
+				supportFound(entry, wi, "point")
 			end
-			if pointInsideObstacle(nearPoint, b, params)
-				or not supported then
+			if pointInsideObstacle(nearPoint, b, params) then
 				blockedIndex = wi
 				break
+			elseif not supported
+				and missingSupport(entry, wi, "point") then
+				blockedIndex = wi
+				break
+			elseif not supported
+				and firstDeferred == nil then
+				-- Belum terkonfirmasi: lanjut waypoint /
+				-- entry lain, obstacle nyata tetap fire.
+				firstDeferred = entry
 			end
 			wi += 1
 			if work > WORK_BUDGET
 				and wi <= #data.waypoints then
-				entry.resumeWi = wi
-				pathApi.blockedCursor =
-					table.find(pathApi.watch, entry) or 1
+				entry.resumeWi = resumeAt(entry, wi)
+				pathApi.blockedCursor = nextCursor(entry)
 				return
 			end
 		end
-		entry.resumeWi = 1
+		entry.resumeWi = entry.supportPending ~= nil
+			and entry.supportPending.wi or 1
 		entry.segmentState = nil
 		entry.segmentWi = nil
 		entry.segmentBoxes = nil
@@ -8220,7 +8260,18 @@ function pathApi.checkBlocked()
 			return
 		end
 	end
-	pathApi.blockedCursor = 1
+	local anyPending = false
+	for _, entry in pathApi.watch do
+		if entry.supportPending ~= nil then
+			anyPending = true
+			break
+		end
+	end
+	if not anyPending then
+		pathApi.supportUnconfirmedWarned = false
+	end
+	pathApi.blockedCursor = firstDeferred ~= nil
+		and nextCursor(firstDeferred) or 1
 end
 end -- do pathfinding
 
