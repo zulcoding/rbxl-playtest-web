@@ -287,6 +287,9 @@ local SERVICES = {
 	"ContextActionService",
 	-- Slice21 (ADR-0058): nav grid lokal deterministik.
 	"PathfindingService",
+	-- Gate71 Desa HUD: GuiService:GetGuiInset (host GUI origin
+	-- sudah di bawah topbar host, inset Luau = 0 jujur).
+	"GuiService",
 }
 local SERVICE_SET = {}
 for _, name in SERVICES do
@@ -416,6 +419,7 @@ local ENUM_SUBSET = {
 	VerticalAlignment = { Center = 0, Top = 1, Bottom = 2 },
 	SortOrder = { Name = 0, Custom = 1, LayoutOrder = 2 },
 	ZIndexBehavior = { Sibling = 0, Global = 1 },
+	ScreenInsets = { None = 0, DeviceSafeInsets = 1, CoreUISafeInsets = 2 },
 	ApplyStrokeMode = { Contextual = 0, Border = 1 },
 	AspectType = { FitWithinMaxSize = 0, ScaleWithParentSize = 1 },
 	DominantAxis = { Width = 0, Height = 1 },
@@ -1428,6 +1432,7 @@ local PROPERTY_SCHEMA = {
 		ResetOnSpawn = P("boolean", true),
 		DisplayOrder = P("number", 0),
 		IgnoreGuiInset = P("boolean", false),
+		ScreenInsets = P("Enum", TV("Enum", { enum = "ScreenInsets", name = "CoreUISafeInsets" })),
 	},
 	BillboardGui = {
 		Enabled = P("boolean", true),
@@ -3105,6 +3110,17 @@ local function setPropertyValue(record, key, value)
 			inputState.dirtySeq += 1
 		end
 	end
+	-- ScreenInsets (Dot PR90 turn1 P2): skema Enum generik
+	-- menerima EnumItem apa pun; enum salah jenis harus
+	-- ditolak SEBELUM mutasi/dirty/replikasi/sinyal supaya
+	-- pasangan IgnoreGuiInset/ScreenInsets tidak berubah.
+	if record.className == "ScreenGui" and key == "ScreenInsets" then
+		local data = type(value) == "table" and typedData[value] or nil
+		if data == nil or data.kind ~= "EnumItem"
+			or data.enumName ~= "ScreenInsets" then
+			error("ScreenGui.ScreenInsets harus Enum.ScreenInsets", 3)
+		end
+	end
 	-- Seq authored script terpisah dari seq ack pengguna
 	-- (Dot PR84): naik pada setiap tulis script TextBox.Text /
 	-- ScrollingFrame.CanvasPosition, termasuk tulis nilai
@@ -3336,6 +3352,30 @@ local function setPropertyValue(record, key, value)
 	-- (renderer akan menerapkan representasi penulis luar
 	-- atas nilai akhir callback).
 	record._computedOldValue = record.properties[key]
+	-- ScreenGui coupling ditulis SEBELUM sinyal apa pun:
+	-- listener selalu melihat pasangan konsisten.
+	local coupledKey, coupledValue = nil, nil
+	local coupledRevision = nil
+	if record.className == "ScreenGui"
+		and (key == "IgnoreGuiInset" or key == "ScreenInsets") then
+		local insets = key == "ScreenInsets" and value
+			or getPropertyValue(record, "ScreenInsets")
+		local insetsData = type(insets) == "table" and typedData[insets] or nil
+		if insetsData ~= nil and insetsData.name ~= "None" then
+			if key == "IgnoreGuiInset" then
+				local want = value and "DeviceSafeInsets" or "CoreUISafeInsets"
+				if insetsData.name ~= want then
+					coupledKey = "ScreenInsets"
+					coupledValue = enumItem("ScreenInsets", want)
+				end
+			else
+				local wantIgnore = insetsData.name == "DeviceSafeInsets"
+				if getPropertyValue(record, "IgnoreGuiInset") ~= wantIgnore then
+					coupledKey, coupledValue = "IgnoreGuiInset", wantIgnore
+				end
+			end
+		end
+	end
 	record.properties[key] = value
 	if pathApi.noteWorldChange ~= nil
 		and (key == "Size" or key == "CanCollide"
@@ -3349,10 +3389,38 @@ local function setPropertyValue(record, key, value)
 	end
 	markDirty(record, key)
 	replicationState.mark(record, "prop", key)
+	-- Revisi per properti inset (Sol PR90 turn2 P2): write
+	-- langsung maupun coupled menaikkan revisi kuncinya,
+	-- supaya notifikasi tertunda yang digantikan write
+	-- bersarang (termasuk kembali ke nilai sama) terdeteksi
+	-- basi dari revisi, bukan dari nilai.
+	if record.className == "ScreenGui"
+		and (key == "IgnoreGuiInset" or key == "ScreenInsets") then
+		record._insetRevisions = record._insetRevisions or {}
+		record._insetRevisions[key] =
+			(record._insetRevisions[key] or 0) + 1
+	end
+	if coupledKey ~= nil then
+		record.properties[coupledKey] = coupledValue
+		markDirty(record, coupledKey)
+		replicationState.mark(record, "prop", coupledKey)
+		record._insetRevisions = record._insetRevisions or {}
+		record._insetRevisions[coupledKey] =
+			(record._insetRevisions[coupledKey] or 0) + 1
+		coupledRevision = record._insetRevisions[coupledKey]
+	end
 	if aliasKey ~= nil and aliasChanged then
 		firePropertyChanged(record, aliasKey, aliasValue)
 	end
 	firePropertyChanged(record, key, value)
+	-- Callback reentrant bisa mengganti pasangan coupled
+	-- saat notifikasi kunci tertulis; notifikasi coupled
+	-- tertunda yang nilainya sudah digantikan itu basi
+	-- (Sol PR90 P2) dan tidak boleh fire.
+	if coupledKey ~= nil
+		and record._insetRevisions[coupledKey] == coupledRevision then
+		firePropertyChanged(record, coupledKey, coupledValue)
+	end
 	if (key == "Size" or key == "Position" or key == "AnchorPoint")
 		and isGuiClass(record.className) then
 		-- AbsoluteSize/AbsolutePosition terhitung (T11): sinyalnya
@@ -9917,6 +9985,7 @@ function METHODS.GetPropertyChangedSignal(self, name)
 		and name ~= "AbsoluteWindowSize"
 		and name ~= "TextBounds" and name ~= "TextFits"
 		and name ~= "WorldPivot" and name ~= "WorldPosition"
+		and not (name == "ViewportSize" and record.className == "Camera")
 	then
 		failTier3(
 			`GetPropertyChangedSignal("{name}")`,
@@ -10181,6 +10250,12 @@ local SERVICE_METHODS = {
 						enumItem("AssetFetchStatus", "Success"))
 				end
 			end
+		end,
+	},
+	GuiService = {
+		GetGuiInset = function(self)
+			assertRecord(self, "GuiService:GetGuiInset")
+			return makeTyped("Vector2", { x = 0, y = 0 }), makeTyped("Vector2", { x = 0, y = 0 })
 		end,
 	},
 	UserInputService = {
@@ -13791,8 +13866,8 @@ local function drainDirtyJson()
 			if record._emitQueue ~= nil and record._emitQueue > 0 then
 				fx.emitCount = record._emitQueue
 				record._emitQueue = 0
-			end
-		else
+				end
+			else
 			for _, pair in { { "Attachment0", "attachment0Id" },
 				{ "Attachment1", "attachment1Id" } } do
 				local ref = getPropertyValue(record, pair[1])

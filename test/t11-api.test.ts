@@ -670,3 +670,175 @@ describe('T11 regresi E2E Desa', () => {
     ]);
   });
 });
+
+describe('Gate71 Desa HUD di RoPlay', () => {
+  it('GuiService:GetGuiInset + ScreenInsets + ViewportSize signal', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local gs = game:GetService("GuiService")
+      local tl, br = gs:GetGuiInset()
+      record("inset", tl.X, tl.Y, br.X, br.Y)
+      local gui = Instance.new("ScreenGui")
+      record("insets-default", gui.ScreenInsets == Enum.ScreenInsets.CoreUISafeInsets)
+      local function pair(tag)
+        record(tag, gui.IgnoreGuiInset,
+          gui.ScreenInsets == Enum.ScreenInsets.DeviceSafeInsets,
+          gui.ScreenInsets == Enum.ScreenInsets.CoreUISafeInsets)
+      end
+      gui:GetPropertyChangedSignal("ScreenInsets"):Connect(function() pair("notify-insets") end)
+      gui:GetPropertyChangedSignal("IgnoreGuiInset"):Connect(function() pair("notify-ignore") end)
+      gui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+      record("insets-set", gui.ScreenInsets == Enum.ScreenInsets.DeviceSafeInsets,
+        gui.IgnoreGuiInset)
+      gui.IgnoreGuiInset = false
+      record("insets-coupled", gui.ScreenInsets == Enum.ScreenInsets.CoreUISafeInsets)
+      record("scrolldir", Enum.ScrollingDirection.X.Value,
+        Enum.ScrollingDirection.Y.Value, Enum.ScrollingDirection.XY.Value)
+      local cam = workspace.CurrentCamera
+      cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+        record("vp-resized", cam.ViewportSize.X, cam.ViewportSize.Y)
+      end)
+      record("vp-signal", type(cam.ViewportSize.X))
+      `,
+      'gate71-hud',
+    );
+    expect(records).toEqual([
+      ['inset', 0, 0, 0, 0],
+      ['insets-default', true],
+      ['notify-insets', true, true, false],
+      ['notify-ignore', true, true, false],
+      ['insets-set', true, true],
+      ['notify-ignore', false, false, true],
+      ['notify-insets', false, false, true],
+      ['insets-coupled', true],
+      ['scrolldir', 1, 2, 4],
+      ['vp-signal', 'number'],
+    ]);
+    const beforeResize = records.length;
+    await ctx.setGuiViewport(800, 400);
+    await ctx.step(1 / 60);
+    expect(records.slice(beforeResize)).toEqual([
+      ['vp-resized', 800, 400],
+    ]);
+    const beforeSame = records.length;
+    await ctx.setGuiViewport(800, 400);
+    await ctx.step(1 / 60);
+    expect(records.slice(beforeSame)).toEqual([]);
+  });
+
+  it('coupling None + callback reentrant tidak fire notifikasi basi', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local gui = Instance.new("ScreenGui")
+      gui:GetPropertyChangedSignal("ScreenInsets"):Connect(function()
+        record("insets", gui.ScreenInsets.Name, gui.IgnoreGuiInset)
+      end)
+      gui:GetPropertyChangedSignal("IgnoreGuiInset"):Connect(function()
+        record("ignore", gui.ScreenInsets.Name, gui.IgnoreGuiInset)
+      end)
+      gui.ScreenInsets = Enum.ScreenInsets.None
+      gui.IgnoreGuiInset = true
+      gui.IgnoreGuiInset = false
+      record("none-kept", gui.ScreenInsets.Name)
+      gui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+      record("none-exit", gui.ScreenInsets.Name, gui.IgnoreGuiInset)
+      gui.ScreenInsets = Enum.ScreenInsets.None
+      record("none-from-true", gui.ScreenInsets.Name, gui.IgnoreGuiInset)
+      local gui2 = Instance.new("ScreenGui")
+      local reentered = false
+      gui2:GetPropertyChangedSignal("ScreenInsets"):Connect(function()
+        record("g2-insets", gui2.ScreenInsets.Name, gui2.IgnoreGuiInset)
+      end)
+      gui2:GetPropertyChangedSignal("IgnoreGuiInset"):Connect(function()
+        record("g2-ignore", gui2.ScreenInsets.Name, gui2.IgnoreGuiInset)
+        if gui2.IgnoreGuiInset and not reentered then
+          reentered = true
+          gui2.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
+        end
+      end)
+      gui2.IgnoreGuiInset = true
+      record("g2-final", gui2.ScreenInsets.Name, gui2.IgnoreGuiInset)
+      local gui3 = Instance.new("ScreenGui")
+      local reentered3 = false
+      gui3:GetPropertyChangedSignal("IgnoreGuiInset"):Connect(function()
+        record("g3-ignore", gui3.ScreenInsets.Name, gui3.IgnoreGuiInset)
+      end)
+      gui3:GetPropertyChangedSignal("ScreenInsets"):Connect(function()
+        record("g3-insets", gui3.ScreenInsets.Name, gui3.IgnoreGuiInset)
+        if gui3.ScreenInsets.Name == "DeviceSafeInsets"
+          and not reentered3 then
+          reentered3 = true
+          gui3.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
+          gui3.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+        end
+      end)
+      gui3.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+      record("g3-final", gui3.ScreenInsets.Name, gui3.IgnoreGuiInset)
+      -- Dot PR90 P2: EnumItem salah jenis ditolak sebelum
+      -- mutasi; pasangan + listener tidak berubah.
+      local gui4 = Instance.new("ScreenGui")
+      gui4:GetPropertyChangedSignal("ScreenInsets"):Connect(function()
+        record("g4-insets", gui4.ScreenInsets.Name, gui4.IgnoreGuiInset)
+      end)
+      gui4:GetPropertyChangedSignal("IgnoreGuiInset"):Connect(function()
+        record("g4-ignore", gui4.ScreenInsets.Name, gui4.IgnoreGuiInset)
+      end)
+      local okWrong = pcall(function()
+        gui4.ScreenInsets = Enum.ScrollingDirection.X
+      end)
+      record("g4-wrong-enum", okWrong, gui4.ScreenInsets.Name,
+        gui4.IgnoreGuiInset)
+      -- None dua arah: masuk dari Core/false dan Device/true,
+      -- keluar ke Device/true dan Core/false; toggle
+      -- IgnoreGuiInset saat None tidak meng-coupling.
+      gui4.ScreenInsets = Enum.ScreenInsets.None
+      gui4.IgnoreGuiInset = true
+      gui4.IgnoreGuiInset = false
+      record("g4-none-kept", gui4.ScreenInsets.Name, gui4.IgnoreGuiInset)
+      gui4.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+      gui4.ScreenInsets = Enum.ScreenInsets.None
+      record("g4-none-from-true", gui4.ScreenInsets.Name,
+        gui4.IgnoreGuiInset)
+      gui4.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
+      record("g4-none-exit-core", gui4.ScreenInsets.Name,
+        gui4.IgnoreGuiInset)
+      `,
+      'gate71-reentrant',
+    );
+    expect(records).toEqual([
+      ['insets', 'None', false],
+      ['ignore', 'None', true],
+      ['ignore', 'None', false],
+      ['none-kept', 'None'],
+      ['insets', 'DeviceSafeInsets', true],
+      ['ignore', 'DeviceSafeInsets', true],
+      ['none-exit', 'DeviceSafeInsets', true],
+      ['insets', 'None', true],
+      ['none-from-true', 'None', true],
+      ['g2-ignore', 'DeviceSafeInsets', true],
+      ['g2-insets', 'CoreUISafeInsets', false],
+      ['g2-ignore', 'CoreUISafeInsets', false],
+      ['g2-final', 'CoreUISafeInsets', false],
+      ['g3-insets', 'DeviceSafeInsets', true],
+      ['g3-insets', 'CoreUISafeInsets', false],
+      ['g3-ignore', 'CoreUISafeInsets', false],
+      ['g3-insets', 'DeviceSafeInsets', true],
+      ['g3-ignore', 'DeviceSafeInsets', true],
+      ['g3-final', 'DeviceSafeInsets', true],
+      ['g4-wrong-enum', false, 'CoreUISafeInsets', false],
+      ['g4-insets', 'None', false],
+      ['g4-ignore', 'None', true],
+      ['g4-ignore', 'None', false],
+      ['g4-none-kept', 'None', false],
+      ['g4-insets', 'DeviceSafeInsets', true],
+      ['g4-ignore', 'DeviceSafeInsets', true],
+      ['g4-insets', 'None', true],
+      ['g4-none-from-true', 'None', true],
+      ['g4-insets', 'CoreUISafeInsets', false],
+      ['g4-ignore', 'CoreUISafeInsets', false],
+      ['g4-none-exit-core', 'CoreUISafeInsets', false],
+    ]);
+  });
+});

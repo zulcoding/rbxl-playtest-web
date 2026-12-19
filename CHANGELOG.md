@@ -7,6 +7,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- GuiService/ScreenInsets HUD Desa gate71 (slice23,
+  ADR-0060, rebase PR #72): `GuiService:GetGuiInset`
+  (Vector2 nol jujur lokal), `Enum.ScreenInsets` +
+  `ScreenGui.ScreenInsets` dengan coupling atomik
+  `IgnoreGuiInset` <-> `ScreenInsets` (kecuali None,
+  kedua nilai ter-commit sebelum sinyal), dan
+  `Camera:GetPropertyChangedSignal("ViewportSize")`.
+  ScrollingDirection memakai definisi ADR-0054 yang
+  sudah di main (tidak diduplikat). Bukti: tes
+  gate71-desa (pill minimized/expand/Kecilkan) +
+  coupling/urutan notifikasi di t11-api. EnumItem salah
+  jenis ke ScreenInsets ditolak sebelum mutasi (pasangan
+  + listener tidak berubah); None ter-pin dua arah.
+
+
 - TweenService paritas (slice22, ADR-0059):
   `TweenService:GetValue(alpha, style, direction)`
   dari kurva easing yang sama, `PlaybackState.Delayed`
