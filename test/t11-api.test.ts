@@ -744,6 +744,8 @@ describe('Gate71 Desa HUD di RoPlay', () => {
       record("none-kept", gui.ScreenInsets.Name)
       gui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
       record("none-exit", gui.ScreenInsets.Name, gui.IgnoreGuiInset)
+      gui.ScreenInsets = Enum.ScreenInsets.None
+      record("none-from-true", gui.ScreenInsets.Name, gui.IgnoreGuiInset)
       local gui2 = Instance.new("ScreenGui")
       local reentered = false
       gui2:GetPropertyChangedSignal("ScreenInsets"):Connect(function()
@@ -758,6 +760,22 @@ describe('Gate71 Desa HUD di RoPlay', () => {
       end)
       gui2.IgnoreGuiInset = true
       record("g2-final", gui2.ScreenInsets.Name, gui2.IgnoreGuiInset)
+      local gui3 = Instance.new("ScreenGui")
+      local reentered3 = false
+      gui3:GetPropertyChangedSignal("IgnoreGuiInset"):Connect(function()
+        record("g3-ignore", gui3.ScreenInsets.Name, gui3.IgnoreGuiInset)
+      end)
+      gui3:GetPropertyChangedSignal("ScreenInsets"):Connect(function()
+        record("g3-insets", gui3.ScreenInsets.Name, gui3.IgnoreGuiInset)
+        if gui3.ScreenInsets.Name == "DeviceSafeInsets"
+          and not reentered3 then
+          reentered3 = true
+          gui3.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
+          gui3.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+        end
+      end)
+      gui3.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+      record("g3-final", gui3.ScreenInsets.Name, gui3.IgnoreGuiInset)
       `,
       'gate71-reentrant',
     );
@@ -769,10 +787,18 @@ describe('Gate71 Desa HUD di RoPlay', () => {
       ['insets', 'DeviceSafeInsets', true],
       ['ignore', 'DeviceSafeInsets', true],
       ['none-exit', 'DeviceSafeInsets', true],
+      ['insets', 'None', true],
+      ['none-from-true', 'None', true],
       ['g2-ignore', 'DeviceSafeInsets', true],
       ['g2-insets', 'CoreUISafeInsets', false],
       ['g2-ignore', 'CoreUISafeInsets', false],
       ['g2-final', 'CoreUISafeInsets', false],
+      ['g3-insets', 'DeviceSafeInsets', true],
+      ['g3-insets', 'CoreUISafeInsets', false],
+      ['g3-ignore', 'CoreUISafeInsets', false],
+      ['g3-insets', 'DeviceSafeInsets', true],
+      ['g3-ignore', 'DeviceSafeInsets', true],
+      ['g3-final', 'DeviceSafeInsets', true],
     ]);
   });
 });

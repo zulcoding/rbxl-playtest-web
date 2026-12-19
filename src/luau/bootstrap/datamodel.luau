@@ -3344,6 +3344,7 @@ local function setPropertyValue(record, key, value)
 	-- ScreenGui coupling ditulis SEBELUM sinyal apa pun:
 	-- listener selalu melihat pasangan konsisten.
 	local coupledKey, coupledValue = nil, nil
+	local coupledRevision = nil
 	if record.className == "ScreenGui"
 		and (key == "IgnoreGuiInset" or key == "ScreenInsets") then
 		local insets = key == "ScreenInsets" and value
@@ -3377,10 +3378,25 @@ local function setPropertyValue(record, key, value)
 	end
 	markDirty(record, key)
 	replicationState.mark(record, "prop", key)
+	-- Revisi per properti inset (Sol PR90 turn2 P2): write
+	-- langsung maupun coupled menaikkan revisi kuncinya,
+	-- supaya notifikasi tertunda yang digantikan write
+	-- bersarang (termasuk kembali ke nilai sama) terdeteksi
+	-- basi dari revisi, bukan dari nilai.
+	if record.className == "ScreenGui"
+		and (key == "IgnoreGuiInset" or key == "ScreenInsets") then
+		record._insetRevisions = record._insetRevisions or {}
+		record._insetRevisions[key] =
+			(record._insetRevisions[key] or 0) + 1
+	end
 	if coupledKey ~= nil then
 		record.properties[coupledKey] = coupledValue
 		markDirty(record, coupledKey)
 		replicationState.mark(record, "prop", coupledKey)
+		record._insetRevisions = record._insetRevisions or {}
+		record._insetRevisions[coupledKey] =
+			(record._insetRevisions[coupledKey] or 0) + 1
+		coupledRevision = record._insetRevisions[coupledKey]
 	end
 	if aliasKey ~= nil and aliasChanged then
 		firePropertyChanged(record, aliasKey, aliasValue)
@@ -3391,7 +3407,7 @@ local function setPropertyValue(record, key, value)
 	-- tertunda yang nilainya sudah digantikan itu basi
 	-- (Sol PR90 P2) dan tidak boleh fire.
 	if coupledKey ~= nil
-		and record.properties[coupledKey] == coupledValue then
+		and record._insetRevisions[coupledKey] == coupledRevision then
 		firePropertyChanged(record, coupledKey, coupledValue)
 	end
 	if (key == "Size" or key == "Position" or key == "AnchorPoint")
