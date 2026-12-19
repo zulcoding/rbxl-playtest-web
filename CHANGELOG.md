@@ -17,7 +17,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ScrollingDirection memakai definisi ADR-0054 yang
   sudah di main (tidak diduplikat). Bukti: tes
   gate71-desa (pill minimized/expand/Kecilkan) +
-  coupling/urutan notifikasi di t11-api.
+  coupling/urutan notifikasi di t11-api. EnumItem salah
+  jenis ke ScreenInsets ditolak sebelum mutasi (pasangan
+  + listener tidak berubah); None ter-pin dua arah.
 
 
 - TweenService paritas (slice22, ADR-0059):

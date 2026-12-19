@@ -3110,6 +3110,17 @@ local function setPropertyValue(record, key, value)
 			inputState.dirtySeq += 1
 		end
 	end
+	-- ScreenInsets (Dot PR90 turn1 P2): skema Enum generik
+	-- menerima EnumItem apa pun; enum salah jenis harus
+	-- ditolak SEBELUM mutasi/dirty/replikasi/sinyal supaya
+	-- pasangan IgnoreGuiInset/ScreenInsets tidak berubah.
+	if record.className == "ScreenGui" and key == "ScreenInsets" then
+		local data = type(value) == "table" and typedData[value] or nil
+		if data == nil or data.kind ~= "EnumItem"
+			or data.enumName ~= "ScreenInsets" then
+			error("ScreenGui.ScreenInsets harus Enum.ScreenInsets", 3)
+		end
+	end
 	-- Seq authored script terpisah dari seq ack pengguna
 	-- (Dot PR84): naik pada setiap tulis script TextBox.Text /
 	-- ScrollingFrame.CanvasPosition, termasuk tulis nilai

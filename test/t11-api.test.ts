@@ -776,6 +776,34 @@ describe('Gate71 Desa HUD di RoPlay', () => {
       end)
       gui3.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
       record("g3-final", gui3.ScreenInsets.Name, gui3.IgnoreGuiInset)
+      -- Dot PR90 P2: EnumItem salah jenis ditolak sebelum
+      -- mutasi; pasangan + listener tidak berubah.
+      local gui4 = Instance.new("ScreenGui")
+      gui4:GetPropertyChangedSignal("ScreenInsets"):Connect(function()
+        record("g4-insets", gui4.ScreenInsets.Name, gui4.IgnoreGuiInset)
+      end)
+      gui4:GetPropertyChangedSignal("IgnoreGuiInset"):Connect(function()
+        record("g4-ignore", gui4.ScreenInsets.Name, gui4.IgnoreGuiInset)
+      end)
+      local okWrong = pcall(function()
+        gui4.ScreenInsets = Enum.ScrollingDirection.X
+      end)
+      record("g4-wrong-enum", okWrong, gui4.ScreenInsets.Name,
+        gui4.IgnoreGuiInset)
+      -- None dua arah: masuk dari Core/false dan Device/true,
+      -- keluar ke Device/true dan Core/false; toggle
+      -- IgnoreGuiInset saat None tidak meng-coupling.
+      gui4.ScreenInsets = Enum.ScreenInsets.None
+      gui4.IgnoreGuiInset = true
+      gui4.IgnoreGuiInset = false
+      record("g4-none-kept", gui4.ScreenInsets.Name, gui4.IgnoreGuiInset)
+      gui4.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+      gui4.ScreenInsets = Enum.ScreenInsets.None
+      record("g4-none-from-true", gui4.ScreenInsets.Name,
+        gui4.IgnoreGuiInset)
+      gui4.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
+      record("g4-none-exit-core", gui4.ScreenInsets.Name,
+        gui4.IgnoreGuiInset)
       `,
       'gate71-reentrant',
     );
@@ -799,6 +827,18 @@ describe('Gate71 Desa HUD di RoPlay', () => {
       ['g3-insets', 'DeviceSafeInsets', true],
       ['g3-ignore', 'DeviceSafeInsets', true],
       ['g3-final', 'DeviceSafeInsets', true],
+      ['g4-wrong-enum', false, 'CoreUISafeInsets', false],
+      ['g4-insets', 'None', false],
+      ['g4-ignore', 'None', true],
+      ['g4-ignore', 'None', false],
+      ['g4-none-kept', 'None', false],
+      ['g4-insets', 'DeviceSafeInsets', true],
+      ['g4-ignore', 'DeviceSafeInsets', true],
+      ['g4-insets', 'None', true],
+      ['g4-none-from-true', 'None', true],
+      ['g4-insets', 'CoreUISafeInsets', false],
+      ['g4-ignore', 'CoreUISafeInsets', false],
+      ['g4-none-exit-core', 'CoreUISafeInsets', false],
     ]);
   });
 });

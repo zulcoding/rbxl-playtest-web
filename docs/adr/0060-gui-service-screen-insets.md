@@ -37,6 +37,13 @@ Yang masih hilang di main:
   None` yang tidak di-coupling. Listener selalu melihat
   pasangan konsisten karena kedua nilai ter-commit sebelum
   notifikasi pertama.
+- Menulis EnumItem salah jenis ke `ScreenGui.ScreenInsets`
+  (mis. `Enum.ScrollingDirection.X`) error sebelum
+  mutasi/dirty/replikasi/sinyal; pasangan coupling dan
+  listener tidak berubah (Dot PR90 turn1 P2). `None`
+  ter-pin dua arah: masuk dari Core/false maupun
+  Device/true, keluar ke Device/true maupun Core/false,
+  toggle `IgnoreGuiInset` saat `None` tidak meng-coupling.
 - Duplikat enum/property ScrollingDirection dari PR #72
   dibuang; definisi ADR-0054 di main yang berlaku (nilai
   sama X=1/Y=2/XY=4, default XY).
