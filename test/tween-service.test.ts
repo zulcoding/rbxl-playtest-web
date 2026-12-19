@@ -69,14 +69,16 @@ describe('slice22 TweenService', () => {
         (pcall(function() t.ClassName = "Part" end)),
         (pcall(function() t.PlaybackState = Enum.PlaybackState.Playing end)),
         (pcall(function() t.Completed = nil end)),
-        (pcall(function() t.Name = {} end)), t.ClassName, t.Name)
+        (pcall(function() t.Name = {} end)),
+        (pcall(function() t.Parent = workspace end)),
+        (pcall(function() t.Play = nil end)), t.ClassName, t.Name)
     `, 'delay');
     for (let i = 0; i < 8; i++) await ctx.step(0.1);
     await ctx.run('record("final", workspace.Pad.Transparency)', 'final');
     expect(records).toContainEqual(['delayed', 'Enum.PlaybackState.Delayed', 0]);
     expect(records).toContainEqual(['pause-noop', 'Enum.PlaybackState.Delayed']);
     expect(records).toContainEqual(['playing', 'Enum.PlaybackState.Playing']);
-    expect(records).toContainEqual(['readonly', false, false, false, false, 'Tween', 'Tween']);
+    expect(records).toContainEqual(['readonly', false, false, false, false, false, false, 'Tween', 'Tween']);
     expect(records).toContainEqual(['done', 'Enum.PlaybackState.Completed']);
     expect(records).toContainEqual(['final', 1]);
   });
@@ -190,8 +192,9 @@ describe('slice22 TweenService', () => {
     `, 'zero-duration');
     await ctx.step(0.0625);
     await ctx.run('record("mid", workspace.Pad.Transparency)', 'zero-mid');
-    await ctx.step(0.0625); await ctx.step(0.01);
+    await ctx.step(0.0625);
     await ctx.run('record("final", workspace.Pad.Transparency)', 'zero-final');
+    await ctx.step(0.01);
     expect(records).toContainEqual(['mid', 0]);
     expect(records).toContainEqual(['done', 'Enum.PlaybackState.Completed']);
     expect(records).toContainEqual(['final', 1]);

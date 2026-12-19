@@ -9553,25 +9553,25 @@ local function createTween(record, info, goals)
 		_destroyed = false,
 		_completed = SignalClass.new(), _name = "Tween",
 	}
-	tween.Play = function(self) tweenPlay(self) end
-	tween.Pause = function(self)
+	local tweenPlayMethod = function(self) tweenPlay(self) end
+	local tweenPause = function(self)
 		-- Roblox: Pause saat Delayed tidak berpengaruh, countdown jalan.
 		if self._state == "Playing" then
 			self._state = "Paused"
 		end
 	end
-	tween.Cancel = function(self)
+	local tweenCancel = function(self)
 		if self._state == "Playing" or self._state == "Paused"
 			or self._state == "Delayed" or self._state == "Begin" then
 			finishTween(self, "Cancelled")
 		end
 	end
-	tween.IsA = function(_, className)
+	local tweenIsA = function(_, className)
 		return className == "Tween" or className == "TweenBase"
 			or className == "Instance"
 			or className == "Object"
 	end
-	tween.Destroy = function(self)
+	local tweenDestroy = function(self)
 		if self._destroyed then return end
 		self._destroyed = true
 		if self._state == "Playing" or self._state == "Paused"
@@ -9592,6 +9592,11 @@ local function createTween(record, info, goals)
 				return rawget(self, "_name")
 			elseif key == "Completed" then
 				return rawget(self, "_completed")
+			elseif key == "Play" then return tweenPlayMethod
+			elseif key == "Pause" then return tweenPause
+			elseif key == "Cancel" then return tweenCancel
+			elseif key == "IsA" then return tweenIsA
+			elseif key == "Destroy" then return tweenDestroy
 			end
 			failTier3(`Tween.{tostring(key)}`, "member Tween di luar subset slice22")
 		end,
@@ -9606,7 +9611,8 @@ local function createTween(record, info, goals)
 				rawset(self, "_name", value)
 				return
 			end
-			rawset(self, key, value)
+			failTier3(`Tween.{tostring(key)}`,
+				"member Tween di luar subset slice22")
 		end,
 		__metatable = "The metatable is locked",
 	})
