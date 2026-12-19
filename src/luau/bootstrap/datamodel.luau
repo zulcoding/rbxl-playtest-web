@@ -660,6 +660,19 @@ local function lerpTyped(a, b, alpha)
 			r = { right[1], up[1], back[1], right[2], up[2], back[2],
 				right[3], up[3], back[3] },
 		})
+	elseif kind == "Rect" then
+		local x1 = lerpNum(da.minx, db.minx, alpha)
+		local x2 = lerpNum(da.maxx, db.maxx, alpha)
+		local y1 = lerpNum(da.miny, db.miny, alpha)
+		local y2 = lerpNum(da.maxy, db.maxy, alpha)
+		return makeTyped(kind, { minx = math.min(x1, x2),
+			miny = math.min(y1, y2), maxx = math.max(x1, x2),
+			maxy = math.max(y1, y2) })
+	elseif kind == "NumberRange" then
+		local lo = lerpNum(da.min, db.min, alpha)
+		local hi = lerpNum(da.max, db.max, alpha)
+		return makeTyped(kind, { min = math.min(lo, hi),
+			max = math.max(lo, hi) })
 	end
 	error(`Lerp: {kind} tidak bisa diinterpolasi`, 3)
 end
@@ -9451,7 +9464,7 @@ local function finishTween(tween, stateName)
 	for i, other in activeTweens do
 		if other == tween then table.remove(activeTweens, i); break end
 	end
-	tween.Completed:Fire(enumItem("PlaybackState", stateName))
+	tween._completed:Fire(enumItem("PlaybackState", stateName))
 end
 
 cancelTweensFor = function(record)
@@ -9463,13 +9476,17 @@ cancelTweensFor = function(record)
 end
 
 local function tweenPlay(tween)
-	if tween._state == "Playing" then return end -- Play saat jalan: no-op
+	if tween._destroyed then error("Tween:Play: tween sudah Destroy", 3) end
+	if tween._state == "Playing" or tween._state == "Delayed" then return end
 	if tween._record.destroyed then
 		finishTween(tween, "Cancelled")
 		return
 	end
 	if tween._state == "Paused" then
 		tween._state = "Playing"
+		if not table.find(activeTweens, tween) then
+			table.insert(activeTweens, tween)
+		end
 		return
 	end
 	-- Mulai segar (Begin/Completed/Cancelled): capture start sekarang.
@@ -9483,7 +9500,8 @@ local function tweenPlay(tween)
 	-- property sama di-Cancel deterministik (Completed Cancelled).
 	for _, other in table.clone(activeTweens) do
 		if other ~= tween and other._record == tween._record
-			and (other._state == "Playing" or other._state == "Paused") then
+			and (other._state == "Playing" or other._state == "Paused"
+				or other._state == "Delayed") then
 			for key in tween._goals do
 				if other._goals[key] ~= nil then
 					finishTween(other, "Cancelled")
@@ -9492,7 +9510,7 @@ local function tweenPlay(tween)
 			end
 		end
 	end
-	tween._state = "Playing"
+	tween._state = tween._delayLeft > 0 and "Delayed" or "Playing"
 	if not table.find(activeTweens, tween) then
 		table.insert(activeTweens, tween)
 	end
@@ -9518,8 +9536,13 @@ local function createTween(record, info, goals)
 			or not (kindGoal == "number" or kindGoal == "Vector3"
 				or kindGoal == "Vector2" or kindGoal == "CFrame"
 				or kindGoal == "Color3" or kindGoal == "UDim"
-				or kindGoal == "UDim2") then
+				or kindGoal == "UDim2" or kindGoal == "Rect"
+				or kindGoal == "NumberRange") then
 			error(`TweenService:Create: goal {tostring(key)} tipe {kindGoal} tidak cocok {kindCurrent} / tidak bisa di-tween`, 3)
+		end
+		if kindGoal == "number" and (goal ~= goal or goal == math.huge
+				or goal == -math.huge) then
+			error(`TweenService:Create: goal {tostring(key)} harus finite`, 3)
 		end
 		goalCopy[key] = goal
 	end
@@ -9527,24 +9550,69 @@ local function createTween(record, info, goals)
 	local tween = {
 		_record = record, _info = info, _goals = goalCopy, _starts = {},
 		_state = "Begin", _elapsed = 0, _delayLeft = 0,
-		Completed = SignalClass.new(),
+		_destroyed = false,
+		_completed = SignalClass.new(), _name = "Tween",
 	}
-	tween.Play = function(self) tweenPlay(self) end
-	tween.Pause = function(self)
-		if self._state == "Playing" then self._state = "Paused" end
+	local tweenPlayMethod = function(self) tweenPlay(self) end
+	local tweenPause = function(self)
+		-- Kontrak slice22/ADR-0059: Pause saat Delayed no-op, countdown jalan.
+		if self._state == "Playing" then
+			self._state = "Paused"
+		end
 	end
-	tween.Cancel = function(self)
+	local tweenCancel = function(self)
 		if self._state == "Playing" or self._state == "Paused"
-			or self._state == "Begin" then
+			or self._state == "Delayed" or self._state == "Begin" then
 			finishTween(self, "Cancelled")
+		end
+	end
+	local tweenIsA = function(_, className)
+		return className == "Tween" or className == "TweenBase"
+			or className == "Instance"
+			or className == "Object"
+	end
+	local tweenDestroy = function(self)
+		if self._destroyed then return end
+		self._destroyed = true
+		if self._state == "Playing" or self._state == "Paused"
+			or self._state == "Delayed" or self._state == "Begin" then
+			finishTween(self, "Cancelled")
+		end
+		for _, conn in table.clone(self._completed._connections) do
+			conn:Disconnect()
 		end
 	end
 	return setmetatable(tween, {
 		__index = function(self, key)
 			if key == "PlaybackState" then
 				return enumItem("PlaybackState", rawget(self, "_state"))
+			elseif key == "ClassName" then
+				return "Tween"
+			elseif key == "Name" then
+				return rawget(self, "_name")
+			elseif key == "Completed" then
+				return rawget(self, "_completed")
+			elseif key == "Play" then return tweenPlayMethod
+			elseif key == "Pause" then return tweenPause
+			elseif key == "Cancel" then return tweenCancel
+			elseif key == "IsA" then return tweenIsA
+			elseif key == "Destroy" then return tweenDestroy
 			end
-			failTier3(`Tween.{tostring(key)}`, "member Tween di luar subset T08")
+			failTier3(`Tween.{tostring(key)}`, "member Tween di luar subset slice22")
+		end,
+		__newindex = function(self, key, value)
+			if key == "ClassName" or key == "PlaybackState"
+				or key == "Completed" then
+				error(`Tween.{key} read-only`, 2)
+			elseif key == "Name" then
+				if type(value) ~= "string" then
+					error("Tween.Name harus string", 2)
+				end
+				rawset(self, "_name", value)
+				return
+			end
+			failTier3(`Tween.{tostring(key)}`,
+				"member Tween di luar subset slice22")
 		end,
 		__metatable = "The metatable is locked",
 	})
@@ -9552,7 +9620,7 @@ end
 
 local function updateTweens(dt)
 	for _, tween in table.clone(activeTweens) do
-		if tween._state ~= "Playing" then continue end
+		if tween._state ~= "Playing" and tween._state ~= "Delayed" then continue end
 		if tween._record.destroyed then
 			finishTween(tween, "Cancelled")
 			continue
@@ -9562,7 +9630,9 @@ local function updateTweens(dt)
 			local used = math.min(tween._delayLeft, remaining)
 			tween._delayLeft -= used
 			remaining -= used
-			if remaining <= 0 then continue end
+			if tween._delayLeft <= 0 then tween._state = "Playing" end
+			if tween._delayLeft > 0 then continue end
+			if remaining <= 0 and tween._info.time > 0 then continue end
 		end
 		local info = tween._info
 		tween._elapsed += remaining
@@ -9570,8 +9640,10 @@ local function updateTweens(dt)
 		local totalCycles = info.repeatCount < 0 and math.huge
 			or info.repeatCount + 1
 		local cycleFloat = tween._elapsed / duration
-		local finished = cycleFloat >= totalCycles
-		local cycle = math.min(math.floor(cycleFloat), totalCycles - 1)
+		local finished = info.time <= 0 or cycleFloat >= totalCycles
+		local cycle = info.time <= 0
+			and (totalCycles == math.huge and 0 or totalCycles - 1)
+			or math.min(math.floor(cycleFloat), totalCycles - 1)
 		local phase = finished and 1 or (cycleFloat - cycle)
 		if info.reverses and cycle % 2 == 1 then
 			phase = 1 - phase
@@ -10015,6 +10087,25 @@ local SERVICE_METHODS = {
 				error("TweenService:Create: argumen kedua harus TweenInfo", 2)
 			end
 			return createTween(record, info, propertyTable)
+		end,
+		GetValue = function(self, alpha, style, direction)
+			assertRecord(self, "TweenService:GetValue")
+			if type(alpha) ~= "number" or alpha ~= alpha
+				or alpha == math.huge or alpha == -math.huge then
+				error("TweenService:GetValue: alpha harus number finite", 2)
+			end
+			local styleData = type(style) == "table" and typedData[style] or nil
+			if styleData == nil or styleData.kind ~= "EnumItem"
+				or styleData.enumName ~= "EasingStyle" then
+				error("TweenService:GetValue: easingStyle harus Enum.EasingStyle", 2)
+			end
+			local dirData = type(direction) == "table" and typedData[direction] or nil
+			if dirData == nil or dirData.kind ~= "EnumItem"
+				or dirData.enumName ~= "EasingDirection" then
+				error("TweenService:GetValue: easingDirection harus Enum.EasingDirection", 2)
+			end
+			return easeAlpha(styleData.name, dirData.name,
+				math.clamp(alpha, 0, 1))
 		end,
 	},
 	-- T11 service audit Desa --------------------------------------
@@ -14665,13 +14756,29 @@ local TweenInfoLib = datatypeLib("TweenInfo", {
 		else
 			directionItem = enumItem("EasingDirection", directionName)
 		end
+		local timeValue = num(if time == nil then 1 else time, "TweenInfo.new time")
+		local repeatValue = num(if repeatCount == nil then 0 else repeatCount, "TweenInfo.new repeatCount")
+		local delayValue = num(if delayTime == nil then 0 else delayTime, "TweenInfo.new delayTime")
+		if timeValue < 0 or timeValue == math.huge then
+			error("TweenInfo.new: time harus finite >= 0", 2)
+		end
+		if repeatValue < -1 or repeatValue == math.huge
+			or repeatValue % 1 ~= 0 then
+			error("TweenInfo.new: repeatCount harus integer >= -1", 2)
+		end
+		if delayValue < 0 or delayValue == math.huge then
+			error("TweenInfo.new: delayTime harus finite >= 0", 2)
+		end
+		if reverses ~= nil and type(reverses) ~= "boolean" then
+			error("TweenInfo.new: reverses harus boolean", 2)
+		end
 		return makeTyped("TweenInfo", {
-			time = num(time or 1, "TweenInfo.new time"),
+			time = timeValue,
 			style = styleItem, direction = directionItem,
 			styleName = styleName, directionName = directionName,
-			repeatCount = num(repeatCount or 0, "TweenInfo.new repeatCount"),
+			repeatCount = repeatValue,
 			reverses = reverses == true,
-			delayTime = num(delayTime or 0, "TweenInfo.new delayTime"),
+			delayTime = delayValue,
 		})
 	end,
 })

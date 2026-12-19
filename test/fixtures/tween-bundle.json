@@ -1,0 +1,307 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "TweenFixture",
+    "exportedAt": "1970-01-01T00:00:00Z",
+    "exporterVersion": "fixture-generator-1",
+    "sourceRbxl": "synthetic (tools/fixtures/make-tween-fixture.mjs)"
+  },
+  "instances": [
+    {
+      "id": "game",
+      "className": "DataModel",
+      "name": "DataModel",
+      "parentId": null
+    },
+    {
+      "id": "game/workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": "game",
+      "properties": {
+        "Gravity": 196.2,
+        "FallenPartsDestroyHeight": -500
+      }
+    },
+    {
+      "id": "game/lighting",
+      "className": "Lighting",
+      "name": "Lighting",
+      "parentId": "game",
+      "properties": {
+        "ClockTime": 12,
+        "Brightness": 2,
+        "Ambient": {
+          "$type": "Color3",
+          "value": [
+            0.35,
+            0.35,
+            0.38
+          ]
+        },
+        "OutdoorAmbient": {
+          "$type": "Color3",
+          "value": [
+            0.35,
+            0.35,
+            0.38
+          ]
+        },
+        "EnvironmentDiffuseScale": 0,
+        "EnvironmentSpecularScale": 0,
+        "GlobalShadows": false
+      }
+    },
+    {
+      "id": "game/sss",
+      "className": "ServerScriptService",
+      "name": "ServerScriptService",
+      "parentId": "game"
+    },
+    {
+      "id": "game/workspace/floor",
+      "className": "Part",
+      "name": "Lantai",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              -0.4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            40,
+            0.8,
+            24
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.10196078431372549,
+            0.10980392156862745,
+            0.14901960784313725
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/workspace/spawn",
+      "className": "SpawnLocation",
+      "name": "SpawnLocation",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0.5,
+              9
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            1,
+            6
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.35294117647058826,
+            0.39215686274509803
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/workspace/pad-a",
+      "className": "Part",
+      "name": "TweenPadA",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              -8,
+              1,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            3,
+            2,
+            3
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            1,
+            0.5490196078431373,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/workspace/pad-b",
+      "className": "Part",
+      "name": "TweenPadB",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              1,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            3,
+            2,
+            3
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.7843137254901961,
+            0.5490196078431373
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/workspace/pad-c",
+      "className": "Part",
+      "name": "TweenPadC",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              8,
+              1,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            3,
+            2,
+            3
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0,
+            0.7058823529411765,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "id": "game/sss/tween",
+      "className": "Script",
+      "name": "TweenFixture",
+      "parentId": "game/sss"
+    }
+  ],
+  "scripts": [
+    {
+      "instanceId": "game/sss/tween",
+      "runContext": "server",
+      "source": "\nlocal TweenService = game:GetService(\"TweenService\")\nlocal a = workspace:WaitForChild(\"TweenPadA\")\nlocal b = workspace:WaitForChild(\"TweenPadB\")\nlocal c = workspace:WaitForChild(\"TweenPadC\")\nTweenService:Create(a, TweenInfo.new(0.8, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),\n  { Position = Vector3.new(-8, 7, 0) }):Play()\nTweenService:Create(b, TweenInfo.new(0.8, Enum.EasingStyle.Linear),\n  { Color = Color3.fromRGB(255, 60, 200), Transparency = 0.35 }):Play()\nlocal delayed = TweenService:Create(c,\n  TweenInfo.new(0.5, Enum.EasingStyle.Back, Enum.EasingDirection.Out, 0, false, 0.3),\n  { Position = Vector3.new(8, 5, 0) })\ndelayed:Play()\nprint(\"tween-fixture\", tostring(delayed.PlaybackState),\n  TweenService:GetValue(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out))\n"
+    }
+  ],
+  "assets": [],
+  "warnings": []
+}

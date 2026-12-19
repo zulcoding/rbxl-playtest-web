@@ -7,6 +7,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- TweenService paritas (slice22, ADR-0059):
+  `TweenService:GetValue(alpha, style, direction)`
+  dari kurva easing yang sama, `PlaybackState.Delayed`
+  selama DelayTime (Pause saat Delayed tidak berpengaruh (countdown jalan), Cancel
+  dari Delayed, konflik membatalkan tween Delayed),
+  validasi fail-loud TweenInfo (time/delay finite
+  >=0, repeatCount integer >=-1, reverses boolean)
+  + goal number finite, identitas Tween
+  (ClassName/Name/IsA/Destroy idempoten, Play
+  sesudah Destroy error), goal Rect + NumberRange.
+  Bukti: 8 tes tween-service + tes T08 lama hijau +
+  proof:tween fixture tiga pad vs kontrol tanpa
+  script (screenshot, SwiftShader).
+
 - PathfindingService lokal (slice21, ADR-0058):
   `CreatePath` agent params (AgentRadius/AgentHeight/
   AgentCanJump/AgentCanClimb/WaypointSpacing/Costs) +
