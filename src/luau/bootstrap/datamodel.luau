@@ -9616,6 +9616,7 @@ local function updateTweens(dt)
 			tween._delayLeft -= used
 			remaining -= used
 			if tween._delayLeft <= 0 then tween._state = "Playing" end
+			if tween._delayLeft > 0 then continue end
 			if remaining <= 0 and tween._info.time > 0 then continue end
 		end
 		local info = tween._info

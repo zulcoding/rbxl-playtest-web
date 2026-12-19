@@ -187,8 +187,11 @@ describe('slice22 TweenService', () => {
       t.Completed:Connect(function(s) record("done", tostring(s)) end)
       t:Play()
     `, 'zero-duration');
-    await ctx.step(0.125); await ctx.step(0.01);
+    await ctx.step(0.0625);
+    await ctx.run('record("mid", workspace.Pad.Transparency)', 'zero-mid');
+    await ctx.step(0.0625); await ctx.step(0.01);
     await ctx.run('record("final", workspace.Pad.Transparency)', 'zero-final');
+    expect(records).toContainEqual(['mid', 0]);
     expect(records).toContainEqual(['done', 'Enum.PlaybackState.Completed']);
     expect(records).toContainEqual(['final', 1]);
   });
