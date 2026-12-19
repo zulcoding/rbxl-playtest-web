@@ -420,7 +420,6 @@ local ENUM_SUBSET = {
 	SortOrder = { Name = 0, Custom = 1, LayoutOrder = 2 },
 	ZIndexBehavior = { Sibling = 0, Global = 1 },
 	ScreenInsets = { None = 0, DeviceSafeInsets = 1, CoreUISafeInsets = 2 },
-	ScrollingDirection = { X = 1, Y = 2, XY = 4 },
 	ApplyStrokeMode = { Contextual = 0, Border = 1 },
 	AspectType = { FitWithinMaxSize = 0, ScaleWithParentSize = 1 },
 	DominantAxis = { Width = 0, Height = 1 },
@@ -2079,8 +2078,6 @@ local PROPERTY_SCHEMA = {
 		CanvasPosition = P("Vector2", TV("Vector2", { 0, 0 })),
 		ScrollBarThickness = P("number", 12),
 		ScrollingEnabled = P("boolean", true),
-		ScrollingDirection = P("Enum",
-			TV("Enum", { enum = "ScrollingDirection", name = "XY" })),
 		AutomaticCanvasSize = P("Enum",
 			TV("Enum", { enum = "AutomaticSize", name = "None" })),
 		-- Scrolling advanced (ADR-0054; default Lune).
@@ -3360,11 +3357,11 @@ local function setPropertyValue(record, key, value)
 					coupledValue = enumItem("ScreenInsets", want)
 				end
 			else
-			local wantIgnore = insetsData.name == "DeviceSafeInsets"
-			if getPropertyValue(record, "IgnoreGuiInset") ~= wantIgnore then
-				coupledKey, coupledValue = "IgnoreGuiInset", wantIgnore
+				local wantIgnore = insetsData.name == "DeviceSafeInsets"
+				if getPropertyValue(record, "IgnoreGuiInset") ~= wantIgnore then
+					coupledKey, coupledValue = "IgnoreGuiInset", wantIgnore
+				end
 			end
-		end
 		end
 	end
 	record.properties[key] = value
@@ -12002,8 +11999,8 @@ do
 			action.position = value
 			if action.button ~= nil then
 				setPropertyValue(action.button, "Position", value)
-				end
-			else
+			end
+		else
 			if type(value) ~= "string" then
 				error(`ContextActionService:Set{field}: `
 					.. "nilai harus string", 3)
