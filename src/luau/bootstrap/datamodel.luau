@@ -9464,7 +9464,7 @@ local function finishTween(tween, stateName)
 	for i, other in activeTweens do
 		if other == tween then table.remove(activeTweens, i); break end
 	end
-	tween.Completed:Fire(enumItem("PlaybackState", stateName))
+	tween._completed:Fire(enumItem("PlaybackState", stateName))
 end
 
 cancelTweensFor = function(record)
@@ -9483,8 +9483,7 @@ local function tweenPlay(tween)
 		return
 	end
 	if tween._state == "Paused" then
-		tween._state = tween._pausedFrom ~= false and tween._pausedFrom or "Playing"
-		tween._pausedFrom = false
+		tween._state = "Playing"
 		if not table.find(activeTweens, tween) then
 			table.insert(activeTweens, tween)
 		end
@@ -9551,8 +9550,8 @@ local function createTween(record, info, goals)
 	local tween = {
 		_record = record, _info = info, _goals = goalCopy, _starts = {},
 		_state = "Begin", _elapsed = 0, _delayLeft = 0,
-		_destroyed = false, _pausedFrom = false,
-		Completed = SignalClass.new(),
+		_destroyed = false,
+		_completed = SignalClass.new(), _name = "Tween",
 	}
 	tween.Play = function(self) tweenPlay(self) end
 	tween.Pause = function(self)
@@ -9579,23 +9578,33 @@ local function createTween(record, info, goals)
 			or self._state == "Delayed" or self._state == "Begin" then
 			finishTween(self, "Cancelled")
 		end
-		for _, conn in table.clone(self.Completed._connections) do
+		for _, conn in table.clone(self._completed._connections) do
 			conn:Disconnect()
 		end
-		self.Completed = SignalClass.new()
 	end
 	return setmetatable(tween, {
 		__index = function(self, key)
 			if key == "PlaybackState" then
 				return enumItem("PlaybackState", rawget(self, "_state"))
-			elseif key == "ClassName" or key == "Name" then
+			elseif key == "ClassName" then
 				return "Tween"
+			elseif key == "Name" then
+				return rawget(self, "_name")
+			elseif key == "Completed" then
+				return rawget(self, "_completed")
 			end
 			failTier3(`Tween.{tostring(key)}`, "member Tween di luar subset slice22")
 		end,
 		__newindex = function(self, key, value)
-			if key == "ClassName" or key == "PlaybackState" then
+			if key == "ClassName" or key == "PlaybackState"
+				or key == "Completed" then
 				error(`Tween.{key} read-only`, 2)
+			elseif key == "Name" then
+				if type(value) ~= "string" then
+					error("Tween.Name harus string", 2)
+				end
+				rawset(self, "_name", value)
+				return
 			end
 			rawset(self, key, value)
 		end,
