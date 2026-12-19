@@ -14,8 +14,9 @@ yang tersisa untuk pola script Roblox umum:
 - `TweenService:GetValue(alpha, easingStyle,
   easingDirection)` belum ada (Tier 3).
 - `PlaybackState.Delayed` tidak pernah dipakai: tween
-  ber-`DelayTime` langsung berstatus `Playing`, dan
-  `Pause` selama delay tidak bisa resume ke sisa delay.
+  ber-`DelayTime` langsung berstatus `Playing`, jadi
+  script tidak bisa membedakan masa delay dari masa
+  interpolasi.
 - `TweenInfo.new` menerima time/delay negatif, NaN/inf,
   repeatCount non-integer/<-1, reverses non-boolean;
   goal number NaN/inf lolos ke interpolasi.
@@ -34,11 +35,18 @@ yang tersisa untuk pola script Roblox umum:
    bisa divergen.
 2. **Delayed**: `Play` dengan `DelayTime > 0` masuk
    status `Delayed` sampai delay habis, lalu `Playing`.
-   `Pause` dari `Delayed`/`Playing` mengingat asal
-   status; `Play` resume ke status asal dengan sisa
-   delay utuh. `Cancel` berlaku dari
+   Kontrak teruji slice22: `Pause` saat `Delayed`
+   adalah no-op — status tetap `Delayed` dan countdown
+   delay terus berjalan sampai masuk `Playing` (Pause
+   tidak menahan/membekukan sisa delay, dan `Play`
+   saat `Delayed` juga no-op). `Pause` hanya berlaku
+   dari `Playing` (-> `Paused`, `Play` resume ke
+   `Playing`). `Cancel` berlaku dari
    Begin/Delayed/Playing/Paused. Konflik property sama
    juga membatalkan tween lama yang masih `Delayed`.
+   Perilaku Pause-saat-Delayed ini kontrak lokal yang
+   diuji di repo, belum diverifikasi terhadap Studio
+   PC (lihat Batasan).
 3. **Validasi fail-loud**: `TweenInfo.new` menolak time
    negatif/NaN/inf, delayTime negatif/NaN/inf,
    repeatCount non-integer/<-1/inf, reverses
@@ -47,10 +55,14 @@ yang tersisa untuk pola script Roblox umum:
    meng-clamp sebagian), mengikuti pola repo
    fail-loud daripada diam-diam salah.
 4. **Identitas Tween**: `ClassName`/`Name` = "Tween",
-   `IsA("Tween"/"Instance"/"Object")` true, `Destroy()`
-   idempoten: membatalkan tween aktif (Completed
-   `Cancelled` fire sekali), mengganti signal
-   Completed, `Play` sesudah Destroy error jelas.
+   `IsA("Tween"/"TweenBase"/"Instance"/"Object")`
+   true (selain itu false), `Destroy()` idempoten:
+   membatalkan tween aktif (Completed `Cancelled`
+   fire sekali ke listener yang ada), lalu
+   men-disconnect semua koneksi pada signal Completed
+   yang sama — objek signal dipertahankan (identitas
+   `t.Completed` tidak berubah, tidak diganti signal
+   baru), `Play` sesudah Destroy error jelas.
 5. **Goal Rect + NumberRange**: `lerpTyped` mendukung
    keduanya komponen-per-komponen; `Create` menerima
    goal Rect/NumberRange bila property sekarang
@@ -62,8 +74,11 @@ yang tersisa untuk pola script Roblox umum:
   Linear/Quad In/Out/InOut + clamp + validasi enum/
   alpha; Delayed -> Pause no-op -> Playing -> Completed nilai akhir persis; validasi
   TweenInfo (6 kasus buruk) + goal inf ditolak;
-  identitas Tween + Destroy idempoten + Play sesudah
-  Destroy error; goal Rect/NumberRange nilai tengah
+  identitas Tween (termasuk `IsA("TweenBase")`) +
+  Destroy idempoten (signal Completed yang sama
+  dipertahankan, koneksinya ter-disconnect, Cancelled
+  fire sekali) + Play sesudah Destroy error; goal
+  Rect/NumberRange nilai tengah
   dan akhir persis; konflik membatalkan tween Delayed.
 - Tes lama T08 (`test/world-bridge.test.ts`) tetap
   hijau: interpolasi, konflik, destroy instance.
@@ -85,4 +100,8 @@ yang tersisa untuk pola script Roblox umum:
   (error, bukan clamp) — script yang mengandalkan
   clamp negatif akan error jelas.
 - Paritas Studio PC dan FPS GPU asli belum
-  diverifikasi; gate PC tetap akhir.
+  diverifikasi; gate PC tetap akhir. Khususnya
+  kontrak Pause-saat-Delayed no-op (countdown jalan)
+  dan Destroy mempertahankan signal Completed adalah
+  kontrak lokal teruji slice22, bukan klaim perilaku
+  Studio yang sudah diverifikasi.

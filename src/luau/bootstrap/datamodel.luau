@@ -9555,7 +9555,7 @@ local function createTween(record, info, goals)
 	}
 	local tweenPlayMethod = function(self) tweenPlay(self) end
 	local tweenPause = function(self)
-		-- Roblox: Pause saat Delayed tidak berpengaruh, countdown jalan.
+		-- Kontrak slice22/ADR-0059: Pause saat Delayed no-op, countdown jalan.
 		if self._state == "Playing" then
 			self._state = "Paused"
 		end

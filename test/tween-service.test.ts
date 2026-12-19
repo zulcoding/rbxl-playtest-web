@@ -111,9 +111,10 @@ describe('slice22 TweenService', () => {
       local TS = game:GetService("TweenService")
       local t = TS:Create(workspace.Pad, TweenInfo.new(1), { Transparency = 1 })
       record("identity", t.ClassName, t.Name, t:IsA("Tween"), t:IsA("Instance"), t:IsA("Part"), t:IsA("TweenBase"))
-      local conn = t.Completed:Connect(function(s) record("cancelled", tostring(s)) end)
+      local signal = t.Completed
+      local conn = signal:Connect(function(s) record("cancelled", tostring(s)) end)
       t:Play(); t:Destroy(); t:Destroy()
-      record("conn", conn.Connected)
+      record("conn", conn.Connected, signal == t.Completed)
       record("after", tostring(t.PlaybackState),
         (pcall(function() t:Play() end)))
     `, 'destroy');
@@ -122,7 +123,7 @@ describe('slice22 TweenService', () => {
     expect(records).toContainEqual(['cancelled', 'Enum.PlaybackState.Cancelled']);
     expect(records).toContainEqual(['after', 'Enum.PlaybackState.Cancelled', false]);
     expect(records.filter((r) => r[0] === 'cancelled')).toHaveLength(1);
-    expect(records).toContainEqual(['conn', false]);
+    expect(records).toContainEqual(['conn', false, true]);
   });
 
   it('goal Rect + NumberRange terinterpolasi', async () => {
