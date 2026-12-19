@@ -666,8 +666,10 @@ local function lerpTyped(a, b, alpha)
 			maxx = lerpNum(da.maxx, db.maxx, alpha),
 			maxy = lerpNum(da.maxy, db.maxy, alpha) })
 	elseif kind == "NumberRange" then
-		return makeTyped(kind, { min = lerpNum(da.min, db.min, alpha),
-			max = lerpNum(da.max, db.max, alpha) })
+		local lo = lerpNum(da.min, db.min, alpha)
+		local hi = lerpNum(da.max, db.max, alpha)
+		return makeTyped(kind, { min = math.min(lo, hi),
+			max = math.max(lo, hi) })
 	end
 	error(`Lerp: {kind} tidak bisa diinterpolasi`, 3)
 end
@@ -9563,7 +9565,8 @@ local function createTween(record, info, goals)
 		end
 	end
 	tween.IsA = function(_, className)
-		return className == "Tween" or className == "Instance"
+		return className == "Tween" or className == "TweenBase"
+			or className == "Instance"
 			or className == "Object"
 	end
 	tween.Destroy = function(self)
@@ -9572,6 +9575,9 @@ local function createTween(record, info, goals)
 		if self._state == "Playing" or self._state == "Paused"
 			or self._state == "Delayed" or self._state == "Begin" then
 			finishTween(self, "Cancelled")
+		end
+		for _, conn in table.clone(self.Completed._connections) do
+			conn:Disconnect()
 		end
 		self.Completed = SignalClass.new()
 	end
@@ -9600,8 +9606,8 @@ local function updateTweens(dt)
 			local used = math.min(tween._delayLeft, remaining)
 			tween._delayLeft -= used
 			remaining -= used
+			if tween._delayLeft <= 0 then tween._state = "Playing" end
 			if remaining <= 0 then continue end
-			tween._state = "Playing"
 		end
 		local info = tween._info
 		tween._elapsed += remaining
@@ -14723,9 +14729,9 @@ local TweenInfoLib = datatypeLib("TweenInfo", {
 		else
 			directionItem = enumItem("EasingDirection", directionName)
 		end
-		local timeValue = num(time or 1, "TweenInfo.new time")
-		local repeatValue = num(repeatCount or 0, "TweenInfo.new repeatCount")
-		local delayValue = num(delayTime or 0, "TweenInfo.new delayTime")
+		local timeValue = num(if time == nil then 1 else time, "TweenInfo.new time")
+		local repeatValue = num(if repeatCount == nil then 0 else repeatCount, "TweenInfo.new repeatCount")
+		local delayValue = num(if delayTime == nil then 0 else delayTime, "TweenInfo.new delayTime")
 		if timeValue < 0 or timeValue == math.huge then
 			error("TweenInfo.new: time harus finite >= 0", 2)
 		end

@@ -58,7 +58,7 @@ yang tersisa untuk pola script Roblox umum:
 
 ## Bukti
 
-- `test/tween-service.test.ts` (6 tes): GetValue
+- `test/tween-service.test.ts` (7 tes): GetValue
   Linear/Quad In/Out/InOut + clamp + validasi enum/
   alpha; Delayed -> Pause -> resume sisa delay ->
   Playing -> Completed nilai akhir persis; validasi

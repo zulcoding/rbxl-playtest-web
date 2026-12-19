@@ -91,12 +91,14 @@ describe('slice22 TweenService', () => {
         (pcall(function() return TweenInfo.new(1, nil, nil, -2) end)),
         (pcall(function() return TweenInfo.new(1, nil, nil, 0.5) end)),
         (pcall(function() return TweenInfo.new(1, nil, nil, 0, "yes") end)),
-        (pcall(function() return TweenInfo.new(1, nil, nil, 0, false, -1) end)))
+        (pcall(function() return TweenInfo.new(1, nil, nil, 0, false, -1) end)),
+        (pcall(function() return TweenInfo.new(false) end)),
+        (pcall(function() return TweenInfo.new(1, nil, nil, false) end)))
       record("ok-info", TweenInfo.new(0).Time, TweenInfo.new(1, nil, nil, -1).RepeatCount)
       record("bad-goal", (pcall(function()
         return TS:Create(workspace.Pad, TweenInfo.new(1), { Transparency = math.huge }) end)))
     `, 'info');
-    expect(records).toContainEqual(['bad-info', false, false, false, false, false, false]);
+    expect(records).toContainEqual(['bad-info', false, false, false, false, false, false, false, false]);
     expect(records).toContainEqual(['ok-info', 0, -1]);
     expect(records).toContainEqual(['bad-goal', false]);
   });
@@ -106,17 +108,19 @@ describe('slice22 TweenService', () => {
     await ctx.run(`
       local TS = game:GetService("TweenService")
       local t = TS:Create(workspace.Pad, TweenInfo.new(1), { Transparency = 1 })
-      record("identity", t.ClassName, t.Name, t:IsA("Tween"), t:IsA("Instance"), t:IsA("Part"))
-      t.Completed:Connect(function(s) record("cancelled", tostring(s)) end)
+      record("identity", t.ClassName, t.Name, t:IsA("Tween"), t:IsA("Instance"), t:IsA("Part"), t:IsA("TweenBase"))
+      local conn = t.Completed:Connect(function(s) record("cancelled", tostring(s)) end)
       t:Play(); t:Destroy(); t:Destroy()
+      record("conn", conn.Connected)
       record("after", tostring(t.PlaybackState),
         (pcall(function() t:Play() end)))
     `, 'destroy');
     await ctx.step(0.1);
-    expect(records).toContainEqual(['identity', 'Tween', 'Tween', true, true, false]);
+    expect(records).toContainEqual(['identity', 'Tween', 'Tween', true, true, false, true]);
     expect(records).toContainEqual(['cancelled', 'Enum.PlaybackState.Cancelled']);
     expect(records).toContainEqual(['after', 'Enum.PlaybackState.Cancelled', false]);
     expect(records.filter((r) => r[0] === 'cancelled')).toHaveLength(1);
+    expect(records).toContainEqual(['conn', false]);
   });
 
   it('goal Rect + NumberRange terinterpolasi', async () => {
@@ -160,5 +164,18 @@ describe('slice22 TweenService', () => {
     `, 'conflict-delayed');
     await ctx.step(0.1); await ctx.step(0.05);
     expect(records).toContainEqual(['old', 'Enum.PlaybackState.Cancelled']);
+  });
+  it('delay habis tepat di batas step langsung Playing', async () => {
+    const { ctx, records } = await makeContext();
+    await ctx.run(`
+      local TS = game:GetService("TweenService")
+      local t = TS:Create(workspace.Pad,
+        TweenInfo.new(0.5, Enum.EasingStyle.Linear, Enum.EasingDirection.In, 0, false, 0.125),
+        { Transparency = 1 })
+      t:Play()
+      task.delay(0.125, function() record("state", tostring(t.PlaybackState)) end)
+    `, 'exact-delay');
+    await ctx.step(0.125); await ctx.step(0.01);
+    expect(records).toContainEqual(['state', 'Enum.PlaybackState.Playing']);
   });
 });

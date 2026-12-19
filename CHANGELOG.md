@@ -17,7 +17,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   + goal number finite, identitas Tween
   (ClassName/Name/IsA/Destroy idempoten, Play
   sesudah Destroy error), goal Rect + NumberRange.
-  Bukti: 6 tes tween-service + tes T08 lama hijau +
+  Bukti: 7 tes tween-service + tes T08 lama hijau +
   proof:tween fixture tiga pad vs kontrol tanpa
   script (screenshot, SwiftShader).
 
