@@ -3386,7 +3386,12 @@ local function setPropertyValue(record, key, value)
 		firePropertyChanged(record, aliasKey, aliasValue)
 	end
 	firePropertyChanged(record, key, value)
-	if coupledKey ~= nil then
+	-- Callback reentrant bisa mengganti pasangan coupled
+	-- saat notifikasi kunci tertulis; notifikasi coupled
+	-- tertunda yang nilainya sudah digantikan itu basi
+	-- (Sol PR90 P2) dan tidak boleh fire.
+	if coupledKey ~= nil
+		and record.properties[coupledKey] == coupledValue then
 		firePropertyChanged(record, coupledKey, coupledValue)
 	end
 	if (key == "Size" or key == "Position" or key == "AnchorPoint")

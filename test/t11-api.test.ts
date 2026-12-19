@@ -715,8 +715,64 @@ describe('Gate71 Desa HUD di RoPlay', () => {
       ['scrolldir', 1, 2, 4],
       ['vp-signal', 'number'],
     ]);
+    const beforeResize = records.length;
     await ctx.setGuiViewport(800, 400);
     await ctx.step(1 / 60);
-    expect(records.at(-1)).toEqual(['vp-resized', 800, 400]);
+    expect(records.slice(beforeResize)).toEqual([
+      ['vp-resized', 800, 400],
+    ]);
+    const beforeSame = records.length;
+    await ctx.setGuiViewport(800, 400);
+    await ctx.step(1 / 60);
+    expect(records.slice(beforeSame)).toEqual([]);
+  });
+
+  it('coupling None + callback reentrant tidak fire notifikasi basi', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local gui = Instance.new("ScreenGui")
+      gui:GetPropertyChangedSignal("ScreenInsets"):Connect(function()
+        record("insets", gui.ScreenInsets.Name, gui.IgnoreGuiInset)
+      end)
+      gui:GetPropertyChangedSignal("IgnoreGuiInset"):Connect(function()
+        record("ignore", gui.ScreenInsets.Name, gui.IgnoreGuiInset)
+      end)
+      gui.ScreenInsets = Enum.ScreenInsets.None
+      gui.IgnoreGuiInset = true
+      gui.IgnoreGuiInset = false
+      record("none-kept", gui.ScreenInsets.Name)
+      gui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+      record("none-exit", gui.ScreenInsets.Name, gui.IgnoreGuiInset)
+      local gui2 = Instance.new("ScreenGui")
+      local reentered = false
+      gui2:GetPropertyChangedSignal("ScreenInsets"):Connect(function()
+        record("g2-insets", gui2.ScreenInsets.Name, gui2.IgnoreGuiInset)
+      end)
+      gui2:GetPropertyChangedSignal("IgnoreGuiInset"):Connect(function()
+        record("g2-ignore", gui2.ScreenInsets.Name, gui2.IgnoreGuiInset)
+        if gui2.IgnoreGuiInset and not reentered then
+          reentered = true
+          gui2.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
+        end
+      end)
+      gui2.IgnoreGuiInset = true
+      record("g2-final", gui2.ScreenInsets.Name, gui2.IgnoreGuiInset)
+      `,
+      'gate71-reentrant',
+    );
+    expect(records).toEqual([
+      ['insets', 'None', false],
+      ['ignore', 'None', true],
+      ['ignore', 'None', false],
+      ['none-kept', 'None'],
+      ['insets', 'DeviceSafeInsets', true],
+      ['ignore', 'DeviceSafeInsets', true],
+      ['none-exit', 'DeviceSafeInsets', true],
+      ['g2-ignore', 'DeviceSafeInsets', true],
+      ['g2-insets', 'CoreUISafeInsets', false],
+      ['g2-ignore', 'CoreUISafeInsets', false],
+      ['g2-final', 'CoreUISafeInsets', false],
+    ]);
   });
 });
