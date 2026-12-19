@@ -9553,8 +9553,8 @@ local function createTween(record, info, goals)
 	}
 	tween.Play = function(self) tweenPlay(self) end
 	tween.Pause = function(self)
-		if self._state == "Playing" or self._state == "Delayed" then
-			self._pausedFrom = self._state
+		-- Roblox: Pause saat Delayed tidak berpengaruh, countdown jalan.
+		if self._state == "Playing" then
 			self._state = "Paused"
 		end
 	end
@@ -9589,6 +9589,12 @@ local function createTween(record, info, goals)
 				return "Tween"
 			end
 			failTier3(`Tween.{tostring(key)}`, "member Tween di luar subset slice22")
+		end,
+		__newindex = function(self, key, value)
+			if key == "ClassName" or key == "PlaybackState" then
+				error(`Tween.{key} read-only`, 2)
+			end
+			rawset(self, key, value)
 		end,
 		__metatable = "The metatable is locked",
 	})

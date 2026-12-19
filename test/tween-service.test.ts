@@ -51,34 +51,33 @@ describe('slice22 TweenService', () => {
     expect(records).toContainEqual(['bad', false, false, false]);
   });
 
-  it('Delayed -> Pause -> resume delay -> Playing -> Completed', async () => {
+  it('Delayed: Pause tidak berpengaruh, countdown jalan -> Playing -> Completed', async () => {
     const { ctx, records } = await makeContext();
     await ctx.run(`
       local TS = game:GetService("TweenService")
       local t = TS:Create(workspace.Pad,
         TweenInfo.new(0.2, Enum.EasingStyle.Linear, Enum.EasingDirection.In, 0, false, 0.3),
         { Transparency = 1 })
-      t.Completed:Connect(function(s) record("done", tostring(s), workspace.Pad.Transparency) end)
+      t.Completed:Connect(function(s) record("done", tostring(s)) end)
       t:Play()
       record("delayed", tostring(t.PlaybackState), workspace.Pad.Transparency)
-      task.delay(0.1, function()
-        t:Pause(); record("paused", tostring(t.PlaybackState))
-        task.delay(0.5, function()
-          record("still", workspace.Pad.Transparency); t:Play()
-          record("resumed", tostring(t.PlaybackState))
-          task.delay(0.25, function()
-            record("playing", tostring(t.PlaybackState)) end)
-        end)
-      end)
+      t:Pause()
+      record("pause-noop", tostring(t.PlaybackState))
+      task.delay(0.35, function()
+        record("playing", tostring(t.PlaybackState)) end)
+      record("readonly",
+        (pcall(function() t.ClassName = "Part" end)),
+        (pcall(function() t.PlaybackState = Enum.PlaybackState.Playing end)),
+        t.ClassName)
     `, 'delay');
-    for (let i = 0; i < 14; i++) await ctx.step(0.1);
+    for (let i = 0; i < 8; i++) await ctx.step(0.1);
     await ctx.run('record("final", workspace.Pad.Transparency)', 'final');
     expect(records).toContainEqual(['delayed', 'Enum.PlaybackState.Delayed', 0]);
-    expect(records).toContainEqual(['paused', 'Enum.PlaybackState.Paused']);
-    expect(records).toContainEqual(['still', 0]);
-    expect(records).toContainEqual(['resumed', 'Enum.PlaybackState.Delayed']);
+    expect(records).toContainEqual(['pause-noop', 'Enum.PlaybackState.Delayed']);
     expect(records).toContainEqual(['playing', 'Enum.PlaybackState.Playing']);
-    expect(records.find((r) => r[0] === 'done')?.[1]).toBe('Enum.PlaybackState.Completed'); expect(records).toContainEqual(['final', 1]);
+    expect(records).toContainEqual(['readonly', false, false, 'Tween']);
+    expect(records).toContainEqual(['done', 'Enum.PlaybackState.Completed']);
+    expect(records).toContainEqual(['final', 1]);
   });
 
   it('TweenInfo validasi + goal finite', async () => {

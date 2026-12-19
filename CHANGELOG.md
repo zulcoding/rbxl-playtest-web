@@ -10,7 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - TweenService paritas (slice22, ADR-0059):
   `TweenService:GetValue(alpha, style, direction)`
   dari kurva easing yang sama, `PlaybackState.Delayed`
-  selama DelayTime (Pause/resume sisa delay, Cancel
+  selama DelayTime (Pause saat Delayed tidak berpengaruh (countdown jalan), Cancel
   dari Delayed, konflik membatalkan tween Delayed),
   validasi fail-loud TweenInfo (time/delay finite
   >=0, repeatCount integer >=-1, reverses boolean)
