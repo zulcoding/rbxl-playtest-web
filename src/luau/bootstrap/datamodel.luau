@@ -9640,7 +9640,7 @@ local function updateTweens(dt)
 		local totalCycles = info.repeatCount < 0 and math.huge
 			or info.repeatCount + 1
 		local cycleFloat = tween._elapsed / duration
-		local finished = cycleFloat >= totalCycles
+		local finished = info.time <= 0 or cycleFloat >= totalCycles
 		local cycle = math.min(math.floor(cycleFloat), totalCycles - 1)
 		local phase = finished and 1 or (cycleFloat - cycle)
 		if info.reverses and cycle % 2 == 1 then
