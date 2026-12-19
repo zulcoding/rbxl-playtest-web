@@ -177,4 +177,19 @@ describe('slice22 TweenService', () => {
     await ctx.step(0.125); await ctx.step(0.01);
     expect(records).toContainEqual(['state', 'Enum.PlaybackState.Playing']);
   });
+  it('durasi nol + delay tepat step langsung Completed', async () => {
+    const { ctx, records } = await makeContext();
+    await ctx.run(`
+      local TS = game:GetService("TweenService")
+      local t = TS:Create(workspace.Pad,
+        TweenInfo.new(0, Enum.EasingStyle.Linear, Enum.EasingDirection.In, 0, false, 0.125),
+        { Transparency = 1 })
+      t.Completed:Connect(function(s) record("done", tostring(s)) end)
+      t:Play()
+    `, 'zero-duration');
+    await ctx.step(0.125); await ctx.step(0.01);
+    await ctx.run('record("final", workspace.Pad.Transparency)', 'zero-final');
+    expect(records).toContainEqual(['done', 'Enum.PlaybackState.Completed']);
+    expect(records).toContainEqual(['final', 1]);
+  });
 });

@@ -661,10 +661,13 @@ local function lerpTyped(a, b, alpha)
 				right[3], up[3], back[3] },
 		})
 	elseif kind == "Rect" then
-		return makeTyped(kind, { minx = lerpNum(da.minx, db.minx, alpha),
-			miny = lerpNum(da.miny, db.miny, alpha),
-			maxx = lerpNum(da.maxx, db.maxx, alpha),
-			maxy = lerpNum(da.maxy, db.maxy, alpha) })
+		local x1 = lerpNum(da.minx, db.minx, alpha)
+		local x2 = lerpNum(da.maxx, db.maxx, alpha)
+		local y1 = lerpNum(da.miny, db.miny, alpha)
+		local y2 = lerpNum(da.maxy, db.maxy, alpha)
+		return makeTyped(kind, { minx = math.min(x1, x2),
+			miny = math.min(y1, y2), maxx = math.max(x1, x2),
+			maxy = math.max(y1, y2) })
 	elseif kind == "NumberRange" then
 		local lo = lerpNum(da.min, db.min, alpha)
 		local hi = lerpNum(da.max, db.max, alpha)
@@ -9613,7 +9616,7 @@ local function updateTweens(dt)
 			tween._delayLeft -= used
 			remaining -= used
 			if tween._delayLeft <= 0 then tween._state = "Playing" end
-			if remaining <= 0 then continue end
+			if remaining <= 0 and tween._info.time > 0 then continue end
 		end
 		local info = tween._info
 		tween._elapsed += remaining
