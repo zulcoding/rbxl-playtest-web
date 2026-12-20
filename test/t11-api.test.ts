@@ -6,6 +6,7 @@ import type {
 import type { OutputEntry } from '../src/luau/ILuauEngine';
 import {
   DataModelContext,
+  PlaytestContexts,
   type ContextName,
   type GuiNode,
 } from '../src/luau/DataModel';
@@ -1856,4 +1857,501 @@ describe('Gate71 Desa HUD di RoPlay', () => {
       ['g5-wrong-enum', false, 'DeviceSafeInsets', true],
     ]);
   });
+});
+
+describe('slice44 FontFace', () => {
+  it('Font datatype + sync Font/FontFace + sinyal tepat sekali', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local label = Instance.new("TextLabel")
+      record("default", label.Font.Name, label.FontFace.Family,
+        label.FontFace.Weight.Name, label.FontFace.Style.Name,
+        label.FontFace.Bold)
+      local face = Font.fromName("FredokaOne",
+        Enum.FontWeight.Bold, Enum.FontStyle.Italic)
+      record("fromName", face.Family, face.Weight.Name,
+        face.Weight.Value, face.Style.Name, face.Style.Value,
+        face.Bold, tostring(face),
+        face == Font.new(
+          "rbxasset://fonts/families/FredokaOne.json",
+          Enum.FontWeight.Bold, Enum.FontStyle.Italic),
+        Enum.FontWeight.Heavy.Value, Enum.Font.GothamBold.Value)
+      record("fromEnum", Font.fromEnum(Enum.Font.GothamBold).Family,
+        Font.fromEnum(Enum.Font.Code).Family,
+        Font.fromEnum(Enum.Font.SourceSansItalic).Style.Name,
+        Font.fromId(12345).Family)
+      local changed = {}
+      label.Changed:Connect(function(key)
+        table.insert(changed, key)
+      end)
+      local faceSignals, fontSignals = 0, 0
+      label:GetPropertyChangedSignal("FontFace"):Connect(function()
+        faceSignals += 1
+      end)
+      label:GetPropertyChangedSignal("Font"):Connect(function()
+        fontSignals += 1
+      end)
+      label.FontFace = Font.fromName("Montserrat",
+        Enum.FontWeight.SemiBold, Enum.FontStyle.Italic)
+      record("set-face", label.Font.Name, label.FontFace.Weight.Name,
+        table.concat(changed, ","), faceSignals, fontSignals)
+      -- Nilai sama (objek Font baru) = no-op murni.
+      label.FontFace = Font.fromName("Montserrat",
+        Enum.FontWeight.SemiBold, Enum.FontStyle.Italic)
+      record("same-face", #changed, faceSignals, fontSignals)
+      label.Font = Enum.Font.GothamBold
+      record("set-font", label.Font.Name, label.FontFace.Family,
+        label.FontFace.Weight.Name, label.FontFace.Style.Name,
+        table.concat(changed, ","), faceSignals, fontSignals)
+      label.Font = Enum.Font.GothamBold
+      record("same-font", #changed, faceSignals, fontSignals)
+      -- Callback penulis terakhir: handler FontFace sekali
+      -- menulis Font lain, pasangan akhir milik callback.
+      local once = false
+      label:GetPropertyChangedSignal("FontFace"):Connect(function()
+        if not once then
+          once = true
+          label.Font = Enum.Font.FredokaOne
+        end
+      end)
+      label.FontFace = Font.fromName("Nunito", Enum.FontWeight.Light)
+      record("callback-last", label.Font.Name, label.FontFace.Family,
+        label.FontFace.Weight.Name)
+      local button = Instance.new("TextButton")
+      button.FontFace = Font.fromName("BuilderSans",
+        Enum.FontWeight.ExtraBold)
+      local box = Instance.new("TextBox")
+      box.Font = Enum.Font.ArimoBold
+      record("button-box", button.Font.Name,
+        button.FontFace.Weight.Name, box.FontFace.Family,
+        box.FontFace.Weight.Name)
+      label:SetAttribute("JudulFont", face)
+      record("attribute", label:GetAttribute("JudulFont").Family,
+        label:GetAttribute("JudulFont") == face)
+      local errors = {}
+      local function try(name, fn)
+        local ok = pcall(fn)
+        table.insert(errors, name .. "=" .. tostring(ok))
+      end
+      try("unknown", function() label.Font = Enum.Font.Unknown end)
+      try("wrong-enum", function()
+        label.Font = Enum.FontWeight.Bold end)
+      try("face-string", function() label.FontFace = "Nunito" end)
+      try("new-empty", function() return Font.new() end)
+      try("new-number", function() return Font.new(123) end)
+      try("fromName-bad", function()
+        return Font.fromName("bad name") end)
+      try("fromId-neg", function() return Font.fromId(-1) end)
+      try("fromEnum-unknown", function()
+        return Font.fromEnum(Enum.Font.Unknown) end)
+      try("weight-wrong", function()
+        return Font.fromName("Nunito", Enum.FontStyle.Italic) end)
+      record("errors", table.concat(errors, ","),
+        label.Font.Name, label.FontFace.Family)
+      local player = game:GetService("Players").LocalPlayer
+      local gui = Instance.new("ScreenGui", player.PlayerGui)
+      gui.Name = "FontGui"
+      label.Name = "Judul"
+      label.Parent = gui
+      `,
+      'fontface',
+    );
+    expect(records).toEqual([
+      ['default', 'Legacy',
+        'rbxasset://fonts/families/LegacyArial.json',
+        'Regular', 'Normal', false],
+      ['fromName', 'rbxasset://fonts/families/FredokaOne.json',
+        'Bold', 700, 'Italic', 1, true,
+        'rbxasset://fonts/families/FredokaOne.json, Bold, Italic',
+        true, 900, 19],
+      ['fromEnum', 'rbxasset://fonts/families/GothamSSm.json',
+        'rbxasset://fonts/families/Inconsolata.json', 'Italic',
+        'rbxassetid://12345'],
+      ['set-face', 'Unknown', 'SemiBold', 'Font,FontFace', 1, 1],
+      ['same-face', 2, 1, 1],
+      ['set-font', 'GothamBold',
+        'rbxasset://fonts/families/GothamSSm.json', 'Bold', 'Normal',
+        'Font,FontFace,FontFace,Font', 2, 2],
+      ['same-font', 4, 2, 2],
+      ['callback-last', 'FredokaOne',
+        'rbxasset://fonts/families/FredokaOne.json', 'Regular'],
+      ['button-box', 'BuilderSansExtraBold', 'ExtraBold',
+        'rbxasset://fonts/families/Arimo.json', 'Bold'],
+      ['attribute', 'rbxasset://fonts/families/FredokaOne.json', true],
+      ['errors',
+        'unknown=false,wrong-enum=false,face-string=false,'
+        + 'new-empty=false,new-number=false,fromName-bad=false,'
+        + 'fromId-neg=false,fromEnum-unknown=false,'
+        + 'weight-wrong=false',
+        'FredokaOne', 'rbxasset://fonts/families/FredokaOne.json'],
+    ]);
+    const snapshot = await ctx.guiSnapshot();
+    const judul = findNode(snapshot.screen, 'Judul');
+    expect(judul?.props.Font).toEqual({ __enum: 'FredokaOne' });
+    expect(judul?.props.FontFace).toEqual({
+      __t: 'Font',
+      v: {
+        family: 'rbxasset://fonts/families/FredokaOne.json',
+        weight: 'Regular', style: 'Normal',
+      },
+    });
+    // Satu-satunya tier3: tulis FontFace string yang ditolak.
+    expect(ctx.telemetry().map((e) => e.api))
+      .toEqual(['TextLabel.FontFace']);
+  });
+
+  it('bundle Font saja / FontFace saja: sisi pasangan diturunkan', async () => {
+    const records: unknown[][] = [];
+    const ctx = await DataModelContext.create(bundle([
+      ...root,
+      {
+        id: 'game/startergui/legacy', className: 'TextLabel',
+        name: 'Legacy', parentId: 'game/startergui',
+        properties: {
+          Font: {
+            $type: 'Enum', value: { enum: 'Font', name: 'GothamBold' },
+          },
+        },
+      },
+      {
+        id: 'game/startergui/modern', className: 'TextLabel',
+        name: 'Modern', parentId: 'game/startergui',
+        properties: {
+          FontFace: {
+            $type: 'Font',
+            value: {
+              family: 'rbxassetid://777', weight: 'Heavy',
+              style: 'Italic',
+            },
+          },
+        },
+      },
+    ]), 'client', {
+      hostFunctions: {
+        record: (...args: unknown[]) => records.push(args),
+      },
+    });
+    cleanups.push(() => ctx.destroy());
+    await ctx.run(
+      `
+      local gui = game:GetService("StarterGui")
+      record("legacy", gui.Legacy.Font.Name,
+        gui.Legacy.FontFace.Family, gui.Legacy.FontFace.Weight.Name)
+      record("modern", gui.Modern.Font.Name,
+        gui.Modern.FontFace.Family, gui.Modern.FontFace.Weight.Name,
+        gui.Modern.FontFace.Style.Name, gui.Modern.FontFace.Bold)
+      `,
+      'fontface-bundle',
+    );
+    expect(records).toEqual([
+      ['legacy', 'GothamBold',
+        'rbxasset://fonts/families/GothamSSm.json', 'Bold'],
+      ['modern', 'Unknown', 'rbxassetid://777', 'Heavy', 'Italic', true],
+    ]);
+  });
+
+  it('replikasi pasangan Font/FontFace atomik server->client', async () => {
+    const records: unknown[][] = [];
+    const contexts = await PlaytestContexts.create(bundle([...root]), {
+      hostFunctions: {
+        record: (...args: unknown[]) => records.push(args),
+      },
+    });
+    cleanups.push(() => contexts.destroy());
+    await contexts.server.run(
+      `
+      local label = Instance.new("TextLabel")
+      label.Name = "ReplLabel"
+      label.Font = Enum.Font.Gotham
+      label.Parent = game:GetService("ReplicatedStorage")
+      `,
+      'fontface-repl-server',
+    );
+    await contexts.syncReplication();
+    await contexts.client.run(
+      `
+      local label = game:GetService("ReplicatedStorage").ReplLabel
+      record("create", label.Font.Name, label.FontFace.Family,
+        label.FontFace.Weight.Name)
+      label.Changed:Connect(function(key)
+        record("delta-changed", key, label.Font.Name,
+          label.FontFace.Family)
+      end)
+      `,
+      'fontface-repl-client',
+    );
+    await contexts.server.run(
+      `
+      local label = game:GetService("ReplicatedStorage").ReplLabel
+      label.FontFace = Font.fromName("Montserrat",
+        Enum.FontWeight.Regular)
+      `,
+      'fontface-repl-server-2',
+    );
+    await contexts.syncReplication();
+    await contexts.client.run(
+      `
+      local label = game:GetService("ReplicatedStorage").ReplLabel
+      record("delta", label.Font.Name, label.FontFace.Family)
+      `,
+      'fontface-repl-client-2',
+    );
+    // Gotham (server) tidak berubah jadi Montserrat di client
+    // walau FontFace-nya GothamSSm; delta Montserrat Regular
+    // membawa pasangan persis server (Font=Montserrat alias).
+    expect(records).toEqual([
+      ['create', 'Gotham',
+        'rbxasset://fonts/families/GothamSSm.json', 'Regular'],
+      ['delta-changed', 'Font', 'Montserrat',
+        'rbxasset://fonts/families/Montserrat.json'],
+      ['delta-changed', 'FontFace', 'Montserrat',
+        'rbxasset://fonts/families/Montserrat.json'],
+      ['delta', 'Montserrat',
+        'rbxasset://fonts/families/Montserrat.json'],
+    ]);
+  });
+
+  it('nested write: notifikasi ekor Font/FontFace basi ditekan', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local label = Instance.new("TextLabel")
+      local events = {}
+      label.Changed:Connect(function(key)
+        table.insert(events, key .. "|" .. label.Font.Name
+          .. "|" .. label.FontFace.Family)
+      end)
+      local faceSignals, fontSignals = 0, 0
+      label:GetPropertyChangedSignal("FontFace"):Connect(function()
+        faceSignals += 1
+      end)
+      label:GetPropertyChangedSignal("Font"):Connect(function()
+        fontSignals += 1
+      end)
+      -- Listener Font menulis FontFace lain sebelum ekor
+      -- FontFace luar: ekor luar basi, tidak boleh fire lagi.
+      local onceFace = false
+      label:GetPropertyChangedSignal("Font"):Connect(function()
+        if not onceFace then
+          onceFace = true
+          label.FontFace = Font.fromName("Nunito",
+            Enum.FontWeight.Light)
+        end
+      end)
+      label.FontFace = Font.fromName("Arial")
+      record("nested-face", table.concat(events, ";"),
+        faceSignals, fontSignals, label.Font.Name,
+        label.FontFace.Family)
+      -- Arah sebaliknya: listener FontFace menulis Font
+      -- lain sebelum ekor Font luar.
+      events = {}
+      faceSignals, fontSignals = 0, 0
+      local onceFont = false
+      label:GetPropertyChangedSignal("FontFace"):Connect(function()
+        if not onceFont then
+          onceFont = true
+          label.Font = Enum.Font.FredokaOne
+        end
+      end)
+      label.Font = Enum.Font.GothamBold
+      record("nested-font", table.concat(events, ";"),
+        faceSignals, fontSignals, label.Font.Name,
+        label.FontFace.Family)
+      -- Reverse mapping hanya URI Content kanonis:
+      -- basename sama di namespace lain bukan Arial.
+      label.FontFace = Font.new(
+        "rbxasset://custom/fonts/Arial.json")
+      record("custom-uri", label.Font.Name, label.FontFace.Family)
+      label.FontFace = Font.new("Arial")
+      record("bare-name", label.Font.Name, label.FontFace.Family)
+      label.FontFace = Font.new(
+        "rbxasset://fonts/families/Arial.json")
+      record("canonical-uri", label.Font.Name,
+        label.FontFace.Family)
+      `,
+      'fontface-nested',
+    );
+    expect(records).toEqual([
+      ['nested-face',
+        'Font|Arial|rbxasset://fonts/families/Arial.json;'
+        + 'Font|Unknown|rbxasset://fonts/families/Nunito.json;'
+        + 'FontFace|Unknown|rbxasset://fonts/families/Nunito.json',
+        1, 2, 'Unknown',
+        'rbxasset://fonts/families/Nunito.json'],
+      ['nested-font',
+        'FontFace|GothamBold|rbxasset://fonts/families/GothamSSm.json;'
+        + 'FontFace|FredokaOne|rbxasset://fonts/families/FredokaOne.json;'
+        + 'Font|FredokaOne|rbxasset://fonts/families/FredokaOne.json',
+        2, 1, 'FredokaOne',
+        'rbxasset://fonts/families/FredokaOne.json'],
+      ['custom-uri', 'Unknown', 'rbxasset://custom/fonts/Arial.json'],
+      ['bare-name', 'Unknown', 'Arial'],
+      ['canonical-uri', 'Arial',
+        'rbxasset://fonts/families/Arial.json'],
+    ]);
+  });
+
+  it('receiver delta: ekor FontFace basi ditekan nested write',
+    async () => {
+      const records: unknown[][] = [];
+      const contexts = await PlaytestContexts.create(bundle([...root]), {
+        hostFunctions: {
+          record: (...args: unknown[]) => records.push(args),
+        },
+      });
+      cleanups.push(() => contexts.destroy());
+      await contexts.server.run(
+        `
+        local label = Instance.new("TextLabel")
+        label.Name = "ReplNested"
+        label.Font = Enum.Font.Gotham
+        label.Parent = game:GetService("ReplicatedStorage")
+        `,
+        'fontface-repl-nested-server',
+      );
+      await contexts.syncReplication();
+      await contexts.client.run(
+        `
+        local label = game:GetService("ReplicatedStorage").ReplNested
+        label.Changed:Connect(function(key)
+          record("changed", key, label.Font.Name,
+            label.FontFace.Family)
+        end)
+        local once = false
+        label:GetPropertyChangedSignal("Font"):Connect(function()
+          if not once then
+            once = true
+            label.FontFace = Font.fromName("Nunito",
+              Enum.FontWeight.Light)
+          end
+        end)
+        `,
+        'fontface-repl-nested-client',
+      );
+      await contexts.server.run(
+        `
+        local label = game:GetService("ReplicatedStorage").ReplNested
+        label.FontFace = Font.fromName("Montserrat",
+          Enum.FontWeight.Regular)
+        `,
+        'fontface-repl-nested-server-2',
+      );
+      await contexts.syncReplication();
+      await contexts.client.run(
+        `
+        local label = game:GetService("ReplicatedStorage").ReplNested
+        record("final", label.Font.Name, label.FontFace.Family)
+        `,
+        'fontface-repl-nested-client-2',
+      );
+      expect(records).toEqual([
+        ['changed', 'Font', 'Montserrat',
+          'rbxasset://fonts/families/Montserrat.json'],
+        ['changed', 'Font', 'Unknown',
+          'rbxasset://fonts/families/Nunito.json'],
+        ['changed', 'FontFace', 'Unknown',
+          'rbxasset://fonts/families/Nunito.json'],
+        ['final', 'Unknown',
+          'rbxasset://fonts/families/Nunito.json'],
+      ]);
+    });
+
+  it('receiver delta: ekor FontFace dipertahankan nested '
+    + 'hanya-ubah-Font (Dot PR112 R2)', async () => {
+      const records: unknown[][] = [];
+      const contexts = await PlaytestContexts.create(bundle([...root]), {
+        hostFunctions: {
+          record: (...args: unknown[]) => records.push(args),
+        },
+      });
+      cleanups.push(() => contexts.destroy());
+      await contexts.server.run(
+        `
+        local label = Instance.new("TextLabel")
+        label.Name = "ReplPreserved"
+        label.Parent = game:GetService("ReplicatedStorage")
+        `,
+        'fontface-repl-preserved-server',
+      );
+      await contexts.syncReplication();
+      await contexts.client.run(
+        `
+        local label = game:GetService("ReplicatedStorage")
+          .ReplPreserved
+        record("start", label.Font.Name, label.FontFace.Family)
+        local faceSignals, fontSignals = 0, 0
+        local function syncCounts()
+          label:SetAttribute("FaceSignals", faceSignals)
+          label:SetAttribute("FontSignals", fontSignals)
+        end
+        label:GetPropertyChangedSignal("FontFace"):Connect(function()
+          faceSignals += 1
+          syncCounts()
+        end)
+        label:GetPropertyChangedSignal("Font"):Connect(function()
+          fontSignals += 1
+          syncCounts()
+        end)
+        label.Changed:Connect(function(key)
+          record("changed", key, label.Font.Name,
+            label.FontFace.Family)
+        end)
+        -- Nested hanya mengubah Font: FontFace GothamSSm
+        -- sudah tersimpan dari pasangan delta, alias tidak
+        -- berubah, jadi notifikasi FontFace receiver yang
+        -- tertunda adalah satu-satunya publikasi
+        -- LegacyArial -> GothamSSm dan tidak boleh ditelan
+        -- revisi FontFace yang naik tanpa perubahan.
+        local once = false
+        label:GetPropertyChangedSignal("Font"):Connect(function()
+          if not once then
+            once = true
+            label.Font = Enum.Font.Gotham
+            record("signals-after-nested", faceSignals, fontSignals)
+          end
+        end)
+        `,
+        'fontface-repl-preserved-client',
+      );
+      await contexts.server.run(
+        `
+        local label = game:GetService("ReplicatedStorage")
+          .ReplPreserved
+        label.FontFace = Font.fromName("Montserrat",
+          Enum.FontWeight.Regular)
+        `,
+        'fontface-repl-preserved-server-2',
+      );
+      // Pasangan exact-pair well-typed (Montserrat,
+      // GothamSSm Regular): delta server dimutasi family-nya
+      // saja, bentuk encoding tetap hasil drain asli.
+      const delta = (await contexts.server.drainReplication())
+        .replace('rbxasset://fonts/families/Montserrat.json',
+          'rbxasset://fonts/families/GothamSSm.json');
+      await contexts.client.applyReplication(delta);
+      await contexts.client.run(
+        `
+        local label = game:GetService("ReplicatedStorage")
+          .ReplPreserved
+        record("final", label.Font.Name, label.FontFace.Family,
+          label:GetAttribute("FaceSignals"),
+          label:GetAttribute("FontSignals"))
+        `,
+        'fontface-repl-preserved-client-2',
+      );
+      expect(records).toEqual([
+        ['start', 'Legacy',
+          'rbxasset://fonts/families/LegacyArial.json'],
+        ['changed', 'Font', 'Montserrat',
+          'rbxasset://fonts/families/GothamSSm.json'],
+        ['changed', 'Font', 'Gotham',
+          'rbxasset://fonts/families/GothamSSm.json'],
+        ['signals-after-nested', 0, 2],
+        ['changed', 'FontFace', 'Gotham',
+          'rbxasset://fonts/families/GothamSSm.json'],
+        ['final', 'Gotham',
+          'rbxasset://fonts/families/GothamSSm.json', 1, 2],
+      ]);
+    });
 });

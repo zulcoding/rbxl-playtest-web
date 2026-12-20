@@ -4,6 +4,7 @@ import type { BundleAsset, BundleInstance } from '../bundle/validateBundle';
 import { getEnumName, getVector3 } from './typed';
 import type { GuiNode, GuiValue, GuiWorldOverride } from '../luau/DataModel';
 import { rectsOverlap, type PlacedLabel } from '../gui/layoutLabels';
+import { resolveFontCss } from '../gui/DomHud';
 import { BILLBOARD_REF_PPS, MAX_WORLD_LABELS, pixelsPerStud, type UDim2Tuple } from '../gui/worldLabels';
 
 export function parseWorldGuiParam(params: URLSearchParams): '3d' | 'dom' {
@@ -96,6 +97,7 @@ interface Paint {
   background: string | null;
   text: string; color: string; size: number; scaled: boolean; wrapped: boolean;
   alignX: string; alignY: string;
+  fontFamily: string; fontWeight: string; fontStyle: string;
   image: string | null; imageAlpha: number;
 }
 
@@ -124,7 +126,8 @@ export function signPaint(node: GuiNode, width: number, height: number, images: 
         ops.push({ x, y, w, h, background: bg ? cssColor(p.BackgroundColor3, 1, bg) : null,
           text, color: cssColor(p.TextColor3, 0, textAlpha), size: number(p.TextSize, 14),
           scaled: p.TextScaled === true, wrapped: p.TextWrapped === true,
-          alignX: enumName(p.TextXAlignment, 'Center'), alignY: enumName(p.TextYAlignment, 'Center'), image, imageAlpha });
+          alignX: enumName(p.TextXAlignment, 'Center'), alignY: enumName(p.TextYAlignment, 'Center'),
+          ...resolveFontCss(p), image, imageAlpha });
       }
       visit(child, x, y, w, h);
     }
@@ -189,7 +192,7 @@ const rasterize: Rasterize = (width, height, ops) => {
       }
       if (op.text) {
         const layout = (size: number) => {
-          ctx.font = `${size}px sans-serif`;
+          ctx.font = `${op.fontStyle} ${op.fontWeight} ${size}px ${op.fontFamily}`;
           return linesFor(ctx, op.text, op.wrapped, op.w);
         };
         let size = Math.max(1, Math.min(op.size, 1024));

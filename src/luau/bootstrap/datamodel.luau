@@ -388,10 +388,22 @@ local ENUM_SUBSET = {
 	HumanoidRigType = { R6 = 0, R15 = 1 },
 	CameraType = { Fixed = 0, Attach = 1, Watch = 2, Track = 3, Follow = 4,
 		Custom = 5, Scriptable = 6, Orbital = 7 },
+	-- Nilai Enum.Font terverifikasi Lune (slice44);
+	-- Montserrat alias legacy repo (bukan item resmi).
 	Font = { Legacy = 0, Arial = 1, ArialBold = 2, SourceSans = 3,
-		SourceSansBold = 4, Gotham = 16, GothamBold = 17, Code = 25,
-		GothamMedium = 18, Montserrat = 37, FredokaOne = 38,
-		Nunito = 39 },
+		SourceSansBold = 4, SourceSansLight = 5,
+		SourceSansItalic = 6, Code = 10, SourceSansSemibold = 16,
+		Gotham = 17, GothamMedium = 18, GothamBold = 19,
+		GothamBlack = 20, FredokaOne = 26, Nunito = 35,
+		Montserrat = 37, BuilderSans = 46, BuilderSansMedium = 47,
+		BuilderSansBold = 48, BuilderSansExtraBold = 49,
+		Arimo = 50, ArimoBold = 51, Unknown = 100 },
+	-- FontFace modern (slice44): bobot = nilai CSS/Roblox
+	-- 100..900, style Normal/Italic (docs Font datatype).
+	FontWeight = { Thin = 100, ExtraLight = 200, Light = 300,
+		Regular = 400, Medium = 500, SemiBold = 600, Bold = 700,
+		ExtraBold = 800, Heavy = 900 },
+	FontStyle = { Normal = 0, Italic = 1 },
 	UserInputType = { MouseButton1 = 0, MouseButton2 = 1,
 		MouseButton3 = 2, MouseWheel = 3, MouseMovement = 4,
 		Touch = 7, Keyboard = 8, Focus = 9, Accelerometer = 10,
@@ -593,6 +605,17 @@ local function typedField(data, key)
 		if key == "Name" then return data.name
 		elseif key == "Value" then return data.value
 		elseif key == "EnumType" then return data.enumTypeProxy end
+	elseif kind == "Font" then
+		-- slice44: Family Content string, Weight/Style
+		-- EnumItem ter-cache (identitas stabil), Bold turunan
+		-- bobot >= Bold (700).
+		if key == "Family" then return data.family
+		elseif key == "Weight" then return data.weight
+		elseif key == "Style" then return data.style
+		elseif key == "Bold" then
+			local w = typedData[data.weight]
+			return w ~= nil and (w.value or 400) >= 700
+		end
 	end
 	return nil
 end
@@ -851,7 +874,13 @@ makeTyped = function(kind, data)
 			elseif kind == "TweenInfo" then return `TweenInfo({d.time})`
 			elseif kind == "ColorSequence"
 				or kind == "NumberSequence" then
-				return `{kind}({#d.keypoints} keypoints)` end
+				return `{kind}({#d.keypoints} keypoints)`
+			elseif kind == "Font" then
+				-- tostring resmi (Lune): "family, Weight, Style".
+				return d.family .. ", "
+					.. typedData[d.weight].name .. ", "
+					.. typedData[d.style].name
+			end
 			return kind
 		end,
 		__metatable = "The metatable is locked",
@@ -997,6 +1026,119 @@ enumItem = function(enumName, itemName)
 	return item
 end
 
+-- Font datatype + pasangan legacy Font <-> FontFace (slice44).
+-- Family kanonis = Content string apa adanya (rbxasset://fonts/
+-- families/<Nama>.json, rbxassetid://<id>, atau string authored
+-- lain); runner tidak fetch font cloud, DomHud memetakan nama
+-- family yang dikenal ke stack CSS lokal.
+-- Tanpa local chunk baru: chunk di batas register Luau,
+-- helper dititipkan ke pathApi seperti pathApi.page.
+pathApi.font = {}
+pathApi.font.weightNames = {
+	Thin = true, ExtraLight = true, Light = true, Regular = true,
+	Medium = true, SemiBold = true, Bold = true, ExtraBold = true,
+	Heavy = true,
+}
+pathApi.font.styleNames = { Normal = true, Italic = true }
+pathApi.font.make = function(family, weightName, styleName)
+	return makeTyped("Font", {
+		family = family,
+		weight = enumItem("FontWeight", weightName or "Regular"),
+		style = enumItem("FontStyle", styleName or "Normal"),
+	})
+end
+-- Nama family hanya dari URI Content kanonis (Dot PR112
+-- R1 P2): basename sama di namespace lain (custom URI,
+-- nama polos) bukan family Roblox yang sama. Renderer
+-- DomHud punya fallback basename sendiri, terpisah.
+pathApi.font.familyName = function(family)
+	if type(family) ~= "string" then return nil end
+	return string.match(family,
+		"^rbxasset://fonts/families/([%w]+)%.json$")
+end
+-- Enum.Font legacy -> FontFace, terverifikasi Lune
+-- Font.fromEnum: Gotham* -> GothamSSm, Code ->
+-- Inconsolata, SourceSans -> SourceSansPro,
+-- Legacy -> LegacyArial. Montserrat alias legacy repo.
+pathApi.font.fromEnumMap = {
+	Legacy = { "LegacyArial", "Regular" },
+	Arial = { "Arial", "Regular" },
+	ArialBold = { "Arial", "Bold" },
+	SourceSans = { "SourceSansPro", "Regular" },
+	SourceSansBold = { "SourceSansPro", "Bold" },
+	Gotham = { "GothamSSm", "Regular" },
+	GothamMedium = { "GothamSSm", "Medium" },
+	GothamBold = { "GothamSSm", "Bold" },
+	Code = { "Inconsolata", "Regular" },
+	Montserrat = { "Montserrat", "Regular" },
+	FredokaOne = { "FredokaOne", "Regular" },
+	Nunito = { "Nunito", "Regular" },
+	BuilderSans = { "BuilderSans", "Regular" },
+	BuilderSansMedium = { "BuilderSans", "Medium" },
+	BuilderSansBold = { "BuilderSans", "Bold" },
+	BuilderSansExtraBold = { "BuilderSans", "ExtraBold" },
+	Arimo = { "Arimo", "Regular" },
+	ArimoBold = { "Arimo", "Bold" },
+	GothamBlack = { "GothamSSm", "Heavy" },
+	SourceSansLight = { "SourceSansPro", "Light" },
+	SourceSansSemibold = { "SourceSansPro", "SemiBold" },
+	SourceSansItalic = { "SourceSansPro", "Regular", "Italic" },
+}
+pathApi.font.fromEnumName = function(name)
+	local spec = pathApi.font.fromEnumMap[name]
+	if spec == nil then return nil end
+	return pathApi.font.make(
+		`rbxasset://fonts/families/{spec[1]}.json`, spec[2],
+		spec[3] or "Normal")
+end
+-- FontFace -> Enum.Font terdekat persis; tanpa padanan =
+-- Unknown (sentinel baca, bukan nilai tulis). Mapping
+-- family terverifikasi Lune Font.fromEnum (GothamSSm,
+-- Inconsolata, Arial, SourceSansPro, LegacyArial).
+pathApi.font.enumNameFor = function(fontValue)
+	local data = type(fontValue) == "table"
+		and typedData[fontValue] or nil
+	if data == nil or data.kind ~= "Font" then return "Unknown" end
+	local style = typedData[data.style]
+	local styleName = style and style.name or "Normal"
+	if styleName ~= "Normal" and styleName ~= "Italic" then
+		return "Unknown"
+	end
+	local family = pathApi.font.familyName(data.family)
+	local weight = typedData[data.weight]
+	local weightName = weight and weight.name or "Regular"
+	local key = `{family}|{weightName}|{styleName}`
+	local map = {
+		["LegacyArial|Regular|Normal"] = "Legacy",
+		["Arial|Regular|Normal"] = "Arial",
+		["Arial|Bold|Normal"] = "ArialBold",
+		["Arimo|Regular|Normal"] = "Arimo",
+		["Arimo|Bold|Normal"] = "ArimoBold",
+		["SourceSansPro|Regular|Normal"] = "SourceSans",
+		["SourceSansPro|Bold|Normal"] = "SourceSansBold",
+		["SourceSansPro|Light|Normal"] = "SourceSansLight",
+		["SourceSansPro|SemiBold|Normal"] = "SourceSansSemibold",
+		["SourceSansPro|Regular|Italic"] = "SourceSansItalic",
+		["GothamSSm|Regular|Normal"] = "Gotham",
+		["GothamSSm|Medium|Normal"] = "GothamMedium",
+		["GothamSSm|Bold|Normal"] = "GothamBold",
+		["GothamSSm|Heavy|Normal"] = "GothamBlack",
+		["Montserrat|Regular|Normal"] = "Montserrat",
+		["Inconsolata|Regular|Normal"] = "Code",
+		["FredokaOne|Regular|Normal"] = "FredokaOne",
+		["Nunito|Regular|Normal"] = "Nunito",
+		["BuilderSans|Regular|Normal"] = "BuilderSans",
+		["BuilderSans|Medium|Normal"] = "BuilderSansMedium",
+		["BuilderSans|Bold|Normal"] = "BuilderSansBold",
+		["BuilderSans|ExtraBold|Normal"] = "BuilderSansExtraBold",
+	}
+	return map[key] or "Unknown"
+end
+pathApi.font.isTextClass = function(className)
+	return className == "TextLabel" or className == "TextButton"
+		or className == "TextBox"
+end
+
 local IDENTITY_ROTATION = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }
 local function makeCFrame(x, y, z, r)
 	return makeTyped("CFrame", { x = x, y = y, z = z, r = r or table.clone(IDENTITY_ROTATION) })
@@ -1083,6 +1225,16 @@ local function decodeTyped(value)
 			}))
 		end
 		return makeTyped("NumberSequence", { keypoints = keypoints })
+	elseif kind == "Font" then
+		-- slice44: { family, weight, style } nama enum;
+		-- bentuk rusak = error jelas, bukan Font setengah.
+		if type(v) ~= "table" or type(v.family) ~= "string"
+			or not pathApi.font.weightNames[v.weight or "Regular"]
+			or not pathApi.font.styleNames[v.style or "Normal"] then
+			error("typedValue.Font: butuh {family string, "
+				.. "weight FontWeight, style FontStyle}", 2)
+		end
+		return pathApi.font.make(v.family, v.weight, v.style)
 	elseif kind == "Ref" then
 		return { __refId = v }
 	end
@@ -1348,6 +1500,9 @@ local PROPERTY_SCHEMA = {
 		TextColor3 = P("Color3", TV("Color3", { 0, 0, 0 })),
 		TextSize = P("number", 8),
 		Font = P("Enum", TV("Enum", { enum = "Font", name = "Legacy" })),
+		FontFace = P("Font", TV("Font", {
+			family = "rbxasset://fonts/families/LegacyArial.json",
+			weight = "Regular", style = "Normal" })),
 		TextScaled = P("boolean", false),
 		TextWrapped = P("boolean", false),
 		TextXAlignment = P("Enum", TV("Enum", { enum = "TextXAlignment", name = "Center" })),
@@ -1363,6 +1518,9 @@ local PROPERTY_SCHEMA = {
 		TextColor3 = P("Color3", TV("Color3", { 0, 0, 0 })),
 		TextSize = P("number", 8),
 		Font = P("Enum", TV("Enum", { enum = "Font", name = "Legacy" })),
+		FontFace = P("Font", TV("Font", {
+			family = "rbxasset://fonts/families/LegacyArial.json",
+			weight = "Regular", style = "Normal" })),
 		TextScaled = P("boolean", false),
 		TextWrapped = P("boolean", false),
 		AutoButtonColor = P("boolean", true),
@@ -1383,6 +1541,9 @@ local PROPERTY_SCHEMA = {
 		TextColor3 = P("Color3", TV("Color3", { 0, 0, 0 })),
 		TextSize = P("number", 8),
 		Font = P("Enum", TV("Enum", { enum = "Font", name = "Legacy" })),
+		FontFace = P("Font", TV("Font", {
+			family = "rbxasset://fonts/families/LegacyArial.json",
+			weight = "Regular", style = "Normal" })),
 		TextScaled = P("boolean", false),
 		TextWrapped = P("boolean", false),
 		TextXAlignment = P("Enum", TV("Enum", { enum = "TextXAlignment", name = "Center" })),
@@ -2999,6 +3160,29 @@ local function getPropertyValue(record, key)
 			or record.properties.Color
 		if paired ~= nil then return paired end
 	end
+	-- Pasangan Font/FontFace (slice44): bundle lama hanya
+	-- membawa Font, bundle baru hanya FontFace; sisi yang
+	-- hilang diturunkan, bukan default Legacy basi. Bila
+	-- keduanya tersimpan (tulis script/replikasi menjaga
+	-- pasangan), nilai tersimpan masing-masing yang dibaca
+	-- supaya Font=GothamBold tidak berubah jadi Montserrat
+	-- hanya karena FontFace-nya Montserrat Bold.
+	if pathApi.font.isTextClass(record.className)
+		and (key == "Font" or key == "FontFace") then
+		local storedFont = record.properties.Font
+		local storedFace = record.properties.FontFace
+		if key == "FontFace" and storedFace == nil
+			and storedFont ~= nil then
+			local data = typedData[storedFont]
+			local derived = data ~= nil
+				and pathApi.font.fromEnumName(data.name) or nil
+			if derived ~= nil then return derived end
+		end
+		if key == "Font" and storedFont == nil
+			and storedFace ~= nil then
+			return enumItem("Font", pathApi.font.enumNameFor(storedFace))
+		end
+	end
 	local stored = record.properties[key]
 	if stored ~= nil then
 		return stored
@@ -3246,6 +3430,22 @@ local function setPropertyValue(record, key, value)
 			error("ScreenGui.ScreenInsets harus Enum.ScreenInsets", 3)
 		end
 	end
+	-- Font legacy (slice44): skema Enum generik menerima
+	-- EnumItem apa pun; hanya Enum.Font yang sah, dan
+	-- Unknown adalah sentinel baca FontFace tanpa padanan
+	-- legacy, bukan nilai tulis. Tolak sebelum mutasi.
+	if pathApi.font.isTextClass(record.className) and key == "Font" then
+		local data = type(value) == "table" and typedData[value] or nil
+		if data == nil or data.kind ~= "EnumItem"
+			or data.enumName ~= "Font" then
+			error(`{record.className}.Font harus Enum.Font`, 3)
+		end
+		if data.name == "Unknown"
+			or pathApi.font.fromEnumName(data.name) == nil then
+			error(`{record.className}.Font Enum.Font.{data.name} `
+				.. "tidak bisa ditulis; pakai FontFace", 3)
+		end
+	end
 	-- Seq authored script terpisah dari seq ack pengguna
 	-- (Dot PR84): naik pada setiap tulis script TextBox.Text /
 	-- ScrollingFrame.CanvasPosition, termasuk tulis nilai
@@ -3297,12 +3497,33 @@ local function setPropertyValue(record, key, value)
 		-- dirty/replikasi/sinyal, kunci tertulis tetap ekor.
 		aliasKey = key == "Color" and "SparkleColor" or "Color"
 		aliasValue = value
+	elseif pathApi.font.isTextClass(record.className)
+		and (key == "Font" or key == "FontFace") then
+		-- Pasangan Font/FontFace (slice44) satu commit
+		-- atomik seperti alias BodyColors: pasangan
+		-- diturunkan dari kunci tertulis, disimpan +
+		-- dirty/replikasi sebelum notifikasi pertama,
+		-- kunci tertulis tetap ekor `changed`.
+		if key == "Font" then
+			aliasKey = "FontFace"
+			aliasValue = pathApi.font.fromEnumName(typedData[value].name)
+		else
+			aliasKey = "Font"
+			aliasValue = enumItem("Font", pathApi.font.enumNameFor(value))
+		end
 	end
 	local aliasChanged = false
 	if aliasKey ~= nil then
 		local oldAlias = getPropertyValue(record, aliasKey)
 		aliasChanged = not (type(oldAlias) == "table"
 			and typedEquals(oldAlias, aliasValue))
+	end
+	-- FontFace baru bernilai sama (slice44): no-op murni
+	-- bila pasangan Font juga tidak berubah; tanpa ini
+	-- Changed/dirty/replikasi fire untuk nilai identik.
+	if key == "FontFace" and not aliasChanged
+		and type(old) == "table" and typedEquals(old, value) then
+		return
 	end
 	if old == value and not aliasChanged then
 		-- TimePosition sama = seek eksplisit ke posisi itu.
@@ -3313,6 +3534,7 @@ local function setPropertyValue(record, key, value)
 		-- saat input layout/teks berubah.
 		local computedKeys = {
 			Text = true, TextSize = true, LineHeight = true,
+			Font = true, FontFace = true,
 			Size = true, Position = true, AnchorPoint = true,
 			Visible = true, LayoutOrder = true,
 			AutomaticSize = true, AutomaticCanvasSize = true,
@@ -3601,6 +3823,31 @@ local function setPropertyValue(record, key, value)
 	end
 	markDirty(record, key)
 	replicationState.mark(record, "prop", key)
+	-- Revisi pasangan Font (Dot PR112 R1+R2 P2): revisi
+	-- hanya naik untuk properti yang benar-benar
+	-- berubah/dipublikasikan commit ini — kunci tertulis
+	-- selalu (ekornya dipublikasikan), alias hanya bila
+	-- aliasChanged. Menaikkan keduanya menelan ekor
+	-- tertunda properti lain yang tidak diterbitkan ulang
+	-- write bersarang hanya-ubah-satu (mis. listener Font
+	-- receiver menulis Font=Gotham saat FontFace
+	-- GothamSSm sudah tersimpan: publikasi FontFace
+	-- LegacyArial -> GothamSSm hilang). Ekor yang
+	-- digantikan write bersarang tetap terdeteksi basi
+	-- dari revisi (termasuk kembali ke nilai sama),
+	-- bukan dari nilai. Pola sama revisi inset di bawah.
+	local fontTailRevision = nil
+	if aliasKey ~= nil
+		and (key == "Font" or key == "FontFace") then
+		record._fontRevisions = record._fontRevisions or {}
+		record._fontRevisions[key] =
+			(record._fontRevisions[key] or 0) + 1
+		if aliasChanged then
+			record._fontRevisions[aliasKey] =
+				(record._fontRevisions[aliasKey] or 0) + 1
+		end
+		fontTailRevision = record._fontRevisions[key]
+	end
 	-- Revisi per properti inset (Sol PR90 turn2 P2): write
 	-- langsung maupun coupled menaikkan revisi kuncinya,
 	-- supaya notifikasi tertunda yang digantikan write
@@ -3624,7 +3871,13 @@ local function setPropertyValue(record, key, value)
 	if aliasKey ~= nil and aliasChanged then
 		firePropertyChanged(record, aliasKey, aliasValue)
 	end
-	firePropertyChanged(record, key, value)
+	-- Ekor Font/FontFace basi (Dot PR112 R1 P2): listener
+	-- alias menulis pasangan lain, notifikasi nyatanya
+	-- sudah fire bersarang; ekor luar tidak fire lagi.
+	if fontTailRevision == nil
+		or record._fontRevisions[key] == fontTailRevision then
+		firePropertyChanged(record, key, value)
+	end
 	-- Page-controlled ScrollingFrame: geometri halaman
 	-- berubah -> CanvasPosition ikut halaman efektif.
 	if pathApi.page ~= nil
@@ -3803,6 +4056,7 @@ local function setPropertyValue(record, key, value)
 		-- saat input layout/teks berubah.
 		local computedKeys = {
 			Text = true, TextSize = true, LineHeight = true,
+			Font = true, FontFace = true,
 			Size = true, Position = true, AnchorPoint = true,
 			Visible = true, LayoutOrder = true,
 			AutomaticSize = true, AutomaticCanvasSize = true,
@@ -4789,7 +5043,13 @@ local function encodePayloadValue(value, seen)
 				rotation = jsonArray(table.clone(data.r)) } }
 		elseif kind == "EnumItem" then
 			return { t = kind, v = { enum = data.enumName, name = data.name } }
-		elseif kind == "BrickColor" then return { t = kind, v = data.number } end
+		elseif kind == "BrickColor" then return { t = kind, v = data.number }
+		elseif kind == "Font" then
+			return { t = kind, v = {
+				family = data.family,
+				weight = typedData[data.weight].name,
+				style = typedData[data.style].name } }
+		end
 		error(`Remote: datatype {kind} tidak bisa dikirim`, 3)
 	end
 	if seen[value] then
@@ -4862,6 +5122,14 @@ local function decodePayloadValue(node)
 	end
 	if t == "EnumItem" then return enumItem(node.v.enum, node.v.name) end
 	if t == "BrickColor" then return makeTyped(t, { number = node.v }) end
+	if t == "Font" then
+		if type(node.v) ~= "table" or type(node.v.family) ~= "string"
+			or not pathApi.font.weightNames[node.v.weight or "Regular"]
+			or not pathApi.font.styleNames[node.v.style or "Normal"] then
+			error("Remote: payload Font tidak valid", 2)
+		end
+		return pathApi.font.make(node.v.family, node.v.weight, node.v.style)
+	end
 	if t == "array" then
 		local out = {}
 		for i = 1, node.v.__jsonArray do
@@ -11521,7 +11789,7 @@ function METHODS.SetAttribute(self, name, value)
 			Vector3 = true, Vector2 = true, Color3 = true,
 			UDim = true, UDim2 = true, CFrame = true,
 			BrickColor = true, NumberRange = true, Rect = true,
-			EnumItem = true,
+			EnumItem = true, Font = true,
 		}
 		if not allowed[kind] then
 			failTier3(
@@ -14426,6 +14694,11 @@ local function encodeGuiValue(value)
 			table.insert(flat, color.b)
 		end
 		return { __t = kind, v = jsonArray(flat) }
+	elseif kind == "Font" then
+		return { __t = kind, v = {
+			family = data.family,
+			weight = typedData[data.weight].name,
+			style = typedData[data.style].name } }
 	elseif kind == "NumberSequence" then
 		-- Flatten [time, value, envelope, ...].
 		local flat = {}
@@ -14454,6 +14727,7 @@ local GUI_SNAPSHOT_PROPS = {
 	Color = true, CornerRadius = true, DisplayOrder = true,
 	DominantAxis = true, Enabled = true, Face = true,
 	FillDirection = true, FillDirectionMaxCells = true, Font = true,
+	FontFace = true,
 	GroupColor3 = true, GroupTransparency = true,
 	HorizontalAlignment = true, IgnoreGuiInset = true,
 	Image = true, ImageColor3 = true, ImageTransparency = true,
@@ -14830,6 +15104,11 @@ local function encodeTypedValue(value)
 				kp.time, jsonArray({ color.r, color.g, color.b }) }))
 		end
 		return { ["$type"] = kind, value = jsonArray(keypoints) }
+	elseif kind == "Font" then
+		return { ["$type"] = kind, value = {
+			family = data.family,
+			weight = typedData[data.weight].name,
+			style = typedData[data.style].name } }
 	elseif kind == "NumberSequence" then
 		local keypoints = {}
 		for _, keypoint in data.keypoints do
@@ -15055,7 +15334,9 @@ function replicationState.apply(json)
 		-- mengkanonisasi pasangan + berakhir di ekor `changed`
 		-- client, dan Color3 palet sesudahnya no-op murni.
 		if same and not (record.className == "BodyColors"
-			and bodyColorAliasApi.alias(key) ~= nil) then
+			and bodyColorAliasApi.alias(key) ~= nil)
+			and not (pathApi.font.isTextClass(record.className)
+				and (key == "Font" or key == "FontFace")) then
 			return
 		end
 		-- Property di luar skema: tulis langsung + sinyal,
@@ -15130,6 +15411,57 @@ function replicationState.apply(json)
 		end
 		firePropertyChanged(record, tailKey, tailValue)
 	end
+	-- Pasangan Font/FontFace dalam satu delta (slice44):
+	-- satu commit atomik seperti BodyColors. Dua tulis
+	-- berurutan akan menurunkan ulang sisi pasangan dari
+	-- reverse-mapping ambigu (Montserrat Regular bisa
+	-- Gotham/Montserrat) dan menimpa nilai server persis;
+	-- di sini kedua nilai akhir server disimpan apa
+	-- adanya sebelum notifikasi pertama, callback yang
+	-- menulis sekali adalah penulis terakhir. Hanya sisi
+	-- yang berubah yang dirty/dinotifikasi, tepat sekali;
+	-- pasangan sama persis no-op murni.
+	local function commitFontPair(record, fontValue, faceValue)
+		local fontChanged = not typedEquals(
+			getPropertyValue(record, "Font"), fontValue)
+		local faceChanged = not typedEquals(
+			getPropertyValue(record, "FontFace"), faceValue)
+		if not fontChanged and not faceChanged then return end
+		record.properties.Font = fontValue
+		record.properties.FontFace = faceValue
+		if fontChanged then
+			markDirty(record, "Font")
+			replicationState.mark(record, "prop", "Font")
+		end
+		if faceChanged then
+			markDirty(record, "FontFace")
+			replicationState.mark(record, "prop", "FontFace")
+		end
+		-- Revisi pasangan Font (Dot PR112 R1+R2 P2):
+		-- commit receiver hanya menaikkan revisi sisi yang
+		-- berubah/dipublikasikan, seperti write lokal.
+		-- Ekor FontFace yang digantikan write bersarang
+		-- listener Font tidak fire lagi, tapi ekor yang
+		-- write bersarangnya hanya mengubah Font (alias
+		-- FontFace sudah sama) tetap dipertahankan.
+		record._fontRevisions = record._fontRevisions or {}
+		if fontChanged then
+			record._fontRevisions.Font =
+				(record._fontRevisions.Font or 0) + 1
+		end
+		if faceChanged then
+			record._fontRevisions.FontFace =
+				(record._fontRevisions.FontFace or 0) + 1
+		end
+		local faceRevision = record._fontRevisions.FontFace
+		if fontChanged then
+			firePropertyChanged(record, "Font", fontValue)
+		end
+		if faceChanged
+			and record._fontRevisions.FontFace == faceRevision then
+			firePropertyChanged(record, "FontFace", faceValue)
+		end
+	end
 	-- Fase 1: alokasi hanya untuk create (delta replica hilang
 	-- diabaikan di semua fase: record nil).
 	local allocated = {}
@@ -15179,6 +15511,16 @@ function replicationState.apply(json)
 				for key in entry.props or {} do
 					table.insert(propKeys, key)
 				end
+				if pathApi.font.isTextClass(record.className) then
+					table.sort(propKeys, function(a, b)
+						local ra = a == "Font" and 0
+							or a == "FontFace" and 1 or 2
+						local rb = b == "Font" and 0
+							or b == "FontFace" and 1 or 2
+						if ra ~= rb then return ra < rb end
+						return a < b
+					end)
+				end
 				if record.className == "BodyColors" then
 					local function aliasRank(key)
 						local group, isColor3 = bodyColorAliasApi.alias(key)
@@ -15223,6 +15565,30 @@ function replicationState.apply(json)
 									brickValue, color3Value)
 								continue
 							end
+						end
+					end
+					if not isNew and pathApi.font.isTextClass(record.className)
+						and key == "Font"
+						and entry.props.FontFace ~= nil then
+						local fontValue, fontUnresolved =
+							decodeValue(encoded)
+						local faceValue, faceUnresolved =
+							decodeValue(entry.props.FontFace)
+						if not fontUnresolved
+							and not faceUnresolved
+							and typedKind[fontValue] == "EnumItem"
+							and typedData[fontValue].enumName
+								== "Font"
+							and typedKind[faceValue] == "Font" then
+							replicationState.pendingRefs[
+								pendingKey(record, "prop", key)] = nil
+							replicationState.pendingRefs[
+								pendingKey(record, "prop",
+									"FontFace")] = nil
+							consumedPairKeys.FontFace = true
+							commitFontPair(record,
+								fontValue, faceValue)
+							continue
 						end
 					end
 					local value, unresolved = decodeValue(encoded)
@@ -16623,6 +16989,72 @@ local RaycastParamsLib = datatypeLib("RaycastParams", {
 	end,
 })
 
+-- Font datatype (slice44): konstruktor resmi Roblox
+-- Font.new(family, weight, style), Font.fromEnum(Enum.Font),
+-- Font.fromName(name, weight, style), Font.fromId(id, ...).
+-- Weight/Style harus Enum.FontWeight/FontStyle persis;
+-- family Content string apa adanya (tidak di-fetch).
+pathApi.font.enumArg = function(value, enumName, fallback, what)
+	if value == nil then return fallback end
+	local data = type(value) == "table" and typedData[value] or nil
+	if data == nil or data.kind ~= "EnumItem"
+		or data.enumName ~= enumName then
+		error(`{what} harus Enum.{enumName}`, 3)
+	end
+	return data.name
+end
+pathApi.font.lib = datatypeLib("Font", {
+	new = function(family, weight, style)
+		if type(family) ~= "string" then
+			error("Font.new family harus string Content", 2)
+		end
+		return pathApi.font.make(family,
+			pathApi.font.enumArg(weight, "FontWeight", "Regular",
+				"Font.new weight"),
+			pathApi.font.enumArg(style, "FontStyle", "Normal",
+				"Font.new style"))
+	end,
+	fromEnum = function(font)
+		local data = type(font) == "table"
+			and typedData[font] or nil
+		if data == nil or data.kind ~= "EnumItem"
+			or data.enumName ~= "Font" then
+			error("Font.fromEnum harus Enum.Font", 2)
+		end
+		local face = pathApi.font.fromEnumName(data.name)
+		if face == nil then
+			error(`Font.fromEnum Enum.Font.{data.name} `
+				.. "tidak punya FontFace", 2)
+		end
+		return face
+	end,
+	fromName = function(name, weight, style)
+		if type(name) ~= "string" or name == ""
+			or string.find(name, "[^%w]") ~= nil then
+			error("Font.fromName name harus nama family "
+				.. "alfanumerik (mis. FredokaOne)", 2)
+		end
+		return pathApi.font.make(
+			`rbxasset://fonts/families/{name}.json`,
+			pathApi.font.enumArg(weight, "FontWeight", "Regular",
+				"Font.fromName weight"),
+			pathApi.font.enumArg(style, "FontStyle", "Normal",
+				"Font.fromName style"))
+	end,
+	fromId = function(id, weight, style)
+		if type(id) ~= "number" or id ~= id
+			or id == math.huge or id == -math.huge
+			or id < 0 or id % 1 ~= 0 then
+			error("Font.fromId id harus integer >= 0", 2)
+		end
+		return pathApi.font.make(`rbxassetid://{id}`,
+			pathApi.font.enumArg(weight, "FontWeight", "Regular",
+				"Font.fromId weight"),
+			pathApi.font.enumArg(style, "FontStyle", "Normal",
+				"Font.fromId style"))
+	end,
+})
+
 -- require(ModuleScript) ------------------------------------------------
 -- Cache per konteks (chunk ini). Identitas hasil sama persis untuk
 -- require berulang di konteks sama; konteks lain mengeksekusi ulang
@@ -16897,6 +17329,7 @@ ColorSequenceKeypoint = ColorSequenceKeypointLib
 NumberSequence = NumberSequenceLib
 NumberSequenceKeypoint = NumberSequenceKeypointLib
 RaycastParams = RaycastParamsLib
+Font = pathApi.font.lib
 Rect = RectLib
 Vector2 = Vector2Lib
 TweenInfo = TweenInfoLib
