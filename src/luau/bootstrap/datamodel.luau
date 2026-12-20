@@ -6070,7 +6070,12 @@ function guiLayout.applyModifiers(record, width, height, parentW, parentH)
 				end
 			end
 		end
-		if ratio > 0 and boundW > 0 and boundH > 0 then
+		if ratio > 0 and (boundW <= 0 or boundH <= 0) then
+			-- Batas nol eksplisit (Dot PR123 R1 P2, cermin
+			-- DomHud): parent collapse tidak fallback ke
+			-- authored positif; hasil bounded 0x0.
+			width, height = 0, 0
+		elseif ratio > 0 then
 			if guiLayout.enum(aspect, "DominantAxis", "Width")
 				== "Height" then
 				width = math.min(boundW, boundH * ratio)

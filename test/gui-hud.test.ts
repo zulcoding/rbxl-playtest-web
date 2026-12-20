@@ -5037,7 +5037,12 @@ describe('slice51 AspectType ScaleWithParentSize DomHud', () => {
     expect(el(hud, 'fit-default').style.height).toBe('100px');
   });
 
-  it('DominantAxis Height + MaxSize membatasi batas parent; '
+  // Fit math saja, bukan parity DominantAxis (Dot PR123
+  // R1 P3): rumus Height/Width ekuivalen aljabar untuk
+  // rasio positif, jadi tes ini tidak bisa mendeteksi
+  // implementasi yang mengabaikan enum; label parity
+  // menunggu kasus Studio yang membedakan sumbu.
+  it('fit math rasio 0.5 + MaxSize membatasi batas parent; '
     + 'anchor tengah tetap', () => {
     const container = installFakeDom();
     const hud = makeHud(container, () => {});
@@ -5063,7 +5068,7 @@ describe('slice51 AspectType ScaleWithParentSize DomHud', () => {
         AnchorPoint: { __t: 'Vector2', v: [0.5, 0.5] },
       }),
     ])]), { width: 800, height: 600 });
-    // Rasio 0.5 dominan Height: lebar=min(400,200*0.5)=100.
+    // Fit math rasio 0.5: lebar=min(400,200*0.5)=100.
     expect(el(hud, 'tall').style.width).toBe('100px');
     expect(el(hud, 'tall').style.height).toBe('200px');
     // MaxSize X 300 membatasi batas: 300x150, bukan 400x200.
@@ -5075,5 +5080,46 @@ describe('slice51 AspectType ScaleWithParentSize DomHud', () => {
     expect(el(hud, 'anchored').style.height).toBe('200px');
     expect(el(hud, 'anchored').style.left).toBe('100px');
     expect(el(hud, 'anchored').style.top).toBe('0px');
+  });
+
+  it('parent collapse ke batas nol: 0x0 bounded, bukan '
+    + 'fallback authored; re-expand pulih (Dot PR123 R1)',
+  () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    const sized = (w: number, h: number) => screen([
+      node('p', 'Frame', 'P', {
+        Visible: true, BorderSizePixel: 0,
+        Position: udim2(0, 0, 0, 0), Size: udim2(0, w, 0, h),
+      }, [
+        child('scaled', {
+          AspectRatio: 2, DominantAxis: enumV('Width'),
+          AspectType: enumV('ScaleWithParentSize'),
+        }),
+        child('fit-zero', {
+          AspectRatio: 2, DominantAxis: enumV('Width'),
+          AspectType: enumV('FitWithinMaxSize'),
+        }, { Size: udim2(0, 0, 0, 50) }),
+      ]),
+    ]);
+    hud.update(sized(400, 200), { width: 800, height: 600 });
+    expect(el(hud, 'scaled').style.width).toBe('400px');
+    expect(el(hud, 'scaled').style.height).toBe('200px');
+    // Sibling invariant: batas authored nol juga bounded.
+    expect(el(hud, 'fit-zero').style.width).toBe('0px');
+    expect(el(hud, 'fit-zero').style.height).toBe('0px');
+    // Collapse lebar parent: authored positif 50x50 tidak
+    // boleh muncul melampaui parent lebar nol.
+    hud.update(sized(0, 200), { width: 800, height: 600 });
+    expect(el(hud, 'scaled').style.width).toBe('0px');
+    expect(el(hud, 'scaled').style.height).toBe('0px');
+    // Collapse tinggi parent sama.
+    hud.update(sized(400, 0), { width: 800, height: 600 });
+    expect(el(hud, 'scaled').style.width).toBe('0px');
+    expect(el(hud, 'scaled').style.height).toBe('0px');
+    // Re-expand pulih penuh dari batas parent.
+    hud.update(sized(400, 200), { width: 800, height: 600 });
+    expect(el(hud, 'scaled').style.width).toBe('400px');
+    expect(el(hud, 'scaled').style.height).toBe('200px');
   });
 });

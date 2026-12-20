@@ -3586,7 +3586,15 @@ export class DomHud {
           if (max[1] > 0) boundH = Math.min(boundH, max[1]);
         }
       }
-      if (ratio > 0 && boundW > 0 && boundH > 0) {
+      if (ratio > 0 && (boundW <= 0 || boundH <= 0)) {
+        // Batas nol eksplisit (Dot PR123 R1 P2): parent
+        // collapse ke 0 di satu sumbu tidak boleh fallback
+        // ke kotak authored positif yang melampaui parent
+        // dan memecah rasio — hasil bounded 0x0, lalu
+        // re-expand pulih dari batas parent lagi.
+        width = 0;
+        height = 0;
+      } else if (ratio > 0) {
         const dominant = enumName(aspect.props.DominantAxis, 'Width');
         if (dominant === 'Height') {
           width = Math.min(boundW, boundH * ratio);

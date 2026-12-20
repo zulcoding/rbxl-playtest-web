@@ -715,6 +715,18 @@ describe('V9 fix loop1 Dot PR47', () => {
       scaledC.AspectType = Enum.AspectType.FitWithinMaxSize
       record("aspect-fit-again", scaled.AbsoluteSize.X,
         scaled.AbsoluteSize.Y)
+      -- Batas nol eksplisit (Dot PR123 R1 P2): parent
+      -- collapse tidak fallback ke authored 50x50.
+      scaledC.AspectType = Enum.AspectType.ScaleWithParentSize
+      aspectParent.Size = UDim2.new(0, 0, 0, 200)
+      record("aspect-collapse-w", scaled.AbsoluteSize.X,
+        scaled.AbsoluteSize.Y)
+      aspectParent.Size = UDim2.new(0, 400, 0, 0)
+      record("aspect-collapse-h", scaled.AbsoluteSize.X,
+        scaled.AbsoluteSize.Y)
+      aspectParent.Size = UDim2.new(0, 400, 0, 200)
+      record("aspect-reexpand", scaled.AbsoluteSize.X,
+        scaled.AbsoluteSize.Y)
       -- UIGridLayout: sel persis, baris kedua.
       local gridBox = frame(gui, "GridBox", 210, 210)
       gridBox.Position = UDim2.new(0, 0, 0, 320)
@@ -746,6 +758,9 @@ describe('V9 fix loop1 Dot PR47', () => {
     expect(records).toContainEqual(
       ['aspect-scale-parent', 400, 200, 'ScaleWithParentSize']);
     expect(records).toContainEqual(['aspect-fit-again', 50, 25]);
+    expect(records).toContainEqual(['aspect-collapse-w', 0, 0]);
+    expect(records).toContainEqual(['aspect-collapse-h', 0, 0]);
+    expect(records).toContainEqual(['aspect-reexpand', 400, 200]);
     expect(records).toContainEqual(['grid', 50, 50, 0, 380]);
     expect(records).toContainEqual(['scroll', 100, 50]);
   });
