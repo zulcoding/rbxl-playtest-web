@@ -1445,6 +1445,37 @@ describe('T11 stub kosmetik + class baru', () => {
       record("pagedetach", detached[1], detached[2],
         play.CurrentPage == p1, p1.AbsoluteSize.X,
         p1.AbsoluteSize.Y)
+      -- Sibling Visible (Dot PR109 P3): flex Fill
+      -- sibling+pager 200/200; hide sibling -> pager
+      -- 400, CanvasPosition halaman2 210->410 signal
+      -- tepat sekali; show lagi -> 210 sekali.
+      local sroot = Instance.new("Frame", gui)
+      sroot.Size = UDim2.new(0, 400, 0, 100)
+      local slist = Instance.new("UIListLayout", sroot)
+      slist.FillDirection = Enum.FillDirection.Horizontal
+      slist.HorizontalFlex = Enum.UIFlexAlignment.Fill
+      slist.SortOrder = Enum.SortOrder.LayoutOrder
+      local sib = item(sroot, 1, 100, 100, nil)
+      local pager = Instance.new("ScrollingFrame", sroot)
+      pager.LayoutOrder = 2
+      pager.Size = UDim2.new(0, 100, 0, 100)
+      local spage = Instance.new("UIPageLayout", pager)
+      spage.Padding = UDim.new(0, 10)
+      local sp1 = item(pager, 1, 50, 50, nil)
+      local sp2 = item(pager, 2, 50, 50, nil)
+      spage:JumpToIndex(1)
+      local canvasSignals = 0
+      pager:GetPropertyChangedSignal("CanvasPosition")
+        :Connect(function() canvasSignals += 1 end)
+      local beforeW = pager.AbsoluteSize.X
+      local beforeC = pager.CanvasPosition.X
+      sib.Visible = false
+      record("pagesiblinghide", beforeW, beforeC,
+        pager.AbsoluteSize.X, pager.CanvasPosition.X,
+        canvasSignals, sp2.AbsolutePosition.X)
+      sib.Visible = true
+      record("pagesiblingshow", pager.AbsoluteSize.X,
+        pager.CanvasPosition.X, canvasSignals)
       `,
       'uiflexitem',
     );
@@ -1498,6 +1529,8 @@ describe('T11 stub kosmetik + class baru', () => {
       ['pagereadonly', false, true],
       ['pagedestroy', true, 110, 1, 210],
       ['pagedetach', 50, null, true, 200, 100],
+      ['pagesiblinghide', 200, 210, 400, 410, 1, 0],
+      ['pagesiblingshow', 200, 210, 2],
     ]);
     // Bound traversal (P3 + Dot PR106 R1): counter
     // privat harness via dispatch, reset per run.

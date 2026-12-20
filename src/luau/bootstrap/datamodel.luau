@@ -3671,7 +3671,11 @@ local function setPropertyValue(record, key, value)
 	if pathApi.page ~= nil
 		and pathApi.page.syncSubtree ~= nil then
 		local geometryRoot = nil
-		if (key == "Size" or key == "AutomaticSize")
+		-- Sibling Visible (Dot PR109 P3): hide/show
+		-- sibling flex me-reflow lebar pager; offset
+		-- halaman aktif derive ulang + signal sekali.
+		if (key == "Size" or key == "AutomaticSize"
+				or key == "Visible")
 			and isAClass(record.className, "GuiObject") then
 			-- Root parent: sibling resize bisa mengubah
 			-- AutomaticSize/flex ancestor bersama.
