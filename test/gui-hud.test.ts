@@ -1284,6 +1284,152 @@ describe('T09 Luau GUI + DomHud E2E', () => {
     expect(ctx.telemetry()).toHaveLength(0);
   });
 
+  it('UIPageLayout UIPadding ancestor attach/detach derive offset saat read (fresh brief)', async () => {
+    const container = installFakeDom();
+    const ctx = await contexts();
+    await ctx.client.run(`
+      local pg = game:GetService("Players")
+        .LocalPlayer:WaitForChild("PlayerGui")
+      local gui = Instance.new("ScreenGui", pg)
+      gui.Name = "PadGui"
+      local label = Instance.new("TextLabel", gui)
+      label.Name = "PageState"
+      local ancestor = Instance.new("Frame", gui)
+      ancestor.Name = "Ancestor"
+      ancestor.Size = UDim2.new(0, 400, 0, 100)
+      local frame = Instance.new("ScrollingFrame", ancestor)
+      frame.Name = "Pager"
+      frame.Size = UDim2.new(0.5, 0, 0, 100)
+      frame.CanvasSize = UDim2.new(0, 0, 0, 0)
+      local layout = Instance.new("UIPageLayout", frame)
+      layout.Name = "PagerLayout"
+      layout.Padding = UDim.new(0, 10)
+      for i = 1, 3 do
+        local page = Instance.new("Frame", frame)
+        page.Name = "Page" .. i
+        page.LayoutOrder = i
+      end
+      layout:Next()
+    `, 'page-pad-setup');
+    const state = async (): Promise<string> => {
+      await ctx.client.run(`
+        local gui = game:GetService("Players")
+          .LocalPlayer.PlayerGui.PadGui
+        local frame = gui.Ancestor.Pager
+        gui.PageState.Text =
+          frame.PagerLayout.CurrentPage.Name
+          .. "|" .. frame.CanvasPosition.X
+          .. "|" .. frame.Page1.AbsolutePosition.X
+          .. "|" .. frame.Page2.AbsolutePosition.X
+      `, 'page-pad-read');
+      const snap = await ctx.client.guiSnapshot();
+      return String(findNode(snap.screen, 'PageState')!
+        .props.Text);
+    };
+    // Window 200 (0.5*400): offset Page2 210.
+    expect(await state()).toBe('Page2|210|-210|0');
+    // Attach UIPadding ke ancestor: konten ancestor
+    // 400-50-50=300, window pager 150, offset derive
+    // saat read 160 tanpa trigger geometri pager.
+    await ctx.client.run(`
+      local gui = game:GetService("Players")
+        .LocalPlayer.PlayerGui.PadGui
+      local pad = Instance.new("UIPadding")
+      pad.Name = "AncestorPad"
+      pad.PaddingLeft = UDim.new(0, 50)
+      pad.PaddingRight = UDim.new(0, 50)
+      pad.Parent = gui.Ancestor
+    `, 'page-pad-attach');
+    expect(await state()).toBe('Page2|160|-110|50');
+    // Detach: kembali window 200 / offset 210.
+    await ctx.client.run(
+      'game:GetService("Players").LocalPlayer.PlayerGui' +
+        '.PadGui.Ancestor.AncestorPad.Parent = nil',
+      'page-pad-detach');
+    expect(await state()).toBe('Page2|210|-210|0');
+    // Attach UIPadding ke pager sendiri: inner window
+    // 200-25-25=150, offset 160, halaman aktif di
+    // origin padding kiri 25.
+    await ctx.client.run(`
+      local gui = game:GetService("Players")
+        .LocalPlayer.PlayerGui.PadGui
+      local pad = Instance.new("UIPadding")
+      pad.Name = "PagerPad"
+      pad.PaddingLeft = UDim.new(0, 25)
+      pad.PaddingRight = UDim.new(0, 25)
+      pad.Parent = gui.Ancestor.Pager
+    `, 'page-pad-pager-attach');
+    expect(await state()).toBe('Page2|160|-135|25');
+    await ctx.client.run(
+      'game:GetService("Players").LocalPlayer.PlayerGui' +
+        '.PadGui.Ancestor.Pager.PagerPad:Destroy()',
+      'page-pad-pager-destroy');
+    expect(await state()).toBe('Page2|210|-210|0');
+    // DomHud pin: UIPadding ancestor hadir/absen,
+    // CanvasPosition authored basi 210 + seq sama,
+    // scroll efektif derive dari placement snapshot.
+    const pageChild = (id: string, order: number) =>
+      node(id, 'Frame', id, {
+        LayoutOrder: order, Visible: true,
+        Size: udim2(0, 50, 0, 50),
+        Position: udim2(0, 0, 0, 0),
+        BackgroundTransparency: 0, BorderSizePixel: 0,
+      });
+    const hud = makeHud(container);
+    const snapshot = (withPad: boolean) => ({
+      screen: [node('gui', 'ScreenGui', 'Hud',
+        { Enabled: true }, [
+          node('ancestor', 'Frame', 'Ancestor', {
+            Size: udim2(0, 400, 0, 100),
+            Position: udim2(0, 0, 0, 0),
+            Visible: true,
+            BackgroundTransparency: 1, BorderSizePixel: 0,
+          }, [
+            ...(withPad ? [node('apad', 'UIPadding',
+              'AncestorPad', {
+                PaddingLeft: udim(0, 50),
+                PaddingRight: udim(0, 50),
+                PaddingTop: udim(0, 0),
+                PaddingBottom: udim(0, 0),
+              })] : []),
+            node('scroll', 'ScrollingFrame', 'Scroll', {
+              Size: udim2(0.5, 0, 0, 100),
+              Position: udim2(0, 0, 0, 0),
+              Visible: true, ScrollingEnabled: true,
+              CanvasSize: udim2(0, 0, 0, 0),
+              CanvasPosition: vec2(210, 0),
+              CanvasAuthoredSeq: 1,
+              BackgroundTransparency: 1,
+              BorderSizePixel: 0,
+            }, [
+              node('playout', 'UIPageLayout', 'Page', {
+                FillDirection: enumV('Horizontal'),
+                SortOrder: enumV('LayoutOrder'),
+                Padding: udim(0, 10),
+                CurrentPage: { __ref: 'p2' },
+              }),
+              pageChild('p1', 1),
+              pageChild('p2', 2),
+              pageChild('p3', 3),
+            ]),
+          ]),
+        ])],
+      world: [],
+    });
+    hud.update(snapshot(false), { width: 1280, height: 720 });
+    const scrollEl = el(hud, 'scroll') as unknown as
+      FakeElement & { scrollLeft: number; scrollTop: number };
+    expect(el(hud, 'p2').style.left).toBe('210px');
+    expect(scrollEl.scrollLeft).toBe(210);
+    hud.update(snapshot(true), { width: 1280, height: 720 });
+    expect(el(hud, 'p2').style.left).toBe('160px');
+    expect(scrollEl.scrollLeft).toBe(160);
+    hud.update(snapshot(false), { width: 1280, height: 720 });
+    expect(el(hud, 'p2').style.left).toBe('210px');
+    expect(scrollEl.scrollLeft).toBe(210);
+    expect(ctx.telemetry()).toHaveLength(0);
+  });
+
   it('klik TextButton DOM sampai Luau: Down/Up/Click/Activated', async () => {
     const container = installFakeDom();
     const ctx = await contexts();

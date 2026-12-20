@@ -2949,6 +2949,35 @@ local function markDirty(record, key)
 end
 
 local function getPropertyValue(record, key)
+	-- CanvasPosition page-owned derive saat READ
+	-- (fresh brief PR108): ScrollingFrame ber-
+	-- UIPageLayout, offset halaman efektif selalu
+	-- diturunkan dari geometri terpasang saat ini,
+	-- invariant terhadap mutasi apa pun (UIPadding
+	-- attach/detach ancestor, reorder, resize) tanpa
+	-- mengejar enumerasi trigger sync. Nilai
+	-- tersimpan hanya cache sinyal/snapshot yang
+	-- diperbarui syncCanvas; kebenaran baca (script,
+	-- AbsolutePosition, guiSnapshot) tidak bergantung
+	-- padanya. Guard reentrancy per record: derive
+	-- membaca geometri ancestor yang bisa membaca
+	-- CanvasPosition ScrollingFrame ancestor lain,
+	-- bukan record ini sendiri.
+	if key == "CanvasPosition"
+		and record.className == "ScrollingFrame"
+		and pathApi.page ~= nil
+		and not record._derivingCanvas then
+		local pageLayoutNode = pathApi.page.layoutOf(record)
+		if pageLayoutNode ~= nil then
+			record._derivingCanvas = true
+			local ok, ox, oy = pcall(
+				pathApi.page.canvasOffset, pageLayoutNode)
+			record._derivingCanvas = nil
+			if ok then
+				return makeTyped("Vector2", { x = ox, y = oy })
+			end
+		end
+	end
 	-- Position <-> CFrame sinkron (T08): bundle bisa hanya membawa
 	-- salah satu; yang lain diturunkan, bukan default 0 yang salah.
 	if key == "Position" and schemaFor(record.className).CFrame ~= nil then
@@ -3236,7 +3265,21 @@ local function setPropertyValue(record, key, value)
 			record._canvasAuthoredAtAck = record._scrollSeq or 0
 		end
 	end
-	local old = getPropertyValue(record, key)
+	-- CanvasPosition page-owned: nilai lama untuk cek
+	-- same-value adalah cache tersimpan, bukan derive
+	-- saat read (derive sudah mencerminkan geometri/
+	-- halaman baru sebelum sync menulis, jadi cek
+	-- terhadapnya selalu "sama" dan sinyal/dirty/
+	-- replikasi tidak pernah fire).
+	local old
+	if record.className == "ScrollingFrame"
+		and key == "CanvasPosition"
+		and pathApi.page ~= nil
+		and pathApi.page.layoutOf(record) ~= nil then
+		old = record.properties[key]
+	else
+		old = getPropertyValue(record, key)
+	end
 	-- Alias BodyColors (Dot PR75 P2 loop2): nilai kanonis
 	-- pasangan dihitung sebelum cek same-value. Tulis alias
 	-- bernilai sama tetap penulis terakhir bila pasangannya
@@ -6041,8 +6084,12 @@ function pathApi.page.syncCanvas(layout)
 		innerW, innerH)
 	local x = pg.horizontal and pg.currentStart or 0
 	local y = pg.horizontal and 0 or pg.currentStart
+	-- Bandingkan cache tersimpan, bukan nilai derive
+	-- saat read (selalu sama dengan offset): sync
+	-- tetap menulis+fire sinyal tepat sekali saat
+	-- offset berubah lewat trigger yang dikenal.
 	local current = typedData[
-		getPropertyValue(parent, "CanvasPosition")]
+		parent.properties.CanvasPosition]
 	if current ~= nil
 		and math.abs(current.x - x) < 0.5
 		and math.abs(current.y - y) < 0.5 then
@@ -14960,7 +15007,17 @@ function replicationState.apply(json)
 			record.properties[key] = value
 			return
 		end
-		local old = getPropertyValue(record, key)
+		-- CanvasPosition page-owned: bandingkan cache
+		-- tersimpan, bukan derive saat read.
+		local old
+		if record.className == "ScrollingFrame"
+			and key == "CanvasPosition"
+			and pathApi.page ~= nil
+			and pathApi.page.layoutOf(record) ~= nil then
+			old = record.properties[key]
+		else
+			old = getPropertyValue(record, key)
+		end
 		local same = old == value
 			or (type(old) == "table" and type(value) == "table"
 				and typedKind[old] ~= nil
