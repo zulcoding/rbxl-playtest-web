@@ -3351,15 +3351,28 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(wrap.dataset.richParagraph).toBe('1');
     expect(wrap.children.map((c) => c.textContent))
       .toEqual(['A', 'B']);
-    // Direction paragraf di wrapper; el tetap LTR supaya
+    // Direction paragraf di wrapper; el dipin LTR eksplisit
+    // (P3 Dot PR113: '' mewarisi ancestor RTL, sumbu flex
+    // terbalik dan Left fisik jadi kanan) supaya
     // justifyContent fisik (Left = flex-start, bukan
     // kompensasi rtl), textAlign wrapper fisik.
     expect(wrap.style.direction).toBe('rtl');
     expect(wrap.style.unicodeBidi).toBe('');
     expect(wrap.style.textAlign).toBe('left');
-    expect(lbl.style.direction).toBe('');
+    expect(lbl.style.direction).toBe('ltr');
     expect(lbl.style.unicodeBidi).toBe('');
     expect(lbl.style.justifyContent).toBe('flex-start');
+    // Ancestor RTL (mis. halaman dir=rtl): pin eksplisit di
+    // el menahan warisan, Left tetap flex-start fisik.
+    (container as unknown as HTMLElement).style.direction
+      = 'rtl';
+    hud.update(snap('<b>A</b><i>B</i>', 'RightToLeft'),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').style.direction).toBe('ltr');
+    expect(el(hud, 'lbl').style.justifyContent)
+      .toBe('flex-start');
+    expect(el(hud, 'lbl').children[0]!.style.direction)
+      .toBe('rtl');
     // Right fisik = flex-end + textAlign right, urutan span
     // DOM tetap A,B.
     hud.update(snap('<b>A</b><i>B</i>', 'RightToLeft', 'Right'),
