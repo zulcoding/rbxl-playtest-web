@@ -3189,7 +3189,7 @@ local function setPropertyValue(record, key, value)
 			HorizontalScrollBarInset = true,
 			MinSize = true, MaxSize = true,
 			AspectRatio = true, DominantAxis = true,
-			MinTextSize = true, MaxTextSize = true,
+			MinTextSize = true, MaxTextSize = true, Scale = true,
 		}
 		if computedKeys[key] and record._computedOldValue ~= value
 			and (isGuiClass(record.className)
@@ -3250,6 +3250,17 @@ local function setPropertyValue(record, key, value)
 			end
 			for _, descendant in descendantsOf(record) do
 				fireComputed(descendant)
+			end
+			-- UIScale (Dot PR103 P2): TextBounds/Canvas/
+			-- Window/Content seluruh subtree parent ikut
+			-- berubah, bukan hanya sibling langsung.
+			if key == "Scale" and record.className == "UIScale"
+				and record.parent ~= nil
+				and isGuiClass(record.parent.className) then
+				fireComputed(record.parent)
+				for _, descendant in descendantsOf(record.parent) do
+					fireComputed(descendant)
+				end
 			end
 		end
 	end
@@ -3421,8 +3432,11 @@ local function setPropertyValue(record, key, value)
 		and record._insetRevisions[coupledKey] == coupledRevision then
 		firePropertyChanged(record, coupledKey, coupledValue)
 	end
-	if (key == "Size" or key == "Position" or key == "AnchorPoint")
-		and isGuiClass(record.className) then
+	if ((key == "Size" or key == "Position" or key == "AnchorPoint")
+		and isGuiClass(record.className))
+		or (key == "Scale" and record.className == "UIScale"
+			and record.parent ~= nil
+			and isGuiClass(record.parent.className)) then
 		-- AbsoluteSize/AbsolutePosition terhitung (T11): sinyalnya
 		-- ikut fire untuk record + descendant GUI.
 		local function fireAbsolute(node)
@@ -3431,8 +3445,11 @@ local function setPropertyValue(record, key, value)
 			local posSignal = node.propSignals.AbsolutePosition
 			if posSignal ~= nil then posSignal:Fire() end
 		end
-		fireAbsolute(record)
-		for _, descendant in descendantsOf(record) do
+		-- UIScale: yang berubah Absolute parent-nya + turunan.
+		local root = record.className == "UIScale"
+			and record.parent or record
+		fireAbsolute(root)
+		for _, descendant in descendantsOf(root) do
 			if isGuiClass(descendant.className) then
 				fireAbsolute(descendant)
 			end
@@ -3460,7 +3477,7 @@ local function setPropertyValue(record, key, value)
 			HorizontalScrollBarInset = true,
 			MinSize = true, MaxSize = true,
 			AspectRatio = true, DominantAxis = true,
-			MinTextSize = true, MaxTextSize = true,
+			MinTextSize = true, MaxTextSize = true, Scale = true,
 		}
 		if computedKeys[key] and record._computedOldValue ~= value
 			and (isGuiClass(record.className)
@@ -3521,6 +3538,17 @@ local function setPropertyValue(record, key, value)
 			end
 			for _, descendant in descendantsOf(record) do
 				fireComputed(descendant)
+			end
+			-- UIScale (Dot PR103 P2): TextBounds/Canvas/
+			-- Window/Content seluruh subtree parent ikut
+			-- berubah, bukan hanya sibling langsung.
+			if key == "Scale" and record.className == "UIScale"
+				and record.parent ~= nil
+				and isGuiClass(record.parent.className) then
+				fireComputed(record.parent)
+				for _, descendant in descendantsOf(record.parent) do
+					fireComputed(descendant)
+				end
 			end
 		end
 	end
@@ -3704,22 +3732,36 @@ setParent = function(record, newParent)
 		end
 	end
 	do
-		local notifiedComputed = {}
+		-- Satu dedupe per node+properti untuk SEMUA jalur
+		-- notifikasi setParent (Dot PR103 R2 P2): jalur generik
+		-- ancestor/sibling dan jalur subtree UIScale tumpang
+		-- tindih di properti turunan; dedupe terpisah mengirim
+		-- TextBounds/Canvas/Content dua kali ke node yang sama.
+		local notified = {}
+		local function fireOnce(node, names)
+			local seen = notified[node]
+			if seen == nil then
+				seen = {}
+				notified[node] = seen
+			end
+			for _, name in names do
+				if not seen[name] then
+					seen[name] = true
+					local signal = node.propSignals[name]
+					if signal ~= nil then signal:Fire() end
+				end
+			end
+		end
+		local computedNames = {
+			"AbsoluteContentSize", "AbsoluteCanvasSize",
+			"AbsoluteWindowSize", "TextBounds", "TextFits",
+		}
 		local function fireComputedAncestors(start)
 			local cursor = start
 			local guard = 0
 			while cursor ~= nil and guard < 64 do
 				guard += 1
-				if not notifiedComputed[cursor] then
-					notifiedComputed[cursor] = true
-					for _, name in {
-						"AbsoluteContentSize", "AbsoluteCanvasSize",
-						"AbsoluteWindowSize", "TextBounds", "TextFits",
-					} do
-						local signal = cursor.propSignals[name]
-						if signal ~= nil then signal:Fire() end
-					end
-				end
+				fireOnce(cursor, computedNames)
 				cursor = cursor.parent
 			end
 		end
@@ -3735,6 +3777,31 @@ setParent = function(record, newParent)
 			for _, sibling in oldParent.children do
 				fireComputedAncestors(sibling)
 			end
+		end
+		-- UIScale attach/detach/reparent (Dot PR103 P2):
+		-- AbsoluteSize/Position + turunan subtree lama DAN baru
+		-- berubah; sinyal keduanya wajib fire (asimetris:
+		-- subtree lama kehilangan skala, baru mendapatkannya).
+		-- fireOnce yang sama menjamin tepat satu event turunan
+		-- walau node sudah kena jalur generik di atas.
+		if record.className == "UIScale"
+			and getPropertyValue(record, "Scale") ~= 1 then
+			local scaleNames = {
+				"AbsoluteSize", "AbsolutePosition",
+				"AbsoluteContentSize", "AbsoluteCanvasSize",
+				"AbsoluteWindowSize", "TextBounds", "TextFits",
+			}
+			local function fireScaleSubtree(root)
+				if root == nil or not isGuiClass(root.className) then
+					return
+				end
+				fireOnce(root, scaleNames)
+				for _, descendant in descendantsOf(root) do
+					fireOnce(descendant, scaleNames)
+				end
+			end
+			fireScaleSubtree(oldParent)
+			fireScaleSubtree(newParent)
 		end
 	end
 	-- Ancestry berubah: part keturunan ikut dirty supaya host
@@ -3806,9 +3873,18 @@ end
 local animationApi = {}
 local cancelTweensFor = function() end -- diisi blok Tween T08
 destroyRecord = function(record, replicaRemoved)
-	if record.destroyed then
+	-- Idempotent + reentrant (Dot PR103 R4 P2): Destroy
+	-- lagi saat destroy in-flight (callback ChildRemoved/
+	-- notify turunan) adalah no-op — satu destroy saja,
+	-- liveCount berkurang tepat sekali, notify tidak
+	-- berulang. Kaskade luar yang menyelesaikan.
+	if record.destroyed or record._destroying then
 		return
 	end
+	-- Tandai sedang hancur sebelum kaskade anak: Destroy
+	-- UIScale di dalam subtree yang ikut hancur tidak boleh
+	-- menotifikasi node yang sedang mati (Dot PR103 R3 P2).
+	record._destroying = true
 	-- Budget scan subtree revisi rute dibagi satu
 	-- kaskade Destroy (termasuk Destroy bersarang dari
 	-- callback): habis = relevan untuk semua entry,
@@ -3866,6 +3942,56 @@ destroyRecord = function(record, replicaRemoved)
 			end
 		end
 		fireSignal(parent, "ChildRemoved", record.proxy)
+		-- Destroy UIScale (Dot PR103 R3 P2): sama seperti
+		-- detach/scale-change, subtree parent yang MASIH HIDUP
+		-- wajib ternotifikasi tepat sekali (Absolute+turunan,
+		-- nilai sudah tanpa skala karena record terlepas).
+		-- Parent ikut hancur (_destroying/destroyed) = diam,
+		-- callback tidak jalan di subtree yang sedang mati.
+		if record.className == "UIScale"
+			and getPropertyValue(record, "Scale") ~= 1
+			and not parent._destroying
+			and not parent.destroyed
+			and isGuiClass(parent.className) then
+			local notified = {}
+			local function fireOnce(node, names)
+				if node._destroying or node.destroyed then
+					return
+				end
+				local seen = notified[node]
+				if seen == nil then
+					seen = {}
+					notified[node] = seen
+				end
+				for _, name in names do
+					if not seen[name] then
+						seen[name] = true
+						local signal = node.propSignals[name]
+						if signal ~= nil then signal:Fire() end
+					end
+				end
+			end
+			local scaleNames = {
+				"AbsoluteSize", "AbsolutePosition",
+				"AbsoluteContentSize", "AbsoluteCanvasSize",
+				"AbsoluteWindowSize", "TextBounds", "TextFits",
+			}
+			fireOnce(parent, scaleNames)
+			for _, descendant in descendantsOf(parent) do
+				fireOnce(descendant, scaleNames)
+			end
+			local computedNames = {
+				"AbsoluteContentSize", "AbsoluteCanvasSize",
+				"AbsoluteWindowSize", "TextBounds", "TextFits",
+			}
+			local cursor = parent.parent
+			local guard = 0
+			while cursor ~= nil and guard < 64 do
+				guard += 1
+				fireOnce(cursor, computedNames)
+				cursor = cursor.parent
+			end
+		end
 	end
 	-- ObjectValue yang menunjuk ke sini menjadi nil + Changed(nil).
 	-- Ref generik lain (Part0 dll) tetap menunjuk record destroyed.
@@ -4624,6 +4750,28 @@ function guiLayout.childOfClass(record, className)
 	end
 	return nil
 end
+-- UIScale (slice36): mengalikan AbsoluteSize parent + semua
+-- anak (semantik Roblox); layout internal tetap authored
+-- (cermin DomHud: transform scale visual di atas kotak
+-- authored), Absolute* = authored x skala kumulatif.
+function guiLayout.ownScale(record)
+	local scale = guiLayout.childOfClass(record, "UIScale")
+	if scale == nil then return 1 end
+	return guiLayout.num(scale, "Scale", 1)
+end
+function guiLayout.cumulativeScale(record)
+	local total = 1
+	local cursor = record
+	local guard = 0
+	while cursor ~= nil and guard < 64 do
+		guard += 1
+		if isAClass(cursor.className, "GuiObject") then
+			total *= guiLayout.ownScale(cursor)
+		end
+		cursor = cursor.parent
+	end
+	return total
+end
 function guiLayout.objects(record)
 	-- Hanya GuiObject yang ikut layout (ADR-0054): anak
 	-- Sound/WorldModel/Camera/dll bukan kotak GUI 100x100.
@@ -4830,7 +4978,7 @@ end
 -- Ukuran konten parent (padding + kanvas ScrollingFrame) +
 -- padding, cermin awal DomHud.layoutChildren.
 function guiLayout.parentContent(parent)
-	local parentW, parentH = guiAbsolute.size(parent)
+	local parentW, parentH = guiAbsolute.authoredSize(parent)
 	local padding = guiLayout.childOfClass(parent, "UIPadding")
 	local pad = { top = 0, bottom = 0, left = 0, right = 0 }
 	if padding ~= nil then
@@ -5101,7 +5249,7 @@ function guiLayout.box(record)
 	return pad.left + pxs * contentW + pxo - ax * w,
 		pad.top + pys * contentH + pyo - ay * h, w, h
 end
-guiAbsolute.size = function(record)
+guiAbsolute.authoredSize = function(record)
 	if record.className == "ScreenGui" then
 		return GUI_VIEWPORT.x, GUI_VIEWPORT.y
 	end
@@ -5119,22 +5267,38 @@ guiAbsolute.size = function(record)
 	local _, _, w, h = guiLayout.box(record)
 	return w, h
 end
+guiAbsolute.size = function(record)
+	local w, h = guiAbsolute.authoredSize(record)
+	if not isAClass(record.className, "GuiObject") then
+		return w, h
+	end
+	local scale = guiLayout.cumulativeScale(record)
+	return w * scale, h * scale
+end
 guiAbsolute.position = function(record)
 	if record.className == "ScreenGui" then
 		return 0, 0
 	end
-	local left, top = guiLayout.box(record)
+	local left, top, w, h = guiLayout.box(record)
+	-- Skala sendiri berporos AnchorPoint (cermin transform
+	-- origin DomHud): titik anchor tetap, kotak membesar.
+	local own = guiLayout.ownScale(record)
+	local ax, ay = guiLayout.vec2(record, "AnchorPoint")
+	left += ax * w * (1 - own)
+	top += ay * h * (1 - own)
 	local parent = record.parent
 	if not isGuiContainer(parent) then
 		return left, top
 	end
 	local px, py = guiAbsolute.position(parent)
+	local parentScale = guiLayout.cumulativeScale(parent)
 	-- ScrollingFrame: DOM scroll CanvasPosition menggeser visual.
 	if parent.className == "ScrollingFrame" then
 		local cx, cy = guiLayout.vec2(parent, "CanvasPosition")
-		return px + left - cx, py + top - cy
+		return px + parentScale * (left - cx),
+			py + parentScale * (top - cy)
 	end
-	return px + left, py + top
+	return px + parentScale * left, py + parentScale * top
 end
 -- Properti terhitung GUI advanced (ADR-0054), read-only.
 guiAbsolute.computed = function(record, key)
@@ -5146,23 +5310,26 @@ guiAbsolute.computed = function(record, key)
 			or not isAClass(parent.className, "GuiObject") then
 			return makeTyped("Vector2", { x = 0, y = 0 })
 		end
-		local pw, ph = guiAbsolute.size(parent)
+		local pw, ph = guiAbsolute.authoredSize(parent)
 		local cw, ch = guiLayout.contentSize(parent, pw, ph)
 		-- AbsoluteContentSize = extent layout saja, tanpa
 		-- UIPadding (padding ikut AutomaticSize/AbsoluteCanvas).
 		local padL, padR, padT, padB =
 			guiLayout.paddingOf(parent, pw, ph)
+		local scale = guiLayout.cumulativeScale(parent)
 		return makeTyped("Vector2", {
-			x = math.max(0, cw - padL - padR),
-			y = math.max(0, ch - padT - padB) })
+			x = math.max(0, cw - padL - padR) * scale,
+			y = math.max(0, ch - padT - padB) * scale })
 	elseif key == "AbsoluteCanvasSize"
 		and record.className == "ScrollingFrame" then
-		local pw, ph = guiAbsolute.size(record)
+		local pw, ph = guiAbsolute.authoredSize(record)
 		local cw, ch = guiLayout.canvasSize(record, pw, ph)
-		return makeTyped("Vector2", { x = cw, y = ch })
+		local scale = guiLayout.cumulativeScale(record)
+		return makeTyped("Vector2",
+			{ x = cw * scale, y = ch * scale })
 	elseif key == "AbsoluteWindowSize"
 		and record.className == "ScrollingFrame" then
-		local pw, ph = guiAbsolute.size(record)
+		local pw, ph = guiAbsolute.authoredSize(record)
 		local cw, ch = guiLayout.canvasSize(record, pw, ph)
 		local dir = guiLayout.enum(
 			record, "ScrollingDirection", "XY")
@@ -5186,14 +5353,16 @@ guiAbsolute.computed = function(record, key)
 			and (dir == "X" or dir == "XY") then
 			h = math.max(0, h - thick)
 		end
-		return makeTyped("Vector2", { x = w, y = h })
+		local scale = guiLayout.cumulativeScale(record)
+		return makeTyped("Vector2",
+			{ x = w * scale, y = h * scale })
 	elseif (key == "TextBounds" or key == "TextFits")
 		and (record.className == "TextLabel"
 			or record.className == "TextButton"
 			or record.className == "TextBox") then
 		-- Estimasi teks yang sama dengan AutomaticSize/DomHud
 		-- (bukan shaping font asli; dicatat ADR-0054).
-		local pw, ph = guiAbsolute.size(record)
+		local pw, ph = guiAbsolute.authoredSize(record)
 		-- TextBounds dari teks saja, bukan extent anak.
 		local text = getPropertyValue(record, "Text") or ""
 		local fontSize = guiLayout.num(record, "TextSize", 8)
@@ -5207,7 +5376,9 @@ guiAbsolute.computed = function(record, key)
 		local bh = math.ceil(lines * fontSize
 			* guiLayout.num(record, "LineHeight", 1) * 1.2)
 		if key == "TextBounds" then
-			return makeTyped("Vector2", { x = bw, y = bh })
+			local scale = guiLayout.cumulativeScale(record)
+			return makeTyped("Vector2",
+				{ x = bw * scale, y = bh * scale })
 		end
 		return bw <= pw and bh <= ph
 	end

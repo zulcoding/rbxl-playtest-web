@@ -1931,6 +1931,14 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       { text: 'a', color: '#ff0000' },
       { text: 'b' },
     ]);
+    // P3 Dot PR102: urutan terbalik (color sebelum face
+    // slash-quote) — a merah, b polos.
+    expect(parseRichText(
+      '<font color="#ff0000" face="x/">a</font>b',
+    )).toEqual([
+      { text: 'a', color: '#ff0000' },
+      { text: 'b' },
+    ]);
   });
 
   it('RichText entitas numerik desimal/hex (slice35)', () => {

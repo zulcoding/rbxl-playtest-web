@@ -663,6 +663,249 @@ describe('T11 stub kosmetik + class baru', () => {
     expect(ctx.telemetry()).toEqual([]);
   });
 
+  it('UIScale mengalikan AbsoluteSize/Position parent+anak (slice36)', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local player = game:GetService("Players").LocalPlayer
+      local gui = Instance.new("ScreenGui", player:WaitForChild("PlayerGui"))
+      local frame = Instance.new("Frame", gui)
+      frame.Size = UDim2.new(0, 200, 0, 100)
+      frame.Position = UDim2.new(0, 100, 0, 50)
+      frame.AnchorPoint = Vector2.new(0.5, 0.5)
+      local scale = Instance.new("UIScale", frame)
+      scale.Scale = 2
+      local label = Instance.new("TextLabel", frame)
+      label.Size = UDim2.new(0, 50, 0, 20)
+      label.Position = UDim2.new(0, 10, 0, 10)
+      label.Text = "abcd"
+      label.TextSize = 10
+      record("frame", frame.AbsoluteSize.X, frame.AbsoluteSize.Y,
+        frame.AbsolutePosition.X, frame.AbsolutePosition.Y)
+      record("label", label.AbsoluteSize.X, label.AbsoluteSize.Y,
+        label.AbsolutePosition.X, label.AbsolutePosition.Y,
+        label.TextBounds.X, label.TextBounds.Y)
+      local inner = Instance.new("UIScale", label)
+      inner.Scale = 0.5
+      record("nested", label.AbsoluteSize.X, label.AbsoluteSize.Y)
+      frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        record("frame-resized", frame.AbsoluteSize.X)
+      end)
+      scale.Scale = 3
+      record("after", frame.AbsoluteSize.X, label.AbsoluteSize.X)
+      `,
+      'uiscale-absolute',
+    );
+    expect(records).toEqual([
+      ['frame', 400, 200, -100, -50],
+      ['label', 100, 40, -80, -30, 48, 24],
+      ['nested', 50, 20],
+      ['frame-resized', 600],
+      ['after', 600, 75],
+    ]);
+    expect(ctx.telemetry()).toEqual([]);
+  });
+
+  it('UIScale notifikasi turunan subtree + attach/detach/reparent (Dot PR103)', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local gui = Instance.new("ScreenGui",
+        game:GetService("Players").LocalPlayer.PlayerGui)
+      local frameA = Instance.new("Frame", gui)
+      frameA.Size = UDim2.new(0, 200, 0, 100)
+      local label = Instance.new("TextLabel", frameA)
+      label.Size = UDim2.new(0, 50, 0, 20)
+      label.Text = "abcd"
+      label.TextSize = 10
+      local inner = Instance.new("Frame", frameA)
+      inner.Size = UDim2.new(0, 90, 0, 60)
+      local deep = Instance.new("TextLabel", inner)
+      deep.Size = UDim2.new(0, 50, 0, 20)
+      deep.Text = "abcd"
+      deep.TextSize = 10
+      local scroll = Instance.new("ScrollingFrame", frameA)
+      scroll.Size = UDim2.new(0, 100, 0, 50)
+      scroll.CanvasSize = UDim2.new(0, 300, 0, 200)
+      scroll.ScrollBarThickness = 0
+      local list = Instance.new("UIListLayout", scroll)
+      local item = Instance.new("Frame", scroll)
+      item.Size = UDim2.new(0, 40, 0, 30)
+      local scale = Instance.new("UIScale", frameA)
+      scale.Scale = 2
+      local n = {}
+      local function watch(obj, prop, name)
+        n[name] = 0
+        obj:GetPropertyChangedSignal(prop):Connect(function()
+          n[name] += 1
+        end)
+      end
+      watch(label, "TextBounds", "labelBounds")
+      watch(deep, "TextBounds", "deepBounds")
+      watch(list, "AbsoluteContentSize", "content")
+      watch(scroll, "AbsoluteCanvasSize", "canvas")
+      watch(scroll, "AbsoluteWindowSize", "window")
+      scale.Scale = 3
+      record("derived", n.labelBounds, n.deepBounds, n.content,
+        n.canvas, n.window, label.TextBounds.X, deep.TextBounds.Y,
+        list.AbsoluteContentSize.X, list.AbsoluteContentSize.Y,
+        scroll.AbsoluteCanvasSize.X, scroll.AbsoluteCanvasSize.Y,
+        scroll.AbsoluteWindowSize.X, scroll.AbsoluteWindowSize.Y)
+      -- Reparent asimetris: A 200x100 kehilangan skala 3,
+      -- B 80x40 mendapatkannya; kedua subtree ternotifikasi.
+      local frameB = Instance.new("Frame", gui)
+      frameB.Size = UDim2.new(0, 80, 0, 40)
+      frameB.Position = UDim2.new(0, 500, 0, 300)
+      local labelB = Instance.new("TextLabel", frameB)
+      labelB.Size = UDim2.new(0, 10, 0, 10)
+      watch(frameA, "AbsoluteSize", "aSize")
+      watch(label, "AbsoluteSize", "labelSize")
+      watch(frameB, "AbsoluteSize", "bSize")
+      watch(labelB, "AbsoluteSize", "labelBSize")
+      watch(frameB, "AbsolutePosition", "bPos")
+      watch(labelB, "AbsolutePosition", "labelBPos")
+      labelB.Text = "abcd"
+      labelB.TextSize = 10
+      watch(labelB, "TextBounds", "labelBBounds")
+      scale.Parent = frameB
+      record("reparent", n.aSize, n.labelSize, n.bSize,
+        n.labelBSize, n.bPos, n.labelBPos,
+        frameA.AbsoluteSize.X, label.AbsoluteSize.X,
+        frameB.AbsoluteSize.X, labelB.AbsoluteSize.X)
+      -- Tepat satu event turunan per node+properti (Dot R2 P2):
+      -- jalur generik sibling + jalur subtree UIScale tidak
+      -- boleh mengirim TextBounds/Canvas/Content dua kali.
+      record("reparentDerived", n.labelBounds, n.deepBounds,
+        n.content, n.canvas, n.window, n.labelBBounds,
+        label.TextBounds.X, labelB.TextBounds.X)
+      scale.Parent = nil
+      record("detach", n.aSize, n.bSize, n.labelBSize,
+        frameB.AbsoluteSize.X, labelB.AbsoluteSize.X)
+      record("detachDerived", n.labelBounds, n.content,
+        n.canvas, n.labelBBounds, labelB.TextBounds.X)
+      scale.Parent = frameA
+      record("attach", n.aSize, n.labelSize, n.bSize,
+        frameA.AbsoluteSize.X, label.AbsoluteSize.X,
+        frameB.AbsoluteSize.X)
+      record("attachDerived", n.labelBounds, n.deepBounds,
+        n.content, n.canvas, n.window, n.labelBBounds,
+        label.TextBounds.X)
+      -- Destroy UIScale (Dot R3 P2): parent+child hidup
+      -- ternotifikasi tepat sekali, nilai tanpa skala.
+      scale:Destroy()
+      record("destroyScale", n.aSize, n.labelSize,
+        n.labelBounds, n.deepBounds, n.content, n.canvas,
+        n.window, frameA.AbsoluteSize.X, label.AbsoluteSize.X,
+        label.TextBounds.X)
+      -- Subtree ikut hancur: callback tidak jalan sama sekali.
+      local frameC = Instance.new("Frame", gui)
+      frameC.Size = UDim2.new(0, 100, 0, 50)
+      local labelC = Instance.new("TextLabel", frameC)
+      labelC.Size = UDim2.new(0, 50, 0, 20)
+      labelC.Text = "abcd"
+      labelC.TextSize = 10
+      local scaleC = Instance.new("UIScale", frameC)
+      scaleC.Scale = 2
+      watch(frameC, "AbsoluteSize", "cSize")
+      watch(labelC, "AbsoluteSize", "labelCSize")
+      watch(labelC, "TextBounds", "labelCBounds")
+      frameC:Destroy()
+      record("destroySubtree", n.cSize, n.labelCSize,
+        n.labelCBounds)
+      `,
+      'uiscale-notify',
+    );
+    expect(records).toEqual([
+      ['derived', 1, 1, 1, 1, 1, 72, 36, 120, 90, 900, 600, 300, 150],
+      ['reparent', 1, 1, 1, 1, 1, 1, 200, 50, 240, 30],
+      ['reparentDerived', 2, 2, 2, 2, 2, 1, 24, 72],
+      ['detach', 1, 2, 2, 80, 10],
+      ['detachDerived', 2, 2, 2, 2, 24],
+      ['attach', 2, 2, 2, 600, 150, 80],
+      ['attachDerived', 3, 3, 3, 3, 3, 2, 72],
+      ['destroyScale', 3, 3, 4, 4, 4, 4, 4, 200, 50, 24],
+      ['destroySubtree', 0, 0, 0],
+    ]);
+    expect(ctx.telemetry()).toEqual([]);
+  });
+
+  it('Destroy reentrant idempotent: satu destroy, liveCount benar, notify sekali (Dot PR103 R4)', async () => {
+    const { ctx, records } = await makeContext('client');
+    const baseline = (await ctx.snapshot()).liveInstances;
+    await ctx.run(
+      `
+      local gui = Instance.new("ScreenGui",
+        game:GetService("Players").LocalPlayer.PlayerGui)
+      local frame = Instance.new("Frame", gui)
+      frame.Size = UDim2.new(0, 200, 0, 100)
+      local label = Instance.new("TextLabel", frame)
+      label.Size = UDim2.new(0, 50, 0, 20)
+      label.Text = "abcd"
+      label.TextSize = 10
+      local scale = Instance.new("UIScale", frame)
+      scale.Scale = 2
+      local n = { childRemoved = 0, aSize = 0, labelSize = 0,
+        labelBounds = 0 }
+      -- Callback di tengah destroy (ChildRemoved + notify
+      -- turunan) memanggil Destroy lagi pada record yang
+      -- sama: harus no-op, bukan destroy kedua.
+      frame.ChildRemoved:Connect(function(child)
+        if child == scale then
+          n.childRemoved += 1
+          scale:Destroy()
+        end
+      end)
+      frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        n.aSize += 1
+        scale:Destroy()
+      end)
+      label:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        n.labelSize += 1
+      end)
+      label:GetPropertyChangedSignal("TextBounds"):Connect(function()
+        n.labelBounds += 1
+      end)
+      scale:Destroy()
+      scale:Destroy()
+      record("reentrantScale", n.childRemoved, n.aSize,
+        n.labelSize, n.labelBounds, frame.AbsoluteSize.X,
+        label.TextBounds.X, #frame:GetChildren())
+      -- Parent reentrant: ChildRemoved child memanggil
+      -- Destroy parent yang sedang in-flight; kaskade luar
+      -- yang menyelesaikan, tepat satu ChildRemoved di gui.
+      local frameP = Instance.new("Frame", gui)
+      local labelP = Instance.new("TextLabel", frameP)
+      local m = { guiRemoved = 0, childRemoved = 0 }
+      gui.ChildRemoved:Connect(function(child)
+        if child == frameP then m.guiRemoved += 1 end
+      end)
+      frameP.ChildRemoved:Connect(function(child)
+        if child == labelP then
+          m.childRemoved += 1
+          frameP:Destroy()
+          labelP:Destroy()
+        end
+      end)
+      frameP:Destroy()
+      frameP:Destroy()
+      record("reentrantParent", m.guiRemoved, m.childRemoved,
+        #gui:GetChildren())
+      frame:Destroy()
+      gui:Destroy()
+      `,
+      'destroy-reentrant',
+    );
+    expect(records).toEqual([
+      ['reentrantScale', 1, 1, 1, 1, 200, 24, 1],
+      ['reentrantParent', 1, 1, 1],
+    ]);
+    // Semua yang dibuat di tes ini sudah hancur: liveCount
+    // kembali persis baseline (destroy ganda tidak boleh
+    // mengurangi liveCount dua kali).
+    expect((await ctx.snapshot()).liveInstances).toBe(baseline);
+    expect(ctx.telemetry()).toEqual([]);
+  });
+
   it('stdlib Luau: os.clock/math/string/table tersedia untuk script Desa', async () => {
     const { ctx, records } = await makeContext();
     await ctx.run(
