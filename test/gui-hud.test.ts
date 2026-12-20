@@ -1412,6 +1412,129 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(matrices()).toHaveLength(0);
   });
 
+  it('P3 PR93: assetUrl lokal ter-resolve tint/hover/pressed/reset putih', () => {
+    const container = installFakeDom();
+    const urls: Record<string, string> = {
+      'rbxassetid://1': 'local/base.png',
+      'rbxassetid://2': 'local/hover.png',
+      'rbxassetid://3': 'local/pressed.png',
+    };
+    const hud = makeHud(container, () => {}, (image) => urls[image] ?? null);
+    const snap = (tint: GuiNode['props'][string]): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('img', 'ImageButton', 'Img', {
+          Size: udim2(0, 80, 0, 80), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+          Image: 'rbxassetid://1', HoverImage: 'rbxassetid://2',
+          PressedImage: 'rbxassetid://3', ImageColor3: tint,
+          AutoButtonColor: true,
+        }),
+      ])],
+      world: [],
+    });
+    hud.update(snap(color(1, 0.5, 0)), { width: 800, height: 600 });
+    // Aset lokal nyata, bukan placeholder deterministik.
+    expect(el(hud, 'img').style.backgroundImage)
+      .toBe('url("local/base.png")');
+    expect(el(hud, 'img').dataset.placeholder).toBe('');
+    expect(el(hud, 'img').children
+      .some((c) => c.dataset.placeholderLabel)).toBe(false);
+    expect(el(hud, 'img').style.filter)
+      .toMatch(/^url\(#rbxl-image-tint-\d+-1-img\)$/);
+    // Hover: aset hover ter-resolve + brightness sesudah tint.
+    el(hud, 'img').dispatch('pointerenter');
+    expect(el(hud, 'img').style.backgroundImage)
+      .toBe('url("local/hover.png")');
+    expect(el(hud, 'img').style.filter)
+      .toMatch(/brightness\(0\.880\)$/);
+    // Pressed menang atas hover, brightness lebih gelap.
+    el(hud, 'img').dispatch('pointerdown');
+    expect(el(hud, 'img').style.backgroundImage)
+      .toBe('url("local/pressed.png")');
+    expect(el(hud, 'img').style.filter)
+      .toMatch(/brightness\(0\.720\)$/);
+    el(hud, 'img').dispatch('pointerup');
+    expect(el(hud, 'img').style.backgroundImage)
+      .toBe('url("local/hover.png")');
+    el(hud, 'img').dispatch('pointerleave');
+    expect(el(hud, 'img').style.backgroundImage)
+      .toBe('url("local/base.png")');
+    // Reset putih: filter bersih, aset lokal tetap tampil.
+    hud.update(snap(color(1, 1, 1)), { width: 800, height: 600 });
+    expect(el(hud, 'img').style.filter).toBe('');
+    expect(el(hud, 'img').style.backgroundImage)
+      .toBe('url("local/base.png")');
+    expect(el(hud, 'img').dataset.placeholder).toBe('');
+  });
+
+  it('MaxVisibleGraphemes typewriter plain+rich+emoji (slice27)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const snap = (
+      max: number, rich = false,
+    ): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('lbl', 'TextLabel', 'Lbl', {
+          Size: udim2(0, 200, 0, 40), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+          Text: rich ? 'ab<b>cd</b>ef' : 'a👨‍👩‍👧b🇮🇩c',
+          RichText: rich, MaxVisibleGraphemes: max,
+          TextSize: 16,
+        }),
+      ])],
+      world: [],
+    });
+    // Grapheme utuh: emoji ZWJ + bendera tidak terpotong tengah.
+    hud.update(snap(2), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent).toBe('a👨‍👩‍👧');
+    hud.update(snap(4), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent).toBe('a👨‍👩‍👧b🇮🇩');
+    hud.update(snap(0), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent).toBe('');
+    // -1 = semua (default Roblox), nilai naik lagi memulihkan.
+    hud.update(snap(-1), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent).toBe('a👨‍👩‍👧b🇮🇩c');
+    // RichText: potong kumulatif antar-span, tag tidak bocor.
+    hud.update(snap(3, true), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['ab', 'c']);
+    hud.update(snap(-1, true), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['ab', 'cd', 'ef']);
+  });
+
+  it('MaxVisibleGraphemes rich: grapheme melintasi markup utuh', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const snap = (text: string, max: number): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('lbl', 'TextLabel', 'Lbl', {
+          Size: udim2(0, 200, 0, 40), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+          Text: text, RichText: true, MaxVisibleGraphemes: max,
+          TextSize: 16,
+        }),
+      ])],
+      world: [],
+    });
+    const kids = () => el(hud, 'lbl').children
+      .map((c) => c.textContent);
+    // e + combining acute di span bold = 1 grapheme gabungan;
+    // max 1 harus menampilkan kedua potongannya, bukan 'e' saja.
+    hud.update(snap('e<b>\u0301x</b>', 1), { width: 800, height: 600 });
+    expect(kids()).toEqual(['e', '\u0301']);
+    // Emoji ZWJ melintasi markup: 👨 + ZWJ👩 = 1 grapheme.
+    hud.update(snap('👨<b>\u200d👩z</b>', 1),
+      { width: 800, height: 600 });
+    expect(kids()).toEqual(['👨', '\u200d👩']);
+    // Bendera: pasangan regional-indicator terbelah markup.
+    hud.update(snap('🇮<b>🇩z</b>', 1), { width: 800, height: 600 });
+    expect(kids()).toEqual(['🇮', '🇩']);
+    // Grapheme lintas di tengah: a + é(lintas) = 2, x terpotong.
+    hud.update(snap('ae<b>\u0301x</b>', 2), { width: 800, height: 600 });
+    expect(kids()).toEqual(['ae', '\u0301']);
+  });
+
   it('UIGradient Enabled=false dan tanpa gradient: backgroundImage bersih', () => {
     const container = installFakeDom();
     const hud = makeHud(container);

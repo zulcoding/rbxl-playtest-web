@@ -7,6 +7,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- MaxVisibleGraphemes typewriter (slice27) + fixture
+  P3 Dot PR93: `MaxVisibleGraphemes` TextLabel/
+  TextButton kini memotong tampilan ke N grapheme
+  utuh (Intl.Segmenter; emoji ZWJ/bendera tidak
+  terpotong tengah), plain + RichText kumulatif
+  antar-span, 0 kosong, -1 semua; TextBox editor
+  tidak dipotong, TextScaled tetap ukur teks penuh.
+  Fixture assetUrl lokal ter-resolve: base/hover/
+  pressed swap + tint + reset putih terbukti.
+  Fix P2 Dot PR94: RichText disegmentasi sekali atas
+  teks terlihat gabungan lalu boundary UTF-16
+  dipetakan ke span, jadi grapheme melintasi markup
+  (combining accent/ZWJ/bendera) utuh.
+
 - ImageColor3 tint eksak (slice26) + tes P3 Dot PR92:
   `ImageColor3` ImageLabel/ImageButton kini multiply
   kanal RGB via SVG feColorMatrix sRGB yang sama

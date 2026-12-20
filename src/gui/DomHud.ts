@@ -260,6 +260,78 @@ export function placeholderHue(seed: string): number {
   return hash % 360;
 }
 
+/** Potong teks ke maks N grapheme utuh (slice27
+ * MaxVisibleGraphemes): emoji ZWJ/bendera/diakritik gabungan
+ * tidak terpotong tengah. max < 0 = semua (default Roblox -1). */
+function graphemeSegments(
+  text: string,
+): Array<{ segment: string; index: number }> {
+  const Segmenter = (Intl as unknown as {
+    Segmenter?: new (
+      locales?: string, options?: { granularity: string },
+    ) => {
+      segment: (s: string) => Iterable<{
+        segment: string; index: number;
+      }>;
+    };
+  }).Segmenter;
+  if (Segmenter) {
+    return [...new Segmenter(undefined, { granularity: 'grapheme' })
+      .segment(text)]
+      .map((part) => ({ segment: part.segment, index: part.index }));
+  }
+  let index = 0;
+  return [...text].map((segment) => {
+    const part = { segment, index };
+    index += segment.length;
+    return part;
+  });
+}
+
+function graphemeParts(text: string): string[] {
+  return graphemeSegments(text).map((part) => part.segment);
+}
+
+export function graphemeCount(text: string): number {
+  return graphemeParts(text).length;
+}
+
+export function truncateGraphemes(text: string, max: number): string {
+  if (!Number.isFinite(max) || max < 0) return text;
+  const limit = Math.floor(max);
+  if (limit === 0) return '';
+  const parts = graphemeParts(text);
+  return parts.length <= limit ? text : parts.slice(0, limit).join('');
+}
+
+/** Potong span RichText ke maks N grapheme teks terlihat gabungan.
+ * Segmentasi sekali atas teks gabungan, lalu boundary UTF-16
+ * dipetakan balik ke span: grapheme yang melintasi markup
+ * (e + combining accent, emoji ZWJ, pasangan regional-indicator)
+ * utuh di kedua span, bukan terpotong per-span. */
+export function truncateRichTextSpans(
+  spans: RichTextSpan[], max: number,
+): RichTextSpan[] {
+  if (!Number.isFinite(max) || max < 0) return spans;
+  const limit = Math.floor(max);
+  if (limit === 0) return [];
+  const combined = spans.map((span) => span.text).join('');
+  const parts = graphemeSegments(combined);
+  if (parts.length <= limit) return spans;
+  const cutoff = parts[limit]!.index;
+  const visible: RichTextSpan[] = [];
+  let start = 0;
+  for (const span of spans) {
+    const end = start + span.text.length;
+    if (start < cutoff) {
+      const text = span.text.slice(0, Math.min(end, cutoff) - start);
+      if (text.length > 0) visible.push({ ...span, text });
+    }
+    start = end;
+  }
+  return visible;
+}
+
 export interface ProjectedPoint {
   x: number;
   y: number;
@@ -2709,10 +2781,17 @@ export class DomHud {
         }
       } else if (richText) {
         const spans = parseRichText(text);
-        if (el.dataset.richText !== text) {
-          el.dataset.richText = text;
+        // MaxVisibleGraphemes (slice27): potong kumulatif
+        // antar-span; cache key ikut max supaya typewriter
+        // (max naik per frame) benar-benar me-render ulang.
+        // plainText dataset tetap teks penuh (TextScaled stabil).
+        const maxGraphemes = num(props.MaxVisibleGraphemes, -1);
+        const visibleSpans = truncateRichTextSpans(spans, maxGraphemes);
+        const richKey = `${maxGraphemes}\n${text}`;
+        if (el.dataset.richText !== richKey) {
+          el.dataset.richText = richKey;
           el.textContent = '';
-          for (const span of spans) {
+          for (const span of visibleSpans) {
             const spanEl = document.createElement('span');
             spanEl.textContent = span.text;
             Object.assign(spanEl.style, {
@@ -2732,7 +2811,13 @@ export class DomHud {
         el.dataset.plainText = spans.map((span) => span.text).join('');
       } else {
         if (el.dataset.richText !== undefined) delete el.dataset.richText;
-        if (el.textContent !== text) el.textContent = text;
+        // MaxVisibleGraphemes plain (slice27); TextBox di atas
+        // tidak dipotong (nilai editor harus utuh).
+        const visible = truncateGraphemes(
+          text, num(props.MaxVisibleGraphemes, -1));
+        el.dataset.maxVisibleGraphemes =
+          String(num(props.MaxVisibleGraphemes, -1));
+        if (el.textContent !== visible) el.textContent = visible;
       }
       const textAlpha = 1 - THREE.MathUtils.clamp(
         num(props.TextTransparency, 0), 0, 1,
