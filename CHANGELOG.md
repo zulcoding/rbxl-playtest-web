@@ -5,6 +5,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Slice49 BorderMode: `GuiObject.BorderMode`
+  (Outline/Middle/Inset) kini hidup end-to-end — skema
+  Luau + enum, snapshot GUI, geometri DomHud (Outline
+  border tumbuh keluar penuh, Middle separuh, Inset ke
+  dalam; anak tetap relatif dimensi authored; UIStroke
+  kotak tidak ikut), exporter, dan default save-back.
+  Pin P3 PR120: ZWJ di antara huruf biasa pada fallback
+  tanpa `Intl.Segmenter` terpotong sesudah ZWJ, sama
+  seperti Segmenter.
+
 ### Fixed
 
 - P2 Dot PR120 R3: fallback grapheme tanpa

@@ -92,6 +92,28 @@ describe('S4 konverter bundle -> proyek Rojo', () => {
     }
   });
 
+  it('BorderMode non-default dipertahankan, default Outline '
+    + 'dikenal round-trip (slice49)', () => {
+    const labelOf = (bundle: PlaytestBundle) =>
+      bundle.instances.find(
+        (i) => i.id === 'game/startergui/spikehud/scorelabel')!;
+    const withValue = spike();
+    labelOf(withValue).properties = {
+      ...labelOf(withValue).properties,
+      BorderMode: { $type: 'Enum', value: { enum: 'BorderMode', name: 'Inset' } },
+    };
+    const kept = bundleToRojoProject(withValue);
+    expect([...kept.files.values()].join('\n'))
+      .toContain('"BorderMode"');
+    for (const className of ['Frame', 'TextLabel', 'TextButton']) {
+      expect(classPropertyDefault(className, 'BorderMode'))
+        .toEqual({
+          $type: 'Enum',
+          value: { enum: 'BorderMode', name: 'Outline' },
+        });
+    }
+  });
+
   it('nama sibling duplikat utuh sebagai Children array', () => {
     const bundle = spike();
     const coinpad = bundle.instances

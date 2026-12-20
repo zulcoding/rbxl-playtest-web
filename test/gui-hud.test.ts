@@ -315,13 +315,14 @@ describe('T09 DomHud reconcile', () => {
       ])],
       world: [],
     }, { width: 800, height: 600 });
-    expect(el(hud, 'first').style.left).toBe('20px');
-    expect(el(hud, 'first').style.top).toBe('10px');
-    expect(el(hud, 'second').style.top).toBe('45px');
-    expect(el(hud, 'c2').style.left).toBe('110px');
-    expect(el(hud, 'c3').style.left).toBe('0px');
-    expect(el(hud, 'c3').style.top).toBe('60px');
-    expect(el(hud, 'c3').style.width).toBe('100px');
+    // slice49: border default 1 Outline tumbuh keluar 1px.
+    expect(el(hud, 'first').style.left).toBe('19px');
+    expect(el(hud, 'first').style.top).toBe('9px');
+    expect(el(hud, 'second').style.top).toBe('44px');
+    expect(el(hud, 'c2').style.left).toBe('109px');
+    expect(el(hud, 'c3').style.left).toBe('-1px');
+    expect(el(hud, 'c3').style.top).toBe('59px');
+    expect(el(hud, 'c3').style.width).toBe('102px');
   });
 
   it('ImageLabel placeholder tanpa fetch; aset lokal lewat resolver', () => {
@@ -600,22 +601,22 @@ describe('T09 DomHud reconcile', () => {
     // Induk ter-clamp 390-16=374; anak 100% + cucu 50% ikut final,
     // bukan lebar asli 600 (isi terpotong di mobile).
     expect(el(hud, 'bb').style.width).toBe('374px');
-    expect(el(hud, 'bbl').style.width).toBe('374px');
-    expect(el(hud, 'bbg').style.width).toBe('187px');
+    expect(el(hud, 'bbl').style.width).toBe('376px');
+    expect(el(hud, 'bbg').style.width).toBe('189px');
     // Viewport berubah tanpa snapshot baru: layout anak diulangi.
     camera.aspect = 800 / 600;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     hud.updateProjection(camera, { width: 800, height: 600 });
     expect(el(hud, 'bb').style.width).toBe('600px');
-    expect(el(hud, 'bbl').style.width).toBe('600px');
-    expect(el(hud, 'bbg').style.width).toBe('300px');
+    expect(el(hud, 'bbl').style.width).toBe('602px');
+    expect(el(hud, 'bbg').style.width).toBe('302px');
     camera.aspect = 390 / 844;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     hud.updateProjection(camera, { width: 390, height: 844 });
-    expect(el(hud, 'bbl').style.width).toBe('374px');
-    expect(el(hud, 'bbg').style.width).toBe('187px');
+    expect(el(hud, 'bbl').style.width).toBe('376px');
+    expect(el(hud, 'bbg').style.width).toBe('189px');
   });
 
   it('Destroy/reparent keluar snapshot mencabut elemen; dispose bersih', () => {
@@ -655,7 +656,7 @@ describe('T09 Luau GUI + DomHud E2E', () => {
     const labelNode = findNode(snapshot.screen, 'ScoreLabel')!;
     expect(labelNode.props.Text).toBe('Skor: 0');
     expect(el(hud, labelNode.id).textContent).toBe('Skor: 0');
-    expect(el(hud, labelNode.id).style.left).toBe('16px');
+    expect(el(hud, labelNode.id).style.left).toBe('15px');
     expect(el(hud, labelNode.id).style.borderRadius).toBe('12px');
 
     const prompt = (spikegame as unknown as PlaytestBundle).instances
@@ -701,9 +702,9 @@ describe('T09 Luau GUI + DomHud E2E', () => {
     const layoutNode = findNode(snapshot.screen, 'PagerLayout')!;
     expect(layoutNode.props.CurrentPage)
       .toEqual({ __ref: page1.id });
-    expect(el(hud, page1.id).style.left).toBe('0px');
-    expect(el(hud, page2.id).style.left).toBe('210px');
-    expect(el(hud, page2.id).style.width).toBe('200px');
+    expect(el(hud, page1.id).style.left).toBe('-1px');
+    expect(el(hud, page2.id).style.left).toBe('209px');
+    expect(el(hud, page2.id).style.width).toBe('202px');
     await ctx.client.run(
       'game:GetService("Players").LocalPlayer.PlayerGui' +
         '.PageGui.Pager.PagerLayout:Next()',
@@ -712,8 +713,8 @@ describe('T09 Luau GUI + DomHud E2E', () => {
     hud.update(snapshot, { width: 800, height: 600 });
     expect(findNode(snapshot.screen, 'PagerLayout')!
       .props.CurrentPage).toEqual({ __ref: page2.id });
-    expect(el(hud, page1.id).style.left).toBe('-210px');
-    expect(el(hud, page2.id).style.left).toBe('0px');
+    expect(el(hud, page1.id).style.left).toBe('-211px');
+    expect(el(hud, page2.id).style.left).toBe('-1px');
   });
 
   it('CurrentPage NotReplicated two-runtime + ScrollingFrame page viewport (Dot PR108 R1)', async () => {
@@ -4256,6 +4257,30 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       hud.update(mvgSnap('a\t\u0301b', 2, false),
         { width: 800, height: 600 });
       expect(el(hud, 'lbl').textContent).toBe('a\t');
+      // P3 PR120: ZWJ di antara huruf biasa (bukan emoji /
+      // Indic conjunct) di fallback — GB9 menempelkan ZWJ
+      // ke grapheme sebelumnya, GB11 yang dipersempit
+      // memutus sebelum huruf berikutnya, sama seperti
+      // Segmenter: "a ZWJ b" = ["a ZWJ", "b"], bukan satu
+      // cluster dan bukan ZWJ terbuang.
+      hud.update(mvgSnap('a\u200db', 1, false),
+        { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('a\u200d');
+      hud.update(mvgSnap('a\u200db', 2, false),
+        { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('a\u200db');
+      hud.update(mvgSnap('ab\u200dcd', 2, false),
+        { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('ab\u200d');
+      hud.update(mvgSnap('ab\u200dcd', 3, false),
+        { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('ab\u200dc');
+      // Rich lintas markup: cutoff sesudah ZWJ utuh,
+      // huruf sesudahnya tidak ikut grapheme pertama.
+      hud.update(mvgSnap('<b>a\u200d</b>b', 1, true),
+        { width: 800, height: 600 });
+      expect(richSpans(hud, 'lbl').map((c) => c.textContent))
+        .toEqual(['a\u200d']);
     } finally {
       intlAny.Segmenter = savedSegmenter;
     }
@@ -4525,5 +4550,80 @@ describe('slice44 FontFace DomHud', () => {
     const spans = richSpans(hud, 'rich');
     expect(spans[0]?.style.fontWeight).toBe('');
     expect(spans[1]?.style.fontWeight).toBe('700');
+  });
+});
+
+describe('slice49 BorderMode DomHud', () => {
+  it('Outline/Middle/Inset: kotak visual + anak tetap authored', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const frame = (id: string, mode: string, x: number) =>
+      node(id, 'Frame', id, {
+        Visible: true, BackgroundTransparency: 0,
+        BorderSizePixel: 4, BorderMode: enumV(mode),
+        Position: udim2(0, x, 0, 10), Size: udim2(0, 100, 0, 40),
+      }, [
+        node(`${id}-kid`, 'Frame', 'Kid', {
+          Visible: true, BackgroundTransparency: 0,
+          BorderSizePixel: 0,
+          Position: udim2(0, 5, 0, 6), Size: udim2(0, 20, 0, 10),
+        }),
+      ]);
+    hud.update({
+      screen: [node('g', 'ScreenGui', 'G', { Enabled: true }, [
+        frame('outline', 'Outline', 10),
+        frame('middle', 'Middle', 150),
+        frame('inset', 'Inset', 290),
+      ])],
+      world: [],
+    }, { width: 500, height: 200 });
+    // Outline: border 4 tumbuh keluar penuh, konten 100x40.
+    expect(el(hud, 'outline').style.left).toBe('6px');
+    expect(el(hud, 'outline').style.top).toBe('6px');
+    expect(el(hud, 'outline').style.width).toBe('108px');
+    expect(el(hud, 'outline').style.height).toBe('48px');
+    expect(el(hud, 'outline').dataset.borderMode).toBe('Outline');
+    // Middle: separuh keluar (2), konten menyusut 4 total.
+    expect(el(hud, 'middle').style.left).toBe('148px');
+    expect(el(hud, 'middle').style.width).toBe('104px');
+    // Inset: kotak authored, border ke dalam.
+    expect(el(hud, 'inset').style.left).toBe('290px');
+    expect(el(hud, 'inset').style.width).toBe('100px');
+    // Anak relatif dimensi authored di semua mode:
+    // left CSS dikurangi inset parent (0/2/4).
+    expect(el(hud, 'outline-kid').style.left).toBe('5px');
+    expect(el(hud, 'middle-kid').style.left).toBe('3px');
+    expect(el(hud, 'inset-kid').style.left).toBe('1px');
+    expect(el(hud, 'inset-kid').style.top).toBe('2px');
+  });
+
+  it('UIStroke kotak tidak ikut BorderMode; tanpa prop = Outline', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    hud.update({
+      screen: [node('g', 'ScreenGui', 'G', { Enabled: true }, [
+        node('stroked', 'Frame', 'Stroked', {
+          Visible: true, BackgroundTransparency: 0,
+          BorderSizePixel: 4, BorderMode: enumV('Outline'),
+          Position: udim2(0, 10, 0, 10), Size: udim2(0, 100, 0, 40),
+        }, [
+          node('stroke', 'UIStroke', 'Stroke', {
+            Enabled: true, Thickness: 3,
+            ApplyStrokeMode: enumV('Border'),
+          }),
+        ]),
+        node('plain', 'Frame', 'Plain', {
+          Visible: true, BackgroundTransparency: 0,
+          BorderSizePixel: 2,
+          Position: udim2(0, 150, 0, 10), Size: udim2(0, 100, 0, 40),
+        }),
+      ])],
+      world: [],
+    }, { width: 400, height: 200 });
+    expect(el(hud, 'stroked').style.left).toBe('10px');
+    expect(el(hud, 'stroked').style.width).toBe('100px');
+    expect(el(hud, 'plain').style.left).toBe('148px');
+    expect(el(hud, 'plain').style.width).toBe('104px');
+    expect(el(hud, 'plain').dataset.borderMode).toBe('Outline');
   });
 });

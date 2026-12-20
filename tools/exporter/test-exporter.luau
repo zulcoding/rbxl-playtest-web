@@ -1494,6 +1494,40 @@ do
 	end
 end
 
+-- ------------------------------------------------------------ case Q
+-- BorderMode (slice49): exporter emit non-default GuiObject;
+-- default Outline di-omit, skema datamodel mengisi.
+do
+	local game = newPlace()
+	local starterGui = roblox.Instance.new("StarterGui")
+	starterGui.Name = "StarterGui"
+	starterGui.Parent = game
+	local gui = roblox.Instance.new("ScreenGui")
+	gui.Name = "Hud"
+	gui.Parent = starterGui
+	local frame = roblox.Instance.new("Frame")
+	frame.Name = "InsetFrame"
+	frame.BorderMode = roblox.Enum.BorderMode.Inset
+	frame.Parent = gui
+	local label = roblox.Instance.new("TextLabel")
+	label.Name = "Label"
+	label.Parent = gui
+	local ok, bundle, _, err = exportPlace(game, "border-mode")
+	check(ok, "Q: BorderMode export" .. (if ok then "" else " (stderr: " .. tostring(err) .. ")"))
+	if ok then
+		local map = byId(bundle)
+		local exportedFrame = map["game/startergui/hud/insetframe"]
+		local exportedLabel = map["game/startergui/hud/label"]
+		check(exportedFrame ~= nil
+			and exportedFrame.properties.BorderMode ~= nil
+			and exportedFrame.properties.BorderMode.value.name == "Inset",
+			"Q: Frame BorderMode=Inset ter-emit")
+		check(exportedLabel ~= nil
+			and exportedLabel.properties.BorderMode == nil,
+			"Q: TextLabel BorderMode default Outline di-omit")
+	end
+end
+
 -- Combined fixture for CI shape coverage: id collision + marker
 -- attributes in one bundle (schema + TS validator run in CI).
 if fixturePath ~= nil then
