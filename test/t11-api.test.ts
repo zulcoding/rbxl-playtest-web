@@ -1477,6 +1477,52 @@ describe('T11 stub kosmetik + class baru', () => {
       sib.Visible = true
       record("pagesiblingshow", pager.AbsoluteSize.X,
         pager.CanvasPosition.X, canvasSignals)
+      -- SizeConstraint pager (Dot PR126 R1 adjacent):
+      -- parent 400x200, pager Size scale .25/.5 XY =
+      -- 100x100, halaman2 CanvasPosition 110; switch
+      -- RelativeYY lebar basis tinggi = 50, offset
+      -- derive ulang 60 + signal sekali. Ancestor
+      -- sizing sama: bungkus scale .5/.5 XY 200x100
+      -- -> XX 200x200, pager scale .5/.5 ikut 100->100
+      -- lebar tetap, tinggi window 50->100.
+      local croot = Instance.new("Frame", gui)
+      croot.Size = UDim2.new(0, 400, 0, 200)
+      local cpager = Instance.new("ScrollingFrame", croot)
+      cpager.Size = UDim2.new(0.25, 0, 0.5, 0)
+      local cpage = Instance.new("UIPageLayout", cpager)
+      cpage.Padding = UDim.new(0, 10)
+      item(cpager, 1, 50, 50, nil)
+      item(cpager, 2, 50, 50, nil)
+      cpage:JumpToIndex(1)
+      local cSignals = 0
+      cpager:GetPropertyChangedSignal("CanvasPosition")
+        :Connect(function() cSignals += 1 end)
+      local cBeforeW = cpager.AbsoluteSize.X
+      local cBeforeC = cpager.CanvasPosition.X
+      cpager.SizeConstraint = Enum.SizeConstraint.RelativeYY
+      record("pageconstraint", cBeforeW, cBeforeC,
+        cpager.AbsoluteSize.X, cpager.CanvasPosition.X,
+        cSignals)
+      local aroot = Instance.new("Frame", gui)
+      aroot.Size = UDim2.new(0, 400, 0, 200)
+      local awrap = Instance.new("Frame", aroot)
+      awrap.Size = UDim2.new(0.5, 0, 0.5, 0)
+      local apager = Instance.new("ScrollingFrame", awrap)
+      apager.Size = UDim2.new(0.5, 0, 0.5, 0)
+      local apage = Instance.new("UIPageLayout", apager)
+      apage.Padding = UDim.new(0, 10)
+      item(apager, 1, 50, 50, nil)
+      item(apager, 2, 50, 50, nil)
+      apage:JumpToIndex(1)
+      local aSignals = 0
+      apager:GetPropertyChangedSignal("CanvasPosition")
+        :Connect(function() aSignals += 1 end)
+      local aBeforeW = apager.AbsoluteSize.X
+      local aBeforeC = apager.CanvasPosition.X
+      awrap.SizeConstraint = Enum.SizeConstraint.RelativeYY
+      record("pageconstraintancestor", aBeforeW, aBeforeC,
+        apager.AbsoluteSize.X, apager.CanvasPosition.X,
+        aSignals)
       `,
       'uiflexitem',
     );
@@ -1532,6 +1578,8 @@ describe('T11 stub kosmetik + class baru', () => {
       ['pagedetach', 50, null, true, 200, 100],
       ['pagesiblinghide', 200, 210, 400, 410, 1, 0],
       ['pagesiblingshow', 200, 210, 2],
+      ['pageconstraint', 100, 110, 50, 60, 1],
+      ['pageconstraintancestor', 100, 110, 50, 60, 1],
     ]);
     // Bound traversal (P3 + Dot PR106 R1): counter
     // privat harness via dispatch, reset per run.

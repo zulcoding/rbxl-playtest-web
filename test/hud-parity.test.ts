@@ -751,6 +751,40 @@ describe('V9 fix loop1 Dot PR47', () => {
         - styledFrame.AbsolutePosition.X,
         styledKid.AbsolutePosition.Y
         - styledFrame.AbsolutePosition.Y)
+      -- SizeConstraint slice54: parent 400x200, Size
+      -- scale 0.5/0.5; XX=200x200, YY=100x100, XY=200x100.
+      -- Position scale tetap per sumbu (200,100).
+      local scParent = frame(gui, "SCParent", 400, 200)
+      local function scKid(name, mode)
+        local k = frame(scParent, name, 0, 0)
+        k.Size = UDim2.new(0.5, 0, 0.5, 0)
+        k.Position = UDim2.new(0.5, 0, 0.5, 0)
+        k.SizeConstraint = mode
+        return k
+      end
+      local scXX = scKid("SCXX", Enum.SizeConstraint.RelativeXX)
+      local scYY = scKid("SCYY", Enum.SizeConstraint.RelativeYY)
+      local scXY = scKid("SCXY", Enum.SizeConstraint.RelativeXY)
+      record("size-constraint-xx", scXX.AbsoluteSize.X,
+        scXX.AbsoluteSize.Y,
+        scXX.AbsolutePosition.X - scParent.AbsolutePosition.X,
+        scXX.AbsolutePosition.Y - scParent.AbsolutePosition.Y)
+      record("size-constraint-yy", scYY.AbsoluteSize.X,
+        scYY.AbsoluteSize.Y)
+      record("size-constraint-xy", scXY.AbsoluteSize.X,
+        scXY.AbsoluteSize.Y)
+      -- Dot PR126 R1 P2: switch SizeConstraint wajib
+      -- menotifikasi AbsoluteSize (callback count +
+      -- ukuran teramati), bukan hanya terbaca sesudahnya.
+      local scNotify, scSeenY = 0, 0
+      scXY:GetPropertyChangedSignal("AbsoluteSize")
+        :Connect(function()
+          scNotify += 1
+          scSeenY = scXY.AbsoluteSize.Y
+        end)
+      scXY.SizeConstraint = Enum.SizeConstraint.RelativeXX
+      record("size-constraint-switch", scXY.AbsoluteSize.X,
+        scXY.AbsoluteSize.Y, scNotify, scSeenY)
       -- UIGridLayout: sel persis, baris kedua.
       local gridBox = frame(gui, "GridBox", 210, 210)
       gridBox.Position = UDim2.new(0, 0, 0, 320)
@@ -789,6 +823,14 @@ describe('V9 fix loop1 Dot PR47', () => {
     expect(records).toContainEqual(
       ['frame-style-chat', 15, 15, 'ChatBlue']);
     expect(records).toContainEqual(['frame-style-custom', 0, 0]);
+    expect(records).toContainEqual(
+      ['size-constraint-xx', 200, 200, 200, 100]);
+    expect(records).toContainEqual(
+      ['size-constraint-yy', 100, 100]);
+    expect(records).toContainEqual(
+      ['size-constraint-xy', 200, 100]);
+    expect(records).toContainEqual(
+      ['size-constraint-switch', 200, 200, 1, 200]);
     expect(records).toContainEqual(['grid', 50, 50, 0, 380]);
     expect(records).toContainEqual(['scroll', 100, 50]);
   });

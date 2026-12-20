@@ -331,15 +331,46 @@ export function resolveFontCss(props: Record<string, GuiValue>): {
 
 /** Kotak piksel GuiObject: UDim2 scale+offset terhadap parent,
  *  dikurangi AnchorPoint * ukuran sendiri (semantik Roblox). */
+export type SizeConstraintMode = 'RelativeXY' | 'RelativeXX'
+  | 'RelativeYY';
+
+/** SizeConstraint (slice54): basis skala Size. RelativeXX =
+ *  kedua sumbu terhadap lebar parent, RelativeYY = kedua
+ *  sumbu terhadap tinggi parent, RelativeXY default per
+ *  sumbu. Position tidak ikut (kontrak resmi Size saja). */
+export function sizeBasis(
+  mode: string, parentWidth: number, parentHeight: number,
+): [number, number] {
+  if (mode === 'RelativeXX') return [parentWidth, parentWidth];
+  if (mode === 'RelativeYY') return [parentHeight, parentHeight];
+  return [parentWidth, parentHeight];
+}
+
+export function authoredGuiSize(
+  node: GuiNode, parentWidth: number, parentHeight: number,
+): [number, number] {
+  const size = udim2(node.props.Size, [0, 100, 0, 100]);
+  const [basisW, basisH] = sizeBasis(
+    enumName(node.props.SizeConstraint, 'RelativeXY'),
+    parentWidth, parentHeight);
+  return [
+    Math.max(0, size[0] * basisW + size[1]),
+    Math.max(0, size[2] * basisH + size[3]),
+  ];
+}
+
 export function resolveGuiBox(
   position: UDim2,
   size: UDim2,
   anchor: [number, number],
   parentWidth: number,
   parentHeight: number,
+  sizeConstraint: string = 'RelativeXY',
 ): { left: number; top: number; width: number; height: number } {
-  const width = Math.max(0, size[0] * parentWidth + size[1]);
-  const height = Math.max(0, size[2] * parentHeight + size[3]);
+  const [basisW, basisH] = sizeBasis(
+    sizeConstraint, parentWidth, parentHeight);
+  const width = Math.max(0, size[0] * basisW + size[1]);
+  const height = Math.max(0, size[2] * basisH + size[3]);
   return {
     left: position[0] * parentWidth + position[1] - anchor[0] * width,
     top: position[2] * parentHeight + position[3] - anchor[1] * height,
@@ -508,10 +539,8 @@ export function tableLayout(
       (c) => GUI_OBJECTS.has(c.className) &&
         bool(c.props.Visible, true)), table);
     groupCells.forEach((cell, i) => {
-      const size = udim2(cell.props.Size, [0, 100, 0, 100]);
-      const [w, h] = clampOnly(cell,
-        Math.max(0, size[0] * innerW + size[1]),
-        Math.max(0, size[2] * innerH + size[3]));
+      const [aw, ah] = authoredGuiSize(cell, innerW, innerH);
+      const [w, h] = clampOnly(cell, aw, ah);
       const col = columnMajor ? g : i;
       const row = columnMajor ? i : g;
       colCount = Math.max(colCount, col + 1);
@@ -3429,9 +3458,7 @@ export class DomHud {
         'Horizontal'
       : true;
     const sizes = ordered.map((child) => {
-      const size = udim2(child.props.Size, [0, 100, 0, 100]);
-      let w = Math.max(0, size[0] * innerW + size[1]);
-      let h = Math.max(0, size[2] * innerH + size[3]);
+      let [w, h] = authoredGuiSize(child, innerW, innerH);
       const deferred = !!list &&
         flexDeferredCross(child, listHorizontal,
           mainFlexOf(list, listHorizontal));
@@ -3892,9 +3919,8 @@ export class DomHud {
       const wraps = bool(list.props.Wraps, false);
       const gap = this.udimPx(list.props.Padding, horizontal ? contentW : contentH);
       const sizes = sorted.map((child) => {
-        const size = udim2(child.props.Size, [0, 100, 0, 100]);
-        const authoredW = Math.max(0, size[0] * contentW + size[1]);
-        const authoredH = Math.max(0, size[2] * contentH + size[3]);
+        const [authoredW, authoredH] = authoredGuiSize(
+          child, contentW, contentH);
         if (flexDeferredCross(child, horizontal,
           mainFlexOf(list, horizontal))) {
           const [w, h] = clampOnly(child, authoredW, authoredH);
@@ -4093,6 +4119,7 @@ export class DomHud {
           vec2(child.props.AnchorPoint),
           contentW,
           contentH,
+          enumName(child.props.SizeConstraint, 'RelativeXY'),
         );
         return {
           ...resolved,
@@ -4464,6 +4491,8 @@ export class DomHud {
     const borderOutset = plainBorder && borderSize > 0
       ? Math.max(0, borderSize - this.borderInset(node)) : 0;
     el.dataset.borderMode = borderMode;
+    el.dataset.sizeConstraint =
+      enumName(props.SizeConstraint, 'RelativeXY');
     const interactive = BUTTONS.has(node.className) ||
       node.className === 'TextBox' ||
       node.className === 'ScrollingFrame' ||

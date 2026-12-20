@@ -53,6 +53,13 @@ function colorCss(inst: BundleInstance, key: string): string | null {
   return `rgb(${c(v.value[0])},${c(v.value[1])},${c(v.value[2])})`;
 }
 
+function sizeConstraint(inst: BundleInstance): string {
+  const v = inst.properties?.SizeConstraint as
+    { $type?: string; value?: { name?: unknown } } | undefined;
+  return v?.$type === 'Enum' && typeof v.value?.name === 'string'
+    ? v.value.name : 'RelativeXY';
+}
+
 function numProp(inst: BundleInstance, key: string): number | null {
   const v = inst.properties?.[key];
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
@@ -116,7 +123,8 @@ export class StudioGuiEditor {
       const size = readUDim2(inst, 'Size') ?? [0, 100, 0, 40];
       const anchor = readAnchor(inst);
       const box = resolveGuiBox(
-        position, size, anchor, parentWidth, parentHeight);
+        position, size, anchor, parentWidth, parentHeight,
+        sizeConstraint(inst));
       const el = document.createElement('div');
       el.className = 'studio-gui-box'
         + (inst.id === this.model.selectedId ? ' selected' : '');
@@ -199,7 +207,8 @@ export class StudioGuiEditor {
         // Kotak mengikuti pointer tanpa render ulang penuh
         // (elemen drag tidak boleh diganti di tengah pointer).
         const box = resolveGuiBox(
-          next.position, next.size, anchor, parentWidth, parentHeight);
+          next.position, next.size, anchor, parentWidth, parentHeight,
+          sizeConstraint(inst));
         el.style.left = `${box.left}px`;
         el.style.top = `${box.top}px`;
         el.style.width = `${box.width}px`;
@@ -218,7 +227,7 @@ export class StudioGuiEditor {
           // di-restore cancelTransaction di pemanggil.
           const box = resolveGuiBox(
             startPosition, startSize, anchor,
-            parentWidth, parentHeight);
+            parentWidth, parentHeight, sizeConstraint(inst));
           el.style.left = `${box.left}px`;
           el.style.top = `${box.top}px`;
           el.style.width = `${box.width}px`;
