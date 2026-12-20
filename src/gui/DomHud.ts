@@ -397,6 +397,8 @@ export interface TableLayoutResult {
   gapY: number;
   totalW: number;
   totalH: number;
+  offsetX: number;
+  offsetY: number;
 }
 
 /** UITableLayout (slice40, cermin Luau tableLayout):
@@ -424,6 +426,8 @@ export function tableLayout(
   const rowH: number[] = [];
   const colFloor: number[] = [];
   const rowFloor: number[] = [];
+  let colCount = columnMajor ? groups.length : 0;
+  let rowCount = columnMajor ? 0 : groups.length;
   const cells = groups.map((group, g) => {
     const groupCells = sortFlow(group.children.filter(
       (c) => GUI_OBJECTS.has(c.className) &&
@@ -435,6 +439,8 @@ export function tableLayout(
         Math.max(0, size[2] * innerH + size[3]));
       const col = columnMajor ? g : i;
       const row = columnMajor ? i : g;
+      colCount = Math.max(colCount, col + 1);
+      rowCount = Math.max(rowCount, row + 1);
       colW[col] = Math.max(colW[col] ?? 0, w);
       rowH[row] = Math.max(rowH[row] ?? 0, h);
       const constraint = cell.children.find(
@@ -476,17 +482,38 @@ export function tableLayout(
       if (remaining < 0) remaining = 0;
     }
   };
+  // Track kosong (grup/sel tidak sama banyak) tetap
+  // track 0 agar gap/extent tidak hilang di lubang.
+  for (let i = 0; i < colCount; i++) colW[i] ??= 0;
+  for (let i = 0; i < rowCount; i++) rowH[i] ??= 0;
   fill(colW, colFloor, innerW, gapX,
     bool(table.props.FillEmptySpaceColumns, false));
   fill(rowH, rowFloor, innerH, gapY,
     bool(table.props.FillEmptySpaceRows, false));
-  const totalW = colW.reduce(
-    (sum, v, i) => sum + v + (i > 0 ? gapX : 0), 0);
-  const totalH = rowH.reduce(
-    (sum, v, i) => sum + v + (i > 0 ? gapY : 0), 0);
+  // Extent aktual (Dot PR107 R2 P2): padding negatif
+  // membuat track overlap; sum+gap meremehkan ukuran
+  // bila track tidak sama (100/20 gap -30: sum 90,
+  // edge terjauh 100). Total = bounding maxEdge -
+  // minStart; offset -minStart menormalisasi posisi
+  // agar extent mulai di origin (start mentah bisa
+  // negatif: 20/100 gap -50 -> 0/-30, offset +30).
+  const extent = (sizes: number[], gap: number) => {
+    let pos = 0;
+    let min = 0;
+    let max = 0;
+    for (const v of sizes) {
+      min = Math.min(min, pos);
+      max = Math.max(max, pos + v);
+      pos += v + gap;
+    }
+    return { total: max - min, offset: -min };
+  };
+  const extX = extent(colW, gapX);
+  const extY = extent(rowH, gapY);
   return {
     columnMajor, groups, cells, colW, rowH,
-    gapX, gapY, totalW, totalH,
+    gapX, gapY, totalW: extX.total, totalH: extY.total,
+    offsetX: extX.offset, offsetY: extY.offset,
   };
 }
 
@@ -2821,14 +2848,14 @@ export class DomHud {
           ? Math.max(0, contentH - t.totalH) : 0);
       t.groups.forEach((group, g) => {
         if (t.columnMajor) {
-          let x = originX;
+          let x = originX + t.offsetX;
           for (let c = 0; c < g; c++) x += (t.colW[c] ?? 0) + t.gapX;
           boxes.set(group.id, {
             left: x, top: originY,
             width: t.colW[g] ?? 0, height: t.totalH,
           });
         } else {
-          let y = originY;
+          let y = originY + t.offsetY;
           for (let r = 0; r < g; r++) y += (t.rowH[r] ?? 0) + t.gapY;
           boxes.set(group.id, {
             left: originX, top: y,
@@ -2843,13 +2870,13 @@ export class DomHud {
           const [w, h] = clampOnly(
             cell, t.colW[col] ?? 0, t.rowH[row] ?? 0);
           if (t.columnMajor) {
-            let y = 0;
+            let y = t.offsetY;
             for (let r = 0; r < row; r++) {
               y += (t.rowH[r] ?? 0) + t.gapY;
             }
             perGroup.set(cell.id, { left: 0, top: y, width: w, height: h });
           } else {
-            let x = 0;
+            let x = t.offsetX;
             for (let c = 0; c < col; c++) {
               x += (t.colW[c] ?? 0) + t.gapX;
             }

@@ -5521,6 +5521,8 @@ function guiLayout.tableLayout(container, table, innerW, innerH)
 	local gapY = pys * innerH + pyo
 	local cells, colW, rowH = {}, {}, {}
 	local colFloor, rowFloor = {}, {}
+	local colCount = columnMajor and #groups or 0
+	local rowCount = columnMajor and 0 or #groups
 	for g, group in groups do
 		cells[g] = guiLayout.sortedObjects(group, table)
 		for i, cell in cells[g] do
@@ -5531,6 +5533,8 @@ function guiLayout.tableLayout(container, table, innerW, innerH)
 				math.max(0, ys * innerH + yo))
 			local col = columnMajor and g or i
 			local row = columnMajor and i or g
+			colCount = math.max(colCount, col)
+			rowCount = math.max(rowCount, row)
 			colW[col] = math.max(colW[col] or 0, w)
 			rowH[row] = math.max(rowH[row] or 0, h)
 			local constraint = guiLayout.childOfClass(
@@ -5575,22 +5579,39 @@ function guiLayout.tableLayout(container, table, innerW, innerH)
 			active = rest
 		end
 	end
+	-- Track kosong tetap track 0 (cermin DomHud).
+	for i = 1, colCount do
+		if colW[i] == nil then colW[i] = 0 end
+	end
+	for i = 1, rowCount do
+		if rowH[i] == nil then rowH[i] = 0 end
+	end
 	fill(colW, colFloor, innerW, gapX,
 		getPropertyValue(table, "FillEmptySpaceColumns") == true)
 	fill(rowH, rowFloor, innerH, gapY,
 		getPropertyValue(table, "FillEmptySpaceRows") == true)
-	local totalW, totalH = 0, 0
-	for i, v in colW do
-		totalW += v + (i > 1 and gapX or 0)
+	-- Extent aktual (Dot PR107 R2 P2, cermin DomHud):
+	-- padding negatif + track tidak sama, sum+gap
+	-- meremehkan (100/20 gap -30: 90 vs edge 100).
+	-- Total bounding maxEdge-minStart, offset
+	-- -minStart normalisasi posisi ke origin.
+	local function extent(sizes, gap)
+		local pos, minPos, maxEdge = 0, 0, 0
+		for _, v in sizes do
+			minPos = math.min(minPos, pos)
+			maxEdge = math.max(maxEdge, pos + v)
+			pos += v + gap
+		end
+		return maxEdge - minPos, -minPos
 	end
-	for i, v in rowH do
-		totalH += v + (i > 1 and gapY or 0)
-	end
+	local totalW, offsetX = extent(colW, gapX)
+	local totalH, offsetY = extent(rowH, gapY)
 	return {
 		columnMajor = columnMajor, groups = groups,
 		cells = cells, colW = colW, rowH = rowH,
 		gapX = gapX, gapY = gapY,
 		totalW = totalW, totalH = totalH,
+		offsetX = offsetX, offsetY = offsetY,
 	}
 end
 -- Kotak record relatif origin parent, cermin DomHud.layoutChildren.
@@ -5635,13 +5656,13 @@ function guiLayout.box(record)
 		for g, group in t.groups do
 			if group == record then
 				if t.columnMajor then
-					local x = originX
+					local x = originX + t.offsetX
 					for c = 1, g - 1 do
 						x += (t.colW[c] or 0) + t.gapX
 					end
 					return x, originY, t.colW[g] or 0, t.totalH
 				end
-				local y = originY
+				local y = originY + t.offsetY
 				for r = 1, g - 1 do
 					y += (t.rowH[r] or 0) + t.gapY
 				end
@@ -5667,13 +5688,13 @@ function guiLayout.box(record)
 								cell, t.colW[col] or 0,
 								t.rowH[row] or 0)
 							if t.columnMajor then
-								local y = 0
+								local y = t.offsetY
 								for r = 1, row - 1 do
 									y += (t.rowH[r] or 0) + t.gapY
 								end
 								return 0, y, w, h
 							end
-							local x = 0
+							local x = t.offsetX
 							for c = 1, col - 1 do
 								x += (t.colW[c] or 0) + t.gapX
 							end

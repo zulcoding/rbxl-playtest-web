@@ -1257,6 +1257,71 @@ describe('T11 stub kosmetik + class baru', () => {
         nrow2.AbsolutePosition.Y,
         nlayout.AbsoluteContentSize.X,
         nlayout.AbsoluteContentSize.Y)
+      -- Dot PR107 R2 P2: padding negatif + track tidak
+      -- sama = AbsoluteContentSize/parent extent
+      -- aktual (bounding), bukan sum+gap. Kolom
+      -- 100/20 gap -30 -> x 0/70 edge 100/90 lebar
+      -- 100 (lama 90); baris 80/10 gap -50 -> y 0/30
+      -- edge 80/40 tinggi 80 (lama 40).
+      local uframe = listFrame(300, 100,
+        Enum.FillDirection.Vertical)
+      uframe.AutomaticSize = Enum.AutomaticSize.XY
+      local ulayout = Instance.new("UITableLayout", uframe)
+      ulayout.SortOrder = Enum.SortOrder.LayoutOrder
+      ulayout.Padding = UDim2.new(0, -30, 0, -50)
+      local urow1 = item(uframe, 1, 10, 10, nil)
+      local uc1 = item(urow1, 1, 100, 80, nil)
+      local uc2 = item(urow1, 2, 20, 10, nil)
+      local urow2 = item(uframe, 2, 10, 10, nil)
+      local uc3 = item(urow2, 1, 10, 10, nil)
+      local uc4 = item(urow2, 2, 10, 10, nil)
+      record("tablenegunequal", uc2.AbsolutePosition.X,
+        urow2.AbsolutePosition.Y,
+        ulayout.AbsoluteContentSize.X,
+        ulayout.AbsoluteContentSize.Y,
+        uframe.AbsoluteSize.X, uframe.AbsoluteSize.Y)
+      -- Terbalik: kolom 20/100 gap -50 start mentah
+      -- 0/-30, baris 10/80 gap -50 start 0/-40;
+      -- bounding 100x80, posisi dinormalisasi
+      -- offset +30/+40 mulai di origin parent.
+      local vframe = listFrame(300, 100,
+        Enum.FillDirection.Vertical)
+      vframe.AutomaticSize = Enum.AutomaticSize.XY
+      local vlayout = Instance.new("UITableLayout", vframe)
+      vlayout.SortOrder = Enum.SortOrder.LayoutOrder
+      vlayout.Padding = UDim2.new(0, -50, 0, -50)
+      local vrow1 = item(vframe, 1, 10, 10, nil)
+      local vc1 = item(vrow1, 1, 20, 10, nil)
+      local vc2 = item(vrow1, 2, 100, 10, nil)
+      local vrow2 = item(vframe, 2, 10, 10, nil)
+      local vc3 = item(vrow2, 1, 10, 80, nil)
+      local vc4 = item(vrow2, 2, 10, 10, nil)
+      record("tablenegreverse", vc1.AbsolutePosition.X,
+        vc2.AbsolutePosition.X, vrow1.AbsolutePosition.Y,
+        vrow2.AbsolutePosition.Y,
+        vlayout.AbsoluteContentSize.X,
+        vlayout.AbsoluteContentSize.Y,
+        vframe.AbsoluteSize.X, vframe.AbsoluteSize.Y)
+      -- ColumnMajor cermin: kolom 20/100, baris
+      -- 10/80, gap -50/-50 -> bounding sama 100x80,
+      -- kolom x 30/0, sel baris y 40/0.
+      local wframe = listFrame(300, 100,
+        Enum.FillDirection.Vertical)
+      local wlayout = Instance.new("UITableLayout", wframe)
+      wlayout.SortOrder = Enum.SortOrder.LayoutOrder
+      wlayout.MajorAxis = Enum.TableMajorAxis.ColumnMajor
+      wlayout.Padding = UDim2.new(0, -50, 0, -50)
+      local wcol1 = item(wframe, 1, 10, 10, nil)
+      local wc1 = item(wcol1, 1, 20, 10, nil)
+      local wc2 = item(wcol1, 2, 10, 80, nil)
+      local wcol2 = item(wframe, 2, 10, 10, nil)
+      local wc3 = item(wcol2, 1, 100, 10, nil)
+      local wc4 = item(wcol2, 2, 10, 10, nil)
+      record("tablenegcolmajor", wcol1.AbsolutePosition.X,
+        wcol2.AbsolutePosition.X, wc1.AbsolutePosition.Y,
+        wc2.AbsolutePosition.Y,
+        wlayout.AbsoluteContentSize.X,
+        wlayout.AbsoluteContentSize.Y)
       `,
       'uiflexitem',
     );
@@ -1291,6 +1356,9 @@ describe('T11 stub kosmetik + class baru', () => {
       ['tablefloor', 160, 40, 160, 200],
       ['tableoverflow', 160, 80, 160, 240],
       ['tablenegpad', 40, 15, 90, 35],
+      ['tablenegunequal', 70, 30, 100, 80, 100, 80],
+      ['tablenegreverse', 30, 0, 40, 0, 100, 80, 100, 80],
+      ['tablenegcolmajor', 30, 0, 40, 0, 100, 80],
     ]);
     // Bound traversal (P3 + Dot PR106 R1): counter
     // privat harness via dispatch, reset per run.
