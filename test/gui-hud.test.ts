@@ -1892,6 +1892,38 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     ]);
   });
 
+  it('RichText br void + self-closing kosong (P3 PR100, slice34)', () => {
+    // Hanya <br> pembuka dan <br/> yang newline; </br>
+    // diabaikan, bukan newline, gaya luar selamat.
+    expect(parseRichText('a<br>b<br/>c</br>d')
+      .map((sp) => sp.text)).toEqual(['a', '\n', 'b', '\n', 'c', 'd']);
+    expect(parseRichText('<b>a</br>b</b>c')).toEqual([
+      { text: 'a', bold: true },
+      { text: 'b', bold: true },
+      { text: 'c' },
+    ]);
+    // Closing tak cocok berulang sesudah truncate index:
+    // index keberadaan tidak basi (closing sisa diabaikan,
+    // pembuka baru sesudahnya tetap bisa ditutup).
+    expect(parseRichText('<b><i>a</b></i></i><i>b</i>c')).toEqual([
+      { text: 'a', bold: true, italic: true },
+      { text: 'b', italic: true },
+      { text: 'c' },
+    ]);
+    // Self-closing non-br = elemen kosong, gaya tidak bocor.
+    expect(parseRichText('a<b/>b<font color="#ff0000"/>c')).toEqual([
+      { text: 'a' }, { text: 'b' }, { text: 'c' },
+    ]);
+    expect(parseRichText('<b />a')).toEqual([{ text: 'a' }]);
+    // Slash di dalam quote bukan self-closing: tag tetap
+    // membuka (face invalid diabaikan, bold luar selamat).
+    expect(parseRichText('<b><font face="x/">a</font>b</b>c')).toEqual([
+      { text: 'a', bold: true },
+      { text: 'b', bold: true },
+      { text: 'c' },
+    ]);
+  });
+
   it('UIGradient Enabled=false dan tanpa gradient: backgroundImage bersih', () => {
     const container = installFakeDom();
     const hud = makeHud(container);

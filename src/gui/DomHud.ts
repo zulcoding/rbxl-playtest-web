@@ -477,6 +477,19 @@ export function parseRichText(input: string): RichTextSpan[] {
   const stack: { tag: string; style: Style }[] = [
     { tag: '', style: {} },
   ];
+  // Index keberadaan closing (P3 Dot PR100): posisi stack
+  // per nama tag, agar closing tak cocok/tanpa pembuka
+  // langsung diabaikan tanpa scan, dan closing cocok
+  // tahu indeks terdalamnya. Dirawat saat push/truncate.
+  const openIndex = new Map<string, number[]>();
+  const truncateStack = (length: number): void => {
+    for (let i = stack.length - 1; i >= length; i--) {
+      const positions = openIndex.get(stack[i]!.tag)!;
+      positions.pop();
+      if (!positions.length) openIndex.delete(stack[i]!.tag);
+    }
+    stack.length = length;
+  };
   const currentSpan = (text: string): RichTextSpan => {
     const { italicExplicit, ...style } =
       stack[stack.length - 1]!.style;
@@ -518,17 +531,33 @@ export function parseRichText(input: string): RichTextSpan[] {
     }
     const tag = tagRaw.toLowerCase();
     if (tag === 'br') {
-      spans.push(currentSpan('\n'));
+      // <br> void (P3 Dot PR100): hanya bentuk pembuka /
+      // self-closing <br/> yang newline; </br> bukan
+      // newline dan tidak menutup apa pun.
+      if (!closing) spans.push(currentSpan('\n'));
       continue;
     }
     if (closing) {
-      for (let i = stack.length - 1; i >= 1; i--) {
-        if (stack[i]!.tag === tag) {
-          stack.length = i;
-          break;
-        }
+      const positions = openIndex.get(tag);
+      if (positions?.length) {
+        truncateStack(positions[positions.length - 1]!);
       }
       continue;
+    }
+    // Slice34: tag self-closing non-br (<b/>, <font .../>)
+    // elemen kosong: tidak membuka gaya untuk teks sesudah.
+    // Slash penutup harus di luar quote (nilai atribut yang
+    // berakhir '/' di dalam quote bukan self-closing).
+    {
+      const raw = attrs ?? '';
+      let quote = '';
+      let lastOutside = '';
+      for (const ch of raw) {
+        if (quote) { if (ch === quote) quote = ''; }
+        else if (ch === '"' || ch === "'") quote = ch;
+        else if (!/\s/.test(ch)) lastOutside = ch;
+      }
+      if (lastOutside === '/') continue;
     }
     const next = { ...stack[stack.length - 1]!.style };
     if (tag === 'b') {
@@ -610,6 +639,9 @@ export function parseRichText(input: string): RichTextSpan[] {
         );
       }
     }
+    const positions = openIndex.get(tag) ?? [];
+    positions.push(stack.length);
+    openIndex.set(tag, positions);
     stack.push({ tag, style: next });
   }
   return spans;
