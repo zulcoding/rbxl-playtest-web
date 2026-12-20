@@ -3667,7 +3667,13 @@ export class DomHud {
   /** Porsi border polos yang masuk ke dalam dimensi
    * authored (slice49 BorderMode): Outline 0, Middle
    * separuh, Inset penuh. UIStroke kotak menggantikan
-   * border polos dan tidak ikut BorderMode. */
+   * border polos dan tidak ikut BorderMode. Frame.Style
+   * preset menyembunyikan border polos (styleObject
+   * border 0, slice52), jadi inset dari border yang
+   * benar-benar dirender = 0 — border authored yang
+   * disembunyikan tidak boleh menggeser anak (Dot
+   * PR124 R1 P2; cermin Luau memakai padding preset
+   * saja). */
   private borderInset(node: GuiNode): number {
     if (!GUI_OBJECTS.has(node.className)) return 0;
     const stroke = node.children.find(
@@ -3677,6 +3683,7 @@ export class DomHud {
       !(enumName(stroke.props.ApplyStrokeMode, 'Border')
         === 'Contextual' && TEXT_CLASSES.has(node.className));
     if (strokeBox) return 0;
+    if (frameStylePreset(node)) return 0;
     const size = Math.max(0, num(node.props.BorderSizePixel, 1));
     const mode = enumName(node.props.BorderMode, 'Outline');
     return mode === 'Inset' ? size

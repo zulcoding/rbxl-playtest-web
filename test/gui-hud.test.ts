@@ -5202,4 +5202,50 @@ describe('slice52 Frame.Style preset DomHud', () => {
     // Custom: border authored 3 Outline kembali (outset 3).
     expect(el(hud, 'f').style.width).toBe('206px');
   });
+
+  it('border authored tersembunyi preset tidak menggeser '
+    + 'anak (Inset/Middle); transisi Custom memulihkan '
+    + 'inset terender (Dot PR124 R1 P2)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    const inset = {
+      BorderSizePixel: 10, BorderMode: enumV('Inset'),
+    };
+    hud.update(screen([
+      styled('chat', 'ChatBlue', [kid('chat-kid')], inset),
+      styled('mid', 'ChatBlue', [kid('mid-kid')], {
+        BorderSizePixel: 10, BorderMode: enumV('Middle'),
+      }),
+      // Sibling: UIStroke kotak pada preset juga inset 0.
+      styled('stroke', 'ChatBlue', [
+        node('st', 'UIStroke', 'Stroke', {
+          Enabled: true, Thickness: 4,
+        }),
+        kid('stroke-kid'),
+      ], inset),
+    ]), { width: 800, height: 600 });
+    // Padding preset 15 saja; border 10 tidak dirender,
+    // jadi anak tidak dikompensasi -10/-5 (sebelum fix
+    // Inset memberi 5px, Middle 10px).
+    expect(el(hud, 'chat').style.border).toBe('none');
+    expect(el(hud, 'chat-kid').style.left).toBe('15px');
+    expect(el(hud, 'chat-kid').style.top).toBe('15px');
+    expect(el(hud, 'chat-kid').style.width).toBe('170px');
+    expect(el(hud, 'mid-kid').style.left).toBe('15px');
+    expect(el(hud, 'stroke-kid').style.left).toBe('15px');
+    // Transisi ke Custom: border Inset 10 kini dirender,
+    // padding preset hilang; anak authored 0 dikompensasi
+    // -10 relatif padding-box (visual tetap 0).
+    hud.update(screen([
+      styled('chat', 'Custom', [kid('chat-kid')], inset),
+    ]), { width: 800, height: 600 });
+    expect(el(hud, 'chat-kid').style.left).toBe('-10px');
+    expect(el(hud, 'chat-kid').style.top).toBe('-10px');
+    expect(el(hud, 'chat-kid').style.width).toBe('200px');
+    // Kembali ke preset: inset tersembunyi lagi.
+    hud.update(screen([
+      styled('chat', 'ChatBlue', [kid('chat-kid')], inset),
+    ]), { width: 800, height: 600 });
+    expect(el(hud, 'chat-kid').style.left).toBe('15px');
+  });
 });
