@@ -7,6 +7,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- P3 Dot PR118: transformedDisplayWidths memakai
+  cursor span monoton (O(grapheme + span), bukan
+  O(grapheme x span)), skip scan tanpa span uppercase,
+  dan tidak dihitung sama sekali saat TextScaled /
+  TextTruncate None (hasil tidak dipakai); regression
+  bounded-work menghitung akses span.
 - P3 Dot PR117: budget TextTruncate kini menghitung
   lebar tampil sesudah `<uppercase>` (ß tampil "SS" =
   2 unit), bukan grapheme sumber; label sempit yang
