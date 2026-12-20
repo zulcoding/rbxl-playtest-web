@@ -7,6 +7,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- RichText attr quoted-state + `<font face>` (slice30) +
+  P3 Dot PR96: parser atribut `<font>` kini state-machine
+  sadar quote — isi nilai ter-quote atribut yang diabaikan
+  tidak menyuplai `weight`/`transparency`/`color`/`size`,
+  `>` dalam quote tidak mengakhiri tag, duplikat pertama
+  menang; nama weight via Map (`constructor`/`toString`
+  bukan bobot valid, bold warisan selamat). `<font face>`
+  nama enum Roblox -> stack font lokal + bobot tersirat
+  (prioritas weight eksplisit > `<b>` > face); face
+  invalid tidak menimpa warisan. Batasan: `<stroke>`,
+  `<comment>` belum; closing tag pop stack tanpa cek nama.
+
 - RichText token boundary + `<font weight/transparency>`
   (slice29) + P3 Dot PR95: nama tag RichText kini wajib
   diakhiri delimiter legal (spasi/`/`/`>`) — near-prefix
