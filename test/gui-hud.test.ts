@@ -3892,6 +3892,54 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       { width: 800, height: 600 });
     expect(el(hud, 'lbl').textContent)
       .toBe('a\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}bcdefg...');
+    // CRLF = SATU break eksplisit (Dot PR111 R3): ekuivalen
+    // LF di plain, rich, dan hitungan tinggi (2 baris muat
+    // h=20, tidak jadi 1 baris overflow / 3 baris dobel).
+    hud.update(snap('SplitWord', 20, 'abcde\r\nfghijk', false,
+      true, 33), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent).toBe('abcde\nfg...');
+    hud.update(snap('SplitWord', 20, '<b>abcde\r\nfghijk</b>',
+      true, false, 33), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['abcde\nfg...']);
+    // CRLF melintasi markup: tetap satu break, bukan dua.
+    hud.update(snap('SplitWord', 20, '<b>abcde\r</b>\nfghijk',
+      true, false, 33), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['abcde\n', 'fg...']);
+    // Muat persis 2 baris CRLF: tidak dipotong, tampil LF.
+    hud.update(snap('SplitWord', 20, 'abcde\r\nfg', false,
+      true, 33), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent).toBe('abcde\nfg');
+    expect(el(hud, 'lbl').dataset.textTruncated).toBe('');
+    hud.update(snap('SplitWord', 20, '<b>abcde\r\nfg</b>',
+      true, false, 33), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['abcde\nfg']);
+    // CR tunggal juga satu break eksplisit.
+    hud.update(snap('SplitWord', 20, 'abcde\rfghijk', false,
+      true, 33), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent).toBe('abcde\nfg...');
+    // Tinggi AutomaticSize: CRLF/CR sama dengan LF (2 baris,
+    // bukan 1 atau 3), lebar tanpa grapheme \r.
+    const autoSnap = (text: string): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('lbl', 'TextLabel', 'Lbl', {
+          Size: udim2(0, 10, 0, 10), Visible: true,
+          AutomaticSize: enumV('XY'),
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+          Text: text, TextSize: 10,
+        }),
+      ])],
+      world: [],
+    });
+    const autoSize = (text: string): [string, string] => {
+      hud.update(autoSnap(text), { width: 800, height: 600 });
+      return [el(hud, 'lbl').style.width,
+        el(hud, 'lbl').style.height];
+    };
+    expect(autoSize('abcde\r\nfg')).toEqual(autoSize('abcde\nfg'));
+    expect(autoSize('abcde\rfg')).toEqual(autoSize('abcde\nfg'));
     // Muat: tidak dipotong.
     hud.update(snap('AtEnd', 10, 'hi'), { width: 800, height: 600 });
     expect(el(hud, 'lbl').textContent).toBe('hi');
