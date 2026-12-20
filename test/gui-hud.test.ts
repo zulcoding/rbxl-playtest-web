@@ -3941,6 +3941,72 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     };
     expect(autoSize('abcde\r\nfg')).toEqual(autoSize('abcde\nfg'));
     expect(autoSize('abcde\rfg')).toEqual(autoSize('abcde\nfg'));
+    // Fallback tanpa Intl.Segmenter (Dot PR111 R4): CRLF
+    // tetap SATU grapheme/break — fallback harus coalesce
+    // "\r\n" dengan offset UTF-16 benar, supaya hitungan
+    // baris, indeks grapheme sumber, dan MaxVisibleGraphemes
+    // ekuivalen jalur Segmenter (bukan break dobel / g hilang).
+    const intlAny = Intl as unknown as { Segmenter?: unknown };
+    const savedSegmenter = intlAny.Segmenter;
+    intlAny.Segmenter = undefined;
+    try {
+      hud.update(snap('SplitWord', 20, 'abcde\r\nfghijk', false,
+        true, 33), { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('abcde\nfg...');
+      hud.update(snap('SplitWord', 20, '<b>abcde\r\nfghijk</b>',
+        true, false, 33), { width: 800, height: 600 });
+      expect(el(hud, 'lbl').children.map((c) => c.textContent))
+        .toEqual(['abcde\nfg...']);
+      // CRLF melintasi markup di fallback: satu break.
+      hud.update(snap('SplitWord', 20, '<b>abcde\r</b>\nfghijk',
+        true, false, 33), { width: 800, height: 600 });
+      expect(el(hud, 'lbl').children.map((c) => c.textContent))
+        .toEqual(['abcde\n', 'fg...']);
+      // Muat persis + CRLF berurutan + CRLF trailing: baris
+      // eksplisit tidak dobel di fallback.
+      hud.update(snap('SplitWord', 20, 'abcde\r\nfg', false,
+        true, 33), { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('abcde\nfg');
+      expect(el(hud, 'lbl').dataset.textTruncated).toBe('');
+      hud.update(snap('SplitWord', 30, 'ab\r\n\r\ncd', false,
+        true, 33), { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('ab\n\ncd');
+      expect(el(hud, 'lbl').dataset.textTruncated).toBe('');
+      hud.update(snap('SplitWord', 20, 'abcde\r\n', false,
+        true, 33), { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('abcde\n');
+      expect(el(hud, 'lbl').dataset.textTruncated).toBe('');
+      // MaxVisibleGraphemes fallback: CRLF = 1 grapheme,
+      // jadi max 4 atas "ab\r\ncd" menyisakan c (bukan
+      // berhenti di break), plain maupun rich lintas markup
+      // (cutoff UTF-16 sesudah pasangan CRLF utuh).
+      const mvgSnap = (
+        text: string, max: number, rich: boolean,
+      ): GuiSnapshot => ({
+        screen: [node('gui', 'ScreenGui', 'Hud',
+          { Enabled: true }, [
+            node('lbl', 'TextLabel', 'Lbl', {
+              Size: udim2(0, 200, 0, 40), Visible: true,
+              BackgroundTransparency: 1, BorderSizePixel: 0,
+              Text: text, RichText: rich,
+              MaxVisibleGraphemes: max, TextSize: 10,
+            }),
+          ])],
+        world: [],
+      });
+      hud.update(mvgSnap('ab\r\ncd', 4, false),
+        { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('ab\nc');
+      hud.update(mvgSnap('<b>ab\r</b>\ncd', 4, true),
+        { width: 800, height: 600 });
+      expect(el(hud, 'lbl').children.map((c) => c.textContent))
+        .toEqual(['ab\n', 'c']);
+      hud.update(mvgSnap('ab\r\ncd', 3, false),
+        { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('ab\n');
+    } finally {
+      intlAny.Segmenter = savedSegmenter;
+    }
     // Muat: tidak dipotong.
     hud.update(snap('AtEnd', 10, 'hi'), { width: 800, height: 600 });
     expect(el(hud, 'lbl').textContent).toBe('hi');

@@ -796,12 +796,24 @@ function graphemeSegments(
       .segment(text)]
       .map((part) => ({ segment: part.segment, index: part.index }));
   }
+  // Fallback tanpa Intl.Segmenter: per code point, tapi
+  // CRLF tetap SATU grapheme (Dot PR111 R4) — tanpa coalesce
+  // ini "\r"+"\n" jadi dua break eksplisit (baris dobel,
+  // glyph hilang) dan MaxVisibleGraphemes/indeks sumber
+  // menyimpang dari jalur Segmenter. Index tetap offset
+  // UTF-16 awal grapheme; grapheme sesudah CRLF bergeser 2.
+  const parts: Array<{ segment: string; index: number }> = [];
   let index = 0;
-  return [...text].map((segment) => {
-    const part = { segment, index };
+  for (const segment of text) {
+    const prev = parts[parts.length - 1];
+    if (segment === '\n' && prev?.segment === '\r') {
+      prev.segment = '\r\n';
+    } else {
+      parts.push({ segment, index });
+    }
     index += segment.length;
-    return part;
-  });
+  }
+  return parts;
 }
 
 function graphemeParts(text: string): string[] {
@@ -837,7 +849,9 @@ export function truncateGraphemes(text: string, max: number): string {
  * CRLF/CR adalah SATU break eksplisit setara LF (Dot PR111
  * R3): grapheme cluster "\r\n" tidak boleh jadi isi baris
  * (break dobel) atau terhitung dua baris; display dinormalisasi
- * ke "\n" supaya plain/rich/tinggi ekuivalen LF. */
+ * ke "\n" supaya plain/rich/tinggi ekuivalen LF. Fallback
+ * graphemeSegments tanpa Intl.Segmenter ikut coalesce CRLF
+ * (R4) supaya ekuivalensi sama di lingkungan tanpa Segmenter. */
 const BREAK_GRAPHEMES = new Set(['\n', '\r', '\r\n']);
 export function normalizeBreaks(text: string): string {
   return text.replace(/\r\n|\r/g, '\n');
