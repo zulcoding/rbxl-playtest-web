@@ -702,6 +702,19 @@ describe('V9 fix loop1 Dot PR47', () => {
       record("constraints", constrained.AbsoluteSize.X,
         constrained.AbsoluteSize.Y, aspect.AbsoluteSize.X,
         aspect.AbsoluteSize.Y)
+      -- AspectType ScaleWithParentSize (slice51): batas
+      -- parent 400x200, authored 50x50 diabaikan sbg batas.
+      local aspectParent = frame(gui, "AspectParent", 400, 200)
+      local scaled = frame(aspectParent, "Scaled", 50, 50)
+      local scaledC = Instance.new("UIAspectRatioConstraint")
+      scaledC.AspectRatio = 2
+      scaledC.AspectType = Enum.AspectType.ScaleWithParentSize
+      scaledC.Parent = scaled
+      record("aspect-scale-parent", scaled.AbsoluteSize.X,
+        scaled.AbsoluteSize.Y, scaledC.AspectType.Name)
+      scaledC.AspectType = Enum.AspectType.FitWithinMaxSize
+      record("aspect-fit-again", scaled.AbsoluteSize.X,
+        scaled.AbsoluteSize.Y)
       -- UIGridLayout: sel persis, baris kedua.
       local gridBox = frame(gui, "GridBox", 210, 210)
       gridBox.Position = UDim2.new(0, 0, 0, 320)
@@ -730,6 +743,9 @@ describe('V9 fix loop1 Dot PR47', () => {
     expect(records).toContainEqual(['auto-text', 47, 24]);
     expect(records).toContainEqual(['auto-box', 80, 65]);
     expect(records).toContainEqual(['constraints', 60, 30, 100, 50]);
+    expect(records).toContainEqual(
+      ['aspect-scale-parent', 400, 200, 'ScaleWithParentSize']);
+    expect(records).toContainEqual(['aspect-fit-again', 50, 25]);
     expect(records).toContainEqual(['grid', 50, 50, 0, 380]);
     expect(records).toContainEqual(['scroll', 100, 50]);
   });

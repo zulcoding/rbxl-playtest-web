@@ -3591,7 +3591,8 @@ local function setPropertyValue(record, key, value)
 			VerticalScrollBarInset = true,
 			HorizontalScrollBarInset = true,
 			MinSize = true, MaxSize = true,
-			AspectRatio = true, DominantAxis = true,
+			AspectRatio = true, AspectType = true,
+			DominantAxis = true,
 			MinTextSize = true, MaxTextSize = true, Scale = true,
 			FlexMode = true, GrowRatio = true, ShrinkRatio = true,
 			HorizontalFlex = true, VerticalFlex = true,
@@ -3986,6 +3987,7 @@ local function setPropertyValue(record, key, value)
 				or (record.className
 					== "UIAspectRatioConstraint"
 					and (key == "AspectRatio"
+						or key == "AspectType"
 						or key == "DominantAxis"))
 				or (record.className == "UIFlexItem"
 					and (key == "FlexMode"
@@ -4113,7 +4115,8 @@ local function setPropertyValue(record, key, value)
 			VerticalScrollBarInset = true,
 			HorizontalScrollBarInset = true,
 			MinSize = true, MaxSize = true,
-			AspectRatio = true, DominantAxis = true,
+			AspectRatio = true, AspectType = true,
+			DominantAxis = true,
 			MinTextSize = true, MaxTextSize = true, Scale = true,
 			FlexMode = true, GrowRatio = true, ShrinkRatio = true,
 			HorizontalFlex = true, VerticalFlex = true,
@@ -6047,13 +6050,33 @@ function guiLayout.applyModifiers(record, width, height, parentW, parentH)
 		guiLayout.childOfClass(record, "UIAspectRatioConstraint")
 	if aspect ~= nil then
 		local ratio = guiLayout.num(aspect, "AspectRatio", 1)
-		if ratio > 0 and width > 0 and height > 0 then
+		-- AspectType (slice51, cermin DomHud):
+		-- ScaleWithParentSize batasnya ukuran parent
+		-- (dibatasi MaxSize >0), FitWithinMaxSize
+		-- batasnya kotak authored ter-clamp sendiri.
+		local boundW, boundH = width, height
+		if guiLayout.enum(aspect, "AspectType",
+			"FitWithinMaxSize") == "ScaleWithParentSize" then
+			boundW = math.max(0, parentW or 0)
+			boundH = math.max(0, parentH or 0)
+			if sizeConstraint ~= nil then
+				local maxX, maxY = guiLayout.vec2(
+					sizeConstraint, "MaxSize")
+				if maxX > 0 then
+					boundW = math.min(boundW, maxX)
+				end
+				if maxY > 0 then
+					boundH = math.min(boundH, maxY)
+				end
+			end
+		end
+		if ratio > 0 and boundW > 0 and boundH > 0 then
 			if guiLayout.enum(aspect, "DominantAxis", "Width")
 				== "Height" then
-				width = math.min(width, height * ratio)
+				width = math.min(boundW, boundH * ratio)
 				height = width / ratio
 			else
-				height = math.min(height, width / ratio)
+				height = math.min(boundH, boundW / ratio)
 				width = height * ratio
 			end
 		end
