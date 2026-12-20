@@ -17,6 +17,7 @@ import {
 import {
   DomHud,
   flexStats,
+  resolveFontCss,
   pageLayout,
   parseRichText,
   placeholderHue,
@@ -3935,13 +3936,86 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     });
     const autoSize = (text: string): [string, string] => {
       hud.update(autoSnap(text), { width: 800, height: 600 });
-      return [el(hud, 'lbl').style.width,
-        el(hud, 'lbl').style.height];
+      return [el(hud, 'lbl').style.width ?? '',
+        el(hud, 'lbl').style.height ?? ''];
     };
     expect(autoSize('abcde\r\nfg')).toEqual(autoSize('abcde\nfg'));
     expect(autoSize('abcde\rfg')).toEqual(autoSize('abcde\nfg'));
     // Muat: tidak dipotong.
     hud.update(snap('AtEnd', 10, 'hi'), { width: 800, height: 600 });
     expect(el(hud, 'lbl').textContent).toBe('hi');
+  });
+});
+
+describe('slice44 FontFace DomHud', () => {
+  const face = (family: string, weight: string, style = 'Normal') => ({
+    __t: 'Font' as const, v: { family, weight, style },
+  });
+
+  it('resolveFontCss: FontFace menang, legacy fallback, custom tetap bobot/italic', () => {
+    expect(resolveFontCss({
+      Font: enumV('GothamBold'),
+      FontFace: face(
+        'rbxasset://fonts/families/Nunito.json', 'Light', 'Italic'),
+    })).toEqual({
+      fontFamily: expect.stringContaining('Fredoka One'),
+      fontWeight: '300', fontStyle: 'italic',
+    });
+    expect(resolveFontCss({ Font: enumV('GothamBold') })).toEqual({
+      fontFamily: expect.stringContaining('Montserrat'),
+      fontWeight: '700', fontStyle: 'normal',
+    });
+    expect(resolveFontCss({
+      FontFace: face('rbxassetid://777', 'Heavy', 'Italic'),
+    })).toEqual({
+      fontFamily: 'system-ui, sans-serif',
+      fontWeight: '900', fontStyle: 'italic',
+    });
+    expect(resolveFontCss({
+      FontFace: face(
+        'rbxasset://fonts/families/GothamSSm.json', 'Medium'),
+    }).fontFamily).toContain('Montserrat');
+    expect(resolveFontCss({
+      FontFace: face(
+        'rbxasset://fonts/families/Inconsolata.json', 'Regular'),
+    }).fontFamily).toContain('monospace');
+  });
+
+  it('render TextLabel/TextButton: family+bobot+italic FontFace, RichText span override', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    hud.update({
+      screen: [node('g', 'ScreenGui', 'G', { Enabled: true }, [
+        node('label', 'TextLabel', 'Label', {
+          Text: 'Halo', TextSize: 20, Visible: true,
+          Size: udim2(0, 200, 0, 40),
+          Font: enumV('Legacy'),
+          FontFace: face(
+            'rbxasset://fonts/families/FredokaOne.json',
+            'SemiBold', 'Italic'),
+        }),
+        node('button', 'TextButton', 'Button', {
+          Text: 'Klik', TextSize: 16, Visible: true,
+          Size: udim2(0, 120, 0, 36),
+          FontFace: face('rbxassetid://42', 'ExtraBold'),
+        }),
+        node('rich', 'TextLabel', 'Rich', {
+          Text: 'biasa <b>tebal</b>', TextSize: 16, Visible: true,
+          RichText: true, Size: udim2(0, 200, 0, 40),
+          FontFace: face(
+            'rbxasset://fonts/families/Nunito.json', 'Light'),
+        }),
+      ])],
+      world: [],
+    }, { width: 400, height: 300 });
+    expect(el(hud, 'label').style.fontFamily).toContain('Fredoka One');
+    expect(el(hud, 'label').style.fontWeight).toBe('600');
+    expect(el(hud, 'label').style.fontStyle).toBe('italic');
+    expect(el(hud, 'button').style.fontWeight).toBe('800');
+    expect(el(hud, 'button').style.fontStyle).toBe('normal');
+    expect(el(hud, 'rich').style.fontWeight).toBe('300');
+    const spans = el(hud, 'rich').children;
+    expect(spans[0]?.style.fontWeight).toBe('');
+    expect(spans[1]?.style.fontWeight).toBe('700');
   });
 });

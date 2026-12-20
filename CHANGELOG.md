@@ -27,6 +27,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- FontFace modern (slice44): datatype `Font`
+  (`Font.new/fromEnum/fromName/fromId`, Family/Weight/Style/
+  Bold, `Enum.FontWeight` 100-900 + `Enum.FontStyle`) dan
+  properti `FontFace` TextLabel/TextButton/TextBox, sinkron
+  atomik dua arah dengan `Font` legacy (mapping family
+  terverifikasi Lune: GothamSSm/Inconsolata/Arial/
+  SourceSansPro/LegacyArial, default LegacyArial Regular;
+  tanpa padanan legacy = `Enum.Font.Unknown`). Bundle lama
+  Font-saja dan baru FontFace-saja sama-sama menurunkan
+  sisi pasangan; snapshot GUI + replikasi pasangan atomik
+  + atribut/Remote membawa Font persis. DomHud/worldGui
+  memakai family stack lokal + bobot + italic FontFace
+  (family custom rbxassetid tetap bobot/italic di stack
+  fallback, tanpa fetch cloud), RichText span override di
+  atasnya. Exporter Lune kini emit FontFace typed persis
+  (sebelumnya downgrade ke Enum.Font membuang bobot/
+  italic/custom family), schema bundle + save-back Rojo
+  (`{family,weight,style}`, kanonisasi Font legacy).
 - UIPageLayout (slice41) + P3 Dot PR107: class di Luau
   (`guiLayout.pageLayout` + `pathApi.page`) dan cermin
   DomHud (`pageLayout`), terdaftar di Instance.new,

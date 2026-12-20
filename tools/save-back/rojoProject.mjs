@@ -51,6 +51,23 @@ function finiteNumbers(value, count, where) {
   return [...value];
 }
 
+/** Font typed bundle -> bentuk implisit Rojo FontFace
+ *  {family, weight, style} (nama enum, slice44). */
+const FONT_WEIGHTS = new Set([
+  'Thin', 'ExtraLight', 'Light', 'Regular', 'Medium',
+  'SemiBold', 'Bold', 'ExtraBold', 'Heavy',
+]);
+const FONT_STYLES = new Set(['Normal', 'Italic']);
+function encodeRojoFont(value, where) {
+  const v = value.value;
+  if (!isRecord(v) || typeof v.family !== 'string'
+      || !FONT_WEIGHTS.has(v.weight) || !FONT_STYLES.has(v.style)) {
+    fail(`${where} Font butuh {family string, weight FontWeight, `
+      + 'style FontStyle}');
+  }
+  return { family: v.family, weight: v.weight, style: v.style };
+}
+
 /** Nilai typed bundle -> nilai property Rojo (bukan Ref/Attributes). */
 export function encodeRojoProperty(value, where) {
   if (value === null || typeof value === 'string'
@@ -149,6 +166,7 @@ export function encodeRojoProperty(value, where) {
         },
       };
     }
+    case 'Font': return encodeRojoFont(value, where);
     default:
       fail(`${where} $type '${value.$type}' tidak didukung save-back`);
   }
@@ -208,6 +226,7 @@ export function encodeRojoAttribute(value, where) {
         ],
       };
     }
+    case 'Font': return { Font: encodeRojoFont(value, where) };
     default:
       // Atribut Roblox memang tidak bisa Ref/Enum; bundle yang
       // memuatnya tidak bisa disimpan tanpa korupsi -> gagal jelas.
@@ -622,7 +641,15 @@ const TEXT_DEFAULTS = {
   TextWrapped: false, TextXAlignment: dEnum('TextXAlignment', 'Center'),
   TextYAlignment: dEnum('TextYAlignment', 'Center'),
   TextTransparency: 0, RichText: false,
-  Font: dEnum('Font', 'Legacy'), LineHeight: 1,
+  Font: dEnum('Font', 'Legacy'),
+  FontFace: {
+    $type: 'Font',
+    value: {
+      family: 'rbxasset://fonts/families/LegacyArial.json',
+      weight: 'Regular', style: 'Normal',
+    },
+  },
+  LineHeight: 1,
   TextStrokeTransparency: 1, TextStrokeColor3: dColor(0, 0, 0),
 };
 const LAYER_GUI_DEFAULTS = {
@@ -1184,8 +1211,57 @@ export function classPropertyDefault(className, property) {
  * SparkleColor menang bila bundle membawa keduanya konflik.
  * Input tidak dimutasi.
  */
+const FONT_FROM_ENUM = {
+  Legacy: ['LegacyArial', 'Regular'],
+  Arial: ['Arial', 'Regular'],
+  ArialBold: ['Arial', 'Bold'],
+  SourceSans: ['SourceSansPro', 'Regular'],
+  SourceSansBold: ['SourceSansPro', 'Bold'],
+  SourceSansLight: ['SourceSansPro', 'Light'],
+  SourceSansSemibold: ['SourceSansPro', 'SemiBold'],
+  SourceSansItalic: ['SourceSansPro', 'Regular', 'Italic'],
+  Gotham: ['GothamSSm', 'Regular'],
+  GothamMedium: ['GothamSSm', 'Medium'],
+  GothamBold: ['GothamSSm', 'Bold'],
+  GothamBlack: ['GothamSSm', 'Heavy'],
+  Code: ['Inconsolata', 'Regular'],
+  Montserrat: ['Montserrat', 'Regular'],
+  FredokaOne: ['FredokaOne', 'Regular'],
+  Nunito: ['Nunito', 'Regular'],
+  BuilderSans: ['BuilderSans', 'Regular'],
+  BuilderSansMedium: ['BuilderSans', 'Medium'],
+  BuilderSansBold: ['BuilderSans', 'Bold'],
+  BuilderSansExtraBold: ['BuilderSans', 'ExtraBold'],
+  Arimo: ['Arimo', 'Regular'],
+  ArimoBold: ['Arimo', 'Bold'],
+};
+const TEXT_CLASSES = new Set(['TextLabel', 'TextButton', 'TextBox']);
+
 export function canonicalProperties(inst) {
   const props = inst.properties ?? {};
+  if (TEXT_CLASSES.has(inst.className) && 'Font' in props) {
+    // Font legacy -> FontFace kanonis (slice44): exporter
+    // reimpor hanya menulis FontFace; FontFace authored
+    // menang bila bundle membawa keduanya. Nama legacy tak
+    // dikenal dibiarkan apa adanya (error jelas di Rojo,
+    // bukan hilang diam-diam).
+    const font = props.Font;
+    const name = isRecord(font) && font.$type === 'Enum'
+      && isRecord(font.value) && font.value.enum === 'Font'
+      ? font.value.name : null;
+    const spec = name ? FONT_FROM_ENUM[name] : undefined;
+    if (spec || 'FontFace' in props) {
+      const { Font, ...canonical } = props;
+      canonical.FontFace ??= {
+        $type: 'Font',
+        value: {
+          family: `rbxasset://fonts/families/${spec[0]}.json`,
+          weight: spec[1], style: spec[2] ?? 'Normal',
+        },
+      };
+      return canonical;
+    }
+  }
   if (inst.className === 'MeshPart' && 'TextureId' in props) {
     const { TextureId, ...canonical } = props;
     canonical.TextureID ??= TextureId;
@@ -1239,6 +1315,7 @@ function hashString(text) {
 export function compareBundles(expected, actual, options = {}) {
   const canonicalBundle = (bundle) => ({ ...bundle, instances: bundle.instances.map((inst) =>
     inst.className === 'MeshPart' || inst.className === 'Sparkles'
+      || TEXT_CLASSES.has(inst.className)
       ? { ...inst, properties: canonicalProperties(inst) } : inst) });
   expected = canonicalBundle(expected);
   actual = canonicalBundle(actual);

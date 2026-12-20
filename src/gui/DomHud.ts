@@ -232,9 +232,29 @@ export function fontFamilyCss(font: string): string {
   if (font === 'FredokaOne' || font === 'Nunito') {
     return "'Fredoka One', 'Baloo 2', ui-rounded, 'Comic Sans MS', system-ui, sans-serif";
   }
-  if (font === 'Code') return 'ui-monospace, monospace';
-  if (font.startsWith('Gotham') || font === 'Montserrat') {
+  if (font === 'Code' || font === 'Inconsolata' || font === 'RobotoMono'
+      || font === 'UbuntuMono' || font === 'BuilderMono') {
+    return 'ui-monospace, monospace';
+  }
+  if (font.startsWith('Gotham') || font === 'Montserrat'
+      || font.startsWith('BuilderSans')
+      || font === 'BuilderExtended') {
     return "Montserrat, 'Segoe UI', system-ui, sans-serif";
+  }
+  if (font === 'Roboto' || font === 'RobotoCondensed'
+      || font === 'Arimo' || font.startsWith('Arial')
+      || font === 'LegacyArial' || font === 'Legacy'
+      || font.startsWith('SourceSans')) {
+    return "'Segoe UI', Roboto, Arial, system-ui, sans-serif";
+  }
+  if (font === 'Merriweather' || font === 'Garamond'
+      || font === 'Bodoni' || font === 'Antique') {
+    return "Georgia, 'Times New Roman', serif";
+  }
+  if (SUPPORTED_FACES.has(font)) {
+    // Family dikenal tanpa stack khusus: nama lokal bila
+    // terpasang, selain itu fallback sistem (tanpa fetch).
+    return `'${font}', system-ui, sans-serif`;
   }
   if (font === 'Cartoon') {
     return "'Comic Sans MS', ui-rounded, system-ui, sans-serif";
@@ -254,6 +274,59 @@ export function fontWeightCss(font: string): string {
   if (font.includes('Medium')) return '500';
   if (font.includes('Light')) return '300';
   return '400';
+}
+
+/** Bobot Enum.FontWeight -> CSS (slice44). */
+const FONT_WEIGHT_CSS: Record<string, string> = {
+  Thin: '100', ExtraLight: '200', Light: '300', Regular: '400',
+  Medium: '500', SemiBold: '600', Bold: '700', ExtraBold: '800',
+  Heavy: '900',
+};
+
+/** Nama family dari Content FontFace: rbxasset://fonts/
+ *  families/<Nama>.json -> Nama; nama polos dikenal apa
+ *  adanya; rbxassetid://<id> custom tidak dikenal lokal
+ *  (null: stack fallback, bobot/style tetap berlaku). */
+export function fontFaceFamilyName(family: string): string | null {
+  const match = /([^/]+)\.json$/.exec(family);
+  if (match) return match[1] ?? null;
+  if (/^[A-Za-z][A-Za-z0-9]*$/.test(family)) return family;
+  return null;
+}
+
+/** Resolusi gaya teks efektif (slice44): FontFace modern
+ *  menang atas Font legacy bila snapshot membawanya;
+ *  snapshot lama tanpa FontFace jatuh ke Font persis
+ *  seperti sebelumnya. Family tak dikenal/custom tetap
+ *  memakai bobot + italic authored di atas stack lokal,
+ *  bukan diam-diam kembali ke legacy. RichText span
+ *  override per-span tetap di atas gaya dasar ini. */
+export function resolveFontCss(props: Record<string, GuiValue>): {
+  fontFamily: string; fontWeight: string; fontStyle: string;
+} {
+  const face = props.FontFace;
+  if (face && typeof face === 'object' && '__t' in face
+      && face.__t === 'Font' && face.v
+      && typeof face.v === 'object' && 'family' in face.v) {
+    const v = face.v as { family?: unknown; weight?: unknown;
+      style?: unknown };
+    if (typeof v.family === 'string') {
+      const name = fontFaceFamilyName(v.family);
+      return {
+        fontFamily: name ? fontFamilyCss(name)
+          : 'system-ui, sans-serif',
+        fontWeight: typeof v.weight === 'string'
+          ? FONT_WEIGHT_CSS[v.weight] ?? '400' : '400',
+        fontStyle: v.style === 'Italic' ? 'italic' : 'normal',
+      };
+    }
+  }
+  const font = enumName(props.Font, 'Legacy');
+  return {
+    fontFamily: fontFamilyCss(font),
+    fontWeight: fontWeightCss(font),
+    fontStyle: font.includes('Italic') ? 'italic' : 'normal',
+  };
 }
 
 /** Kotak piksel GuiObject: UDim2 scale+offset terhadap parent,
@@ -4139,14 +4212,14 @@ export class DomHud {
         strokeColor = stroke.props.Color;
         strokeWidth = num(stroke.props.Thickness, 1);
       }
-      const font = enumName(props.Font, 'Legacy');
+      const fontCss = resolveFontCss(props);
       // TextBox: gaya teks milik editor native, wrapper hanya
       // kotak/latar/border + anak GuiObject bersarang.
       const textEl = isTextBox
         ? (this.textEditors.get(node.id) ?? el) : el;
       Object.assign(textEl.style, {
         color: colorCss(props.TextColor3, textAlpha),
-        fontFamily: fontFamilyCss(font),
+        fontFamily: fontCss.fontFamily,
         // V7 kontras: tanpa TextStroke pun teks HUD tetap terbaca
         // di atas langit/terrain terang (bayangan halus default).
         textShadow: strokeAlpha > 0
@@ -4156,7 +4229,8 @@ export class DomHud {
           ? `${strokeWidth}px ${colorCss(strokeColor, strokeAlpha)}`
           : '',
         fontSize: `${fontSize}px`,
-        fontWeight: fontWeightCss(font),
+        fontWeight: fontCss.fontWeight,
+        fontStyle: fontCss.fontStyle,
         justifyContent: xAlign === 'Left' ? 'flex-start'
           : xAlign === 'Right' ? 'flex-end' : 'center',
         alignItems: yAlign === 'Top' ? 'flex-start'
