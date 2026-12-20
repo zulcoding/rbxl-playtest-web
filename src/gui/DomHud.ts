@@ -393,11 +393,66 @@ export interface RichTextSpan {
   weight?: number;
   transparency?: number;
   face?: string;
+  strokeColor?: string;
+  strokeThickness?: number;
+  strokeTransparency?: number;
+}
+
+/** Parser atribut tag RichText state-machine sadar quote
+ *  (slice30, dipakai <font> + <stroke> slice31): hanya nama
+ *  atribut level atas yang dihitung; isi nilai ter-quote
+ *  atribut lain tidak menyuplai atribut apa pun. Nama token
+ *  utuh termasuk awalan '_' '.' ':' '-' — data_weight,
+ *  _weight, dan :weight adalah atribut tak dikenal yang
+ *  dikonsumsi beserta nilainya, bukan suffix weight yang
+ *  bocor (P3 Dot PR97). Duplikat: yang pertama menang. */
+function parseTagAttrs(raw: string): Map<string, string> {
+  const parsed = new Map<string, string>();
+  let i = 0;
+  while (i < raw.length) {
+    while (i < raw.length && /[\s/]/.test(raw[i]!)) i++;
+    const nameMatch = /^[:_A-Za-z.-][A-Za-z0-9_.:-]*/
+      .exec(raw.slice(i));
+    if (!nameMatch) { i++; continue; }
+    const name = nameMatch[0].toLowerCase();
+    i += nameMatch[0].length;
+    while (i < raw.length && /\s/.test(raw[i]!)) i++;
+    if (raw[i] !== '=') continue;
+    i++;
+    while (i < raw.length && /\s/.test(raw[i]!)) i++;
+    let value: string;
+    const quote = raw[i];
+    if (quote === '"' || quote === "'") {
+      const end = raw.indexOf(quote, i + 1);
+      value = end === -1 ? raw.slice(i + 1) : raw.slice(i + 1, end);
+      i = end === -1 ? raw.length : end + 1;
+    } else {
+      const valueMatch = /^[^\s/>]+/.exec(raw.slice(i));
+      value = valueMatch?.[0] ?? '';
+      i += value.length;
+    }
+    if (!parsed.has(name)) parsed.set(name, value);
+  }
+  return parsed;
+}
+
+/** Warna stroke RichText (#hex / rgb()) + alpha -> rgba CSS.
+ *  Null bila format tidak valid. */
+function strokeColorCss(color: string, alpha: number): string | null {
+  const hex = /^#([0-9a-fA-F]{6})$/.exec(color);
+  const rgb = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/
+    .exec(color);
+  const parts = hex
+    ? [0, 2, 4].map((o) => parseInt(hex[1]!.slice(o, o + 2), 16))
+    : rgb ? [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])] : null;
+  if (!parts || parts.some((v) => v > 255)) return null;
+  return `rgba(${parts[0]},${parts[1]},${parts[2]},${alpha})`;
 }
 
 /**
  * Parser RichText Roblox subset aman (V9): <b> <i> <u> <s>
- * <sc> <font color size weight transparency face> <br/>. Nama tag
+ * <sc> <font color size weight transparency face>
+ * <stroke color thickness transparency> <br/>. Nama tag
  * harus diakhiri delimiter legal (spasi, '/', '>') — tag
  * near-prefix seperti <sc-note> bukan <sc> dan tidak bergaya.
  * Teks selalu masuk DOM lewat textContent span — tidak pernah
@@ -409,7 +464,7 @@ export function parseRichText(input: string): RichTextSpan[] {
   // Bagian atribut sadar quote: '>' di dalam nilai ter-quote
   // tidak mengakhiri tag lebih awal.
   const token = new RegExp(
-    '<(/?)(sc|font|br|b|i|u|s)(?=[\\s/>])'
+    '<(/?)(sc|font|stroke|br|b|i|u|s)(?=[\\s/>])'
     + '((?:[^>"\']|"[^"]*"|\'[^\']*\')*)>|([^<]+)|<', 'gi');
   let match: RegExpExecArray | null;
   const decode = (text: string): string => text
@@ -448,43 +503,7 @@ export function parseRichText(input: string): RichTextSpan[] {
     if (tag === 's') next.strike = true;
     if (tag === 'sc') next.smallCaps = true;
     if (tag === 'font') {
-      // Parser atribut state-machine (slice30): hanya nama
-      // atribut level atas yang dihitung. Isi nilai ter-quote
-      // atribut lain (mis. face="x weight=900") tidak boleh
-      // menyuplai weight/transparency/color/size; nama juga
-      // token utuh (xweight/weightx bukan weight). Duplikat:
-      // yang pertama menang.
-      const parsed = new Map<string, string>();
-      const raw = attrs ?? '';
-      let i = 0;
-      while (i < raw.length) {
-        while (i < raw.length && /[\s/]/.test(raw[i]!)) i++;
-        // Nama atribut token utuh termasuk '_' '.' ':' —
-        // data_weight/_weight adalah atribut tak dikenal yang
-        // harus dikonsumsi beserta nilainya, bukan suffix
-        // weight yang bocor jadi atribut weight (P3 Dot PR97).
-        const nameMatch = /^[_A-Za-z][A-Za-z0-9_.:-]*/
-          .exec(raw.slice(i));
-        if (!nameMatch) { i++; continue; }
-        const name = nameMatch[0].toLowerCase();
-        i += nameMatch[0].length;
-        while (i < raw.length && /\s/.test(raw[i]!)) i++;
-        if (raw[i] !== '=') continue;
-        i++;
-        while (i < raw.length && /\s/.test(raw[i]!)) i++;
-        let value: string;
-        const quote = raw[i];
-        if (quote === '"' || quote === "'") {
-          const end = raw.indexOf(quote, i + 1);
-          value = end === -1 ? raw.slice(i + 1) : raw.slice(i + 1, end);
-          i = end === -1 ? raw.length : end + 1;
-        } else {
-          const valueMatch = /^[^\s/>]+/.exec(raw.slice(i));
-          value = valueMatch?.[0] ?? '';
-          i += value.length;
-        }
-        if (!parsed.has(name)) parsed.set(name, value);
-      }
+      const parsed = parseTagAttrs(attrs ?? '');
       const attr = (name: string) => parsed.get(name);
       const color = attr('color');
       if (color && /^#[0-9a-fA-F]{3,8}$/.test(color)) {
@@ -526,6 +545,33 @@ export function parseRichText(input: string): RichTextSpan[] {
       const face = attr('face');
       if (face && SUPPORTED_FACES.has(face)) {
         next.face = face;
+        // SourceSansItalic adalah face miring: italic
+        // tersirat walau tanpa tag <i> (P3 Dot PR97).
+        if (face === 'SourceSansItalic') next.italic = true;
+      }
+    }
+    if (tag === 'stroke') {
+      // Slice31: <stroke color thickness/th transparency/tr>
+      // (joins/sizing diabaikan — aproksimasi CSS). Atribut
+      // invalid diabaikan, warisan stroke luar selamat;
+      // parsial menimpa per-field.
+      const parsed = parseTagAttrs(attrs ?? '');
+      const color = parsed.get('color');
+      if (color && strokeColorCss(color, 1)) {
+        next.strokeColor = color;
+      }
+      const thickness = parsed.get('thickness') ?? parsed.get('th');
+      if (thickness !== undefined
+        && /^\d+(?:\.\d+)?$/.test(thickness)) {
+        next.strokeThickness = Math.min(10, Number(thickness));
+      }
+      const transparency = parsed.get('transparency')
+        ?? parsed.get('tr');
+      if (transparency !== undefined
+        && /^-?\d+(?:\.\d+)?$/.test(transparency)) {
+        next.strokeTransparency = Math.min(
+          1, Math.max(0, Number(transparency)),
+        );
       }
     }
     stack.push(next);
@@ -2923,6 +2969,21 @@ export class DomHud {
               fontSize: span.size ? `${span.size}px` : '',
               opacity: span.transparency !== undefined
                 ? String(1 - span.transparency) : '',
+              // Stroke RichText per-span (slice31); default
+              // hitam/1px/opaque, paint-order supaya isi
+              // glyph tidak tertutup stroke tebal.
+              webkitTextStroke: span.strokeColor !== undefined
+                || span.strokeThickness !== undefined
+                || span.strokeTransparency !== undefined
+                ? `${span.strokeThickness ?? 1}px `
+                  + (strokeColorCss(
+                    span.strokeColor ?? '#000000',
+                    1 - (span.strokeTransparency ?? 0),
+                  ) ?? '')
+                : '',
+              paintOrder: span.strokeColor !== undefined
+                || span.strokeThickness !== undefined
+                ? 'stroke fill' : '',
               whiteSpace: 'pre-wrap',
             });
             el.appendChild(spanEl);
