@@ -448,6 +448,28 @@ describe('T11 Workspace:Raycast AABB', () => {
         Vector3.new(0, -600, 0)))
       record("params-props", tostring(params.FilterType),
         params.IgnoreWater, params.CollisionGroup)
+      -- slice24 RespectCanCollide: Soft CanCollide=false tapi
+      -- CanQuery=true di atas Blocker. Default (false) kena
+      -- Soft; RespectCanCollide=true melewati Soft ke Blocker;
+      -- dimatikan lagi kembali kena Soft. CanQuery=false
+      -- (Ghost) tetap dilewati di kedua mode.
+      local soft = Instance.new("Part", workspace)
+      soft.Name = "Soft"
+      soft.Size = Vector3.new(4, 1, 4)
+      soft.CFrame = CFrame.new(50, 7, 0)
+      soft.CanCollide = false
+      local rp = RaycastParams.new()
+      record("rcc-default", rp.RespectCanCollide,
+        workspace:Raycast(Vector3.new(50, 300, 0),
+          Vector3.new(0, -600, 0), rp).Instance.Name)
+      rp.RespectCanCollide = true
+      local hitRcc = workspace:Raycast(Vector3.new(50, 300, 0),
+        Vector3.new(0, -600, 0), rp)
+      record("rcc-on", hitRcc.Instance.Name, hitRcc.Position.Y)
+      rp.RespectCanCollide = false
+      record("rcc-off-again",
+        workspace:Raycast(Vector3.new(50, 300, 0),
+          Vector3.new(0, -600, 0), rp).Instance.Name)
       `,
       'raycast',
     );
@@ -458,6 +480,9 @@ describe('T11 Workspace:Raycast AABB', () => {
       ['short', null],
       ['miss', null],
       ['params-props', 'Enum.RaycastFilterType.Include', false, 'Default'],
+      ['rcc-default', false, 'Soft'],
+      ['rcc-on', 'Blocker', 5.5],
+      ['rcc-off-again', 'Soft'],
     ]);
     expect(ctx.telemetry()).toEqual([]);
   });
@@ -804,6 +829,24 @@ describe('Gate71 Desa HUD di RoPlay', () => {
       gui4.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
       record("g4-none-exit-core", gui4.ScreenInsets.Name,
         gui4.IgnoreGuiInset)
+      -- Dot PR90 P3: enum salah dari state Device/true.
+      -- Drain awal (set Device) selesai dulu; assignment
+      -- enum salah sesudahnya ditolak tanpa sinyal/patch/
+      -- dirty baru, pasangan Device/true tetap.
+      local gui5 = Instance.new("ScreenGui")
+      gui5:GetPropertyChangedSignal("ScreenInsets"):Connect(function()
+        record("g5-insets", gui5.ScreenInsets.Name, gui5.IgnoreGuiInset)
+      end)
+      gui5:GetPropertyChangedSignal("IgnoreGuiInset"):Connect(function()
+        record("g5-ignore", gui5.ScreenInsets.Name, gui5.IgnoreGuiInset)
+      end)
+      gui5.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+      record("g5-drained", gui5.ScreenInsets.Name, gui5.IgnoreGuiInset)
+      local okWrong5 = pcall(function()
+        gui5.ScreenInsets = Enum.ScrollingDirection.Y
+      end)
+      record("g5-wrong-enum", okWrong5, gui5.ScreenInsets.Name,
+        gui5.IgnoreGuiInset)
       `,
       'gate71-reentrant',
     );
@@ -839,6 +882,10 @@ describe('Gate71 Desa HUD di RoPlay', () => {
       ['g4-insets', 'CoreUISafeInsets', false],
       ['g4-ignore', 'CoreUISafeInsets', false],
       ['g4-none-exit-core', 'CoreUISafeInsets', false],
+      ['g5-insets', 'DeviceSafeInsets', true],
+      ['g5-ignore', 'DeviceSafeInsets', true],
+      ['g5-drained', 'DeviceSafeInsets', true],
+      ['g5-wrong-enum', false, 'DeviceSafeInsets', true],
     ]);
   });
 });

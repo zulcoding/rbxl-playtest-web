@@ -4414,8 +4414,9 @@ end
 -- Workspace:Raycast subset AABB (T11): ray vs world-AABB tiap
 -- descendant BasePart (part berotasi = AABB pembungkusnya,
 -- aproksimasi terdokumentasi; Terrain voxel dikecualikan, tanah
--- Desa adalah Part). CanQuery=false dilewati (kecuali
--- RespectCanCollide belum dimodelkan), Filter Exclude/Include
+-- Desa adalah Part). CanQuery=false selalu dilewati;
+-- RespectCanCollide=true juga melewati CanCollide=false
+-- (slice24). Filter Exclude/Include
 -- atas subtree FilterDescendantsInstances. Origin di dalam part
 -- tidak hit (backface). Direction = vektor penuh, |direction|
 -- adalah jarak maksimum (semantik Roblox).
@@ -4428,6 +4429,7 @@ local function raycastWorkspace(record, origin, direction, params)
 	end
 	local filterTypeName = "Exclude"
 	local filterRoots = {}
+	local respectCanCollide = false
 	if params ~= nil then
 		local pd = type(params) == "table" and typedData[params] or nil
 		if pd == nil or pd.kind ~= "RaycastParams" then
@@ -4435,6 +4437,7 @@ local function raycastWorkspace(record, origin, direction, params)
 				.. "RaycastParams atau nil", 3)
 		end
 		filterTypeName = typedData[pd.filterType].name
+		respectCanCollide = pd.respectCanCollide == true
 		for _, instance in pd.filterDescendants do
 			local root = type(instance) == "table"
 				and proxyToRecord[instance] or nil
@@ -4451,7 +4454,9 @@ local function raycastWorkspace(record, origin, direction, params)
 	for _, part in descendantsOf(record) do
 		if part.destroyed or part.className == "Terrain"
 			or not isAClass(part.className, "BasePart")
-			or part.properties.CanQuery == false then
+			or part.properties.CanQuery == false
+			or (respectCanCollide
+				and part.properties.CanCollide == false) then
 			continue
 		end
 		if #filterRoots > 0 then
