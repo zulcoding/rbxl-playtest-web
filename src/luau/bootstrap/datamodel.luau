@@ -2541,6 +2541,7 @@ local EVENT_NAMES = {
 	-- TouchTap juga GuiObject sejak slice58.
 	TouchStarted = true, TouchMoved = true, TouchEnded = true,
 	TouchTap = true, TouchTapInWorld = true,
+	TouchLongPress = true, -- slice59 UIS saja
 	LastInputTypeChanged = true, GamepadConnected = true,
 	GamepadDisconnected = true, WindowFocused = true,
 	WindowFocusReleased = true, TextBoxFocused = true,
@@ -2580,6 +2581,7 @@ local EVENT_CLASS = {
 	TouchEnded = "UserInputService",
 	TouchTap = "UserInputService",
 	TouchTapInWorld = "UserInputService",
+	TouchLongPress = "UserInputService",
 	LastInputTypeChanged = "UserInputService",
 	GamepadConnected = "UserInputService",
 	GamepadDisconnected = "UserInputService",
@@ -11770,6 +11772,33 @@ SchedulerLib.onRaw("__tweenStep", function(dt)
 	-- RenderStepped(dt) — ketiganya di kedua konteks (dokumen di
 	-- blok T11). BindToRenderStep callback ikut di sini.
 	virtualTime += dt
+	-- TouchLongPress UIS slice59: sentuhan ditahan
+	-- >=0,5 dtk virtual tanpa bergerak >12px per sumbu
+	-- (ambang moved TouchTap UIS yang sama) memancarkan
+	-- Begin tepat sekali per sentuhan, sebelum sinyal
+	-- frame step ini. Ambang/urutan pilihan lokal;
+	-- paritas Studio belum terverifikasi. Snapshot:
+	-- callback boleh mengakhiri sentuhan lain.
+	local uis = serviceRecords.UserInputService
+	if uis ~= nil then
+		local heldSnapshot = table.clone(inputState.held)
+		for _, held in heldSnapshot do
+			if held.typeName == "Touch"
+				and not held.moved
+				and not held.longPress
+				and virtualTime - held.startedAt >= 0.5
+				and inputState.heldByKey[held.key] == held then
+				-- Tandai sebelum Fire: callback re-entrant
+				-- tidak memancarkan Begin kedua.
+				held.longPress = true
+				fireSignal(uis, "TouchLongPress",
+					{ makeTyped("Vector2",
+						{ x = held.x, y = held.y }) },
+					enumItem("UserInputState", "Begin"),
+					held.longPressProcessed == true)
+			end
+		end
+	end
 	updateTweens(dt)
 	pathApi.checkBlocked()
 	local runService = serviceRecords.RunService
@@ -14474,6 +14503,7 @@ do
 				processed = processed,
 				startedAt = virtualTime,
 				startX = x, startY = y, moved = false,
+				longPress = false,
 			}
 			inputState.heldByKey[heldKey] = held
 			table.insert(inputState.held, held)
@@ -14482,7 +14512,23 @@ do
 			held.x, held.y = x, y
 			if math.abs(x - held.startX) > 12
 				or math.abs(y - held.startY) > 12 then
+				local wasMoved = held.moved
 				held.moved = true
+				-- Bergerak sesudah Begin membatalkan
+				-- TouchLongPress tepat sekali (slice59);
+				-- moved tidak pernah reset, Begin tidak
+				-- terulang untuk sentuhan ini.
+				if not wasMoved and held.longPress then
+					held.longPress = false
+					local uis = serviceRecords.UserInputService
+					if uis ~= nil then
+						fireSignal(uis, "TouchLongPress",
+							{ makeTyped("Vector2",
+								{ x = x, y = y }) },
+							enumItem("UserInputState", "Cancel"),
+							held.longPressProcessed == true)
+					end
+				end
 			end
 		elseif phase == "InputEnded"
 			or phase == "InputCancelled" then
@@ -14500,6 +14546,12 @@ do
 		local gameProcessed = processed or sunk
 			or (held ~= nil and held.sunk == true
 				and phase ~= "InputBegan")
+		if phase == "InputBegan" and held ~= nil then
+			-- processed TouchLongPress mengikuti Begin
+			-- sentuhan ini (GUI/Sink = true), bukan fase
+			-- terminalnya (slice59).
+			held.longPressProcessed = gameProcessed
+		end
 		local service = serviceRecords.UserInputService
 		if typeName == "Touch" then
 			if phase == "InputBegan" then
@@ -14510,6 +14562,19 @@ do
 					gameProcessed)
 			elseif phase == "InputEnded"
 				or phase == "InputCancelled" then
+				-- Terminal TouchLongPress slice59 sebelum
+				-- TouchEnded, tepat sekali; lepas sesudah
+				-- Begin bukan TouchTap (durasi >0,5).
+				if held ~= nil and held.longPress then
+					held.longPress = false
+					fireSignal(service, "TouchLongPress",
+						{ makeTyped("Vector2",
+							{ x = x, y = y }) },
+						enumItem("UserInputState",
+							phase == "InputEnded"
+								and "End" or "Cancel"),
+						held.longPressProcessed == true)
+				end
 				fireSignal(service, "TouchEnded", obj,
 					gameProcessed)
 				if phase == "InputEnded" and held ~= nil
@@ -18473,6 +18538,14 @@ return function(action, ...)
 				getSignal(record, "MouseButton1Click"):Fire()
 				getSignal(record, "Activated"):Fire()
 			end
+		elseif phase == "tapEnd" and pointerType == "Touch" then
+			-- Terminal up sentuh non-tap (Dot PR130 P3):
+			-- long-press/swipe/lepas-luar tidak mengirim
+			-- fase tap, jadi record ownership TouchTap
+			-- dibersihkan di sini; tanpa ini tiap gesture
+			-- ID browser baru meninggalkan satu record.
+			-- Tidak fire apa pun; fase tap sesudahnya diam.
+			inputState.guiTouchTapOwners[ownerKey] = nil
 		elseif phase == "tap" and pointerType == "Touch" then
 			-- TouchTap GuiObject (slice58): DomHud sudah
 			-- mengkualifikasi gesture (maxDist <=10px,

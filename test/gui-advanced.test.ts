@@ -841,6 +841,10 @@ describe('slice17 Luau GUI advanced', () => {
       button.InputEnded:Connect(function()
         record("btn", "ended")
       end)
+      game:GetService("UserInputService").TouchLongPress
+        :Connect(function(positions, state, processed)
+          record("uis", "long", state.Name, processed)
+        end)
       button.Activated:Connect(function()
         record("btn", "activated")
       end)
@@ -862,7 +866,8 @@ describe('slice17 Luau GUI advanced', () => {
     const label = findNode(snapshot.screen, 'Label')!;
     const fire = (
       id: string,
-      phase: 'down' | 'move' | 'up' | 'click' | 'cancel' | 'tap',
+      phase: 'down' | 'move' | 'up' | 'click' | 'cancel' | 'tap'
+        | 'tapEnd',
       type: string, x: number, y: number, pid: number,
     ) => ctx.client.fireGuiPointer(id, phase, type, x, y, pid);
     // Tap tombol: urutan lokal InputEnded -> Activated
@@ -927,6 +932,32 @@ describe('slice17 Luau GUI advanced', () => {
     await fire(drag.id, 'down', 'Touch', 40, 40, 8);
     await fire(drag.id, 'up', 'Touch', 40, 40, 8);
     await fire(drag.id, 'tap', 'Touch', 40, 40, 8);
+    // Dot PR130 P3: up non-tap (long-press/swipe host
+    // mengirim tapEnd, bukan tap) membersihkan record
+    // ownership; fase tap menyusul diam walau jarak
+    // gesture kecil. ID berbeda tiap gesture (browser
+    // memberi ID baru) tidak menumpuk record: tap
+    // berikutnya ID baru tetap fire normal.
+    for (const pid of [11, 12, 13]) {
+      await fire(button.id, 'down', 'Touch', 10, 10, pid);
+      await fire(button.id, 'up', 'Touch', 10, 10, pid);
+      expect(await fire(button.id, 'tapEnd', 'Touch', 10, 10, pid))
+        .toBe(true);
+      await fire(button.id, 'tap', 'Touch', 10, 10, pid);
+    }
+    expect(await fire(
+      button.id, 'tapEnd', 'MouseButton1', 10, 10, 14)).toBe(false);
+    await fire(button.id, 'down', 'Touch', 10, 10, 15);
+    await fire(button.id, 'up', 'Touch', 10, 10, 15);
+    await fire(button.id, 'tap', 'Touch', 10, 10, 15);
+    // Sibling slice59: long-press di tombol GUI =
+    // TouchLongPress UIS processed=true Begin/End,
+    // tanpa TouchTap GuiObject (up non-tap tapEnd).
+    await fire(button.id, 'down', 'Touch', 10, 10, 16);
+    await ctx.step(0.6);
+    await fire(button.id, 'up', 'Touch', 10, 10, 16);
+    await fire(button.id, 'tapEnd', 'Touch', 10, 10, 16);
+    await fire(button.id, 'tap', 'Touch', 10, 10, 16);
     expect(records).toEqual([
       ['part', false],
       ['frameInWorld', false],
@@ -940,6 +971,11 @@ describe('slice17 Luau GUI advanced', () => {
       ['btn', 'ended'],
       ['btn', 'tap', 1, 30, 30],
       ['drag', 'tap', 1, 40, 40],
+      // P3: tiga up non-tap ID 11-13 + tap ID 15.
+      ['btn', 'ended'], ['btn', 'ended'], ['btn', 'ended'],
+      ['btn', 'ended'], ['btn', 'tap', 1, 10, 10],
+      ['uis', 'long', 'Begin', true],
+      ['btn', 'ended'], ['uis', 'long', 'End', true],
     ]);
   });
 
@@ -1542,6 +1578,7 @@ describe('slice17 DomHud advanced', () => {
     expect(el.style.pointerEvents).toBe('none');
     expect(pointer).toEqual([
       'drag:down:1:0,0', 'drag:move:1:15,-6', 'drag:up:1:0,0',
+      'drag:tapEnd:1:0,0',
     ]);
   });
 
@@ -1601,19 +1638,21 @@ describe('slice17 DomHud advanced', () => {
     touch(el('row'), 'pointerdown', 1, 50, 180);
     touch(el('row'), 'pointermove', 1, 50, 60);
     touch(el('row'), 'pointerup', 1, 50, 60);
-    expect(pointer).toEqual(['row:down', 'row:move', 'row:up']);
+    expect(pointer).toEqual([
+      'row:down', 'row:move', 'row:up', 'row:tapEnd',
+    ]);
     // Click browser pasangan swipe ikut ditekan.
     el('row').dispatch('click');
-    expect(pointer).toHaveLength(3);
+    expect(pointer).toHaveLength(4);
     // Tap tetap Activated + TouchTap slice58 tepat sekali.
     touch(el('row'), 'pointerdown', 2, 50, 100);
     touch(el('row'), 'pointerup', 2, 53, 104);
     expect(pointer).toEqual([
-      'row:down', 'row:move', 'row:up',
+      'row:down', 'row:move', 'row:up', 'row:tapEnd',
       'row:down', 'row:up', 'row:click', 'row:tap',
     ]);
     el('row').dispatch('click');
-    expect(pointer).toHaveLength(7);
+    expect(pointer).toHaveLength(8);
     // Jarak maksimum gesture (P3 Dot PR128 R5): tombol
     // luar ScrollingFrame (touch-action none, capture),
     // jari menjauh 50px lalu kembali ke titik down:
@@ -1624,13 +1663,13 @@ describe('slice17 DomHud advanced', () => {
     touch(el('outside'), 'pointermove', 3, 50, 352);
     touch(el('outside'), 'pointerup', 3, 50, 352);
     expect(pointer).toEqual([
-      'row:down', 'row:move', 'row:up',
+      'row:down', 'row:move', 'row:up', 'row:tapEnd',
       'row:down', 'row:up', 'row:click', 'row:tap',
       'outside:down', 'outside:move', 'outside:move',
-      'outside:up',
+      'outside:up', 'outside:tapEnd',
     ]);
     el('outside').dispatch('click');
-    expect(pointer).toHaveLength(11);
+    expect(pointer).toHaveLength(13);
     touch(el('outside'), 'pointerdown', 4, 50, 350);
     touch(el('outside'), 'pointermove', 4, 50, 340);
     touch(el('outside'), 'pointerup', 4, 50, 350);
@@ -1788,6 +1827,8 @@ describe('slice17 DomHud advanced', () => {
     expect(pointer).toEqual([
       'btn:down:Touch', 'btn:move:Touch',
       'btn:move:Touch', 'btn:up:Touch',
+      // Up non-tap terminal TouchTap (Dot PR130 P3).
+      'btn:tapEnd:Touch',
     ]);
     pointer.length = 0;
     // Mouse tidak TouchTap; long-press sentuh >0,5 dtk
@@ -1808,6 +1849,7 @@ describe('slice17 DomHud advanced', () => {
       'btn:down:MouseButton1', 'btn:up:MouseButton1',
       'btn:click:MouseButton1',
       'btn:down:Touch', 'btn:up:Touch', 'btn:click:Touch',
+      'btn:tapEnd:Touch',
     ]);
     pointer.length = 0;
     // Frame Active tap tanpa click; Frame idle tidak
@@ -1832,7 +1874,7 @@ describe('slice17 DomHud advanced', () => {
     touch(el('btn'), 'pointerup', 9, 50, 30, 6300);
     touch(el('drag'), 'pointerup', 10, 50, 130, 6300);
     expect(pointer).toEqual([
-      'btn:down:Touch', 'btn:up:Touch',
+      'btn:down:Touch', 'btn:up:Touch', 'btn:tapEnd:Touch',
       'btn:down:Touch', 'drag:down:Touch',
       'btn:up:Touch', 'btn:click:Touch', 'btn:tap:Touch',
       'drag:up:Touch', 'drag:tap:Touch',

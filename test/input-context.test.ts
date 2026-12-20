@@ -427,6 +427,92 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('TouchLongPress UIS slice59 Begin/End/Cancel', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      UIS.TouchLongPress:Connect(function(positions, state, processed)
+        record("long", #positions, positions[1].X,
+          positions[1].Y, state.Name, processed)
+      end)
+      UIS.TouchTap:Connect(function()
+        record("tap")
+      end)
+      -- TouchLongPress UIS saja, bukan GuiObject.
+      local frameOk = pcall(function()
+        Instance.new("Frame").TouchLongPress:Connect(
+          function() end)
+      end)
+      record("frameLong", frameOk)
+    `, 'input');
+    const touch = (
+      phase: 'InputBegan' | 'InputChanged' | 'InputEnded'
+        | 'InputCancelled',
+      x: number, y: number, touchId: number,
+    ) => ctx.client.fireUserInput({
+      phase, key: '', type: 'Touch', x, y, touchId,
+    });
+    // Tahan >=0,5 dtk virtual tanpa bergerak: Begin
+    // tepat sekali walau step berikutnya; lepas = End,
+    // bukan TouchTap.
+    await touch('InputBegan', 10, 20, 1);
+    await ctx.step(0.4);
+    await ctx.step(0.2);
+    await ctx.step(0.5);
+    await touch('InputEnded', 11, 21, 1);
+    // Bergerak >12px sebelum ambang: tidak Begin.
+    await touch('InputBegan', 0, 0, 2);
+    await touch('InputChanged', 30, 0, 2);
+    await ctx.step(0.6);
+    await touch('InputEnded', 30, 0, 2);
+    // Begin lalu bergerak: Cancel tepat sekali, lepas
+    // sesudahnya diam.
+    await touch('InputBegan', 50, 50, 3);
+    await ctx.step(0.6);
+    await touch('InputChanged', 80, 50, 3);
+    await touch('InputChanged', 90, 50, 3);
+    await touch('InputEnded', 90, 50, 3);
+    // Begin lalu cancel host: Cancel terminal.
+    await touch('InputBegan', 5, 5, 4);
+    await ctx.step(0.6);
+    await touch('InputCancelled', 5, 5, 4);
+    // Tap cepat tetap TouchTap, tanpa long-press.
+    await touch('InputBegan', 7, 7, 5);
+    await touch('InputEnded', 7, 7, 5);
+    // Mouse ditahan bukan TouchLongPress.
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: '', type: 'MouseButton1',
+      x: 1, y: 1,
+    });
+    await ctx.step(0.6);
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: '', type: 'MouseButton1',
+      x: 1, y: 1,
+    });
+    // Multi-touch: dua sentuhan ditahan, Begin masing-
+    // masing urutan down; terminal terpisah.
+    await touch('InputBegan', 100, 100, 6);
+    await touch('InputBegan', 200, 100, 7);
+    await ctx.step(0.6);
+    await touch('InputEnded', 100, 100, 6);
+    await touch('InputCancelled', 200, 100, 7);
+    expect(records).toEqual([
+      ['frameLong', false],
+      ['long', 1, 10, 20, 'Begin', false],
+      ['long', 1, 11, 21, 'End', false],
+      ['long', 1, 50, 50, 'Begin', false],
+      ['long', 1, 80, 50, 'Cancel', false],
+      ['long', 1, 5, 5, 'Begin', false],
+      ['long', 1, 5, 5, 'Cancel', false],
+      ['tap'],
+      ['long', 1, 100, 100, 'Begin', false],
+      ['long', 1, 200, 100, 'Begin', false],
+      ['long', 1, 100, 100, 'End', false],
+      ['long', 1, 200, 100, 'Cancel', false],
+    ]);
+  });
+
   it('gamepad state/stick/connect-disconnect cancel', async () => {
     const records: unknown[][] = [];
     const ctx = await contexts(records);
