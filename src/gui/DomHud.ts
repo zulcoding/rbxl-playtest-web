@@ -862,6 +862,12 @@ export function truncateDisplayText(
   perLine: number,
   maxLines: number,
   wrapped: boolean,
+  // Lebar tampil per grapheme sumber (P3 PR117): default 1;
+  // grapheme di span <uppercase> bisa mengembang saat render
+  // (ß -> "SS" = 2 unit) sehingga budget baris/ellipsis harus
+  // memakai lebar tampil, bukan jumlah grapheme sumber.
+  // Indeks sumber (typewriter/span) tetap per grapheme.
+  displayWidths?: readonly number[],
 ): {
   text: string; truncated: boolean;
   sourceKeep: number; sourceIndices: number[];
@@ -881,10 +887,17 @@ export function truncateDisplayText(
       sourceKeep: 0, sourceIndices: [],
     };
   }
-  type Part = { g: string; src: number };
+  type Part = { g: string; src: number; w: number };
   type Line = { parts: Part[]; breakSrc: number | null };
+  const partWidth = (src: number): number => {
+    const w = displayWidths?.[src];
+    return typeof w === 'number' && Number.isFinite(w)
+      ? Math.max(1, Math.floor(w)) : 1;
+  };
+  const partsWidth = (parts: Part[]): number =>
+    parts.reduce((sum, part) => sum + part.w, 0);
   const sourceParts: Part[] = graphemeParts(text)
-    .map((g, src) => ({ g, src }));
+    .map((g, src) => ({ g, src, w: partWidth(src) }));
   // Segmen eksplisit + indeks grapheme newline pemisahnya.
   const explicits: Array<{ parts: Part[]; breakSrc: number | null }> =
     [{ parts: [], breakSrc: null }];
@@ -921,29 +934,43 @@ export function truncateDisplayText(
     words.forEach((word, wordIndex) => {
       const sepSrc = wordIndex > 0
         ? separators[wordIndex - 1]! : null;
-      if (word.length > width) {
+      if (partsWidth(word) > width) {
         if (current.length > 0) {
           lines.push({ parts: current, breakSrc: currentBreak });
           current = [];
           // Spasi sebelum kata panjang adalah grapheme sumber.
           currentBreak = sepSrc;
         }
-        for (let i = 0; i < word.length; i += width) {
-          const chunk = word.slice(i, i + width);
+        // Pecah kata per lebar tampil kumulatif; grapheme
+        // tunggal yang lebih lebar dari baris tetap utuh
+        // sendirian (overflow ditangani ellipsis di bawah).
+        const chunks: Part[][] = [[]];
+        let chunkWidth = 0;
+        for (const part of word) {
+          const chunk = chunks[chunks.length - 1]!;
+          if (chunk.length > 0 && chunkWidth + part.w > width) {
+            chunks.push([part]);
+            chunkWidth = part.w;
+          } else {
+            chunk.push(part);
+            chunkWidth += part.w;
+          }
+        }
+        chunks.forEach((chunk, i) => {
           const chunkBreak = i === 0 ? currentBreak : null;
-          if (i + width < word.length) {
+          if (i < chunks.length - 1) {
             lines.push({ parts: chunk, breakSrc: chunkBreak });
           } else {
             current = chunk;
             currentBreak = chunkBreak;
           }
-        }
+        });
         return;
       }
       const candidate = current.length > 0
-        ? [...current, { g: ' ', src: sepSrc! }, ...word]
+        ? [...current, { g: ' ', src: sepSrc!, w: 1 }, ...word]
         : word;
-      if (candidate.length <= width) {
+      if (partsWidth(candidate) <= width) {
         current = candidate;
       } else {
         lines.push({ parts: current, breakSrc: currentBreak });
@@ -957,7 +984,7 @@ export function truncateDisplayText(
   const lineText = (line: Line): string =>
     line.parts.map((part) => part.g).join('');
   const overflowAt = lines.findIndex(
-    (line) => line.parts.length > width);
+    (line) => partsWidth(line.parts) > width);
   if (overflowAt < 0 && lines.length <= height) {
     return {
       text: normalizeBreaks(text), truncated: false,
@@ -967,8 +994,6 @@ export function truncateDisplayText(
   const keepCount = overflowAt >= 0 && overflowAt < height
     ? overflowAt + 1 : height;
   const kept = lines.slice(0, keepCount);
-  const last = kept[kept.length - 1]
-    ? lineText(kept[kept.length - 1]!) : '';
   const sourceIndicesFor = (lastKeep: number): number[] =>
     kept.flatMap((line, i) => [
       ...(i > 0 && line.breakSrc !== null ? [line.breakSrc] : []),
@@ -986,21 +1011,63 @@ export function truncateDisplayText(
     };
   }
   const budget = width - 3;
-  const parts = graphemeParts(last);
-  let cut = parts.slice(0, budget).join('');
-  if (mode === 'AtEnd' && parts.length > budget
-      && parts[budget] !== ' ' && !cut.endsWith(' ')) {
-    const boundary = cut.lastIndexOf(' ');
-    if (boundary > 0) cut = cut.slice(0, boundary);
+  const lastParts = kept[kept.length - 1]?.parts ?? [];
+  // Keep grapheme sumber selama lebar tampil kumulatif
+  // muat budget; grapheme mengembang (ß -> SS) memakan
+  // 2 unit sehingga tidak lolos clip tanpa marker.
+  let keptParts: Part[] = [];
+  let keptWidth = 0;
+  for (const part of lastParts) {
+    if (keptWidth + part.w > budget) break;
+    keptParts.push(part);
+    keptWidth += part.w;
   }
-  cut = cut.replace(/ +$/, '');
+  if (mode === 'AtEnd' && keptParts.length < lastParts.length
+      && lastParts[keptParts.length]?.g !== ' '
+      && keptParts[keptParts.length - 1]?.g !== ' ') {
+    const boundary = keptParts.map((part) => part.g)
+      .lastIndexOf(' ');
+    if (boundary > 0) keptParts = keptParts.slice(0, boundary);
+  }
+  while (keptParts[keptParts.length - 1]?.g === ' ') {
+    keptParts = keptParts.slice(0, -1);
+  }
+  const cut = keptParts.map((part) => part.g).join('');
   const display = kept.map((line, i) => i < kept.length - 1
     ? lineText(line) : `${cut}...`);
-  const sourceIndices = sourceIndicesFor(graphemeParts(cut).length);
+  const sourceIndices = sourceIndicesFor(keptParts.length);
   return {
     text: display.join('\n'), truncated: true,
     sourceKeep: sourceIndices.length, sourceIndices,
   };
+}
+
+/** Lebar tampil per grapheme sumber untuk budget truncation
+ * (P3 PR117): grapheme yang tumpang-tindih span <uppercase>
+ * dihitung dari hasil transformasinya (ß -> "SS" = 2,
+ * ligatur ﬁ -> "FI" = 2); selain itu 1. Grapheme melintasi
+ * markup dihitung utuh sebagai uppercase bila ada bagiannya
+ * di span uppercase (aproksimasi konservatif). Indeks tetap
+ * grapheme sumber supaya typewriter/span tidak bergeser. */
+export function transformedDisplayWidths(
+  spans: RichTextSpan[],
+): number[] {
+  const combined = spans.map((span) => span.text).join('');
+  const ranges: Array<{ start: number; end: number }> = [];
+  let offset = 0;
+  for (const span of spans) {
+    ranges.push({ start: offset, end: offset + span.text.length });
+    offset += span.text.length;
+  }
+  return graphemeSegments(combined).map((segment) => {
+    const segEnd = segment.index + segment.segment.length;
+    const uppercase = spans.some((span, i) => span.uppercase
+      && ranges[i]!.start < segEnd
+      && segment.index < ranges[i]!.end);
+    return uppercase
+      ? Math.max(1, graphemeCount(segment.segment.toUpperCase()))
+      : 1;
+  });
 }
 
 /** Rekonstruksi span RichText dari indeks grapheme sumber yang
@@ -3960,10 +4027,18 @@ export class DomHud {
           / (truncateFont * Math.max(0.01,
             num(props.LineHeight, 1))))) : 1;
       const maxGraphemesAll = num(props.MaxVisibleGraphemes, -1);
-      const plainFull = richText
-        ? parseRichText(text).map((span) => span.text).join('')
+      const richSpansAll = richText ? parseRichText(text) : null;
+      const plainFull = richSpansAll
+        ? richSpansAll.map((span) => span.text).join('')
         : text;
       const mvgText = truncateGraphemes(plainFull, maxGraphemesAll);
+      // Lebar tampil sejajar grapheme mvgText (P3 PR117):
+      // MaxVisibleGraphemes memotong prefix sumber, jadi
+      // lebar transform cukup di-slice sejumlah itu.
+      const displayWidths = richSpansAll
+        ? transformedDisplayWidths(richSpansAll)
+          .slice(0, graphemeCount(mvgText))
+        : undefined;
       const display = isTextBox || bool(props.TextScaled, false)
         ? { text: mvgText, truncated: false,
             sourceKeep: graphemeCount(mvgText),
@@ -3972,7 +4047,8 @@ export class DomHud {
         : truncateDisplayText(
           mvgText,
           truncateMode, perLine, maxLines,
-          bool(props.TextWrapped, false) || richText);
+          bool(props.TextWrapped, false) || richText,
+          displayWidths);
       el.dataset.textTruncate = truncateMode;
       el.dataset.textTruncated = display.truncated ? '1' : '';
       // XSS: hanya textContent (span RichText pun textContent),
