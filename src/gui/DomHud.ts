@@ -593,9 +593,9 @@ export class DomHud {
   private readonly hudSeq = ++DomHud.nextHudSeq;
   readonly root: HTMLElement;
   private readonly elements = new Map<string, ElementRecord>();
-  /** Def filter tint CanvasGroup per instance id (slice25):
-   * feColorMatrix diagonal GroupColor3, alpha utuh. */
-  private readonly groupFilters = new Map<string, {
+  /** Def filter tint per kind:instance id (slice25/26):
+   * feColorMatrix diagonal GroupColor3/ImageColor3, alpha utuh. */
+  private readonly tintFilters = new Map<string, {
     filterId: string;
     filterEl: Element;
     matrixEl: Element;
@@ -699,12 +699,12 @@ export class DomHud {
   }> = [];
   private lastAerialTotal = 0;
 
-  /** Buang def filter tint satu grup (putih/ganti kelas/prune). */
-  private dropGroupFilter(id: string): void {
-    const entry = this.groupFilters.get(id);
+  /** Buang def filter tint satu kind:id (putih/ganti kelas/prune). */
+  private dropTintFilter(key: string): void {
+    const entry = this.tintFilters.get(key);
     if (!entry) return;
     entry.filterEl.remove();
-    this.groupFilters.delete(id);
+    this.tintFilters.delete(key);
   }
 
   /**
@@ -718,17 +718,30 @@ export class DomHud {
    */
   private groupTintFilter(node: GuiNode): string {
     if (node.className !== 'CanvasGroup') {
-      this.dropGroupFilter(node.id);
+      this.dropTintFilter(`group:${node.id}`);
       return '';
     }
-    const raw = typed(node.props.GroupColor3) ?? [1, 1, 1];
+    return this.tintFilter('group', node, node.props.GroupColor3);
+  }
+
+  /** Tint ImageColor3 eksak (slice26), bukan luminansi. */
+  private imageTintFilter(node: GuiNode): string {
+    return this.tintFilter('image', node, node.props.ImageColor3);
+  }
+
+  private tintFilter(
+    kind: 'group' | 'image', node: GuiNode,
+    prop: GuiNode['props'][string] | undefined,
+  ): string {
+    const key = `${kind}:${node.id}`;
+    const raw = typed(prop) ?? [1, 1, 1];
     const channel = (x: number | undefined) => {
       const v = typeof x === 'number' && Number.isFinite(x) ? x : 1;
       return THREE.MathUtils.clamp(v, 0, 1);
     };
     const [r, g, b] = [channel(raw[0]), channel(raw[1]), channel(raw[2])];
     if (r === 1 && g === 1 && b === 1) {
-      this.dropGroupFilter(node.id);
+      this.dropTintFilter(key);
       return '';
     }
     const setAttr = (el: Element, name: string, value: string) => {
@@ -755,9 +768,9 @@ export class DomHud {
       this.root.appendChild(svg as unknown as Node);
       this.filterDefs = svg;
     }
-    let entry = this.groupFilters.get(node.id);
+    let entry = this.tintFilters.get(key);
     if (!entry) {
-      const filterId = `rbxl-group-tint-${this.hudSeq}-` +
+      const filterId = `rbxl-${kind}-tint-${this.hudSeq}-` +
         `${++this.nextFilterSeq}-${node.id.replace(/[^A-Za-z0-9_-]/g, '_')}`;
       const filterEl = createSvg('filter');
       setAttr(filterEl, 'id', filterId);
@@ -771,7 +784,7 @@ export class DomHud {
       filterEl.appendChild(matrixEl as unknown as Node);
       this.filterDefs.appendChild(filterEl as unknown as Node);
       entry = { filterId, filterEl, matrixEl };
-      this.groupFilters.set(node.id, entry);
+      this.tintFilters.set(key, entry);
     }
     const f = (v: number) => String(Math.round(v * 10000) / 10000);
     setAttr(entry.matrixEl, 'values',
@@ -1097,7 +1110,8 @@ export class DomHud {
         this.guiState.delete(id);
         this.viewportCanvases.delete(id);
         this.textEditors.delete(id);
-        this.dropGroupFilter(id);
+        this.dropTintFilter(`group:${id}`);
+        this.dropTintFilter(`image:${id}`);
         this.stats.removed++;
       }
     }
@@ -2903,19 +2917,19 @@ export class DomHud {
       el.style.opacity = String(1 - THREE.MathUtils.clamp(
         num(props.ImageTransparency, 0), 0, 1,
       ));
-      // AutoButtonColor + tint ImageColor3 (luminansi aproksimasi
-      // filter CSS; warna persis butuh compositing per piksel).
-      const tint = typed(props.ImageColor3) ?? [1, 1, 1];
-      const luminance = 0.2126 * (tint[0] ?? 1) +
-        0.7152 * (tint[1] ?? 1) + 0.0722 * (tint[2] ?? 1);
-      let brightness = luminance;
+      // ImageColor3 multiply kanal eksak via feColorMatrix
+      // (slice26; sebelumnya luminansi aproksimasi). Filter
+      // elemen ikut menint latar/anak DOM — batasan tercatat.
+      // AutoButtonColor tetap brightness sesudahnya.
+      const parts: string[] = [];
+      const tintUrl = this.imageTintFilter(node);
+      if (tintUrl) parts.push(tintUrl);
       if (BUTTONS.has(node.className) &&
           bool(props.AutoButtonColor, true)) {
-        if (state.pressed) brightness *= 0.72;
-        else if (state.hover) brightness *= 0.88;
+        if (state.pressed) parts.push('brightness(0.720)');
+        else if (state.hover) parts.push('brightness(0.880)');
       }
-      el.style.filter = Math.abs(brightness - 1) > 0.001
-        ? `brightness(${brightness.toFixed(3)})` : '';
+      el.style.filter = parts.join(' ');
     }
 
     if (node.className === 'TextButton') {
@@ -3000,7 +3014,7 @@ export class DomHud {
     this.worldLayoutSize.clear();
     this.guiState.clear();
     this.viewportCanvases.clear();
-    this.groupFilters.clear();
+    this.tintFilters.clear();
     this.filterDefs = null;
     this.snapshot = { screen: [], world: [] };
     this.worldOverrides = new Map();

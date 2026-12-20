@@ -1318,6 +1318,100 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(matrices()).toHaveLength(0);
   });
 
+  it('dua DomHud dokumen sama: id grup sama, tint beda, dispose satu (P3 PR92)', () => {
+    const container = installFakeDom();
+    const hudA = makeHud(container);
+    const hudB = makeHud(container);
+    const snap = (tint: GuiNode['props'][string]): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('group', 'CanvasGroup', 'Group', {
+          Size: udim2(0, 150, 0, 52), Visible: true,
+          BackgroundTransparency: 1, GroupColor3: tint,
+          BorderSizePixel: 0,
+        }),
+      ])],
+      world: [],
+    });
+    hudA.update(snap(color(1, 0, 0)), { width: 800, height: 600 });
+    hudB.update(snap(color(0, 0, 1)), { width: 800, height: 600 });
+    const filterA = el(hudA, 'group').style.filter ?? '';
+    const filterB = el(hudB, 'group').style.filter ?? '';
+    // url(#id) dokumen-global: id harus beda antar-HUD walau
+    // instance id sama, dan matrix masing-masing miliknya.
+    expect(filterA).toMatch(/^url\(#rbxl-group-tint-\d+-1-group\)$/);
+    expect(filterB).toMatch(/^url\(#rbxl-group-tint-\d+-1-group\)$/);
+    expect(filterA).not.toBe(filterB);
+    const matricesOf = (hud: DomHud) =>
+      (hud.root as unknown as FakeElement).children
+        .filter((c) => c.tagName === 'svg')
+        .flatMap((svg) => svg.children.map((f) => ({
+          id: (f as unknown as Record<string, string>).id,
+          values: (f.children[0] as unknown as Record<string, string>)
+            .values,
+        })));
+    expect(matricesOf(hudA)).toEqual([{
+      id: filterA.slice(5, -1),
+      values: '1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0',
+    }]);
+    expect(matricesOf(hudB)).toEqual([{
+      id: filterB.slice(5, -1),
+      values: '0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 1 0',
+    }]);
+    // Dispose A: root+def A hilang dari dokumen, B utuh.
+    hudA.dispose();
+    expect((hudA.root as unknown as FakeElement).parent).toBeNull();
+    expect((hudB.root as unknown as FakeElement).parent)
+      .toBe(container);
+    expect(matricesOf(hudB)).toHaveLength(1);
+    expect(el(hudB, 'group').style.filter).toBe(filterB);
+    // B masih update sesudah A dispose (seq tidak tabrakan).
+    hudB.update(snap(color(0, 1, 0)), { width: 800, height: 600 });
+    expect(matricesOf(hudB)[0]?.values)
+      .toBe('0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 1 0');
+  });
+
+  it('ImageColor3 tint feColorMatrix eksak + AutoButtonColor (slice26)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const snap = (
+      tint: GuiNode['props'][string], withImage = true,
+    ): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true },
+        withImage ? [
+          node('img', 'ImageButton', 'Img', {
+            Size: udim2(0, 80, 0, 80), Visible: true,
+            BackgroundTransparency: 1, BorderSizePixel: 0,
+            Image: 'rbxassetid://1', ImageColor3: tint,
+            AutoButtonColor: true,
+          }),
+        ] : [])],
+      world: [],
+    });
+    const matrices = () => (hud.root as unknown as FakeElement)
+      .children.filter((c) => c.tagName === 'svg')
+      .flatMap((svg) => svg.children.map((f) =>
+        (f.children[0] as unknown as Record<string, string>).values));
+    hud.update(snap(color(1, 0.5, 0)), { width: 800, height: 600 });
+    // Kanal eksak, bukan brightness luminansi (~0.57 lama).
+    expect(el(hud, 'img').style.filter)
+      .toMatch(/^url\(#rbxl-image-tint-\d+-1-img\)$/);
+    expect(matrices()).toEqual([
+      '1 0 0 0 0 0 0.5 0 0 0 0 0 0 0 0 0 0 0 1 0']);
+    // Hover: brightness AutoButtonColor sesudah tint.
+    el(hud, 'img').dispatch('pointerenter');
+    expect(el(hud, 'img').style.filter)
+      .toMatch(/^url\(#rbxl-image-tint-\d+-1-img\) brightness\(0\.880\)$/);
+    el(hud, 'img').dispatch('pointerleave');
+    // Putih = tanpa def; prune = def dibuang.
+    hud.update(snap(color(1, 1, 1)), { width: 800, height: 600 });
+    expect(el(hud, 'img').style.filter).toBe('');
+    expect(matrices()).toHaveLength(0);
+    hud.update(snap(color(0, 1, 1)), { width: 800, height: 600 });
+    expect(matrices()).toHaveLength(1);
+    hud.update(snap(color(0, 1, 1), false), { width: 800, height: 600 });
+    expect(matrices()).toHaveLength(0);
+  });
+
   it('UIGradient Enabled=false dan tanpa gradient: backgroundImage bersih', () => {
     const container = installFakeDom();
     const hud = makeHud(container);
