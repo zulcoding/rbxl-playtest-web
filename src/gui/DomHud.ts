@@ -2766,8 +2766,9 @@ export class DomHud {
     const rotation = num(props.Rotation, 0);
     const transforms: string[] = [];
     if (rotation !== 0) transforms.push(`rotate(${rotation}deg)`);
-    // UIScale: skala visual saja (layout anak tidak berubah),
-    // poros tengah sebagai aproksimasi AnchorPoint.
+    // UIScale: transform skala subtree visual; layout authored,
+    // AbsoluteSize/Position Luau dikali skala kumulatif
+    // (slice36) supaya sama dengan kotak visual ini.
     if (scale !== 1) transforms.push(`scale(${scale})`);
     Object.assign(el.style, {
       position: 'absolute',

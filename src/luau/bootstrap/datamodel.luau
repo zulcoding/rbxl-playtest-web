@@ -3189,7 +3189,7 @@ local function setPropertyValue(record, key, value)
 			HorizontalScrollBarInset = true,
 			MinSize = true, MaxSize = true,
 			AspectRatio = true, DominantAxis = true,
-			MinTextSize = true, MaxTextSize = true,
+			MinTextSize = true, MaxTextSize = true, Scale = true,
 		}
 		if computedKeys[key] and record._computedOldValue ~= value
 			and (isGuiClass(record.className)
@@ -3421,8 +3421,11 @@ local function setPropertyValue(record, key, value)
 		and record._insetRevisions[coupledKey] == coupledRevision then
 		firePropertyChanged(record, coupledKey, coupledValue)
 	end
-	if (key == "Size" or key == "Position" or key == "AnchorPoint")
-		and isGuiClass(record.className) then
+	if ((key == "Size" or key == "Position" or key == "AnchorPoint")
+		and isGuiClass(record.className))
+		or (key == "Scale" and record.className == "UIScale"
+			and record.parent ~= nil
+			and isGuiClass(record.parent.className)) then
 		-- AbsoluteSize/AbsolutePosition terhitung (T11): sinyalnya
 		-- ikut fire untuk record + descendant GUI.
 		local function fireAbsolute(node)
@@ -3431,8 +3434,11 @@ local function setPropertyValue(record, key, value)
 			local posSignal = node.propSignals.AbsolutePosition
 			if posSignal ~= nil then posSignal:Fire() end
 		end
-		fireAbsolute(record)
-		for _, descendant in descendantsOf(record) do
+		-- UIScale: yang berubah Absolute parent-nya + turunan.
+		local root = record.className == "UIScale"
+			and record.parent or record
+		fireAbsolute(root)
+		for _, descendant in descendantsOf(root) do
 			if isGuiClass(descendant.className) then
 				fireAbsolute(descendant)
 			end
@@ -4624,6 +4630,28 @@ function guiLayout.childOfClass(record, className)
 	end
 	return nil
 end
+-- UIScale (slice36): mengalikan AbsoluteSize parent + semua
+-- anak (semantik Roblox); layout internal tetap authored
+-- (cermin DomHud: transform scale visual di atas kotak
+-- authored), Absolute* = authored x skala kumulatif.
+function guiLayout.ownScale(record)
+	local scale = guiLayout.childOfClass(record, "UIScale")
+	if scale == nil then return 1 end
+	return guiLayout.num(scale, "Scale", 1)
+end
+function guiLayout.cumulativeScale(record)
+	local total = 1
+	local cursor = record
+	local guard = 0
+	while cursor ~= nil and guard < 64 do
+		guard += 1
+		if isAClass(cursor.className, "GuiObject") then
+			total *= guiLayout.ownScale(cursor)
+		end
+		cursor = cursor.parent
+	end
+	return total
+end
 function guiLayout.objects(record)
 	-- Hanya GuiObject yang ikut layout (ADR-0054): anak
 	-- Sound/WorldModel/Camera/dll bukan kotak GUI 100x100.
@@ -4830,7 +4858,7 @@ end
 -- Ukuran konten parent (padding + kanvas ScrollingFrame) +
 -- padding, cermin awal DomHud.layoutChildren.
 function guiLayout.parentContent(parent)
-	local parentW, parentH = guiAbsolute.size(parent)
+	local parentW, parentH = guiAbsolute.authoredSize(parent)
 	local padding = guiLayout.childOfClass(parent, "UIPadding")
 	local pad = { top = 0, bottom = 0, left = 0, right = 0 }
 	if padding ~= nil then
@@ -5101,7 +5129,7 @@ function guiLayout.box(record)
 	return pad.left + pxs * contentW + pxo - ax * w,
 		pad.top + pys * contentH + pyo - ay * h, w, h
 end
-guiAbsolute.size = function(record)
+guiAbsolute.authoredSize = function(record)
 	if record.className == "ScreenGui" then
 		return GUI_VIEWPORT.x, GUI_VIEWPORT.y
 	end
@@ -5119,22 +5147,38 @@ guiAbsolute.size = function(record)
 	local _, _, w, h = guiLayout.box(record)
 	return w, h
 end
+guiAbsolute.size = function(record)
+	local w, h = guiAbsolute.authoredSize(record)
+	if not isAClass(record.className, "GuiObject") then
+		return w, h
+	end
+	local scale = guiLayout.cumulativeScale(record)
+	return w * scale, h * scale
+end
 guiAbsolute.position = function(record)
 	if record.className == "ScreenGui" then
 		return 0, 0
 	end
-	local left, top = guiLayout.box(record)
+	local left, top, w, h = guiLayout.box(record)
+	-- Skala sendiri berporos AnchorPoint (cermin transform
+	-- origin DomHud): titik anchor tetap, kotak membesar.
+	local own = guiLayout.ownScale(record)
+	local ax, ay = guiLayout.vec2(record, "AnchorPoint")
+	left += ax * w * (1 - own)
+	top += ay * h * (1 - own)
 	local parent = record.parent
 	if not isGuiContainer(parent) then
 		return left, top
 	end
 	local px, py = guiAbsolute.position(parent)
+	local parentScale = guiLayout.cumulativeScale(parent)
 	-- ScrollingFrame: DOM scroll CanvasPosition menggeser visual.
 	if parent.className == "ScrollingFrame" then
 		local cx, cy = guiLayout.vec2(parent, "CanvasPosition")
-		return px + left - cx, py + top - cy
+		return px + parentScale * (left - cx),
+			py + parentScale * (top - cy)
 	end
-	return px + left, py + top
+	return px + parentScale * left, py + parentScale * top
 end
 -- Properti terhitung GUI advanced (ADR-0054), read-only.
 guiAbsolute.computed = function(record, key)
@@ -5146,23 +5190,26 @@ guiAbsolute.computed = function(record, key)
 			or not isAClass(parent.className, "GuiObject") then
 			return makeTyped("Vector2", { x = 0, y = 0 })
 		end
-		local pw, ph = guiAbsolute.size(parent)
+		local pw, ph = guiAbsolute.authoredSize(parent)
 		local cw, ch = guiLayout.contentSize(parent, pw, ph)
 		-- AbsoluteContentSize = extent layout saja, tanpa
 		-- UIPadding (padding ikut AutomaticSize/AbsoluteCanvas).
 		local padL, padR, padT, padB =
 			guiLayout.paddingOf(parent, pw, ph)
+		local scale = guiLayout.cumulativeScale(parent)
 		return makeTyped("Vector2", {
-			x = math.max(0, cw - padL - padR),
-			y = math.max(0, ch - padT - padB) })
+			x = math.max(0, cw - padL - padR) * scale,
+			y = math.max(0, ch - padT - padB) * scale })
 	elseif key == "AbsoluteCanvasSize"
 		and record.className == "ScrollingFrame" then
-		local pw, ph = guiAbsolute.size(record)
+		local pw, ph = guiAbsolute.authoredSize(record)
 		local cw, ch = guiLayout.canvasSize(record, pw, ph)
-		return makeTyped("Vector2", { x = cw, y = ch })
+		local scale = guiLayout.cumulativeScale(record)
+		return makeTyped("Vector2",
+			{ x = cw * scale, y = ch * scale })
 	elseif key == "AbsoluteWindowSize"
 		and record.className == "ScrollingFrame" then
-		local pw, ph = guiAbsolute.size(record)
+		local pw, ph = guiAbsolute.authoredSize(record)
 		local cw, ch = guiLayout.canvasSize(record, pw, ph)
 		local dir = guiLayout.enum(
 			record, "ScrollingDirection", "XY")
@@ -5186,14 +5233,16 @@ guiAbsolute.computed = function(record, key)
 			and (dir == "X" or dir == "XY") then
 			h = math.max(0, h - thick)
 		end
-		return makeTyped("Vector2", { x = w, y = h })
+		local scale = guiLayout.cumulativeScale(record)
+		return makeTyped("Vector2",
+			{ x = w * scale, y = h * scale })
 	elseif (key == "TextBounds" or key == "TextFits")
 		and (record.className == "TextLabel"
 			or record.className == "TextButton"
 			or record.className == "TextBox") then
 		-- Estimasi teks yang sama dengan AutomaticSize/DomHud
 		-- (bukan shaping font asli; dicatat ADR-0054).
-		local pw, ph = guiAbsolute.size(record)
+		local pw, ph = guiAbsolute.authoredSize(record)
 		-- TextBounds dari teks saja, bukan extent anak.
 		local text = getPropertyValue(record, "Text") or ""
 		local fontSize = guiLayout.num(record, "TextSize", 8)
@@ -5207,7 +5256,9 @@ guiAbsolute.computed = function(record, key)
 		local bh = math.ceil(lines * fontSize
 			* guiLayout.num(record, "LineHeight", 1) * 1.2)
 		if key == "TextBounds" then
-			return makeTyped("Vector2", { x = bw, y = bh })
+			local scale = guiLayout.cumulativeScale(record)
+			return makeTyped("Vector2",
+				{ x = bw * scale, y = bh * scale })
 		end
 		return bw <= pw and bh <= ph
 	end

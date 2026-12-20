@@ -663,6 +663,49 @@ describe('T11 stub kosmetik + class baru', () => {
     expect(ctx.telemetry()).toEqual([]);
   });
 
+  it('UIScale mengalikan AbsoluteSize/Position parent+anak (slice36)', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local player = game:GetService("Players").LocalPlayer
+      local gui = Instance.new("ScreenGui", player:WaitForChild("PlayerGui"))
+      local frame = Instance.new("Frame", gui)
+      frame.Size = UDim2.new(0, 200, 0, 100)
+      frame.Position = UDim2.new(0, 100, 0, 50)
+      frame.AnchorPoint = Vector2.new(0.5, 0.5)
+      local scale = Instance.new("UIScale", frame)
+      scale.Scale = 2
+      local label = Instance.new("TextLabel", frame)
+      label.Size = UDim2.new(0, 50, 0, 20)
+      label.Position = UDim2.new(0, 10, 0, 10)
+      label.Text = "abcd"
+      label.TextSize = 10
+      record("frame", frame.AbsoluteSize.X, frame.AbsoluteSize.Y,
+        frame.AbsolutePosition.X, frame.AbsolutePosition.Y)
+      record("label", label.AbsoluteSize.X, label.AbsoluteSize.Y,
+        label.AbsolutePosition.X, label.AbsolutePosition.Y,
+        label.TextBounds.X, label.TextBounds.Y)
+      local inner = Instance.new("UIScale", label)
+      inner.Scale = 0.5
+      record("nested", label.AbsoluteSize.X, label.AbsoluteSize.Y)
+      frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        record("frame-resized", frame.AbsoluteSize.X)
+      end)
+      scale.Scale = 3
+      record("after", frame.AbsoluteSize.X, label.AbsoluteSize.X)
+      `,
+      'uiscale-absolute',
+    );
+    expect(records).toEqual([
+      ['frame', 400, 200, -100, -50],
+      ['label', 100, 40, -80, -30, 48, 24],
+      ['nested', 50, 20],
+      ['frame-resized', 600],
+      ['after', 600, 75],
+    ]);
+    expect(ctx.telemetry()).toEqual([]);
+  });
+
   it('stdlib Luau: os.clock/math/string/table tersedia untuk script Desa', async () => {
     const { ctx, records } = await makeContext();
     await ctx.run(
