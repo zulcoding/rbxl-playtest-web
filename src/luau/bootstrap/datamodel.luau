@@ -2546,6 +2546,7 @@ local EVENT_NAMES = {
 	TouchTap = true, TouchTapInWorld = true,
 	TouchLongPress = true, -- slice59 UIS saja
 	TouchSwipe = true, -- slice60 UIS + GuiObject
+	TouchPinch = true, -- slice61 UIS saja
 	LastInputTypeChanged = true, GamepadConnected = true,
 	GamepadDisconnected = true, WindowFocused = true,
 	WindowFocusReleased = true, TextBoxFocused = true,
@@ -2587,6 +2588,7 @@ local EVENT_CLASS = {
 	TouchTapInWorld = "UserInputService",
 	TouchLongPress = "UserInputService",
 	TouchSwipe = "UserInputService",
+	TouchPinch = "UserInputService",
 	LastInputTypeChanged = "UserInputService",
 	GamepadConnected = "UserInputService",
 	GamepadDisconnected = "UserInputService",
@@ -2743,6 +2745,10 @@ local inputState = {
 	-- saat up, dikonsumsi fase tap DomHud (kualifikasi
 	-- durasi/jarak gesture di host). Cancel menghapus.
 	guiTouchTapOwners = {},
+	-- TouchPinch UIS slice61: pasangan sentuhan aktif
+	-- {a, b, startDist, lastScale, lastTime, processed}
+	-- atau nil; Begin/Change/End/Cancel tepat sekali.
+	pinch = nil,
 }
 local inputApi = {}
 local dirtyOrder = {}
@@ -14357,6 +14363,113 @@ do
 		end
 	end
 
+
+	-- TouchPinch UIS slice61: dua sentuhan yang sama-sama
+	-- bergerak >12px dari titik down-nya dan jarak antar
+	-- keduanya berubah >12px dari jarak awal pasangan
+	-- memulai pinch (ambang lokal). Syarat kedua jari
+	-- bergerak menjaga kontrak slice60: jari diam
+	-- (joystick/tombol) + jari lain swipe tetap
+	-- TouchSwipe, bukan pinch; pinch satu jari jangkar
+	-- belum didukung. scale = jarak kini / jarak awal
+	-- pasangan (saat sentuhan kedua turun), velocity =
+	-- perubahan scale per detik virtual. Posisi =
+	-- {Vector2, Vector2} urutan down pasangan.
+	local function pinchTouchHeld()
+		local touches = {}
+		for _, entry in inputState.held do
+			if entry.typeName == "Touch" then
+				table.insert(touches, entry)
+			end
+		end
+		return touches
+	end
+	local function pinchDist(a, b)
+		local dx, dy = a.x - b.x, a.y - b.y
+		return math.sqrt(dx * dx + dy * dy)
+	end
+	local function firePinch(pinch, a, b, scale, velocity,
+		stateName)
+		local service = serviceRecords.UserInputService
+		if service == nil then return end
+		fireSignal(service, "TouchPinch", {
+			makeTyped("Vector2", { x = a.x, y = a.y }),
+			makeTyped("Vector2", { x = b.x, y = b.y }),
+		}, scale, velocity,
+			enumItem("UserInputState", stateName),
+			pinch.processed == true)
+	end
+	-- Dipanggil sesudah TouchMoved sentuhan peserta
+	-- potensial: mulai pinch bila syarat terpenuhi,
+	-- atau Change bila pinch aktif dan jarak berubah.
+	local function pinchMoved()
+		local pinch = inputState.pinch
+		if pinch ~= nil then
+			local a = inputState.heldByKey[pinch.a]
+			local b = inputState.heldByKey[pinch.b]
+			if a == nil or b == nil then return end
+			local scale = pinchDist(a, b) / pinch.startDist
+			if scale == pinch.lastScale then return end
+			local dt = virtualTime - pinch.lastTime
+			local velocity = dt > 0
+				and (scale - pinch.lastScale) / dt or 0
+			pinch.lastScale, pinch.lastTime = scale,
+				virtualTime
+			firePinch(pinch, a, b, scale, velocity, "Change")
+			return
+		end
+		local touches = pinchTouchHeld()
+		if #touches ~= 2 then return end
+		local a, b = touches[1], touches[2]
+		if not a.moved or not b.moved then return end
+		-- Jarak awal pasangan dicatat saat sentuhan
+		-- kedua turun (pinchCandidate), bukan saat
+		-- Begin, supaya scale mencakup seluruh gerak.
+		local cand = inputState.pinchCandidate
+		if cand == nil or cand.a ~= a.key
+			or cand.b ~= b.key then return end
+		if math.abs(pinchDist(a, b) - cand.startDist)
+			<= 12 then return end
+		a.pinchBegan, b.pinchBegan = true, true
+		local scale = pinchDist(a, b) / cand.startDist
+		local pinchState = {
+			a = a.key, b = b.key,
+			startDist = cand.startDist,
+			lastScale = scale, lastTime = virtualTime,
+			processed = a.longPressProcessed == true
+				or b.longPressProcessed == true,
+		}
+		inputState.pinch = pinchState
+		inputState.pinchCandidate = nil
+		firePinch(pinchState, a, b, scale, 0, "Begin")
+	end
+	-- Terminal peserta pinch sebelum TouchEnded peserta
+	-- itu (pola TouchLongPress): End/Cancel tepat
+	-- sekali dengan scale akhir; sentuhan tersisa tidak
+	-- memulai pinch baru sampai pasangan baru turun.
+	local function pinchTerminal(held, x, y, phase)
+		local pinch = inputState.pinch
+		if pinch == nil or held == nil then return end
+		if held.key ~= pinch.a and held.key ~= pinch.b then
+			return
+		end
+		local otherKey = held.key == pinch.a and pinch.b
+			or pinch.a
+		local other = inputState.heldByKey[otherKey]
+		inputState.pinch = nil
+		if other == nil then return end
+		local ending = { x = x, y = y }
+		local scale = pinchDist(ending, other)
+			/ pinch.startDist
+		local dt = virtualTime - pinch.lastTime
+		local velocity = dt > 0
+			and (scale - pinch.lastScale) / dt or 0
+		local a = held.key == pinch.a and ending or other
+		local b = held.key == pinch.a and other or ending
+		firePinch(pinch, a, b, scale, velocity,
+			phase == "InputEnded" and "End" or "Cancel")
+	end
+
 	-- Dispatch satu input fisik host. Return sunk, processed.
 	function inputApi.dispatch(payload)
 		local phase, keyName, typeName =
@@ -14581,9 +14694,28 @@ do
 			if phase == "InputBegan" then
 				fireSignal(service, "TouchStarted", obj,
 					gameProcessed)
+				-- Kandidat pinch slice61: tepat dua
+				-- sentuhan; sentuhan ketiga membatalkan
+				-- pasangan (pinch >2 jari belum).
+				if inputState.pinch == nil then
+					local touches = pinchTouchHeld()
+					if #touches == 2 then
+						local dist = pinchDist(
+							touches[1], touches[2])
+						inputState.pinchCandidate =
+							dist > 0 and {
+								a = touches[1].key,
+								b = touches[2].key,
+								startDist = dist,
+							} or nil
+					else
+						inputState.pinchCandidate = nil
+					end
+				end
 			elseif phase == "InputChanged" then
 				fireSignal(service, "TouchMoved", obj,
 					gameProcessed)
+				pinchMoved()
 			elseif phase == "InputEnded"
 				or phase == "InputCancelled" then
 				-- Terminal TouchLongPress slice59 sebelum
@@ -14599,6 +14731,13 @@ do
 								and "End" or "Cancel"),
 						held.longPressProcessed == true)
 				end
+				pinchTerminal(held, x, y, phase)
+				local cand = inputState.pinchCandidate
+				if cand ~= nil and held ~= nil
+					and (held.key == cand.a
+						or held.key == cand.b) then
+					inputState.pinchCandidate = nil
+				end
 				fireSignal(service, "TouchEnded", obj,
 					gameProcessed)
 				if phase == "InputEnded" and held ~= nil
@@ -14609,6 +14748,7 @@ do
 					and math.abs(x - held.startX) <= 12
 					and math.abs(y - held.startY) <= 12
 					and not held.longPressBegan
+					and not held.pinchBegan
 					and virtualTime - held.startedAt <= 0.5 then
 					local positions = { makeTyped("Vector2",
 						{ x = x, y = y }) }
@@ -14629,6 +14769,7 @@ do
 				-- tombol). Swipe multi-jari belum didukung.
 				if phase == "InputEnded" and held ~= nil
 					and not held.longPressBegan
+					and not held.pinchBegan
 					and virtualTime - held.startedAt <= 0.5 then
 					local dx = x - held.startX
 					local dy = y - held.startY

@@ -622,6 +622,83 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('TouchPinch UIS slice61 dua jari bergerak', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      UIS.TouchPinch:Connect(function(pos, scale, vel,
+          state, processed)
+        record("pinch", #pos, pos[1].X, pos[2].X,
+          scale, math.floor(vel * 1000 + 0.5) / 1000,
+          state.Name, processed)
+      end)
+      UIS.TouchSwipe:Connect(function() record("swipe") end)
+      UIS.TouchTap:Connect(function() record("tap") end)
+      -- TouchPinch UIS saja slice61; Frame/Part tidak.
+      local frameOk = pcall(function()
+        Instance.new("Frame").TouchPinch:Connect(
+          function() end)
+      end)
+      record("framePinch", frameOk)
+    `, 'input');
+    const touch = (
+      phase: 'InputBegan' | 'InputChanged' | 'InputEnded'
+        | 'InputCancelled',
+      x: number, y: number, touchId: number,
+    ) => ctx.client.fireUserInput({
+      phase, key: '', type: 'Touch', x, y, touchId,
+    });
+    // Dua jari bergerak menjauh: jarak awal 100,
+    // Begin saat jarak 140 (scale 1,4), Change 160
+    // (1,6, velocity 2/dtk sesudah step 0,1), End
+    // peserta pertama tepat sekali; peserta kedua
+    // lepas diam (tanpa swipe/tap).
+    await touch('InputBegan', 100, 100, 1);
+    await touch('InputBegan', 200, 100, 2);
+    await touch('InputChanged', 80, 100, 1);
+    await touch('InputChanged', 220, 100, 2);
+    await ctx.step(0.1);
+    await touch('InputChanged', 240, 100, 2);
+    await touch('InputEnded', 80, 100, 1);
+    await touch('InputEnded', 240, 100, 2);
+    // Jari diam + jari swipe: bukan pinch (kontrak
+    // slice60), TouchSwipe tetap, jari diam tap.
+    await touch('InputBegan', 200, 200, 3);
+    await touch('InputBegan', 0, 0, 4);
+    await touch('InputChanged', 48, 0, 4);
+    await touch('InputEnded', 48, 0, 4);
+    await touch('InputEnded', 200, 200, 3);
+    // Cancel peserta: Cancel tepat sekali.
+    await touch('InputBegan', 100, 300, 5);
+    await touch('InputBegan', 200, 300, 6);
+    await touch('InputChanged', 80, 300, 5);
+    await touch('InputChanged', 220, 300, 6);
+    await touch('InputCancelled', 220, 300, 6);
+    await touch('InputEnded', 80, 300, 5);
+    // Sentuhan ketiga membatalkan kandidat pasangan.
+    await touch('InputBegan', 100, 500, 7);
+    await touch('InputBegan', 200, 500, 8);
+    await touch('InputBegan', 300, 500, 9);
+    await touch('InputChanged', 80, 500, 7);
+    await touch('InputChanged', 220, 500, 8);
+    await touch('InputEnded', 80, 500, 7);
+    await touch('InputEnded', 220, 500, 8);
+    await touch('InputEnded', 300, 500, 9);
+    expect(records).toEqual([
+      ['framePinch', false],
+      ['pinch', 2, 80, 220, 1.4, 0, 'Begin', false],
+      ['pinch', 2, 80, 240, 1.6, 2, 'Change', false],
+      ['pinch', 2, 80, 240, 1.6, 0, 'End', false],
+      ['swipe'],
+      ['tap'],
+      ['pinch', 2, 80, 220, 1.4, 0, 'Begin', false],
+      ['pinch', 2, 80, 220, 1.4, 0, 'Cancel', false],
+      // Jari ketiga diam lepas = TouchTap biasa.
+      ['tap'],
+    ]);
+  });
+
   it('gamepad state/stick/connect-disconnect cancel', async () => {
     const records: unknown[][] = [];
     const ctx = await contexts(records);
