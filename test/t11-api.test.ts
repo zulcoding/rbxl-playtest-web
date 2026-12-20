@@ -2354,4 +2354,168 @@ describe('slice44 FontFace', () => {
           'rbxasset://fonts/families/GothamSSm.json', 1, 2],
       ]);
     });
+
+  // P3 Dot PR112: nested listener mengganti pasangan lalu
+  // mengembalikan (restore) ke nilai outer persis. Ekor
+  // outer tetap basi walau nilai akhir == nilai outer:
+  // deteksi harus berbasis revisi, bukan perbandingan
+  // nilai. Mutant value-based (fire ekor bila nilai
+  // sekarang == nilai outer) menambah satu notifikasi
+  // ekor duplikat di kedua arah + receiver, jadi pin
+  // urutan+counts persis ini membunuhnya.
+  it('nested replace+restore: ekor Font/FontFace outer '
+    + 'tetap ditekan (P3 Dot PR112)', async () => {
+      const { ctx, records } = await makeContext('client');
+      await ctx.run(
+        `
+        local label = Instance.new("TextLabel")
+        local events = {}
+        label.Changed:Connect(function(key)
+          table.insert(events, key .. "|" .. label.Font.Name
+            .. "|" .. label.FontFace.Family)
+        end)
+        local faceSignals, fontSignals = 0, 0
+        label:GetPropertyChangedSignal("FontFace"):Connect(function()
+          faceSignals += 1
+        end)
+        label:GetPropertyChangedSignal("Font"):Connect(function()
+          fontSignals += 1
+        end)
+        -- Arah FontFace: listener Font mengganti ke Nunito
+        -- lalu restore Arial persis nilai outer.
+        local onceFace = false
+        label:GetPropertyChangedSignal("Font"):Connect(function()
+          if not onceFace then
+            onceFace = true
+            label.FontFace = Font.fromName("Nunito",
+              Enum.FontWeight.Light)
+            label.FontFace = Font.fromName("Arial")
+          end
+        end)
+        label.FontFace = Font.fromName("Arial")
+        record("restore-face", table.concat(events, ";"),
+          faceSignals, fontSignals, label.Font.Name,
+          label.FontFace.Family)
+        -- Arah Font: listener FontFace mengganti ke
+        -- FredokaOne lalu restore GothamBold persis.
+        events = {}
+        faceSignals, fontSignals = 0, 0
+        local onceFont = false
+        label:GetPropertyChangedSignal("FontFace"):Connect(function()
+          if not onceFont then
+            onceFont = true
+            label.Font = Enum.Font.FredokaOne
+            label.Font = Enum.Font.GothamBold
+          end
+        end)
+        label.Font = Enum.Font.GothamBold
+        record("restore-font", table.concat(events, ";"),
+          faceSignals, fontSignals, label.Font.Name,
+          label.FontFace.Family)
+        `,
+        'fontface-nested-restore',
+      );
+      expect(records).toEqual([
+        ['restore-face',
+          'Font|Arial|rbxasset://fonts/families/Arial.json;'
+          + 'Font|Unknown|rbxasset://fonts/families/Nunito.json;'
+          + 'FontFace|Unknown|rbxasset://fonts/families/Nunito.json;'
+          + 'Font|Arial|rbxasset://fonts/families/Arial.json;'
+          + 'FontFace|Arial|rbxasset://fonts/families/Arial.json',
+          2, 3, 'Arial',
+          'rbxasset://fonts/families/Arial.json'],
+        ['restore-font',
+          'FontFace|GothamBold|rbxasset://fonts/families/GothamSSm.json;'
+          + 'FontFace|FredokaOne|rbxasset://fonts/families/FredokaOne.json;'
+          + 'Font|FredokaOne|rbxasset://fonts/families/FredokaOne.json;'
+          + 'FontFace|GothamBold|rbxasset://fonts/families/GothamSSm.json;'
+          + 'Font|GothamBold|rbxasset://fonts/families/GothamSSm.json',
+          3, 2, 'GothamBold',
+          'rbxasset://fonts/families/GothamSSm.json'],
+      ]);
+    });
+
+  it('receiver delta: nested replace+restore ekor '
+    + 'FontFace tetap ditekan (P3 Dot PR112)', async () => {
+      const records: unknown[][] = [];
+      const contexts = await PlaytestContexts.create(bundle([...root]), {
+        hostFunctions: {
+          record: (...args: unknown[]) => records.push(args),
+        },
+      });
+      cleanups.push(() => contexts.destroy());
+      await contexts.server.run(
+        `
+        local label = Instance.new("TextLabel")
+        label.Name = "ReplRestore"
+        label.Font = Enum.Font.Gotham
+        label.Parent = game:GetService("ReplicatedStorage")
+        `,
+        'fontface-repl-restore-server',
+      );
+      await contexts.syncReplication();
+      await contexts.client.run(
+        `
+        local label = game:GetService("ReplicatedStorage").ReplRestore
+        local faceSignals, fontSignals = 0, 0
+        label:GetPropertyChangedSignal("FontFace"):Connect(function()
+          faceSignals += 1
+          label:SetAttribute("FaceSignals", faceSignals)
+        end)
+        label:GetPropertyChangedSignal("Font"):Connect(function()
+          fontSignals += 1
+          label:SetAttribute("FontSignals", fontSignals)
+        end)
+        label.Changed:Connect(function(key)
+          record("changed", key, label.Font.Name,
+            label.FontFace.Family)
+        end)
+        -- Listener Font mengganti ke Nunito lalu restore
+        -- pasangan delta persis (Montserrat Regular).
+        local once = false
+        label:GetPropertyChangedSignal("Font"):Connect(function()
+          if not once then
+            once = true
+            label.FontFace = Font.fromName("Nunito",
+              Enum.FontWeight.Light)
+            label.FontFace = Font.fromName("Montserrat",
+              Enum.FontWeight.Regular)
+          end
+        end)
+        `,
+        'fontface-repl-restore-client',
+      );
+      await contexts.server.run(
+        `
+        local label = game:GetService("ReplicatedStorage").ReplRestore
+        label.FontFace = Font.fromName("Montserrat",
+          Enum.FontWeight.Regular)
+        `,
+        'fontface-repl-restore-server-2',
+      );
+      await contexts.syncReplication();
+      await contexts.client.run(
+        `
+        local label = game:GetService("ReplicatedStorage").ReplRestore
+        record("final", label.Font.Name, label.FontFace.Family,
+          label:GetAttribute("FaceSignals"),
+          label:GetAttribute("FontSignals"))
+        `,
+        'fontface-repl-restore-client-2',
+      );
+      expect(records).toEqual([
+        ['changed', 'Font', 'Montserrat',
+          'rbxasset://fonts/families/Montserrat.json'],
+        ['changed', 'Font', 'Unknown',
+          'rbxasset://fonts/families/Nunito.json'],
+        ['changed', 'FontFace', 'Unknown',
+          'rbxasset://fonts/families/Nunito.json'],
+        ['changed', 'Font', 'Montserrat',
+          'rbxasset://fonts/families/Montserrat.json'],
+        ['changed', 'FontFace', 'Montserrat',
+          'rbxasset://fonts/families/Montserrat.json'],
+        ['final', 'Montserrat',
+          'rbxasset://fonts/families/Montserrat.json', 2, 3],
+      ]);
+    });
 });
