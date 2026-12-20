@@ -2025,7 +2025,9 @@ export class DomHud {
     reportedTexts: string[];
     reportedScrollCount: number; reportedTextCount: number;
     pointerDown: boolean; pointerIds: Set<number>;
-    lastMove: [number, number] | null;
+    /** Baseline delta move per pointerId (Dot PR128 P2):
+     *  dua jari satu elemen tidak saling mengotori delta. */
+    lastMove: Map<number, [number, number]>;
     preserveFocus: boolean;
     preservedValue: string;
     expectedEcho: [number, number] | null;
@@ -2174,7 +2176,7 @@ export class DomHud {
         focused: false, enterBlur: false, focusSeq: 0,
         authoredCanvas: null, reportedCanvas: [], reportedTexts: [],
         reportedScrollCount: 0, reportedTextCount: 0, pointerDown: false,
-        pointerIds: new Set(), lastMove: null,
+        pointerIds: new Set(), lastMove: new Map(),
         preserveFocus: false, preservedValue: '', expectedEcho: null,
         preservedOldText: '', preservePending: false,
         viewportKey: '', lastReportedText: '', textBacking: '',
@@ -3140,21 +3142,26 @@ export class DomHud {
         const x = event?.clientX ?? 0;
         const y = event?.clientY ?? 0;
         // Delta MouseMoved/InputChanged (slice56): dari
-        // posisi move terakhir elemen ini; enter/down
-        // mengawali ulang supaya delta pertama tidak
-        // melompat dari hover sebelumnya.
+        // posisi move terakhir pointer ini (Dot PR128 P2:
+        // baseline per pointerId, dua jari selang-seling
+        // tidak meloncat); enter/down mengawali ulang
+        // supaya delta pertama tidak melompat dari hover
+        // sebelumnya; terminal hanya menghapus ID-nya.
+        const pid = event?.pointerId ?? 0;
         let dx = 0;
         let dy = 0;
-        if (phase === 'move' && state.lastMove) {
-          dx = x - state.lastMove[0];
-          dy = y - state.lastMove[1];
+        const last = state.lastMove.get(pid);
+        if (phase === 'move' && last) {
+          dx = x - last[0];
+          dy = y - last[1];
         }
         if (phase === 'move' || phase === 'enter'
           || phase === 'down') {
-          state.lastMove = [x, y];
+          state.lastMove.set(pid, [x, y]);
         }
-        if (phase === 'leave' || phase === 'cancel') {
-          state.lastMove = null;
+        if (phase === 'leave' || phase === 'cancel'
+          || phase === 'up') {
+          state.lastMove.delete(pid);
         }
         this.options.onGuiPointer?.(
           node.id, phase,

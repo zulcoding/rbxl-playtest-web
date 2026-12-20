@@ -2711,6 +2711,10 @@ local inputState = {
 	actions = {}, actionSeq = 0, dirtySeq = 0, bindingGen = 0,
 	held = {}, heldByKey = {}, touches = {},
 	gamepads = {}, focusedTextBox = nil, windowFocused = true,
+	-- Ownership InputBegan GUI per instance+pointer
+	-- (Dot PR128 P2): terminal mengikuti Begin yang
+	-- benar-benar dipancarkan, bukan Active saat release.
+	guiInputOwners = {},
 }
 local inputApi = {}
 local dirtyOrder = {}
@@ -18248,10 +18252,14 @@ return function(action, ...)
 			}
 		end
 		local guiActive = getPropertyValue(record, "Active") == true
+		local ownerKey = record.id .. ":"
+			.. tostring(pointerId or 0)
+		local guiOwned = inputState.guiInputOwners[ownerKey]
+			== true
 		if phase == "move" then
 			getSignal(record, "MouseMoved"):Fire(
 				inputState.mouse.x, inputState.mouse.y)
-			if guiActive then
+			if guiActive or guiOwned then
 				getSignal(record, "InputChanged"):Fire(guiInput(
 					"Change", pointerType == "Touch" and "Touch"
 						or "MouseMovement"))
@@ -18265,7 +18273,8 @@ return function(action, ...)
 			inputApi.buttonPress(record, "cancel", pointerType,
 				inputState.mouse.x, inputState.mouse.y, pointerId)
 		elseif phase == "cancel" then
-			if guiActive then
+			if guiOwned then
+				inputState.guiInputOwners[ownerKey] = nil
 				getSignal(record, "InputEnded"):Fire(
 					guiInput("Cancel", pointerType))
 			end
@@ -18283,6 +18292,10 @@ return function(action, ...)
 			end
 		elseif phase == "down" then
 			if guiActive then
+				-- Catat sebelum Fire: callback boleh
+				-- mematikan Active, terminal tetap milik
+				-- pointer ini (Dot PR128 P2).
+				inputState.guiInputOwners[ownerKey] = true
 				getSignal(record, "InputBegan"):Fire(
 					guiInput("Begin", pointerType))
 			end
@@ -18305,7 +18318,8 @@ return function(action, ...)
 			if isAClass(record.className, "GuiButton") then
 				getSignal(record, "MouseButton1Up"):Fire()
 			end
-			if guiActive then
+			if guiOwned then
+				inputState.guiInputOwners[ownerKey] = nil
 				getSignal(record, "InputEnded"):Fire(
 					guiInput("End", pointerType))
 			end

@@ -621,6 +621,49 @@ describe('slice17 Luau GUI advanced', () => {
       ['btn', 'down'],
       ['btn', 'ended', 'Cancel'],
     ]);
+    // Ownership terminal (Dot PR128 P2): Active mati di
+    // tengah drag tetap dapat InputEnded (up + cancel);
+    // down saat inactive lalu aktif sebelum up tidak
+    // menghasilkan End tanpa Begin.
+    records.length = 0;
+    await ctx.client.run(`
+      local gui = game:GetService("Players").LocalPlayer
+        .PlayerGui.Gui
+      gui.Drag.InputBegan:Connect(function()
+        gui.Drag.Active = false
+      end)
+    `, 'gui-advanced');
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'down', 'Touch', 10, 10, 11)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'up', 'Touch', 10, 10, 11)).toBe(true);
+    await ctx.client.run(`
+      local gui = game:GetService("Players").LocalPlayer
+        .PlayerGui.Gui
+      gui.Drag.Active = true
+    `, 'gui-advanced');
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'down', 'Touch', 10, 10, 12)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'cancel', 'Touch', 10, 10, 12)).toBe(true);
+    // Idle: down inactive, aktif sebelum up -> diam.
+    expect(await ctx.client.fireGuiPointer(
+      idle.id, 'down', 'Touch', 1, 1, 13)).toBe(true);
+    await ctx.client.run(`
+      local gui = game:GetService("Players").LocalPlayer
+        .PlayerGui.Gui
+      gui.Idle.Active = true
+    `, 'gui-advanced');
+    expect(await ctx.client.fireGuiPointer(
+      idle.id, 'up', 'Touch', 1, 1, 13)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      idle.id, 'cancel', 'Touch', 1, 1, 13)).toBe(true);
+    expect(records).toEqual([
+      ['drag', 'began', 'Touch', 'Begin', 10, 10],
+      ['drag', 'ended', 'End'],
+      ['drag', 'began', 'Touch', 'Begin', 10, 10],
+      ['drag', 'ended', 'Cancel'],
+    ]);
   });
 
   it('ViewportFrame snapshot: WorldModel/kamera fallback/dirty/cap', async () => {
@@ -1140,6 +1183,27 @@ describe('slice17 DomHud advanced', () => {
     // Klik keyboard/programatik: jalur lama urutan penuh.
     el.dispatch('click');
     expect(clicks).toEqual(['btn']);
+    // Delta per pointer (Dot PR128 P2): dua jari
+    // selang-seling, cancel satu tidak menghapus
+    // baseline jari lain.
+    pointer.length = 0;
+    const touch = (type: string, id: number, x: number) =>
+      el.dispatch(type, {
+        clientX: x, clientY: 0, pointerId: id,
+        pointerType: 'touch', button: 0,
+      });
+    touch('pointerdown', 1, 10);
+    touch('pointerdown', 2, 100);
+    touch('pointermove', 1, 15);
+    touch('pointermove', 2, 90);
+    touch('pointercancel', 1, 15);
+    touch('pointermove', 2, 95);
+    touch('pointerup', 2, 95);
+    expect(pointer).toEqual([
+      'btn:down:0,0', 'btn:down:0,0',
+      'btn:move:5,0', 'btn:move:-10,0',
+      'btn:cancel:0,0', 'btn:move:5,0', 'btn:up:0,0',
+    ]);
   });
 
   it('viewportPolygons deterministik, culling, Ball, tint/alpha', () => {
