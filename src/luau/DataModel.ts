@@ -1375,7 +1375,7 @@ export class DataModelContext {
   async fireGuiPointer(
     instanceId: string,
     phase: 'enter' | 'leave' | 'down' | 'up' | 'click' | 'cancel'
-      | 'move',
+      | 'move' | 'wheel',
     inputTypeName = 'MouseButton1',
     x = 0,
     y = 0,

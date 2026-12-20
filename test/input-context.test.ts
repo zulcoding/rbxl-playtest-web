@@ -1883,13 +1883,82 @@ describe('slice18 host input murni', () => {
     expect(tracker.move({
       pointerId: 2, pointerType: 'mouse', x: 110, y: 90,
     })).toMatchObject({ dx: 10, dy: -10 });
-    expect(tracker.up({ pointerId: 99, x: 0, y: 0 })).toBeNull();
+    expect(tracker.up({ pointerId: 99, x: 0, y: 0 })).toEqual([]);
     expect(tracker.cancelAll()).toEqual([
       expect.objectContaining({
         phase: 'InputCancelled', type: 'Touch', touchId: 1,
       }),
     ]);
     expect(tracker.activeCount).toBe(0);
+  });
+
+  it('PointerTracker chord mouse edge mask (Dot PR129 R1)', () => {
+    const types = (payloads: { phase: string; type: string }[]) =>
+      payloads.map((e) => `${e.phase}:${e.type}`);
+    // Kiri -> kanan -> lepas kiri -> lepas kanan: browser
+    // hanya pointerdown/up di ujung, edge tengah via mask.
+    const tracker = new PointerTracker();
+    expect(tracker.down({
+      pointerId: 1, pointerType: 'mouse', button: 0, x: 0, y: 0,
+    })).toMatchObject({ type: 'MouseButton1' });
+    expect(types(tracker.syncButtons({
+      pointerId: 1, pointerType: 'mouse', buttons: 3, x: 0, y: 0,
+    }))).toEqual(['InputBegan:MouseButton2']);
+    expect(types(tracker.syncButtons({
+      pointerId: 1, pointerType: 'mouse', buttons: 2, x: 0, y: 0,
+    }))).toEqual(['InputEnded:MouseButton1']);
+    expect(types(tracker.up({
+      pointerId: 1, x: 0, y: 0, button: 2, buttons: 0,
+    }))).toEqual(['InputEnded:MouseButton2']);
+    expect(tracker.activeCount).toBe(0);
+    // Urutan sebaliknya kanan -> kiri -> lepas kanan ->
+    // lepas kiri.
+    expect(tracker.down({
+      pointerId: 1, pointerType: 'mouse', button: 2, x: 0, y: 0,
+    })).toMatchObject({ type: 'MouseButton2' });
+    expect(types(tracker.syncButtons({
+      pointerId: 1, pointerType: 'mouse', buttons: 3, x: 0, y: 0,
+    }))).toEqual(['InputBegan:MouseButton1']);
+    expect(types(tracker.syncButtons({
+      pointerId: 1, pointerType: 'mouse', buttons: 1, x: 0, y: 0,
+    }))).toEqual(['InputEnded:MouseButton2']);
+    expect(types(tracker.up({
+      pointerId: 1, x: 0, y: 0, button: 0, buttons: 0,
+    }))).toEqual(['InputEnded:MouseButton1']);
+    // Cancel chord: terminal per tombol.
+    tracker.down({
+      pointerId: 1, pointerType: 'mouse', button: 0, x: 0, y: 0,
+    });
+    tracker.syncButtons({
+      pointerId: 1, pointerType: 'mouse', buttons: 3, x: 0, y: 0,
+    });
+    expect(types(tracker.up({
+      pointerId: 1, x: 0, y: 0, cancelled: true, buttons: 0,
+    }))).toEqual([
+      'InputCancelled:MouseButton1',
+      'InputCancelled:MouseButton2',
+    ]);
+    // Tombol GUI external tidak di-emit dobel; tombol host
+    // yang bermula di luar GUI tetap berakhir di host.
+    const gui = new PointerTracker();
+    gui.down({
+      pointerId: 1, pointerType: 'mouse', button: 0, x: 0, y: 0,
+    });
+    gui.noteExternal(1, 'MouseButton2', true);
+    expect(gui.syncButtons({
+      pointerId: 1, pointerType: 'mouse', buttons: 3, x: 0, y: 0,
+    })).toEqual([]);
+    expect(types(gui.syncButtons({
+      pointerId: 1, pointerType: 'mouse', buttons: 2, x: 0, y: 0,
+    }))).toEqual(['InputEnded:MouseButton1']);
+    gui.noteExternal(1, 'MouseButton2', false);
+    expect(gui.activeCount).toBe(0);
+    // Mask pertama teramati (bermula di GUI) tidak diklaim.
+    const fresh = new PointerTracker();
+    expect(fresh.syncButtons({
+      pointerId: 1, pointerType: 'mouse', buttons: 3, x: 0, y: 0,
+    })).toEqual([]);
+    expect(fresh.activeCount).toBe(0);
   });
 
   it('GamepadTracker diff/deadzone/movement/disconnect', () => {
@@ -2000,7 +2069,9 @@ describe('slice18 host input murni', () => {
     })).toMatchObject({ phase: 'InputBegan', type: 'MouseButton1' });
     expect(tracker.isDown(1)).toBe(true);
     expect(tracker.up({ pointerId: 1, x: 20, y: 15 }))
-      .toMatchObject({ phase: 'InputEnded', type: 'MouseButton1' });
+      .toEqual([expect.objectContaining({
+        phase: 'InputEnded', type: 'MouseButton1',
+      })]);
   });
 
   it('identitas per penekanan: Sink terlambat tidak membatalkan drag baru (Dot PR85)', () => {

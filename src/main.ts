@@ -395,6 +395,7 @@ try {
   const bridge = new WorldBridge(contexts, renderer, controller);
   const dispatchAllowed = !captureMode
     && canDispatchGameplay(studioOn, studioMode);
+  const pointerTracker = new PointerTracker();
   const hud = new DomHud(viewEl, {
     onButtonClick: (id) => {
       if (!dispatchAllowed) return;
@@ -404,6 +405,14 @@ try {
     // masuk konteks client yang sama dengan klik tombol.
     onGuiPointer: (id, phase, inputTypeName, x, y, pointerId,
       dx, dy) => {
+      // Tombol mouse GUI dimiliki DomHud (UIS processed di
+      // sana): tracker host mencatatnya external supaya
+      // edge chord mask tidak di-emit dobel (Dot PR129 R1).
+      if (phase === 'down' || phase === 'up'
+        || phase === 'cancel') {
+        pointerTracker.noteExternal(
+          pointerId ?? 0, inputTypeName ?? '', phase === 'down');
+      }
       if (!dispatchAllowed) return;
       void contexts.client.fireGuiPointer(
         id, phase, inputTypeName, x, y, pointerId, dx, dy);
@@ -487,7 +496,6 @@ try {
   // (generasi token != generasi kini), bukan me-latch/
   // replay sesudah fokus hilang (loop4).
   let pressCancelGeneration = 0;
-  const pointerTracker = new PointerTracker();
   const gamepadPoll = new GamepadPollState();
   let inputSnapshotCache: InputSnapshot | null = null;
   let inputSeqApplied = -1;
@@ -777,6 +785,18 @@ try {
   let mouseMoveQueued = false;
   viewEl.addEventListener('pointermove', (event) => {
     if (!dispatchAllowed) return;
+    // Edge chord mouse (Dot PR129 R1): tombol kedua yang
+    // ditekan/dilepas selagi tombol pertama ditahan tidak
+    // menghasilkan pointerdown/up, hanya mask buttons
+    // berubah pada move ini. Tombol GUI sudah dicatat
+    // external lewat onGuiPointer sebelum bubble ke sini.
+    for (const payload of pointerTracker.syncButtons({
+      pointerId: event.pointerId,
+      pointerType: event.pointerType, buttons: event.buttons,
+      x: event.clientX, y: event.clientY,
+    })) {
+      void contexts.client.fireUserInput(payload);
+    }
     // Pointer lock nyata: clientX/Y diam, delta dari
     // movementX/Y diakumulasi ke posisi virtual tracker.
     const locked = document.pointerLockElement === viewEl;
@@ -814,11 +834,13 @@ try {
   });
   const pointerRelease = (event: PointerEvent, cancelled: boolean) => {
     if (!dispatchAllowed) return;
-    const payload = pointerTracker.up({
+    for (const payload of pointerTracker.up({
       pointerId: event.pointerId, x: event.clientX,
       y: event.clientY, cancelled,
-    });
-    if (payload) void contexts.client.fireUserInput(payload);
+      button: event.button, buttons: event.buttons,
+    })) {
+      void contexts.client.fireUserInput(payload);
+    }
   };
   viewEl.addEventListener('pointerup', (event) => {
     pointerRelease(event, false);

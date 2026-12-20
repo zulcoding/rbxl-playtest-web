@@ -69,9 +69,16 @@ export function pointerInputType(
  * Begin duplikat pointer sama diabaikan.
  */
 export class PointerTracker {
-  readonly #active = new Map<number, {
-    type: string; x: number; y: number; pressId: number;
-  }>();
+  // Per pointerId: tombol aktif milik host (type -> posisi/
+  // token), mask buttons mouse terakhir teramati, dan
+  // tombol yang dimiliki GUI (down GUI ditelan DomHud,
+  // UIS processed di sana) supaya edge chord-nya tidak
+  // di-emit dobel di sini (Dot PR129 R1).
+  readonly #active = new Map<number, Map<string, {
+    x: number; y: number; pressId: number;
+  }>>();
+  readonly #mask = new Map<number, number>();
+  readonly #external = new Map<number, Set<string>>();
   // Identitas per penekanan: pointerId yang sama (mouse)
   // dipakai ulang penekanan berikutnya, jadi hasil CAS
   // terlambat penekanan lama tidak boleh diterapkan ke
@@ -82,68 +89,181 @@ export class PointerTracker {
   #hover: { x: number; y: number } | null = null;
 
   get activeCount(): number {
-    return this.#active.size;
+    let count = 0;
+    for (const buttons of this.#active.values()) {
+      count += buttons.size;
+    }
+    return count;
   }
 
   isDown(pointerId: number): boolean {
-    return this.#active.has(pointerId);
+    return (this.#active.get(pointerId)?.size ?? 0) > 0;
   }
 
   /** Token penekanan aktif pointer ini (null bila tidak down). */
   pressId(pointerId: number): number | null {
-    return this.#active.get(pointerId)?.pressId ?? null;
+    const buttons = this.#active.get(pointerId);
+    if (!buttons || buttons.size === 0) return null;
+    return [...buttons.values()].at(-1)!.pressId;
   }
 
   /** Benar hanya bila penekanan yang sama masih ditahan. */
   isCurrentPress(pointerId: number, pressId: number): boolean {
-    return this.#active.get(pointerId)?.pressId === pressId;
+    const buttons = this.#active.get(pointerId);
+    if (!buttons) return false;
+    return [...buttons.values()]
+      .some((entry) => entry.pressId === pressId);
   }
 
   get hoverX(): number | null { return this.#hover?.x ?? null; }
   get hoverY(): number | null { return this.#hover?.y ?? null; }
+
+  #begin(
+    pointerId: number, type: string, x: number, y: number,
+    processed: boolean,
+  ): UserInputPayload | null {
+    let buttons = this.#active.get(pointerId);
+    if (!buttons) {
+      buttons = new Map();
+      this.#active.set(pointerId, buttons);
+    }
+    if (buttons.has(type)
+      || this.#external.get(pointerId)?.has(type)) return null;
+    this.#nextPressId += 1;
+    buttons.set(type, { x, y, pressId: this.#nextPressId });
+    return {
+      phase: 'InputBegan', key: '', type, x, y,
+      processed, touchId: pointerId,
+    };
+  }
+
+  #end(
+    pointerId: number, type: string, x: number, y: number,
+    cancelled: boolean, processed: boolean,
+  ): UserInputPayload | null {
+    const buttons = this.#active.get(pointerId);
+    if (!buttons?.delete(type)) return null;
+    if (buttons.size === 0) this.#active.delete(pointerId);
+    return {
+      phase: cancelled ? 'InputCancelled' : 'InputEnded',
+      key: '', type, x, y, processed, touchId: pointerId,
+    };
+  }
 
   down(input: {
     pointerId: number; pointerType: string; button: number;
     x: number; y: number; processed?: boolean;
   }): UserInputPayload | null {
     const type = pointerInputType(input.pointerType, input.button);
-    if (!type || this.#active.has(input.pointerId)) return null;
-    this.#nextPressId += 1;
-    this.#active.set(input.pointerId, {
-      type, x: input.x, y: input.y, pressId: this.#nextPressId,
-    });
-    return {
-      phase: 'InputBegan', key: '', type,
-      x: input.x, y: input.y, processed: input.processed ?? false,
-      touchId: input.pointerId,
-    };
+    if (!type) return null;
+    if (input.pointerType === 'mouse') {
+      const bit = type === 'MouseButton1' ? 1
+        : type === 'MouseButton2' ? 2 : 0;
+      if (bit) {
+        this.#mask.set(input.pointerId,
+          (this.#mask.get(input.pointerId) ?? 0) | bit);
+      }
+    }
+    return this.#begin(input.pointerId, type, input.x, input.y,
+      input.processed ?? false);
+  }
+
+  /** Catat tombol mouse yang dimiliki GUI (DomHud menelan
+   * down/up-nya, UIS processed di sana): edge mask-nya
+   * tidak di-emit lagi sebagai input host. */
+  noteExternal(
+    pointerId: number, type: string, down: boolean,
+  ): void {
+    const bit = type === 'MouseButton1' ? 1
+      : type === 'MouseButton2' ? 2 : 0;
+    if (!bit) return;
+    let external = this.#external.get(pointerId);
+    if (!external) {
+      external = new Set();
+      this.#external.set(pointerId, external);
+    }
+    if (down) {
+      external.add(type);
+      this.#mask.set(pointerId,
+        (this.#mask.get(pointerId) ?? 0) | bit);
+    } else {
+      external.delete(type);
+      this.#mask.set(pointerId,
+        (this.#mask.get(pointerId) ?? 0) & ~bit);
+    }
+  }
+
+  /** Edge chord mouse pada pointermove (Dot PR129 R1):
+   * browser hanya mengirim pointerdown/up saat mask
+   * buttons 0<->nonnol, tombol kedua yang ditekan/dilepas
+   * selagi tombol pertama ditahan terlihat di mask move.
+   * Mask pertama teramati hanya dicatat (input bermula di
+   * GUI/luar tidak diklaim); tombol external GUI dilewati. */
+  syncButtons(input: {
+    pointerId: number; pointerType: string; buttons: number;
+    x: number; y: number;
+  }): UserInputPayload[] {
+    if (input.pointerType !== 'mouse') return [];
+    const mask = input.buttons & 3;
+    const prev = this.#mask.get(input.pointerId);
+    this.#mask.set(input.pointerId, mask);
+    if (prev === undefined || prev === mask) return [];
+    const out: UserInputPayload[] = [];
+    const removed = prev & ~mask;
+    const added = mask & ~prev;
+    if (removed & 1) {
+      const payload = this.#end(input.pointerId,
+        'MouseButton1', input.x, input.y, false, false);
+      if (payload) out.push(payload);
+    }
+    if (removed & 2) {
+      const payload = this.#end(input.pointerId,
+        'MouseButton2', input.x, input.y, false, false);
+      if (payload) out.push(payload);
+    }
+    if (added & 1) {
+      const payload = this.#begin(input.pointerId,
+        'MouseButton1', input.x, input.y, false);
+      if (payload) out.push(payload);
+    }
+    if (added & 2) {
+      const payload = this.#begin(input.pointerId,
+        'MouseButton2', input.x, input.y, false);
+      if (payload) out.push(payload);
+    }
+    return out;
   }
 
   move(input: {
     pointerId: number; pointerType: string;
     x: number; y: number; processed?: boolean;
   }): UserInputPayload {
-    const active = this.#active.get(input.pointerId);
-    if (active && active.type === 'Touch') {
+    const buttons = this.#active.get(input.pointerId);
+    const touch = buttons?.get('Touch');
+    if (touch) {
       const payload: UserInputPayload = {
         phase: 'InputChanged', key: '', type: 'Touch',
         x: input.x, y: input.y,
-        dx: input.x - active.x, dy: input.y - active.y,
-        processed: input.processed ?? false, touchId: input.pointerId,
+        dx: input.x - touch.x, dy: input.y - touch.y,
+        processed: input.processed ?? false,
+        touchId: input.pointerId,
       };
-      active.x = input.x;
-      active.y = input.y;
+      touch.x = input.x;
+      touch.y = input.y;
       return payload;
     }
     // Mouse bergerak (dengan/tanpa tombol ditahan) =
     // MouseMovement Change; delta dari posisi mouse terakhir
     // (hover atau tombol ditahan), bukan movementX browser.
-    const last = active ?? this.#hover;
+    const held = buttons ? [...buttons.values()].at(-1) : undefined;
+    const last = held ?? this.#hover;
     const dx = last ? input.x - last.x : 0;
     const dy = last ? input.y - last.y : 0;
-    if (active) {
-      active.x = input.x;
-      active.y = input.y;
+    if (buttons) {
+      for (const entry of buttons.values()) {
+        entry.x = input.x;
+        entry.y = input.y;
+      }
     }
     this.#hover = { x: input.x, y: input.y };
     return {
@@ -153,30 +273,50 @@ export class PointerTracker {
     };
   }
 
+  /** Terminal pointerup/cancel. Dengan button: hanya
+   * tombol itu (chord lain yang masih ditahan tidak ikut
+   * berakhir); mask nol pada pointerup asli mengakhiri
+   * semua tombol aktif pointer ini (edge lepas terlewat).
+   * Tanpa button (legacy/cancel): semua tombol aktif. */
   up(input: {
     pointerId: number; x: number; y: number;
     cancelled?: boolean; processed?: boolean;
-  }): UserInputPayload | null {
-    const active = this.#active.get(input.pointerId);
-    if (!active) return null;
-    this.#active.delete(input.pointerId);
-    return {
-      phase: input.cancelled ? 'InputCancelled' : 'InputEnded',
-      key: '', type: active.type, x: input.x, y: input.y,
-      processed: input.processed ?? false, touchId: input.pointerId,
-    };
+    button?: number; buttons?: number;
+  }): UserInputPayload[] {
+    if (input.buttons !== undefined) {
+      this.#mask.set(input.pointerId, input.buttons & 3);
+    }
+    const buttons = this.#active.get(input.pointerId);
+    if (!buttons || buttons.size === 0) return [];
+    const types = input.cancelled || input.button === undefined
+      || input.buttons === 0
+      ? [...buttons.keys()]
+      : [mouseButtonType(input.button)].filter(Boolean);
+    const out: UserInputPayload[] = [];
+    for (const type of types) {
+      const payload = this.#end(input.pointerId, type,
+        input.x, input.y, input.cancelled ?? false,
+        input.processed ?? false);
+      if (payload) out.push(payload);
+    }
+    return out;
   }
 
-  /** Semua pointer aktif sebagai Cancel (blur/suspend). */
+  /** Semua pointer aktif sebagai Cancel (blur/suspend),
+   * terminal per tombol chord. */
   cancelAll(): UserInputPayload[] {
     const out: UserInputPayload[] = [];
-    for (const [pointerId, active] of this.#active) {
-      out.push({
-        phase: 'InputCancelled', key: '', type: active.type,
-        x: active.x, y: active.y, touchId: pointerId,
-      });
+    for (const [pointerId, buttons] of this.#active) {
+      for (const [type, entry] of buttons) {
+        out.push({
+          phase: 'InputCancelled', key: '', type,
+          x: entry.x, y: entry.y, touchId: pointerId,
+        });
+      }
     }
     this.#active.clear();
+    this.#external.clear();
+    this.#mask.clear();
     return out;
   }
 }
