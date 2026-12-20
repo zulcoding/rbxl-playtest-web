@@ -532,6 +532,93 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('TouchSwipe UIS slice60 arah + ambang lokal', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      UIS.TouchSwipe:Connect(function(dir, touches, processed)
+        record("swipe", dir.Name, dir.Value, touches,
+          processed)
+      end)
+      UIS.TouchTap:Connect(function() record("tap") end)
+      record("enum", Enum.SwipeDirection.Right.Value,
+        Enum.SwipeDirection.Left.Value,
+        Enum.SwipeDirection.Up.Value,
+        Enum.SwipeDirection.Down.Value,
+        Enum.SwipeDirection.None.Value)
+      -- TouchSwipe GuiObject juga connectable (slice60);
+      -- Part tidak.
+      local frameOk = pcall(function()
+        Instance.new("Frame").TouchSwipe:Connect(
+          function() end)
+      end)
+      record("frameSwipe", frameOk)
+      local partOk = pcall(function()
+        Instance.new("Part").TouchSwipe:Connect(
+          function() end)
+      end)
+      record("partSwipe", partOk)
+    `, 'input');
+    const touch = (
+      phase: 'InputBegan' | 'InputChanged' | 'InputEnded'
+        | 'InputCancelled',
+      x: number, y: number, touchId: number,
+    ) => ctx.client.fireUserInput({
+      phase, key: '', type: 'Touch', x, y, touchId,
+    });
+    // Empat arah sumbu dominan, perpindahan >=48px.
+    await touch('InputBegan', 0, 0, 1);
+    await touch('InputChanged', 60, 10, 1);
+    await touch('InputEnded', 60, 10, 1);
+    await touch('InputBegan', 100, 0, 2);
+    await touch('InputChanged', 40, 0, 2);
+    await touch('InputEnded', 40, 0, 2);
+    await touch('InputBegan', 0, 100, 3);
+    await touch('InputChanged', 0, 40, 3);
+    await touch('InputEnded', 0, 40, 3);
+    await touch('InputBegan', 0, 0, 4);
+    await touch('InputChanged', 10, 60, 4);
+    await touch('InputEnded', 10, 60, 4);
+    // Di bawah ambang + lambat >0,5 dtk + cancel: diam.
+    await touch('InputBegan', 0, 0, 5);
+    await touch('InputChanged', 47, 0, 5);
+    await touch('InputEnded', 47, 0, 5);
+    await touch('InputBegan', 0, 0, 6);
+    await touch('InputChanged', 80, 0, 6);
+    await ctx.step(0.6);
+    await touch('InputEnded', 80, 0, 6);
+    await touch('InputBegan', 0, 0, 7);
+    await touch('InputCancelled', 80, 0, 7);
+    // Tepat 48px swipe; multi-touch: jari kedua masih
+    // ditahan saat pertama swipe = numberOfTouches 2.
+    await touch('InputBegan', 0, 0, 8);
+    await touch('InputBegan', 200, 200, 9);
+    await touch('InputChanged', 48, 0, 8);
+    await touch('InputEnded', 48, 0, 8);
+    await touch('InputEnded', 200, 200, 9);
+    // Mouse drag bukan TouchSwipe.
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: '', type: 'MouseButton1',
+      x: 0, y: 0,
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: '', type: 'MouseButton1',
+      x: 80, y: 0,
+    });
+    expect(records).toEqual([
+      ['enum', 0, 1, 2, 3, 4],
+      ['frameSwipe', true],
+      ['partSwipe', false],
+      ['swipe', 'Right', 0, 1, false],
+      ['swipe', 'Left', 1, 1, false],
+      ['swipe', 'Up', 2, 1, false],
+      ['swipe', 'Down', 3, 1, false],
+      ['swipe', 'Right', 0, 2, false],
+      ['tap'],
+    ]);
+  });
+
   it('gamepad state/stick/connect-disconnect cancel', async () => {
     const records: unknown[][] = [];
     const ctx = await contexts(records);

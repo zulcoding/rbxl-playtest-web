@@ -7,6 +7,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice60 TouchSwipe UIS + GuiObject + purge ownership
+  saat Destroy (Dot PR131 P3): lepas sentuh dengan
+  perpindahan akhir >=48px dalam <=0,5 dtk (ambang
+  lokal) memancarkan `TouchSwipe(Enum.SwipeDirection,
+  numberOfTouches, gameProcessedEvent)` di UIS dan
+  `TouchSwipe(SwipeDirection, 1)` di GuiObject gate
+  Active saat down (fase DomHud `swipe`, terminal
+  ownership sama tapEnd), arah sumbu dominan, eksklusif
+  TouchTap/TouchLongPress; cancel/lambat/di bawah
+  ambang/mouse diam. Destroy GuiObject di tengah
+  gesture mem-purge record ownership TouchTap +
+  InputBegan record itu saja; elemen dibuat ulang
+  tidak mewarisi ownership lama.
 - Slice59 UserInputService TouchLongPress + terminal
   TouchTap non-tap (Dot PR130 P3): sentuhan ditahan
   >=0,5 dtk virtual tanpa bergerak >12px per sumbu

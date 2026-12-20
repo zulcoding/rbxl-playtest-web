@@ -50,11 +50,13 @@ export interface DomHudOptions {
    * tap (slice58) = TouchTap GuiObject sesudah up (+click
    * tombol), hanya gesture sentuh memenuhi syarat tap;
    * tapEnd (slice59, Dot PR130 P3) = terminal up sentuh
-   * non-tap supaya record TouchTap Luau dibersihkan. */
+   * non-tap supaya record TouchTap Luau dibersihkan;
+   * swipe (slice60) = TouchSwipe GuiObject, terminal
+   * ownership yang sama. */
   onGuiPointer?: (
     instanceId: string,
     phase: 'enter' | 'leave' | 'down' | 'up' | 'click' | 'cancel'
-      | 'move' | 'wheel' | 'tap' | 'tapEnd',
+      | 'move' | 'wheel' | 'tap' | 'tapEnd' | 'swipe',
     inputTypeName?: string,
     x?: number,
     y?: number,
@@ -3171,7 +3173,7 @@ export class DomHud {
       const state = this.stateFor(node.id);
       const pointer = (
         phase: 'enter' | 'leave' | 'down' | 'up' | 'click'
-          | 'cancel' | 'move' | 'tap' | 'tapEnd',
+          | 'cancel' | 'move' | 'tap' | 'tapEnd' | 'swipe',
         event?: PointerEvent,
         typeOverride?: string,
       ) => {
@@ -3315,12 +3317,25 @@ export class DomHud {
           && (downPos.timeStamp === null
             || !Number.isFinite(event.timeStamp)
             || event.timeStamp - downPos.timeStamp <= 500);
+        // TouchSwipe GuiObject slice60: perpindahan
+        // akhir >=48px dalam <=0,5 dtk (ambang lokal,
+        // sama UIS); lepas di luar rect tetap swipe
+        // elemen asal (capture). Fase swipe juga
+        // terminal ownership seperti tapEnd.
+        const touchSwipe = downPos !== undefined
+          && downPos.touch
+          && Math.hypot(x - downPos.x, y - downPos.y) >= 48
+          && (downPos.timeStamp === null
+            || !Number.isFinite(event.timeStamp)
+            || event.timeStamp - downPos.timeStamp <= 500);
         if (!BUTTONS.has(node.className)) {
           // Up sentuh non-tap tetap terminal TouchTap
           // (Dot PR130 P3): tanpa tapEnd record ownership
           // Luau bocor per gesture ID browser baru.
           if (touchTap) pointer('tap', event, 'Touch');
-          else if (downPos?.touch) {
+          else if (touchSwipe) {
+            pointer('swipe', event, 'Touch');
+          } else if (downPos?.touch) {
             pointer('tapEnd', event, 'Touch');
           }
           return true;
@@ -3350,7 +3365,9 @@ export class DomHud {
           pointer('click', event);
         }
         if (touchTap) pointer('tap', event, 'Touch');
-        else if (downPos?.touch) {
+        else if (touchSwipe) {
+          pointer('swipe', event, 'Touch');
+        } else if (downPos?.touch) {
           pointer('tapEnd', event, 'Touch');
         }
         return true;

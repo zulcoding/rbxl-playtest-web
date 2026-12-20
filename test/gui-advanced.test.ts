@@ -1014,6 +1014,122 @@ describe('slice17 Luau GUI advanced', () => {
     ]);
   });
 
+  it('GuiObject TouchSwipe + destroy purge owners (slice60)',
+    async () => {
+      const records: unknown[][] = [];
+      const ctx = await contexts(records);
+      await ctx.client.run(`
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "Gui"
+        gui.Parent = game:GetService("Players")
+          .LocalPlayer.PlayerGui
+        local function makeButton(name)
+          local button = Instance.new("TextButton")
+          button.Name = name
+          button.Parent = gui
+          button.TouchSwipe:Connect(function(dir, touches)
+            record(name, "swipe", dir.Name, touches)
+          end)
+          button.TouchTap:Connect(function()
+            record(name, "tap")
+          end)
+          button.InputEnded:Connect(function(input)
+            record(name, "ended", input.UserInputState.Name)
+          end)
+          button.Activated:Connect(function()
+            record(name, "activated")
+          end)
+          return button
+        end
+        makeButton("Btn")
+        makeButton("Other")
+        local idle = Instance.new("Frame")
+        idle.Name = "Idle"
+        idle.Parent = gui
+        idle.TouchSwipe:Connect(function(dir)
+          record("idle", "swipe", dir.Name)
+        end)
+      `, 'gui-advanced');
+      const snapshot = await ctx.client.guiSnapshot();
+      const button = findNode(snapshot.screen, 'Btn')!;
+      const other = findNode(snapshot.screen, 'Other')!;
+      const idle = findNode(snapshot.screen, 'Idle')!;
+      const fire = (
+        id: string,
+        phase: 'down' | 'move' | 'up' | 'click' | 'cancel'
+          | 'tap' | 'tapEnd' | 'swipe',
+        type: string, x: number, y: number, pid: number,
+      ) => ctx.client.fireGuiPointer(id, phase, type, x, y, pid);
+      // Swipe tombol: InputEnded lalu TouchSwipe, tanpa
+      // Activated/TouchTap; fase swipe kedua diam
+      // (ownership terkonsumsi).
+      await fire(button.id, 'down', 'Touch', 10, 10, 1);
+      await fire(button.id, 'up', 'Touch', 70, 14, 1);
+      expect(await fire(button.id, 'swipe', 'Touch', 70, 14, 1))
+        .toBe(true);
+      await fire(button.id, 'swipe', 'Touch', 70, 14, 1);
+      // Di bawah ambang 48px + Frame idle (Active false)
+      // + mouse: diam.
+      await fire(button.id, 'down', 'Touch', 10, 10, 2);
+      await fire(button.id, 'up', 'Touch', 57, 10, 2);
+      await fire(button.id, 'swipe', 'Touch', 57, 10, 2);
+      await fire(idle.id, 'down', 'Touch', 0, 0, 3);
+      await fire(idle.id, 'up', 'Touch', 80, 0, 3);
+      await fire(idle.id, 'swipe', 'Touch', 80, 0, 3);
+      expect(await fire(
+        button.id, 'swipe', 'MouseButton1', 90, 10, 4))
+        .toBe(false);
+      // Dot PR131 P3: Destroy di tengah gesture
+      // mem-purge ownership TouchTap/InputBegan record
+      // itu saja. Down dua tombol pointer sama, Btn
+      // di-Destroy sesudah up (owner ended), fase
+      // tap/swipe id lama ditolak, Other tetap tap.
+      await fire(button.id, 'down', 'Touch', 10, 10, 5);
+      await fire(other.id, 'down', 'Touch', 10, 10, 5);
+      await fire(button.id, 'up', 'Touch', 10, 10, 5);
+      await fire(other.id, 'up', 'Touch', 10, 10, 5);
+      await ctx.client.run(
+        'game:GetService("Players").LocalPlayer.PlayerGui'
+        + '.Gui.Btn:Destroy()', 'gui-advanced');
+      expect(await fire(button.id, 'tap', 'Touch', 10, 10, 5))
+        .toBe(false);
+      expect(await fire(button.id, 'swipe', 'Touch', 90, 10, 5))
+        .toBe(false);
+      await fire(other.id, 'tap', 'Touch', 10, 10, 5);
+      // Recreate tombol nama sama: tap pointer sama
+      // fire normal dari ownership gesture barunya,
+      // bukan sisa gesture sebelum Destroy.
+      await ctx.client.run(`
+        local gui = game:GetService("Players")
+          .LocalPlayer.PlayerGui.Gui
+        local button = Instance.new("TextButton")
+        button.Name = "Btn"
+        button.Parent = gui
+        button.TouchTap:Connect(function()
+          record("btn2", "tap")
+        end)
+        button.TouchSwipe:Connect(function(dir)
+          record("btn2", "swipe", dir.Name)
+        end)
+      `, 'gui-advanced');
+      const snapshot2 = await ctx.client.guiSnapshot();
+      const button2 = findNode(snapshot2.screen, 'Btn')!;
+      expect(button2.id).not.toBe(button.id);
+      await fire(button2.id, 'tap', 'Touch', 10, 10, 5);
+      await fire(button2.id, 'down', 'Touch', 10, 10, 5);
+      await fire(button2.id, 'up', 'Touch', 12, 10, 5);
+      await fire(button2.id, 'tap', 'Touch', 12, 10, 5);
+      expect(records).toEqual([
+        ['Btn', 'ended', 'End'],
+        ['Btn', 'swipe', 'Right', 1],
+        ['Btn', 'ended', 'End'],
+        ['Btn', 'ended', 'End'],
+        ['Other', 'ended', 'End'],
+        ['Other', 'tap'],
+        ['btn2', 'tap'],
+      ]);
+    });
+
   it('ViewportFrame snapshot: WorldModel/kamera fallback/dirty/cap', async () => {
     const records: unknown[][] = [];
     const ctx = await contexts(records);
@@ -1674,7 +1790,7 @@ describe('slice17 DomHud advanced', () => {
     touch(el('row'), 'pointermove', 1, 50, 60);
     touch(el('row'), 'pointerup', 1, 50, 60);
     expect(pointer).toEqual([
-      'row:down', 'row:move', 'row:up', 'row:tapEnd',
+      'row:down', 'row:move', 'row:up', 'row:swipe',
     ]);
     // Click browser pasangan swipe ikut ditekan.
     el('row').dispatch('click');
@@ -1683,7 +1799,7 @@ describe('slice17 DomHud advanced', () => {
     touch(el('row'), 'pointerdown', 2, 50, 100);
     touch(el('row'), 'pointerup', 2, 53, 104);
     expect(pointer).toEqual([
-      'row:down', 'row:move', 'row:up', 'row:tapEnd',
+      'row:down', 'row:move', 'row:up', 'row:swipe',
       'row:down', 'row:up', 'row:click', 'row:tap',
     ]);
     el('row').dispatch('click');
@@ -1698,7 +1814,7 @@ describe('slice17 DomHud advanced', () => {
     touch(el('outside'), 'pointermove', 3, 50, 352);
     touch(el('outside'), 'pointerup', 3, 50, 352);
     expect(pointer).toEqual([
-      'row:down', 'row:move', 'row:up', 'row:tapEnd',
+      'row:down', 'row:move', 'row:up', 'row:swipe',
       'row:down', 'row:up', 'row:click', 'row:tap',
       'outside:down', 'outside:move', 'outside:move',
       'outside:up', 'outside:tapEnd',
@@ -1913,6 +2029,21 @@ describe('slice17 DomHud advanced', () => {
       'btn:down:Touch', 'drag:down:Touch',
       'btn:up:Touch', 'btn:click:Touch', 'btn:tap:Touch',
       'drag:up:Touch', 'drag:tap:Touch',
+    ]);
+    pointer.length = 0;
+    // TouchSwipe slice60: perpindahan akhir >=48px
+    // <=0,5 dtk = fase swipe (terminal ownership),
+    // tanpa click; lambat >0,5 dtk tetap tapEnd.
+    touch(el('btn'), 'pointerdown', 11, 20, 30, 7000);
+    touch(el('btn'), 'pointerup', 11, 90, 30, 7300);
+    touch(el('drag'), 'pointerdown', 12, 20, 130, 7400);
+    touch(el('drag'), 'pointerup', 12, 20, 60, 7700);
+    touch(el('btn'), 'pointerdown', 13, 20, 30, 8000);
+    touch(el('btn'), 'pointerup', 13, 90, 30, 8700);
+    expect(pointer).toEqual([
+      'btn:down:Touch', 'btn:up:Touch', 'btn:swipe:Touch',
+      'drag:down:Touch', 'drag:up:Touch', 'drag:swipe:Touch',
+      'btn:down:Touch', 'btn:up:Touch', 'btn:tapEnd:Touch',
     ]);
   });
 
