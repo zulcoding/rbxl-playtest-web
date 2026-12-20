@@ -958,6 +958,34 @@ describe('slice17 Luau GUI advanced', () => {
     await fire(button.id, 'up', 'Touch', 10, 10, 16);
     await fire(button.id, 'tapEnd', 'Touch', 10, 10, 16);
     await fire(button.id, 'tap', 'Touch', 10, 10, 16);
+    // Dot PR131 P3: callback Activated menyembunyikan
+    // panel (ScreenGui Enabled=false) sebelum tapEnd;
+    // cleanup record tetap jalan (tapEnd true), fase
+    // tap sesudah panel tampil lagi diam.
+    await ctx.client.run(`
+      local gui = game:GetService("Players").LocalPlayer
+        .PlayerGui.Gui
+      gui.Btn.Activated:Connect(function()
+        record("btn", "hide-panel")
+        gui.Enabled = false
+      end)
+    `, 'gui-advanced');
+    await fire(button.id, 'down', 'Touch', 10, 10, 17);
+    await fire(button.id, 'up', 'Touch', 10, 10, 17);
+    await fire(button.id, 'click', 'Touch', 10, 10, 17);
+    expect(await fire(button.id, 'tapEnd', 'Touch', 10, 10, 17))
+      .toBe(true);
+    await ctx.client.run(
+      'game:GetService("Players").LocalPlayer.PlayerGui'
+      + '.Gui.Enabled = true', 'gui-advanced');
+    await fire(button.id, 'tap', 'Touch', 10, 10, 17);
+    // Dot PR131 P2 sibling GuiObject: tepat 0,5 dtk
+    // virtual LongPress Begin; fase tap DomHud batas
+    // yang sama tidak fire TouchTap GuiObject.
+    await fire(button.id, 'down', 'Touch', 10, 10, 18);
+    await ctx.step(0.5);
+    await fire(button.id, 'up', 'Touch', 10, 10, 18);
+    await fire(button.id, 'tap', 'Touch', 10, 10, 18);
     expect(records).toEqual([
       ['part', false],
       ['frameInWorld', false],
@@ -974,6 +1002,13 @@ describe('slice17 Luau GUI advanced', () => {
       // P3: tiga up non-tap ID 11-13 + tap ID 15.
       ['btn', 'ended'], ['btn', 'ended'], ['btn', 'ended'],
       ['btn', 'ended'], ['btn', 'tap', 1, 10, 10],
+      ['uis', 'long', 'Begin', true],
+      ['btn', 'ended'], ['uis', 'long', 'End', true],
+      // P3 hide-panel: ended, activated, hide; tapEnd
+      // cleanup diam, tap menyusul diam.
+      ['btn', 'ended'], ['btn', 'activated'],
+      ['btn', 'hide-panel'],
+      // P2 tepat 0,5: LongPress saja, tanpa btn tap.
       ['uis', 'long', 'Begin', true],
       ['btn', 'ended'], ['uis', 'long', 'End', true],
     ]);

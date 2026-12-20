@@ -480,6 +480,19 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     // Tap cepat tetap TouchTap, tanpa long-press.
     await touch('InputBegan', 7, 7, 5);
     await touch('InputEnded', 7, 7, 5);
+    // Dot PR131 P2 batas tepat 0,5: klasifikasi
+    // eksklusif. Di bawah ambang = tap saja; tepat
+    // 0,5 dan di atas = LongPress Begin/End saja,
+    // tanpa TouchTap/TouchTapInWorld menyusul.
+    await touch('InputBegan', 30, 30, 8);
+    await ctx.step(0.49);
+    await touch('InputEnded', 30, 30, 8);
+    await touch('InputBegan', 40, 40, 9);
+    await ctx.step(0.5);
+    await touch('InputEnded', 40, 40, 9);
+    await touch('InputBegan', 60, 60, 10);
+    await ctx.step(0.51);
+    await touch('InputEnded', 60, 60, 10);
     // Mouse ditahan bukan TouchLongPress.
     await ctx.client.fireUserInput({
       phase: 'InputBegan', key: '', type: 'MouseButton1',
@@ -506,6 +519,12 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       ['long', 1, 5, 5, 'Begin', false],
       ['long', 1, 5, 5, 'Cancel', false],
       ['tap'],
+      // Bawah 0,5 tap; tepat 0,5 + atas long saja.
+      ['tap'],
+      ['long', 1, 40, 40, 'Begin', false],
+      ['long', 1, 40, 40, 'End', false],
+      ['long', 1, 60, 60, 'Begin', false],
+      ['long', 1, 60, 60, 'End', false],
       ['long', 1, 100, 100, 'Begin', false],
       ['long', 1, 200, 100, 'Begin', false],
       ['long', 1, 100, 100, 'End', false],

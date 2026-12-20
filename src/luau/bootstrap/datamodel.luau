@@ -11791,6 +11791,25 @@ SchedulerLib.onRaw("__tweenStep", function(dt)
 				-- Tandai sebelum Fire: callback re-entrant
 				-- tidak memancarkan Begin kedua.
 				held.longPress = true
+				-- Klasifikasi eksklusif (Dot PR131 P2):
+				-- gesture yang sudah Begin long-press bukan
+				-- tap lagi, termasuk lepas tepat 0,5 dtk
+				-- (syarat tap UIS <=0,5). Marker bertahan
+				-- sesudah End/Cancel mengosongkan longPress.
+				held.longPressBegan = true
+				-- Sibling GuiObject TouchTap: tandai record
+				-- ownership sentuhan GUI ini supaya fase tap
+				-- DomHud di batas 0,5 tidak fire juga.
+				local guiId, guiPid = string.match(held.key,
+					"^Touch:gui:(.+):(%d+)$")
+				if guiId ~= nil then
+					local tapOwner = inputState
+						.guiTouchTapOwners[guiId .. ":Touch:"
+							.. guiPid]
+					if tapOwner ~= nil then
+						tapOwner.longPress = true
+					end
+				end
 				fireSignal(uis, "TouchLongPress",
 					{ makeTyped("Vector2",
 						{ x = held.x, y = held.y }) },
@@ -14579,6 +14598,7 @@ do
 					gameProcessed)
 				if phase == "InputEnded" and held ~= nil
 					and not held.moved
+					and not held.longPressBegan
 					and virtualTime - held.startedAt <= 0.5 then
 					local positions = { makeTyped("Vector2",
 						{ x = x, y = y }) }
@@ -18312,9 +18332,12 @@ return function(action, ...)
 			-- slice58 terminal sesudah up: callback
 			-- Activated yang menyembunyikan GUI tidak
 			-- membatalkan TouchTap gesture yang sah.
+			-- tapEnd sama (Dot PR131 P3): callback
+			-- Activated menyembunyikan panel sebelum
+			-- cleanup, record tetap harus dibersihkan.
 			if not eligible and phase ~= "leave"
 				and phase ~= "cancel" and phase ~= "up"
-				and phase ~= "tap"
+				and phase ~= "tap" and phase ~= "tapEnd"
 				then return false end
 		end
 		if type(px) == "number" then inputState.mouse.x = px end
@@ -18560,6 +18583,7 @@ return function(action, ...)
 				inputState.guiTouchTapOwners[ownerKey]
 			inputState.guiTouchTapOwners[ownerKey] = nil
 			if tapOwner ~= nil and tapOwner.ended
+				and not tapOwner.longPress
 				and tapOwner.maxDist <= 10 then
 				getSignal(record, "TouchTap"):Fire({
 					makeTyped("Vector2", {

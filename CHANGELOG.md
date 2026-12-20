@@ -23,7 +23,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   TouchTap Luau tanpa fire, jadi rangkaian long-press
   ID browser berbeda tidak menumpuk record; fase tap
   sesudah tapEnd diam (pin regresi ID 11-13 + mutant
-  tanpa penghapusan gagal).
+  tanpa penghapusan gagal). Klasifikasi eksklusif
+  (Dot PR131 P2): gesture yang sudah Begin
+  long-press bukan tap lagi, termasuk lepas tepat
+  0,5 dtk — UIS TouchTap/TouchTapInWorld dan
+  GuiObject TouchTap tidak menyusul (pin bawah/
+  tepat/atas ambang). tapEnd mengikuti pengecualian
+  eligibility terminal (Dot PR131 P3): callback
+  Activated yang menyembunyikan panel sebelum
+  cleanup tidak meninggalkan record.
 
 - Slice58 GuiObject TouchTap host + bukti integrasi
   terminal: `GuiObject.TouchTap({Vector2})` kini
