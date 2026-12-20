@@ -448,11 +448,11 @@ describe('T11 Workspace:Raycast AABB', () => {
         Vector3.new(0, -600, 0)))
       record("params-props", tostring(params.FilterType),
         params.IgnoreWater, params.CollisionGroup)
-      -- slice24 RespectCanCollide beralih mengutamakan
-      -- CanCollide (Dot PR91): collidable+CanQuery=false
-      -- (Ghost) KENA saat mode on; non-collidable hanya
-      -- kena bila CanQuery=true (Soft), dilewati bila
-      -- keduanya false (SoftGhost -> Blocker2).
+      -- slice24 RespectCanCollide memakai CanCollide
+      -- sebagai pengganti CanQuery (Dot PR91): on skip iff
+      -- CanCollide=false. Ghost collidable+CanQuery=false
+      -- KENA saat on; Soft non-collidable+CanQuery=true
+      -- DILEWATI saat on ke Blocker, kena saat off.
       local soft = Instance.new("Part", workspace)
       soft.Name = "Soft"
       soft.Size = Vector3.new(4, 1, 4)
@@ -481,7 +481,7 @@ describe('T11 Workspace:Raycast AABB', () => {
         workspace:Raycast(Vector3.new(60, 300, 0),
           Vector3.new(0, -600, 0), rp).Instance.Name)
       ghost.CanCollide = false
-      record("rcc-on-soft-query",
+      record("rcc-on-soft-skipped",
         workspace:Raycast(Vector3.new(50, 300, 0),
           Vector3.new(0, -600, 0), rp).Instance.Name)
       rp.RespectCanCollide = false
@@ -501,7 +501,7 @@ describe('T11 Workspace:Raycast AABB', () => {
       ['rcc-default', false, 'Soft'],
       ['rcc-on-collidable-noquery', 'Ghost', 8.5],
       ['rcc-on-both-false', 'Blocker2'],
-      ['rcc-on-soft-query', 'Soft'],
+      ['rcc-on-soft-skipped', 'Blocker'],
       ['rcc-off-again', 'Soft'],
     ]);
     expect(ctx.telemetry()).toEqual([]);

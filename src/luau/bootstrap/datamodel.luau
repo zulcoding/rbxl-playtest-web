@@ -4415,10 +4415,9 @@ end
 -- descendant BasePart (part berotasi = AABB pembungkusnya,
 -- aproksimasi terdokumentasi; Terrain voxel dikecualikan, tanah
 -- Desa adalah Part). Default: CanQuery=false dilewati.
--- RespectCanCollide=true beralih mengutamakan CanCollide:
--- part collidable kena walau CanQuery=false; part
--- non-collidable hanya kena bila CanQuery=true, dilewati
--- bila keduanya false (slice24, Dot PR91). Filter
+-- RespectCanCollide=true memakai CanCollide sebagai
+-- pengganti CanQuery: skip iff CanCollide=false, apa pun
+-- CanQuery-nya (slice24, Dot PR91). Filter
 -- Exclude/Include
 -- atas subtree FilterDescendantsInstances. Origin di dalam part
 -- tidak hit (backface). Direction = vektor penuh, |direction|
@@ -4458,8 +4457,7 @@ local function raycastWorkspace(record, origin, direction, params)
 		if part.destroyed or part.className == "Terrain"
 			or not isAClass(part.className, "BasePart")
 			or (respectCanCollide
-				and part.properties.CanCollide == false
-				and part.properties.CanQuery == false)
+				and part.properties.CanCollide == false)
 			or (not respectCanCollide
 				and part.properties.CanQuery == false) then
 			continue
