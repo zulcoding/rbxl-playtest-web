@@ -1494,6 +1494,54 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'ga').style.width).toBe('120px');
     expect(el(hud, 'gb').style.width).toBe('130px');
     expect(el(hud, 'gc').style.left).toBe('250px');
+    // Shrink lantai MinSize (slice38, cermin Luau):
+    // parent 200, A 100 Shrink MinSize.X 80, B 100
+    // Shrink, C 50, overflow 50 -> A 80, B 70, C x150.
+    const shrinkSnap: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('sframe', 'Frame', 'SFrame', {
+          Size: udim2(0, 200, 0, 20), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('slist', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'),
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          node('sa', 'Frame', 'SA', {
+            LayoutOrder: 1, Size: udim2(0, 100, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }, [
+            node('flex-sa', 'UIFlexItem', 'Flex', {
+              FlexMode: enumV('Shrink'), GrowRatio: 0,
+              ShrinkRatio: 1,
+            }),
+            node('min-sa', 'UISizeConstraint', 'Min', {
+              MaxSize: vec2(0, 0), MinSize: vec2(80, 0),
+            }),
+          ]),
+          node('sb', 'Frame', 'SB', {
+            LayoutOrder: 2, Size: udim2(0, 100, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }, [node('flex-sb', 'UIFlexItem', 'Flex', {
+            FlexMode: enumV('Shrink'), GrowRatio: 0,
+            ShrinkRatio: 1,
+          })]),
+          node('sc', 'Frame', 'SC', {
+            LayoutOrder: 3, Size: udim2(0, 50, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }),
+        ]),
+      ])],
+      world: [],
+    };
+    hud.update(shrinkSnap, { width: 800, height: 600 });
+    expect(el(hud, 'sa').style.width).toBe('80px');
+    expect(el(hud, 'sb').style.width).toBe('70px');
+    expect(el(hud, 'sc').style.left).toBe('150px');
     // No-flex: remeasure nol kunjungan (Dot newbrief
     // R1 P2) walau nested list AutomaticSize dalam.
     const noFlexSnap: GuiSnapshot = {

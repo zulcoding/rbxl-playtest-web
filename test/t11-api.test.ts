@@ -1113,6 +1113,44 @@ describe('T11 stub kosmetik + class baru', () => {
       record("deepgrow", first11.AbsoluteSize.X,
         first11.AbsoluteSize.Y, last11.AbsoluteSize.X,
         last11.AbsoluteSize.Y, frame11.AbsoluteSize.Y)
+      -- Shrink lantai MinSize (slice38): parent 200,
+      -- A 100 Shrink MinSize.X 80, B 100 Shrink, C 50.
+      -- Overflow 50 bobot sama: A mentok lantai 80
+      -- (cut 20), sisa 30 ke B -> B 70, C x 150.
+      local frame12 = listFrame(200, 20,
+        Enum.FillDirection.Horizontal)
+      local sa = item(frame12, 1, 100, 20, Enum.UIFlexMode.Shrink)
+      local smin = Instance.new("UISizeConstraint", sa)
+      smin.MinSize = Vector2.new(80, 0)
+      local sb = item(frame12, 2, 100, 20, Enum.UIFlexMode.Shrink)
+      local sc = item(frame12, 3, 50, 20, nil)
+      record("shrinkmin", sa.AbsoluteSize.X, sb.AbsoluteSize.X,
+        sc.AbsolutePosition.X)
+      -- Fixture bound traversal Luau (P3): nested Grow
+      -- depth 24. Pra-fix kunjungan 2^24 tidak selesai;
+      -- linear selesai dengan geometri eksak: lebar
+      -- menyusut 10/level dari 500, tinggi 20.
+      local frame13, list13 = listFrame(500, 20,
+        Enum.FillDirection.Horizontal)
+      frame13.AutomaticSize = Enum.AutomaticSize.Y
+      local parent13 = frame13
+      local first13, last13 = nil, nil
+      for depth = 1, 24 do
+        local lvl = item(parent13, 1, 50, 20,
+          Enum.UIFlexMode.Grow)
+        lvl.AutomaticSize = Enum.AutomaticSize.Y
+        local ll = Instance.new("UIListLayout", lvl)
+        ll.FillDirection = Enum.FillDirection.Horizontal
+        ll.SortOrder = Enum.SortOrder.LayoutOrder
+        ll.Wraps = true
+        item(lvl, 2, 10, 20, nil)
+        if first13 == nil then first13 = lvl end
+        last13 = lvl
+        parent13 = lvl
+      end
+      record("deepgrow24", first13.AbsoluteSize.X,
+        first13.AbsoluteSize.Y, last13.AbsoluteSize.X,
+        last13.AbsoluteSize.Y, frame13.AbsoluteSize.Y)
       `,
       'uiflexitem',
     );
@@ -1133,6 +1171,8 @@ describe('T11 stub kosmetik + class baru', () => {
       ['nestedflex', 100, 40, 40, 0, 20, 100, 0],
       ['growcap', 120, 130, 250],
       ['deepgrow', 400, 20, 310, 20, 20],
+      ['shrinkmin', 80, 70, 150],
+      ['deepgrow24', 500, 20, 270, 20, 20],
     ]);
     const snapshot = await ctx.guiSnapshot();
     const flexNodes: unknown[] = [];

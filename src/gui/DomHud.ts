@@ -278,7 +278,8 @@ export function resolveGuiBox(
  * Luau): rasio resmi Grow 1:0, Shrink 0:1, Fill 1:1; hanya
  * Custom memakai rasio authored, None tanpa flex
  * (ItemLineAlignment item
- * tetap berlaku). Shrink berbobot rasio x basis, lantai 0
+ * tetap berlaku). Shrink berbobot rasio x basis, lantai
+ * MinSize sumbu utama (slice38; tanpa constraint 0)
  * dengan redistribusi sisa overflow. */
 export function flexOf(child: GuiNode):
   { grow: number; shrink: number; item: GuiNode } | null {
@@ -349,6 +350,16 @@ export function applyFlex(
     const cap = horizontal ? max[0] : max[1];
     return cap > 0 ? cap : Number.POSITIVE_INFINITY;
   };
+  // Lantai Shrink = MinSize sumbu utama (slice38, cermin
+  // Luau mainFloor): mentok lantai berhenti, sisa
+  // overflow didistribusi ulang ke shrinker lain.
+  const mainFloor = (child: GuiNode): number => {
+    const constraint = child.children.find(
+      (c) => c.className === 'UISizeConstraint');
+    if (!constraint) return 0;
+    const min = vec2(constraint.props.MinSize);
+    return Math.max(0, horizontal ? min[0] : min[1]);
+  };
   for (const line of lines) {
     const count = line.last - line.first + 1;
     let used = gap * Math.max(0, count - 1);
@@ -395,16 +406,18 @@ export function applyFlex(
         for (let i = line.first; i <= line.last; i++) {
           const shrink = flexOf(objects[i]!)?.shrink ?? 0;
           const basis = horizontal ? sizes[i]!.w : sizes[i]!.h;
-          if (shrink > 0 && basis > 0) totalWeight += shrink * basis;
+          if (shrink > 0 && basis > mainFloor(objects[i]!)) {
+            totalWeight += shrink * basis;
+          }
         }
         if (totalWeight <= 0) break;
         let applied = 0;
         for (let i = line.first; i <= line.last; i++) {
           const shrink = flexOf(objects[i]!)?.shrink ?? 0;
           const basis = horizontal ? sizes[i]!.w : sizes[i]!.h;
-          if (shrink > 0 && basis > 0) {
-            const cut = Math.min(
-              basis, overflow * shrink * basis / totalWeight);
+          if (shrink > 0 && basis > mainFloor(objects[i]!)) {
+            const cut = Math.min(basis - mainFloor(objects[i]!),
+              overflow * shrink * basis / totalWeight);
             if (horizontal) sizes[i]!.w -= cut;
             else sizes[i]!.h -= cut;
             applied += cut;

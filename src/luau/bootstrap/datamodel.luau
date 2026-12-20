@@ -4882,7 +4882,8 @@ end
 -- UIListLayout per garis. Rasio resmi Roblox: Grow 1:0,
 -- Shrink 0:1, Fill 1:1; hanya Custom memakai
 -- GrowRatio/ShrinkRatio authored. Shrink
--- berbobot rasio x basis (cermin flex CSS), lantai 0
+-- berbobot rasio x basis (cermin flex CSS), lantai
+-- MinSize sumbu utama (slice38; tanpa constraint 0)
 -- dengan redistribusi sisa overflow ke item lain.
 function guiLayout.flexOf(child)
 	local flex = guiLayout.childOfClass(child, "UIFlexItem")
@@ -4944,6 +4945,17 @@ function guiLayout.applyFlex(sizes, objects, horizontal, limit, gap, lines)
 		local cap = horizontal and maxX or maxY
 		return cap > 0 and cap or math.huge
 	end
+	-- Lantai Shrink = MinSize sumbu utama (slice38,
+	-- cermin DomHud mainFloor): item mentok lantai
+	-- berhenti menyusut, sisa overflow didistribusi
+	-- ulang ke shrinker lain, sama seperti Grow cap.
+	local function mainFloor(child)
+		local constraint =
+			guiLayout.childOfClass(child, "UISizeConstraint")
+		if constraint == nil then return 0 end
+		local minX, minY = guiLayout.vec2(constraint, "MinSize")
+		return math.max(0, horizontal and minX or minY)
+	end
 	for _, line in lines do
 		local count = line.last - line.first + 1
 		local used = gap * math.max(0, count - 1)
@@ -4996,7 +5008,8 @@ function guiLayout.applyFlex(sizes, objects, horizontal, limit, gap, lines)
 				for i = line.first, line.last do
 					local flex = guiLayout.flexOf(objects[i])
 					local basis = horizontal and sizes[i].w or sizes[i].h
-					if flex ~= nil and flex.shrink > 0 and basis > 0 then
+					if flex ~= nil and flex.shrink > 0
+							and basis > mainFloor(objects[i]) then
 						totalWeight += flex.shrink * basis
 					end
 				end
@@ -5005,8 +5018,10 @@ function guiLayout.applyFlex(sizes, objects, horizontal, limit, gap, lines)
 				for i = line.first, line.last do
 					local flex = guiLayout.flexOf(objects[i])
 					local basis = horizontal and sizes[i].w or sizes[i].h
-					if flex ~= nil and flex.shrink > 0 and basis > 0 then
-						local cut = math.min(basis,
+					if flex ~= nil and flex.shrink > 0
+							and basis > mainFloor(objects[i]) then
+						local cut = math.min(
+							basis - mainFloor(objects[i]),
 							overflow * flex.shrink * basis / totalWeight)
 						if horizontal then sizes[i].w -= cut
 						else sizes[i].h -= cut end
