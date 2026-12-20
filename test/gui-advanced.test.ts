@@ -346,10 +346,12 @@ describe('slice17 Luau GUI advanced', () => {
     `, 'gui-advanced');
     // Konten terlihat 70+5+80=155 tinggi, lebar 100 (Hidden/Sound
     // tidak ikut); canvas +padding = 175; window -scrollbar 10.
-    // ItemLineAlignment Center: B x = pad10 + (180-50)/2 = 75.
+    // ItemLineAlignment Center terhadap inner sesudah inset
+    // (slice53): 200-20pad-10inset=170; B x=10+(170-50)/2=70,
+    // A x=10+(170-100)/2=45.
     expect(records[0]).toEqual([
       'computed', 100, 155, 200, 175, 190, 100,
-      75, 10, 50, 85,
+      70, 10, 45, 85,
       Math.ceil(4 * 20 * 0.58), Math.ceil(20 * 1.2), true, false,
     ]);
     // Hanya pcall terakhir yang mengembang (false, pesan).
@@ -2016,5 +2018,62 @@ describe('slice44 FontFace save-back/exporter', () => {
     expect(exporter).toContain('["$type"] = "Font"');
     expect(exporter).toContain('weight = value.Weight.Name');
     expect(exporter).not.toContain('FontFace diekspor sebagai Font');
+  });
+});
+
+describe('slice53 ScrollBarInset Luau mirror', () => {
+  it('AbsoluteWindowSize + AbsoluteSize/Position anak '
+    + 'mengikuti inset Always/ScrollBar/Left', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local function scroll(name, canvasY, mode, pos)
+        local sf = Instance.new("ScrollingFrame")
+        sf.Name = name
+        sf.Size = UDim2.new(0, 200, 0, 100)
+        sf.CanvasSize = UDim2.new(0, 0, 0, canvasY)
+        sf.ScrollBarThickness = 10
+        sf.VerticalScrollBarInset = mode
+        sf.VerticalScrollBarPosition = pos
+        sf.Parent = gui
+        local kid = Instance.new("Frame")
+        kid.Size = UDim2.new(1, 0, 0, 50)
+        kid.Parent = sf
+        return sf, kid
+      end
+      local bar, barKid = scroll("Bar", 200,
+        Enum.ScrollBarInset.ScrollBar,
+        Enum.VerticalScrollBarPosition.Right)
+      local always, alwaysKid = scroll("Always", 50,
+        Enum.ScrollBarInset.Always,
+        Enum.VerticalScrollBarPosition.Right)
+      local fit, fitKid = scroll("Fit", 50,
+        Enum.ScrollBarInset.ScrollBar,
+        Enum.VerticalScrollBarPosition.Right)
+      local left, leftKid = scroll("Left", 200,
+        Enum.ScrollBarInset.ScrollBar,
+        Enum.VerticalScrollBarPosition.Left)
+      record("inset",
+        bar.AbsoluteWindowSize.X, barKid.AbsoluteSize.X,
+        barKid.AbsolutePosition.X,
+        always.AbsoluteWindowSize.X, alwaysKid.AbsoluteSize.X,
+        fit.AbsoluteWindowSize.X, fitKid.AbsoluteSize.X,
+        left.AbsoluteWindowSize.X, leftKid.AbsoluteSize.X,
+        leftKid.AbsolutePosition.X)
+      -- Pindah sisi runtime: posisi anak ikut (computedKeys).
+      bar.VerticalScrollBarPosition =
+        Enum.VerticalScrollBarPosition.Left
+      record("moved", barKid.AbsolutePosition.X,
+        barKid.AbsoluteSize.X)
+    `, 'slice53');
+    // Bar: window 190 anak 190 x0. Always kanvas muat:
+    // tetap 190. Fit ScrollBar muat: 200 penuh. Left:
+    // anak 190 bergeser x10.
+    expect(records[0]).toEqual([
+      'inset', 190, 190, 0, 190, 190, 200, 200, 190, 190, 10,
+    ]);
+    expect(records[1]).toEqual(['moved', 10, 190]);
   });
 });

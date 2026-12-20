@@ -3374,8 +3374,13 @@ export class DomHud {
         basisH = Math.max(parentHeight, canvas[2] * parentHeight + canvas[3]);
       }
     }
-    const innerW = Math.max(0, basisW - pad.left - pad.right);
-    const innerH = Math.max(0, basisH - pad.top - pad.bottom);
+    // ScrollBarInset memakan ruang dalam (slice53); extent
+    // hasil ukur tetap +padding saja, inset bukan kanvas.
+    const inset = this.scrollInset(node, parentWidth, parentHeight);
+    const innerW = Math.max(
+      0, basisW - pad.left - pad.right - inset.left - inset.right);
+    const innerH = Math.max(
+      0, basisH - pad.top - pad.bottom - inset.bottom);
     // Preseden layout ganda (slice41, cermin Luau):
     // page > table > list > grid.
     const flow = page ?? table ?? list ?? grid;
@@ -3741,6 +3746,14 @@ export class DomHud {
         }
       }
     }
+    // ScrollBarInset (slice53): pad layout bertambah inset
+    // scrollbar; extent spacer di bawah menguranginya lagi
+    // (inset reservasi jendela, bukan bagian kanvas).
+    const scrollInset = this.scrollInset(
+      parent, parentWidth, parentHeight);
+    pad.left += scrollInset.left;
+    pad.right += scrollInset.right;
+    pad.bottom += scrollInset.bottom;
     const contentW = Math.max(0, canvasW - pad.left - pad.right);
     const contentH = Math.max(0, canvasH - pad.top - pad.bottom);
     const objects = parent.children.filter(
@@ -4110,19 +4123,24 @@ export class DomHud {
       // authored CanvasSize lebih besar diabaikan pada
       // sumbu itu (cermin Luau canvasSize, Dot PR108
       // R3 P2). Floor halaman hanya sumbu non-auto.
+      // childExtent memuat inset kiri/atas layout; extent
+      // kanvas = konten + padding authored saja (slice53).
+      const extentPadR = pad.right - scrollInset.left -
+        scrollInset.right;
+      const extentPadB = pad.bottom - scrollInset.bottom;
       const extentW = autoCanvas === 'X' ||
           autoCanvas === 'XY'
-        ? Math.max(parentWidth, childExtentW + pad.right)
+        ? Math.max(parentWidth, childExtentW + extentPadR)
         : hasPage
-          ? Math.max(parentWidth, childExtentW + pad.right,
+          ? Math.max(parentWidth, childExtentW + extentPadR,
               canvas[0] * parentWidth + canvas[1])
           : Math.max(parentWidth,
               canvas[0] * parentWidth + canvas[1]);
       const extentH = autoCanvas === 'Y' ||
           autoCanvas === 'XY'
-        ? Math.max(parentHeight, childExtentH + pad.bottom)
+        ? Math.max(parentHeight, childExtentH + extentPadB)
         : hasPage
-          ? Math.max(parentHeight, childExtentH + pad.bottom,
+          ? Math.max(parentHeight, childExtentH + extentPadB,
               canvas[2] * parentHeight + canvas[3])
           : Math.max(parentHeight,
               canvas[2] * parentHeight + canvas[3]);
@@ -4263,6 +4281,47 @@ export class DomHud {
   private udimPx(value: GuiValue | undefined, parent: number): number {
     const [scale, offset] = udim(value);
     return scale * parent + offset;
+  }
+
+  /** ScrollBarInset (slice53, cermin Luau guiLayout.scrollInset):
+   *  ruang yang dimakan scrollbar dari jendela konten.
+   *  Always = selalu (sumbu scroll aktif), ScrollBar = hanya
+   *  bila kanvas authored melampaui jendela sumbu itu, None =
+   *  scrollbar melayang. Vertikal di sisi VerticalScrollBar-
+   *  Position, horizontal di bawah. */
+  private scrollInset(
+    node: GuiNode,
+    parentWidth: number,
+    parentHeight: number,
+  ): { left: number; right: number; bottom: number } {
+    const none = { left: 0, right: 0, bottom: 0 };
+    if (node.className !== 'ScrollingFrame' ||
+        !bool(node.props.ScrollingEnabled, true)) return none;
+    const thick = Math.max(0, num(node.props.ScrollBarThickness, 12));
+    if (thick <= 0) return none;
+    const dir = enumName(node.props.ScrollingDirection, 'XY');
+    const canvas = udim2(node.props.CanvasSize, [0, 0, 2, 0]);
+    const canvasW = Math.max(
+      parentWidth, canvas[0] * parentWidth + canvas[1]);
+    const canvasH = Math.max(
+      parentHeight, canvas[2] * parentHeight + canvas[3]);
+    const applies = (
+      mode: string, scrollable: boolean,
+    ): boolean => mode === 'Always' ||
+      (mode === 'ScrollBar' && scrollable);
+    const v = (dir === 'Y' || dir === 'XY') && applies(
+      enumName(node.props.VerticalScrollBarInset, 'None'),
+      canvasH > parentHeight) ? thick : 0;
+    const h = (dir === 'X' || dir === 'XY') && applies(
+      enumName(node.props.HorizontalScrollBarInset, 'None'),
+      canvasW > parentWidth) ? thick : 0;
+    const leftSide = enumName(
+      node.props.VerticalScrollBarPosition, 'Right') === 'Left';
+    return {
+      left: leftSide ? v : 0,
+      right: leftSide ? 0 : v,
+      bottom: h,
+    };
   }
 
   private styleObject(
@@ -4448,6 +4507,9 @@ export class DomHud {
         : '',
       filter: this.groupTintFilter(node),
       fontFamily: 'system-ui, sans-serif',
+      // Anak tidak mewarisi rtl ScrollingFrame Left
+      // (slice53); teks menimpa direction sesudah assign.
+      direction: 'ltr',
       margin: '0', padding: '0',
     });
 
@@ -4467,6 +4529,16 @@ export class DomHud {
       el.dataset.scrollBarImages = [
         str(props.TopImage), str(props.MidImage), str(props.BottomImage),
       ].join('|');
+      // VerticalScrollBarPosition Left (slice53): direction
+      // rtl memindah scrollbar vertikal browser ke kiri;
+      // anak GuiObject memaku direction ltr sendiri di
+      // styleObject, teks TextDirection menimpa sesudahnya.
+      el.style.direction =
+        enumName(props.VerticalScrollBarPosition, 'Right') === 'Left'
+          ? 'rtl' : 'ltr';
+      const inset = this.scrollInset(node, box.width, box.height);
+      el.dataset.scrollInset =
+        `${inset.left},${inset.right},${inset.bottom}`;
     }
 
     if (TEXT_CLASSES.has(node.className)) {
