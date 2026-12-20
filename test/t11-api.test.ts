@@ -1126,31 +1126,50 @@ describe('T11 stub kosmetik + class baru', () => {
       local sc = item(frame12, 3, 50, 20, nil)
       record("shrinkmin", sa.AbsoluteSize.X, sb.AbsoluteSize.X,
         sc.AbsolutePosition.X)
-      -- Fixture bound traversal Luau (P3): nested Grow
-      -- depth 24. Pra-fix kunjungan 2^24 tidak selesai;
-      -- linear selesai dengan geometri eksak: lebar
-      -- menyusut 10/level dari 500, tinggi 20.
-      local frame13, list13 = listFrame(500, 20,
+      -- UIFlexAlignment (slice39): nilai enum resmi +
+      -- SpaceBetween/Around/Evenly, Fill main, Fill
+      -- cross, notify tepat sekali.
+      -- Pin resmi Dot PR106 R1: SpaceAround=2,
+      -- SpaceBetween=3 (bukan tertukar).
+      record("flexalign", Enum.UIFlexAlignment.None.Value,
+        Enum.UIFlexAlignment.Fill.Value,
+        Enum.UIFlexAlignment.SpaceAround.Value,
+        Enum.UIFlexAlignment.SpaceBetween.Value,
+        Enum.UIFlexAlignment.SpaceEvenly.Value)
+      -- Counter privat harness: layout biasa tidak
+      -- menulis attribute Instance apa pun.
+      record("noattr",
+        game:GetAttribute("__rbxlFlexMeasureVisits"),
+        game:GetAttribute("__rbxlFlexRemeasureVisits"))
+      local frame14, list14 = listFrame(300, 20,
         Enum.FillDirection.Horizontal)
-      frame13.AutomaticSize = Enum.AutomaticSize.Y
-      local parent13 = frame13
-      local first13, last13 = nil, nil
-      for depth = 1, 24 do
-        local lvl = item(parent13, 1, 50, 20,
-          Enum.UIFlexMode.Grow)
-        lvl.AutomaticSize = Enum.AutomaticSize.Y
-        local ll = Instance.new("UIListLayout", lvl)
-        ll.FillDirection = Enum.FillDirection.Horizontal
-        ll.SortOrder = Enum.SortOrder.LayoutOrder
-        ll.Wraps = true
-        item(lvl, 2, 10, 20, nil)
-        if first13 == nil then first13 = lvl end
-        last13 = lvl
-        parent13 = lvl
-      end
-      record("deepgrow24", first13.AbsoluteSize.X,
-        first13.AbsoluteSize.Y, last13.AbsoluteSize.X,
-        last13.AbsoluteSize.Y, frame13.AbsoluteSize.Y)
+      list14.HorizontalFlex = Enum.UIFlexAlignment.SpaceBetween
+      local s1 = item(frame14, 1, 50, 20, nil)
+      local s2 = item(frame14, 2, 50, 20, nil)
+      local s3 = item(frame14, 3, 50, 20, nil)
+      local notifyCount = 0
+      s2:GetPropertyChangedSignal("AbsolutePosition")
+        :Connect(function() notifyCount += 1 end)
+      record("spacebetween", s1.AbsolutePosition.X,
+        s2.AbsolutePosition.X, s3.AbsolutePosition.X)
+      list14.HorizontalFlex = Enum.UIFlexAlignment.SpaceAround
+      record("spacearound", s1.AbsolutePosition.X,
+        s2.AbsolutePosition.X, s3.AbsolutePosition.X,
+        notifyCount)
+      list14.HorizontalFlex = Enum.UIFlexAlignment.SpaceEvenly
+      record("spaceevenly",
+        math.floor(s1.AbsolutePosition.X * 100) / 100,
+        math.floor(s2.AbsolutePosition.X * 100) / 100,
+        math.floor(s3.AbsolutePosition.X * 100) / 100)
+      local frame15, list15 = listFrame(300, 100,
+        Enum.FillDirection.Horizontal)
+      list15.HorizontalFlex = Enum.UIFlexAlignment.Fill
+      list15.VerticalFlex = Enum.UIFlexAlignment.Fill
+      local f1 = item(frame15, 1, 50, 20, nil)
+      local f2 = item(frame15, 2, 100, 20, nil)
+      record("fillalign", f1.AbsoluteSize.X, f2.AbsoluteSize.X,
+        f1.AbsoluteSize.Y, f2.AbsolutePosition.X,
+        list15.AbsoluteContentSize.X)
       `,
       'uiflexitem',
     );
@@ -1172,7 +1191,73 @@ describe('T11 stub kosmetik + class baru', () => {
       ['growcap', 120, 130, 250],
       ['deepgrow', 400, 20, 310, 20, 20],
       ['shrinkmin', 80, 70, 150],
+      ['flexalign', 0, 1, 2, 3, 4],
+      ['noattr', null, null],
+      ['spacebetween', 0, 125, 250],
+      ['spacearound', 25, 125, 225, 1],
+      ['spaceevenly', 37.5, 125, 212.5],
+      ['fillalign', 125, 175, 100, 125, 300],
+    ]);
+    // Bound traversal (P3 + Dot PR106 R1): counter
+    // privat harness via dispatch, reset per run.
+    // deepGrow eksplisit + implicit Fill (tanpa
+    // UIFlexItem, HorizontalFlex=Fill) depth 24:
+    // geometri sama, kunjungan kuadratik bukan 2^24,
+    // di measure (contentSize) dan placement (box).
+    const deepScript = (implicit: boolean) => `
+      local player = game:GetService("Players").LocalPlayer
+      local gui = Instance.new("ScreenGui",
+        player:WaitForChild("PlayerGui"))
+      local frame = Instance.new("Frame", gui)
+      frame.Size = UDim2.new(0, 500, 0, 20)
+      frame.AutomaticSize = Enum.AutomaticSize.Y
+      local fl = Instance.new("UIListLayout", frame)
+      fl.FillDirection = Enum.FillDirection.Horizontal
+      fl.SortOrder = Enum.SortOrder.LayoutOrder
+      ${implicit
+        ? 'fl.HorizontalFlex = Enum.UIFlexAlignment.Fill'
+        : ''}
+      local parent, first, last = frame, nil, nil
+      for depth = 1, 24 do
+        local lvl = Instance.new("Frame", parent)
+        lvl.LayoutOrder = 1
+        lvl.Size = UDim2.new(0, 50, 0, 20)
+        lvl.AutomaticSize = Enum.AutomaticSize.Y
+        ${implicit ? '' : `
+        local flex = Instance.new("UIFlexItem", lvl)
+        flex.FlexMode = Enum.UIFlexMode.Grow`}
+        local ll = Instance.new("UIListLayout", lvl)
+        ll.FillDirection = Enum.FillDirection.Horizontal
+        ll.SortOrder = Enum.SortOrder.LayoutOrder
+        ll.Wraps = true
+        ${implicit
+          ? 'll.HorizontalFlex = Enum.UIFlexAlignment.Fill'
+          : ''}
+        local leaf = Instance.new("Frame", lvl)
+        leaf.LayoutOrder = 2
+        leaf.Size = UDim2.new(0, 10, 0, 20)
+        ${implicit ? `
+        local leafFlex = Instance.new("UIFlexItem", leaf)
+        leafFlex.FlexMode = Enum.UIFlexMode.None` : ''}
+        if first == nil then first = lvl end
+        last, parent = lvl, lvl
+      end
+      record(${implicit ? '"deepfill24"' : '"deepgrow24"'},
+        first.AbsoluteSize.X, first.AbsoluteSize.Y,
+        last.AbsoluteSize.X, last.AbsoluteSize.Y,
+        frame.AbsoluteSize.Y)
+    `;
+    for (const implicit of [false, true]) {
+      await ctx.flexStats(true);
+      await ctx.run(deepScript(implicit), 'uiflexdeep');
+      const stats = await ctx.flexStats();
+      expect(stats.measure).toBeGreaterThan(0);
+      expect(stats.measure).toBeLessThanOrEqual(2 * 24 * 24 + 128);
+      expect(stats.remeasure).toBeLessThanOrEqual(2 * 24 * 24 + 128);
+    }
+    expect(records.slice(-2)).toEqual([
       ['deepgrow24', 500, 20, 270, 20, 20],
+      ['deepfill24', 500, 20, 270, 20, 20],
     ]);
     const snapshot = await ctx.guiSnapshot();
     const flexNodes: unknown[] = [];
