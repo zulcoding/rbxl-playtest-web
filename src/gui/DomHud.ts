@@ -4178,17 +4178,18 @@ export class DomHud {
       const shiftState = this.stateFor(parent.id);
       const shiftDelta = scrollShiftX
         - shiftState.scrollShiftX;
+      // Extent/sisi berubah: baca CanvasPosition authored
+      // yang sedang tampil SEBELUM geometry baru terpasang
+      // (asal rtl bergeser sebesar delta), tapi restore
+      // scrollLeft-nya SESUDAH geometry terpasang di
+      // bawah: restore lebih dulu di-clamp Chromium ke
+      // extent lama (growth X0: -600 -> -400, authored
+      // tampil 200, assignment sama nilai tanpa echo;
+      // Dot PR125 R2).
+      const authoredXBefore = shiftDelta !== 0
+        ? (parentEl.scrollLeft ?? 0) + shiftState.scrollShiftX
+        : null;
       shiftState.scrollShiftX = scrollShiftX;
-      if (shiftDelta !== 0) {
-        // Extent/sisi berubah: pertahankan CanvasPosition
-        // authored yang sedang tampil, bukan scrollLeft
-        // mentah (asal rtl bergeser sebesar delta).
-        const authoredX = (parentEl.scrollLeft ?? 0)
-          + scrollShiftX - shiftDelta;
-        shiftState.expectedEcho = [
-          authoredX, parentEl.scrollTop ?? 0];
-        parentEl.scrollLeft = authoredX - scrollShiftX;
-      }
       parentEl.dataset.scrollShiftX = String(scrollShiftX);
       if (scrollShiftX > 0) {
         for (const child of objects) {
@@ -4208,6 +4209,15 @@ export class DomHud {
           pointerEvents: 'none', visibility: 'hidden',
         });
         spacer.dataset.extent = `${extentW}x${extentH}`;
+      }
+      if (authoredXBefore !== null) {
+        parentEl.scrollLeft = authoredXBefore - scrollShiftX;
+        // Echo yang ditekan adalah readback aktual sesudah
+        // clamp browser (shrink bisa meng-clamp authored
+        // lama), bukan target restore.
+        shiftState.expectedEcho = [
+          (parentEl.scrollLeft ?? 0) + scrollShiftX,
+          parentEl.scrollTop ?? 0];
       }
       // Hanya CanvasPosition authored yang berubah yang
       // menggeser DOM (ADR-0054): snapshot refresh berkala

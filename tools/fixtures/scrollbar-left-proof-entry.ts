@@ -18,12 +18,12 @@ const node = (
   props: GuiNode['props'] = {}, children: GuiNode[] = [],
 ): GuiNode => ({ id, className, name, props, children });
 
-const snapshot = (posX: number): GuiSnapshot => ({
+const snapshot = (posX: number, canvasW = 600): GuiSnapshot => ({
   screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
     node('leftxy', 'ScrollingFrame', 'leftxy', {
       Visible: true, BorderSizePixel: 0, ScrollingEnabled: true,
       Position: udim2(0, 0, 0, 0), Size: udim2(0, 200, 0, 100),
-      CanvasSize: udim2(0, 600, 0, 300),
+      CanvasSize: udim2(0, canvasW, 0, 300),
       CanvasPosition: vec2(posX, 20),
       ScrollBarThickness: 10,
       VerticalScrollBarPosition: enumV('Left'),
@@ -70,10 +70,20 @@ frame.dispatchEvent(new Event('scroll'));
 const userReports = [...reports];
 hud.update(snapshot(0), { width: 800, height: 600 });
 const authored0 = measure();
+// Extent tumbuh 600 -> 800 saat authored X0 (Dot PR125
+// R2): geometry baru harus terpasang sebelum restore
+// scrollLeft, kalau tidak Chromium meng-clamp restore
+// -600 ke extent lama -400 dan authored tampil 200.
+// Echo scroll programatiknya juga harus ditekan.
+hud.update(snapshot(0, 800), { width: 800, height: 600 });
+const growthX0 = measure();
+frame.dispatchEvent(new Event('scroll'));
+const growthReports = [...reports];
 
 const pre = document.createElement('pre');
 pre.id = 'result';
 pre.textContent = JSON.stringify({
-  authored150, userReports, authored0,
+  authored150, userReports, authored0, growthX0,
+  growthReports,
 });
 document.body.appendChild(pre);

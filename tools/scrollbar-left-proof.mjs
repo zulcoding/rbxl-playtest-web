@@ -78,6 +78,14 @@ try {
     a0.scrollLeft === -400);
   check('anak x250 tampil penuh sesudah scrollbar kiri',
     Math.abs(a0.kidRelLeft - barW - 250) <= 1);
+  const g = result.growthX0;
+  check('growth X0 shift 600 scrollLeft -600 (tanpa clamp '
+    + 'extent lama)', g.shift === '600' && g.scrollLeft === -600);
+  check('growth X0 anak tetap tampil authored 250',
+    Math.abs(g.kidRelLeft - barW - 250) <= 1);
+  check('growth X0 echo programatik ditekan, tanpa laporan',
+    JSON.stringify(result.growthReports)
+      === JSON.stringify(result.userReports));
   if (failures.length > 0) {
     console.error(`GAGAL: ${failures.join('; ')}`);
     process.exit(1);

@@ -5385,6 +5385,17 @@ describe('slice53 ScrollBarInset + posisi scrollbar DomHud', () => {
     // Authored baru 0 -> scrollLeft -600 (asal kanan).
     hud.update(frame(800, 0), { width: 800, height: 600 });
     expect(scrollEl.scrollLeft).toBe(-600);
+    // Growth saat X0 (Dot PR125 R2): geometry extent baru
+    // terpasang sebelum restore, authored 0 dipertahankan
+    // (scrollLeft -800) dan echo programatik ditekan;
+    // clamp extent lama di Chromium dipin proof browser.
+    hud.update(frame(1000, 0), { width: 800, height: 600 });
+    expect(scrollEl.dataset.scrollShiftX).toBe('800');
+    expect(scrollEl.scrollLeft).toBe(-800);
+    for (const fn of scrollEl.listeners.get('scroll') ?? []) {
+      fn({});
+    }
+    expect(reports).toEqual([['leftxy', 300, 20]]);
   });
 
   it('inset ScrollBar sumbu AutomaticCanvasSize dari '
