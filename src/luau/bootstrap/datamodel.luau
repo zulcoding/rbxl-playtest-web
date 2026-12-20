@@ -2282,6 +2282,13 @@ local replicationState = {
 }
 function replicationState.mark(record, kind, key)
 	if CONTEXT_NAME ~= "server" then return end
+	-- UIPageLayout.CurrentPage NotReplicated (Roblox):
+	-- state halaman lokal tiap runtime, tidak menyeberang
+	-- server->client (Dot PR108 R1 P2).
+	if kind == "prop" and key == "CurrentPage"
+		and record.className == "UIPageLayout" then
+		return
+	end
 	local delta = replicationState.deltas[record]
 	if delta == nil then
 		delta = { props = {}, attrs = {}, tags = {} }
@@ -3557,6 +3564,21 @@ local function setPropertyValue(record, key, value)
 		firePropertyChanged(record, aliasKey, aliasValue)
 	end
 	firePropertyChanged(record, key, value)
+	-- Page-controlled ScrollingFrame: geometri halaman
+	-- berubah -> CanvasPosition ikut halaman efektif.
+	if pathApi.page ~= nil
+		and ((record.className == "UIPageLayout"
+			and (key == "Padding"
+				or key == "FillDirection"
+				or key == "SortOrder"))
+			or (record.className == "ScrollingFrame"
+				and key == "Size")) then
+		local layout = record.className == "UIPageLayout"
+			and record or pathApi.page.layoutOf(record)
+		if layout ~= nil then
+			pathApi.page.syncCanvas(layout)
+		end
+	end
 	-- Callback reentrant bisa mengganti pasangan coupled
 	-- saat notifikasi kunci tertulis; notifikasi coupled
 	-- tertunda yang nilainya sudah digantikan itu basi
@@ -5388,6 +5410,12 @@ function guiLayout.contentSize(record, parentW, parentH)
 			basisH = math.max(parentH, ys * parentH + yo)
 		end
 	end
+	-- Page di ScrollingFrame: halaman seukuran window,
+	-- bukan kanvas (Dot PR108 R1 P2).
+	if page0 ~= nil
+		and record.className == "ScrollingFrame" then
+		basisW, basisH = parentW, parentH
+	end
 	local innerW = math.max(0, basisW - padL - padR)
 	local innerH = math.max(0, basisH - padT - padB)
 	if page0 ~= nil then
@@ -5866,20 +5894,58 @@ end
 -- dirty/replikasi/Changed saja: notifikasi Absolute
 -- adalah tanggung jawab pemanggil (setParent/destroy
 -- tepat sekali), hidrasi tanpa sinyal sama sekali.
+-- ScrollingFrame ber-UIPageLayout: layout mengemudikan
+-- CanvasPosition ke offset halaman efektif (Dot PR108
+-- R1 P2); halaman seukuran window, berjejer di kanvas,
+-- scroll DOM mengikuti halaman, bukan authored bebas.
+function pathApi.page.syncCanvas(layout)
+	local parent = layout.parent
+	if parent == nil
+		or parent.className ~= "ScrollingFrame"
+		or parent.destroyed then
+		return
+	end
+	local pw, ph = guiAbsolute.authoredSize(parent)
+	local padL, padR, padT, padB =
+		guiLayout.paddingOf(parent, pw, ph)
+	local innerW = math.max(0, pw - padL - padR)
+	local innerH = math.max(0, ph - padT - padB)
+	local pg = guiLayout.pageLayout(parent, layout,
+		innerW, innerH)
+	local offset = (pg.current - 1)
+		* ((pg.horizontal and innerW or innerH) + pg.gap)
+	local x = pg.horizontal and offset or 0
+	local y = pg.horizontal and 0 or offset
+	local current = typedData[
+		getPropertyValue(parent, "CanvasPosition")]
+	if current ~= nil
+		and math.abs(current.x - x) < 0.5
+		and math.abs(current.y - y) < 0.5 then
+		return
+	end
+	setPropertyValue(parent, "CanvasPosition",
+		makeTyped("Vector2", { x = x, y = y }))
+end
 function pathApi.page.fixSilent(layout, notifyChanged)
 	if layout.destroyed or layout._destroying then return end
 	local effective = pathApi.page.effective(layout)
 	local stored = getPropertyValue(layout, "CurrentPage")
 	local storedRecord = type(stored) == "table"
 		and proxyToRecord[stored] or nil
-	if effective == storedRecord then return end
-	local value = effective ~= nil and effective.proxy or nil
-	layout.properties.CurrentPage = value
-	if notifyChanged then
-		markDirty(layout, "CurrentPage")
-		replicationState.mark(layout, "prop", "CurrentPage")
-		firePropertyChanged(layout, "CurrentPage", value)
+	-- Stored nil = belum memilih: effective dinamis
+	-- halaman pertama, jangan kunci halaman yang
+	-- kebetulan tiba duluan saat apply replikasi
+	-- tak berurutan (Dot PR108 R1 P2).
+	if stored ~= nil and effective ~= storedRecord then
+		local value = effective ~= nil
+			and effective.proxy or nil
+		layout.properties.CurrentPage = value
+		if notifyChanged then
+			markDirty(layout, "CurrentPage")
+			firePropertyChanged(layout, "CurrentPage", value)
+		end
 	end
+	pathApi.page.syncCanvas(layout)
 end
 function pathApi.page.fixForContainer(container)
 	local layout = pathApi.page.layoutOf(container)
@@ -5936,6 +6002,7 @@ function pathApi.page.setCurrent(layout, target)
 		"CurrentPage", target.proxy)
 	layout._pageMethod = nil
 	if not ok then error(err, 3) end
+	pathApi.page.syncCanvas(layout)
 	if layout.destroyed or layout._destroying then
 		return true
 	end
@@ -6024,17 +6091,30 @@ function guiLayout.box(record)
 		if child == record then inFlow = true end
 	end
 	if pageLayoutNode ~= nil and inFlow then
+		-- ScrollingFrame: halaman window-size berjejer
+		-- di kanvas (i-1), CanvasPosition halaman
+		-- efektif yang menggeser viewport; container
+		-- lain: aktif di origin (i-current).
+		local scrolling =
+			parent.className == "ScrollingFrame"
+		local pw, ph = guiAbsolute.authoredSize(parent)
+		local winW = scrolling
+			and math.max(0, pw - pad.left - pad.right)
+			or contentW
+		local winH = scrolling
+			and math.max(0, ph - pad.top - pad.bottom)
+			or contentH
 		local pg = guiLayout.pageLayout(parent,
-			pageLayoutNode, contentW, contentH)
+			pageLayoutNode, winW, winH)
 		for i, page in pg.pages do
 			if page == record then
+				local index = scrolling and (i - 1)
+					or (i - pg.current)
 				return pad.left + (pg.horizontal
-					and (i - pg.current) * (contentW + pg.gap)
-					or 0),
+					and index * (winW + pg.gap) or 0),
 					pad.top + (not pg.horizontal
-						and (i - pg.current)
-							* (contentH + pg.gap) or 0),
-					contentW, contentH
+						and index * (winH + pg.gap) or 0),
+					winW, winH
 			end
 		end
 	end
@@ -12628,6 +12708,10 @@ end
 for _, instance in BUNDLE.instances do
 	local record = bundleRecords[instance.id]
 	if record.className == "UIPageLayout" then
+		-- NotReplicated + tidak terserialisasi runtime:
+		-- authored/bundle CurrentPage dibuang, halaman
+		-- pertama aktif di runtime ini.
+		record.properties.CurrentPage = nil
 		pathApi.page.fixSilent(record, false)
 	end
 end
@@ -14584,15 +14668,23 @@ function replicationState.drain()
 			if not replicationState.ids[record.id] then
 				local props = {}
 				for key in schemaFor(record.className) do
-					local encoded = encodeTypedValue(
+					-- CurrentPage NotReplicated: tidak
+					-- ikut snapshot create runtime.
+					local encoded = not (
+						record.className == "UIPageLayout"
+						and key == "CurrentPage")
+						and encodeTypedValue(
 						getPropertyValue(record, key))
-					if encoded ~= nil then
+					if encoded ~= nil and encoded ~= false then
 						props[key] = encoded
 					end
 				end
 				-- Property bundle di luar skema ikut menyeberang.
 				for key, value in record.properties do
-					if props[key] == nil then
+					if props[key] == nil
+						and not (
+							record.className == "UIPageLayout"
+							and key == "CurrentPage") then
 						local encoded = encodeTypedValue(value)
 						if encoded ~= nil then
 							props[key] = encoded
@@ -14732,34 +14824,13 @@ function replicationState.apply(json)
 		-- Property di luar skema: tulis langsung + sinyal,
 		-- setPropertyValue akan Tier3.
 		if schemaFor(record.className)[key] ~= nil then
-			-- CurrentPage replikasi (slice41): read-only
-			-- script, delta server sah ditulis host;
-			-- event halaman ikut fire di penerima
-			-- seperti method lokal (Leave/Enter/Stopped).
+			-- CurrentPage NotReplicated (Dot PR108 R1
+			-- P2): delta/snapshot runtime lain diabaikan,
+			-- halaman lokal penerima tidak berubah dan
+			-- tidak ada event halaman dari replikasi.
 			if record.className == "UIPageLayout"
 				and key == "CurrentPage" then
-				local oldPage = pathApi.page.effective(record)
-				record._pageMethod = true
-				local ok, err = pcall(setPropertyValue,
-					record, key, value)
-				record._pageMethod = nil
-				if not ok then error(err, 3) end
-				local newPage = pathApi.page.effective(record)
-				if newPage ~= nil and newPage ~= oldPage
-					and not record.destroyed then
-					if oldPage ~= nil then
-						fireSignal(record, "PageLeave",
-							oldPage.proxy)
-					end
-					if not record.destroyed then
-						fireSignal(record, "PageEnter",
-							newPage.proxy)
-					end
-					if not record.destroyed then
-						fireSignal(record, "Stopped",
-							newPage.proxy)
-					end
-				end
+				return
 			else
 				setPropertyValue(record, key, value)
 			end
@@ -17229,6 +17300,13 @@ return function(action, ...)
 			if not eligible then return false end
 		end
 		if getPropertyValue(record, "ScrollingEnabled") == false then
+			return false
+		end
+		-- Page-controlled: scroll pengguna tidak
+		-- menggeser CanvasPosition dari halaman efektif.
+		if pathApi.page.layoutOf(record) ~= nil then
+			pathApi.page.syncCanvas(
+				pathApi.page.layoutOf(record))
 			return false
 		end
 		local current = typedData[

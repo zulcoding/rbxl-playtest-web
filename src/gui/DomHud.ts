@@ -1373,6 +1373,9 @@ export class DomHud {
      *  dimaterialisasi pada layout berikutnya; scroll
      *  pengguna membatalkannya (pengguna mengambil alih). */
     pendingCanvas: [number, number] | null;
+    /** ScrollingFrame page-controlled: target scroll
+     *  halaman efektif; scroll pengguna snap balik. */
+    pageScroll: [number, number] | null;
     preservedSelection: [number | null, number | null, string | null];
   }>();
   private readonly viewportCanvases = new Map<string, HTMLElement>();
@@ -1396,7 +1399,7 @@ export class DomHud {
         viewportKey: '', lastReportedText: '',
         appliedCanvasAuthoredSeq: null,
         appliedTextAuthoredSeq: null,
-        pendingCanvas: null,
+        pendingCanvas: null, pageScroll: null,
         preservedSelection: [null, null, null],
       };
       this.guiState.set(id, state);
@@ -2404,6 +2407,22 @@ export class DomHud {
         el.addEventListener('scroll', () => {
           const x = el.scrollLeft ?? 0;
           const y = el.scrollTop ?? 0;
+          // Page-controlled (Dot PR108 R1 P2): viewport
+          // dikunci halaman efektif, scroll pengguna
+          // snap balik dan tidak dilaporkan ke Luau.
+          if (state.pageScroll &&
+              (Math.abs(state.pageScroll[0] - x) >= 0.5 ||
+               Math.abs(state.pageScroll[1] - y) >= 0.5)) {
+            state.expectedEcho = [...state.pageScroll];
+            if (typeof el.scrollTo === 'function') {
+              el.scrollTo(state.pageScroll[0],
+                state.pageScroll[1]);
+            } else {
+              el.scrollLeft = state.pageScroll[0];
+              el.scrollTop = state.pageScroll[1];
+            }
+            return;
+          }
           // Hanya echo scrollTo programatik terakhir yang
           // ditekan; kembali ke posisi authored sesudah
           // scroll pengguna adalah laporan nyata.
@@ -2568,7 +2587,7 @@ export class DomHud {
     // terhadap jendela (konten yang menentukan kanvas).
     let basisW = parentWidth;
     let basisH = parentHeight;
-    if (node.className === 'ScrollingFrame') {
+    if (node.className === 'ScrollingFrame' && !page) {
       const auto = enumName(node.props.AutomaticCanvasSize, 'None');
       const canvas = udim2(node.props.CanvasSize, [0, 0, 2, 0]);
       if (auto !== 'X' && auto !== 'XY') {
@@ -2923,16 +2942,34 @@ export class DomHud {
     const childCellBoxes = new Map<
       string, Map<string, ReturnType<typeof resolveGuiBox>>>();
     if (page) {
-      const pg = pageLayout(parent, page, contentW, contentH);
+      // ScrollingFrame page-controlled: halaman
+      // window-size berjejer di kanvas, scroll efektif
+      // = offset halaman aktif (Dot PR108 R1 P2).
+      const scrolling =
+        parent.className === 'ScrollingFrame';
+      const winW = scrolling
+        ? Math.max(0, parentWidth - pad.left - pad.right)
+        : contentW;
+      const winH = scrolling
+        ? Math.max(0, parentHeight - pad.top - pad.bottom)
+        : contentH;
+      const pg = pageLayout(parent, page, winW, winH);
       pg.pages.forEach((child, i) => {
+        const index = scrolling ? i : i - pg.current;
         boxes.set(child.id, {
           left: pad.left + (pg.horizontal
-            ? (i - pg.current) * (contentW + pg.gap) : 0),
+            ? index * (winW + pg.gap) : 0),
           top: pad.top + (!pg.horizontal
-            ? (i - pg.current) * (contentH + pg.gap) : 0),
-          width: contentW, height: contentH,
+            ? index * (winH + pg.gap) : 0),
+          width: winW, height: winH,
         });
       });
+      if (scrolling) {
+        const offset = pg.current *
+          ((pg.horizontal ? winW : winH) + pg.gap);
+        this.stateFor(parent.id).pageScroll =
+          pg.horizontal ? [offset, 0] : [0, offset];
+      }
     } else if (table) {
       const t = tableLayout(parent, table, contentW, contentH);
       const hAlign = enumName(table.props.HorizontalAlignment, 'Left');
@@ -3217,12 +3254,18 @@ export class DomHud {
       const canvas = udim2(parent.props.CanvasSize, [0, 0, 2, 0]);
       const autoCanvas = enumName(
         parent.props.AutomaticCanvasSize, 'None');
-      const extentW = autoCanvas === 'X' || autoCanvas === 'XY'
-        ? Math.max(parentWidth, childExtentW + pad.right)
+      const hasPage = parent.children.some(
+        (c) => c.className === 'UIPageLayout');
+      const extentW = autoCanvas === 'X' || autoCanvas === 'XY' ||
+          hasPage
+        ? Math.max(parentWidth, childExtentW + pad.right,
+            canvas[0] * parentWidth + canvas[1])
         : Math.max(parentWidth,
             canvas[0] * parentWidth + canvas[1]);
-      const extentH = autoCanvas === 'Y' || autoCanvas === 'XY'
-        ? Math.max(parentHeight, childExtentH + pad.bottom)
+      const extentH = autoCanvas === 'Y' || autoCanvas === 'XY' ||
+          hasPage
+        ? Math.max(parentHeight, childExtentH + pad.bottom,
+            canvas[2] * parentHeight + canvas[3])
         : Math.max(parentHeight,
             canvas[2] * parentHeight + canvas[3]);
       let spacer = [...(parentEl.children ?? [])].find(
@@ -3248,8 +3291,16 @@ export class DomHud {
       // PR84), bukan hanya beda nilai: reset script ke nilai
       // authored lama pada turn yang sama dengan ack scroll
       // pengguna tetap perintah, bukan ack basi.
-      const pos = vec2(parent.props.CanvasPosition);
       const state = this.stateFor(parent.id);
+      const pageNode = parent.children.find(
+        (c) => c.className === 'UIPageLayout');
+      if (!pageNode) state.pageScroll = null;
+      // Page-controlled: scroll efektif halaman aktif
+      // menang atas CanvasPosition authored snapshot.
+      const pos: [number, number] = pageNode &&
+          state.pageScroll
+        ? [...state.pageScroll]
+        : vec2(parent.props.CanvasPosition);
       const authored = state.authoredCanvas;
       const scrollSeq = typeof parent.props.ScrollSeq === 'number'
         ? parent.props.ScrollSeq : null;

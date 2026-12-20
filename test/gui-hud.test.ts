@@ -704,6 +704,127 @@ describe('T09 Luau GUI + DomHud E2E', () => {
     expect(el(hud, page2.id).style.left).toBe('0px');
   });
 
+  it('CurrentPage NotReplicated two-runtime + ScrollingFrame page viewport (Dot PR108 R1)', async () => {
+    const container = installFakeDom();
+    const ctx = await contexts();
+    // Server: pager di ReplicatedStorage, JumpToIndex 2.
+    await ctx.server.run(`
+      local rs = game:GetService("ReplicatedStorage")
+      local frame = Instance.new("ScrollingFrame", rs)
+      frame.Name = "Pager"
+      frame.Size = UDim2.new(0, 200, 0, 100)
+      frame.CanvasSize = UDim2.new(0, 0, 0, 0)
+      local layout = Instance.new("UIPageLayout", frame)
+      layout.Name = "PagerLayout"
+      layout.Padding = UDim.new(0, 10)
+      for i = 1, 3 do
+        local page = Instance.new("Frame", frame)
+        page.Name = "Page" .. i
+        page.LayoutOrder = i
+      end
+      layout:JumpToIndex(2)
+    `, 'page-repl-server');
+    const repl = await ctx.server.drainReplication();
+    // Snapshot runtime tidak membawa CurrentPage.
+    expect(repl).not.toContain('CurrentPage');
+    await ctx.client.applyReplication(repl);
+    const clientState = async (): Promise<string> => {
+      await ctx.client.run(`
+        local pg = game:GetService("Players")
+          .LocalPlayer:WaitForChild("PlayerGui")
+        local gui = pg:FindFirstChild("StateGui")
+        if gui == nil then
+          gui = Instance.new("ScreenGui", pg)
+          gui.Name = "StateGui"
+        end
+        local label = gui:FindFirstChild("PageState")
+        if label == nil then
+          label = Instance.new("TextLabel", gui)
+          label.Name = "PageState"
+        end
+        local frame = game:GetService("ReplicatedStorage").Pager
+        label.Text = frame.PagerLayout.CurrentPage.Name
+          .. "|" .. frame.CanvasPosition.X
+          .. "|" .. frame.Page1.AbsolutePosition.X
+          .. "|" .. frame.Page2.AbsolutePosition.X
+          .. "|" .. frame.Page2.AbsoluteSize.X
+      `, 'page-repl-read');
+      const snap = await ctx.client.guiSnapshot();
+      return String(findNode(snap.screen, 'PageState')!
+        .props.Text);
+    };
+    expect(await clientState()).toBe('Page1|0|0|210|200');
+    await ctx.client.run(
+      'game:GetService("ReplicatedStorage")' +
+        '.Pager.PagerLayout:Next()', 'page-repl-next');
+    expect(await clientState()).toBe('Page2|210|-210|0|200');
+    await ctx.server.run(
+      'game:GetService("ReplicatedStorage")' +
+        '.Pager.PagerLayout:Previous()', 'page-repl-prev');
+    const repl2 = await ctx.server.drainReplication();
+    expect(repl2).not.toContain('CurrentPage');
+    await ctx.client.applyReplication(repl2);
+    expect(await clientState()).toBe('Page2|210|-210|0|200');
+    // DomHud: snapshot ScrollingFrame+page CurrentPage=p2,
+    // CanvasPosition authored 0 -> scroll efektif 210,
+    // halaman left 0/210/420 width 200; scroll pengguna
+    // snap balik tanpa laporan.
+    const scrollReports: Array<[string, number, number]> = [];
+    const hud = new DomHud(
+      container as unknown as HTMLElement, {
+        onButtonClick: () => {},
+        onScroll: (id, x, y) => {
+          scrollReports.push([id, x, y]);
+        },
+      });
+    const pageChild = (id: string, order: number) =>
+      node(id, 'Frame', id, {
+        LayoutOrder: order, Visible: true,
+        Size: udim2(0, 50, 0, 50),
+        Position: udim2(0, 0, 0, 0),
+        BackgroundTransparency: 0, BorderSizePixel: 0,
+      });
+    hud.update({
+      screen: [node('gui', 'ScreenGui', 'Hud',
+        { Enabled: true }, [
+          node('scroll', 'ScrollingFrame', 'Scroll', {
+            Size: udim2(0, 200, 0, 100),
+            Position: udim2(0, 0, 0, 0),
+            Visible: true, ScrollingEnabled: true,
+            CanvasSize: udim2(0, 0, 0, 0),
+            CanvasPosition: vec2(0, 0),
+            BackgroundTransparency: 1, BorderSizePixel: 0,
+          }, [
+            node('playout', 'UIPageLayout', 'Page', {
+              FillDirection: enumV('Horizontal'),
+              SortOrder: enumV('LayoutOrder'),
+              Padding: udim(0, 10),
+              CurrentPage: { __ref: 'p2' },
+            }),
+            pageChild('p1', 1),
+            pageChild('p2', 2),
+            pageChild('p3', 3),
+          ]),
+        ])],
+      world: [],
+    }, { width: 800, height: 600 });
+    expect(el(hud, 'p1').style.left).toBe('0px');
+    expect(el(hud, 'p2').style.left).toBe('210px');
+    expect(el(hud, 'p3').style.left).toBe('420px');
+    expect(el(hud, 'p2').style.width).toBe('200px');
+    const scrollEl = el(hud, 'scroll') as unknown as FakeElement & { scrollLeft: number; scrollTop: number };
+    expect(scrollEl.scrollLeft).toBe(210);
+    expect(scrollEl.scrollTop).toBe(0);
+    // Scroll pengguna: snap balik, tidak dilaporkan.
+    scrollEl.scrollLeft = 40;
+    for (const fn of scrollEl.listeners.get('scroll') ?? []) {
+      fn({});
+    }
+    expect(scrollEl.scrollLeft).toBe(210);
+    expect(scrollReports).toEqual([]);
+    expect(ctx.telemetry()).toHaveLength(0);
+  });
+
   it('klik TextButton DOM sampai Luau: Down/Up/Click/Activated', async () => {
     const container = installFakeDom();
     const ctx = await contexts();
