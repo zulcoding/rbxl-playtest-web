@@ -4879,8 +4879,9 @@ function guiLayout.flowObjects(record)
 	return objects
 end
 -- UIFlexItem (slice37): distribusi ruang sumbu utama
--- UIListLayout per garis. Fill = grow+shrink rasio 1,
--- Grow/Shrink satu arah, Custom dua rasio. Shrink
+-- UIListLayout per garis. Rasio resmi Roblox: Grow 1:0,
+-- Shrink 0:1, Fill 1:1; hanya Custom memakai
+-- GrowRatio/ShrinkRatio authored. Shrink
 -- berbobot rasio x basis (cermin flex CSS), lantai 0
 -- dengan redistribusi sisa overflow ke item lain.
 function guiLayout.flexOf(child)
@@ -4890,8 +4891,8 @@ function guiLayout.flexOf(child)
 	local grow = math.max(0, guiLayout.num(flex, "GrowRatio", 1))
 	local shrink = math.max(0, guiLayout.num(flex, "ShrinkRatio", 1))
 	if mode == "Fill" then return { grow = 1, shrink = 1, item = flex } end
-	if mode == "Grow" then return { grow = grow, shrink = 0, item = flex } end
-	if mode == "Shrink" then return { grow = 0, shrink = shrink, item = flex } end
+	if mode == "Grow" then return { grow = 1, shrink = 0, item = flex } end
+	if mode == "Shrink" then return { grow = 0, shrink = 1, item = flex } end
 	if mode == "Custom" then
 		return { grow = grow, shrink = shrink, item = flex }
 	end

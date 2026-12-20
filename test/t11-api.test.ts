@@ -937,18 +937,21 @@ describe('T11 stub kosmetik + class baru', () => {
       record("enum", Enum.UIFlexMode.None.Value,
         Enum.UIFlexMode.Grow.Value, Enum.UIFlexMode.Shrink.Value,
         Enum.UIFlexMode.Fill.Value, Enum.UIFlexMode.Custom.Value)
-      -- Grow: free 100 dibagi rasio 1:3 -> A 75, B 125, C tetap.
+      -- Custom: free 100 dibagi rasio authored 1:3 ->
+      -- A 75, B 125, C tetap (Dot PR104 R2 P2: hanya
+      -- Custom memakai GrowRatio/ShrinkRatio authored).
       local frame, list = listFrame(300, 100, Enum.FillDirection.Horizontal)
-      local a, flexA = item(frame, 1, 50, 20, Enum.UIFlexMode.Grow, 1)
+      local a, flexA = item(frame, 1, 50, 20, Enum.UIFlexMode.Custom, 1, 0)
       flexA.ItemLineAlignment = Enum.ItemLineAlignment.End
-      local b = item(frame, 2, 50, 20, Enum.UIFlexMode.Grow, 3)
+      local b = item(frame, 2, 50, 20, Enum.UIFlexMode.Custom, 3, 0)
       local c = item(frame, 3, 100, 20, nil)
       record("grow", a.AbsoluteSize.X, b.AbsoluteSize.X, c.AbsoluteSize.X,
         b.AbsolutePosition.X, c.AbsolutePosition.X, a.AbsolutePosition.Y,
         list.AbsoluteContentSize.X)
-      -- Shrink berbobot basis sama: overflow 150 -> D/E 75.
+      -- Shrink resmi 0:1, rasio authored 3 vs 1 diabaikan:
+      -- overflow 150, basis sama -> D/E 75.
       local frame2 = listFrame(200, 100, Enum.FillDirection.Horizontal)
-      local d = item(frame2, 1, 150, 20, Enum.UIFlexMode.Shrink, nil, 1)
+      local d = item(frame2, 1, 150, 20, Enum.UIFlexMode.Shrink, nil, 3)
       local e = item(frame2, 2, 150, 20, Enum.UIFlexMode.Shrink, nil, 1)
       local f = item(frame2, 3, 50, 20, nil)
       record("shrink", d.AbsoluteSize.X, e.AbsoluteSize.X, f.AbsoluteSize.X,
@@ -962,6 +965,20 @@ describe('T11 stub kosmetik + class baru', () => {
       local i1 = item(frame4, 1, 80, 20, Enum.UIFlexMode.Custom, 0, 1)
       local i2 = item(frame4, 2, 80, 20, nil)
       record("floor", i1.AbsoluteSize.X, i2.AbsolutePosition.X)
+      -- Grow resmi 1:0 + Fill resmi 1:1: rasio authored
+      -- diabaikan. Grow authored 3 vs 1, free 100 ->
+      -- sama rata 100/100 (bukan 125/75).
+      local frame5 = listFrame(300, 100, Enum.FillDirection.Horizontal)
+      local j1 = item(frame5, 1, 50, 20, Enum.UIFlexMode.Grow, 3, 3)
+      local j2 = item(frame5, 2, 50, 20, Enum.UIFlexMode.Grow, 1, 1)
+      local j3 = item(frame5, 3, 100, 20, nil)
+      record("growignore", j1.AbsoluteSize.X, j2.AbsoluteSize.X)
+      -- Fill authored 3:3 vs Fill 1:1, free 100 -> 100/100.
+      local frame6 = listFrame(300, 100, Enum.FillDirection.Horizontal)
+      local k1 = item(frame6, 1, 50, 20, Enum.UIFlexMode.Fill, 3, 3)
+      local k2 = item(frame6, 2, 50, 20, Enum.UIFlexMode.Fill, 1, 1)
+      local k3 = item(frame6, 3, 100, 20, nil)
+      record("fillignore", k1.AbsoluteSize.X, k2.AbsoluteSize.X)
       -- Ubah GrowRatio -> notifikasi AbsoluteSize turunan.
       local fired = 0
       a:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
@@ -1007,6 +1024,8 @@ describe('T11 stub kosmetik + class baru', () => {
       ['shrink', 75, 75, 50, 75],
       ['fill', 150, 150],
       ['floor', 20, 20],
+      ['growignore', 100, 100],
+      ['fillignore', 100, 100],
       ['notify', 1, 100, 100],
       ['nested', 1, 100, 125, 93, 93],
       ['detach', 1, 50, 150],

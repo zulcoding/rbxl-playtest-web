@@ -1248,7 +1248,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     const hud = makeHud(container);
     const flex = (id: string, grow: number) => node(
       id, 'UIFlexItem', 'Flex', {
-        FlexMode: enumV('Grow'), GrowRatio: grow, ShrinkRatio: 1,
+        FlexMode: enumV('Custom'), GrowRatio: grow, ShrinkRatio: 0,
         ItemLineAlignment: enumV('End'),
       });
     const snapshot: GuiSnapshot = {
@@ -1279,13 +1279,28 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       world: [],
     };
     hud.update(snapshot, { width: 800, height: 600 });
-    // Free 100 rasio 1:3 -> A 75 (y End = 80), B 125, C 100.
+    // Custom: free 100 rasio authored 1:3 -> A 75
+    // (y End = 80), B 125, C 100.
     expect(el(hud, 'a').style.width).toBe('75px');
     expect(el(hud, 'a').style.top).toBe('80px');
     expect(el(hud, 'b').style.width).toBe('125px');
     expect(el(hud, 'b').style.left).toBe('75px');
     expect(el(hud, 'c').style.left).toBe('200px');
     expect(el(hud, 'flex-a').parent).toBeNull();
+    // Grow resmi 1:0: rasio authored 3 vs 1 diabaikan,
+    // free 100 sama rata -> A/B 100 (Dot PR104 R2 P2).
+    const frame = snapshot.screen[0]!.children[0]!;
+    const flexA = frame.children[1]!.children[0]!;
+    const flexB = frame.children[2]!.children[0]!;
+    flexA.props.FlexMode = enumV('Grow');
+    flexA.props.GrowRatio = 3;
+    flexB.props.FlexMode = enumV('Grow');
+    flexB.props.GrowRatio = 1;
+    hud.update(snapshot, { width: 800, height: 600 });
+    expect(el(hud, 'a').style.width).toBe('100px');
+    expect(el(hud, 'b').style.width).toBe('100px');
+    expect(el(hud, 'b').style.left).toBe('100px');
+    expect(el(hud, 'c').style.left).toBe('200px');
   });
 
   it('CanvasGroup GroupColor3 tint feColorMatrix + putih/prune bersih (slice25)', () => {

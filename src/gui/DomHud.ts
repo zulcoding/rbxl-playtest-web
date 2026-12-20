@@ -275,8 +275,9 @@ export function resolveGuiBox(
 }
 
 /** UIFlexItem (slice37, cermin guiLayout.flexOf/applyFlex
- * Luau): Fill = grow+shrink rasio 1, Grow/Shrink satu arah,
- * Custom dua rasio, None tanpa flex (ItemLineAlignment item
+ * Luau): rasio resmi Grow 1:0, Shrink 0:1, Fill 1:1; hanya
+ * Custom memakai rasio authored, None tanpa flex
+ * (ItemLineAlignment item
  * tetap berlaku). Shrink berbobot rasio x basis, lantai 0
  * dengan redistribusi sisa overflow. */
 export function flexOf(child: GuiNode):
@@ -287,8 +288,8 @@ export function flexOf(child: GuiNode):
   const grow = Math.max(0, num(flex.props.GrowRatio, 1));
   const shrink = Math.max(0, num(flex.props.ShrinkRatio, 1));
   if (mode === 'Fill') return { grow: 1, shrink: 1, item: flex };
-  if (mode === 'Grow') return { grow, shrink: 0, item: flex };
-  if (mode === 'Shrink') return { grow: 0, shrink, item: flex };
+  if (mode === 'Grow') return { grow: 1, shrink: 0, item: flex };
+  if (mode === 'Shrink') return { grow: 0, shrink: 1, item: flex };
   if (mode === 'Custom') return { grow, shrink, item: flex };
   return { grow: 0, shrink: 0, item: flex };
 }
