@@ -1523,6 +1523,11 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     // max 1 harus menampilkan kedua potongannya, bukan 'e' saja.
     hud.update(snap('e<b>\u0301x</b>', 1), { width: 800, height: 600 });
     expect(kids()).toEqual(['e', '\u0301']);
+    // P3 Dot PR94: gaya ikut terpotong dengan benar — anak
+    // bold yang ter-clip tetap 700, tetangga plain tidak bold.
+    const clipped = el(hud, 'lbl').children;
+    expect(clipped[0]!.style.fontWeight).toBe('');
+    expect(clipped[1]!.style.fontWeight).toBe('700');
     // Emoji ZWJ melintasi markup: 👨 + ZWJ👩 = 1 grapheme.
     hud.update(snap('👨<b>\u200d👩z</b>', 1),
       { width: 800, height: 600 });
@@ -1533,6 +1538,40 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     // Grapheme lintas di tengah: a + é(lintas) = 2, x terpotong.
     hud.update(snap('ae<b>\u0301x</b>', 2), { width: 800, height: 600 });
     expect(kids()).toEqual(['ae', '\u0301']);
+  });
+
+  it('RichText <sc> small caps bersarang + ter-clip (slice28)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const snap = (text: string, max: number): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('lbl', 'TextLabel', 'Lbl', {
+          Size: udim2(0, 200, 0, 40), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+          Text: text, RichText: true, MaxVisibleGraphemes: max,
+          TextSize: 16,
+        }),
+      ])],
+      world: [],
+    });
+    // <sc> bukan <s>: small-caps tanpa line-through, tetangga
+    // plain bersih, sesudah </sc> gaya tidak bocor.
+    hud.update(snap('a<sc>bc</sc>d', -1), { width: 800, height: 600 });
+    let kids = el(hud, 'lbl').children;
+    expect(kids.map((c) => c.textContent)).toEqual(['a', 'bc', 'd']);
+    expect(kids[0]!.style.fontVariantCaps).toBe('');
+    expect(kids[1]!.style.fontVariantCaps).toBe('small-caps');
+    expect(kids[1]!.style.textDecoration).toBe('');
+    expect(kids[2]!.style.fontVariantCaps).toBe('');
+    // Bersarang <sc><b>: kedua gaya menumpuk; ter-clip
+    // MaxVisibleGraphemes gaya anak yang tersisa utuh.
+    hud.update(snap('a<sc><b>bc</b></sc>d', 2),
+      { width: 800, height: 600 });
+    kids = el(hud, 'lbl').children;
+    expect(kids.map((c) => c.textContent)).toEqual(['a', 'b']);
+    expect(kids[1]!.style.fontVariantCaps).toBe('small-caps');
+    expect(kids[1]!.style.fontWeight).toBe('700');
+    expect(kids[0]!.style.fontWeight).toBe('');
   });
 
   it('UIGradient Enabled=false dan tanpa gradient: backgroundImage bersih', () => {
