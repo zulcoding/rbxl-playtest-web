@@ -41,7 +41,7 @@ Telemetry selama E2E Desa hanya:
 | Gap | Dampak | Catatan |
 |---|---|---|
 | DataStore mock in-memory per konteks, hilang saat reset, tidak menyeberang server/client | Save tidak persisten antar sesi | Tercatat tier2 keras; persistence = keputusan produk |
-| Raycast AABB: part rotasi memakai AABB pembungkus, RespectCanCollide disimpan tapi tidak mengubah perilaku | Hit bisa beda di part miring | Berry groundY Desa terbukti jalan |
+| Raycast AABB: part rotasi memakai AABB pembungkus (RespectCanCollide kini berpengaruh, slice24) | Hit bisa beda di part miring | Berry groundY Desa terbukti jalan |
 | PivotTo centroid bila tanpa PrimaryPart; GetBoundingBox AABB | Pivot model tanpa PrimaryPart aproksimasi | Semantik WorldPivot tersimpan, idempoten |
 | Heartbeat/RenderStepped/Stepped di-fire kedua konteks per step host | Urutan frame tidak persis Roblox | dt virtual deterministik |
 | UserInputService gameProcessedEvent selalu false; GuiObject InputBegan host belum di-wire | Script yang membedakan input tertelan core GUI bisa beda | Keyboard/pointer utama terbukti |

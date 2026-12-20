@@ -448,6 +448,46 @@ describe('T11 Workspace:Raycast AABB', () => {
         Vector3.new(0, -600, 0)))
       record("params-props", tostring(params.FilterType),
         params.IgnoreWater, params.CollisionGroup)
+      -- slice24 RespectCanCollide memakai CanCollide
+      -- sebagai pengganti CanQuery (Dot PR91): on skip iff
+      -- CanCollide=false. Ghost collidable+CanQuery=false
+      -- KENA saat on; Soft non-collidable+CanQuery=true
+      -- DILEWATI saat on ke Blocker, kena saat off.
+      local soft = Instance.new("Part", workspace)
+      soft.Name = "Soft"
+      soft.Size = Vector3.new(4, 1, 4)
+      soft.CFrame = CFrame.new(50, 7, 0)
+      soft.CanCollide = false
+      local blocker2 = Instance.new("Part", workspace)
+      blocker2.Name = "Blocker2"
+      blocker2.Size = Vector3.new(4, 1, 4)
+      blocker2.CFrame = CFrame.new(60, 5, 0)
+      local softGhost = Instance.new("Part", workspace)
+      softGhost.Name = "SoftGhost"
+      softGhost.Size = Vector3.new(4, 1, 4)
+      softGhost.CFrame = CFrame.new(60, 7, 0)
+      softGhost.CanCollide = false
+      softGhost.CanQuery = false
+      local rp = RaycastParams.new()
+      record("rcc-default", rp.RespectCanCollide,
+        workspace:Raycast(Vector3.new(50, 300, 0),
+          Vector3.new(0, -600, 0), rp).Instance.Name)
+      rp.RespectCanCollide = true
+      local hitRcc = workspace:Raycast(Vector3.new(50, 300, 0),
+        Vector3.new(0, -600, 0), rp)
+      record("rcc-on-collidable-noquery", hitRcc.Instance.Name,
+        hitRcc.Position.Y)
+      record("rcc-on-both-false",
+        workspace:Raycast(Vector3.new(60, 300, 0),
+          Vector3.new(0, -600, 0), rp).Instance.Name)
+      ghost.CanCollide = false
+      record("rcc-on-soft-skipped",
+        workspace:Raycast(Vector3.new(50, 300, 0),
+          Vector3.new(0, -600, 0), rp).Instance.Name)
+      rp.RespectCanCollide = false
+      record("rcc-off-again",
+        workspace:Raycast(Vector3.new(50, 300, 0),
+          Vector3.new(0, -600, 0), rp).Instance.Name)
       `,
       'raycast',
     );
@@ -458,6 +498,11 @@ describe('T11 Workspace:Raycast AABB', () => {
       ['short', null],
       ['miss', null],
       ['params-props', 'Enum.RaycastFilterType.Include', false, 'Default'],
+      ['rcc-default', false, 'Soft'],
+      ['rcc-on-collidable-noquery', 'Ghost', 8.5],
+      ['rcc-on-both-false', 'Blocker2'],
+      ['rcc-on-soft-skipped', 'Blocker'],
+      ['rcc-off-again', 'Soft'],
     ]);
     expect(ctx.telemetry()).toEqual([]);
   });
@@ -804,6 +849,24 @@ describe('Gate71 Desa HUD di RoPlay', () => {
       gui4.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
       record("g4-none-exit-core", gui4.ScreenInsets.Name,
         gui4.IgnoreGuiInset)
+      -- Dot PR90 P3: enum salah dari state Device/true.
+      -- Drain awal (set Device) selesai dulu; assignment
+      -- enum salah sesudahnya ditolak tanpa sinyal/patch/
+      -- dirty baru, pasangan Device/true tetap.
+      local gui5 = Instance.new("ScreenGui")
+      gui5:GetPropertyChangedSignal("ScreenInsets"):Connect(function()
+        record("g5-insets", gui5.ScreenInsets.Name, gui5.IgnoreGuiInset)
+      end)
+      gui5:GetPropertyChangedSignal("IgnoreGuiInset"):Connect(function()
+        record("g5-ignore", gui5.ScreenInsets.Name, gui5.IgnoreGuiInset)
+      end)
+      gui5.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+      record("g5-drained", gui5.ScreenInsets.Name, gui5.IgnoreGuiInset)
+      local okWrong5 = pcall(function()
+        gui5.ScreenInsets = Enum.ScrollingDirection.Y
+      end)
+      record("g5-wrong-enum", okWrong5, gui5.ScreenInsets.Name,
+        gui5.IgnoreGuiInset)
       `,
       'gate71-reentrant',
     );
@@ -839,6 +902,10 @@ describe('Gate71 Desa HUD di RoPlay', () => {
       ['g4-insets', 'CoreUISafeInsets', false],
       ['g4-ignore', 'CoreUISafeInsets', false],
       ['g4-none-exit-core', 'CoreUISafeInsets', false],
+      ['g5-insets', 'DeviceSafeInsets', true],
+      ['g5-ignore', 'DeviceSafeInsets', true],
+      ['g5-drained', 'DeviceSafeInsets', true],
+      ['g5-wrong-enum', false, 'DeviceSafeInsets', true],
     ]);
   });
 });

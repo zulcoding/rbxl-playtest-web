@@ -7,6 +7,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Raycast RespectCanCollide (slice24):
+  `RaycastParams.RespectCanCollide=true` kini beralih
+  sebagai pengganti CanQuery (sebelumnya disimpan
+  tanpa pengaruh): skip iff `CanCollide=false`.
+  Bukti: tes t11-api raycast Soft/Blocker on/off.
+  Sekalian test P3 Dot PR90: enum salah dari state
+  Device/true ditolak tanpa sinyal baru, pasangan tetap.
+
+
 - GuiService/ScreenInsets HUD Desa gate71 (slice23,
   ADR-0060, rebase PR #72): `GuiService:GetGuiInset`
   (Vector2 nol jujur lokal), `Enum.ScreenInsets` +
