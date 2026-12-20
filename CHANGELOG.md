@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- P2/P3 Dot PR120: editor TextBox unfocused kini
+  menampilkan cap MaxVisibleGraphemes (max 0 = kosong),
+  backing/kursor/seleksi utuh saat fokus dan report
+  FocusLost; cap 4096 code unit paint sign dunia berhenti
+  di batas grapheme (ZWJ melintasi batas dibuang utuh).
 - P3 Dot PR118: transformedDisplayWidths memakai
   cursor span monoton (O(grapheme + span), bukan
   O(grapheme x span)), skip scan tanpa span uppercase,

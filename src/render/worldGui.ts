@@ -5,7 +5,8 @@ import { getEnumName, getVector3 } from './typed';
 import type { GuiNode, GuiValue, GuiWorldOverride } from '../luau/DataModel';
 import { rectsOverlap, type PlacedLabel } from '../gui/layoutLabels';
 import {
-  parseRichText, resolveFontCss, truncateGraphemes,
+  parseRichText, resolveFontCss, truncateCodeUnits,
+  truncateGraphemes,
 } from '../gui/DomHud';
 import { BILLBOARD_REF_PPS, MAX_WORLD_LABELS, pixelsPerStud, type UDim2Tuple } from '../gui/worldLabels';
 
@@ -132,7 +133,10 @@ export function signPaint(node: GuiNode, width: number, height: number, images: 
             : p.Text,
           maxGraphemes)
         : p.Text;
-      const text = isText && textAlpha && typeof visibleText === 'string' ? visibleText.trim().slice(0, 4096) : '';
+      // Cap 4096 code unit di batas grapheme (P3 Dot
+      // PR120): ZWJ yang melintasi batas dibuang utuh.
+      const text = isText && textAlpha && typeof visibleText === 'string'
+        ? truncateCodeUnits(visibleText.trim(), 4096) : '';
       const imageAlpha = alpha(p.ImageTransparency, 0);
       const image = isImage && imageAlpha && typeof p.Image === 'string' ? images.get(p.Image) ?? null : null;
       // Image yang tak tersedia tidak memunculkan kotak placeholder.

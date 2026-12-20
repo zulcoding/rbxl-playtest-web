@@ -832,6 +832,20 @@ export function truncateGraphemes(text: string, max: number): string {
   return parts.length <= limit ? text : parts.slice(0, limit).join('');
 }
 
+/** Cap code-unit (UTF-16) tanpa membelah grapheme (P3 Dot
+ * PR120): grapheme yang melintasi batas dibuang utuh, jadi
+ * hasil <= max code unit dan tidak pernah partial ZWJ/flag. */
+export function truncateCodeUnits(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let end = 0;
+  for (const part of graphemeSegments(text)) {
+    const next = part.index + part.segment.length;
+    if (next > max) break;
+    end = next;
+  }
+  return text.slice(0, end);
+}
+
 /** TextTruncate (slice43): AtEnd memotong di batas kata bila
  * mungkin, SplitWord memotong di tengah kata; grapheme berlebih
  * diganti "...". Kapasitas dari estimasi lebar glyph yang sama
@@ -1813,6 +1827,10 @@ export class DomHud {
     expectedEcho: [number, number] | null;
     preservedOldText: string; preservePending: boolean;
     viewportKey: string; lastReportedText: string;
+    /** Teks backing penuh TextBox (P2 Dot PR120): editor
+     * unfocused menampilkan cap MaxVisibleGraphemes, fokus
+     * memulihkan backing ini utuh (kursor/seleksi ikut). */
+    textBacking: string;
     /** Seq authored script terakhir yang sudah diterapkan/
      *  dilewati host (Dot PR84): terpisah dari seq ack laporan
      *  pengguna, supaya reset script ke nilai authored lama
@@ -1847,7 +1865,7 @@ export class DomHud {
         pointerIds: new Set(),
         preserveFocus: false, preservedValue: '', expectedEcho: null,
         preservedOldText: '', preservePending: false,
-        viewportKey: '', lastReportedText: '',
+        viewportKey: '', lastReportedText: '', textBacking: '',
         appliedCanvasAuthoredSeq: null,
         appliedTextAuthoredSeq: null,
         pendingCanvas: null, pageScroll: null,
@@ -2632,6 +2650,7 @@ export class DomHud {
       enterPressed = false,
     ) => {
       state.lastReportedText = input.value ?? '';
+      state.textBacking = input.value ?? '';
       state.reportedTextCount++;
       state.reportedTexts.push(input.value ?? '');
       if (state.reportedTexts.length > 16) {
@@ -2684,6 +2703,27 @@ export class DomHud {
         return;
       }
       const current = currentNode();
+      // Display cap MaxVisibleGraphemes hanya saat unfocused
+      // (P2 Dot PR120): fokus memulihkan backing penuh
+      // sebelum report, seleksi prefix dipertahankan.
+      const maxGraphemes = num(
+        current.props.MaxVisibleGraphemes, -1);
+      if (input.value !== state.textBacking &&
+          truncateGraphemes(state.textBacking, maxGraphemes)
+            === input.value) {
+        const selStart = input.selectionStart;
+        const selEnd = input.selectionEnd;
+        const selDir = input.selectionDirection;
+        input.value = state.textBacking;
+        if (typeof selStart === 'number' &&
+            typeof selEnd === 'number' &&
+            typeof input.setSelectionRange === 'function') {
+          try {
+            input.setSelectionRange(selStart, selEnd,
+              selDir === 'backward' ? 'backward' : 'forward');
+          } catch { /* seleksi tidak didukung tag ini */ }
+        }
+      }
       report('focused');
       if (bool(current.props.ClearTextOnFocus, true) &&
           bool(current.props.TextEditable, true) &&
@@ -2720,6 +2760,11 @@ export class DomHud {
       state.focused = false;
       report('focusLost', state.enterBlur);
       state.enterBlur = false;
+      // Sesudah report backing penuh: display unfocused
+      // kembali ke cap MaxVisibleGraphemes (P2 Dot PR120).
+      input.value = truncateGraphemes(
+        state.textBacking,
+        num(currentNode().props.MaxVisibleGraphemes, -1));
     };
     el.addEventListener('blur', onBlur);
     el.addEventListener('focusout', onBlur);
@@ -4108,10 +4153,21 @@ export class DomHud {
             ? textSeq < state.reportedTextCount
             : state.reportedTexts.includes(text));
         if (authoredApplicable ||
-            (!staleAck &&
-              (!state.focused || text !== state.lastReportedText))) {
-          if (input.value !== text) input.value = text;
+            (!staleAck && text !== state.lastReportedText)) {
+          // Backing selalu teks penuh; display editor
+          // unfocused di-cap MaxVisibleGraphemes, focused
+          // utuh untuk kursor/seleksi (P2 Dot PR120).
+          state.textBacking = text;
+          const shown = state.focused ? text : mvgText;
+          if (input.value !== shown) input.value = shown;
           state.lastReportedText = text;
+        } else if (!state.focused &&
+            input.value !== truncateGraphemes(
+              state.textBacking, maxGraphemesAll)) {
+          // Cap berubah / blur tanpa snapshot baru: display
+          // mengikuti cap dari backing terakhir.
+          input.value = truncateGraphemes(
+            state.textBacking, maxGraphemesAll);
         }
         if (authoredChanged && authoredSeq !== null &&
             (authoredApplicable ||
@@ -4139,6 +4195,7 @@ export class DomHud {
           state.preservedOldText = text;
           state.lastReportedText = state.preservedValue;
         }
+        el.dataset.maxVisibleGraphemes = String(maxGraphemesAll);
         input.placeholder = str(props.PlaceholderText);
         input.readOnly = !bool(props.TextEditable, true);
         el.dataset.placeholderColor =

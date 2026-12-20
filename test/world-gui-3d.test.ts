@@ -167,6 +167,19 @@ describe('World GUI 3D', () => {
     // 0: tidak ada teks, tidak ada paint teks.
     props.MaxVisibleGraphemes = 0;
     expect(signPaint(node, 100, 50, noImages)).toEqual([]);
+    // P3 Dot PR120: cap 4096 code unit tidak membelah
+    // grapheme ZWJ yang melintasi batas — dibuang utuh.
+    props.RichText = false;
+    props.MaxVisibleGraphemes = -1;
+    const family = '\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}';
+    props.Text = `${'a'.repeat(4093)}${family}b`;
+    const painted = signPaint(node, 100, 50, noImages);
+    expect(painted).toMatchObject([{ text: 'a'.repeat(4093) }]);
+    // ZWJ utuh tepat di dalam batas tetap tampil.
+    props.Text = `${'a'.repeat(4096 - family.length)}${family}`;
+    expect(signPaint(node, 100, 50, noImages)).toMatchObject([{
+      text: `${'a'.repeat(4096 - family.length)}${family}`,
+    }]);
   });
 
   it('hanya menerima ImageLabel dengan aset lokal yang terdaftar', () => {

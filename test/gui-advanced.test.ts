@@ -812,6 +812,66 @@ describe('slice17 DomHud advanced', () => {
       ['box', 'focusLost', 'multi', true, 3, -1]);
   });
 
+  it('TextBox MaxVisibleGraphemes cap display, backing utuh (P2 Dot PR120)', () => {
+    const container = installFakeDom();
+    const events: unknown[][] = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+      onTextBox: (...args) => events.push(args),
+    });
+    const make = (props: GuiNode['props']) => screen([
+      node('box', 'TextBox', 'Box', {
+        ...baseProps, Position: udim2(0, 0, 0, 0),
+        Size: udim2(0, 240, 0, 44), Text: 'Hello',
+        TextColor3: color(1, 1, 1), TextSize: 18,
+        ClearTextOnFocus: false, TextEditable: true,
+        MultiLine: false, CursorPosition: -1,
+        SelectionStart: -1, FocusSeq: 0, FocusAction: '',
+        MaxVisibleGraphemes: 0, ...props,
+      }),
+    ]);
+    // Unfocused max 0: display kosong, bukan "Hello".
+    hud.update(make({}), { width: 960, height: 640 });
+    const el = hud.textEditorFor('box') as unknown as FakeElement;
+    expect(el.value).toBe('');
+    // Cap naik: display prefix grapheme saja.
+    hud.update(make({ MaxVisibleGraphemes: 2 }),
+      { width: 960, height: 640 });
+    expect(el.value).toBe('He');
+    // Fokus: backing penuh pulih + report focused utuh,
+    // seleksi prefix dipertahankan.
+    el.selectionStart = 1;
+    el.selectionEnd = 2;
+    el.focus();
+    expect(el.value).toBe('Hello');
+    expect(el.selectionStart).toBe(1);
+    expect(el.selectionEnd).toBe(2);
+    expect(events.at(-1)).toEqual(
+      ['box', 'focused', 'Hello', false, 3, 2]);
+    // Ketik melewati cap saat fokus: backing utuh.
+    el.value = 'Hello!';
+    el.selectionStart = 6;
+    el.selectionEnd = 6;
+    el.dispatch('input');
+    expect(events.at(-1)).toEqual(
+      ['box', 'text', 'Hello!', false, 7, -1]);
+    // Blur: report backing penuh, display kembali cap 2.
+    el.blur();
+    expect(events.at(-1)).toEqual(
+      ['box', 'focusLost', 'Hello!', false, 7, -1]);
+    expect(el.value).toBe('He');
+    // Snapshot echo backing: display tetap cap.
+    hud.update(make({
+      Text: 'Hello!', MaxVisibleGraphemes: 2,
+    }), { width: 960, height: 640 });
+    expect(el.value).toBe('He');
+    // Cap -1: display utuh lagi tanpa fokus.
+    hud.update(make({
+      Text: 'Hello!', MaxVisibleGraphemes: -1,
+    }), { width: 960, height: 640 });
+    expect(el.value).toBe('Hello!');
+  });
+
   it('ImageButton hover/pressed/AutoButtonColor + pointer tanpa dobel', () => {
     const container = installFakeDom();
     const pointer: string[] = [];
