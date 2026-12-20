@@ -297,6 +297,35 @@ export function flexOf(child: GuiNode):
 
 export const flexStats = { remeasureVisits: 0, measureVisits: 0 };
 
+/** UIFlexAlignment UIListLayout (slice39, cermin Luau). */
+export function mainFlexOf(list: GuiNode, horizontal: boolean): string {
+  return enumName(
+    horizontal ? list.props.HorizontalFlex : list.props.VerticalFlex,
+    'None');
+}
+export function crossFlexOf(list: GuiNode, horizontal: boolean): string {
+  return enumName(
+    horizontal ? list.props.VerticalFlex : list.props.HorizontalFlex,
+    'None');
+}
+export function spaceDist(
+  mode: string, free: number, count: number,
+): [number, number] {
+  if (free <= 0 || count <= 0) return [0, 0];
+  if (mode === 'SpaceBetween') {
+    return count < 2 ? [0, 0] : [0, free / (count - 1)];
+  }
+  if (mode === 'SpaceAround') {
+    const unit = free / count;
+    return [unit / 2, unit];
+  }
+  if (mode === 'SpaceEvenly') {
+    const unit = free / (count + 1);
+    return [unit, unit];
+  }
+  return [0, 0];
+}
+
 /** Item flex AutomaticSize sumbu silang murni: measure
  *  silang ditunda sampai sesudah flex (Dot newbrief R2
  *  P2). Ukur pra-flex + remeasure pasca-flex di tiap
@@ -338,6 +367,7 @@ export function applyFlex(
   limit: number,
   gap: number,
   lines: Array<{ first: number; last: number }>,
+  mainFlexMode = 'None',
 ): number[] {
   // Snapshot sumbu utama pra-flex: remeasureCross hanya
   // item main berubah (Dot newbrief R1 P2, cermin Luau).
@@ -375,7 +405,8 @@ export function applyFlex(
       for (let round = 0; round < count && remaining > 0; round++) {
         let totalGrow = 0;
         for (let i = line.first; i <= line.last; i++) {
-          const grow = flexOf(objects[i]!)?.grow ?? 0;
+          const grow = flexOf(objects[i]!)?.grow ??
+            (mainFlexMode === 'Fill' ? 1 : 0);
           const main = horizontal ? sizes[i]!.w : sizes[i]!.h;
           if (grow > 0 && main < mainCap(objects[i]!)) {
             totalGrow += grow;
@@ -384,7 +415,8 @@ export function applyFlex(
         if (totalGrow <= 0) break;
         let applied = 0;
         for (let i = line.first; i <= line.last; i++) {
-          const grow = flexOf(objects[i]!)?.grow ?? 0;
+          const grow = flexOf(objects[i]!)?.grow ??
+            (mainFlexMode === 'Fill' ? 1 : 0);
           if (grow > 0) {
             const main = horizontal ? sizes[i]!.w : sizes[i]!.h;
             const add = Math.min(mainCap(objects[i]!) - main,
@@ -2388,7 +2420,8 @@ export class DomHud {
         flexLines.push({ first: fStart, last: sizes.length - 1 });
       }
       const beforeMain = applyFlex(
-        sizes, ordered, horizontal, limit, gap, flexLines);
+        sizes, ordered, horizontal, limit, gap, flexLines,
+        mainFlexOf(list, horizontal));
       this.remeasureCross(
         sizes, ordered, horizontal, innerW, innerH, beforeMain);
       // Partisi yang sama dengan penempatan (Dot PR104 R3
@@ -2412,6 +2445,12 @@ export class DomHud {
         main = Math.max(main, lineMain);
         cross += lineCross + (lineIndex > 0 ? gap : 0);
       });
+      if (mainFlexOf(list, horizontal) !== 'None') {
+        main = Math.max(main, limit);
+      }
+      if (crossFlexOf(list, horizontal) === 'Fill' && !wraps) {
+        cross = Math.max(cross, horizontal ? innerH : innerW);
+      }
       return horizontal
         ? {
             width: main + pad.left + pad.right,
@@ -2666,7 +2705,8 @@ export class DomHud {
         });
       }
       const beforeMain = applyFlex(sizes, sorted, horizontal,
-        horizontal ? contentW : contentH, gap, lines);
+        horizontal ? contentW : contentH, gap, lines,
+        mainFlexOf(list, horizontal));
       this.remeasureCross(
         sizes, sorted, horizontal, contentW, contentH, beforeMain);
       for (const line of lines) {
@@ -2688,7 +2728,17 @@ export class DomHud {
         const availCross = wraps ? line.cross
           : (horizontal ? contentH : contentW);
         let cursorMain = horizontal ? pad.left : pad.top;
-        if (!wraps) {
+        const mainFlexMode = mainFlexOf(list, horizontal);
+        const lineMainTotal = gap *
+          Math.max(0, line.last - line.first) +
+          sizes.slice(line.first, line.last + 1).reduce(
+            (sum, item) => sum + (horizontal ? item.w : item.h), 0);
+        const [spaceOffset, spaceGap] = spaceDist(
+          mainFlexMode,
+          (horizontal ? contentW : contentH) - lineMainTotal,
+          line.last - line.first + 1);
+        cursorMain += spaceOffset;
+        if (!wraps && mainFlexMode === 'None') {
           if (horizontal) {
             const align = enumName(list.props.HorizontalAlignment, 'Left');
             if (align === 'Center') {
@@ -2726,7 +2776,9 @@ export class DomHud {
               (align === 'Automatic' &&
                 (crossAlign === 'Bottom' || crossAlign === 'Right'))) {
             offset = availCross - itemCross;
-          } else if (align === 'Stretch') {
+          } else if (align === 'Stretch' ||
+              (align === 'Automatic' &&
+                crossFlexOf(list, horizontal) === 'Fill')) {
             if (horizontal) h = availCross;
             else w = availCross;
           }
@@ -2735,7 +2787,7 @@ export class DomHud {
             top: horizontal ? cursorCross + offset : cursorMain,
             width: w, height: h,
           });
-          cursorMain += (horizontal ? w : h) + gap;
+          cursorMain += (horizontal ? w : h) + gap + spaceGap;
         }
         cursorCross += line.cross + gap;
       }

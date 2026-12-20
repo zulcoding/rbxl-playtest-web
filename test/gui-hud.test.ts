@@ -1647,6 +1647,54 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     // kunjungan per level; eksponensial lama ribuan.
     expect(flexStats.measureVisits).toBeLessThanOrEqual(8 * 12 + 16);
     expect(flexStats.remeasureVisits).toBeLessThanOrEqual(8 * 12 + 16);
+    // UIFlexAlignment (slice39, cermin Luau):
+    // SpaceBetween 300/50x3 -> x 0/125/250; Fill main
+    // 50+100 -> 125/175; Fill cross -> tinggi 100.
+    const alignSnap = (mode: string): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('aframe', 'Frame', 'AFrame', {
+          Size: udim2(0, 300, 0, 100), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('alist', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'),
+            HorizontalFlex: enumV(mode),
+            VerticalFlex: enumV(mode === 'Fill' ? 'Fill' : 'None'),
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          node('a1', 'Frame', 'A1', {
+            LayoutOrder: 1, Size: udim2(0, 50, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }),
+          node('a2', 'Frame', 'A2', {
+            LayoutOrder: 2,
+            Size: udim2(0, mode === 'Fill' ? 100 : 50, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }),
+          ...(mode === 'Fill' ? [] : [node('a3', 'Frame', 'A3', {
+            LayoutOrder: 3, Size: udim2(0, 50, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          })]),
+        ]),
+      ])],
+      world: [],
+    });
+    hud.update(alignSnap('SpaceBetween'), { width: 800, height: 600 });
+    expect(el(hud, 'a1').style.left).toBe('0px');
+    expect(el(hud, 'a2').style.left).toBe('125px');
+    expect(el(hud, 'a3').style.left).toBe('250px');
+    hud.update(alignSnap('SpaceAround'), { width: 800, height: 600 });
+    expect(el(hud, 'a1').style.left).toBe('25px');
+    expect(el(hud, 'a3').style.left).toBe('225px');
+    hud.update(alignSnap('Fill'), { width: 800, height: 600 });
+    expect(el(hud, 'a1').style.width).toBe('125px');
+    expect(el(hud, 'a2').style.width).toBe('175px');
+    expect(el(hud, 'a1').style.height).toBe('100px');
+    expect(el(hud, 'a2').style.left).toBe('125px');
   });
 
   it('CanvasGroup GroupColor3 tint feColorMatrix + putih/prune bersih (slice25)', () => {

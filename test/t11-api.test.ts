@@ -1148,9 +1148,58 @@ describe('T11 stub kosmetik + class baru', () => {
         last13 = lvl
         parent13 = lvl
       end
+      game:SetAttribute("__rbxlFlexMeasureVisits", 0)
+      game:SetAttribute("__rbxlFlexRemeasureVisits", 0)
       record("deepgrow24", first13.AbsoluteSize.X,
         first13.AbsoluteSize.Y, last13.AbsoluteSize.X,
         last13.AbsoluteSize.Y, frame13.AbsoluteSize.Y)
+      -- Ceiling kunjungan linear (slice39 P3): counter
+      -- Luau cermin flexStats DomHud, bukan hanya
+      -- selesai. Ceiling kuadratik ancestor-recompute
+      -- (box tiap level ukur subtree), bukan 2^24.
+      record("visits",
+        (game:GetAttribute("__rbxlFlexMeasureVisits") or 0)
+          <= 2 * 24 * 24 + 128,
+        (game:GetAttribute("__rbxlFlexRemeasureVisits") or 0)
+          <= 2 * 24 * 24 + 128,
+        (game:GetAttribute("__rbxlFlexMeasureVisits") or 0) > 0)
+      -- UIFlexAlignment (slice39): nilai enum resmi +
+      -- SpaceBetween/Around/Evenly, Fill main, Fill
+      -- cross, notify tepat sekali.
+      record("flexalign", Enum.UIFlexAlignment.None.Value,
+        Enum.UIFlexAlignment.Fill.Value,
+        Enum.UIFlexAlignment.SpaceBetween.Value,
+        Enum.UIFlexAlignment.SpaceAround.Value,
+        Enum.UIFlexAlignment.SpaceEvenly.Value)
+      local frame14, list14 = listFrame(300, 20,
+        Enum.FillDirection.Horizontal)
+      list14.HorizontalFlex = Enum.UIFlexAlignment.SpaceBetween
+      local s1 = item(frame14, 1, 50, 20, nil)
+      local s2 = item(frame14, 2, 50, 20, nil)
+      local s3 = item(frame14, 3, 50, 20, nil)
+      local notifyCount = 0
+      s2:GetPropertyChangedSignal("AbsolutePosition")
+        :Connect(function() notifyCount += 1 end)
+      record("spacebetween", s1.AbsolutePosition.X,
+        s2.AbsolutePosition.X, s3.AbsolutePosition.X)
+      list14.HorizontalFlex = Enum.UIFlexAlignment.SpaceAround
+      record("spacearound", s1.AbsolutePosition.X,
+        s2.AbsolutePosition.X, s3.AbsolutePosition.X,
+        notifyCount)
+      list14.HorizontalFlex = Enum.UIFlexAlignment.SpaceEvenly
+      record("spaceevenly",
+        math.floor(s1.AbsolutePosition.X * 100) / 100,
+        math.floor(s2.AbsolutePosition.X * 100) / 100,
+        math.floor(s3.AbsolutePosition.X * 100) / 100)
+      local frame15, list15 = listFrame(300, 100,
+        Enum.FillDirection.Horizontal)
+      list15.HorizontalFlex = Enum.UIFlexAlignment.Fill
+      list15.VerticalFlex = Enum.UIFlexAlignment.Fill
+      local f1 = item(frame15, 1, 50, 20, nil)
+      local f2 = item(frame15, 2, 100, 20, nil)
+      record("fillalign", f1.AbsoluteSize.X, f2.AbsoluteSize.X,
+        f1.AbsoluteSize.Y, f2.AbsolutePosition.X,
+        list15.AbsoluteContentSize.X)
       `,
       'uiflexitem',
     );
@@ -1173,6 +1222,12 @@ describe('T11 stub kosmetik + class baru', () => {
       ['deepgrow', 400, 20, 310, 20, 20],
       ['shrinkmin', 80, 70, 150],
       ['deepgrow24', 500, 20, 270, 20, 20],
+      ['visits', true, true, true],
+      ['flexalign', 0, 1, 2, 3, 4],
+      ['spacebetween', 0, 125, 250],
+      ['spacearound', 25, 125, 225, 1],
+      ['spaceevenly', 37.5, 125, 212.5],
+      ['fillalign', 125, 175, 100, 125, 300],
     ]);
     const snapshot = await ctx.guiSnapshot();
     const flexNodes: unknown[] = [];
