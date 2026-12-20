@@ -448,16 +448,26 @@ describe('T11 Workspace:Raycast AABB', () => {
         Vector3.new(0, -600, 0)))
       record("params-props", tostring(params.FilterType),
         params.IgnoreWater, params.CollisionGroup)
-      -- slice24 RespectCanCollide: Soft CanCollide=false tapi
-      -- CanQuery=true di atas Blocker. Default (false) kena
-      -- Soft; RespectCanCollide=true melewati Soft ke Blocker;
-      -- dimatikan lagi kembali kena Soft. CanQuery=false
-      -- (Ghost) tetap dilewati di kedua mode.
+      -- slice24 RespectCanCollide beralih mengutamakan
+      -- CanCollide (Dot PR91): collidable+CanQuery=false
+      -- (Ghost) KENA saat mode on; non-collidable hanya
+      -- kena bila CanQuery=true (Soft), dilewati bila
+      -- keduanya false (SoftGhost -> Blocker2).
       local soft = Instance.new("Part", workspace)
       soft.Name = "Soft"
       soft.Size = Vector3.new(4, 1, 4)
       soft.CFrame = CFrame.new(50, 7, 0)
       soft.CanCollide = false
+      local blocker2 = Instance.new("Part", workspace)
+      blocker2.Name = "Blocker2"
+      blocker2.Size = Vector3.new(4, 1, 4)
+      blocker2.CFrame = CFrame.new(60, 5, 0)
+      local softGhost = Instance.new("Part", workspace)
+      softGhost.Name = "SoftGhost"
+      softGhost.Size = Vector3.new(4, 1, 4)
+      softGhost.CFrame = CFrame.new(60, 7, 0)
+      softGhost.CanCollide = false
+      softGhost.CanQuery = false
       local rp = RaycastParams.new()
       record("rcc-default", rp.RespectCanCollide,
         workspace:Raycast(Vector3.new(50, 300, 0),
@@ -465,7 +475,15 @@ describe('T11 Workspace:Raycast AABB', () => {
       rp.RespectCanCollide = true
       local hitRcc = workspace:Raycast(Vector3.new(50, 300, 0),
         Vector3.new(0, -600, 0), rp)
-      record("rcc-on", hitRcc.Instance.Name, hitRcc.Position.Y)
+      record("rcc-on-collidable-noquery", hitRcc.Instance.Name,
+        hitRcc.Position.Y)
+      record("rcc-on-both-false",
+        workspace:Raycast(Vector3.new(60, 300, 0),
+          Vector3.new(0, -600, 0), rp).Instance.Name)
+      ghost.CanCollide = false
+      record("rcc-on-soft-query",
+        workspace:Raycast(Vector3.new(50, 300, 0),
+          Vector3.new(0, -600, 0), rp).Instance.Name)
       rp.RespectCanCollide = false
       record("rcc-off-again",
         workspace:Raycast(Vector3.new(50, 300, 0),
@@ -481,7 +499,9 @@ describe('T11 Workspace:Raycast AABB', () => {
       ['miss', null],
       ['params-props', 'Enum.RaycastFilterType.Include', false, 'Default'],
       ['rcc-default', false, 'Soft'],
-      ['rcc-on', 'Blocker', 5.5],
+      ['rcc-on-collidable-noquery', 'Ghost', 8.5],
+      ['rcc-on-both-false', 'Blocker2'],
+      ['rcc-on-soft-query', 'Soft'],
       ['rcc-off-again', 'Soft'],
     ]);
     expect(ctx.telemetry()).toEqual([]);

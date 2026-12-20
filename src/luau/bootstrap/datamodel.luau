@@ -4414,9 +4414,12 @@ end
 -- Workspace:Raycast subset AABB (T11): ray vs world-AABB tiap
 -- descendant BasePart (part berotasi = AABB pembungkusnya,
 -- aproksimasi terdokumentasi; Terrain voxel dikecualikan, tanah
--- Desa adalah Part). CanQuery=false selalu dilewati;
--- RespectCanCollide=true juga melewati CanCollide=false
--- (slice24). Filter Exclude/Include
+-- Desa adalah Part). Default: CanQuery=false dilewati.
+-- RespectCanCollide=true beralih mengutamakan CanCollide:
+-- part collidable kena walau CanQuery=false; part
+-- non-collidable hanya kena bila CanQuery=true, dilewati
+-- bila keduanya false (slice24, Dot PR91). Filter
+-- Exclude/Include
 -- atas subtree FilterDescendantsInstances. Origin di dalam part
 -- tidak hit (backface). Direction = vektor penuh, |direction|
 -- adalah jarak maksimum (semantik Roblox).
@@ -4454,9 +4457,11 @@ local function raycastWorkspace(record, origin, direction, params)
 	for _, part in descendantsOf(record) do
 		if part.destroyed or part.className == "Terrain"
 			or not isAClass(part.className, "BasePart")
-			or part.properties.CanQuery == false
 			or (respectCanCollide
-				and part.properties.CanCollide == false) then
+				and part.properties.CanCollide == false
+				and part.properties.CanQuery == false)
+			or (not respectCanCollide
+				and part.properties.CanQuery == false) then
 			continue
 		end
 		if #filterRoots > 0 then

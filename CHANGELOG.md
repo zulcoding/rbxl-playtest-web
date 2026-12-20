@@ -8,9 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Raycast RespectCanCollide (slice24):
-  `RaycastParams.RespectCanCollide=true` kini melewati
-  part `CanCollide=false` (sebelumnya disimpan tanpa
-  pengaruh); `CanQuery=false` tetap selalu dilewati.
+  `RaycastParams.RespectCanCollide=true` kini beralih
+  mengutamakan CanCollide (sebelumnya disimpan tanpa
+  pengaruh): collidable kena walau `CanQuery=false`,
+  non-collidable hanya kena bila `CanQuery=true`.
   Bukti: tes t11-api raycast Soft/Blocker on/off.
   Sekalian test P3 Dot PR90: enum salah dari state
   Device/true ditolak tanpa sinyal baru, pasangan tetap.
