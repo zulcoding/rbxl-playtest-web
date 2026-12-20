@@ -7,6 +7,32 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice59 UserInputService TouchLongPress + terminal
+  TouchTap non-tap (Dot PR130 P3): sentuhan ditahan
+  >=0,5 dtk virtual tanpa bergerak >12px per sumbu
+  memancarkan `TouchLongPress({Vector2}, Begin,
+  processed)` tepat sekali per sentuhan sebelum sinyal
+  frame step; lepas = End, cancel host/bergerak
+  sesudah Begin = Cancel, masing-masing tepat sekali
+  sebelum TouchEnded; processed mengikuti Begin
+  sentuhan (GUI/Sink = true). Ambang/urutan pilihan
+  lokal, paritas Studio belum terverifikasi; mouse dan
+  tap cepat tidak fire. Up sentuh non-tap di DomHud
+  kini mengirim fase terminal `tapEnd` (tombol dan
+  non-tombol) yang membersihkan record ownership
+  TouchTap Luau tanpa fire, jadi rangkaian long-press
+  ID browser berbeda tidak menumpuk record; fase tap
+  sesudah tapEnd diam (pin regresi ID 11-13 + mutant
+  tanpa penghapusan gagal). Klasifikasi eksklusif
+  (Dot PR131 P2): gesture yang sudah Begin
+  long-press bukan tap lagi, termasuk lepas tepat
+  0,5 dtk — UIS TouchTap/TouchTapInWorld dan
+  GuiObject TouchTap tidak menyusul (pin bawah/
+  tepat/atas ambang). tapEnd mengikuti pengecualian
+  eligibility terminal (Dot PR131 P3): callback
+  Activated yang menyembunyikan panel sebelum
+  cleanup tidak meninggalkan record.
+
 - Slice58 GuiObject TouchTap host + bukti integrasi
   terminal: `GuiObject.TouchTap({Vector2})` kini
   di-fire untuk tap sentuh di elemen interaktif gate

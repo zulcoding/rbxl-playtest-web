@@ -48,11 +48,13 @@ export interface DomHudOptions {
   /** Pointer GuiObject/GuiButton (ADR-0054): enter/leave/down/
    * up/click tanpa dobel Down/Up dari klik keyboard.
    * tap (slice58) = TouchTap GuiObject sesudah up (+click
-   * tombol), hanya gesture sentuh memenuhi syarat tap. */
+   * tombol), hanya gesture sentuh memenuhi syarat tap;
+   * tapEnd (slice59, Dot PR130 P3) = terminal up sentuh
+   * non-tap supaya record TouchTap Luau dibersihkan. */
   onGuiPointer?: (
     instanceId: string,
     phase: 'enter' | 'leave' | 'down' | 'up' | 'click' | 'cancel'
-      | 'move' | 'wheel' | 'tap',
+      | 'move' | 'wheel' | 'tap' | 'tapEnd',
     inputTypeName?: string,
     x?: number,
     y?: number,
@@ -3169,7 +3171,7 @@ export class DomHud {
       const state = this.stateFor(node.id);
       const pointer = (
         phase: 'enter' | 'leave' | 'down' | 'up' | 'click'
-          | 'cancel' | 'move' | 'tap',
+          | 'cancel' | 'move' | 'tap' | 'tapEnd',
         event?: PointerEvent,
         typeOverride?: string,
       ) => {
@@ -3314,7 +3316,13 @@ export class DomHud {
             || !Number.isFinite(event.timeStamp)
             || event.timeStamp - downPos.timeStamp <= 500);
         if (!BUTTONS.has(node.className)) {
+          // Up sentuh non-tap tetap terminal TouchTap
+          // (Dot PR130 P3): tanpa tapEnd record ownership
+          // Luau bocor per gesture ID browser baru.
           if (touchTap) pointer('tap', event, 'Touch');
+          else if (downPos?.touch) {
+            pointer('tapEnd', event, 'Touch');
+          }
           return true;
         }
         // Activated disintesis di sini, bukan menunggu click
@@ -3342,6 +3350,9 @@ export class DomHud {
           pointer('click', event);
         }
         if (touchTap) pointer('tap', event, 'Touch');
+        else if (downPos?.touch) {
+          pointer('tapEnd', event, 'Touch');
+        }
         return true;
       };
       // Sinkronkan edge mask buttons pada pointermove.
