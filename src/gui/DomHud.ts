@@ -1021,22 +1021,31 @@ export function retainRichTextSpans(
   }
   const visible: RichTextSpan[] = [];
   let lastSpanIndex = -1;
+  // Cursor span monoton (P3 PR111): segStart tidak pernah
+  // mundur, jadi span yang sudah lewat tidak dipindai lagi.
+  // Scan semua span per grapheme = O(grapheme x span);
+  // cursor + span tumpang-tindih saja = O(grapheme + span).
+  let cursor = 0;
   segments.forEach((segment, ordinal) => {
     if (!indices.has(ordinal)) return;
     const segStart = segment.index;
     const segEnd = segStart + segment.segment.length;
+    while (cursor < ranges.length
+        && ranges[cursor]!.end <= segStart) cursor++;
     // Break CRLF/CR dinormalisasi satu "\n" di potongan span
     // pertama; sisa grapheme yang melintasi markup dibuang
     // supaya tidak jadi break dobel (Dot PR111 R3).
     let breakEmitted = false;
-    spans.forEach((span, spanIndex) => {
+    for (let spanIndex = cursor; spanIndex < ranges.length
+        && ranges[spanIndex]!.start < segEnd; spanIndex++) {
+      const span = spans[spanIndex]!;
       const range = ranges[spanIndex]!;
       const start = Math.max(segStart, range.start);
       const end = Math.min(segEnd, range.end);
-      if (start >= end) return;
+      if (start >= end) continue;
       let piece = combined.slice(start, end);
       if (BREAK_GRAPHEMES.has(segment.segment)) {
-        if (breakEmitted) return;
+        if (breakEmitted) continue;
         breakEmitted = true;
         piece = '\n';
       }
@@ -1049,7 +1058,7 @@ export function retainRichTextSpans(
         visible.push({ ...span, text: piece });
         lastSpanIndex = spanIndex;
       }
-    });
+    }
   });
   return visible;
 }

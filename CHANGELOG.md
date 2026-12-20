@@ -11,6 +11,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   eksplisit (sebelumnya kosong mewarisi ancestor RTL,
   sumbu flex terbalik dan TextXAlignment Left fisik jadi
   kanan); direction paragraf tetap di wrapper inline.
+- P3 PR111: retainRichTextSpans memakai cursor span
+  monoton, bukan memindai semua span per grapheme
+  (O(grapheme + span), bukan O(grapheme x span));
+  regression bounded-work menghitung akses span.
 - Dot PR108 R4 P2: ancestor/viewport resize kini
   men-derive ulang CanvasPosition halaman aktif pager
   scale-sized dari geometri terpasang ter-resolve
