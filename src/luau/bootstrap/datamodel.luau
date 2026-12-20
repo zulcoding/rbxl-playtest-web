@@ -3251,6 +3251,17 @@ local function setPropertyValue(record, key, value)
 			for _, descendant in descendantsOf(record) do
 				fireComputed(descendant)
 			end
+			-- UIScale (Dot PR103 P2): TextBounds/Canvas/
+			-- Window/Content seluruh subtree parent ikut
+			-- berubah, bukan hanya sibling langsung.
+			if key == "Scale" and record.className == "UIScale"
+				and record.parent ~= nil
+				and isGuiClass(record.parent.className) then
+				fireComputed(record.parent)
+				for _, descendant in descendantsOf(record.parent) do
+					fireComputed(descendant)
+				end
+			end
 		end
 	end
 	if record.className == "Sound" and key == "TimePosition"
@@ -3466,7 +3477,7 @@ local function setPropertyValue(record, key, value)
 			HorizontalScrollBarInset = true,
 			MinSize = true, MaxSize = true,
 			AspectRatio = true, DominantAxis = true,
-			MinTextSize = true, MaxTextSize = true,
+			MinTextSize = true, MaxTextSize = true, Scale = true,
 		}
 		if computedKeys[key] and record._computedOldValue ~= value
 			and (isGuiClass(record.className)
@@ -3527,6 +3538,17 @@ local function setPropertyValue(record, key, value)
 			end
 			for _, descendant in descendantsOf(record) do
 				fireComputed(descendant)
+			end
+			-- UIScale (Dot PR103 P2): TextBounds/Canvas/
+			-- Window/Content seluruh subtree parent ikut
+			-- berubah, bukan hanya sibling langsung.
+			if key == "Scale" and record.className == "UIScale"
+				and record.parent ~= nil
+				and isGuiClass(record.parent.className) then
+				fireComputed(record.parent)
+				for _, descendant in descendantsOf(record.parent) do
+					fireComputed(descendant)
+				end
 			end
 		end
 	end
@@ -3742,6 +3764,38 @@ setParent = function(record, newParent)
 				fireComputedAncestors(sibling)
 			end
 		end
+	end
+	-- UIScale attach/detach/reparent (Dot PR103 P2):
+	-- AbsoluteSize/Position + turunan subtree lama DAN baru
+	-- berubah; sinyal keduanya wajib fire (asimetris:
+	-- subtree lama kehilangan skala, baru mendapatkannya).
+	if record.className == "UIScale"
+		and getPropertyValue(record, "Scale") ~= 1 then
+		local notifiedScale = {}
+		local function fireScaleSubtree(root)
+			if root == nil or not isGuiClass(root.className) then
+				return
+			end
+			local nodes = { root }
+			for _, descendant in descendantsOf(root) do
+				table.insert(nodes, descendant)
+			end
+			for _, node in nodes do
+				if not notifiedScale[node] then
+					notifiedScale[node] = true
+					for _, name in {
+						"AbsoluteSize", "AbsolutePosition",
+						"AbsoluteContentSize", "AbsoluteCanvasSize",
+						"AbsoluteWindowSize", "TextBounds", "TextFits",
+					} do
+						local signal = node.propSignals[name]
+						if signal ~= nil then signal:Fire() end
+					end
+				end
+			end
+		end
+		fireScaleSubtree(oldParent)
+		fireScaleSubtree(newParent)
 	end
 	-- Ancestry berubah: part keturunan ikut dirty supaya host
 	-- menambah/mencabut collider saat ancestor pindah masuk/keluar

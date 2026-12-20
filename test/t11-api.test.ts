@@ -706,6 +706,88 @@ describe('T11 stub kosmetik + class baru', () => {
     expect(ctx.telemetry()).toEqual([]);
   });
 
+  it('UIScale notifikasi turunan subtree + attach/detach/reparent (Dot PR103)', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local gui = Instance.new("ScreenGui",
+        game:GetService("Players").LocalPlayer.PlayerGui)
+      local frameA = Instance.new("Frame", gui)
+      frameA.Size = UDim2.new(0, 200, 0, 100)
+      local label = Instance.new("TextLabel", frameA)
+      label.Size = UDim2.new(0, 50, 0, 20)
+      label.Text = "abcd"
+      label.TextSize = 10
+      local inner = Instance.new("Frame", frameA)
+      inner.Size = UDim2.new(0, 90, 0, 60)
+      local deep = Instance.new("TextLabel", inner)
+      deep.Size = UDim2.new(0, 50, 0, 20)
+      deep.Text = "abcd"
+      deep.TextSize = 10
+      local scroll = Instance.new("ScrollingFrame", frameA)
+      scroll.Size = UDim2.new(0, 100, 0, 50)
+      scroll.CanvasSize = UDim2.new(0, 300, 0, 200)
+      scroll.ScrollBarThickness = 0
+      local list = Instance.new("UIListLayout", scroll)
+      local item = Instance.new("Frame", scroll)
+      item.Size = UDim2.new(0, 40, 0, 30)
+      local scale = Instance.new("UIScale", frameA)
+      scale.Scale = 2
+      local n = {}
+      local function watch(obj, prop, name)
+        n[name] = 0
+        obj:GetPropertyChangedSignal(prop):Connect(function()
+          n[name] += 1
+        end)
+      end
+      watch(label, "TextBounds", "labelBounds")
+      watch(deep, "TextBounds", "deepBounds")
+      watch(list, "AbsoluteContentSize", "content")
+      watch(scroll, "AbsoluteCanvasSize", "canvas")
+      watch(scroll, "AbsoluteWindowSize", "window")
+      scale.Scale = 3
+      record("derived", n.labelBounds, n.deepBounds, n.content,
+        n.canvas, n.window, label.TextBounds.X, deep.TextBounds.Y,
+        list.AbsoluteContentSize.X, list.AbsoluteContentSize.Y,
+        scroll.AbsoluteCanvasSize.X, scroll.AbsoluteCanvasSize.Y,
+        scroll.AbsoluteWindowSize.X, scroll.AbsoluteWindowSize.Y)
+      -- Reparent asimetris: A 200x100 kehilangan skala 3,
+      -- B 80x40 mendapatkannya; kedua subtree ternotifikasi.
+      local frameB = Instance.new("Frame", gui)
+      frameB.Size = UDim2.new(0, 80, 0, 40)
+      frameB.Position = UDim2.new(0, 500, 0, 300)
+      local labelB = Instance.new("TextLabel", frameB)
+      labelB.Size = UDim2.new(0, 10, 0, 10)
+      watch(frameA, "AbsoluteSize", "aSize")
+      watch(label, "AbsoluteSize", "labelSize")
+      watch(frameB, "AbsoluteSize", "bSize")
+      watch(labelB, "AbsoluteSize", "labelBSize")
+      watch(frameB, "AbsolutePosition", "bPos")
+      watch(labelB, "AbsolutePosition", "labelBPos")
+      scale.Parent = frameB
+      record("reparent", n.aSize, n.labelSize, n.bSize,
+        n.labelBSize, n.bPos, n.labelBPos,
+        frameA.AbsoluteSize.X, label.AbsoluteSize.X,
+        frameB.AbsoluteSize.X, labelB.AbsoluteSize.X)
+      scale.Parent = nil
+      record("detach", n.aSize, n.bSize, n.labelBSize,
+        frameB.AbsoluteSize.X, labelB.AbsoluteSize.X)
+      scale.Parent = frameA
+      record("attach", n.aSize, n.labelSize, n.bSize,
+        frameA.AbsoluteSize.X, label.AbsoluteSize.X,
+        frameB.AbsoluteSize.X)
+      `,
+      'uiscale-notify',
+    );
+    expect(records).toEqual([
+      ['derived', 1, 1, 1, 1, 1, 72, 36, 120, 90, 900, 600, 300, 150],
+      ['reparent', 1, 1, 1, 1, 1, 1, 200, 50, 240, 30],
+      ['detach', 1, 2, 2, 80, 10],
+      ['attach', 2, 2, 2, 600, 150, 80],
+    ]);
+    expect(ctx.telemetry()).toEqual([]);
+  });
+
   it('stdlib Luau: os.clock/math/string/table tersedia untuk script Desa', async () => {
     const { ctx, records } = await makeContext();
     await ctx.run(
