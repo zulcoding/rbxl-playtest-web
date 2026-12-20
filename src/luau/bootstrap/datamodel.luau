@@ -3973,7 +3973,11 @@ local function setPropertyValue(record, key, value)
 		-- sibling flex me-reflow lebar pager; offset
 		-- halaman aktif derive ulang + signal sekali.
 		if (key == "Size" or key == "AutomaticSize"
-				or key == "Visible")
+				or key == "Visible"
+				-- SizeConstraint (Dot PR126 R1 P2): basis
+				-- skala berubah -> window pager/ancestor
+				-- ter-resolve berubah tanpa Size berubah.
+				or key == "SizeConstraint")
 			and isAClass(record.className, "GuiObject") then
 			-- Root parent: sibling resize bisa mengubah
 			-- AutomaticSize/flex ancestor bersama.
@@ -4057,7 +4061,11 @@ local function setPropertyValue(record, key, value)
 			and pathApi.page.layoutOf(record.parent) ~= nil))
 		and record.parent ~= nil
 		and isGuiClass(record.parent.className)
-	if ((key == "Size" or key == "Position" or key == "AnchorPoint")
+	if ((key == "Size" or key == "Position" or key == "AnchorPoint"
+			-- SizeConstraint (Dot PR126 R1 P2): AbsoluteSize
+			-- berubah tanpa Size berubah; listener relayout
+			-- harus ternotifikasi, bukan hanya pembaca.
+			or key == "SizeConstraint")
 		and isGuiClass(record.className))
 		or (key == "Scale" and record.className == "UIScale"
 			and record.parent ~= nil

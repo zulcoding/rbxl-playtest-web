@@ -773,9 +773,18 @@ describe('V9 fix loop1 Dot PR47', () => {
         scYY.AbsoluteSize.Y)
       record("size-constraint-xy", scXY.AbsoluteSize.X,
         scXY.AbsoluteSize.Y)
+      -- Dot PR126 R1 P2: switch SizeConstraint wajib
+      -- menotifikasi AbsoluteSize (callback count +
+      -- ukuran teramati), bukan hanya terbaca sesudahnya.
+      local scNotify, scSeenY = 0, 0
+      scXY:GetPropertyChangedSignal("AbsoluteSize")
+        :Connect(function()
+          scNotify += 1
+          scSeenY = scXY.AbsoluteSize.Y
+        end)
       scXY.SizeConstraint = Enum.SizeConstraint.RelativeXX
       record("size-constraint-switch", scXY.AbsoluteSize.X,
-        scXY.AbsoluteSize.Y)
+        scXY.AbsoluteSize.Y, scNotify, scSeenY)
       -- UIGridLayout: sel persis, baris kedua.
       local gridBox = frame(gui, "GridBox", 210, 210)
       gridBox.Position = UDim2.new(0, 0, 0, 320)
@@ -821,7 +830,7 @@ describe('V9 fix loop1 Dot PR47', () => {
     expect(records).toContainEqual(
       ['size-constraint-xy', 200, 100]);
     expect(records).toContainEqual(
-      ['size-constraint-switch', 200, 200]);
+      ['size-constraint-switch', 200, 200, 1, 200]);
     expect(records).toContainEqual(['grid', 50, 50, 0, 380]);
     expect(records).toContainEqual(['scroll', 100, 50]);
   });
