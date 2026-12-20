@@ -370,11 +370,12 @@ export interface RichTextSpan {
   size?: number;
   weight?: number;
   transparency?: number;
+  face?: string;
 }
 
 /**
  * Parser RichText Roblox subset aman (V9): <b> <i> <u> <s>
- * <sc> <font color size weight transparency> <br/>. Nama tag
+ * <sc> <font color size weight transparency face> <br/>. Nama tag
  * harus diakhiri delimiter legal (spasi, '/', '>') — tag
  * near-prefix seperti <sc-note> bukan <sc> dan tidak bergaya.
  * Teks selalu masuk DOM lewat textContent span — tidak pernah
@@ -383,8 +384,11 @@ export interface RichTextSpan {
 export function parseRichText(input: string): RichTextSpan[] {
   const spans: RichTextSpan[] = [];
   const stack: Array<Omit<RichTextSpan, 'text'>> = [{}];
-  const token =
-    /<(\/?)(sc|font|br|b|i|u|s)(?=[\s/>])([^>]*)>|([^<]+)|</gi;
+  // Bagian atribut sadar quote: '>' di dalam nilai ter-quote
+  // tidak mengakhiri tag lebih awal.
+  const token = new RegExp(
+    '<(/?)(sc|font|br|b|i|u|s)(?=[\\s/>])'
+    + '((?:[^>"\']|"[^"]*"|\'[^\']*\')*)>|([^<]+)|<', 'gi');
   let match: RegExpExecArray | null;
   const decode = (text: string): string => text
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
@@ -422,11 +426,39 @@ export function parseRichText(input: string): RichTextSpan[] {
     if (tag === 's') next.strike = true;
     if (tag === 'sc') next.smallCaps = true;
     if (tag === 'font') {
-      // Nama atribut juga harus token utuh: xcolor/weightx
-      // bukan color/weight.
-      const attr = (name: string) => new RegExp(
-        `(?:^|\\s)${name}\\s*=\\s*"?([^"\\s>]+)`, 'i',
-      ).exec(attrs ?? '')?.[1];
+      // Parser atribut state-machine (slice30): hanya nama
+      // atribut level atas yang dihitung. Isi nilai ter-quote
+      // atribut lain (mis. face="x weight=900") tidak boleh
+      // menyuplai weight/transparency/color/size; nama juga
+      // token utuh (xweight/weightx bukan weight). Duplikat:
+      // yang pertama menang.
+      const parsed = new Map<string, string>();
+      const raw = attrs ?? '';
+      let i = 0;
+      while (i < raw.length) {
+        while (i < raw.length && /[\s/]/.test(raw[i]!)) i++;
+        const nameMatch = /^[A-Za-z][A-Za-z0-9-]*/.exec(raw.slice(i));
+        if (!nameMatch) { i++; continue; }
+        const name = nameMatch[0].toLowerCase();
+        i += nameMatch[0].length;
+        while (i < raw.length && /\s/.test(raw[i]!)) i++;
+        if (raw[i] !== '=') continue;
+        i++;
+        while (i < raw.length && /\s/.test(raw[i]!)) i++;
+        let value: string;
+        const quote = raw[i];
+        if (quote === '"' || quote === "'") {
+          const end = raw.indexOf(quote, i + 1);
+          value = end === -1 ? raw.slice(i + 1) : raw.slice(i + 1, end);
+          i = end === -1 ? raw.length : end + 1;
+        } else {
+          const valueMatch = /^[^\s/>]+/.exec(raw.slice(i));
+          value = valueMatch?.[0] ?? '';
+          i += value.length;
+        }
+        if (!parsed.has(name)) parsed.set(name, value);
+      }
+      const attr = (name: string) => parsed.get(name);
       const color = attr('color');
       if (color && /^#[0-9a-fA-F]{3,8}$/.test(color)) {
         next.color = color;
@@ -436,14 +468,17 @@ export function parseRichText(input: string): RichTextSpan[] {
         next.size = Number(size);
       }
       const weightRaw = attr('weight');
-      const weightNames: Record<string, number> = {
-        thin: 100, extralight: 200, light: 300, regular: 400,
-        medium: 500, semibold: 600, bold: 700, extrabold: 800,
-        heavy: 900,
-      };
+      // Map, bukan object literal: weight="constructor" /
+      // "toString" tidak boleh resolve ke properti warisan
+      // Object.prototype (bold warisan harus selamat).
+      const weightNames = new Map<string, number>([
+        ['thin', 100], ['extralight', 200], ['light', 300],
+        ['regular', 400], ['medium', 500], ['semibold', 600],
+        ['bold', 700], ['extrabold', 800], ['heavy', 900],
+      ]);
       const weight = weightRaw === undefined
         ? undefined
-        : weightNames[weightRaw.toLowerCase()]
+        : weightNames.get(weightRaw.toLowerCase())
           ?? (/^[1-9]00$/.test(weightRaw)
             ? Number(weightRaw) : undefined);
       if (weight !== undefined) {
@@ -456,6 +491,13 @@ export function parseRichText(input: string): RichTextSpan[] {
         next.transparency = Math.min(
           1, Math.max(0, Number(transparency)),
         );
+      }
+      // Slice30: <font face> nama enum Roblox (token alfanumerik
+      // saja) -> stack lokal fontFamilyCss saat render; nilai
+      // lain diabaikan, face warisan tidak ditimpa nilai invalid.
+      const face = attr('face');
+      if (face && /^[A-Za-z][A-Za-z0-9]*$/.test(face)) {
+        next.face = face;
       }
     }
     stack.push(next);
@@ -2836,9 +2878,13 @@ export class DomHud {
             const spanEl = document.createElement('span');
             spanEl.textContent = span.text;
             Object.assign(spanEl.style, {
+              // Prioritas bobot: weight eksplisit/warisan >
+              // <b> > bobot tersirat nama face (GothamBold).
               fontWeight: span.weight !== undefined
                 ? String(span.weight)
-                : span.bold ? '700' : '',
+                : span.bold ? '700'
+                  : span.face ? fontWeightCss(span.face) : '',
+              fontFamily: span.face ? fontFamilyCss(span.face) : '',
               fontStyle: span.italic ? 'italic' : '',
               fontVariantCaps: span.smallCaps ? 'small-caps' : '',
               textDecoration: [
