@@ -627,6 +627,48 @@ export interface PageLayoutResult {
  *  Padding (bounding), silang = ukuran container,
  *  tanpa halaman 0x0. Animated/TweenTime disimpan
  *  Luau saja, transisi seketika di snapshot. */
+/** Frame.Style preset (slice52, docs FrameStyle): padding
+ * ChatBlue/Green/Red 15px, RobloxSquare/Round 5px,
+ * DropShadow 8px, Custom 0; cermin Luau
+ * guiLayout.frameStylePadding. Warna preset aproksimasi
+ * visual (tekstur legacy Studio tidak direproduksi):
+ * Chat dialog tone, Roblox abu gelap translusen,
+ * DropShadow abu translusen blur bawah. */
+export interface FrameStylePreset {
+  padding: number;
+  background: string;
+  radius: number;
+  shadow: string;
+}
+export function frameStylePreset(
+  node: GuiNode,
+): FrameStylePreset | null {
+  if (node.className !== 'Frame') return null;
+  switch (enumName(node.props.Style, 'Custom')) {
+    case 'ChatBlue':
+      return { padding: 15, radius: 8, shadow: '',
+        background: 'rgba(13,105,172,0.85)' };
+    case 'ChatGreen':
+      return { padding: 15, radius: 8, shadow: '',
+        background: 'rgba(75,151,75,0.85)' };
+    case 'ChatRed':
+      return { padding: 15, radius: 8, shadow: '',
+        background: 'rgba(196,40,28,0.85)' };
+    case 'RobloxSquare':
+      return { padding: 5, radius: 0, shadow: '',
+        background: 'rgba(27,42,53,0.7)' };
+    case 'RobloxRound':
+      return { padding: 5, radius: 8, shadow: '',
+        background: 'rgba(27,42,53,0.7)' };
+    case 'DropShadow':
+      return { padding: 8, radius: 4,
+        shadow: '0 6px 12px rgba(0,0,0,0.45)',
+        background: 'rgba(120,120,120,0.55)' };
+    default:
+      return null;
+  }
+}
+
 export function pageLayout(
   container: GuiNode, layout: GuiNode,
   innerW: number, innerH: number,
@@ -3262,12 +3304,20 @@ export class DomHud {
   ): { width: number; height: number } {
     const paddingNode = node.children.find(
       (c) => c.className === 'UIPadding');
+    const stylePad = frameStylePreset(node)?.padding ?? 0;
     const pad = paddingNode ? {
-      left: this.udimPx(paddingNode.props.PaddingLeft, parentWidth),
-      right: this.udimPx(paddingNode.props.PaddingRight, parentWidth),
-      top: this.udimPx(paddingNode.props.PaddingTop, parentHeight),
-      bottom: this.udimPx(paddingNode.props.PaddingBottom, parentHeight),
-    } : { left: 0, right: 0, top: 0, bottom: 0 };
+      left: this.udimPx(paddingNode.props.PaddingLeft, parentWidth)
+        + stylePad,
+      right: this.udimPx(paddingNode.props.PaddingRight, parentWidth)
+        + stylePad,
+      top: this.udimPx(paddingNode.props.PaddingTop, parentHeight)
+        + stylePad,
+      bottom: this.udimPx(paddingNode.props.PaddingBottom, parentHeight)
+        + stylePad,
+    } : {
+      left: stylePad, right: stylePad,
+      top: stylePad, bottom: stylePad,
+    };
     const hasFlow = node.children.some(
       (c) => c.className === 'UIListLayout' ||
         c.className === 'UIGridLayout' ||
@@ -3617,7 +3667,13 @@ export class DomHud {
   /** Porsi border polos yang masuk ke dalam dimensi
    * authored (slice49 BorderMode): Outline 0, Middle
    * separuh, Inset penuh. UIStroke kotak menggantikan
-   * border polos dan tidak ikut BorderMode. */
+   * border polos dan tidak ikut BorderMode. Frame.Style
+   * preset menyembunyikan border polos (styleObject
+   * border 0, slice52), jadi inset dari border yang
+   * benar-benar dirender = 0 — border authored yang
+   * disembunyikan tidak boleh menggeser anak (Dot
+   * PR124 R1 P2; cermin Luau memakai padding preset
+   * saja). */
   private borderInset(node: GuiNode): number {
     if (!GUI_OBJECTS.has(node.className)) return 0;
     const stroke = node.children.find(
@@ -3627,6 +3683,7 @@ export class DomHud {
       !(enumName(stroke.props.ApplyStrokeMode, 'Border')
         === 'Contextual' && TEXT_CLASSES.has(node.className));
     if (strokeBox) return 0;
+    if (frameStylePreset(node)) return 0;
     const size = Math.max(0, num(node.props.BorderSizePixel, 1));
     const mode = enumName(node.props.BorderMode, 'Outline');
     return mode === 'Inset' ? size
@@ -3646,14 +3703,22 @@ export class DomHud {
     const modifiers = parent.children.filter((c) => MODIFIERS.has(c.className));
     for (const modifier of modifiers) this.ensure(modifier, seen).remove();
     const padding = modifiers.find((c) => c.className === 'UIPadding');
+    const stylePad = frameStylePreset(parent)?.padding ?? 0;
     const pad = padding
       ? {
-          top: this.udimPx(padding.props.PaddingTop, parentHeight),
-          bottom: this.udimPx(padding.props.PaddingBottom, parentHeight),
-          left: this.udimPx(padding.props.PaddingLeft, parentWidth),
-          right: this.udimPx(padding.props.PaddingRight, parentWidth),
+          top: this.udimPx(padding.props.PaddingTop, parentHeight)
+            + stylePad,
+          bottom: this.udimPx(padding.props.PaddingBottom, parentHeight)
+            + stylePad,
+          left: this.udimPx(padding.props.PaddingLeft, parentWidth)
+            + stylePad,
+          right: this.udimPx(padding.props.PaddingRight, parentWidth)
+            + stylePad,
         }
-      : { top: 0, bottom: 0, left: 0, right: 0 };
+      : {
+          top: stylePad, bottom: stylePad,
+          left: stylePad, right: stylePad,
+        };
     // ScrollingFrame (V9): anak di-layout terhadap CanvasSize
     // (scale terhadap frame + offset), bukan ukuran frame.
     // AutomaticCanvasSize: kanvas mengikuti extent konten.
@@ -4212,11 +4277,17 @@ export class DomHud {
     );
     const corner = node.children.find((c) => c.className === 'UICorner');
     const stroke = node.children.find((c) => c.className === 'UIStroke');
+    // Frame.Style preset (slice52): penampilan preset
+    // menggantikan BackgroundColor3/Border polos; UICorner
+    // authored tetap menang radius, UIStroke tetap digambar.
+    const preset = frameStylePreset(node);
+    el.dataset.frameStyle = node.className === 'Frame'
+      ? enumName(props.Style, 'Custom') : '';
     const radius = corner
       ? Math.max(0, this.udimPx(
           corner.props.CornerRadius, Math.min(box.width, box.height),
         ))
-      : 0;
+      : preset?.radius ?? 0;
     // UIStroke Enabled=false tidak digambar (V9: kartu benih
     // Kebun). ApplyStrokeMode Contextual pada teks = stroke
     // huruf, bukan kotak; Border = selalu kotak. Snapshot lama
@@ -4229,7 +4300,7 @@ export class DomHud {
       TEXT_CLASSES.has(node.className);
     const borderSize = strokeEnabled && !strokeOnText
       ? num(stroke.props.Thickness, 1)
-      : num(props.BorderSizePixel, 1);
+      : preset ? 0 : num(props.BorderSizePixel, 1);
     // BorderSizePixel mengikuti BackgroundTransparency (V9):
     // label transparan tidak punya kotak border gelap — ini
     // kotak-kotak stray di screenshot Mancing/Desa. UIStroke
@@ -4302,7 +4373,9 @@ export class DomHud {
       height: `${box.height + borderOutset * 2}px`,
       display: visible ? 'flex' : 'none',
       boxSizing: 'border-box',
-      backgroundColor: colorCss(props.BackgroundColor3, bgAlpha),
+      backgroundColor: preset?.background
+        ?? colorCss(props.BackgroundColor3, bgAlpha),
+      boxShadow: preset?.shadow ?? '',
       border: borderSize > 0 ? `${borderSize}px solid ${borderColor}` : 'none',
       borderRadius: `${radius}px`,
       zIndex: String(num(props.ZIndex, 1)),

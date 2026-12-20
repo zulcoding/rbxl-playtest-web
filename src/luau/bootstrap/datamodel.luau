@@ -3591,7 +3591,7 @@ local function setPropertyValue(record, key, value)
 			VerticalScrollBarInset = true,
 			HorizontalScrollBarInset = true,
 			MinSize = true, MaxSize = true,
-			AspectRatio = true, AspectType = true,
+			AspectRatio = true, AspectType = true, Style = true,
 			DominantAxis = true,
 			MinTextSize = true, MaxTextSize = true, Scale = true,
 			FlexMode = true, GrowRatio = true, ShrinkRatio = true,
@@ -4115,7 +4115,7 @@ local function setPropertyValue(record, key, value)
 			VerticalScrollBarInset = true,
 			HorizontalScrollBarInset = true,
 			MinSize = true, MaxSize = true,
-			AspectRatio = true, AspectType = true,
+			AspectRatio = true, AspectType = true, Style = true,
 			DominantAxis = true,
 			MinTextSize = true, MaxTextSize = true, Scale = true,
 			FlexMode = true, GrowRatio = true, ShrinkRatio = true,
@@ -5799,13 +5799,36 @@ function guiLayout.remeasureCross(sizes, objects, horizontal,
 		end
 	end
 end
+-- Frame.Style preset padding (slice52, docs FrameStyle):
+-- ChatBlue/Green/Red 15px, RobloxSquare/Round 5px,
+-- DropShadow 8px, Custom 0. Menambah UIPadding authored.
+function guiLayout.frameStylePadding(record)
+	if record.className ~= "Frame" then return 0 end
+	local style = guiLayout.enum(record, "Style", "Custom")
+	if style == "ChatBlue" or style == "ChatGreen"
+		or style == "ChatRed" then
+		return 15
+	elseif style == "RobloxSquare" or style == "RobloxRound" then
+		return 5
+	elseif style == "DropShadow" then
+		return 8
+	end
+	return 0
+end
 function guiLayout.paddingOf(record, parentW, parentH)
+	local stylePad = guiLayout.frameStylePadding(record)
 	local padding = guiLayout.childOfClass(record, "UIPadding")
-	if padding == nil then return 0, 0, 0, 0 end
-	return guiLayout.udimPx(padding, "PaddingLeft", parentW),
-		guiLayout.udimPx(padding, "PaddingRight", parentW),
-		guiLayout.udimPx(padding, "PaddingTop", parentH),
+	if padding == nil then
+		return stylePad, stylePad, stylePad, stylePad
+	end
+	return guiLayout.udimPx(padding, "PaddingLeft", parentW)
+			+ stylePad,
+		guiLayout.udimPx(padding, "PaddingRight", parentW)
+			+ stylePad,
+		guiLayout.udimPx(padding, "PaddingTop", parentH)
+			+ stylePad,
 		guiLayout.udimPx(padding, "PaddingBottom", parentH)
+			+ stylePad
 end
 function guiLayout.textLen(line)
 	local count = 0
@@ -6092,16 +6115,11 @@ end
 -- padding, cermin awal DomHud.layoutChildren.
 function guiLayout.parentContent(parent)
 	local parentW, parentH = guiAbsolute.authoredSize(parent)
-	local padding = guiLayout.childOfClass(parent, "UIPadding")
-	local pad = { top = 0, bottom = 0, left = 0, right = 0 }
-	if padding ~= nil then
-		pad.top = guiLayout.udimPx(padding, "PaddingTop", parentH)
-		pad.bottom =
-			guiLayout.udimPx(padding, "PaddingBottom", parentH)
-		pad.left = guiLayout.udimPx(padding, "PaddingLeft", parentW)
-		pad.right =
-			guiLayout.udimPx(padding, "PaddingRight", parentW)
-	end
+	local padL, padR, padT, padB =
+		guiLayout.paddingOf(parent, parentW, parentH)
+	local pad = {
+		top = padT, bottom = padB, left = padL, right = padR,
+	}
 	local canvasW, canvasH =
 		guiLayout.canvasSize(parent, parentW, parentH)
 	if parent.className == "ScrollingFrame" then
@@ -14812,6 +14830,7 @@ local GUI_SNAPSHOT_PROPS = {
 	ScrollBarThickness = true, ScrollingEnabled = true,
 	Size = true, SizeConstraint = true, SliceScale = true,
 	SortOrder = true, StartCorner = true, StudsOffset = true,
+	Style = true,
 	Text = true, TextColor3 = true, TextScaled = true, TextSize = true,
 	TextStrokeColor3 = true, TextStrokeTransparency = true,
 	TextTransparency = true, TextTruncate = true,

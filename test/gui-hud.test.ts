@@ -5123,3 +5123,129 @@ describe('slice51 AspectType ScaleWithParentSize DomHud', () => {
     expect(el(hud, 'scaled').style.height).toBe('200px');
   });
 });
+
+describe('slice52 Frame.Style preset DomHud', () => {
+  const screen = (kids: GuiNode[]): GuiSnapshot => ({
+    screen: [node('g', 'ScreenGui', 'G', { Enabled: true }, kids)],
+    world: [],
+  });
+  const styled = (
+    id: string, style: string, kids: GuiNode[] = [],
+    extra: GuiNode['props'] = {},
+  ) => node(id, 'Frame', id, {
+    Visible: true, BorderSizePixel: 3,
+    BackgroundColor3: color(1, 0, 0),
+    Position: udim2(0, 0, 0, 0), Size: udim2(0, 200, 0, 100),
+    Style: enumV(style), ...extra,
+  }, kids);
+  const kid = (id: string) => node(id, 'Frame', id, {
+    Visible: true, BorderSizePixel: 0,
+    Position: udim2(0, 0, 0, 0), Size: udim2(1, 0, 1, 0),
+  });
+
+  it('padding preset menggeser anak; Custom tanpa padding; '
+    + 'UIPadding menambah', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    hud.update(screen([
+      styled('chat', 'ChatBlue', [kid('chat-kid')]),
+      styled('square', 'RobloxSquare', [kid('square-kid')]),
+      styled('shadow', 'DropShadow', [kid('shadow-kid')]),
+      styled('custom', 'Custom', [kid('custom-kid')]),
+      styled('padded', 'RobloxRound', [
+        node('pad', 'UIPadding', 'Pad', {
+          PaddingLeft: udim(0, 10), PaddingRight: udim(0, 10),
+          PaddingTop: udim(0, 10), PaddingBottom: udim(0, 10),
+        }),
+        kid('padded-kid'),
+      ]),
+    ]), { width: 800, height: 600 });
+    // Chat 15px: anak full-size di inset 15, ukuran 170x70.
+    expect(el(hud, 'chat-kid').style.left).toBe('15px');
+    expect(el(hud, 'chat-kid').style.top).toBe('15px');
+    expect(el(hud, 'chat-kid').style.width).toBe('170px');
+    expect(el(hud, 'chat-kid').style.height).toBe('70px');
+    // RobloxSquare 5px, DropShadow 8px, Custom 0.
+    expect(el(hud, 'square-kid').style.left).toBe('5px');
+    expect(el(hud, 'square-kid').style.width).toBe('190px');
+    expect(el(hud, 'shadow-kid').style.left).toBe('8px');
+    expect(el(hud, 'shadow-kid').style.width).toBe('184px');
+    expect(el(hud, 'custom-kid').style.left).toBe('0px');
+    expect(el(hud, 'custom-kid').style.width).toBe('200px');
+    // UIPadding 10 + preset 5 = 15.
+    expect(el(hud, 'padded-kid').style.left).toBe('15px');
+    expect(el(hud, 'padded-kid').style.width).toBe('170px');
+  });
+
+  it('penampilan preset menggantikan bg/border authored; '
+    + 'transisi ke Custom memulihkan', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    hud.update(screen([styled('f', 'RobloxRound')]),
+      { width: 800, height: 600 });
+    expect(el(hud, 'f').dataset.frameStyle).toBe('RobloxRound');
+    expect(el(hud, 'f').style.backgroundColor)
+      .toBe('rgba(27,42,53,0.7)');
+    expect(el(hud, 'f').style.border).toBe('none');
+    expect(el(hud, 'f').style.borderRadius).toBe('8px');
+    // Border preset 0: kotak visual = authored, tanpa outset.
+    expect(el(hud, 'f').style.width).toBe('200px');
+    hud.update(screen([styled('f', 'DropShadow')]),
+      { width: 800, height: 600 });
+    expect(el(hud, 'f').style.boxShadow)
+      .toBe('0 6px 12px rgba(0,0,0,0.45)');
+    hud.update(screen([styled('f', 'Custom')]),
+      { width: 800, height: 600 });
+    expect(el(hud, 'f').dataset.frameStyle).toBe('Custom');
+    expect(el(hud, 'f').style.boxShadow).toBe('');
+    expect(el(hud, 'f').style.borderRadius).toBe('0px');
+    // Custom: border authored 3 Outline kembali (outset 3).
+    expect(el(hud, 'f').style.width).toBe('206px');
+  });
+
+  it('border authored tersembunyi preset tidak menggeser '
+    + 'anak (Inset/Middle); transisi Custom memulihkan '
+    + 'inset terender (Dot PR124 R1 P2)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    const inset = {
+      BorderSizePixel: 10, BorderMode: enumV('Inset'),
+    };
+    hud.update(screen([
+      styled('chat', 'ChatBlue', [kid('chat-kid')], inset),
+      styled('mid', 'ChatBlue', [kid('mid-kid')], {
+        BorderSizePixel: 10, BorderMode: enumV('Middle'),
+      }),
+      // Sibling: UIStroke kotak pada preset juga inset 0.
+      styled('stroke', 'ChatBlue', [
+        node('st', 'UIStroke', 'Stroke', {
+          Enabled: true, Thickness: 4,
+        }),
+        kid('stroke-kid'),
+      ], inset),
+    ]), { width: 800, height: 600 });
+    // Padding preset 15 saja; border 10 tidak dirender,
+    // jadi anak tidak dikompensasi -10/-5 (sebelum fix
+    // Inset memberi 5px, Middle 10px).
+    expect(el(hud, 'chat').style.border).toBe('none');
+    expect(el(hud, 'chat-kid').style.left).toBe('15px');
+    expect(el(hud, 'chat-kid').style.top).toBe('15px');
+    expect(el(hud, 'chat-kid').style.width).toBe('170px');
+    expect(el(hud, 'mid-kid').style.left).toBe('15px');
+    expect(el(hud, 'stroke-kid').style.left).toBe('15px');
+    // Transisi ke Custom: border Inset 10 kini dirender,
+    // padding preset hilang; anak authored 0 dikompensasi
+    // -10 relatif padding-box (visual tetap 0).
+    hud.update(screen([
+      styled('chat', 'Custom', [kid('chat-kid')], inset),
+    ]), { width: 800, height: 600 });
+    expect(el(hud, 'chat-kid').style.left).toBe('-10px');
+    expect(el(hud, 'chat-kid').style.top).toBe('-10px');
+    expect(el(hud, 'chat-kid').style.width).toBe('200px');
+    // Kembali ke preset: inset tersembunyi lagi.
+    hud.update(screen([
+      styled('chat', 'ChatBlue', [kid('chat-kid')], inset),
+    ]), { width: 800, height: 600 });
+    expect(el(hud, 'chat-kid').style.left).toBe('15px');
+  });
+});
