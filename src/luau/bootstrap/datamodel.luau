@@ -437,8 +437,8 @@ local ENUM_SUBSET = {
 		End = 3, Stretch = 4 },
 	LineJoinMode = { Round = 0, Bevel = 1, Miter = 2 },
 	UIFlexMode = { None = 0, Grow = 1, Shrink = 2, Fill = 3, Custom = 4 },
-	UIFlexAlignment = { None = 0, Fill = 1, SpaceBetween = 2,
-		SpaceAround = 3, SpaceEvenly = 4 },
+	UIFlexAlignment = { None = 0, Fill = 1, SpaceAround = 2,
+		SpaceBetween = 3, SpaceEvenly = 4 },
 	ResamplerMode = { Default = 0, Pixelated = 1 },
 	ProximityPromptExclusivity = { OnePerButton = 0, OneGlobally = 1, AlwaysShow = 2 },
 	ProximityPromptStyle = { Default = 0, Custom = 1 },
@@ -4907,18 +4907,15 @@ end
 -- MinSize sumbu utama (slice38; tanpa constraint 0)
 -- dengan redistribusi sisa overflow ke item lain.
 -- Counter kunjungan measure/remeasure (slice39, P3
--- test-only cermin DomHud flexStats): ceiling linear
+-- test-only cermin DomHud flexStats): ceiling
 -- deepGrow dibuktikan angka, bukan hanya selesai.
--- Attribute root = jalur baca/reset dari script tes
--- (env script terisolasi, global bootstrap tak terlihat).
-function guiLayout.bumpStat(record, name)
-	local root = record
-	while root ~= nil and root.parent ~= nil do
-		root = root.parent
-	end
-	if root == nil then return end
-	root.attributes = root.attributes or {}
-	root.attributes[name] = (root.attributes[name] or 0) + 1
+-- Privat harness (Dot PR106 R1 P2): tabel lokal
+-- bootstrap, TIDAK attribute Instance — layout biasa
+-- tidak mengubah state yang terlihat script. Host
+-- baca/reset via dispatch "flexStats" saja.
+guiAbsolute.flexStats = { measure = 0, remeasure = 0 }
+function guiLayout.bumpStat(name)
+	guiAbsolute.flexStats[name] += 1
 end
 -- Mode flex sumbu utama/silang UIListLayout (slice39).
 function guiLayout.mainFlex(list, horizontal)
@@ -4967,9 +4964,17 @@ end
 -- + remeasure pasca-flex tiap level nested Grow =
 -- kunjungan eksponensial; tunda = subtree diukur
 -- tepat sekali dari main final. Aspect dikecualikan.
-function guiLayout.flexDeferredCross(child, horizontal)
+function guiLayout.flexDeferredCross(child, horizontal,
+		mainFlexMode)
 	local flex = guiLayout.flexOf(child)
-	if flex == nil or flex.grow + flex.shrink <= 0 then
+	-- Effective mode: item tanpa UIFlexItem di bawah
+	-- HorizontalFlex/VerticalFlex=Fill grow implisit
+	-- (Dot PR106 R1 P2) — defer sama seperti Grow
+	-- eksplisit, di measure maupun placement.
+	local grow = flex ~= nil and flex.grow
+		or (mainFlexMode == "Fill" and 1 or 0)
+	local shrink = flex ~= nil and flex.shrink or 0
+	if grow + shrink <= 0 then
 		return false
 	end
 	if guiLayout.childOfClass(child,
@@ -5115,7 +5120,7 @@ function guiLayout.remeasureCross(sizes, objects, horizontal,
 		-- diukur: measure silang sekali ini sesudah flex).
 		if sizes[i].deferred or beforeMain == nil
 				or math.abs(main - beforeMain[i]) > 1e-9 then
-			guiLayout.bumpStat(child, "__rbxlFlexRemeasureVisits")
+			guiLayout.bumpStat("remeasure")
 			local w, h = guiLayout.applyModifiers(child,
 				sizes[i].w, sizes[i].h, innerW, innerH)
 			if horizontal then sizes[i].h = h
@@ -5197,7 +5202,8 @@ function guiLayout.contentSize(record, parentW, parentH)
 		local h = math.max(0, ys * innerH + yo)
 		local deferred = list ~= nil
 			and guiLayout.flexDeferredCross(child,
-				listHorizontal)
+				listHorizontal,
+				guiLayout.mainFlex(list, listHorizontal))
 		if deferred then
 			w, h = guiLayout.clampOnly(child, w, h)
 		else
@@ -5331,7 +5337,7 @@ function guiLayout.applyModifiers(record, width, height, parentW, parentH)
 	end
 	local auto = guiLayout.enum(record, "AutomaticSize", "None")
 	if auto ~= "None" then
-		guiLayout.bumpStat(record, "__rbxlFlexMeasureVisits")
+		guiLayout.bumpStat("measure")
 		-- Basis measure = ukuran authored record sendiri
 		-- sesudah clamp UISizeConstraint, sama seperti
 		-- limit penempatan parentContent (Dot PR104 R3
@@ -5473,7 +5479,8 @@ function guiLayout.box(record)
 			local authoredW = math.max(0, xs * contentW + xo)
 			local authoredH = math.max(0, ys * contentH + yo)
 			local deferred = guiLayout.flexDeferredCross(
-				child, horizontal)
+				child, horizontal,
+				guiLayout.mainFlex(list, horizontal))
 			local w, h
 			if deferred then
 				w, h = guiLayout.clampOnly(child,
@@ -16656,6 +16663,17 @@ return function(action, ...)
 		local typeName, connected = ...
 		return inputApi.setGamepadConnected(typeName,
 			connected == true)
+	elseif action == "getFlexStats" then
+		-- Harness-only: baca counter privat, arg 1 =
+		-- reset sesudah baca. Tidak terlihat script.
+		local reset = ...
+		local measure = guiAbsolute.flexStats.measure
+		local remeasure = guiAbsolute.flexStats.remeasure
+		if reset == 1 then
+			guiAbsolute.flexStats.measure = 0
+			guiAbsolute.flexStats.remeasure = 0
+		end
+		return string.format("%d,%d", measure, remeasure)
 	elseif action == "getPropertyText" then
 		local instanceId, property = ...
 		local record = recordsById[instanceId]

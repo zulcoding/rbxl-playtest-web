@@ -1284,6 +1284,17 @@ export class DataModelContext {
     return JSON.parse(String(json)) as GuiSnapshot;
   }
 
+  /** Counter kunjungan flex privat harness (Dot PR106
+   *  R1 P2): bukan attribute Instance, tidak terlihat
+   *  script. reset=true mengosongkan sesudah baca. */
+  async flexStats(reset = false): Promise<{
+    measure: number; remeasure: number;
+  }> {
+    const [csv] = await this.#dispatch('getFlexStats', reset ? 1 : 0);
+    const [measure, remeasure] = String(csv).split(',').map(Number);
+    return { measure: measure ?? 0, remeasure: remeasure ?? 0 };
+  }
+
   /** Atribut primitif Player konteks ini (proof HUD/prompt):
    *  snapshot read-only, nilai non-primitif dibuang di Luau. */
   async playerAttributes(): Promise<Record<string, string | number | boolean>> {

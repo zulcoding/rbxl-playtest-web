@@ -335,9 +335,15 @@ export function spaceDist(
  *  menentukan main). */
 export function flexDeferredCross(
   child: GuiNode, horizontal: boolean,
+  mainFlexMode = 'None',
 ): boolean {
   const flex = flexOf(child);
-  if (!flex || flex.grow + flex.shrink <= 0) return false;
+  // Effective mode (Dot PR106 R1 P2, cermin Luau):
+  // tanpa UIFlexItem di bawah Fill = grow implisit,
+  // defer sama seperti Grow eksplisit.
+  const grow = flex?.grow ?? (mainFlexMode === 'Fill' ? 1 : 0);
+  const shrink = flex?.shrink ?? 0;
+  if (grow + shrink <= 0) return false;
   if (child.children.some(
     (c) => c.className === 'UIAspectRatioConstraint')) return false;
   return enumName(child.props.AutomaticSize, 'None') ===
@@ -2377,7 +2383,8 @@ export class DomHud {
       let w = Math.max(0, size[0] * innerW + size[1]);
       let h = Math.max(0, size[2] * innerH + size[3]);
       const deferred = !!list &&
-        flexDeferredCross(child, listHorizontal);
+        flexDeferredCross(child, listHorizontal,
+          mainFlexOf(list, listHorizontal));
       if (deferred) {
         [w, h] = clampOnly(child, w, h);
       } else {
@@ -2667,7 +2674,8 @@ export class DomHud {
         const size = udim2(child.props.Size, [0, 100, 0, 100]);
         const authoredW = Math.max(0, size[0] * contentW + size[1]);
         const authoredH = Math.max(0, size[2] * contentH + size[3]);
-        if (flexDeferredCross(child, horizontal)) {
+        if (flexDeferredCross(child, horizontal,
+          mainFlexOf(list, horizontal))) {
           const [w, h] = clampOnly(child, authoredW, authoredH);
           return { w, h, deferred: true };
         }

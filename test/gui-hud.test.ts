@@ -1647,6 +1647,59 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     // kunjungan per level; eksponensial lama ribuan.
     expect(flexStats.measureVisits).toBeLessThanOrEqual(8 * 12 + 16);
     expect(flexStats.remeasureVisits).toBeLessThanOrEqual(8 * 12 + 16);
+    // Implicit Fill (Dot PR106 R1 P2): tanpa UIFlexItem,
+    // HorizontalFlex=Fill di tiap level — defer effective
+    // mode, bound + geometri sama deepGrow eksplisit.
+    const deepFillLevel = (depth: number): GuiNode =>
+      node(`f${depth}`, 'Frame', `F${depth}`, {
+        LayoutOrder: 1, Size: udim2(0, 50, 0, 20),
+        Visible: true, AutomaticSize: enumV('Y'),
+        BackgroundTransparency: 0, BorderSizePixel: 0,
+      }, [
+        node(`flist${depth}`, 'UIListLayout', 'List', {
+          FillDirection: enumV('Horizontal'),
+          SortOrder: enumV('LayoutOrder'), Wraps: true,
+          HorizontalFlex: enumV('Fill'),
+          Padding: { __t: 'UDim', v: [0, 0] },
+        }),
+        ...(depth < 12 ? [deepFillLevel(depth + 1)] : []),
+        node(`fleaf${depth}`, 'Frame', `Leaf${depth}`, {
+          LayoutOrder: 2, Size: udim2(0, 10, 0, 20),
+          Visible: true, BackgroundTransparency: 0,
+          BorderSizePixel: 0,
+        }, [node(`fflex${depth}`, 'UIFlexItem', 'Flex', {
+          FlexMode: enumV('None'), GrowRatio: 1,
+          ShrinkRatio: 1,
+        })]),
+      ]);
+    const deepFillSnap: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('fframe', 'Frame', 'FFrame', {
+          Size: udim2(0, 400, 0, 20), Visible: true,
+          AutomaticSize: enumV('Y'),
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('flist0', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'),
+            HorizontalFlex: enumV('Fill'),
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          deepFillLevel(1),
+        ]),
+      ])],
+      world: [],
+    };
+    flexStats.remeasureVisits = 0;
+    flexStats.measureVisits = 0;
+    hud.update(deepFillSnap, { width: 800, height: 600 });
+    expect(el(hud, 'f1').style.width).toBe('400px');
+    expect(el(hud, 'f1').style.height).toBe('20px');
+    expect(el(hud, 'f12').style.width).toBe('290px');
+    expect(el(hud, 'f12').style.height).toBe('20px');
+    expect(el(hud, 'fframe').style.height).toBe('20px');
+    expect(flexStats.measureVisits).toBeLessThanOrEqual(8 * 12 + 16);
+    expect(flexStats.remeasureVisits).toBeLessThanOrEqual(8 * 12 + 16);
     // UIFlexAlignment (slice39, cermin Luau):
     // SpaceBetween 300/50x3 -> x 0/125/250; Fill main
     // 50+100 -> 125/175; Fill cross -> tinggi 100.
