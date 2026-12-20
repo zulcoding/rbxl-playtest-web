@@ -1781,6 +1781,78 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(kids[2]!.style.webkitTextStroke).toBe('');
   });
 
+  it('RichText P3 PR98 stroke tr + italic face, komentar resmi (slice32)', () => {
+    // Italic tersirat ikut face efektif: nested face polos
+    // menimpa, sesudahnya pulih; <i> eksplisit terpisah dan
+    // tetap menang atas face polos.
+    expect(parseRichText(
+      '<font face="SourceSansItalic">a'
+      + '<font face="SourceSans">b</font>c</font>',
+    )).toEqual([
+      { text: 'a', face: 'SourceSansItalic', italic: true },
+      { text: 'b', face: 'SourceSans' },
+      { text: 'c', face: 'SourceSansItalic', italic: true },
+    ]);
+    expect(parseRichText(
+      '<i><font face="SourceSans">a</font></i>'
+      + '<font face="SourceSansItalic"><i>b</i>c</font>d',
+    )).toEqual([
+      { text: 'a', face: 'SourceSans', italic: true },
+      { text: 'b', face: 'SourceSansItalic', italic: true },
+      { text: 'c', face: 'SourceSansItalic', italic: true },
+      { text: 'd' },
+    ]);
+    // Komentar resmi <!-- --> (P2 Dot PR99): isi + tag di
+    // dalamnya tidak dirender/di-decode/digayakan, belum
+    // tertutup menyembunyikan sisa, gaya luar selamat.
+    // <comment> bukan tag resmi -> teks literal utuh.
+    expect(parseRichText(
+      'a<!-- hidden <b>x</b> &lt;y&gt; -->b',
+    )).toEqual([{ text: 'a' }, { text: 'b' }]);
+    expect(parseRichText('a<!-- hidden'))
+      .toEqual([{ text: 'a' }]);
+    expect(parseRichText('<b>a<!-- x -->b</b>c'))
+      .toEqual([
+        { text: 'a', bold: true },
+        { text: 'b', bold: true },
+        { text: 'c' },
+      ]);
+    // Tag sesudah komentar tetap bergaya; -- di dalam isi
+    // bukan penutup; penutup pertama yang mengakhiri.
+    expect(parseRichText('a<!-- x -- y --><b>b</b>'))
+      .toEqual([{ text: 'a' }, { text: 'b', bold: true }]);
+    // Escaped delimiter = literal terlihat, bukan komentar.
+    expect(parseRichText('&lt;!-- x --&gt;')
+      .map((sp) => sp.text).join('')).toBe('<!-- x -->');
+    const literal = parseRichText('<comment>bc</comment>');
+    expect(literal.map((sp) => sp.text).join(''))
+      .toBe('<comment>bc</comment>');
+    // Render: stroke tr saja -> webkitTextStroke default
+    // hitam/1px + paintOrder (satu kondisi); komentar hilang.
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    hud.update({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('lbl', 'TextLabel', 'Lbl', {
+          Size: udim2(0, 200, 0, 40), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+          Text: 'a<stroke tr="0.25">bc</stroke>'
+            + '<!-- hidden <b>x</b> -->d',
+          RichText: true, TextSize: 16,
+        }),
+      ])],
+      world: [],
+    }, { width: 800, height: 600 });
+    const kids = el(hud, 'lbl').children;
+    expect(kids.map((c) => c.textContent)).toEqual(['a', 'bc', 'd']);
+    expect(el(hud, 'lbl').dataset.plainText).toBe('abcd');
+    expect(kids[1]!.style.webkitTextStroke)
+      .toBe('1px rgba(0,0,0,0.75)');
+    expect(kids[1]!.style.paintOrder).toBe('stroke fill');
+    expect(kids[0]!.style.paintOrder).toBe('');
+    expect(kids[2]!.style.webkitTextStroke).toBe('');
+  });
+
   it('UIGradient Enabled=false dan tanpa gradient: backgroundImage bersih', () => {
     const container = installFakeDom();
     const hud = makeHud(container);
