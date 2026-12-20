@@ -368,18 +368,23 @@ export interface RichTextSpan {
   smallCaps?: boolean;
   color?: string;
   size?: number;
+  weight?: number;
+  transparency?: number;
 }
 
 /**
  * Parser RichText Roblox subset aman (V9): <b> <i> <u> <s>
- * <sc> <font color="#rrggbb" size="n"> <br/>. Tag lain dibuang,
- * teks selalu masuk DOM lewat textContent span — tidak pernah
+ * <sc> <font color size weight transparency> <br/>. Nama tag
+ * harus diakhiri delimiter legal (spasi, '/', '>') — tag
+ * near-prefix seperti <sc-note> bukan <sc> dan tidak bergaya.
+ * Teks selalu masuk DOM lewat textContent span — tidak pernah
  * innerHTML, jadi markup script game tidak bisa menyuntik HTML.
  */
 export function parseRichText(input: string): RichTextSpan[] {
   const spans: RichTextSpan[] = [];
   const stack: Array<Omit<RichTextSpan, 'text'>> = [{}];
-  const token = /<(\/?)(b|i|u|s|sc|font|br)\b([^>]*)>|([^<]+)|</gi;
+  const token =
+    /<(\/?)(sc|font|br|b|i|u|s)(?=[\s/>])([^>]*)>|([^<]+)|</gi;
   let match: RegExpExecArray | null;
   const decode = (text: string): string => text
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
@@ -408,16 +413,50 @@ export function parseRichText(input: string): RichTextSpan[] {
       continue;
     }
     const next = { ...stack[stack.length - 1] };
-    if (tag === 'b') next.bold = true;
+    if (tag === 'b') {
+      next.bold = true;
+      delete next.weight;
+    }
     if (tag === 'i') next.italic = true;
     if (tag === 'u') next.underline = true;
     if (tag === 's') next.strike = true;
     if (tag === 'sc') next.smallCaps = true;
     if (tag === 'font') {
-      const color = /color\s*=\s*"?(#[0-9a-fA-F]{3,8})/.exec(attrs ?? '');
-      if (color?.[1]) next.color = color[1];
-      const size = /size\s*=\s*"?(\d+(?:\.\d+)?)/.exec(attrs ?? '');
-      if (size) next.size = Number(size[1]);
+      // Nama atribut juga harus token utuh: xcolor/weightx
+      // bukan color/weight.
+      const attr = (name: string) => new RegExp(
+        `(?:^|\\s)${name}\\s*=\\s*"?([^"\\s>]+)`, 'i',
+      ).exec(attrs ?? '')?.[1];
+      const color = attr('color');
+      if (color && /^#[0-9a-fA-F]{3,8}$/.test(color)) {
+        next.color = color;
+      }
+      const size = attr('size');
+      if (size && /^\d+(?:\.\d+)?$/.test(size)) {
+        next.size = Number(size);
+      }
+      const weightRaw = attr('weight');
+      const weightNames: Record<string, number> = {
+        thin: 100, extralight: 200, light: 300, regular: 400,
+        medium: 500, semibold: 600, bold: 700, extrabold: 800,
+        heavy: 900,
+      };
+      const weight = weightRaw === undefined
+        ? undefined
+        : weightNames[weightRaw.toLowerCase()]
+          ?? (/^[1-9]00$/.test(weightRaw)
+            ? Number(weightRaw) : undefined);
+      if (weight !== undefined) {
+        next.weight = weight;
+        delete next.bold;
+      }
+      const transparency = attr('transparency');
+      if (transparency !== undefined
+        && /^-?\d+(?:\.\d+)?$/.test(transparency)) {
+        next.transparency = Math.min(
+          1, Math.max(0, Number(transparency)),
+        );
+      }
     }
     stack.push(next);
   }
@@ -2797,7 +2836,9 @@ export class DomHud {
             const spanEl = document.createElement('span');
             spanEl.textContent = span.text;
             Object.assign(spanEl.style, {
-              fontWeight: span.bold ? '700' : '',
+              fontWeight: span.weight !== undefined
+                ? String(span.weight)
+                : span.bold ? '700' : '',
               fontStyle: span.italic ? 'italic' : '',
               fontVariantCaps: span.smallCaps ? 'small-caps' : '',
               textDecoration: [
@@ -2806,6 +2847,8 @@ export class DomHud {
               ].filter(Boolean).join(' '),
               color: span.color ?? '',
               fontSize: span.size ? `${span.size}px` : '',
+              opacity: span.transparency !== undefined
+                ? String(1 - span.transparency) : '',
               whiteSpace: 'pre-wrap',
             });
             el.appendChild(spanEl);

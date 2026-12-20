@@ -7,6 +7,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- RichText token boundary + `<font weight/transparency>`
+  (slice29) + P3 Dot PR95: nama tag RichText kini wajib
+  diakhiri delimiter legal (spasi/`/`/`>`) — near-prefix
+  `<sc-note>`/`<b-note>`/`<font-x>` tidak lagi bergaya
+  (sebelumnya `\b` meloloskan `-`/`.`); atribut font juga
+  token utuh (`xweight`/`weightx` diabaikan). `<font>`
+  kini mendukung `weight` (nama Thin..Heavy atau angka
+  100-900 kelipatan 100) dan `transparency` (0-1 ->
+  opacity span); nesting paling dalam menang vs `<b>`.
+  Batasan: `<font face/family>`, `<stroke>`, `<comment>`
+  belum; closing tag pop stack tanpa cek nama.
+
 - RichText `<sc>` small caps (slice28) + P3 Dot PR94:
   tag `<sc>` kini dirender `font-variant-caps:
   small-caps` (sebelumnya dibuang parser; bukan `<s>`

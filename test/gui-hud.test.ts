@@ -16,6 +16,7 @@ import {
 } from '../src/luau/DataModel';
 import {
   DomHud,
+  parseRichText,
   placeholderHue,
   projectWorldPoint,
   resolveGuiBox,
@@ -1572,6 +1573,66 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(kids[1]!.style.fontVariantCaps).toBe('small-caps');
     expect(kids[1]!.style.fontWeight).toBe('700');
     expect(kids[0]!.style.fontWeight).toBe('');
+  });
+
+  it('RichText token boundary + font weight/transparency (slice29)', () => {
+    // P3 Dot PR95: near-prefix bukan tag legal — <sc-note>
+    // tidak boleh jadi small-caps; keluarga tag sama dipin.
+    for (const src of [
+      '<sc-note>bc</sc-note>', '<b-note>bc</b-note>',
+      '<s.note>bc</s.note>', '<font-x color="#ff0000">bc</font-x>',
+      '<br-x>bc',
+    ]) {
+      const spans = parseRichText(src);
+      expect(spans.every((s) => !s.smallCaps && !s.bold
+        && !s.strike && !s.color)).toBe(true);
+      expect(spans.map((s) => s.text).join('')).toBe(src);
+    }
+    // Delimiter legal tetap jalan: spasi, tab, '/', '>'.
+    expect(parseRichText('<sc >bc</sc>'))
+      .toEqual([{ text: 'bc', smallCaps: true }]);
+    expect(parseRichText('a<br/>b').map((s) => s.text))
+      .toEqual(['a', '\n', 'b']);
+    expect(parseRichText('<font\tcolor="#00ff00">bc</font>'))
+      .toEqual([{ text: 'bc', color: '#00ff00' }]);
+    // Slice29: weight nama/angka + transparency; atribut
+    // near-prefix (xweight/weightx) dan nilai invalid diabaikan.
+    expect(parseRichText(
+      '<font weight="SemiBold" transparency="0.25">bc</font>',
+    )).toEqual([{ text: 'bc', weight: 600, transparency: 0.25 }]);
+    expect(parseRichText('<font weight="300">bc</font>'))
+      .toEqual([{ text: 'bc', weight: 300 }]);
+    expect(parseRichText(
+      '<font xweight="900" weightx="900" transparency="x">bc</font>',
+    )).toEqual([{ text: 'bc' }]);
+    expect(parseRichText('<font weight="650">bc</font>'))
+      .toEqual([{ text: 'bc' }]);
+    // Urutan nesting: yang paling dalam menang untuk weight.
+    expect(parseRichText('<b><font weight="300">bc</font></b>'))
+      .toEqual([{ text: 'bc', weight: 300 }]);
+    expect(parseRichText('<font weight="300"><b>bc</b></font>'))
+      .toEqual([{ text: 'bc', bold: true }]);
+    // Render: weight + opacity span, tetangga bersih.
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    hud.update({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('lbl', 'TextLabel', 'Lbl', {
+          Size: udim2(0, 200, 0, 40), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+          Text: 'a<font weight="800" transparency="0.5">bc</font>d',
+          RichText: true, TextSize: 16,
+        }),
+      ])],
+      world: [],
+    }, { width: 800, height: 600 });
+    const kids = el(hud, 'lbl').children;
+    expect(kids.map((c) => c.textContent)).toEqual(['a', 'bc', 'd']);
+    expect(kids[1]!.style.fontWeight).toBe('800');
+    expect(kids[1]!.style.opacity).toBe('0.5');
+    expect(kids[0]!.style.fontWeight).toBe('');
+    expect(kids[0]!.style.opacity).toBe('');
+    expect(kids[2]!.style.opacity).toBe('');
   });
 
   it('UIGradient Enabled=false dan tanpa gradient: backgroundImage bersih', () => {
