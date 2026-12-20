@@ -5504,8 +5504,10 @@ end
 -- = sel. Lebar kolom = maks sel sekolom, tinggi
 -- baris = maks sel sebaris (UISizeConstraint Min
 -- menaikkan, Max membatasi sel sendiri top-left).
--- FillEmptySpaceColumns/Rows: kolom/baris diskala
--- proporsional mengisi ruang dalam sesudah Padding.
+-- FillEmptySpaceColumns/Rows: ruang dalam dibagi
+-- sama rata antar track, floor MinSize sel per
+-- track diselesaikan sebelum origin (Dot PR107 R1
+-- P2); Padding signed (P3).
 function guiLayout.tableLayout(container, table, innerW, innerH)
 	local columnMajor =
 		guiLayout.enum(table, "MajorAxis", "RowMajor")
@@ -5515,9 +5517,10 @@ function guiLayout.tableLayout(container, table, innerW, innerH)
 	local groups = guiLayout.sortedObjects(container, table)
 	local pxs, pxo, pys, pyo =
 		guiLayout.udim2(table, "Padding", 0, 0, 0, 0)
-	local gapX = math.max(0, pxs * innerW + pxo)
-	local gapY = math.max(0, pys * innerH + pyo)
+	local gapX = pxs * innerW + pxo
+	local gapY = pys * innerH + pyo
 	local cells, colW, rowH = {}, {}, {}
+	local colFloor, rowFloor = {}, {}
 	for g, group in groups do
 		cells[g] = guiLayout.sortedObjects(group, table)
 		for i, cell in cells[g] do
@@ -5530,22 +5533,51 @@ function guiLayout.tableLayout(container, table, innerW, innerH)
 			local row = columnMajor and i or g
 			colW[col] = math.max(colW[col] or 0, w)
 			rowH[row] = math.max(rowH[row] or 0, h)
+			local constraint = guiLayout.childOfClass(
+				cell, "UISizeConstraint")
+			local minX, minY = 0, 0
+			if constraint ~= nil then
+				minX, minY =
+					guiLayout.vec2(constraint, "MinSize")
+			end
+			colFloor[col] = math.max(colFloor[col] or 0, minX, 0)
+			rowFloor[row] = math.max(rowFloor[row] or 0, minY, 0)
 		end
 	end
-	local function fill(sizes, inner, gap, enabled)
+	-- Equal tracks + floor MinSize (cermin DomHud):
+	-- track di atas jatah dikunci di floor, sisa
+	-- dibagi ulang; floor total > ruang = overflow.
+	local function fill(sizes, floors, inner, gap, enabled)
 		if not enabled or #sizes == 0 then return end
-		local target = math.max(0,
+		local remaining = math.max(0,
 			inner - gap * math.max(0, #sizes - 1))
-		local total = 0
-		for _, v in sizes do total += v end
-		for i, v in sizes do
-			sizes[i] = total > 0 and v * target / total
-				or target / #sizes
+		local active = {}
+		for i in sizes do active[#active + 1] = i end
+		while #active > 0 do
+			local share = remaining / #active
+			local locked, rest = {}, {}
+			for _, i in active do
+				if (floors[i] or 0) > share then
+					locked[#locked + 1] = i
+				else
+					rest[#rest + 1] = i
+				end
+			end
+			if #locked == 0 then
+				for _, i in active do sizes[i] = share end
+				break
+			end
+			for _, i in locked do
+				sizes[i] = floors[i] or 0
+				remaining -= sizes[i]
+			end
+			if remaining < 0 then remaining = 0 end
+			active = rest
 		end
 	end
-	fill(colW, innerW, gapX,
+	fill(colW, colFloor, innerW, gapX,
 		getPropertyValue(table, "FillEmptySpaceColumns") == true)
-	fill(rowH, innerH, gapY,
+	fill(rowH, rowFloor, innerH, gapY,
 		getPropertyValue(table, "FillEmptySpaceRows") == true)
 	local totalW, totalH = 0, 0
 	for i, v in colW do

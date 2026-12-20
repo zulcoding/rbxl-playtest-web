@@ -1756,7 +1756,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'a2').style.left).toBe('125px');
     // UITableLayout (slice40, cermin Luau): colW 70/80,
     // rowH 30/25, Padding 10/5; FillEmptySpaceColumns
-    // skala kolom ke 290 -> 135.33/154.67.
+    // track sama rata 290 -> 145/145 (Dot PR107 R1 P2).
     const cell = (id: string, order: number, w: number, h: number) =>
       node(id, 'Frame', id, {
         LayoutOrder: order, Size: udim2(0, w, 0, h),
@@ -1798,10 +1798,88 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'trow2').style.top).toBe('35px');
     expect(el(hud, 'tc21').style.height).toBe('25px');
     hud.update(tableSnap(true), { width: 800, height: 600 });
-    expect(Number.parseFloat(el(hud, 'tc11').style.width ?? ''))
-      .toBeCloseTo(135.33, 1);
-    expect(Number.parseFloat(el(hud, 'tc12').style.width ?? ''))
-      .toBeCloseTo(154.67, 1);
+    expect(el(hud, 'tc11').style.width).toBe('145px');
+    expect(el(hud, 'tc12').style.width).toBe('145px');
+    expect(el(hud, 'tc12').style.left).toBe('155px');
+    // Floor MinSize sebelum origin + overflow +
+    // padding negatif signed (cermin Luau).
+    const constraint = (id: string, minX: number) =>
+      node(id, 'UISizeConstraint', id, {
+        MinSize: vec2(minX, 0), MaxSize: vec2(0, 0),
+      });
+    const floorSnap = (min2: number): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('fframe', 'Frame', 'FFrame', {
+          Size: udim2(0, 200, 0, 100), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('flayout', 'UITableLayout', 'Table', {
+            FillDirection: enumV('Vertical'),
+            SortOrder: enumV('LayoutOrder'),
+            MajorAxis: enumV('RowMajor'),
+            FillEmptySpaceColumns: true,
+            FillEmptySpaceRows: false,
+            Padding: udim2(0, 0, 0, 0),
+          }),
+          node('frow', 'Frame', 'Row', {
+            LayoutOrder: 1, Size: udim2(0, 10, 0, 10),
+            Visible: true, BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, [
+            node('fc1', 'Frame', 'C1', {
+              LayoutOrder: 1, Size: udim2(0, 50, 0, 20),
+              Visible: true, BackgroundTransparency: 0,
+              BorderSizePixel: 0,
+            }, [constraint('fcon1', 160)]),
+            node('fc2', 'Frame', 'C2', {
+              LayoutOrder: 2, Size: udim2(0, 50, 0, 20),
+              Visible: true, BackgroundTransparency: 0,
+              BorderSizePixel: 0,
+            }, min2 > 0 ? [constraint('fcon2', min2)] : []),
+          ]),
+        ]),
+      ])],
+      world: [],
+    });
+    hud.update(floorSnap(0), { width: 800, height: 600 });
+    expect(el(hud, 'fc1').style.width).toBe('160px');
+    expect(el(hud, 'fc2').style.width).toBe('40px');
+    expect(el(hud, 'fc2').style.left).toBe('160px');
+    hud.update(floorSnap(80), { width: 800, height: 600 });
+    expect(el(hud, 'fc1').style.width).toBe('160px');
+    expect(el(hud, 'fc2').style.width).toBe('80px');
+    expect(el(hud, 'fc2').style.left).toBe('160px');
+    const negSnap: GuiSnapshot = ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('nframe', 'Frame', 'NFrame', {
+          Size: udim2(0, 300, 0, 100), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('nlayout', 'UITableLayout', 'Table', {
+            FillDirection: enumV('Vertical'),
+            SortOrder: enumV('LayoutOrder'),
+            MajorAxis: enumV('RowMajor'),
+            FillEmptySpaceColumns: false,
+            FillEmptySpaceRows: false,
+            Padding: udim2(0, -10, 0, -5),
+          }),
+          node('nrow1', 'Frame', 'Row1', {
+            LayoutOrder: 1, Size: udim2(0, 10, 0, 10),
+            Visible: true, BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, [cell('nc1', 1, 50, 20), cell('nc2', 2, 50, 20)]),
+          node('nrow2', 'Frame', 'Row2', {
+            LayoutOrder: 2, Size: udim2(0, 10, 0, 10),
+            Visible: true, BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, [cell('nc3', 1, 50, 20)]),
+        ]),
+      ])],
+      world: [],
+    });
+    hud.update(negSnap, { width: 800, height: 600 });
+    expect(el(hud, 'nc2').style.left).toBe('40px');
+    expect(el(hud, 'nrow2').style.top).toBe('15px');
   });
 
   it('CanvasGroup GroupColor3 tint feColorMatrix + putih/prune bersih (slice25)', () => {

@@ -16,8 +16,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sel terlebar sekolom, tinggi baris = sel tertinggi
   sebaris, sel mengisi kotaknya (UISizeConstraint
   MinSize menaikkan kolom/baris, MaxSize membatasi sel
-  di kiri-atas). FillEmptySpace menskala kolom/baris
-  proporsional mengisi ruang dalam sesudah Padding.
+  di kiri-atas). FillEmptySpace membagi ruang dalam
+  sama rata antar track (Dot PR107 R1 P2: floor
+  MinSize sel per track dikunci sebelum origin, sisa
+  dibagi ulang, floor total melebihi ruang =
+  overflow); Padding signed, negatif dipertahankan
+  (P3).
   AbsoluteContentSize + notifikasi Absolute subtree
   tepat sekali saat properti layout berubah /
   attach/detach/Destroy. P3: fixture deepGrow24/

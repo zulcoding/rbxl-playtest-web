@@ -1193,8 +1193,9 @@ describe('T11 stub kosmetik + class baru', () => {
         tc12.AbsolutePosition.X, trow2.AbsolutePosition.Y,
         tc21.AbsoluteSize.Y, tlayout.AbsoluteContentSize.X,
         tlayout.AbsoluteContentSize.Y)
-      -- FillEmptySpaceColumns: kolom diskala proporsional
-      -- mengisi 290 (300 - gap 10): 70->135, 80->154.
+      -- FillEmptySpaceColumns: track sama rata mengisi
+      -- 290 (300 - gap 10) walau authored 70/80 -> 145/145
+      -- (Dot PR107 R1 P2 equal tracks).
       tlayout.FillEmptySpaceColumns = true
       record("tablefill", math.floor(tc11.AbsoluteSize.X),
         math.floor(tc12.AbsoluteSize.X), tNotify)
@@ -1216,6 +1217,46 @@ describe('T11 stub kosmetik + class baru', () => {
         cc12.AbsolutePosition.Y, cc12.AbsoluteSize.X,
         cc12.AbsoluteSize.Y, clayout.AbsoluteContentSize.X,
         clayout.AbsoluteContentSize.Y)
+      -- Fill + floor MinSize sebelum origin: frame 200,
+      -- jatah sama 100, kolom1 floor 160 dikunci,
+      -- kolom2 sisa 40, origin kolom2 x=160.
+      local fframe = listFrame(200, 100,
+        Enum.FillDirection.Vertical)
+      local flayout = Instance.new("UITableLayout", fframe)
+      flayout.SortOrder = Enum.SortOrder.LayoutOrder
+      flayout.FillEmptySpaceColumns = true
+      local frow = item(fframe, 1, 10, 10, nil)
+      local fc1 = item(frow, 1, 50, 20, nil)
+      local fcon = Instance.new("UISizeConstraint", fc1)
+      fcon.MinSize = Vector2.new(160, 0)
+      local fc2 = item(frow, 2, 50, 20, nil)
+      record("tablefloor", fc1.AbsoluteSize.X,
+        fc2.AbsoluteSize.X, fc2.AbsolutePosition.X,
+        flayout.AbsoluteContentSize.X)
+      -- Overflow: floor 160+80 > 200, track tetap floor,
+      -- origin kolom2 sesudah 160, content 240.
+      local fcon2 = Instance.new("UISizeConstraint", fc2)
+      fcon2.MinSize = Vector2.new(80, 0)
+      record("tableoverflow", fc1.AbsoluteSize.X,
+        fc2.AbsoluteSize.X, fc2.AbsolutePosition.X,
+        flayout.AbsoluteContentSize.X)
+      -- Padding negatif signed dipertahankan (P3):
+      -- sel 50/50 gap -10 -> x kedua 40; baris h20
+      -- gapY -5 -> baris2 y=15.
+      local nframe = listFrame(300, 100,
+        Enum.FillDirection.Vertical)
+      local nlayout = Instance.new("UITableLayout", nframe)
+      nlayout.SortOrder = Enum.SortOrder.LayoutOrder
+      nlayout.Padding = UDim2.new(0, -10, 0, -5)
+      local nrow1 = item(nframe, 1, 10, 10, nil)
+      local nc1 = item(nrow1, 1, 50, 20, nil)
+      local nc2 = item(nrow1, 2, 50, 20, nil)
+      local nrow2 = item(nframe, 2, 10, 10, nil)
+      local nc3 = item(nrow2, 1, 50, 20, nil)
+      record("tablenegpad", nc2.AbsolutePosition.X,
+        nrow2.AbsolutePosition.Y,
+        nlayout.AbsoluteContentSize.X,
+        nlayout.AbsoluteContentSize.Y)
       `,
       'uiflexitem',
     );
@@ -1245,8 +1286,11 @@ describe('T11 stub kosmetik + class baru', () => {
       ['fillalign', 125, 175, 100, 125, 300],
       ['tablemajor', 0, 1],
       ['table', 70, 30, 80, 35, 25, 160, 60],
-      ['tablefill', 135, 154, 1],
+      ['tablefill', 145, 145, 1],
       ['tablecol', 60, 40, 60, 20, 90, 60],
+      ['tablefloor', 160, 40, 160, 200],
+      ['tableoverflow', 160, 80, 160, 240],
+      ['tablenegpad', 40, 15, 90, 35],
     ]);
     // Bound traversal (P3 + Dot PR106 R1): counter
     // privat harness via dispatch, reset per run.

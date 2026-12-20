@@ -402,7 +402,9 @@ export interface TableLayoutResult {
 /** UITableLayout (slice40, cermin Luau tableLayout):
  *  sibling = baris/kolom, anak sibling = sel; lebar
  *  kolom/tinggi baris = maks sel, FillEmptySpace
- *  menskala proporsional mengisi ruang dalam. */
+ *  membagi ruang dalam sama rata antar track dengan
+ *  floor MinSize sel per track diselesaikan sebelum
+ *  origin (Dot PR107 R1 P2); Padding signed. */
 export function tableLayout(
   container: GuiNode, table: GuiNode,
   innerW: number, innerH: number,
@@ -414,10 +416,14 @@ export function tableLayout(
     (c) => GUI_OBJECTS.has(c.className) &&
       bool(c.props.Visible, true)), table);
   const pad = udim2(table.props.Padding, [0, 0, 0, 0]);
-  const gapX = Math.max(0, pad[0] * innerW + pad[1]);
-  const gapY = Math.max(0, pad[2] * innerH + pad[3]);
+  // Padding signed (Dot PR107 R1 P3): negatif
+  // dipertahankan, sel boleh overlap.
+  const gapX = pad[0] * innerW + pad[1];
+  const gapY = pad[2] * innerH + pad[3];
   const colW: number[] = [];
   const rowH: number[] = [];
+  const colFloor: number[] = [];
+  const rowFloor: number[] = [];
   const cells = groups.map((group, g) => {
     const groupCells = sortFlow(group.children.filter(
       (c) => GUI_OBJECTS.has(c.className) &&
@@ -431,24 +437,48 @@ export function tableLayout(
       const row = columnMajor ? i : g;
       colW[col] = Math.max(colW[col] ?? 0, w);
       rowH[row] = Math.max(rowH[row] ?? 0, h);
+      const constraint = cell.children.find(
+        (c) => c.className === 'UISizeConstraint');
+      const min = constraint
+        ? vec2(constraint.props.MinSize) : [0, 0];
+      colFloor[col] = Math.max(colFloor[col] ?? 0, min[0]!, 0);
+      rowFloor[row] = Math.max(rowFloor[row] ?? 0, min[1]!, 0);
     });
     return groupCells;
   });
+  // Equal tracks: bagi sama rata; track yang floor
+  // MinSize-nya di atas jatah dikunci di floor dan
+  // sisa dibagi ulang ke track bebas. Floor total
+  // melebihi ruang = overflow (origin tetap sesudah
+  // track ter-resolve, bukan jatah sama rata).
   const fill = (
-    sizes: number[], inner: number, gap: number, enabled: boolean,
+    sizes: number[], floors: number[],
+    inner: number, gap: number, enabled: boolean,
   ): void => {
     if (!enabled || sizes.length === 0) return;
-    const target = Math.max(0,
+    let remaining = Math.max(0,
       inner - gap * Math.max(0, sizes.length - 1));
-    const total = sizes.reduce((sum, v) => sum + v, 0);
-    sizes.forEach((v, i) => {
-      sizes[i] = total > 0 ? v * target / total
-        : target / sizes.length;
-    });
+    let active = sizes.map((_, i) => i);
+    while (active.length > 0) {
+      const share = remaining / active.length;
+      const locked = active.filter(
+        (i) => (floors[i] ?? 0) > share);
+      if (locked.length === 0) {
+        active.forEach((i) => { sizes[i] = share; });
+        break;
+      }
+      locked.forEach((i) => {
+        sizes[i] = floors[i] ?? 0;
+        remaining -= sizes[i]!;
+      });
+      const lockedSet = new Set(locked);
+      active = active.filter((i) => !lockedSet.has(i));
+      if (remaining < 0) remaining = 0;
+    }
   };
-  fill(colW, innerW, gapX,
+  fill(colW, colFloor, innerW, gapX,
     bool(table.props.FillEmptySpaceColumns, false));
-  fill(rowH, innerH, gapY,
+  fill(rowH, rowFloor, innerH, gapY,
     bool(table.props.FillEmptySpaceRows, false));
   const totalW = colW.reduce(
     (sum, v, i) => sum + v + (i > 0 ? gapX : 0), 0);
