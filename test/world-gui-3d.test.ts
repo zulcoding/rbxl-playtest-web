@@ -143,6 +143,32 @@ describe('World GUI 3D', () => {
       .not.toEqual(autoKey);
   });
 
+  it('MaxVisibleGraphemes memotong paint sign grapheme-utuh (slice48)', () => {
+    const node = sign();
+    const props = node.children[0]!.props;
+    // Tanpa batas / -1: teks utuh seperti sebelumnya.
+    expect(signPaint(node, 100, 50, noImages))
+      .toMatchObject([{ text: 'Papan nama' }]);
+    props.MaxVisibleGraphemes = -1;
+    expect(signPaint(node, 100, 50, noImages))
+      .toMatchObject([{ text: 'Papan nama' }]);
+    // Emoji ZWJ satu grapheme: batas 3 = a + keluarga + b.
+    props.Text = 'a\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}bc';
+    props.MaxVisibleGraphemes = 3;
+    expect(signPaint(node, 100, 50, noImages)).toMatchObject([{
+      text: 'a\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}b',
+    }]);
+    // RichText: markup bukan grapheme terlihat.
+    props.Text = '<b>halo</b> dunia';
+    props.RichText = true;
+    props.MaxVisibleGraphemes = 6;
+    expect(signPaint(node, 100, 50, noImages))
+      .toMatchObject([{ text: 'halo d' }]);
+    // 0: tidak ada teks, tidak ada paint teks.
+    props.MaxVisibleGraphemes = 0;
+    expect(signPaint(node, 100, 50, noImages)).toEqual([]);
+  });
+
   it('hanya menerima ImageLabel dengan aset lokal yang terdaftar', () => {
     const images = localImagePaths([
       { assetId: 'rbxassetid://1', placeholder: false, localPath: 'local/a.png' },

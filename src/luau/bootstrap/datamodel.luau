@@ -1518,6 +1518,10 @@ local PROPERTY_SCHEMA = {
 		TextDirection = P("Enum", TV("Enum", { enum = "TextDirection", name = "Auto" })),
 		RichText = P("boolean", false),
 		LineHeight = P("number", 1),
+		-- slice48: -1 = semua grapheme terlihat (typewriter);
+		-- DomHud slice27 sudah memotong, skema/snapshot yang
+		-- belum ada sehingga nilai tidak pernah sampai HUD.
+		MaxVisibleGraphemes = P("number", -1),
 		TextTransparency = P("number", 0),
 		TextStrokeTransparency = P("number", 1),
 		TextStrokeColor3 = P("Color3", TV("Color3", { 0, 0, 0 })),
@@ -1540,6 +1544,10 @@ local PROPERTY_SCHEMA = {
 		TextDirection = P("Enum", TV("Enum", { enum = "TextDirection", name = "Auto" })),
 		RichText = P("boolean", false),
 		LineHeight = P("number", 1),
+		-- slice48: -1 = semua grapheme terlihat (typewriter);
+		-- DomHud slice27 sudah memotong, skema/snapshot yang
+		-- belum ada sehingga nilai tidak pernah sampai HUD.
+		MaxVisibleGraphemes = P("number", -1),
 		TextTransparency = P("number", 0),
 		TextStrokeTransparency = P("number", 1),
 		TextStrokeColor3 = P("Color3", TV("Color3", { 0, 0, 0 })),
@@ -1563,6 +1571,10 @@ local PROPERTY_SCHEMA = {
 		TextDirection = P("Enum", TV("Enum", { enum = "TextDirection", name = "Auto" })),
 		RichText = P("boolean", false),
 		LineHeight = P("number", 1),
+		-- slice48: -1 = semua grapheme terlihat (typewriter);
+		-- DomHud slice27 sudah memotong, skema/snapshot yang
+		-- belum ada sehingga nilai tidak pernah sampai HUD.
+		MaxVisibleGraphemes = P("number", -1),
 		TextTransparency = P("number", 0),
 		TextStrokeTransparency = P("number", 1),
 		TextStrokeColor3 = P("Color3", TV("Color3", { 0, 0, 0 })),
@@ -14757,6 +14769,7 @@ local GUI_SNAPSHOT_PROPS = {
 	HorizontalAlignment = true, IgnoreGuiInset = true,
 	Image = true, ImageColor3 = true, ImageTransparency = true,
 	LayoutOrder = true, LineHeight = true, MaxDistance = true,
+	MaxVisibleGraphemes = true,
 	MaxSize = true, MaxTextSize = true, MinSize = true,
 	MinTextSize = true, Offset = true,
 	Padding = true, PaddingBottom = true, PaddingLeft = true, PixelsPerStud = true,

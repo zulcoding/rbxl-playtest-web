@@ -53,6 +53,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- MaxVisibleGraphemes wiring end-to-end (slice48):
+  DomHud slice27 sudah memotong tampilan, tetapi
+  properti tidak ada di skema Luau, whitelist snapshot
+  GUI, exporter, maupun default save-back — nilai
+  authored/script tidak pernah sampai HUD (script
+  membaca nil, bundle-authored tidak dikirim snapshot).
+  Kini TextLabel/TextButton/TextBox default -1, set +
+  sinyal + replikasi + snapshot, exporter emit
+  non-default (default -1 di-omit, skema mengisi),
+  save-back mengenal default -1, dan paint sign
+  Billboard/Surface ikut memotong grapheme-utuh
+  (RichText dihitung dari teks terlihat). Batasan:
+  nilai pecahan di-floor saat render (skema number,
+  pola CursorPosition), TextBounds estimasi tidak
+  berubah, paritas Studio belum terbukti.
 - RichText `<uppercase>`/`<uc>`, `<smallcaps>`,
   `<mark color transparency>` (slice47): tag resmi
   Roblox yang sebelumnya tampil literal kini dirender —

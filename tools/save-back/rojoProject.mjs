@@ -650,7 +650,7 @@ const TEXT_DEFAULTS = {
       weight: 'Regular', style: 'Normal',
     },
   },
-  LineHeight: 1,
+  LineHeight: 1, MaxVisibleGraphemes: -1,
   TextStrokeTransparency: 1, TextStrokeColor3: dColor(0, 0, 0),
 };
 const LAYER_GUI_DEFAULTS = {

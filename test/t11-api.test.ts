@@ -1892,6 +1892,93 @@ describe('slice43 TextTruncate', () => {
   });
 });
 
+describe('slice48 MaxVisibleGraphemes wiring', () => {
+  it('default -1, set + sinyal + tolak tipe salah + snapshot', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local gui = Instance.new("ScreenGui", game:GetService("Players").LocalPlayer.PlayerGui)
+      local label = Instance.new("TextLabel", gui)
+      label.Name = "MvgLabel"
+      local button = Instance.new("TextButton", gui)
+      local box = Instance.new("TextBox", gui)
+      record("defaults", label.MaxVisibleGraphemes,
+        button.MaxVisibleGraphemes, box.MaxVisibleGraphemes)
+      label:GetPropertyChangedSignal("MaxVisibleGraphemes")
+        :Connect(function()
+          record("signal", label.MaxVisibleGraphemes)
+        end)
+      label.MaxVisibleGraphemes = 5
+      record("set", label.MaxVisibleGraphemes)
+      local ok = pcall(function()
+        label.MaxVisibleGraphemes = "5"
+      end)
+      record("wrong-type", ok, label.MaxVisibleGraphemes)
+      label.MaxVisibleGraphemes = -1
+      record("reset", label.MaxVisibleGraphemes)
+      label.MaxVisibleGraphemes = 0
+      `,
+      'maxvisiblegraphemes',
+    );
+    expect(records).toEqual([
+      ['defaults', -1, -1, -1],
+      ['signal', 5],
+      ['set', 5],
+      ['wrong-type', false, 5],
+      ['signal', -1],
+      ['reset', -1],
+      ['signal', 0],
+    ]);
+    // Snapshot GUI membawa nilai (DomHud slice27 memotong).
+    const snap = await ctx.guiSnapshot();
+    const label = findNode(snap.screen, 'MvgLabel');
+    expect(label?.props.MaxVisibleGraphemes).toBe(0);
+  });
+
+  it('replikasi MaxVisibleGraphemes server -> client', async () => {
+    const records: unknown[][] = [];
+    const contexts = await PlaytestContexts.create(bundle([...root]), {
+      hostFunctions: {
+        record: (...args: unknown[]) => records.push(args),
+      },
+    });
+    cleanups.push(() => contexts.destroy());
+    await contexts.server.run(
+      `
+      local label = Instance.new("TextLabel")
+      label.Name = "MvgRepl"
+      label.Text = "halo dunia"
+      label.MaxVisibleGraphemes = 4
+      label.Parent = game:GetService("ReplicatedStorage")
+      `,
+      'mvg-server',
+    );
+    await contexts.syncReplication();
+    await contexts.client.run(
+      `
+      local label = game:GetService("ReplicatedStorage").MvgRepl
+      record("client", label.MaxVisibleGraphemes)
+      label.Changed:Connect(function(key)
+        record("changed", key, label.MaxVisibleGraphemes)
+      end)
+      `,
+      'mvg-client',
+    );
+    await contexts.server.run(
+      `
+      local label = game:GetService("ReplicatedStorage").MvgRepl
+      label.MaxVisibleGraphemes = 7
+      `,
+      'mvg-server-2',
+    );
+    await contexts.syncReplication();
+    expect(records).toEqual([
+      ['client', 4],
+      ['changed', 'MaxVisibleGraphemes', 7],
+    ]);
+  });
+});
+
 describe('slice44 FontFace', () => {
   it('Font datatype + sync Font/FontFace + sinyal tepat sekali', async () => {
     const { ctx, records } = await makeContext('client');
