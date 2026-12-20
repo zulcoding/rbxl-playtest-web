@@ -3876,6 +3876,10 @@ destroyRecord = function(record, replicaRemoved)
 	if record.destroyed then
 		return
 	end
+	-- Tandai sedang hancur sebelum kaskade anak: Destroy
+	-- UIScale di dalam subtree yang ikut hancur tidak boleh
+	-- menotifikasi node yang sedang mati (Dot PR103 R3 P2).
+	record._destroying = true
 	-- Budget scan subtree revisi rute dibagi satu
 	-- kaskade Destroy (termasuk Destroy bersarang dari
 	-- callback): habis = relevan untuk semua entry,
@@ -3933,6 +3937,56 @@ destroyRecord = function(record, replicaRemoved)
 			end
 		end
 		fireSignal(parent, "ChildRemoved", record.proxy)
+		-- Destroy UIScale (Dot PR103 R3 P2): sama seperti
+		-- detach/scale-change, subtree parent yang MASIH HIDUP
+		-- wajib ternotifikasi tepat sekali (Absolute+turunan,
+		-- nilai sudah tanpa skala karena record terlepas).
+		-- Parent ikut hancur (_destroying/destroyed) = diam,
+		-- callback tidak jalan di subtree yang sedang mati.
+		if record.className == "UIScale"
+			and getPropertyValue(record, "Scale") ~= 1
+			and not parent._destroying
+			and not parent.destroyed
+			and isGuiClass(parent.className) then
+			local notified = {}
+			local function fireOnce(node, names)
+				if node._destroying or node.destroyed then
+					return
+				end
+				local seen = notified[node]
+				if seen == nil then
+					seen = {}
+					notified[node] = seen
+				end
+				for _, name in names do
+					if not seen[name] then
+						seen[name] = true
+						local signal = node.propSignals[name]
+						if signal ~= nil then signal:Fire() end
+					end
+				end
+			end
+			local scaleNames = {
+				"AbsoluteSize", "AbsolutePosition",
+				"AbsoluteContentSize", "AbsoluteCanvasSize",
+				"AbsoluteWindowSize", "TextBounds", "TextFits",
+			}
+			fireOnce(parent, scaleNames)
+			for _, descendant in descendantsOf(parent) do
+				fireOnce(descendant, scaleNames)
+			end
+			local computedNames = {
+				"AbsoluteContentSize", "AbsoluteCanvasSize",
+				"AbsoluteWindowSize", "TextBounds", "TextFits",
+			}
+			local cursor = parent.parent
+			local guard = 0
+			while cursor ~= nil and guard < 64 do
+				guard += 1
+				fireOnce(cursor, computedNames)
+				cursor = cursor.parent
+			end
+		end
 	end
 	-- ObjectValue yang menunjuk ke sini menjadi nil + Changed(nil).
 	-- Ref generik lain (Part0 dll) tetap menunjuk record destroyed.

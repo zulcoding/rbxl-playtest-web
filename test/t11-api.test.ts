@@ -790,6 +790,28 @@ describe('T11 stub kosmetik + class baru', () => {
       record("attachDerived", n.labelBounds, n.deepBounds,
         n.content, n.canvas, n.window, n.labelBBounds,
         label.TextBounds.X)
+      -- Destroy UIScale (Dot R3 P2): parent+child hidup
+      -- ternotifikasi tepat sekali, nilai tanpa skala.
+      scale:Destroy()
+      record("destroyScale", n.aSize, n.labelSize,
+        n.labelBounds, n.deepBounds, n.content, n.canvas,
+        n.window, frameA.AbsoluteSize.X, label.AbsoluteSize.X,
+        label.TextBounds.X)
+      -- Subtree ikut hancur: callback tidak jalan sama sekali.
+      local frameC = Instance.new("Frame", gui)
+      frameC.Size = UDim2.new(0, 100, 0, 50)
+      local labelC = Instance.new("TextLabel", frameC)
+      labelC.Size = UDim2.new(0, 50, 0, 20)
+      labelC.Text = "abcd"
+      labelC.TextSize = 10
+      local scaleC = Instance.new("UIScale", frameC)
+      scaleC.Scale = 2
+      watch(frameC, "AbsoluteSize", "cSize")
+      watch(labelC, "AbsoluteSize", "labelCSize")
+      watch(labelC, "TextBounds", "labelCBounds")
+      frameC:Destroy()
+      record("destroySubtree", n.cSize, n.labelCSize,
+        n.labelCBounds)
       `,
       'uiscale-notify',
     );
@@ -801,6 +823,8 @@ describe('T11 stub kosmetik + class baru', () => {
       ['detachDerived', 2, 2, 2, 2, 24],
       ['attach', 2, 2, 2, 600, 150, 80],
       ['attachDerived', 3, 3, 3, 3, 3, 2, 72],
+      ['destroyScale', 3, 3, 4, 4, 4, 4, 4, 200, 50, 24],
+      ['destroySubtree', 0, 0, 0],
     ]);
     expect(ctx.telemetry()).toEqual([]);
   });
