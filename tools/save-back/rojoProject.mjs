@@ -640,6 +640,7 @@ const TEXT_DEFAULTS = {
   TextColor3: DARK, TextSize: 8, TextScaled: false,
   TextWrapped: false, TextXAlignment: dEnum('TextXAlignment', 'Center'),
   TextYAlignment: dEnum('TextYAlignment', 'Center'),
+  TextDirection: dEnum('TextDirection', 'Auto'),
   TextTransparency: 0, RichText: false,
   Font: dEnum('Font', 'Legacy'),
   FontFace: {

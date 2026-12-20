@@ -3261,6 +3261,55 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'img').dataset.placeholder).toBe('');
   });
 
+  it('TextDirection direction/unicode-bidi + align fisik (slice45)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const snap = (
+      direction: string | undefined, align = 'Left',
+    ): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('lbl', 'TextLabel', 'Lbl', {
+          Size: udim2(0, 200, 0, 40), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+          Text: 'halo', TextSize: 16,
+          TextXAlignment: enumV(align),
+          ...(direction ? { TextDirection: enumV(direction) } : {}),
+        }),
+      ])],
+      world: [],
+    });
+    // Tanpa prop (snapshot lama) = Auto: plaintext, tanpa
+    // direction paksa, Left tetap flex-start.
+    hud.update(snap(undefined), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').dataset.textDirection).toBe('Auto');
+    expect(el(hud, 'lbl').style.direction).toBe('');
+    expect(el(hud, 'lbl').style.unicodeBidi).toBe('plaintext');
+    expect(el(hud, 'lbl').style.justifyContent).toBe('flex-start');
+    // RTL memaku direction; flex terbalik dikompensasi
+    // supaya Left tetap fisik kiri (flex-end di sumbu rtl).
+    hud.update(snap('RightToLeft'), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').dataset.textDirection).toBe('RightToLeft');
+    expect(el(hud, 'lbl').style.direction).toBe('rtl');
+    expect(el(hud, 'lbl').style.unicodeBidi).toBe('');
+    expect(el(hud, 'lbl').style.justifyContent).toBe('flex-end');
+    expect(el(hud, 'lbl').style.textAlign).toBe('left');
+    hud.update(snap('RightToLeft', 'Right'),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').style.justifyContent).toBe('flex-start');
+    expect(el(hud, 'lbl').style.textAlign).toBe('right');
+    hud.update(snap('RightToLeft', 'Center'),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').style.justifyContent).toBe('center');
+    // LTR eksplisit + reset bersih dari rtl sebelumnya.
+    hud.update(snap('LeftToRight', 'Right'),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').style.direction).toBe('ltr');
+    expect(el(hud, 'lbl').style.justifyContent).toBe('flex-end');
+    hud.update(snap('Auto'), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').style.direction).toBe('');
+    expect(el(hud, 'lbl').style.unicodeBidi).toBe('plaintext');
+  });
+
   it('MaxVisibleGraphemes typewriter plain+rich+emoji (slice27)', () => {
     const container = installFakeDom();
     const hud = makeHud(container);

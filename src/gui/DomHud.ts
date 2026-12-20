@@ -3904,6 +3904,16 @@ export class DomHud {
       }
       const xAlign = enumName(props.TextXAlignment, 'Center');
       const yAlign = enumName(props.TextYAlignment, 'Center');
+      // TextDirection (slice45): arah dasar paragraf.
+      // Auto = unicode-bidi plaintext (karakter kuat
+      // pertama menentukan, seperti bidi Roblox);
+      // LeftToRight/RightToLeft memaku direction.
+      // direction rtl membalik sumbu utama flex, jadi
+      // justifyContent dikompensasi supaya TextXAlignment
+      // tetap fisik (Left = kiri) seperti Roblox.
+      const textDirection = enumName(props.TextDirection, 'Auto');
+      const rtl = textDirection === 'RightToLeft';
+      el.dataset.textDirection = textDirection;
       // Outline teks asli (V9): TextStrokeTransparency/Color3
       // atau UIStroke Contextual; -webkit-text-stroke + shadow.
       let strokeAlpha = 1 - THREE.MathUtils.clamp(
@@ -3939,11 +3949,14 @@ export class DomHud {
         fontSize: `${fontSize}px`,
         fontWeight: fontCss.fontWeight,
         fontStyle: fontCss.fontStyle,
-        justifyContent: xAlign === 'Left' ? 'flex-start'
-          : xAlign === 'Right' ? 'flex-end' : 'center',
+        justifyContent: xAlign === 'Center' ? 'center'
+          : (xAlign === 'Left') !== rtl ? 'flex-start' : 'flex-end',
         alignItems: yAlign === 'Top' ? 'flex-start'
           : yAlign === 'Bottom' ? 'flex-end' : 'center',
         textAlign: xAlign.toLowerCase(),
+        direction: rtl ? 'rtl'
+          : textDirection === 'LeftToRight' ? 'ltr' : '',
+        unicodeBidi: textDirection === 'Auto' ? 'plaintext' : '',
         whiteSpace: bool(props.TextWrapped, false) || richText
           ? 'pre-wrap' : 'pre',
         overflowWrap: bool(props.TextWrapped, false) ? 'anywhere' : 'normal',

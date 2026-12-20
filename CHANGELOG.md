@@ -27,6 +27,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- TextDirection (slice45) + pin P3 Dot PR112:
+  `Enum.TextDirection` (Auto=0/LeftToRight=1/
+  RightToLeft=2, default Auto) di TextLabel/TextButton/
+  TextBox; enum salah jenis ditolak sebelum mutasi
+  (pola ScreenInsets/Font), replikasi + snapshot GUI
+  membawa nilai. DomHud: Auto = `unicode-bidi:
+  plaintext` (karakter kuat pertama), LTR/RTL memaku
+  `direction`, justify flex dikompensasi supaya
+  TextXAlignment tetap fisik; worldGui canvas memakai
+  `ctx.direction` (Auto = inherit) dan ikut cache key
+  raster. Exporter Lune emit TextDirection, save-back
+  Rojo default Auto. P3: nested listener mengganti
+  pasangan Font lalu restore ke nilai outer persis
+  dipin urutan+counts persis lokal dua arah + receiver
+  (ekor outer tetap ditekan berbasis revisi; mutant
+  value-based terbukti gagal). Batasan: bidi shaping
+  diserahkan browser/canvas, TextBounds estimasi tidak
+  berubah, paritas Studio belum terbukti.
 - FontFace modern (slice44): datatype `Font`
   (`Font.new/fromEnum/fromName/fromId`, Family/Weight/Style/
   Bold, `Enum.FontWeight` 100-900 + `Enum.FontStyle`) dan

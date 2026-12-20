@@ -2519,3 +2519,105 @@ describe('slice44 FontFace', () => {
       ]);
     });
 });
+
+describe('slice45 TextDirection', () => {
+  it('default Auto tiga class teks, set + Changed + nilai enum', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      for _, className in {"TextLabel", "TextButton", "TextBox"} do
+        local obj = Instance.new(className)
+        record("default", className, obj.TextDirection.Name,
+          obj.TextDirection.Value)
+      end
+      local label = Instance.new("TextLabel")
+      local changed = {}
+      label.Changed:Connect(function(key)
+        table.insert(changed, key .. "=" .. label.TextDirection.Name)
+      end)
+      label.TextDirection = Enum.TextDirection.RightToLeft
+      label.TextDirection = Enum.TextDirection.LeftToRight
+      label.TextDirection = Enum.TextDirection.Auto
+      record("changed", table.concat(changed, ";"),
+        Enum.TextDirection.Auto.Value,
+        Enum.TextDirection.LeftToRight.Value,
+        Enum.TextDirection.RightToLeft.Value)
+      -- Enum lain ditolak, nilai tidak berubah.
+      local ok = pcall(function()
+        label.TextDirection = Enum.TextXAlignment.Left
+      end)
+      record("wrong-enum", ok, label.TextDirection.Name)
+      `,
+      'textdirection-basic',
+    );
+    expect(records).toEqual([
+      ['default', 'TextLabel', 'Auto', 0],
+      ['default', 'TextButton', 'Auto', 0],
+      ['default', 'TextBox', 'Auto', 0],
+      ['changed',
+        'TextDirection=RightToLeft;TextDirection=LeftToRight;'
+        + 'TextDirection=Auto', 0, 1, 2],
+      ['wrong-enum', false, 'Auto'],
+    ]);
+  });
+
+  it('replikasi TextDirection server -> client + snapshot GUI', async () => {
+    const records: unknown[][] = [];
+    const contexts = await PlaytestContexts.create(bundle([...root]), {
+      hostFunctions: {
+        record: (...args: unknown[]) => records.push(args),
+      },
+    });
+    cleanups.push(() => contexts.destroy());
+    await contexts.server.run(
+      `
+      local label = Instance.new("TextLabel")
+      label.Name = "DirLabel"
+      label.Text = "halo"
+      label.TextDirection = Enum.TextDirection.RightToLeft
+      label.Parent = game:GetService("ReplicatedStorage")
+      `,
+      'textdirection-server',
+    );
+    await contexts.syncReplication();
+    await contexts.client.run(
+      `
+      local label = game:GetService("ReplicatedStorage").DirLabel
+      record("client", label.TextDirection.Name)
+      label.Changed:Connect(function(key)
+        record("changed", key, label.TextDirection.Name)
+      end)
+      `,
+      'textdirection-client',
+    );
+    await contexts.server.run(
+      `
+      local label = game:GetService("ReplicatedStorage").DirLabel
+      label.TextDirection = Enum.TextDirection.LeftToRight
+      `,
+      'textdirection-server-2',
+    );
+    await contexts.syncReplication();
+    expect(records).toEqual([
+      ['client', 'RightToLeft'],
+      ['changed', 'TextDirection', 'LeftToRight'],
+    ]);
+    // Snapshot GUI client membawa TextDirection (DomHud).
+    await contexts.client.run(
+      `
+      local player = game:GetService("Players").LocalPlayer
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "DirGui"
+      gui.Parent = player.PlayerGui
+      local label = Instance.new("TextLabel")
+      label.Name = "DirHudLabel"
+      label.TextDirection = Enum.TextDirection.RightToLeft
+      label.Parent = gui
+      `,
+      'textdirection-client-snapshot',
+    );
+    const snapshot = await contexts.client.guiSnapshot();
+    const node = findNode(snapshot.screen, 'DirHudLabel');
+    expect(node?.props.TextDirection).toEqual({ __enum: 'RightToLeft' });
+  });
+});

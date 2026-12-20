@@ -128,6 +128,21 @@ describe('World GUI 3D', () => {
     expect(gui.stats()).toEqual({ visible: 0, total: 0, textures: 0, degraded: 0 });
   });
 
+  it('TextDirection ikut paint + cache key sign (slice45)', () => {
+    const node = sign();
+    // Snapshot lama tanpa prop = Auto.
+    expect(signPaint(node, 100, 50, noImages))
+      .toMatchObject([{ direction: 'Auto' }]);
+    const autoKey = signTextureKey(100, 50,
+      signPaint(node, 100, 50, noImages));
+    node.children[0]!.props.TextDirection = { __enum: 'RightToLeft' };
+    expect(signPaint(node, 100, 50, noImages))
+      .toMatchObject([{ direction: 'RightToLeft' }]);
+    // Arah berubah = raster ulang (key beda).
+    expect(signTextureKey(100, 50, signPaint(node, 100, 50, noImages)))
+      .not.toEqual(autoKey);
+  });
+
   it('hanya menerima ImageLabel dengan aset lokal yang terdaftar', () => {
     const images = localImagePaths([
       { assetId: 'rbxassetid://1', placeholder: false, localPath: 'local/a.png' },

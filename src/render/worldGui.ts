@@ -96,7 +96,7 @@ interface Paint {
   x: number; y: number; w: number; h: number;
   background: string | null;
   text: string; color: string; size: number; scaled: boolean; wrapped: boolean;
-  alignX: string; alignY: string;
+  alignX: string; alignY: string; direction: string;
   fontFamily: string; fontWeight: string; fontStyle: string;
   image: string | null; imageAlpha: number;
 }
@@ -127,6 +127,7 @@ export function signPaint(node: GuiNode, width: number, height: number, images: 
           text, color: cssColor(p.TextColor3, 0, textAlpha), size: number(p.TextSize, 14),
           scaled: p.TextScaled === true, wrapped: p.TextWrapped === true,
           alignX: enumName(p.TextXAlignment, 'Center'), alignY: enumName(p.TextYAlignment, 'Center'),
+          direction: enumName(p.TextDirection, 'Auto'),
           ...resolveFontCss(p), image, imageAlpha });
       }
       visit(child, x, y, w, h);
@@ -212,6 +213,10 @@ const rasterize: Rasterize = (width, height, ops) => {
         ctx.fillStyle = op.color;
         ctx.textAlign = op.alignX === 'Left' ? 'left' : op.alignX === 'Right' ? 'right' : 'center';
         ctx.textBaseline = 'middle';
+        // TextDirection (slice45): arah dasar paragraf
+        // canvas; Auto = inherit (bidi bawaan canvas).
+        ctx.direction = op.direction === 'RightToLeft' ? 'rtl'
+          : op.direction === 'LeftToRight' ? 'ltr' : 'inherit';
         lines.forEach((line, i) => ctx.fillText(line, op.x + x, op.y + y + (i + 0.5) * advance));
       }
       ctx.restore();
