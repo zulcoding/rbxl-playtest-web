@@ -23,6 +23,7 @@ import {
   placeholderHue,
   projectWorldPoint,
   resolveGuiBox,
+  retainRichTextSpans,
 } from '../src/gui/DomHud';
 import spikegame from './fixtures/spikegame-bundle.json';
 
@@ -4143,6 +4144,39 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     // Muat: tidak dipotong.
     hud.update(snap('AtEnd', 10, 'hi'), { width: 800, height: 600 });
     expect(el(hud, 'lbl').textContent).toBe('hi');
+  });
+
+  it('retainRichTextSpans bounded: cursor span, bukan scan '
+    + 'semua span per grapheme (P3 PR111)', () => {
+    // N span 1 grapheme, semua dipertahankan: scan penuh per
+    // grapheme = O(N^2) akses span; cursor monoton = O(N).
+    // Hitung akses indeks numerik lewat Proxy, bukan timing.
+    const n = 400;
+    const base = Array.from({ length: n }, (_, i) => ({
+      text: 'a', bold: i % 2 === 0,
+    }));
+    let accesses = 0;
+    const spans = new Proxy(base, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          accesses++;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const out = retainRichTextSpans(
+      spans, new Set(Array.from({ length: n }, (_, i) => i)));
+    expect(out).toHaveLength(n);
+    expect(out.map((span) => span.text).join(''))
+      .toBe('a'.repeat(n));
+    expect(accesses).toBeLessThan(10 * n);
+    // Grapheme melintasi markup + span kosong tetap utuh
+    // dengan cursor: e+combining di dua span, CRLF lintas span.
+    expect(retainRichTextSpans(
+      [{ text: 'e' }, { text: '' }, { text: '́x\r' },
+        { text: '\ny' }],
+      new Set([0, 1, 2, 3]),
+    ).map((span) => span.text)).toEqual(['e', '́x\n', 'y']);
   });
 });
 
