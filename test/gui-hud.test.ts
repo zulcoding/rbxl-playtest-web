@@ -4712,3 +4712,168 @@ describe('slice49 BorderMode DomHud', () => {
     expect(el(hud, 'plain').dataset.borderMode).toBe('Outline');
   });
 });
+
+describe('slice50 nine-slice ScaleType=Slice DomHud', () => {
+  function installFakeImage(
+    sizes: Record<string, [number, number]>,
+  ): void {
+    class FakeImage {
+      naturalWidth = 0;
+      naturalHeight = 0;
+      complete = false;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      static instances: FakeImage[] = [];
+      constructor() { FakeImage.instances.push(this); }
+      set src(url: string) {
+        const size = sizes[url];
+        if (size) {
+          [this.naturalWidth, this.naturalHeight] = size;
+          this.complete = true;
+          this.onload?.();
+        }
+      }
+    }
+    FakeImage.instances = [];
+    (globalThis as { Image?: unknown }).Image = FakeImage;
+    (installFakeImage as { instances?: unknown }).instances =
+      FakeImage.instances;
+    cleanups.push(() => {
+      delete (globalThis as { Image?: unknown }).Image;
+    });
+  }
+  const sliceNode = (
+    id: string, extra: GuiNode['props'] = {},
+  ) => node(id, 'ImageLabel', id, {
+    Visible: true, BackgroundTransparency: 1, BorderSizePixel: 0,
+    Position: udim2(0, 10, 0, 10), Size: udim2(0, 200, 0, 80),
+    Image: 'rbxassetid://slice', ScaleType: enumV('Slice'),
+    SliceCenter: { __t: 'Rect', v: [12, 8, 88, 42] },
+    SliceScale: 2, ...extra,
+  });
+  const screen = (kids: GuiNode[]): GuiSnapshot => ({
+    screen: [node('g', 'ScreenGui', 'G', { Enabled: true }, kids)],
+    world: [],
+  });
+  const overlay = (hud: DomHud, id: string) =>
+    el(hud, id).children.find((c) => c.dataset.sliceImage);
+
+  it('inset dari Rect.Max vs natural, SliceScale, fill, '
+    + 'latar stretch mati', () => {
+    const container = installFakeDom();
+    installFakeImage({ 'local://slice.png': [100, 50] });
+    const hud = makeHud(container, () => {},
+      () => 'local://slice.png');
+    hud.update(screen([sliceNode('img')]),
+      { width: 400, height: 200 });
+    const img = el(hud, 'img');
+    expect(img.dataset.sliceState).toBe('active');
+    expect(img.dataset.sliceScale).toBe('2');
+    expect(img.style.backgroundImage).toBe('');
+    const over = overlay(hud, 'img');
+    expect(over).toBeDefined();
+    // Inset T=8 R=100-88=12 B=50-42=8 L=12; lebar tampil
+    // dikali SliceScale 2.
+    expect(over?.dataset.insets).toBe('8,12,8,12');
+    expect(over?.style.borderImageSlice).toBe('8 12 8 12 fill');
+    expect(over?.style.borderWidth).toBe('16px 24px 16px 24px');
+    expect(over?.style.borderImageWidth)
+      .toBe('16px 24px 16px 24px');
+    expect(over?.style.borderImageSource)
+      .toBe('url("local://slice.png")');
+    expect(over?.style.borderImageRepeat).toBe('stretch');
+    expect(over?.style.width).toBe('200px');
+    expect(over?.style.height).toBe('80px');
+    expect(over?.style.zIndex).toBe('-1');
+    expect(over?.style.pointerEvents).toBe('none');
+  });
+
+  it('ukuran natural belum diketahui: pending-size + '
+    + 'fallback stretch, aktif sesudah load + update', () => {
+    const container = installFakeDom();
+    const sizes: Record<string, [number, number]> = {};
+    installFakeImage(sizes);
+    const hud = makeHud(container, () => {},
+      () => 'local://late.png');
+    hud.update(screen([sliceNode('img')]),
+      { width: 400, height: 200 });
+    expect(el(hud, 'img').dataset.sliceState)
+      .toBe('pending-size');
+    expect(el(hud, 'img').style.backgroundImage)
+      .toBe('url("local://late.png")');
+    expect(overlay(hud, 'img')).toBeUndefined();
+    // Load async selesai: onload mengisi cache, update
+    // berikutnya slice aktif tanpa load ulang.
+    const pending = (installFakeImage as unknown as {
+      instances: Array<{
+        naturalWidth: number; naturalHeight: number;
+        onload: (() => void) | null;
+      }>;
+    }).instances;
+    expect(pending).toHaveLength(1);
+    const img = pending[0]!;
+    img.naturalWidth = 100;
+    img.naturalHeight = 50;
+    img.onload?.();
+    hud.update(screen([sliceNode('img')]),
+      { width: 400, height: 200 });
+    expect(el(hud, 'img').dataset.sliceState).toBe('active');
+    expect(overlay(hud, 'img')?.dataset.insets)
+      .toBe('8,12,8,12');
+    expect(pending).toHaveLength(1);
+  });
+
+  it('rect aktif / placeholder / ganti ScaleType: overlay '
+    + 'dibuang, dataset jujur', () => {
+    const container = installFakeDom();
+    installFakeImage({ 'local://slice.png': [100, 50] });
+    const hud = makeHud(container, () => {},
+      (image) => image === 'rbxassetid://slice'
+        ? 'local://slice.png' : null);
+    hud.update(screen([
+      sliceNode('rect', {
+        ImageRectOffset: vec2(0, 0), ImageRectSize: vec2(50, 50),
+      }),
+      sliceNode('cloud', { Image: 'rbxassetid://cloud' }),
+      sliceNode('plain'),
+    ]), { width: 400, height: 200 });
+    expect(el(hud, 'rect').dataset.sliceState)
+      .toBe('rect-unsupported');
+    expect(overlay(hud, 'rect')).toBeUndefined();
+    expect(el(hud, 'cloud').dataset.sliceState)
+      .toBe('placeholder');
+    expect(overlay(hud, 'cloud')).toBeUndefined();
+    expect(overlay(hud, 'plain')).toBeDefined();
+    // Transisi Slice -> Stretch membuang overlay basi.
+    hud.update(screen([
+      sliceNode('plain', { ScaleType: enumV('Stretch') }),
+    ]), { width: 400, height: 200 });
+    expect(el(hud, 'plain').dataset.sliceState).toBe('');
+    expect(overlay(hud, 'plain')).toBeUndefined();
+    expect(el(hud, 'plain').style.backgroundImage)
+      .toBe('url("local://slice.png")');
+  });
+
+  it('Rect di luar natural ter-clamp, SliceScale negatif 0, '
+    + 'BorderMode Inset offset -inset', () => {
+    const container = installFakeDom();
+    installFakeImage({ 'local://slice.png': [100, 50] });
+    const hud = makeHud(container, () => {},
+      () => 'local://slice.png');
+    hud.update(screen([
+      sliceNode('clamp', {
+        SliceCenter: { __t: 'Rect', v: [90, 40, 30, 10] },
+        SliceScale: -1, BorderSizePixel: 4,
+        BorderMode: enumV('Inset'),
+      }),
+    ]), { width: 400, height: 200 });
+    const over = overlay(hud, 'clamp');
+    // L=min(90,100)=90, R=clamp(100-30=70, max 100-90=10)=10,
+    // T=40, B=clamp(50-10=40, max 50-40=10)=10.
+    expect(over?.dataset.insets).toBe('40,10,10,90');
+    expect(el(hud, 'clamp').dataset.sliceScale).toBe('0');
+    expect(over?.style.borderWidth).toBe('0px 0px 0px 0px');
+    expect(over?.style.left).toBe('-4px');
+    expect(over?.style.top).toBe('-4px');
+  });
+});

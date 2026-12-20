@@ -1959,6 +1959,53 @@ export class DomHud {
     preservedSelection: [number | null, number | null, string | null];
   }>();
   private readonly viewportCanvases = new Map<string, HTMLElement>();
+  /** Ukuran natural aset lokal untuk nine-slice (slice50):
+   *  inset kanan/bawah SliceCenter = natural - Rect.Max,
+   *  tidak diketahui sinkron dari URL. Dimuat sekali per URL;
+   *  null = sedang dimuat/gagal (fallback stretch sementara,
+   *  update snapshot berikutnya memakai ukuran ter-cache). */
+  private readonly sliceNaturalSizes = new Map<
+    string, { width: number; height: number } | null
+  >();
+
+  private sliceNaturalSize(
+    url: string,
+  ): { width: number; height: number } | null {
+    if (this.sliceNaturalSizes.has(url)) {
+      return this.sliceNaturalSizes.get(url) ?? null;
+    }
+    this.sliceNaturalSizes.set(url, null);
+    if (typeof Image !== 'undefined') {
+      const img = new Image();
+      img.onload = () => {
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          this.sliceNaturalSizes.set(url, {
+            width: img.naturalWidth, height: img.naturalHeight,
+          });
+        } else {
+          this.sliceNaturalSizes.delete(url);
+        }
+      };
+      // Gagal muat bukan vonis permanen: hapus entri supaya
+      // update berikutnya mencoba lagi (aset lokal bisa
+      // muncul belakangan), bukan pending selamanya.
+      img.onerror = () => {
+        this.sliceNaturalSizes.delete(url);
+      };
+      img.src = url;
+      // Aset ter-cache browser bisa selesai sinkron sebelum
+      // onload terpasang di sebagian engine; cek langsung.
+      if (img.complete && img.naturalWidth > 0 &&
+          img.naturalHeight > 0) {
+        const size = {
+          width: img.naturalWidth, height: img.naturalHeight,
+        };
+        this.sliceNaturalSizes.set(url, size);
+        return size;
+      }
+    }
+    return null;
+  }
   /** Editor native TextBox (input/textarea) sebagai saudara
    *  anak GuiObject di dalam wrapper div TextBox (Dot PR84):
    *  input/textarea tidak bisa menampung anak ter-render,
@@ -4773,6 +4820,88 @@ export class DomHud {
       const tile = udim2(props.TileSize, [1, 0, 1, 0]);
       const tileW = Math.max(1, tile[0] * box.width + tile[1]);
       const tileH = Math.max(1, tile[2] * box.height + tile[3]);
+      // Nine-slice (slice50): ScaleType=Slice + SliceCenter
+      // Rect(minX,minY,maxX,maxY) px sumber. Inset kanan/bawah
+      // butuh ukuran natural aset (async, ter-cache); selama
+      // belum diketahui fallback stretch dan dataset menandai
+      // pending-size. ImageRect aktif: semantik slice-di-dalam
+      // -rect tidak diaproksimasi diam-diam — fallback jalur
+      // rect lama, dataset rect-unsupported.
+      const sliceScale = Math.max(0, num(props.SliceScale, 1));
+      el.dataset.sliceScale = String(sliceScale);
+      const rectActive = rectSize[0] > 0 || rectSize[1] > 0;
+      let sliceInsets: [number, number, number, number] | null =
+        null;
+      if (scaleType === 'Slice' && slice && slice.length >= 4 &&
+          localUrl && !rectActive) {
+        const natural = this.sliceNaturalSize(localUrl);
+        if (natural) {
+          const clampInset = (v: number, max: number) =>
+            Math.min(max, Math.max(0, Number.isFinite(v) ? v : 0));
+          const left = clampInset(slice[0] ?? 0, natural.width);
+          const top = clampInset(slice[1] ?? 0, natural.height);
+          const right = clampInset(
+            natural.width - (slice[2] ?? natural.width),
+            natural.width - left,
+          );
+          const bottom = clampInset(
+            natural.height - (slice[3] ?? natural.height),
+            natural.height - top,
+          );
+          sliceInsets = [top, right, bottom, left];
+        }
+      }
+      el.dataset.sliceState = scaleType !== 'Slice' ? ''
+        : !localUrl ? 'placeholder'
+        : rectActive ? 'rect-unsupported'
+        : sliceInsets ? 'active' : 'pending-size';
+      // Overlay nine-slice: anak absolut tanpa instanceId
+      // (seperti placeholder/spacer, tidak ikut reconcile
+      // anak GuiObject), zIndex -1 di atas latar elemen tapi
+      // di bawah anak authored. border-image pada elemen
+      // sendiri akan menggeser padding-box anak; overlay
+      // menghindari itu. Posisi relatif padding-box sama
+      // seperti anak authored: offset -inset (slice49).
+      let sliceEl = [...(el.children ?? [])].find(
+        (childEl) => (childEl as HTMLElement).dataset
+          ?.sliceImage) as HTMLElement | undefined;
+      if (sliceInsets && localUrl) {
+        if (!sliceEl && typeof document !== 'undefined') {
+          sliceEl = document.createElement('div');
+          sliceEl.dataset.sliceImage = '1';
+          el.appendChild(sliceEl);
+        }
+        if (sliceEl) {
+          const [t, r, b, l] = sliceInsets;
+          const widths = [t, r, b, l]
+            .map((v) => `${v * sliceScale}px`).join(' ');
+          const inset = this.borderInset(node);
+          Object.assign(sliceEl.style, {
+            position: 'absolute',
+            left: `${-inset}px`,
+            top: `${-inset}px`,
+            width: `${box.width}px`,
+            height: `${box.height}px`,
+            boxSizing: 'border-box',
+            borderStyle: 'solid',
+            borderColor: 'transparent',
+            borderWidth: widths,
+            borderRadius: `${radius}px`,
+            borderImageSource: `url("${localUrl}")`,
+            borderImageSlice: `${t} ${r} ${b} ${l} fill`,
+            borderImageWidth: widths,
+            borderImageRepeat: 'stretch',
+            imageRendering:
+              enumName(props.ResampleMode, 'Default') === 'Pixelated'
+                ? 'pixelated' : '',
+            pointerEvents: 'none',
+            zIndex: '-1',
+          });
+          sliceEl.dataset.insets = sliceInsets.join(',');
+        }
+      } else if (sliceEl) {
+        sliceEl.remove();
+      }
       if (localUrl) {
         for (const childEl of [...(el.children ?? [])]) {
           if ((childEl as HTMLElement).dataset?.placeholderLabel) {
@@ -4780,7 +4909,9 @@ export class DomHud {
           }
         }
         Object.assign(el.style, {
-          backgroundImage: `url("${localUrl}")`,
+          // Slice aktif digambar overlay border-image saja;
+          // latar stretch elemen dimatikan supaya tidak dobel.
+          backgroundImage: sliceInsets ? '' : `url("${localUrl}")`,
           backgroundSize: scaleType === 'Fit' ? 'contain'
             : scaleType === 'Crop' ? 'cover'
             : scaleType === 'Tile' ? `${tileW}px ${tileH}px`
