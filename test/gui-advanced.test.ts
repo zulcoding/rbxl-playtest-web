@@ -1602,6 +1602,84 @@ describe('slice17 DomHud advanced', () => {
     ]);
   });
 
+  it('DomHud chord mouse asli edge mask (Dot PR129 R1)', () => {
+    const container = installFakeDom();
+    const pointer: string[] = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+      onGuiPointer: (id, phase, type) =>
+        pointer.push(`${id}:${phase}:${type}`),
+    });
+    hud.update(screen([
+      node('btn', 'TextButton', 'Btn', {
+        ...baseProps, Position: udim2(0, 0, 0, 0),
+        Size: udim2(0, 180, 0, 60), Text: 'Btn',
+      }),
+    ]), { width: 960, height: 640 });
+    const btn = hud.elementFor('btn') as unknown as FakeElement;
+    const mouse = (
+      type: string, button: number, buttons: number,
+      x = 10, y = 10,
+    ) => btn.dispatch(type, {
+      clientX: x, clientY: y, pointerId: 5,
+      pointerType: 'mouse', button, buttons,
+    });
+    // Urutan browser asli kiri->kanan->lepas kiri->lepas
+    // kanan: hanya pointerdown/up di ujung mask.
+    mouse('pointerdown', 0, 1);
+    mouse('pointermove', -1, 3);
+    mouse('pointermove', -1, 2);
+    mouse('pointerup', 2, 0);
+    // Sebaliknya kanan->kiri->lepas kanan->lepas kiri.
+    mouse('pointerdown', 2, 2);
+    mouse('pointermove', -1, 3);
+    mouse('pointermove', -1, 1);
+    mouse('pointerup', 0, 0);
+    // Cancel chord: terminal per tombol.
+    mouse('pointerdown', 0, 1);
+    mouse('pointermove', -1, 3);
+    mouse('pointercancel', -1, 0);
+    // Bermula di luar HUD: masuk selagi kiri ditahan tidak
+    // diklaim, edge kanan di atas tombol diklaim, lepas
+    // kiri (mask 2) bukan terminal GUI, lepas kanan GUI.
+    mouse('pointerenter', -1, 1);
+    mouse('pointermove', -1, 1);
+    mouse('pointermove', -1, 3);
+    mouse('pointermove', -1, 2);
+    mouse('pointerup', 2, 0);
+    // Up yatim kiri (bermula di luar) tidak ditelan GUI.
+    let stopped = 0;
+    btn.dispatch('pointerup', {
+      clientX: 10, clientY: 10, pointerId: 5,
+      pointerType: 'mouse', button: 0, buttons: 0,
+      stopPropagation: () => { stopped++; },
+    });
+    expect(stopped).toBe(0);
+    const edges = pointer.filter((e) =>
+      !e.includes(':move:') && !e.includes(':enter:'));
+    expect(edges).toEqual([
+      'btn:down:MouseButton1',
+      'btn:down:MouseButton2',
+      'btn:up:MouseButton1',
+      'btn:click:MouseButton1',
+      'btn:up:MouseButton2',
+      'btn:click:MouseButton2',
+      'btn:down:MouseButton2',
+      'btn:down:MouseButton1',
+      'btn:up:MouseButton2',
+      'btn:click:MouseButton2',
+      'btn:up:MouseButton1',
+      'btn:click:MouseButton1',
+      'btn:down:MouseButton1',
+      'btn:down:MouseButton2',
+      'btn:cancel:MouseButton1',
+      'btn:cancel:MouseButton2',
+      'btn:down:MouseButton2',
+      'btn:up:MouseButton2',
+      'btn:click:MouseButton2',
+    ]);
+  });
+
   it('viewportPolygons deterministik, culling, Ball, tint/alpha', () => {
     const scene: GuiNode['viewport'] = {
       total: 3, truncated: false,

@@ -12,7 +12,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `MouseButton2Down`/`Up`/`Click` (tanpa Activated)
   dan GuiObject Active menerima
   InputBegan/Ended `MouseButton2`; chord kiri+kanan
-  satu pointerId punya ownership per tombol. Wheel
+  satu pointerId punya ownership per tombol dan edge
+  mask `buttons` pada pointermove disinkronkan (browser
+  hanya mengirim pointerdown/up saat mask 0<->nonnol),
+  termasuk cancel per tombol dan tombol yang bermula
+  di luar HUD (tetap milik host, edge baru di atas GUI
+  diklaim GUI). Wheel
   di atas elemen interaktif (tombol/TextBox/Active/
   ScrollingFrame) menjadi
   `MouseWheelForward`/`Backward` + InputChanged
