@@ -135,6 +135,7 @@ local CLASS_PARENT = {
 	UICorner = "Instance",
 	UIGradient = "Instance",
 	UIScale = "Instance",
+	UIFlexItem = "Instance",
 	UIStroke = "Instance",
 	UIPadding = "Instance",
 	UIGridStyleLayout = "Instance",
@@ -254,7 +255,7 @@ for _, name in {
 	"TextButton", "TextBox", "ImageLabel", "ImageButton",
 	"ScrollingFrame", "ViewportFrame", "WorldModel",
 	"UICorner", "UIStroke",
-	"UIPadding", "UIListLayout", "UIGridLayout", "UIAspectRatioConstraint",
+	"UIPadding", "UIListLayout", "UIGridLayout", "UIAspectRatioConstraint", "UIFlexItem",
 	"UISizeConstraint", "UITextSizeConstraint", "Sound", "SoundGroup",
 	"Animation", "Animator", "AnimationController", "KeyframeSequence",
 	"Keyframe", "Pose", "KeyframeMarker", "PointLight",
@@ -435,6 +436,7 @@ local ENUM_SUBSET = {
 	ItemLineAlignment = { Automatic = 0, Start = 1, Center = 2,
 		End = 3, Stretch = 4 },
 	LineJoinMode = { Round = 0, Bevel = 1, Miter = 2 },
+	UIFlexMode = { None = 0, Grow = 1, Shrink = 2, Fill = 3, Custom = 4 },
 	ResamplerMode = { Default = 0, Pixelated = 1 },
 	ProximityPromptExclusivity = { OnePerButton = 0, OneGlobally = 1, AlwaysShow = 2 },
 	ProximityPromptStyle = { Default = 0, Custom = 1 },
@@ -1494,6 +1496,13 @@ local PROPERTY_SCHEMA = {
 		StartCorner = P("Enum", TV("Enum", { enum = "StartCorner", name = "TopLeft" })),
 		HorizontalAlignment = P("Enum", TV("Enum", { enum = "HorizontalAlignment", name = "Left" })),
 		VerticalAlignment = P("Enum", TV("Enum", { enum = "VerticalAlignment", name = "Top" })),
+	},
+	UIFlexItem = {
+		FlexMode = P("Enum", TV("Enum", { enum = "UIFlexMode", name = "None" })),
+		GrowRatio = P("number", 1),
+		ShrinkRatio = P("number", 1),
+		ItemLineAlignment = P("Enum", TV("Enum",
+			{ enum = "ItemLineAlignment", name = "Automatic" })),
 	},
 	-- Audio lokal (ADR-0051): default terverifikasi Lune
 	-- Instance.new. IsLoaded/TimeLength/IsPaused diisi host
@@ -2699,7 +2708,7 @@ local GUI_CLASSES = {
 	ImageLabel = true, ImageButton = true, ScrollingFrame = true,
 	CanvasGroup = true, UICorner = true, UIStroke = true,
 	UIPadding = true, UIListLayout = true, UIGridLayout = true,
-	UIGradient = true, UIScale = true,
+	UIGradient = true, UIScale = true, UIFlexItem = true,
 	UIAspectRatioConstraint = true, UISizeConstraint = true,
 	UITextSizeConstraint = true, ViewportFrame = true,
 }
@@ -3190,6 +3199,7 @@ local function setPropertyValue(record, key, value)
 			MinSize = true, MaxSize = true,
 			AspectRatio = true, DominantAxis = true,
 			MinTextSize = true, MaxTextSize = true, Scale = true,
+			FlexMode = true, GrowRatio = true, ShrinkRatio = true,
 		}
 		if computedKeys[key] and record._computedOldValue ~= value
 			and (isGuiClass(record.className)
@@ -3259,6 +3269,24 @@ local function setPropertyValue(record, key, value)
 				and isGuiClass(record.parent.className) then
 				fireComputed(record.parent)
 				for _, descendant in descendantsOf(record.parent) do
+					fireComputed(descendant)
+				end
+			end
+			-- UIFlexItem (Dot PR104 P2): turunan sibling
+			-- terdampak flex (mis. TextLabel nested di item
+			-- sibling) harus ternotifikasi: traversal dari
+			-- akar container ke seluruh subtree, dedupe
+			-- notified menjaga tepat sekali.
+			if record.className == "UIFlexItem"
+				and (key == "FlexMode" or key == "GrowRatio"
+					or key == "ShrinkRatio"
+					or key == "ItemLineAlignment")
+				and record.parent ~= nil
+				and isGuiClass(record.parent.className) then
+				local container = record.parent.parent
+					or record.parent
+				fireComputed(container)
+				for _, descendant in descendantsOf(container) do
 					fireComputed(descendant)
 				end
 			end
@@ -3432,11 +3460,17 @@ local function setPropertyValue(record, key, value)
 		and record._insetRevisions[coupledKey] == coupledRevision then
 		firePropertyChanged(record, coupledKey, coupledValue)
 	end
+	local flexKey = record.className == "UIFlexItem"
+		and (key == "FlexMode" or key == "GrowRatio"
+			or key == "ShrinkRatio" or key == "ItemLineAlignment")
+		and record.parent ~= nil
+		and isGuiClass(record.parent.className)
 	if ((key == "Size" or key == "Position" or key == "AnchorPoint")
 		and isGuiClass(record.className))
 		or (key == "Scale" and record.className == "UIScale"
 			and record.parent ~= nil
-			and isGuiClass(record.parent.className)) then
+			and isGuiClass(record.parent.className))
+		or flexKey then
 		-- AbsoluteSize/AbsolutePosition terhitung (T11): sinyalnya
 		-- ikut fire untuk record + descendant GUI.
 		local function fireAbsolute(node)
@@ -3446,8 +3480,14 @@ local function setPropertyValue(record, key, value)
 			if posSignal ~= nil then posSignal:Fire() end
 		end
 		-- UIScale: yang berubah Absolute parent-nya + turunan.
-		local root = record.className == "UIScale"
-			and record.parent or record
+		-- UIFlexItem: item + sibling se-container ikut berubah,
+		-- root = container (grandparent) bila ada.
+		local root = record
+		if record.className == "UIScale" then
+			root = record.parent
+		elseif flexKey then
+			root = record.parent.parent or record.parent
+		end
 		fireAbsolute(root)
 		for _, descendant in descendantsOf(root) do
 			if isGuiClass(descendant.className) then
@@ -3478,6 +3518,7 @@ local function setPropertyValue(record, key, value)
 			MinSize = true, MaxSize = true,
 			AspectRatio = true, DominantAxis = true,
 			MinTextSize = true, MaxTextSize = true, Scale = true,
+			FlexMode = true, GrowRatio = true, ShrinkRatio = true,
 		}
 		if computedKeys[key] and record._computedOldValue ~= value
 			and (isGuiClass(record.className)
@@ -3547,6 +3588,24 @@ local function setPropertyValue(record, key, value)
 				and isGuiClass(record.parent.className) then
 				fireComputed(record.parent)
 				for _, descendant in descendantsOf(record.parent) do
+					fireComputed(descendant)
+				end
+			end
+			-- UIFlexItem (Dot PR104 P2): turunan sibling
+			-- terdampak flex (mis. TextLabel nested di item
+			-- sibling) harus ternotifikasi: traversal dari
+			-- akar container ke seluruh subtree, dedupe
+			-- notified menjaga tepat sekali.
+			if record.className == "UIFlexItem"
+				and (key == "FlexMode" or key == "GrowRatio"
+					or key == "ShrinkRatio"
+					or key == "ItemLineAlignment")
+				and record.parent ~= nil
+				and isGuiClass(record.parent.className) then
+				local container = record.parent.parent
+					or record.parent
+				fireComputed(container)
+				for _, descendant in descendantsOf(container) do
 					fireComputed(descendant)
 				end
 			end
@@ -3784,8 +3843,14 @@ setParent = function(record, newParent)
 		-- subtree lama kehilangan skala, baru mendapatkannya).
 		-- fireOnce yang sama menjamin tepat satu event turunan
 		-- walau node sudah kena jalur generik di atas.
-		if record.className == "UIScale"
-			and getPropertyValue(record, "Scale") ~= 1 then
+		local flexActive = record.className == "UIFlexItem"
+			and (typedData[getPropertyValue(record, "FlexMode")].name
+					~= "None"
+				or typedData[getPropertyValue(
+					record, "ItemLineAlignment")].name ~= "Automatic")
+		if (record.className == "UIScale"
+				and getPropertyValue(record, "Scale") ~= 1)
+			or flexActive then
 			local scaleNames = {
 				"AbsoluteSize", "AbsolutePosition",
 				"AbsoluteContentSize", "AbsoluteCanvasSize",
@@ -3800,8 +3865,17 @@ setParent = function(record, newParent)
 					fireOnce(descendant, scaleNames)
 				end
 			end
-			fireScaleSubtree(oldParent)
-			fireScaleSubtree(newParent)
+			-- UIFlexItem: sibling se-container ikut berubah,
+			-- root subtree = container (grandparent).
+			if flexActive then
+				fireScaleSubtree(oldParent ~= nil
+					and (oldParent.parent or oldParent) or nil)
+				fireScaleSubtree(newParent ~= nil
+					and (newParent.parent or newParent) or nil)
+			else
+				fireScaleSubtree(oldParent)
+				fireScaleSubtree(newParent)
+			end
 		end
 	end
 	-- Ancestry berubah: part keturunan ikut dirty supaya host
@@ -3948,10 +4022,20 @@ destroyRecord = function(record, replicaRemoved)
 		-- nilai sudah tanpa skala karena record terlepas).
 		-- Parent ikut hancur (_destroying/destroyed) = diam,
 		-- callback tidak jalan di subtree yang sedang mati.
-		if record.className == "UIScale"
-			and getPropertyValue(record, "Scale") ~= 1
+		local flexActive = record.className == "UIFlexItem"
+			and (typedData[getPropertyValue(record, "FlexMode")].name
+					~= "None"
+				or typedData[getPropertyValue(
+					record, "ItemLineAlignment")].name ~= "Automatic")
+		local notifyRoot = flexActive
+			and (parent.parent or parent) or parent
+		if ((record.className == "UIScale"
+				and getPropertyValue(record, "Scale") ~= 1)
+				or flexActive)
 			and not parent._destroying
 			and not parent.destroyed
+			and not notifyRoot._destroying
+			and not notifyRoot.destroyed
 			and isGuiClass(parent.className) then
 			local notified = {}
 			local function fireOnce(node, names)
@@ -3976,15 +4060,15 @@ destroyRecord = function(record, replicaRemoved)
 				"AbsoluteContentSize", "AbsoluteCanvasSize",
 				"AbsoluteWindowSize", "TextBounds", "TextFits",
 			}
-			fireOnce(parent, scaleNames)
-			for _, descendant in descendantsOf(parent) do
+			fireOnce(notifyRoot, scaleNames)
+			for _, descendant in descendantsOf(notifyRoot) do
 				fireOnce(descendant, scaleNames)
 			end
 			local computedNames = {
 				"AbsoluteContentSize", "AbsoluteCanvasSize",
 				"AbsoluteWindowSize", "TextBounds", "TextFits",
 			}
-			local cursor = parent.parent
+			local cursor = notifyRoot.parent
 			local guard = 0
 			while cursor ~= nil and guard < 64 do
 				guard += 1
@@ -4714,7 +4798,7 @@ local guiLayout = {}
 guiLayout.modifiers = {
 	UICorner = true, UIStroke = true, UIPadding = true,
 	UIListLayout = true, UIGridLayout = true, UIGradient = true,
-	UIScale = true, UIAspectRatioConstraint = true,
+	UIScale = true, UIFlexItem = true, UIAspectRatioConstraint = true,
 	UISizeConstraint = true, UITextSizeConstraint = true,
 }
 function guiLayout.enum(record, key, fallback)
@@ -4794,6 +4878,170 @@ function guiLayout.flowObjects(record)
 	end
 	return objects
 end
+-- UIFlexItem (slice37): distribusi ruang sumbu utama
+-- UIListLayout per garis. Rasio resmi Roblox: Grow 1:0,
+-- Shrink 0:1, Fill 1:1; hanya Custom memakai
+-- GrowRatio/ShrinkRatio authored. Shrink
+-- berbobot rasio x basis (cermin flex CSS), lantai 0
+-- dengan redistribusi sisa overflow ke item lain.
+function guiLayout.flexOf(child)
+	local flex = guiLayout.childOfClass(child, "UIFlexItem")
+	if flex == nil then return nil end
+	local mode = guiLayout.enum(flex, "FlexMode", "None")
+	local grow = math.max(0, guiLayout.num(flex, "GrowRatio", 1))
+	local shrink = math.max(0, guiLayout.num(flex, "ShrinkRatio", 1))
+	if mode == "Fill" then return { grow = 1, shrink = 1, item = flex } end
+	if mode == "Grow" then return { grow = 1, shrink = 0, item = flex } end
+	if mode == "Shrink" then return { grow = 0, shrink = 1, item = flex } end
+	if mode == "Custom" then
+		return { grow = grow, shrink = shrink, item = flex }
+	end
+	-- None: tanpa flex, tapi ItemLineAlignment item tetap berlaku.
+	return { grow = 0, shrink = 0, item = flex }
+end
+-- Item flex AutomaticSize sumbu silang murni: measure
+-- silang ditunda sampai sesudah flex (Dot newbrief R2
+-- P2, cermin DomHud flexDeferredCross). Ukur pra-flex
+-- + remeasure pasca-flex tiap level nested Grow =
+-- kunjungan eksponensial; tunda = subtree diukur
+-- tepat sekali dari main final. Aspect dikecualikan.
+function guiLayout.flexDeferredCross(child, horizontal)
+	local flex = guiLayout.flexOf(child)
+	if flex == nil or flex.grow + flex.shrink <= 0 then
+		return false
+	end
+	if guiLayout.childOfClass(child,
+			"UIAspectRatioConstraint") ~= nil then
+		return false
+	end
+	return guiLayout.enum(child, "AutomaticSize", "None")
+		== (horizontal and "Y" or "X")
+end
+function guiLayout.clampOnly(child, w, h)
+	local constraint =
+		guiLayout.childOfClass(child, "UISizeConstraint")
+	if constraint == nil then return w, h end
+	local maxX, maxY = guiLayout.vec2(constraint, "MaxSize")
+	local minX, minY = guiLayout.vec2(constraint, "MinSize")
+	if maxX > 0 then w = math.min(w, maxX) end
+	if maxY > 0 then h = math.min(h, maxY) end
+	return math.max(w, minX), math.max(h, minY)
+end
+function guiLayout.applyFlex(sizes, objects, horizontal, limit, gap, lines)
+	-- Snapshot sumbu utama pra-flex: remeasureCross hanya
+	-- untuk item yang main-nya benar berubah (Dot
+	-- newbrief R1 P2). Tanpa flex / main tetap = nol
+	-- kunjungan ulang subtree.
+	local beforeMain = {}
+	for i, item in sizes do
+		beforeMain[i] = horizontal and item.w or item.h
+	end
+	local function mainCap(child)
+		local constraint =
+			guiLayout.childOfClass(child, "UISizeConstraint")
+		if constraint == nil then return math.huge end
+		local maxX, maxY = guiLayout.vec2(constraint, "MaxSize")
+		local cap = horizontal and maxX or maxY
+		return cap > 0 and cap or math.huge
+	end
+	for _, line in lines do
+		local count = line.last - line.first + 1
+		local used = gap * math.max(0, count - 1)
+		for i = line.first, line.last do
+			used += horizontal and sizes[i].w or sizes[i].h
+		end
+		local free = limit - used
+		if free > 0 then
+			-- Grow ter-clamp MaxSize sumbu utama (Dot
+			-- newbrief R1 P2): item mentok cap berhenti,
+			-- sisa free didistribusi ulang ke grower lain.
+			local remaining = free
+			for _ = 1, count do
+				if remaining <= 0 then break end
+				local totalGrow = 0
+				for i = line.first, line.last do
+					local flex = guiLayout.flexOf(objects[i])
+					local main = horizontal and sizes[i].w
+						or sizes[i].h
+					if flex ~= nil and flex.grow > 0
+							and main < mainCap(objects[i]) then
+						totalGrow += flex.grow
+					end
+				end
+				if totalGrow <= 0 then break end
+				local applied = 0
+				for i = line.first, line.last do
+					local flex = guiLayout.flexOf(objects[i])
+					if flex ~= nil and flex.grow > 0 then
+						local main = horizontal and sizes[i].w
+							or sizes[i].h
+						local add = math.min(
+							mainCap(objects[i]) - main,
+							remaining * flex.grow / totalGrow)
+						if add > 0 then
+							if horizontal then sizes[i].w += add
+							else sizes[i].h += add end
+							applied += add
+						end
+					end
+				end
+				remaining -= applied
+				if applied <= 0 then break end
+			end
+		elseif free < 0 then
+			local overflow = -free
+			for _ = 1, count do
+				if overflow <= 0 then break end
+				local totalWeight = 0
+				for i = line.first, line.last do
+					local flex = guiLayout.flexOf(objects[i])
+					local basis = horizontal and sizes[i].w or sizes[i].h
+					if flex ~= nil and flex.shrink > 0 and basis > 0 then
+						totalWeight += flex.shrink * basis
+					end
+				end
+				if totalWeight <= 0 then break end
+				local applied = 0
+				for i = line.first, line.last do
+					local flex = guiLayout.flexOf(objects[i])
+					local basis = horizontal and sizes[i].w or sizes[i].h
+					if flex ~= nil and flex.shrink > 0 and basis > 0 then
+						local cut = math.min(basis,
+							overflow * flex.shrink * basis / totalWeight)
+						if horizontal then sizes[i].w -= cut
+						else sizes[i].h -= cut end
+						applied += cut
+					end
+				end
+				overflow -= applied
+				if applied <= 0 then break end
+			end
+		end
+	end
+	return beforeMain
+end
+-- Nested flex (new brief Rizky 2026-12-20): item flex
+-- dengan AutomaticSize sumbu silang (mis. frame
+-- AutomaticSize Y berisi list Wraps) diukur pra-flex
+-- terhadap ukuran authored, padahal flex mengubah
+-- ukuran sumbu utama final. Ukur ulang sumbu silang
+-- dari ukuran final sebelum extent silang/line cross
+-- dihitung; sumbu utama hasil flex dipertahankan.
+function guiLayout.remeasureCross(sizes, objects, horizontal,
+		innerW, innerH, beforeMain)
+	for i, child in objects do
+		local main = horizontal and sizes[i].w or sizes[i].h
+		-- Main berubah, atau deferred (belum pernah
+		-- diukur: measure silang sekali ini sesudah flex).
+		if sizes[i].deferred or beforeMain == nil
+				or math.abs(main - beforeMain[i]) > 1e-9 then
+			local w, h = guiLayout.applyModifiers(child,
+				sizes[i].w, sizes[i].h, innerW, innerH)
+			if horizontal then sizes[i].h = h
+			else sizes[i].w = w end
+		end
+	end
+end
 function guiLayout.paddingOf(record, parentW, parentH)
 	local padding = guiLayout.childOfClass(record, "UIPadding")
 	if padding == nil then return 0, 0, 0, 0 end
@@ -4857,17 +5105,28 @@ function guiLayout.contentSize(record, parentW, parentH)
 	end
 	local innerW = math.max(0, basisW - padL - padR)
 	local innerH = math.max(0, basisH - padT - padB)
+	local listHorizontal = list ~= nil
+		and guiLayout.enum(list, "FillDirection", "Vertical")
+			== "Horizontal"
 	local sizes = {}
 	for _, child in objects do
 		local xs, xo, ys, yo =
 			guiLayout.udim2(child, "Size", 0, 100, 0, 100)
 		local w = math.max(0, xs * innerW + xo)
 		local h = math.max(0, ys * innerH + yo)
-		w, h = guiLayout.applyModifiers(child, w, h, innerW, innerH)
+		local deferred = list ~= nil
+			and guiLayout.flexDeferredCross(child,
+				listHorizontal)
+		if deferred then
+			w, h = guiLayout.clampOnly(child, w, h)
+		else
+			w, h = guiLayout.applyModifiers(child, w, h,
+				innerW, innerH)
+		end
 		local pxs, pxo, pys, pyo =
 			guiLayout.udim2(child, "Position", 0, 0, 0, 0)
 		table.insert(sizes, {
-			w = w, h = h,
+			w = w, h = h, deferred = deferred,
 			left = pxs * innerW + pxo, top = pys * innerH + pyo,
 		})
 	end
@@ -4879,22 +5138,48 @@ function guiLayout.contentSize(record, parentW, parentH)
 			horizontal and innerW or innerH)
 		local wraps = getPropertyValue(list, "Wraps") == true
 		local limit = horizontal and innerW or innerH
-		local main, cross, lineMain, lineCross, lineCount = 0, 0, 0, 0, 0
+		-- Flex per garis wraps yang sama dengan penempatan.
+		local flexLines = {}
+		local fStart, fMain, fCount = 1, 0, 0
 		for i, item in sizes do
 			local itemMain = horizontal and item.w or item.h
-			local itemCross = horizontal and item.h or item.w
-			if wraps and lineCount > 0
-				and lineMain + gap + itemMain > limit then
-				main = math.max(main, lineMain)
-				cross += lineCross + gap
-				lineMain, lineCross, lineCount = 0, 0, 0
+			if wraps and fCount > 0
+				and fMain + gap + itemMain > limit then
+				table.insert(flexLines,
+					{ first = fStart, last = i - 1 })
+				fStart, fMain, fCount = i, 0, 0
 			end
-			lineMain += (lineCount > 0 and gap or 0) + itemMain
-			lineCount += 1
-			lineCross = math.max(lineCross, itemCross)
+			fMain += (fCount > 0 and gap or 0) + itemMain
+			fCount += 1
 		end
-		main = math.max(main, lineMain)
-		cross += lineCross
+		if #sizes > 0 then
+			table.insert(flexLines, { first = fStart, last = #sizes })
+		end
+		local beforeMain = guiLayout.applyFlex(sizes, objects,
+			horizontal, limit, gap, flexLines)
+		guiLayout.remeasureCross(sizes, objects, horizontal,
+			innerW, innerH, beforeMain)
+		-- Partisi yang sama dengan penempatan (Dot PR104 R3
+		-- P2): jangan partisi ulang sesudah flex. Shrink
+		-- item oversize (250 -> 200) bisa membuat item
+		-- berikutnya yang sudah wrap tampak muat di garis
+		-- yang sama, jadi tinggi parent AutomaticSize
+		-- menyusut padahal penempatan menaruh B di garis
+		-- kedua. Ukur dari flexLines apa adanya.
+		local main, cross = 0, 0
+		for lineIndex, line in flexLines do
+			local lineMain, lineCross = 0, 0
+			for i = line.first, line.last do
+				local item = sizes[i]
+				lineMain += (i > line.first and gap or 0)
+					+ (horizontal and item.w or item.h)
+				lineCross = math.max(lineCross,
+					horizontal and item.h or item.w)
+			end
+			main = math.max(main, lineMain)
+			cross += lineCross
+				+ (lineIndex > 1 and gap or 0)
+		end
 		if horizontal then
 			return main + padL + padR, cross + padT + padB
 		end
@@ -4942,22 +5227,32 @@ function guiLayout.contentSize(record, parentW, parentH)
 end
 -- Cermin DomHud.applySizeModifiers (ukuran saja).
 function guiLayout.applyModifiers(record, width, height, parentW, parentH)
+	local sizeConstraint =
+		guiLayout.childOfClass(record, "UISizeConstraint")
+	local function clampSize(w, h)
+		if sizeConstraint == nil then return w, h end
+		local maxX, maxY = guiLayout.vec2(sizeConstraint, "MaxSize")
+		local minX, minY = guiLayout.vec2(sizeConstraint, "MinSize")
+		if maxX > 0 then w = math.min(w, maxX) end
+		if maxY > 0 then h = math.min(h, maxY) end
+		return math.max(w, minX), math.max(h, minY)
+	end
 	local auto = guiLayout.enum(record, "AutomaticSize", "None")
 	if auto ~= "None" then
-		local cw, ch = guiLayout.contentSize(record, parentW, parentH)
+		-- Basis measure = ukuran authored record sendiri
+		-- sesudah clamp UISizeConstraint, sama seperti
+		-- limit penempatan parentContent (Dot PR104 R3
+		-- + R4 P2). Basis grandparent atau authored
+		-- pra-clamp membuat partisi wraps+shrink beda
+		-- dari placement: tinggi AutomaticSize satu
+		-- garis padahal B wrap ke garis kedua di limit
+		-- ter-clamp.
+		local basisW, basisH = clampSize(width, height)
+		local cw, ch = guiLayout.contentSize(record, basisW, basisH)
 		if auto == "X" or auto == "XY" then width = cw end
 		if auto == "Y" or auto == "XY" then height = ch end
 	end
-	local sizeConstraint =
-		guiLayout.childOfClass(record, "UISizeConstraint")
-	if sizeConstraint ~= nil then
-		local maxX, maxY = guiLayout.vec2(sizeConstraint, "MaxSize")
-		local minX, minY = guiLayout.vec2(sizeConstraint, "MinSize")
-		if maxX > 0 then width = math.min(width, maxX) end
-		if maxY > 0 then height = math.min(height, maxY) end
-		width = math.max(width, minX)
-		height = math.max(height, minY)
-	end
+	width, height = clampSize(width, height)
 	local aspect =
 		guiLayout.childOfClass(record, "UIAspectRatioConstraint")
 	if aspect ~= nil then
@@ -5082,10 +5377,20 @@ function guiLayout.box(record)
 		for _, child in sorted do
 			local xs, xo, ys, yo =
 				guiLayout.udim2(child, "Size", 0, 100, 0, 100)
-			local w, h = guiLayout.applyModifiers(child,
-				math.max(0, xs * contentW + xo),
-				math.max(0, ys * contentH + yo), contentW, contentH)
-			table.insert(sizes, { w = w, h = h })
+			local authoredW = math.max(0, xs * contentW + xo)
+			local authoredH = math.max(0, ys * contentH + yo)
+			local deferred = guiLayout.flexDeferredCross(
+				child, horizontal)
+			local w, h
+			if deferred then
+				w, h = guiLayout.clampOnly(child,
+					authoredW, authoredH)
+			else
+				w, h = guiLayout.applyModifiers(child,
+					authoredW, authoredH, contentW, contentH)
+			end
+			table.insert(sizes,
+				{ w = w, h = h, deferred = deferred })
 		end
 		local total = gap * math.max(0, #sizes - 1)
 		for _, item in sizes do
@@ -5113,6 +5418,22 @@ function guiLayout.box(record)
 		if #sizes > 0 then
 			table.insert(lines, { first = lineStart,
 				last = #sizes, cross = lineCross })
+		end
+		local beforeMain = guiLayout.applyFlex(sizes, sorted,
+			horizontal, horizontal and contentW or contentH,
+			gap, lines)
+		guiLayout.remeasureCross(sizes, sorted, horizontal,
+			contentW, contentH, beforeMain)
+		for _, line in lines do
+			line.cross = 0
+			for i = line.first, line.last do
+				line.cross = math.max(line.cross,
+					horizontal and sizes[i].h or sizes[i].w)
+			end
+		end
+		total = gap * math.max(0, #sizes - 1)
+		for _, item in sizes do
+			total += horizontal and item.w or item.h
 		end
 		local itemAlign = guiLayout.enum(
 			list, "ItemLineAlignment", "Automatic")
@@ -5150,16 +5471,23 @@ function guiLayout.box(record)
 				local w, h = sizes[i].w, sizes[i].h
 				local itemCross = horizontal and h or w
 				local offset = 0
-				if itemAlign == "Center"
-					or (itemAlign == "Automatic"
+				local flexItem = guiLayout.flexOf(child)
+				local align = itemAlign
+				if flexItem ~= nil then
+					local own = guiLayout.enum(flexItem.item,
+						"ItemLineAlignment", "Automatic")
+					if own ~= "Automatic" then align = own end
+				end
+				if align == "Center"
+					or (align == "Automatic"
 						and crossAlign == "Center") then
 					offset = (availCross - itemCross) / 2
-				elseif itemAlign == "End"
-					or (itemAlign == "Automatic"
+				elseif align == "End"
+					or (align == "Automatic"
 						and (crossAlign == "Bottom"
 							or crossAlign == "Right")) then
 					offset = availCross - itemCross
-				elseif itemAlign == "Stretch" then
+				elseif align == "Stretch" then
 					if horizontal then h = availCross
 					else w = availCross end
 				end
@@ -13050,6 +13378,7 @@ local GUI_SNAPSHOT_PROPS = {
 	VerticalScrollBarPosition = true,
 	VerticalScrollBarInset = true, HorizontalScrollBarInset = true,
 	ItemLineAlignment = true, LineJoinMode = true,
+	FlexMode = true, GrowRatio = true, ShrinkRatio = true,
 }
 
 local function guiNode(record)

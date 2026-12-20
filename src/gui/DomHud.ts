@@ -76,6 +76,7 @@ const MODIFIERS = new Set([
   'UIGradient', 'UIScale',
   // V9: constraint layout/teks.
   'UIAspectRatioConstraint', 'UISizeConstraint', 'UITextSizeConstraint',
+  'UIFlexItem',
 ]);
 const BUTTONS = new Set(['TextButton', 'ImageButton']);
 const TEXT_CLASSES = new Set(['TextLabel', 'TextButton', 'TextBox']);
@@ -271,6 +272,150 @@ export function resolveGuiBox(
     width,
     height,
   };
+}
+
+/** UIFlexItem (slice37, cermin guiLayout.flexOf/applyFlex
+ * Luau): rasio resmi Grow 1:0, Shrink 0:1, Fill 1:1; hanya
+ * Custom memakai rasio authored, None tanpa flex
+ * (ItemLineAlignment item
+ * tetap berlaku). Shrink berbobot rasio x basis, lantai 0
+ * dengan redistribusi sisa overflow. */
+export function flexOf(child: GuiNode):
+  { grow: number; shrink: number; item: GuiNode } | null {
+  const flex = child.children.find((c) => c.className === 'UIFlexItem');
+  if (!flex) return null;
+  const mode = enumName(flex.props.FlexMode, 'None');
+  const grow = Math.max(0, num(flex.props.GrowRatio, 1));
+  const shrink = Math.max(0, num(flex.props.ShrinkRatio, 1));
+  if (mode === 'Fill') return { grow: 1, shrink: 1, item: flex };
+  if (mode === 'Grow') return { grow: 1, shrink: 0, item: flex };
+  if (mode === 'Shrink') return { grow: 0, shrink: 1, item: flex };
+  if (mode === 'Custom') return { grow, shrink, item: flex };
+  return { grow: 0, shrink: 0, item: flex };
+}
+
+export const flexStats = { remeasureVisits: 0, measureVisits: 0 };
+
+/** Item flex AutomaticSize sumbu silang murni: measure
+ *  silang ditunda sampai sesudah flex (Dot newbrief R2
+ *  P2). Ukur pra-flex + remeasure pasca-flex di tiap
+ *  level nested Grow = kunjungan eksponensial 2^depth;
+ *  dengan tunda, subtree diukur tepat sekali dari main
+ *  final. Aspect constraint dikecualikan (cross ikut
+ *  menentukan main). */
+export function flexDeferredCross(
+  child: GuiNode, horizontal: boolean,
+): boolean {
+  const flex = flexOf(child);
+  if (!flex || flex.grow + flex.shrink <= 0) return false;
+  if (child.children.some(
+    (c) => c.className === 'UIAspectRatioConstraint')) return false;
+  return enumName(child.props.AutomaticSize, 'None') ===
+    (horizontal ? 'Y' : 'X');
+}
+
+/** Clamp UISizeConstraint saja, tanpa AutomaticSize:
+ *  ukuran awal item deferred (main authored ter-clamp,
+ *  cross placeholder authored). */
+export function clampOnly(
+  child: GuiNode, w: number, h: number,
+): [number, number] {
+  const constraint = child.children.find(
+    (c) => c.className === 'UISizeConstraint');
+  if (!constraint) return [w, h];
+  const max = vec2(constraint.props.MaxSize);
+  const min = vec2(constraint.props.MinSize);
+  if (max[0] > 0) w = Math.min(w, max[0]);
+  if (max[1] > 0) h = Math.min(h, max[1]);
+  return [Math.max(w, min[0]), Math.max(h, min[1])];
+}
+
+export function applyFlex(
+  sizes: Array<{ w: number; h: number; deferred?: boolean }>,
+  objects: GuiNode[],
+  horizontal: boolean,
+  limit: number,
+  gap: number,
+  lines: Array<{ first: number; last: number }>,
+): number[] {
+  // Snapshot sumbu utama pra-flex: remeasureCross hanya
+  // item main berubah (Dot newbrief R1 P2, cermin Luau).
+  const beforeMain = sizes.map((item) => horizontal ? item.w : item.h);
+  const mainCap = (child: GuiNode): number => {
+    const constraint = child.children.find(
+      (c) => c.className === 'UISizeConstraint');
+    if (!constraint) return Number.POSITIVE_INFINITY;
+    const max = vec2(constraint.props.MaxSize);
+    const cap = horizontal ? max[0] : max[1];
+    return cap > 0 ? cap : Number.POSITIVE_INFINITY;
+  };
+  for (const line of lines) {
+    const count = line.last - line.first + 1;
+    let used = gap * Math.max(0, count - 1);
+    for (let i = line.first; i <= line.last; i++) {
+      used += horizontal ? sizes[i]!.w : sizes[i]!.h;
+    }
+    const free = limit - used;
+    if (free > 0) {
+      // Grow ter-clamp MaxSize sumbu utama (Dot newbrief
+      // R1 P2): mentok cap berhenti, sisa didistribusi
+      // ulang ke grower lain.
+      let remaining = free;
+      for (let round = 0; round < count && remaining > 0; round++) {
+        let totalGrow = 0;
+        for (let i = line.first; i <= line.last; i++) {
+          const grow = flexOf(objects[i]!)?.grow ?? 0;
+          const main = horizontal ? sizes[i]!.w : sizes[i]!.h;
+          if (grow > 0 && main < mainCap(objects[i]!)) {
+            totalGrow += grow;
+          }
+        }
+        if (totalGrow <= 0) break;
+        let applied = 0;
+        for (let i = line.first; i <= line.last; i++) {
+          const grow = flexOf(objects[i]!)?.grow ?? 0;
+          if (grow > 0) {
+            const main = horizontal ? sizes[i]!.w : sizes[i]!.h;
+            const add = Math.min(mainCap(objects[i]!) - main,
+              remaining * grow / totalGrow);
+            if (add > 0) {
+              if (horizontal) sizes[i]!.w += add;
+              else sizes[i]!.h += add;
+              applied += add;
+            }
+          }
+        }
+        remaining -= applied;
+        if (applied <= 0) break;
+      }
+    } else if (free < 0) {
+      let overflow = -free;
+      for (let round = 0; round < count && overflow > 0; round++) {
+        let totalWeight = 0;
+        for (let i = line.first; i <= line.last; i++) {
+          const shrink = flexOf(objects[i]!)?.shrink ?? 0;
+          const basis = horizontal ? sizes[i]!.w : sizes[i]!.h;
+          if (shrink > 0 && basis > 0) totalWeight += shrink * basis;
+        }
+        if (totalWeight <= 0) break;
+        let applied = 0;
+        for (let i = line.first; i <= line.last; i++) {
+          const shrink = flexOf(objects[i]!)?.shrink ?? 0;
+          const basis = horizontal ? sizes[i]!.w : sizes[i]!.h;
+          if (shrink > 0 && basis > 0) {
+            const cut = Math.min(
+              basis, overflow * shrink * basis / totalWeight);
+            if (horizontal) sizes[i]!.w -= cut;
+            else sizes[i]!.h -= cut;
+            applied += cut;
+          }
+        }
+        overflow -= applied;
+        if (applied <= 0) break;
+      }
+    }
+  }
+  return beforeMain;
 }
 
 /** Placeholder ImageLabel deterministik dari id+image (tanpa fetch). */
@@ -2178,17 +2323,27 @@ export class DomHud {
           return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
         })
       : objects;
+    const listHorizontal = list
+      ? enumName(list.props.FillDirection, 'Vertical') ===
+        'Horizontal'
+      : true;
     const sizes = ordered.map((child) => {
       const size = udim2(child.props.Size, [0, 100, 0, 100]);
       let w = Math.max(0, size[0] * innerW + size[1]);
       let h = Math.max(0, size[2] * innerH + size[3]);
-      const modified = this.applySizeModifiers(child,
-        { left: 0, top: 0, width: w, height: h }, innerW, innerH);
-      w = modified.width;
-      h = modified.height;
+      const deferred = !!list &&
+        flexDeferredCross(child, listHorizontal);
+      if (deferred) {
+        [w, h] = clampOnly(child, w, h);
+      } else {
+        const modified = this.applySizeModifiers(child,
+          { left: 0, top: 0, width: w, height: h }, innerW, innerH);
+        w = modified.width;
+        h = modified.height;
+      }
       const pos = udim2(child.props.Position, [0, 0, 0, 0]);
       return {
-        w, h,
+        w, h, deferred,
         left: pos[0] * innerW + pos[1],
         top: pos[2] * innerH + pos[3],
       };
@@ -2201,27 +2356,49 @@ export class DomHud {
       );
       const wraps = bool(list.props.Wraps, false);
       const limit = horizontal ? innerW : innerH;
+      const flexLines: Array<{ first: number; last: number }> = [];
+      let fStart = 0;
+      let fMain = 0;
+      let fCount = 0;
+      sizes.forEach((item, i) => {
+        const itemMain = horizontal ? item.w : item.h;
+        if (wraps && fCount > 0 && fMain + gap + itemMain > limit) {
+          flexLines.push({ first: fStart, last: i - 1 });
+          fStart = i;
+          fMain = 0;
+          fCount = 0;
+        }
+        fMain += (fCount > 0 ? gap : 0) + itemMain;
+        fCount++;
+      });
+      if (sizes.length > 0) {
+        flexLines.push({ first: fStart, last: sizes.length - 1 });
+      }
+      const beforeMain = applyFlex(
+        sizes, ordered, horizontal, limit, gap, flexLines);
+      this.remeasureCross(
+        sizes, ordered, horizontal, innerW, innerH, beforeMain);
+      // Partisi yang sama dengan penempatan (Dot PR104 R3
+      // P2, cermin Luau): jangan partisi ulang sesudah
+      // flex — shrink item oversize bisa membuat item
+      // berikutnya yang sudah wrap tampak muat, tinggi
+      // parent AutomaticSize menyusut padahal B ditaruh
+      // di garis kedua.
       let main = 0;
       let cross = 0;
-      let lineMain = 0;
-      let lineCross = 0;
-      let lineCount = 0;
-      sizes.forEach((item) => {
-        const itemMain = horizontal ? item.w : item.h;
-        const itemCross = horizontal ? item.h : item.w;
-        if (wraps && lineCount > 0 && lineMain + gap + itemMain > limit) {
-          main = Math.max(main, lineMain);
-          cross += lineCross + gap;
-          lineMain = 0;
-          lineCross = 0;
-          lineCount = 0;
+      flexLines.forEach((line, lineIndex) => {
+        let lineMain = 0;
+        let lineCross = 0;
+        for (let i = line.first; i <= line.last; i++) {
+          const item = sizes[i]!;
+          lineMain += (i > line.first ? gap : 0)
+            + (horizontal ? item.w : item.h);
+          lineCross = Math.max(lineCross,
+            horizontal ? item.h : item.w);
         }
-        lineMain += (lineCount > 0 ? gap : 0) + itemMain;
-        lineCount++;
-        lineCross = Math.max(lineCross, itemCross);
+        main = Math.max(main, lineMain);
+        cross += lineCross + (lineIndex > 0 ? gap : 0);
       });
-      main = Math.max(main, lineMain);
-      cross += lineCross;
       return horizontal
         ? {
             width: main + pad.left + pad.right,
@@ -2264,6 +2441,38 @@ export class DomHud {
     };
   }
 
+  /** Nested flex (new brief Rizky 2026-12-20, cermin
+   *  Luau remeasureCross): item flex AutomaticSize
+   *  sumbu silang diukur pra-flex terhadap authored;
+   *  ukur ulang sumbu silang dari ukuran utama final
+   *  flex sebelum extent/line cross. Sumbu utama
+   *  hasil flex dipertahankan. */
+  private remeasureCross(
+    sizes: Array<{ w: number; h: number; deferred?: boolean }>,
+    objects: GuiNode[],
+    horizontal: boolean,
+    innerW: number,
+    innerH: number,
+    beforeMain: number[],
+  ): void {
+    objects.forEach((child, i) => {
+      const item = sizes[i]!;
+      const main = horizontal ? item.w : item.h;
+      // Main berubah, atau deferred (belum pernah diukur:
+      // measure silang sekali ini saja sesudah flex).
+      // Sisanya sudah benar dari applySizeModifiers awal
+      // (nol kunjungan no-flex).
+      if (!item.deferred &&
+          Math.abs(main - beforeMain[i]!) <= 1e-9) return;
+      flexStats.remeasureVisits++;
+      const modified = this.applySizeModifiers(child,
+        { left: 0, top: 0, width: item.w, height: item.h },
+        innerW, innerH);
+      if (horizontal) item.h = modified.height;
+      else item.w = modified.width;
+    });
+  }
+
   /** Terapkan AutomaticSize + UISizeConstraint +
    *  UIAspectRatioConstraint ke kotak ter-resolve (V9). */
   private applySizeModifiers(
@@ -2273,23 +2482,32 @@ export class DomHud {
     parentHeight: number,
   ): { left: number; top: number; width: number; height: number } {
     let { width, height } = box;
-    const auto = enumName(node.props.AutomaticSize, 'None');
-    if (auto !== 'None') {
-      const content = this.contentSize(node, parentWidth, parentHeight);
-      if (auto === 'X' || auto === 'XY') width = content.width;
-      if (auto === 'Y' || auto === 'XY') height = content.height;
-    }
     const sizeConstraint = node.children.find(
       (c) => c.className === 'UISizeConstraint',
     );
-    if (sizeConstraint) {
+    const clampSize = (w: number, h: number): [number, number] => {
+      if (!sizeConstraint) return [w, h];
       const max = vec2(sizeConstraint.props.MaxSize);
       const min = vec2(sizeConstraint.props.MinSize);
-      if (max[0] > 0) width = Math.min(width, max[0]);
-      if (max[1] > 0) height = Math.min(height, max[1]);
-      width = Math.max(width, min[0]);
-      height = Math.max(height, min[1]);
+      if (max[0] > 0) w = Math.min(w, max[0]);
+      if (max[1] > 0) h = Math.min(h, max[1]);
+      return [Math.max(w, min[0]), Math.max(h, min[1])];
+    };
+    const auto = enumName(node.props.AutomaticSize, 'None');
+    if (auto !== 'None') {
+      flexStats.measureVisits++;
+      // Basis measure = ukuran authored node sendiri
+      // sesudah clamp UISizeConstraint, sama seperti
+      // limit penempatan (Dot PR104 R3 + R4 P2, cermin
+      // Luau): basis grandparent atau authored
+      // pra-clamp membuat partisi wraps+shrink beda
+      // dari placement.
+      const [basisW, basisH] = clampSize(box.width, box.height);
+      const content = this.contentSize(node, basisW, basisH);
+      if (auto === 'X' || auto === 'XY') width = content.width;
+      if (auto === 'Y' || auto === 'XY') height = content.height;
     }
+    [width, height] = clampSize(width, height);
     const aspect = node.children.find(
       (c) => c.className === 'UIAspectRatioConstraint',
     );
@@ -2395,14 +2613,18 @@ export class DomHud {
       const gap = this.udimPx(list.props.Padding, horizontal ? contentW : contentH);
       const sizes = sorted.map((child) => {
         const size = udim2(child.props.Size, [0, 100, 0, 100]);
+        const authoredW = Math.max(0, size[0] * contentW + size[1]);
+        const authoredH = Math.max(0, size[2] * contentH + size[3]);
+        if (flexDeferredCross(child, horizontal)) {
+          const [w, h] = clampOnly(child, authoredW, authoredH);
+          return { w, h, deferred: true };
+        }
         const box = this.applySizeModifiers(child, {
-          left: 0, top: 0,
-          width: Math.max(0, size[0] * contentW + size[1]),
-          height: Math.max(0, size[2] * contentH + size[3]),
+          left: 0, top: 0, width: authoredW, height: authoredH,
         }, contentW, contentH);
-        return { w: box.width, h: box.height };
+        return { w: box.width, h: box.height, deferred: false };
       });
-      const total = sizes.reduce(
+      let total = sizes.reduce(
         (sum, item) => sum + (horizontal ? item.w : item.h), 0,
       ) + gap * Math.max(0, sizes.length - 1);
       // Dua pass (ADR-0054, cermin Luau): garis wraps + cross
@@ -2430,6 +2652,20 @@ export class DomHud {
           first: lineStart, last: sizes.length - 1, cross: lineCross,
         });
       }
+      const beforeMain = applyFlex(sizes, sorted, horizontal,
+        horizontal ? contentW : contentH, gap, lines);
+      this.remeasureCross(
+        sizes, sorted, horizontal, contentW, contentH, beforeMain);
+      for (const line of lines) {
+        line.cross = 0;
+        for (let i = line.first; i <= line.last; i++) {
+          line.cross = Math.max(line.cross,
+            horizontal ? sizes[i]!.h : sizes[i]!.w);
+        }
+      }
+      total = sizes.reduce(
+        (sum, item) => sum + (horizontal ? item.w : item.h), 0,
+      ) + gap * Math.max(0, sizes.length - 1);
       const itemAlign = enumName(list.props.ItemLineAlignment, 'Automatic');
       const crossAlign = horizontal
         ? enumName(list.props.VerticalAlignment, 'Top')
@@ -2463,14 +2699,21 @@ export class DomHud {
           let { w, h } = sizes[i] ?? { w: 0, h: 0 };
           const itemCross = horizontal ? h : w;
           let offset = 0;
-          if (itemAlign === 'Center' ||
-              (itemAlign === 'Automatic' && crossAlign === 'Center')) {
+          const flexItem = flexOf(child);
+          let align = itemAlign;
+          if (flexItem) {
+            const own = enumName(
+              flexItem.item.props.ItemLineAlignment, 'Automatic');
+            if (own !== 'Automatic') align = own;
+          }
+          if (align === 'Center' ||
+              (align === 'Automatic' && crossAlign === 'Center')) {
             offset = (availCross - itemCross) / 2;
-          } else if (itemAlign === 'End' ||
-              (itemAlign === 'Automatic' &&
+          } else if (align === 'End' ||
+              (align === 'Automatic' &&
                 (crossAlign === 'Bottom' || crossAlign === 'Right'))) {
             offset = availCross - itemCross;
-          } else if (itemAlign === 'Stretch') {
+          } else if (align === 'Stretch') {
             if (horizontal) h = availCross;
             else w = availCross;
           }

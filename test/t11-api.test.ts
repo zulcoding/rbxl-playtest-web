@@ -906,6 +906,249 @@ describe('T11 stub kosmetik + class baru', () => {
     expect(ctx.telemetry()).toEqual([]);
   });
 
+  it('UIFlexItem grow/shrink/fill + ItemLineAlignment (slice37)', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local player = game:GetService("Players").LocalPlayer
+      local gui = Instance.new("ScreenGui", player:WaitForChild("PlayerGui"))
+      local function listFrame(w, h, dir)
+        local frame = Instance.new("Frame", gui)
+        frame.Size = UDim2.new(0, w, 0, h)
+        local list = Instance.new("UIListLayout", frame)
+        list.FillDirection = dir
+        list.SortOrder = Enum.SortOrder.LayoutOrder
+        return frame, list
+      end
+      local function item(frame, order, w, h, mode, grow, shrink)
+        local f = Instance.new("Frame", frame)
+        f.LayoutOrder = order
+        f.Size = UDim2.new(0, w, 0, h)
+        if mode ~= nil then
+          local flex = Instance.new("UIFlexItem", f)
+          flex.FlexMode = mode
+          if grow ~= nil then flex.GrowRatio = grow end
+          if shrink ~= nil then flex.ShrinkRatio = shrink end
+          return f, flex
+        end
+        return f, nil
+      end
+      -- Nilai resmi Enum.UIFlexMode (Dot PR104 P2).
+      record("enum", Enum.UIFlexMode.None.Value,
+        Enum.UIFlexMode.Grow.Value, Enum.UIFlexMode.Shrink.Value,
+        Enum.UIFlexMode.Fill.Value, Enum.UIFlexMode.Custom.Value)
+      -- Custom: free 100 dibagi rasio authored 1:3 ->
+      -- A 75, B 125, C tetap (Dot PR104 R2 P2: hanya
+      -- Custom memakai GrowRatio/ShrinkRatio authored).
+      local frame, list = listFrame(300, 100, Enum.FillDirection.Horizontal)
+      local a, flexA = item(frame, 1, 50, 20, Enum.UIFlexMode.Custom, 1, 0)
+      flexA.ItemLineAlignment = Enum.ItemLineAlignment.End
+      local b = item(frame, 2, 50, 20, Enum.UIFlexMode.Custom, 3, 0)
+      local c = item(frame, 3, 100, 20, nil)
+      record("grow", a.AbsoluteSize.X, b.AbsoluteSize.X, c.AbsoluteSize.X,
+        b.AbsolutePosition.X, c.AbsolutePosition.X, a.AbsolutePosition.Y,
+        list.AbsoluteContentSize.X)
+      -- Shrink resmi 0:1, rasio authored 3 vs 1 diabaikan:
+      -- overflow 150, basis sama -> D/E 75.
+      local frame2 = listFrame(200, 100, Enum.FillDirection.Horizontal)
+      local d = item(frame2, 1, 150, 20, Enum.UIFlexMode.Shrink, nil, 3)
+      local e = item(frame2, 2, 150, 20, Enum.UIFlexMode.Shrink, nil, 1)
+      local f = item(frame2, 3, 50, 20, nil)
+      record("shrink", d.AbsoluteSize.X, e.AbsoluteSize.X, f.AbsoluteSize.X,
+        e.AbsolutePosition.X)
+      -- Fill vertikal mengisi sisa; Custom shrink lantai 0.
+      local frame3 = listFrame(100, 200, Enum.FillDirection.Vertical)
+      local g = item(frame3, 1, 20, 50, Enum.UIFlexMode.Fill)
+      local h = item(frame3, 2, 20, 50, nil)
+      record("fill", g.AbsoluteSize.Y, h.AbsolutePosition.Y)
+      local frame4 = listFrame(100, 100, Enum.FillDirection.Horizontal)
+      local i1 = item(frame4, 1, 80, 20, Enum.UIFlexMode.Custom, 0, 1)
+      local i2 = item(frame4, 2, 80, 20, nil)
+      record("floor", i1.AbsoluteSize.X, i2.AbsolutePosition.X)
+      -- Grow resmi 1:0 + Fill resmi 1:1: rasio authored
+      -- diabaikan. Grow authored 3 vs 1, free 100 ->
+      -- sama rata 100/100 (bukan 125/75).
+      local frame5 = listFrame(300, 100, Enum.FillDirection.Horizontal)
+      local j1 = item(frame5, 1, 50, 20, Enum.UIFlexMode.Grow, 3, 3)
+      local j2 = item(frame5, 2, 50, 20, Enum.UIFlexMode.Grow, 1, 1)
+      local j3 = item(frame5, 3, 100, 20, nil)
+      record("growignore", j1.AbsoluteSize.X, j2.AbsoluteSize.X)
+      -- Fill authored 3:3 vs Fill 1:1, free 100 -> 100/100.
+      local frame6 = listFrame(300, 100, Enum.FillDirection.Horizontal)
+      local k1 = item(frame6, 1, 50, 20, Enum.UIFlexMode.Fill, 3, 3)
+      local k2 = item(frame6, 2, 50, 20, Enum.UIFlexMode.Fill, 1, 1)
+      local k3 = item(frame6, 3, 100, 20, nil)
+      record("fillignore", k1.AbsoluteSize.X, k2.AbsoluteSize.X)
+      -- Ubah GrowRatio -> notifikasi AbsoluteSize turunan.
+      local fired = 0
+      a:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        fired += 1
+      end)
+      flexA.GrowRatio = 3
+      record("notify", fired, a.AbsoluteSize.X, b.AbsoluteSize.X)
+      -- Nested sibling (Dot PR104 P2): TextLabel wrapped di
+      -- dalam item sibling B; ubah GrowRatio A menggeser
+      -- lebar B, listener TextBounds label tepat 1 event.
+      local label = Instance.new("TextLabel", b)
+      label.Size = UDim2.new(1, 0, 1, 0)
+      label.Text = "hello world wrap"
+      label.TextSize = 10
+      label.TextWrapped = true
+      local boundsFired, boundsBefore = 0, label.TextBounds.X
+      local widthBefore = b.AbsoluteSize.X
+      label:GetPropertyChangedSignal("TextBounds"):Connect(function()
+        boundsFired += 1
+      end)
+      flexA.GrowRatio = 1
+      record("nested", boundsFired, widthBefore, b.AbsoluteSize.X,
+        boundsBefore, label.TextBounds.X)
+      -- Detach flexA: A kembali 50, B grow penuh 150;
+      -- sibling B ternotifikasi tepat sekali. Destroy flex
+      -- B: B kembali 50, A ternotifikasi tepat sekali.
+      local firedB = 0
+      b:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        firedB += 1
+      end)
+      flexA.Parent = nil
+      record("detach", firedB, a.AbsoluteSize.X, b.AbsoluteSize.X)
+      local flexB = b:FindFirstChildOfClass("UIFlexItem")
+      fired = 0
+      flexB:Destroy()
+      record("destroy", fired, a.AbsoluteSize.X, b.AbsoluteSize.X)
+      -- Wraps + shrink partisi sama measure/placement
+      -- (Dot PR104 R3 P2): A authored 250 > limit 200
+      -- shrink ke 200, B lebar 50 sudah wrap ke garis
+      -- kedua dari partisi pra-flex (limit authored
+      -- parent 200, bukan grandparent). Measure tidak
+      -- boleh partisi ulang sesudah shrink:
+      -- tinggi parent AutomaticSize Y = 2 garis = 40,
+      -- B di y 20, bukan parent 20 dengan B di luar.
+      local frame7, list7 = listFrame(200, 20,
+        Enum.FillDirection.Horizontal)
+      frame7.AutomaticSize = Enum.AutomaticSize.Y
+      list7.Wraps = true
+      local wa = item(frame7, 1, 250, 20, Enum.UIFlexMode.Shrink)
+      local wb = item(frame7, 2, 50, 20, nil)
+      record("wrapsshrink", wa.AbsoluteSize.X,
+        frame7.AbsoluteSize.Y, wb.AbsolutePosition.X,
+        wb.AbsolutePosition.Y)
+      -- Clamped main axis (Dot PR104 R4 P2): parent
+      -- authored 200 tapi UISizeConstraint MaxSize.X
+      -- 150. Placement limit = 150 (ter-clamp), jadi
+      -- A 120 + B 50 wrap: B garis kedua (0,20).
+      -- Measure AutomaticSize harus memakai basis
+      -- ter-clamp yang sama, bukan authored 200 (satu
+      -- garis, tinggi 20, B di luar parent).
+      local frame8, list8 = listFrame(200, 20,
+        Enum.FillDirection.Horizontal)
+      frame8.AutomaticSize = Enum.AutomaticSize.Y
+      list8.Wraps = true
+      local clamp8 = Instance.new("UISizeConstraint", frame8)
+      clamp8.MaxSize = Vector2.new(150, 1000)
+      local ca = item(frame8, 1, 120, 20, Enum.UIFlexMode.Shrink)
+      local cb = item(frame8, 2, 50, 20, nil)
+      record("wrapsclamp", frame8.AbsoluteSize.X,
+        frame8.AbsoluteSize.Y, ca.AbsoluteSize.X,
+        cb.AbsolutePosition.X, cb.AbsolutePosition.Y)
+      -- Nested flex auto axis (new brief Rizky
+      -- 2026-12-20): A authored 150 AutomaticSize Y
+      -- berisi list Wraps 60+60 (satu garis, h 20
+      -- pra-flex). Overflow outer 50 shrink A ke 100,
+      -- inner wrap jadi 2 garis: A h final 40, tinggi
+      -- parent AutomaticSize Y 40, inner kedua
+      -- (0,20), B outer x 100. Measure silang harus
+      -- dari lebar flex final, bukan authored 150.
+      local frame9, list9 = listFrame(200, 20,
+        Enum.FillDirection.Horizontal)
+      frame9.AutomaticSize = Enum.AutomaticSize.Y
+      local na = item(frame9, 1, 150, 20, Enum.UIFlexMode.Shrink)
+      na.AutomaticSize = Enum.AutomaticSize.Y
+      local nlist = Instance.new("UIListLayout", na)
+      nlist.FillDirection = Enum.FillDirection.Horizontal
+      nlist.SortOrder = Enum.SortOrder.LayoutOrder
+      nlist.Wraps = true
+      local n1 = item(na, 1, 60, 20, nil)
+      local n2 = item(na, 2, 60, 20, nil)
+      local nb = item(frame9, 2, 100, 20, nil)
+      record("nestedflex", na.AbsoluteSize.X,
+        na.AbsoluteSize.Y, frame9.AbsoluteSize.Y,
+        n2.AbsolutePosition.X, n2.AbsolutePosition.Y,
+        nb.AbsolutePosition.X, nb.AbsolutePosition.Y)
+      -- Grow reclamp MaxSize (Dot newbrief R1 P2):
+      -- parent 300, A 100 Grow cap MaxSize.X 120,
+      -- B 50 Grow, C 50. Free 100 sama rata +50:
+      -- A mentok 120, sisa 30 ke B -> B 130, C x 250.
+      local frame10 = listFrame(300, 20,
+        Enum.FillDirection.Horizontal)
+      local ga = item(frame10, 1, 100, 20, Enum.UIFlexMode.Grow)
+      local gcap = Instance.new("UISizeConstraint", ga)
+      gcap.MaxSize = Vector2.new(120, 1000)
+      local gb = item(frame10, 2, 50, 20, Enum.UIFlexMode.Grow)
+      local gc = item(frame10, 3, 50, 20, nil)
+      record("growcap", ga.AbsoluteSize.X, gb.AbsoluteSize.X,
+        gc.AbsolutePosition.X)
+      -- Nested Grow depth 10 (Dot newbrief R2 P2):
+      -- measure silang sekali sesudah flex, bukan
+      -- pra+pasca tiap level (eksponensial). Tiap level
+      -- Grow AutoY + leaf 10: lebar menyusut 10/level
+      -- dari 400, tinggi tetap 20 satu garis.
+      local frame11, list11 = listFrame(400, 20,
+        Enum.FillDirection.Horizontal)
+      frame11.AutomaticSize = Enum.AutomaticSize.Y
+      local parent11 = frame11
+      local first11, last11 = nil, nil
+      for depth = 1, 10 do
+        local lvl = item(parent11, 1, 50, 20,
+          Enum.UIFlexMode.Grow)
+        lvl.AutomaticSize = Enum.AutomaticSize.Y
+        local ll = Instance.new("UIListLayout", lvl)
+        ll.FillDirection = Enum.FillDirection.Horizontal
+        ll.SortOrder = Enum.SortOrder.LayoutOrder
+        ll.Wraps = true
+        item(lvl, 2, 10, 20, nil)
+        if first11 == nil then first11 = lvl end
+        last11 = lvl
+        parent11 = lvl
+      end
+      record("deepgrow", first11.AbsoluteSize.X,
+        first11.AbsoluteSize.Y, last11.AbsoluteSize.X,
+        last11.AbsoluteSize.Y, frame11.AbsoluteSize.Y)
+      `,
+      'uiflexitem',
+    );
+    expect(records).toEqual([
+      ['enum', 0, 1, 2, 3, 4],
+      ['grow', 75, 125, 100, 75, 200, 80, 300],
+      ['shrink', 75, 75, 50, 75],
+      ['fill', 150, 150],
+      ['floor', 20, 20],
+      ['growignore', 100, 100],
+      ['fillignore', 100, 100],
+      ['notify', 1, 100, 100],
+      ['nested', 1, 100, 125, 93, 93],
+      ['detach', 1, 50, 150],
+      ['destroy', 1, 50, 50],
+      ['wrapsshrink', 200, 40, 0, 20],
+      ['wrapsclamp', 150, 40, 120, 0, 20],
+      ['nestedflex', 100, 40, 40, 0, 20, 100, 0],
+      ['growcap', 120, 130, 250],
+      ['deepgrow', 400, 20, 310, 20, 20],
+    ]);
+    const snapshot = await ctx.guiSnapshot();
+    const flexNodes: unknown[] = [];
+    const walk = (node: { className: string; props: unknown;
+      children: unknown[] }): void => {
+      if (node.className === 'UIFlexItem') flexNodes.push(node.props);
+      for (const child of node.children as typeof node[]) walk(child);
+    };
+    for (const root of snapshot.screen) walk(root as never);
+    expect(flexNodes.length).toBeGreaterThan(0);
+    expect(flexNodes).toContainEqual(expect.objectContaining({
+      FlexMode: { __enum: 'Shrink' }, ShrinkRatio: 1,
+    }));
+    expect(ctx.telemetry()).toEqual([]);
+  });
+
   it('stdlib Luau: os.clock/math/string/table tersedia untuk script Desa', async () => {
     const { ctx, records } = await makeContext();
     await ctx.run(

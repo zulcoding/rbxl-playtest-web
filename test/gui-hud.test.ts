@@ -16,6 +16,7 @@ import {
 } from '../src/luau/DataModel';
 import {
   DomHud,
+  flexStats,
   parseRichText,
   placeholderHue,
   projectWorldPoint,
@@ -1241,6 +1242,363 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(fontSize).toBeGreaterThan(8);
     expect(fontSize).toBeLessThan(40);
     expect(label.textContent).toBe('Desa Hijau Asri');
+  });
+
+  it('UIFlexItem grow DomHud sama dengan Luau (slice37)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const flex = (id: string, grow: number) => node(
+      id, 'UIFlexItem', 'Flex', {
+        FlexMode: enumV('Custom'), GrowRatio: grow, ShrinkRatio: 0,
+        ItemLineAlignment: enumV('End'),
+      });
+    const snapshot: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('frame', 'Frame', 'Frame', {
+          Size: udim2(0, 300, 0, 100), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('list', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'),
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          node('a', 'Frame', 'A', {
+            LayoutOrder: 1, Size: udim2(0, 50, 0, 20), Visible: true,
+            BackgroundTransparency: 0, BorderSizePixel: 0,
+          }, [flex('flex-a', 1)]),
+          node('b', 'Frame', 'B', {
+            LayoutOrder: 2, Size: udim2(0, 50, 0, 20), Visible: true,
+            BackgroundTransparency: 0, BorderSizePixel: 0,
+          }, [flex('flex-b', 3)]),
+          node('c', 'Frame', 'C', {
+            LayoutOrder: 3, Size: udim2(0, 100, 0, 20), Visible: true,
+            BackgroundTransparency: 0, BorderSizePixel: 0,
+          }),
+        ]),
+      ])],
+      world: [],
+    };
+    hud.update(snapshot, { width: 800, height: 600 });
+    // Custom: free 100 rasio authored 1:3 -> A 75
+    // (y End = 80), B 125, C 100.
+    expect(el(hud, 'a').style.width).toBe('75px');
+    expect(el(hud, 'a').style.top).toBe('80px');
+    expect(el(hud, 'b').style.width).toBe('125px');
+    expect(el(hud, 'b').style.left).toBe('75px');
+    expect(el(hud, 'c').style.left).toBe('200px');
+    expect(el(hud, 'flex-a').parent).toBeNull();
+    // Grow resmi 1:0: rasio authored 3 vs 1 diabaikan,
+    // free 100 sama rata -> A/B 100 (Dot PR104 R2 P2).
+    const frame = snapshot.screen[0]!.children[0]!;
+    const flexA = frame.children[1]!.children[0]!;
+    const flexB = frame.children[2]!.children[0]!;
+    flexA.props.FlexMode = enumV('Grow');
+    flexA.props.GrowRatio = 3;
+    flexB.props.FlexMode = enumV('Grow');
+    flexB.props.GrowRatio = 1;
+    hud.update(snapshot, { width: 800, height: 600 });
+    expect(el(hud, 'a').style.width).toBe('100px');
+    expect(el(hud, 'b').style.width).toBe('100px');
+    expect(el(hud, 'b').style.left).toBe('100px');
+    expect(el(hud, 'c').style.left).toBe('200px');
+    // Wraps + shrink partisi sama measure/placement
+    // (Dot PR104 R3 P2, cermin Luau): A 250 shrink ke
+    // 200, B lebar 50 wrap garis kedua; tinggi parent
+    // AutomaticSize Y = 40, B top 20.
+    const wrapSnap: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('wframe', 'Frame', 'WFrame', {
+          Size: udim2(0, 200, 0, 20), Visible: true,
+          AutomaticSize: enumV('Y'),
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('wlist', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'), Wraps: true,
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          node('wa', 'Frame', 'WA', {
+            LayoutOrder: 1, Size: udim2(0, 250, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }, [node('flex-wa', 'UIFlexItem', 'Flex', {
+            FlexMode: enumV('Shrink'), GrowRatio: 0,
+            ShrinkRatio: 1,
+          })]),
+          node('wb', 'Frame', 'WB', {
+            LayoutOrder: 2, Size: udim2(0, 50, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }),
+        ]),
+      ])],
+      world: [],
+    };
+    hud.update(wrapSnap, { width: 800, height: 600 });
+    expect(el(hud, 'wa').style.width).toBe('200px');
+    expect(el(hud, 'wframe').style.height).toBe('40px');
+    expect(el(hud, 'wb').style.left).toBe('0px');
+    expect(el(hud, 'wb').style.top).toBe('20px');
+    // Clamped main axis (Dot PR104 R4 P2, cermin
+    // Luau): parent authored 200, UISizeConstraint
+    // MaxSize.X 150 -> placement limit 150, A 120 +
+    // B 50 wrap garis kedua. Measure AutomaticSize
+    // basis ter-clamp sama: tinggi 40, B (0,20).
+    const clampSnap: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('cframe', 'Frame', 'CFrame', {
+          Size: udim2(0, 200, 0, 20), Visible: true,
+          AutomaticSize: enumV('Y'),
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('clist', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'), Wraps: true,
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          node('cclamp', 'UISizeConstraint', 'Clamp', {
+            MaxSize: vec2(150, 1000), MinSize: vec2(0, 0),
+          }),
+          node('ca', 'Frame', 'CA', {
+            LayoutOrder: 1, Size: udim2(0, 120, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }, [node('flex-ca', 'UIFlexItem', 'Flex', {
+            FlexMode: enumV('Shrink'), GrowRatio: 0,
+            ShrinkRatio: 1,
+          })]),
+          node('cb', 'Frame', 'CB', {
+            LayoutOrder: 2, Size: udim2(0, 50, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }),
+        ]),
+      ])],
+      world: [],
+    };
+    hud.update(clampSnap, { width: 800, height: 600 });
+    expect(el(hud, 'cframe').style.width).toBe('150px');
+    expect(el(hud, 'cframe').style.height).toBe('40px');
+    expect(el(hud, 'ca').style.width).toBe('120px');
+    expect(el(hud, 'cb').style.left).toBe('0px');
+    expect(el(hud, 'cb').style.top).toBe('20px');
+    // Nested flex auto axis (new brief Rizky
+    // 2026-12-20, cermin Luau): A authored 150
+    // AutomaticSize Y berisi Wraps 60+60 (h 20
+    // pra-flex); shrink outer ke 100 -> inner wrap
+    // 2 garis, A h 40, parent h 40, inner kedua
+    // (0,20), B outer left 100.
+    const nestedSnap: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('nframe', 'Frame', 'NFrame', {
+          Size: udim2(0, 200, 0, 20), Visible: true,
+          AutomaticSize: enumV('Y'),
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('nlist', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'),
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          node('na', 'Frame', 'NA', {
+            LayoutOrder: 1, Size: udim2(0, 150, 0, 20),
+            Visible: true, AutomaticSize: enumV('Y'),
+            BackgroundTransparency: 0, BorderSizePixel: 0,
+          }, [
+            node('flex-na', 'UIFlexItem', 'Flex', {
+              FlexMode: enumV('Shrink'), GrowRatio: 0,
+              ShrinkRatio: 1,
+            }),
+            node('ninner', 'UIListLayout', 'Inner', {
+              FillDirection: enumV('Horizontal'),
+              SortOrder: enumV('LayoutOrder'), Wraps: true,
+              Padding: { __t: 'UDim', v: [0, 0] },
+            }),
+            node('n1', 'Frame', 'N1', {
+              LayoutOrder: 1, Size: udim2(0, 60, 0, 20),
+              Visible: true, BackgroundTransparency: 0,
+              BorderSizePixel: 0,
+            }),
+            node('n2', 'Frame', 'N2', {
+              LayoutOrder: 2, Size: udim2(0, 60, 0, 20),
+              Visible: true, BackgroundTransparency: 0,
+              BorderSizePixel: 0,
+            }),
+          ]),
+          node('nb', 'Frame', 'NB', {
+            LayoutOrder: 2, Size: udim2(0, 100, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }),
+        ]),
+      ])],
+      world: [],
+    };
+    flexStats.remeasureVisits = 0;
+    hud.update(nestedSnap, { width: 800, height: 600 });
+    // Main NA berubah -> remeasure jalan (>0).
+    expect(flexStats.remeasureVisits).toBeGreaterThan(0);
+    expect(el(hud, 'na').style.width).toBe('100px');
+    expect(el(hud, 'na').style.height).toBe('40px');
+    expect(el(hud, 'nframe').style.height).toBe('40px');
+    expect(el(hud, 'n2').style.left).toBe('0px');
+    expect(el(hud, 'n2').style.top).toBe('20px');
+    expect(el(hud, 'nb').style.left).toBe('100px');
+    expect(el(hud, 'nb').style.top).toBe('0px');
+    // Grow reclamp MaxSize (Dot newbrief R1 P2, cermin
+    // Luau): A 100 Grow cap 120, B 50 Grow, C 50,
+    // parent 300 free 100 -> A 120, sisa ke B 130.
+    const capSnap: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('gframe', 'Frame', 'GFrame', {
+          Size: udim2(0, 300, 0, 20), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('glist', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'),
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          node('ga', 'Frame', 'GA', {
+            LayoutOrder: 1, Size: udim2(0, 100, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }, [
+            node('flex-ga', 'UIFlexItem', 'Flex', {
+              FlexMode: enumV('Grow'), GrowRatio: 1,
+              ShrinkRatio: 0,
+            }),
+            node('cap-ga', 'UISizeConstraint', 'Cap', {
+              MaxSize: vec2(120, 1000), MinSize: vec2(0, 0),
+            }),
+          ]),
+          node('gb', 'Frame', 'GB', {
+            LayoutOrder: 2, Size: udim2(0, 50, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }, [node('flex-gb', 'UIFlexItem', 'Flex', {
+            FlexMode: enumV('Grow'), GrowRatio: 1,
+            ShrinkRatio: 0,
+          })]),
+          node('gc', 'Frame', 'GC', {
+            LayoutOrder: 3, Size: udim2(0, 50, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }),
+        ]),
+      ])],
+      world: [],
+    };
+    hud.update(capSnap, { width: 800, height: 600 });
+    expect(el(hud, 'ga').style.width).toBe('120px');
+    expect(el(hud, 'gb').style.width).toBe('130px');
+    expect(el(hud, 'gc').style.left).toBe('250px');
+    // No-flex: remeasure nol kunjungan (Dot newbrief
+    // R1 P2) walau nested list AutomaticSize dalam.
+    const noFlexSnap: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('xframe', 'Frame', 'XFrame', {
+          Size: udim2(0, 200, 0, 20), Visible: true,
+          AutomaticSize: enumV('Y'),
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('xlist', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'),
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          node('xa', 'Frame', 'XA', {
+            LayoutOrder: 1, Size: udim2(0, 150, 0, 20),
+            Visible: true, AutomaticSize: enumV('Y'),
+            BackgroundTransparency: 0, BorderSizePixel: 0,
+          }, [
+            node('xinner', 'UIListLayout', 'Inner', {
+              FillDirection: enumV('Horizontal'),
+              SortOrder: enumV('LayoutOrder'), Wraps: true,
+              Padding: { __t: 'UDim', v: [0, 0] },
+            }),
+            node('x1', 'Frame', 'X1', {
+              LayoutOrder: 1, Size: udim2(0, 60, 0, 20),
+              Visible: true, BackgroundTransparency: 0,
+              BorderSizePixel: 0,
+            }),
+            node('x2', 'Frame', 'X2', {
+              LayoutOrder: 2, Size: udim2(0, 60, 0, 20),
+              Visible: true, BackgroundTransparency: 0,
+              BorderSizePixel: 0,
+            }),
+          ]),
+          node('xb', 'Frame', 'XB', {
+            LayoutOrder: 2, Size: udim2(0, 40, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }),
+        ]),
+      ])],
+      world: [],
+    };
+    flexStats.remeasureVisits = 0;
+    hud.update(noFlexSnap, { width: 800, height: 600 });
+    expect(flexStats.remeasureVisits).toBe(0);
+    expect(el(hud, 'xa').style.height).toBe('20px');
+    expect(el(hud, 'xframe').style.height).toBe('20px');
+    // Nested Grow depth 12 (Dot newbrief R2 P2):
+    // measure silang sekali sesudah flex tiap level,
+    // kunjungan linear bukan 2^12. Tiap level Grow
+    // AutoY + leaf 10: lebar 400 -> menyusut 10/level,
+    // tinggi 20.
+    const deepLevel = (depth: number): GuiNode => node(
+      `d${depth}`, 'Frame', `D${depth}`, {
+        LayoutOrder: 1, Size: udim2(0, 50, 0, 20),
+        Visible: true, AutomaticSize: enumV('Y'),
+        BackgroundTransparency: 0, BorderSizePixel: 0,
+      }, [
+        node(`dflex${depth}`, 'UIFlexItem', 'Flex', {
+          FlexMode: enumV('Grow'), GrowRatio: 1,
+          ShrinkRatio: 0,
+        }),
+        node(`dlist${depth}`, 'UIListLayout', 'List', {
+          FillDirection: enumV('Horizontal'),
+          SortOrder: enumV('LayoutOrder'), Wraps: true,
+          Padding: { __t: 'UDim', v: [0, 0] },
+        }),
+        ...(depth < 12 ? [deepLevel(depth + 1)] : []),
+        node(`dleaf${depth}`, 'Frame', `Leaf${depth}`, {
+          LayoutOrder: 2, Size: udim2(0, 10, 0, 20),
+          Visible: true, BackgroundTransparency: 0,
+          BorderSizePixel: 0,
+        }),
+      ]);
+    const deepSnap: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('dframe', 'Frame', 'DFrame', {
+          Size: udim2(0, 400, 0, 20), Visible: true,
+          AutomaticSize: enumV('Y'),
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('dlist0', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'),
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          deepLevel(1),
+        ]),
+      ])],
+      world: [],
+    };
+    flexStats.remeasureVisits = 0;
+    flexStats.measureVisits = 0;
+    hud.update(deepSnap, { width: 800, height: 600 });
+    expect(el(hud, 'd1').style.width).toBe('400px');
+    expect(el(hud, 'd1').style.height).toBe('20px');
+    expect(el(hud, 'd12').style.width).toBe('290px');
+    expect(el(hud, 'd12').style.height).toBe('20px');
+    expect(el(hud, 'dframe').style.height).toBe('20px');
+    // Bound linear: contentSize + placement, beberapa
+    // kunjungan per level; eksponensial lama ribuan.
+    expect(flexStats.measureVisits).toBeLessThanOrEqual(8 * 12 + 16);
+    expect(flexStats.remeasureVisits).toBeLessThanOrEqual(8 * 12 + 16);
   });
 
   it('CanvasGroup GroupColor3 tint feColorMatrix + putih/prune bersih (slice25)', () => {

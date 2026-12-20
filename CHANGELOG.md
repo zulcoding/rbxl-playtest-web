@@ -7,6 +7,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- UIFlexItem (slice37): class + `Enum.UIFlexMode`
+  (None/Fill/Grow/Shrink/Custom), GrowRatio/ShrinkRatio,
+  ItemLineAlignment per-item. Distribusi ruang sumbu utama
+  UIListLayout per garis wraps di Luau (`guiLayout.applyFlex`)
+  dan cermin DomHud: grow berbagi free space per rasio,
+  shrink berbobot rasio x basis lantai 0 + redistribusi,
+  Fill = grow+shrink rasio 1. AbsoluteSize/Position +
+  AbsoluteContentSize mengikuti hasil flex; ubah
+  FlexMode/rasio fire notifikasi Absolute subtree container.
+  Batasan: flex hanya UIListLayout (bukan UIGridLayout,
+  semantik Roblox); UISizeConstraint min/max tidak
+  membatasi hasil flex.
+
 - RichText `<stroke>` (slice31) + P3 Dot PR97: tag
   `<stroke color thickness/th transparency/tr>` kini
   dirender per-span `-webkit-text-stroke` rgba +
