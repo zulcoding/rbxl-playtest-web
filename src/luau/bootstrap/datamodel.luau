@@ -419,6 +419,9 @@ local ENUM_SUBSET = {
 		LockCurrentPosition = 2 },
 	PreferredInput = { KeyboardAndMouse = 0, Gamepad = 1,
 		Touch = 2, MicroGamepad = 3 },
+	-- Slice60: nilai resmi Enum.SwipeDirection.
+	SwipeDirection = { Right = 0, Left = 1, Up = 2,
+		Down = 3, None = 4 },
 	OverrideMouseIconBehavior = { None = 0, ForceShow = 1,
 		ForceHide = 2 },
 	CoreGuiType = { PlayerList = 0, Health = 1, Backpack = 2,
@@ -2542,6 +2545,7 @@ local EVENT_NAMES = {
 	TouchStarted = true, TouchMoved = true, TouchEnded = true,
 	TouchTap = true, TouchTapInWorld = true,
 	TouchLongPress = true, -- slice59 UIS saja
+	TouchSwipe = true, -- slice60 UIS + GuiObject
 	LastInputTypeChanged = true, GamepadConnected = true,
 	GamepadDisconnected = true, WindowFocused = true,
 	WindowFocusReleased = true, TextBoxFocused = true,
@@ -2582,6 +2586,7 @@ local EVENT_CLASS = {
 	TouchTap = "UserInputService",
 	TouchTapInWorld = "UserInputService",
 	TouchLongPress = "UserInputService",
+	TouchSwipe = "UserInputService",
 	LastInputTypeChanged = "UserInputService",
 	GamepadConnected = "UserInputService",
 	GamepadDisconnected = "UserInputService",
@@ -2601,7 +2606,7 @@ local function eventAllowed(record, key)
 	end
 	-- Slice58: TouchTap GuiObject + UserInputService
 	-- (TouchTapInWorld tetap UIS saja).
-	if key == "TouchTap" then
+	if key == "TouchTap" or key == "TouchSwipe" then
 		return record.className == "UserInputService"
 			or isAClass(record.className, "GuiObject")
 	end
@@ -14598,6 +14603,11 @@ do
 					gameProcessed)
 				if phase == "InputEnded" and held ~= nil
 					and not held.moved
+					-- Perpindahan akhir juga <=12px/sumbu:
+					-- host tanpa sampel move tidak membuat
+					-- swipe sekaligus TouchTap (slice60).
+					and math.abs(x - held.startX) <= 12
+					and math.abs(y - held.startY) <= 12
 					and not held.longPressBegan
 					and virtualTime - held.startedAt <= 0.5 then
 					local positions = { makeTyped("Vector2",
@@ -14606,6 +14616,36 @@ do
 						gameProcessed)
 					fireSignal(service, "TouchTapInWorld",
 						positions[1], gameProcessed)
+				end
+				-- TouchSwipe UIS slice60: lepas sentuh
+				-- dengan perpindahan akhir >=48px dalam
+				-- <=0,5 dtk virtual (ambang lokal), arah
+				-- sumbu dominan; eksklusif TouchTap/
+				-- LongPress. Cancel tidak swipe.
+				-- numberOfTouches = sentuhan yang ikut
+				-- gesture (kontrak resmi); slice per-pointer
+				-- ini hanya satu partisipan, jadi selalu 1
+				-- walau jari lain diam ditahan (joystick/
+				-- tombol). Swipe multi-jari belum didukung.
+				if phase == "InputEnded" and held ~= nil
+					and not held.longPressBegan
+					and virtualTime - held.startedAt <= 0.5 then
+					local dx = x - held.startX
+					local dy = y - held.startY
+					if math.sqrt(dx * dx + dy * dy) >= 48 then
+						local direction
+						if math.abs(dx) >= math.abs(dy) then
+							direction = dx > 0 and "Right"
+								or "Left"
+						else
+							direction = dy > 0 and "Down"
+								or "Up"
+						end
+						fireSignal(service, "TouchSwipe",
+							enumItem("SwipeDirection",
+								direction),
+							1, gameProcessed)
+					end
 				end
 			end
 		end
@@ -14838,6 +14878,29 @@ do
 		return true
 	end
 	function inputApi.onDestroy(record)
+		-- Purge ownership GUI record ini (Dot PR131 P3):
+		-- Destroy di tengah gesture tidak meninggalkan
+		-- record TouchTap/InputBegan; elemen yang dibuat
+		-- ulang (termasuk id replica sama) tidak mewarisi
+		-- ownership gesture lama. Kunci persis
+		-- id:tipe:pointerId, record lain tidak tersentuh.
+		local prefix = record.id .. ":"
+		for _, owners in { inputState.guiTouchTapOwners,
+			inputState.guiInputOwners } do
+			for key in owners do
+				if string.sub(key, 1, #prefix) == prefix then
+					local rest = string.sub(key, #prefix + 1)
+					if string.match(rest,
+						"^Touch:%-?%d+$")
+						or string.match(rest,
+							"^MouseButton1:%-?%d+$")
+						or string.match(rest,
+							"^MouseButton2:%-?%d+$") then
+						owners[key] = nil
+					end
+				end
+			end
+		end
 		if record._contextActionName ~= nil
 			and not record._inputSuppressDestroy then
 			local action =
@@ -18338,6 +18401,7 @@ return function(action, ...)
 			if not eligible and phase ~= "leave"
 				and phase ~= "cancel" and phase ~= "up"
 				and phase ~= "tap" and phase ~= "tapEnd"
+				and phase ~= "swipe"
 				then return false end
 		end
 		if type(px) == "number" then inputState.mouse.x = px end
@@ -18591,6 +18655,37 @@ return function(action, ...)
 						y = inputState.mouse.y,
 					}),
 				})
+			end
+		elseif phase == "swipe" and pointerType == "Touch" then
+			-- TouchSwipe GuiObject slice60: DomHud
+			-- mengkualifikasi gesture (perpindahan akhir
+			-- >=48px, durasi <=0,5 dtk timeStamp); Luau
+			-- memverifikasi ownership down gate Active
+			-- yang sudah berakhir + perpindahan dari
+			-- titik down tercatat >=48px, arah sumbu
+			-- dominan, tepat sekali per pointer.
+			-- Argumen sama UIS: (SwipeDirection,
+			-- numberOfTouches=1 gesture elemen ini).
+			local tapOwner =
+				inputState.guiTouchTapOwners[ownerKey]
+			inputState.guiTouchTapOwners[ownerKey] = nil
+			if tapOwner ~= nil and tapOwner.ended
+				and not tapOwner.longPress then
+				local dx = inputState.mouse.x - tapOwner.x
+				local dy = inputState.mouse.y - tapOwner.y
+				if math.sqrt(dx * dx + dy * dy) >= 48 then
+					local direction
+					if math.abs(dx) >= math.abs(dy) then
+						direction = dx > 0 and "Right"
+							or "Left"
+					else
+						direction = dy > 0 and "Down"
+							or "Up"
+					end
+					getSignal(record, "TouchSwipe"):Fire(
+						enumItem("SwipeDirection",
+							direction), 1)
+				end
 			end
 		else
 			return false

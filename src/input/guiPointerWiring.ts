@@ -25,7 +25,7 @@ import { PointerTracker } from './hostInput';
 
 export type GuiPointerPhase =
   | 'enter' | 'leave' | 'down' | 'up' | 'click' | 'cancel'
-  | 'move' | 'wheel' | 'tap' | 'tapEnd';
+  | 'move' | 'wheel' | 'tap' | 'tapEnd' | 'swipe';
 
 export interface GuiPointerWiringOptions {
   /** Gate dispatch gameplay (capture/studio): false =
