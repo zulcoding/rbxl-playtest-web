@@ -16,7 +16,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Active saat down (fase DomHud `swipe`, terminal
   ownership sama tapEnd), arah sumbu dominan, eksklusif
   TouchTap/TouchLongPress; cancel/lambat/di bawah
-  ambang/mouse diam. Destroy GuiObject di tengah
+  ambang/mouse diam. `numberOfTouches` UIS = 1
+  (partisipan gesture per-pointer; jari lain yang
+  diam ditahan tidak dihitung, swipe multi-jari
+  belum didukung). Destroy GuiObject di tengah
   gesture mem-purge record ownership TouchTap +
   InputBegan record itu saja; elemen dibuat ulang
   tidak mewarisi ownership lama.

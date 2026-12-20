@@ -590,10 +590,13 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     await touch('InputEnded', 80, 0, 6);
     await touch('InputBegan', 0, 0, 7);
     await touch('InputCancelled', 80, 0, 7);
-    // Tepat 48px swipe; multi-touch: jari kedua masih
-    // ditahan saat pertama swipe = numberOfTouches 2.
-    await touch('InputBegan', 0, 0, 8);
+    // Tepat 48px swipe; jari lain diam ditahan
+    // (joystick/tombol) bukan partisipan gesture:
+    // numberOfTouches tetap 1 (Dot PR132 R1 P2;
+    // swipe multi-jari belum didukung). Jari diam
+    // yang lepas sesudahnya tetap TouchTap biasa.
     await touch('InputBegan', 200, 200, 9);
+    await touch('InputBegan', 0, 0, 8);
     await touch('InputChanged', 48, 0, 8);
     await touch('InputEnded', 48, 0, 8);
     await touch('InputEnded', 200, 200, 9);
@@ -614,7 +617,7 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       ['swipe', 'Left', 1, 1, false],
       ['swipe', 'Up', 2, 1, false],
       ['swipe', 'Down', 3, 1, false],
-      ['swipe', 'Right', 0, 2, false],
+      ['swipe', 'Right', 0, 1, false],
       ['tap'],
     ]);
   });

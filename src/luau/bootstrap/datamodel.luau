@@ -14622,8 +14622,11 @@ do
 				-- <=0,5 dtk virtual (ambang lokal), arah
 				-- sumbu dominan; eksklusif TouchTap/
 				-- LongPress. Cancel tidak swipe.
-				-- numberOfTouches = sentuhan Touch lain
-				-- yang masih ditahan + sentuhan ini.
+				-- numberOfTouches = sentuhan yang ikut
+				-- gesture (kontrak resmi); slice per-pointer
+				-- ini hanya satu partisipan, jadi selalu 1
+				-- walau jari lain diam ditahan (joystick/
+				-- tombol). Swipe multi-jari belum didukung.
 				if phase == "InputEnded" and held ~= nil
 					and not held.longPressBegan
 					and virtualTime - held.startedAt <= 0.5 then
@@ -14638,16 +14641,10 @@ do
 							direction = dy > 0 and "Down"
 								or "Up"
 						end
-						local touches = 1
-						for _, entry in inputState.held do
-							if entry.typeName == "Touch" then
-								touches += 1
-							end
-						end
 						fireSignal(service, "TouchSwipe",
 							enumItem("SwipeDirection",
 								direction),
-							touches, gameProcessed)
+							1, gameProcessed)
 					end
 				end
 			end
