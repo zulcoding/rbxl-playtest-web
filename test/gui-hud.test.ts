@@ -17,6 +17,7 @@ import {
 import {
   DomHud,
   flexStats,
+  pageLayout,
   parseRichText,
   placeholderHue,
   projectWorldPoint,
@@ -657,6 +658,50 @@ describe('T09 Luau GUI + DomHud E2E', () => {
     hud.update(snapshot, { width: 390, height: 700 });
     expect(el(hud, labelNode.id).textContent).toBe('Skor: 10');
     expect(ctx.telemetry()).toHaveLength(0);
+  });
+
+  it('UIPageLayout Luau Next -> snapshot CurrentPage -> DomHud (slice41)', async () => {
+    const container = installFakeDom();
+    const ctx = await contexts();
+    await ctx.client.run(`
+      local Players = game:GetService("Players")
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "PageGui"
+      gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
+      local frame = Instance.new("Frame", gui)
+      frame.Name = "Pager"
+      frame.Size = UDim2.new(0, 200, 0, 100)
+      local layout = Instance.new("UIPageLayout", frame)
+      layout.Name = "PagerLayout"
+      layout.Padding = UDim.new(0, 10)
+      for i = 1, 3 do
+        local page = Instance.new("Frame", frame)
+        page.Name = "Page" .. i
+        page.LayoutOrder = i
+        page.Size = UDim2.new(0, 50, 0, 50)
+      end
+    `, 'page-e2e');
+    const hud = makeHud(container);
+    let snapshot = await ctx.client.guiSnapshot();
+    hud.update(snapshot, { width: 800, height: 600 });
+    const page1 = findNode(snapshot.screen, 'Page1')!;
+    const page2 = findNode(snapshot.screen, 'Page2')!;
+    const layoutNode = findNode(snapshot.screen, 'PagerLayout')!;
+    expect(layoutNode.props.CurrentPage)
+      .toEqual({ __ref: page1.id });
+    expect(el(hud, page1.id).style.left).toBe('0px');
+    expect(el(hud, page2.id).style.left).toBe('210px');
+    expect(el(hud, page2.id).style.width).toBe('200px');
+    await ctx.client.run(
+      'game:GetService("Players").LocalPlayer.PlayerGui' +
+        '.PageGui.Pager.PagerLayout:Next()',
+      'page-e2e-next');
+    snapshot = await ctx.client.guiSnapshot();
+    hud.update(snapshot, { width: 800, height: 600 });
+    expect(findNode(snapshot.screen, 'PagerLayout')!
+      .props.CurrentPage).toEqual({ __ref: page2.id });
+    expect(el(hud, page1.id).style.left).toBe('-210px');
+    expect(el(hud, page2.id).style.left).toBe('0px');
   });
 
   it('klik TextButton DOM sampai Luau: Down/Up/Click/Activated', async () => {
@@ -1975,6 +2020,107 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'urow2').style.left).toBe('0px');
     expect(el(hud, 'uc1').style.top).toBe('40px');
     expect(el(hud, 'uc2').style.top).toBe('0px');
+    // P3 Dot PR107: baris kosong sebelum baris h20,
+    // Padding gapY=12: track kosong 0 tapi gap tetap
+    // -> baris2 top 12, extent parent 50x32.
+    const emptyRowSnap: GuiSnapshot = ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('eframe', 'Frame', 'EFrame', {
+          Size: udim2(0, 300, 0, 100), Visible: true,
+          AutomaticSize: enumV('XY'),
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('elayout', 'UITableLayout', 'Table', {
+            FillDirection: enumV('Vertical'),
+            SortOrder: enumV('LayoutOrder'),
+            MajorAxis: enumV('RowMajor'),
+            FillEmptySpaceColumns: false,
+            FillEmptySpaceRows: false,
+            Padding: udim2(0, 0, 0, 12),
+          }),
+          node('erow1', 'Frame', 'Row1', {
+            LayoutOrder: 1, Size: udim2(0, 10, 0, 10),
+            Visible: true, BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }),
+          node('erow2', 'Frame', 'Row2', {
+            LayoutOrder: 2, Size: udim2(0, 10, 0, 10),
+            Visible: true, BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, [cell('ec1', 1, 50, 20)]),
+        ]),
+      ])],
+      world: [],
+    });
+    hud.update(emptyRowSnap, { width: 800, height: 600 });
+    expect(el(hud, 'erow1').style.height).toBe('0px');
+    expect(el(hud, 'erow2').style.top).toBe('12px');
+    expect(el(hud, 'eframe').style.width).toBe('50px');
+    expect(el(hud, 'eframe').style.height).toBe('32px');
+    // UIPageLayout (slice41, cermin Luau): 3 halaman
+    // container 200x100 Padding 10, halaman full-size
+    // (authored 50x50 diabaikan), aktif di origin,
+    // lain x=210/420, content 620x100, container clip.
+    const pageSnap = (
+      current: string | null, vertical = false,
+    ): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('pframe', 'Frame', 'PFrame', {
+          Size: udim2(0, 200, 0, 100), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('playout', 'UIPageLayout', 'Page', {
+            FillDirection: enumV(
+              vertical ? 'Vertical' : 'Horizontal'),
+            SortOrder: enumV('LayoutOrder'),
+            Padding: udim(0, 10),
+            ...(current
+              ? { CurrentPage: { __ref: current } } : {}),
+          }),
+          cell('p1', 1, 50, 50),
+          cell('p2', 2, 50, 50),
+          cell('p3', 3, 50, 50),
+        ]),
+      ])],
+      world: [],
+    });
+    hud.update(pageSnap(null), { width: 800, height: 600 });
+    expect(el(hud, 'p1').style.left).toBe('0px');
+    expect(el(hud, 'p2').style.left).toBe('210px');
+    expect(el(hud, 'p3').style.left).toBe('420px');
+    expect(el(hud, 'p1').style.width).toBe('200px');
+    expect(el(hud, 'p1').style.height).toBe('100px');
+    expect(el(hud, 'pframe').style.overflowX).toBe('hidden');
+    expect(el(hud, 'pframe').style.overflowY).toBe('hidden');
+    // Next (CurrentPage=p2): p1 x=-210, p2 origin.
+    hud.update(pageSnap('p2'), { width: 800, height: 600 });
+    expect(el(hud, 'p1').style.left).toBe('-210px');
+    expect(el(hud, 'p2').style.left).toBe('0px');
+    expect(el(hud, 'p3').style.left).toBe('210px');
+    // Vertical: y 0/110/220.
+    hud.update(pageSnap(null, true), { width: 800, height: 600 });
+    expect(el(hud, 'p1').style.top).toBe('0px');
+    expect(el(hud, 'p2').style.top).toBe('110px');
+    expect(el(hud, 'p3').style.top).toBe('220px');
+    expect(el(hud, 'p2').style.left).toBe('0px');
+    // AbsoluteContentSize cermin: extent 620x100
+    // horizontal, 200x320 vertical, current index.
+    const pageContainer = pageSnap('p2').screen[0]!
+      .children[0]!;
+    const pageNode = pageContainer.children[0]!;
+    const pg = pageLayout(pageContainer, pageNode, 200, 100);
+    expect(pg.totalW).toBe(620);
+    expect(pg.totalH).toBe(100);
+    expect(pg.current).toBe(1);
+    expect(pg.pages.map((page) => page.id))
+      .toEqual(['p1', 'p2', 'p3']);
+    const vertContainer = pageSnap(null, true).screen[0]!
+      .children[0]!;
+    const vg = pageLayout(
+      vertContainer, vertContainer.children[0]!, 200, 100);
+    expect(vg.totalW).toBe(200);
+    expect(vg.totalH).toBe(320);
+    expect(vg.current).toBe(0);
   });
 
   it('CanvasGroup GroupColor3 tint feColorMatrix + putih/prune bersih (slice25)', () => {

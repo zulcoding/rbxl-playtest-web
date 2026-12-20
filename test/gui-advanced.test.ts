@@ -980,7 +980,8 @@ describe('slice17 fixture/Studio/save-back/benchmark', () => {
       'ScreenGui', 'ScrollingFrame', 'CanvasGroup', 'TextBox',
       'ImageLabel', 'ImageButton', 'ViewportFrame', 'WorldModel',
       'Camera', 'UICorner', 'UIStroke', 'UIPadding', 'UIListLayout',
-      'UIGridLayout', 'UIGradient', 'UIScale',
+      'UIGridLayout', 'UITableLayout', 'UIPageLayout',
+      'UIGradient', 'UIScale', 'UIFlexItem',
       'UIAspectRatioConstraint', 'UISizeConstraint',
       'UITextSizeConstraint',
     ];

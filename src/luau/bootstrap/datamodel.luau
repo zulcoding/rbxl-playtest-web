@@ -142,6 +142,7 @@ local CLASS_PARENT = {
 	UIListLayout = "UIGridStyleLayout",
 	UIGridLayout = "UIGridStyleLayout",
 	UITableLayout = "UIGridStyleLayout",
+	UIPageLayout = "UIGridStyleLayout",
 	UIAspectRatioConstraint = "Instance",
 	UISizeConstraint = "Instance",
 	UITextSizeConstraint = "Instance",
@@ -256,7 +257,8 @@ for _, name in {
 	"TextButton", "TextBox", "ImageLabel", "ImageButton",
 	"ScrollingFrame", "ViewportFrame", "WorldModel",
 	"UICorner", "UIStroke",
-	"UIPadding", "UIListLayout", "UIGridLayout", "UITableLayout", "UIAspectRatioConstraint", "UIFlexItem",
+	"UIPadding", "UIListLayout", "UIGridLayout", "UITableLayout", "UIPageLayout",
+	"UIAspectRatioConstraint", "UIFlexItem",
 	"UISizeConstraint", "UITextSizeConstraint", "Sound", "SoundGroup",
 	"Animation", "Animator", "AnimationController", "KeyframeSequence",
 	"Keyframe", "Pose", "KeyframeMarker", "PointLight",
@@ -1515,6 +1517,29 @@ local PROPERTY_SCHEMA = {
 		MajorAxis = P("Enum", TV("Enum", { enum = "TableMajorAxis", name = "RowMajor" })),
 		Padding = P("UDim2", TV("UDim2", { 0, 0, 0, 0 })),
 	},
+	-- UIPageLayout (slice41, cermin DomHud pageLayout):
+	-- sibling GuiObject = halaman full-size container,
+	-- CurrentPage read-only untuk script (Next/Previous/
+	-- JumpTo/JumpToIndex), default halaman pertama.
+	-- Animated/TweenTime/Easing*/input disimpan saja:
+	-- transisi diterapkan seketika (tanpa tween/input
+	-- gamepad/scroll/touch), dicatat CHANGELOG.
+	UIPageLayout = {
+		Animated = P("boolean", true),
+		Circular = P("boolean", false),
+		CurrentPage = P("Ref", nil),
+		EasingDirection = P("Enum", TV("Enum", { enum = "EasingDirection", name = "Out" })),
+		EasingStyle = P("Enum", TV("Enum", { enum = "EasingStyle", name = "Quad" })),
+		FillDirection = P("Enum", TV("Enum", { enum = "FillDirection", name = "Horizontal" })),
+		GamepadInputEnabled = P("boolean", true),
+		HorizontalAlignment = P("Enum", TV("Enum", { enum = "HorizontalAlignment", name = "Left" })),
+		Padding = P("UDim", TV("UDim", { 0, 0 })),
+		ScrollWheelInputEnabled = P("boolean", true),
+		SortOrder = P("Enum", TV("Enum", { enum = "SortOrder", name = "LayoutOrder" })),
+		TouchInputEnabled = P("boolean", true),
+		TweenTime = P("number", 1),
+		VerticalAlignment = P("Enum", TV("Enum", { enum = "VerticalAlignment", name = "Top" })),
+	},
 	UIFlexItem = {
 		FlexMode = P("Enum", TV("Enum", { enum = "UIFlexMode", name = "None" })),
 		GrowRatio = P("number", 1),
@@ -2326,6 +2351,8 @@ local EVENT_NAMES = {
 	MouseEnter = true, MouseLeave = true, MouseMoved = true,
 	-- TextBox editable (ADR-0054).
 	Focused = true, FocusLost = true,
+	-- Event UIPageLayout (slice41).
+	PageEnter = true, PageLeave = true,
 }
 local EVENT_CLASS = {
 	Died = "Humanoid", CharacterAdded = "Player",
@@ -2356,6 +2383,7 @@ local EVENT_CLASS = {
 	TextBoxFocused = "UserInputService",
 	TextBoxFocusReleased = "UserInputService",
 	JumpRequest = "UserInputService",
+	PageEnter = "UIPageLayout", PageLeave = "UIPageLayout",
 }
 local function eventAllowed(record, key)
 	if not EVENT_NAMES[key] then return false end
@@ -2379,6 +2407,8 @@ local function eventAllowed(record, key)
 		or key == "Stopped" then
 		return record.className == "Sound"
 			or record.className == "AnimationTrack"
+			or (key == "Stopped"
+				and record.className == "UIPageLayout")
 	end
 	if key == "AnimationPlayed" or key == "AnimationStopped" then
 		return record.className == "Animator"
@@ -2726,7 +2756,8 @@ local GUI_CLASSES = {
 	ImageLabel = true, ImageButton = true, ScrollingFrame = true,
 	CanvasGroup = true, UICorner = true, UIStroke = true,
 	UIPadding = true, UIListLayout = true, UIGridLayout = true,
-	UITableLayout = true, UIGradient = true, UIScale = true, UIFlexItem = true,
+	UITableLayout = true, UIPageLayout = true,
+	UIGradient = true, UIScale = true, UIFlexItem = true,
 	UIAspectRatioConstraint = true, UISizeConstraint = true,
 	UITextSizeConstraint = true, ViewportFrame = true,
 }
@@ -3073,6 +3104,19 @@ local function setPropertyValue(record, key, value)
 		and suppressDirty == 0 and not record._animMethod then
 		error(`AnimationTrack.{key} is read-only`, 3)
 	end
+	-- UIPageLayout.CurrentPage read-only untuk script
+	-- (slice41): hanya method Next/Previous/JumpTo/
+	-- JumpToIndex (_pageMethod) dan replikasi host
+	-- (writeProperty menandai _pageMethod) yang menulis.
+	if record.className == "UIPageLayout" and key == "CurrentPage"
+		and suppressDirty == 0 and not record._pageMethod then
+		error("UIPageLayout.CurrentPage is read-only", 3)
+	end
+	if record.className == "UIPageLayout" and key == "TweenTime"
+		and (value ~= value or value == math.huge
+			or value == -math.huge) then
+		error("UIPageLayout.TweenTime harus angka finite", 3)
+	end
 	-- Constraint physics (ADR-0053): Current*/Mass turunan host
 	-- read-only untuk script; angka non-finite ditolak kecuali
 	-- cap inf yang sah (MaxForce/MotorMaxAcceleration).
@@ -3222,7 +3266,7 @@ local function setPropertyValue(record, key, value)
 			FillEmptySpaceColumns = true, FillEmptySpaceRows = true,
 			MajorAxis = true,
 			FillEmptySpaceColumns = true, FillEmptySpaceRows = true,
-			MajorAxis = true,
+			MajorAxis = true, CurrentPage = true,
 		}
 		if computedKeys[key] and record._computedOldValue ~= value
 			and (isGuiClass(record.className)
@@ -3315,11 +3359,35 @@ local function setPropertyValue(record, key, value)
 						or key == "FillDirection"
 						or key == "SortOrder"
 						or key == "HorizontalAlignment"
-						or key == "VerticalAlignment")))
+						or key == "VerticalAlignment"))
+				-- UIPageLayout (slice41): properti geometri +
+				-- CurrentPage, halaman ganti LayoutOrder, dan
+				-- UIPadding container menggeser semua halaman.
+				or (record.className == "UIPageLayout"
+					and (key == "Padding"
+						or key == "FillDirection"
+						or key == "SortOrder"
+						or key == "HorizontalAlignment"
+						or key == "VerticalAlignment"
+						or key == "CurrentPage"))
+				or (key == "LayoutOrder" and pathApi.page ~= nil
+					and pathApi.page.isPageChild(record))
+				or (record.className == "UIPadding"
+					and (key == "PaddingLeft" or key == "PaddingRight"
+						or key == "PaddingTop"
+						or key == "PaddingBottom")
+					and pathApi.page ~= nil
+					and record.parent ~= nil
+					and pathApi.page.layoutOf(record.parent) ~= nil))
 				and record.parent ~= nil
 				and isGuiClass(record.parent.className) then
 				local container = (record.className == "UIListLayout"
-					or record.className == "UITableLayout")
+					or record.className == "UITableLayout"
+					or record.className == "UIPageLayout"
+					or record.className == "UIPadding"
+					or (key == "LayoutOrder"
+						and pathApi.page ~= nil
+						and pathApi.page.isPageChild(record)))
 					and record.parent
 					or record.parent.parent or record.parent
 				fireComputed(container)
@@ -3510,7 +3578,23 @@ local function setPropertyValue(record, key, value)
 				or key == "FillDirection"
 				or key == "SortOrder"
 				or key == "HorizontalAlignment"
-				or key == "VerticalAlignment")))
+				or key == "VerticalAlignment"))
+		-- UIPageLayout (slice41, cermin blok computed).
+		or (record.className == "UIPageLayout"
+			and (key == "Padding"
+				or key == "FillDirection"
+				or key == "SortOrder"
+				or key == "HorizontalAlignment"
+				or key == "VerticalAlignment"
+				or key == "CurrentPage"))
+		or (key == "LayoutOrder" and pathApi.page ~= nil
+			and pathApi.page.isPageChild(record))
+		or (record.className == "UIPadding"
+			and (key == "PaddingLeft" or key == "PaddingRight"
+				or key == "PaddingTop" or key == "PaddingBottom")
+			and pathApi.page ~= nil
+			and record.parent ~= nil
+			and pathApi.page.layoutOf(record.parent) ~= nil))
 		and record.parent ~= nil
 		and isGuiClass(record.parent.className)
 	if ((key == "Size" or key == "Position" or key == "AnchorPoint")
@@ -3535,7 +3619,12 @@ local function setPropertyValue(record, key, value)
 			root = record.parent
 		elseif flexKey then
 			root = (record.className == "UIListLayout"
-				or record.className == "UITableLayout")
+				or record.className == "UITableLayout"
+				or record.className == "UIPageLayout"
+				or record.className == "UIPadding"
+				or (key == "LayoutOrder"
+					and pathApi.page ~= nil
+					and pathApi.page.isPageChild(record)))
 				and record.parent
 				or record.parent.parent or record.parent
 		end
@@ -3572,7 +3661,7 @@ local function setPropertyValue(record, key, value)
 			FlexMode = true, GrowRatio = true, ShrinkRatio = true,
 			HorizontalFlex = true, VerticalFlex = true,
 			FillEmptySpaceColumns = true, FillEmptySpaceRows = true,
-			MajorAxis = true,
+			MajorAxis = true, CurrentPage = true,
 		}
 		if computedKeys[key] and record._computedOldValue ~= value
 			and (isGuiClass(record.className)
@@ -3665,11 +3754,35 @@ local function setPropertyValue(record, key, value)
 						or key == "FillDirection"
 						or key == "SortOrder"
 						or key == "HorizontalAlignment"
-						or key == "VerticalAlignment")))
+						or key == "VerticalAlignment"))
+				-- UIPageLayout (slice41): properti geometri +
+				-- CurrentPage, halaman ganti LayoutOrder, dan
+				-- UIPadding container menggeser semua halaman.
+				or (record.className == "UIPageLayout"
+					and (key == "Padding"
+						or key == "FillDirection"
+						or key == "SortOrder"
+						or key == "HorizontalAlignment"
+						or key == "VerticalAlignment"
+						or key == "CurrentPage"))
+				or (key == "LayoutOrder" and pathApi.page ~= nil
+					and pathApi.page.isPageChild(record))
+				or (record.className == "UIPadding"
+					and (key == "PaddingLeft" or key == "PaddingRight"
+						or key == "PaddingTop"
+						or key == "PaddingBottom")
+					and pathApi.page ~= nil
+					and record.parent ~= nil
+					and pathApi.page.layoutOf(record.parent) ~= nil))
 				and record.parent ~= nil
 				and isGuiClass(record.parent.className) then
 				local container = (record.className == "UIListLayout"
-					or record.className == "UITableLayout")
+					or record.className == "UITableLayout"
+					or record.className == "UIPageLayout"
+					or record.className == "UIPadding"
+					or (key == "LayoutOrder"
+						and pathApi.page ~= nil
+						and pathApi.page.isPageChild(record)))
 					and record.parent
 					or record.parent.parent or record.parent
 				fireComputed(container)
@@ -3858,6 +3971,15 @@ setParent = function(record, newParent)
 			cursor = cursor.parent
 		end
 	end
+	-- UIPageLayout (slice41): CurrentPage dibetulkan
+	-- (halaman pertama bila kosong/tidak valid) SEBELUM
+	-- notifikasi Absolute di bawah, supaya callback
+	-- membaca halaman/geometri final; tulis langsung +
+	-- Changed saja di fix, Absolute tepat sekali dari
+	-- blok dedupe ini.
+	if pathApi.page ~= nil then
+		pathApi.page.onParentChanged(record, oldParent, newParent)
+	end
 	do
 		-- Satu dedupe per node+properti untuk SEMUA jalur
 		-- notifikasi setParent (Dot PR103 R2 P2): jalur generik
@@ -3919,7 +4041,15 @@ setParent = function(record, newParent)
 		if (record.className == "UIScale"
 				and getPropertyValue(record, "Scale") ~= 1)
 			or flexActive
-			or record.className == "UITableLayout" then
+			or record.className == "UITableLayout"
+			-- UIPageLayout attach/detach/reparent, atau
+			-- halaman masuk/keluar container ber-page
+			-- (slice41): subtree lama DAN baru.
+			or record.className == "UIPageLayout"
+			or (pathApi.page ~= nil
+				and isAClass(record.className, "GuiObject")
+				and (pathApi.page.layoutOf(oldParent) ~= nil
+					or pathApi.page.layoutOf(newParent) ~= nil)) then
 			local scaleNames = {
 				"AbsoluteSize", "AbsolutePosition",
 				"AbsoluteContentSize", "AbsoluteCanvasSize",
@@ -4098,10 +4228,21 @@ destroyRecord = function(record, replicaRemoved)
 					record, "ItemLineAlignment")].name ~= "Automatic")
 		local notifyRoot = flexActive
 			and (parent.parent or parent) or parent
+		-- UIPageLayout (slice41): halaman/layout hancur ->
+		-- CurrentPage container yang masih hidup
+		-- dibetulkan sebelum notifikasi tepat sekali.
+		if pathApi.page ~= nil
+			and not parent._destroying and not parent.destroyed then
+			pathApi.page.fixForContainer(parent)
+		end
 		if ((record.className == "UIScale"
 				and getPropertyValue(record, "Scale") ~= 1)
 				or flexActive
-				or record.className == "UITableLayout")
+				or record.className == "UITableLayout"
+				or record.className == "UIPageLayout"
+				or (pathApi.page ~= nil
+					and isAClass(record.className, "GuiObject")
+					and pathApi.page.layoutOf(parent) ~= nil))
 			and not parent._destroying
 			and not parent.destroyed
 			and not notifyRoot._destroying
@@ -4868,6 +5009,7 @@ local guiLayout = {}
 guiLayout.modifiers = {
 	UICorner = true, UIStroke = true, UIPadding = true,
 	UIListLayout = true, UIGridLayout = true, UITableLayout = true,
+	UIPageLayout = true,
 	UIGradient = true,
 	UIScale = true, UIFlexItem = true, UIAspectRatioConstraint = true,
 	UISizeConstraint = true, UITextSizeConstraint = true,
@@ -5201,7 +5343,12 @@ function guiLayout.contentSize(record, parentW, parentH)
 	local list0 = guiLayout.childOfClass(record, "UIListLayout")
 	local grid0 = guiLayout.childOfClass(record, "UIGridLayout")
 	local table0 = guiLayout.childOfClass(record, "UITableLayout")
-	local objects = (list0 ~= nil or grid0 ~= nil or table0 ~= nil)
+	local page0 = guiLayout.childOfClass(record, "UIPageLayout")
+	-- Preseden layout ganda (slice41, cermin DomHud):
+	-- page > table > list > grid.
+	local objects = page0 ~= nil
+		and guiLayout.sortedObjects(record, page0, true)
+		or (list0 ~= nil or grid0 ~= nil or table0 ~= nil)
 		and guiLayout.sortedObjects(record, list0 or grid0 or table0)
 		or guiLayout.objects(record)
 	if #objects == 0 then
@@ -5243,6 +5390,12 @@ function guiLayout.contentSize(record, parentW, parentH)
 	end
 	local innerW = math.max(0, basisW - padL - padR)
 	local innerH = math.max(0, basisH - padT - padB)
+	if page0 ~= nil then
+		local pg = guiLayout.pageLayout(record, page0,
+			innerW, innerH)
+		return pg.totalW + padL + padR,
+			pg.totalH + padT + padB
+	end
 	local listHorizontal = list ~= nil
 		and guiLayout.enum(list, "FillDirection", "Vertical")
 			== "Horizontal"
@@ -5478,11 +5631,16 @@ function guiLayout.canvasSize(parent, parentW, parentH)
 	end
 	return canvasW, canvasH
 end
-function guiLayout.sortedObjects(parent, flow)
+function guiLayout.sortedObjects(parent, flow, includeInvisible)
 	if flow == nil then return guiLayout.objects(parent) end
-	local objects = guiLayout.flowObjects(parent)
-	local byName =
-		guiLayout.enum(flow, "SortOrder", "Name") == "Name"
+	-- UIPageLayout (slice41): halaman Visible=false
+	-- tetap halaman (slotnya tidak hilang).
+	local objects = includeInvisible
+		and guiLayout.objects(parent)
+		or guiLayout.flowObjects(parent)
+	local byName = guiLayout.enum(flow, "SortOrder",
+		flow.className == "UIPageLayout"
+			and "LayoutOrder" or "Name") == "Name"
 	-- Tie-break nama lalu id: urutan sama persis DomHud walau
 	-- LayoutOrder/nama duplikat (sort Luau tidak stabil).
 	table.sort(objects, function(a, b)
@@ -5614,6 +5772,230 @@ function guiLayout.tableLayout(container, table, innerW, innerH)
 		offsetX = offsetX, offsetY = offsetY,
 	}
 end
+-- UIPageLayout (slice41, cermin DomHud pageLayout):
+-- sibling GuiObject container = halaman full-size
+-- (ukuran = ruang dalam container sesudah UIPadding,
+-- Position/Size/AnchorPoint authored halaman diabaikan),
+-- urut SortOrder (default LayoutOrder, tie nama/id),
+-- halaman Visible=false tetap halaman. Halaman aktif
+-- di origin container; halaman lain bergeser
+-- (indeks-aktif) * (extent+Padding) searah
+-- FillDirection (default Horizontal), jadi berjejer
+-- di luar viewport container (DomHud meng-clip).
+-- AbsoluteContentSize = extent semua halaman searah
+-- FillDirection termasuk Padding (bounding, padding
+-- negatif overlap seperti tabel), sumbu silang =
+-- ukuran container; tanpa halaman 0x0. Animated/
+-- TweenTime/Easing*/input disimpan saja, transisi
+-- seketika. CurrentPage read-only script, default
+-- halaman pertama, dibetulkan diam-diam (Changed
+-- saja, tanpa PageEnter/Leave) saat attach/detach/
+-- halaman aktif hilang; event halaman hanya dari
+-- Next/Previous/JumpTo/JumpToIndex yang benar-benar
+-- berpindah: PageLeave(lama), PageEnter(baru),
+-- Stopped(baru) sesudah Changed + notifikasi
+-- Absolute subtree tepat sekali. JumpTo halaman
+-- tidak valid/nil/bukan Instance = no-op;
+-- JumpToIndex 0-based, di luar rentang wrap modulo
+-- jumlah halaman (semantik Roblox terverifikasi
+-- dokumentasi); Next/Previous mentok ujung = no-op
+-- kecuali Circular wrap. Horizontal/VerticalAlignment
+-- disimpan, tanpa efek geometri (halaman full-size).
+function guiLayout.pageLayout(container, layout, innerW, innerH)
+	local pages = guiLayout.sortedObjects(container, layout, true)
+	local horizontal =
+		guiLayout.enum(layout, "FillDirection", "Horizontal")
+			~= "Vertical"
+	local gap = guiLayout.udimPx(layout, "Padding",
+		horizontal and innerW or innerH)
+	local stored = getPropertyValue(layout, "CurrentPage")
+	local storedRecord = type(stored) == "table"
+		and proxyToRecord[stored] or nil
+	local current = 1
+	for i, page in pages do
+		if page == storedRecord then current = i end
+	end
+	local function extent(size)
+		local pos, minPos, maxEdge = 0, 0, 0
+		for _ = 1, #pages do
+			minPos = math.min(minPos, pos)
+			maxEdge = math.max(maxEdge, pos + size)
+			pos += size + gap
+		end
+		return maxEdge - minPos
+	end
+	return {
+		pages = pages, current = current,
+		horizontal = horizontal, gap = gap,
+		totalW = #pages == 0 and 0
+			or horizontal and extent(innerW) or innerW,
+		totalH = #pages == 0 and 0
+			or horizontal and innerH or extent(innerH),
+	}
+end
+-- API halaman untuk method/hook di luar blok guiLayout
+-- (CLASS_METHODS, setParent, destroyRecord, proxy,
+-- snapshot, hidrasi) lewat pathApi.page (limit local
+-- chunk, pola flexStats).
+pathApi.page = {}
+function pathApi.page.layoutOf(container)
+	if container == nil then return nil end
+	return guiLayout.childOfClass(container, "UIPageLayout")
+end
+function pathApi.page.pages(layout)
+	if layout.parent == nil then return {} end
+	return guiLayout.sortedObjects(layout.parent, layout, true)
+end
+function pathApi.page.effective(layout)
+	local pages = pathApi.page.pages(layout)
+	local stored = getPropertyValue(layout, "CurrentPage")
+	local storedRecord = type(stored) == "table"
+		and proxyToRecord[stored] or nil
+	for _, page in pages do
+		if page == storedRecord then return page end
+	end
+	return pages[1]
+end
+function pathApi.page.isPageChild(record)
+	return record.parent ~= nil
+		and isAClass(record.className, "GuiObject")
+		and pathApi.page.layoutOf(record.parent) ~= nil
+end
+-- Betulkan CurrentPage tersimpan ke halaman efektif
+-- (pertama bila kosong/tidak valid). Tulis langsung +
+-- dirty/replikasi/Changed saja: notifikasi Absolute
+-- adalah tanggung jawab pemanggil (setParent/destroy
+-- tepat sekali), hidrasi tanpa sinyal sama sekali.
+function pathApi.page.fixSilent(layout, notifyChanged)
+	if layout.destroyed or layout._destroying then return end
+	local effective = pathApi.page.effective(layout)
+	local stored = getPropertyValue(layout, "CurrentPage")
+	local storedRecord = type(stored) == "table"
+		and proxyToRecord[stored] or nil
+	if effective == storedRecord then return end
+	local value = effective ~= nil and effective.proxy or nil
+	layout.properties.CurrentPage = value
+	if notifyChanged then
+		markDirty(layout, "CurrentPage")
+		replicationState.mark(layout, "prop", "CurrentPage")
+		firePropertyChanged(layout, "CurrentPage", value)
+	end
+end
+function pathApi.page.fixForContainer(container)
+	local layout = pathApi.page.layoutOf(container)
+	if layout ~= nil then
+		pathApi.page.fixSilent(layout, true)
+	end
+end
+function pathApi.page.onParentChanged(record, oldParent, newParent)
+	if record.className == "UIPageLayout" then
+		pathApi.page.fixSilent(record, true)
+	end
+	pathApi.page.fixForContainer(oldParent)
+	pathApi.page.fixForContainer(newParent)
+end
+-- Notifikasi Absolute+turunan subtree tepat sekali
+-- (rename halaman mengubah urutan SortOrder Name /
+-- tie-break LayoutOrder).
+function pathApi.page.notifySubtree(root)
+	if root == nil or not isGuiClass(root.className) then
+		return
+	end
+	local notified = {}
+	local function fireOnce(node)
+		if notified[node] or node.destroyed
+			or node._destroying then
+			return
+		end
+		notified[node] = true
+		for _, name in {
+			"AbsoluteSize", "AbsolutePosition",
+			"AbsoluteContentSize", "AbsoluteCanvasSize",
+			"AbsoluteWindowSize", "TextBounds", "TextFits",
+		} do
+			local signal = node.propSignals[name]
+			if signal ~= nil then signal:Fire() end
+		end
+	end
+	fireOnce(root)
+	for _, descendant in descendantsOf(root) do
+		fireOnce(descendant)
+	end
+end
+function pathApi.page.setCurrent(layout, target)
+	local pages = pathApi.page.pages(layout)
+	local valid = false
+	for _, page in pages do
+		if page == target then valid = true end
+	end
+	if not valid then return false end
+	local old = pathApi.page.effective(layout)
+	if old == target then return false end
+	layout._pageMethod = true
+	local ok, err = pcall(setPropertyValue, layout,
+		"CurrentPage", target.proxy)
+	layout._pageMethod = nil
+	if not ok then error(err, 3) end
+	if layout.destroyed or layout._destroying then
+		return true
+	end
+	if old ~= nil then
+		fireSignal(layout, "PageLeave", old.proxy)
+	end
+	if layout.destroyed or layout._destroying then
+		return true
+	end
+	fireSignal(layout, "PageEnter", target.proxy)
+	if layout.destroyed or layout._destroying then
+		return true
+	end
+	fireSignal(layout, "Stopped", target.proxy)
+	return true
+end
+function pathApi.page.step(layout, direction, method)
+	if layout.destroyed then
+		error(`UIPageLayout:{method}: instance is destroyed`, 3)
+	end
+	local pages = pathApi.page.pages(layout)
+	if #pages == 0 then return end
+	local effective = pathApi.page.effective(layout)
+	local index = 1
+	for i, page in pages do
+		if page == effective then index = i end
+	end
+	local target = index + direction
+	if target < 1 or target > #pages then
+		if getPropertyValue(layout, "Circular") ~= true then
+			return
+		end
+		target = ((target - 1) % #pages) + 1
+	end
+	pathApi.page.setCurrent(layout, pages[target])
+end
+function pathApi.page.jumpTo(layout, page)
+	if layout.destroyed then
+		error("UIPageLayout:JumpTo: instance is destroyed", 3)
+	end
+	local target = type(page) == "table"
+		and proxyToRecord[page] or nil
+	if target == nil then return end
+	pathApi.page.setCurrent(layout, target)
+end
+function pathApi.page.jumpToIndex(layout, index)
+	if layout.destroyed then
+		error("UIPageLayout:JumpToIndex: instance is destroyed", 3)
+	end
+	if type(index) ~= "number" or index ~= index
+		or index == math.huge or index == -math.huge then
+		error("UIPageLayout:JumpToIndex: index harus angka finite", 3)
+	end
+	local pages = pathApi.page.pages(layout)
+	if #pages == 0 then return end
+	-- 0-based; di luar rentang wrap modulo (Roblox).
+	local wrapped = ((math.floor(index) % #pages) + #pages)
+		% #pages + 1
+	pathApi.page.setCurrent(layout, pages[wrapped])
+end
 -- Kotak record relatif origin parent, cermin DomHud.layoutChildren.
 function guiLayout.box(record)
 	local parent = record.parent
@@ -5632,11 +6014,29 @@ function guiLayout.box(record)
 	local list = guiLayout.childOfClass(parent, "UIListLayout")
 	local grid = guiLayout.childOfClass(parent, "UIGridLayout")
 	local tableLayoutNode = guiLayout.childOfClass(parent, "UITableLayout")
-	local flow = list or grid or tableLayoutNode
-	local sorted = guiLayout.sortedObjects(parent, flow)
+	local pageLayoutNode = guiLayout.childOfClass(parent, "UIPageLayout")
+	local flow = pageLayoutNode or list or grid or tableLayoutNode
+	local sorted = pageLayoutNode ~= nil
+		and guiLayout.sortedObjects(parent, pageLayoutNode, true)
+		or guiLayout.sortedObjects(parent, flow)
 	local inFlow = false
 	for _, child in sorted do
 		if child == record then inFlow = true end
+	end
+	if pageLayoutNode ~= nil and inFlow then
+		local pg = guiLayout.pageLayout(parent,
+			pageLayoutNode, contentW, contentH)
+		for i, page in pg.pages do
+			if page == record then
+				return pad.left + (pg.horizontal
+					and (i - pg.current) * (contentW + pg.gap)
+					or 0),
+					pad.top + (not pg.horizontal
+						and (i - pg.current)
+							* (contentH + pg.gap) or 0),
+					contentW, contentH
+			end
+		end
 	end
 	if tableLayoutNode ~= nil and inFlow then
 		local t = guiLayout.tableLayout(parent, tableLayoutNode,
@@ -5986,7 +6386,8 @@ guiAbsolute.computed = function(record, key)
 	if key == "AbsoluteContentSize"
 		and (record.className == "UIListLayout"
 			or record.className == "UIGridLayout"
-			or record.className == "UITableLayout") then
+			or record.className == "UITableLayout"
+			or record.className == "UIPageLayout") then
 		local parent = record.parent
 		if parent == nil
 			or not isAClass(parent.className, "GuiObject") then
@@ -9832,6 +10233,28 @@ local function makeDataStore(name)
 end
 
 local CLASS_METHODS = {
+	-- UIPageLayout (slice41): transisi seketika,
+	-- Animated/TweenTime disimpan saja.
+	UIPageLayout = {
+		Next = function(self)
+			pathApi.page.step(
+				assertRecord(self, "UIPageLayout:Next"), 1, "Next")
+		end,
+		Previous = function(self)
+			pathApi.page.step(
+				assertRecord(self, "UIPageLayout:Previous"),
+				-1, "Previous")
+		end,
+		JumpTo = function(self, page)
+			pathApi.page.jumpTo(
+				assertRecord(self, "UIPageLayout:JumpTo"), page)
+		end,
+		JumpToIndex = function(self, index)
+			pathApi.page.jumpToIndex(
+				assertRecord(self, "UIPageLayout:JumpToIndex"),
+				index)
+		end,
+	},
 	-- TextBox editable (ADR-0054): CaptureFocus/ReleaseFocus
 	-- adalah perintah ke host DOM lewat seq di snapshot GUI;
 	-- IsFocused = state fokus host terakhir yang dilaporkan.
@@ -11279,6 +11702,12 @@ makeProxy = function(record)
 		__index = function(_, key)
 			if key == "Name" then
 				return record.name
+			elseif key == "CurrentPage"
+				and record.className == "UIPageLayout" then
+				-- Efektif (slice41): tersimpan valid, atau
+				-- halaman pertama, atau nil tanpa halaman.
+				local effective = pathApi.page.effective(record)
+				return effective ~= nil and effective.proxy or nil
 			elseif key == "ClassName" then
 				return record.className
 			elseif key == "Parent" then
@@ -11436,6 +11865,12 @@ makeProxy = function(record)
 				markDirty(record, "Name")
 				replicationState.mark(record, "name")
 				firePropertyChanged(record, "Name", value)
+				-- Rename halaman (slice41): urutan
+				-- SortOrder Name/tie-break bisa berubah.
+				if pathApi.page ~= nil
+					and pathApi.page.isPageChild(record) then
+					pathApi.page.notifySubtree(record.parent)
+				end
 				if record.parent ~= nil then
 					SchedulerLib._resolveChildWaiters(
 						record.parent.proxy, value, record.proxy
@@ -12184,6 +12619,16 @@ for _, instance in BUNDLE.instances do
 			or gameRecord
 		record.parent = parent
 		table.insert(parent.children, record)
+	end
+end
+
+-- UIPageLayout bundle (slice41): CurrentPage authored
+-- tidak valid/absen -> halaman pertama, tanpa sinyal
+-- (hidrasi tidak memicu sinyal apa pun).
+for _, instance in BUNDLE.instances do
+	local record = bundleRecords[instance.id]
+	if record.className == "UIPageLayout" then
+		pathApi.page.fixSilent(record, false)
 	end
 end
 
@@ -13735,14 +14180,24 @@ local GUI_SNAPSHOT_PROPS = {
 	FlexMode = true, GrowRatio = true, ShrinkRatio = true,
 			HorizontalFlex = true, VerticalFlex = true,
 			FillEmptySpaceColumns = true, FillEmptySpaceRows = true,
-			MajorAxis = true,
+			MajorAxis = true, CurrentPage = true,
 }
 
 local function guiNode(record)
 	local props = {}
 	for key in schemaFor(record.className) do
 		if GUI_SNAPSHOT_PROPS[key] then
-			local encoded = encodeGuiValue(getPropertyValue(record, key))
+			-- CurrentPage efektif (slice41): snapshot
+			-- DomHud tidak boleh membawa ref basi/nil
+			-- padahal halaman pertama aktif.
+			local value = getPropertyValue(record, key)
+			if key == "CurrentPage"
+				and record.className == "UIPageLayout" then
+				local effective = pathApi.page.effective(record)
+				value = effective ~= nil
+					and effective.proxy or nil
+			end
+			local encoded = encodeGuiValue(value)
 			if encoded ~= nil then
 				props[key] = encoded
 			end
@@ -14277,7 +14732,37 @@ function replicationState.apply(json)
 		-- Property di luar skema: tulis langsung + sinyal,
 		-- setPropertyValue akan Tier3.
 		if schemaFor(record.className)[key] ~= nil then
-			setPropertyValue(record, key, value)
+			-- CurrentPage replikasi (slice41): read-only
+			-- script, delta server sah ditulis host;
+			-- event halaman ikut fire di penerima
+			-- seperti method lokal (Leave/Enter/Stopped).
+			if record.className == "UIPageLayout"
+				and key == "CurrentPage" then
+				local oldPage = pathApi.page.effective(record)
+				record._pageMethod = true
+				local ok, err = pcall(setPropertyValue,
+					record, key, value)
+				record._pageMethod = nil
+				if not ok then error(err, 3) end
+				local newPage = pathApi.page.effective(record)
+				if newPage ~= nil and newPage ~= oldPage
+					and not record.destroyed then
+					if oldPage ~= nil then
+						fireSignal(record, "PageLeave",
+							oldPage.proxy)
+					end
+					if not record.destroyed then
+						fireSignal(record, "PageEnter",
+							newPage.proxy)
+					end
+					if not record.destroyed then
+						fireSignal(record, "Stopped",
+							newPage.proxy)
+					end
+				end
+			else
+				setPropertyValue(record, key, value)
+			end
 		else
 			record.properties[key] = value
 			markDirty(record, key)

@@ -7,6 +7,45 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- UIPageLayout (slice41) + P3 Dot PR107: class di Luau
+  (`guiLayout.pageLayout` + `pathApi.page`) dan cermin
+  DomHud (`pageLayout`), terdaftar di Instance.new,
+  GUI snapshot (`CurrentPage` ref efektif), DomHud
+  modifier, scene non-rendered, Studio creatable +
+  default, dan save-back Rojo default (UITableLayout/
+  UIFlexItem yang belum terdaftar ikut dilengkapi).
+  Sibling GuiObject container = halaman full-size
+  ruang dalam container (authored Position/Size/
+  AnchorPoint halaman diabaikan, Visible=false tetap
+  halaman), urut SortOrder (default LayoutOrder, tie
+  nama/id); halaman aktif di origin, lain bergeser
+  (indeks-aktif)*(extent+Padding) searah FillDirection
+  (default Horizontal), container DomHud meng-clip.
+  AbsoluteContentSize = extent semua halaman +
+  Padding (bounding), sumbu silang ukuran container.
+  Properti Animated (default true)/Circular/FillDirection/
+  Padding (UDim)/TweenTime (1)/EasingDirection Out/
+  EasingStyle Quad/Gamepad/ScrollWheel/TouchInputEnabled
+  disimpan; CurrentPage read-only script, default
+  halaman pertama, dibetulkan diam-diam saat attach/
+  detach/halaman aktif hilang. Method Next/Previous
+  (mentok ujung no-op, Circular wrap), JumpTo (halaman
+  tidak valid no-op), JumpToIndex 0-based wrap modulo
+  di luar rentang; perpindahan nyata fire PageLeave,
+  PageEnter, Stopped sesudah Changed + notifikasi
+  Absolute subtree tepat sekali (juga properti
+  geometri layout, LayoutOrder/rename halaman,
+  UIPadding container, attach/detach/reparent/Destroy
+  layout/halaman). Batasan: transisi seketika —
+  Animated/TweenTime/Easing tidak menganimasikan,
+  input gamepad/scroll/touch tidak di-wire,
+  Horizontal/VerticalAlignment tanpa efek geometri,
+  preseden layout ganda page > table > list > grid,
+  AutomaticSize container mengikuti extent semua
+  halaman. P3: baris tabel kosong sebelum baris h20
+  dengan Padding gapY=12 dipin di Luau + DomHud
+  (track kosong 0, baris kedua y=12, extent 50x32).
+
 - UITableLayout (slice40) + P3 Dot PR106 R2: class +
   `Enum.TableMajorAxis` (RowMajor/ColumnMajor),
   FillEmptySpaceColumns/Rows, Padding UDim2 di Luau

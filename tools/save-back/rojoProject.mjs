@@ -794,6 +794,34 @@ const CLASS_DEFAULTS = {
     FillDirectionMaxCells: 0,
     StartCorner: dEnum('StartCorner', 'TopLeft'),
   },
+  UITableLayout: {
+    FillDirection: dEnum('FillDirection', 'Vertical'),
+    Padding: dUDim2(0, 0, 0, 0),
+    HorizontalAlignment: dEnum('HorizontalAlignment', 'Left'),
+    VerticalAlignment: dEnum('VerticalAlignment', 'Top'),
+    SortOrder: dEnum('SortOrder', 'Name'),
+    FillEmptySpaceColumns: false, FillEmptySpaceRows: false,
+    MajorAxis: dEnum('TableMajorAxis', 'RowMajor'),
+  },
+  UIPageLayout: {
+    // CurrentPage read-only di Roblox: tidak ditulis.
+    Animated: true, Circular: false, TweenTime: 1,
+    FillDirection: dEnum('FillDirection', 'Horizontal'),
+    Padding: dUDim(0, 0),
+    HorizontalAlignment: dEnum('HorizontalAlignment', 'Left'),
+    VerticalAlignment: dEnum('VerticalAlignment', 'Top'),
+    SortOrder: dEnum('SortOrder', 'LayoutOrder'),
+    EasingDirection: dEnum('EasingDirection', 'Out'),
+    EasingStyle: dEnum('EasingStyle', 'Quad'),
+    GamepadInputEnabled: true,
+    ScrollWheelInputEnabled: true,
+    TouchInputEnabled: true,
+  },
+  UIFlexItem: {
+    FlexMode: dEnum('UIFlexMode', 'None'),
+    GrowRatio: 1, ShrinkRatio: 1,
+    ItemLineAlignment: dEnum('ItemLineAlignment', 'Automatic'),
+  },
   UIGradient: {
     Color: {
       $type: 'ColorSequence',
