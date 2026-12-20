@@ -1430,6 +1430,192 @@ describe('T09 Luau GUI + DomHud E2E', () => {
     expect(ctx.telemetry()).toHaveLength(0);
   });
 
+  it('CanvasPosition derived: notifikasi coalesced per operasi, sinkron per tulis (P3 PR108)', async () => {
+    const container = installFakeDom();
+    const ctx = await contexts();
+    await ctx.client.run(`
+      local pg = game:GetService("Players")
+        .LocalPlayer:WaitForChild("PlayerGui")
+      local gui = Instance.new("ScreenGui", pg)
+      gui.Name = "CoalesceGui"
+      local label = Instance.new("TextLabel", gui)
+      label.Name = "PageState"
+      local ancestor = Instance.new("Frame", gui)
+      ancestor.Name = "Ancestor"
+      ancestor.Size = UDim2.new(0, 400, 0, 100)
+      local frame = Instance.new("ScrollingFrame", ancestor)
+      frame.Name = "Pager"
+      frame.Size = UDim2.new(0.5, 0, 0, 100)
+      frame.CanvasSize = UDim2.new(0, 0, 0, 0)
+      local layout = Instance.new("UIPageLayout", frame)
+      layout.Name = "PagerLayout"
+      layout.Padding = UDim.new(0, 10)
+      for i = 1, 3 do
+        local page = Instance.new("Frame", frame)
+        page.Name = "Page" .. i
+        page.LayoutOrder = i
+      end
+      layout:Next()
+      gui:SetAttribute("Seen", "")
+      frame:GetPropertyChangedSignal("CanvasPosition")
+        :Connect(function()
+          local seen = gui:GetAttribute("Seen")
+          gui:SetAttribute("Seen", seen
+            .. (seen == "" and "" or ",")
+            .. frame.CanvasPosition.X)
+        end)
+    `, 'page-coalesce-setup');
+    const state = async (): Promise<string> => {
+      await ctx.client.run(`
+        local gui = game:GetService("Players")
+          .LocalPlayer.PlayerGui.CoalesceGui
+        local frame = gui.Ancestor.Pager
+        gui.PageState.Text =
+          frame.CanvasPosition.X
+          .. "|" .. gui:GetAttribute("Seen")
+      `, 'page-coalesce-read');
+      const snap = await ctx.client.guiSnapshot();
+      return String(findNode(snap.screen, 'PageState')!
+        .props.Text);
+    };
+    const run = (code: string, tag: string) =>
+      ctx.client.run(code, tag);
+    const guiPath = 'game:GetService("Players")'
+      + '.LocalPlayer.PlayerGui.CoalesceGui';
+    // Window 200, Page2 aktif: offset 210, belum sinyal.
+    expect(await state()).toBe('210|');
+    // Attach UIPadding ancestor 50/50 -> window 150,
+    // offset derive 160 dan notifikasi fire tepat
+    // sekali dengan nilai final (bukan drift senyap
+    // yang baru ter-coalesce di trigger berikutnya).
+    await run(`
+      local pad = Instance.new("UIPadding")
+      pad.Name = "AncestorPad"
+      pad.PaddingLeft = UDim.new(0, 50)
+      pad.PaddingRight = UDim.new(0, 50)
+      pad.Parent = ${guiPath}.Ancestor
+    `, 'page-coalesce-pad50');
+    expect(await state()).toBe('160|160');
+    // Destroy pad (offset kembali 210) lalu attach
+    // pad 25/25 (window 175, offset 185): dua operasi
+    // terpisah, masing-masing tepat satu notifikasi.
+    await run(`
+      local ancestor = ${guiPath}.Ancestor
+      ancestor.AncestorPad:Destroy()
+      local pad = Instance.new("UIPadding")
+      pad.Name = "AncestorPad"
+      pad.PaddingLeft = UDim.new(0, 25)
+      pad.PaddingRight = UDim.new(0, 25)
+      pad.Parent = ancestor
+    `, 'page-coalesce-pad25');
+    expect(await state()).toBe('185|160,210,185');
+    // Layout Padding 10->20: offset final 195, tepat
+    // satu notifikasi, handler membaca 195.
+    await run(
+      `${guiPath}.Ancestor.Pager.PagerLayout.Padding`
+        + ' = UDim.new(0, 20)',
+      'page-coalesce-trigger');
+    expect(await state()).toBe('195|160,210,185,195');
+    // Tulis geometri terpisah TIDAK ter-coalesce lintas
+    // tulis: tiap tulis sinkron fire sekali dengan
+    // nilai antaranya (semantik PropertyChangedSignal).
+    await run(
+      `${guiPath}.Ancestor.Size = UDim2.new(0, 600, 0, 100)`,
+      'page-coalesce-resize600');
+    expect(await state()).toBe('295|160,210,185,195,295');
+    await run(
+      `${guiPath}.Ancestor.Size = UDim2.new(0, 800, 0, 100)`,
+      'page-coalesce-resize800');
+    expect(await state()).toBe('395|160,210,185,195,295,395');
+    // Satu operasi dua jalur sync (UIPadding pager:
+    // blok page + syncSubtree geometri) tetap tepat
+    // satu notifikasi final: inner 375-10=365,
+    // offset 365+20=385.
+    await run(`
+      local pad = Instance.new("UIPadding")
+      pad.Name = "PagerPad"
+      pad.Parent = ${guiPath}.Ancestor.Pager
+    `, 'page-coalesce-pagerpad-attach');
+    expect(await state()).toBe('395|160,210,185,195,295,395');
+    await run(
+      `${guiPath}.Ancestor.Pager.PagerPad.PaddingLeft`
+        + ' = UDim.new(0, 10)',
+      'page-coalesce-pagerpad-write');
+    expect(await state()).toBe('385|160,210,185,195,295,395,385');
+    // Destroy UIPadding pager: offset kembali 395,
+    // tepat satu notifikasi final.
+    await run(
+      `${guiPath}.Ancestor.Pager.PagerPad:Destroy()`,
+      'page-coalesce-pagerpad-destroy');
+    expect(await state())
+      .toBe('395|160,210,185,195,295,395,385,395');
+    // DomHud: satu snapshot dengan semua perubahan
+    // geometri sekaligus menerapkan scroll final
+    // derive (385) walau authored basi 210 seq sama;
+    // tidak ada nilai antara yang ter-render.
+    const pageChild = (id: string, order: number) =>
+      node(id, 'Frame', id, {
+        LayoutOrder: order, Visible: true,
+        Size: udim2(0, 50, 0, 50),
+        Position: udim2(0, 0, 0, 0),
+        BackgroundTransparency: 0, BorderSizePixel: 0,
+      });
+    const hud = makeHud(container);
+    hud.update({
+      screen: [node('gui', 'ScreenGui', 'Hud',
+        { Enabled: true }, [
+          node('ancestor', 'Frame', 'Ancestor', {
+            Size: udim2(0, 800, 0, 100),
+            Position: udim2(0, 0, 0, 0),
+            Visible: true,
+            BackgroundTransparency: 1, BorderSizePixel: 0,
+          }, [
+            node('apad', 'UIPadding', 'AncestorPad', {
+              PaddingLeft: udim(0, 25),
+              PaddingRight: udim(0, 25),
+              PaddingTop: udim(0, 0),
+              PaddingBottom: udim(0, 0),
+            }),
+            node('scroll', 'ScrollingFrame', 'Scroll', {
+              Size: udim2(0.5, 0, 0, 100),
+              Position: udim2(0, 0, 0, 0),
+              Visible: true, ScrollingEnabled: true,
+              CanvasSize: udim2(0, 0, 0, 0),
+              CanvasPosition: vec2(210, 0),
+              CanvasAuthoredSeq: 1,
+              BackgroundTransparency: 1,
+              BorderSizePixel: 0,
+            }, [
+              node('ppad', 'UIPadding', 'PagerPad', {
+                PaddingLeft: udim(0, 10),
+                PaddingRight: udim(0, 0),
+                PaddingTop: udim(0, 0),
+                PaddingBottom: udim(0, 0),
+              }),
+              node('playout', 'UIPageLayout', 'Page', {
+                FillDirection: enumV('Horizontal'),
+                SortOrder: enumV('LayoutOrder'),
+                Padding: udim(0, 20),
+                CurrentPage: { __ref: 'p2' },
+              }),
+              pageChild('p1', 1),
+              pageChild('p2', 2),
+              pageChild('p3', 3),
+            ]),
+          ]),
+        ])],
+      world: [],
+    }, { width: 1280, height: 720 });
+    const scrollEl = el(hud, 'scroll') as unknown as
+      FakeElement & { scrollLeft: number; scrollTop: number };
+    // left = koordinat kanvas (PaddingLeft pager 10
+    // + inner 365 + Padding layout 20); scroll
+    // efektif = offset derive 385.
+    expect(el(hud, 'p2').style.left).toBe('395px');
+    expect(scrollEl.scrollLeft).toBe(385);
+    expect(ctx.telemetry()).toHaveLength(0);
+  });
+
   it('klik TextButton DOM sampai Luau: Down/Up/Click/Activated', async () => {
     const container = installFakeDom();
     const ctx = await contexts();

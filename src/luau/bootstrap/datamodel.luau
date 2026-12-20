@@ -4391,6 +4391,11 @@ destroyRecord = function(record, replicaRemoved)
 		if pathApi.page ~= nil
 			and not parent._destroying and not parent.destroyed then
 			pathApi.page.fixForContainer(parent)
+			-- Destroy anak geometri (UIPadding ancestor/
+			-- pager dll): sama seperti detach, offset
+			-- derived pager di subtree parent yang masih
+			-- hidup dinotifikasi tepat sekali (P3 PR108).
+			pathApi.page.syncSubtree(parent)
 		end
 		if ((record.className == "UIScale"
 				and getPropertyValue(record, "Scale") ~= 1)
@@ -6088,6 +6093,13 @@ function pathApi.page.syncCanvas(layout)
 	-- saat read (selalu sama dengan offset): sync
 	-- tetap menulis+fire sinyal tepat sekali saat
 	-- offset berubah lewat trigger yang dikenal.
+	-- Semantik notifikasi (P3 PR108): coalesced per
+	-- operasi -- banyak jalur sync dalam satu operasi
+	-- (mis. tulis UIPadding pager) menghasilkan satu
+	-- sinyal nilai final karena sync berikutnya no-op;
+	-- tulis geometri terpisah masing-masing fire
+	-- sinkron sekali dengan nilai antaranya, tidak
+	-- ter-coalesce lintas tulis/frame.
 	local current = typedData[
 		parent.properties.CanvasPosition]
 	if current ~= nil
@@ -6151,6 +6163,16 @@ function pathApi.page.onParentChanged(record, oldParent, newParent)
 	-- Reparent ancestor/pager ke container beda ukuran:
 	-- window ter-resolve berubah tanpa tulis Size.
 	pathApi.page.syncSubtree(record)
+	-- Attach/detach anak geometri (UIPadding, constraint,
+	-- layout/flex, sibling AutomaticSize) mengubah
+	-- window pager di subtree parent tanpa tulis
+	-- geometri: sync kedua parent supaya notifikasi
+	-- CanvasPosition derived fire tepat sekali per
+	-- operasi dengan nilai final, bukan drift senyap
+	-- yang baru ter-coalesce pada trigger berikutnya
+	-- (P3 PR108). syncCanvas no-op bila offset sama.
+	pathApi.page.syncSubtree(oldParent)
+	pathApi.page.syncSubtree(newParent)
 end
 -- Notifikasi Absolute+turunan subtree tepat sekali
 -- (rename halaman mengubah urutan SortOrder Name /
