@@ -764,26 +764,43 @@ describe('T11 stub kosmetik + class baru', () => {
       watch(labelB, "AbsoluteSize", "labelBSize")
       watch(frameB, "AbsolutePosition", "bPos")
       watch(labelB, "AbsolutePosition", "labelBPos")
+      labelB.Text = "abcd"
+      labelB.TextSize = 10
+      watch(labelB, "TextBounds", "labelBBounds")
       scale.Parent = frameB
       record("reparent", n.aSize, n.labelSize, n.bSize,
         n.labelBSize, n.bPos, n.labelBPos,
         frameA.AbsoluteSize.X, label.AbsoluteSize.X,
         frameB.AbsoluteSize.X, labelB.AbsoluteSize.X)
+      -- Tepat satu event turunan per node+properti (Dot R2 P2):
+      -- jalur generik sibling + jalur subtree UIScale tidak
+      -- boleh mengirim TextBounds/Canvas/Content dua kali.
+      record("reparentDerived", n.labelBounds, n.deepBounds,
+        n.content, n.canvas, n.window, n.labelBBounds,
+        label.TextBounds.X, labelB.TextBounds.X)
       scale.Parent = nil
       record("detach", n.aSize, n.bSize, n.labelBSize,
         frameB.AbsoluteSize.X, labelB.AbsoluteSize.X)
+      record("detachDerived", n.labelBounds, n.content,
+        n.canvas, n.labelBBounds, labelB.TextBounds.X)
       scale.Parent = frameA
       record("attach", n.aSize, n.labelSize, n.bSize,
         frameA.AbsoluteSize.X, label.AbsoluteSize.X,
         frameB.AbsoluteSize.X)
+      record("attachDerived", n.labelBounds, n.deepBounds,
+        n.content, n.canvas, n.window, n.labelBBounds,
+        label.TextBounds.X)
       `,
       'uiscale-notify',
     );
     expect(records).toEqual([
       ['derived', 1, 1, 1, 1, 1, 72, 36, 120, 90, 900, 600, 300, 150],
       ['reparent', 1, 1, 1, 1, 1, 1, 200, 50, 240, 30],
+      ['reparentDerived', 2, 2, 2, 2, 2, 1, 24, 72],
       ['detach', 1, 2, 2, 80, 10],
+      ['detachDerived', 2, 2, 2, 2, 24],
       ['attach', 2, 2, 2, 600, 150, 80],
+      ['attachDerived', 3, 3, 3, 3, 3, 2, 72],
     ]);
     expect(ctx.telemetry()).toEqual([]);
   });

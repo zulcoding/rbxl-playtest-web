@@ -3732,22 +3732,36 @@ setParent = function(record, newParent)
 		end
 	end
 	do
-		local notifiedComputed = {}
+		-- Satu dedupe per node+properti untuk SEMUA jalur
+		-- notifikasi setParent (Dot PR103 R2 P2): jalur generik
+		-- ancestor/sibling dan jalur subtree UIScale tumpang
+		-- tindih di properti turunan; dedupe terpisah mengirim
+		-- TextBounds/Canvas/Content dua kali ke node yang sama.
+		local notified = {}
+		local function fireOnce(node, names)
+			local seen = notified[node]
+			if seen == nil then
+				seen = {}
+				notified[node] = seen
+			end
+			for _, name in names do
+				if not seen[name] then
+					seen[name] = true
+					local signal = node.propSignals[name]
+					if signal ~= nil then signal:Fire() end
+				end
+			end
+		end
+		local computedNames = {
+			"AbsoluteContentSize", "AbsoluteCanvasSize",
+			"AbsoluteWindowSize", "TextBounds", "TextFits",
+		}
 		local function fireComputedAncestors(start)
 			local cursor = start
 			local guard = 0
 			while cursor ~= nil and guard < 64 do
 				guard += 1
-				if not notifiedComputed[cursor] then
-					notifiedComputed[cursor] = true
-					for _, name in {
-						"AbsoluteContentSize", "AbsoluteCanvasSize",
-						"AbsoluteWindowSize", "TextBounds", "TextFits",
-					} do
-						local signal = cursor.propSignals[name]
-						if signal ~= nil then signal:Fire() end
-					end
-				end
+				fireOnce(cursor, computedNames)
 				cursor = cursor.parent
 			end
 		end
@@ -3764,38 +3778,31 @@ setParent = function(record, newParent)
 				fireComputedAncestors(sibling)
 			end
 		end
-	end
-	-- UIScale attach/detach/reparent (Dot PR103 P2):
-	-- AbsoluteSize/Position + turunan subtree lama DAN baru
-	-- berubah; sinyal keduanya wajib fire (asimetris:
-	-- subtree lama kehilangan skala, baru mendapatkannya).
-	if record.className == "UIScale"
-		and getPropertyValue(record, "Scale") ~= 1 then
-		local notifiedScale = {}
-		local function fireScaleSubtree(root)
-			if root == nil or not isGuiClass(root.className) then
-				return
-			end
-			local nodes = { root }
-			for _, descendant in descendantsOf(root) do
-				table.insert(nodes, descendant)
-			end
-			for _, node in nodes do
-				if not notifiedScale[node] then
-					notifiedScale[node] = true
-					for _, name in {
-						"AbsoluteSize", "AbsolutePosition",
-						"AbsoluteContentSize", "AbsoluteCanvasSize",
-						"AbsoluteWindowSize", "TextBounds", "TextFits",
-					} do
-						local signal = node.propSignals[name]
-						if signal ~= nil then signal:Fire() end
-					end
+		-- UIScale attach/detach/reparent (Dot PR103 P2):
+		-- AbsoluteSize/Position + turunan subtree lama DAN baru
+		-- berubah; sinyal keduanya wajib fire (asimetris:
+		-- subtree lama kehilangan skala, baru mendapatkannya).
+		-- fireOnce yang sama menjamin tepat satu event turunan
+		-- walau node sudah kena jalur generik di atas.
+		if record.className == "UIScale"
+			and getPropertyValue(record, "Scale") ~= 1 then
+			local scaleNames = {
+				"AbsoluteSize", "AbsolutePosition",
+				"AbsoluteContentSize", "AbsoluteCanvasSize",
+				"AbsoluteWindowSize", "TextBounds", "TextFits",
+			}
+			local function fireScaleSubtree(root)
+				if root == nil or not isGuiClass(root.className) then
+					return
+				end
+				fireOnce(root, scaleNames)
+				for _, descendant in descendantsOf(root) do
+					fireOnce(descendant, scaleNames)
 				end
 			end
+			fireScaleSubtree(oldParent)
+			fireScaleSubtree(newParent)
 		end
-		fireScaleSubtree(oldParent)
-		fireScaleSubtree(newParent)
 	end
 	-- Ancestry berubah: part keturunan ikut dirty supaya host
 	-- menambah/mencabut collider saat ancestor pindah masuk/keluar
