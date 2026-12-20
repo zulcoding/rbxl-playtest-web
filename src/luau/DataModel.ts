@@ -548,6 +548,7 @@ export interface DirtyEntry {
 export type GuiValue =
   | string | number | boolean
   | { __t: string; v: number[] | number | { position: number[]; rotation: number[] } }
+  | { __t: 'Font'; v: { family: string; weight: string; style: string } }
   | { __enum: string }
   | { __ref: string };
 

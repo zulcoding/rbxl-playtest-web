@@ -479,6 +479,22 @@
                         "value"
                     ],
                     "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "$type": {
+                            "const": "Font"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/fontValue"
+                        }
+                    },
+                    "required": [
+                        "$type",
+                        "value"
+                    ],
+                    "type": "object"
                 }
             ],
             "description": "Explicitly typed property/attribute value. Plain JSON scalars allowed; compound Roblox types carry a $type tag with a per-type value shape (see PRD section 7). Any other shape is invalid."
@@ -556,6 +572,40 @@
                 "code",
                 "detail",
                 "instanceId"
+            ],
+            "type": "object"
+        },
+        "fontValue": {
+            "additionalProperties": false,
+            "description": "Font datatype (slice44): family Content, weight FontWeight name, style FontStyle name",
+            "properties": {
+                "family": {
+                    "type": "string"
+                },
+                "style": {
+                    "enum": [
+                        "Normal",
+                        "Italic"
+                    ]
+                },
+                "weight": {
+                    "enum": [
+                        "Thin",
+                        "ExtraLight",
+                        "Light",
+                        "Regular",
+                        "Medium",
+                        "SemiBold",
+                        "Bold",
+                        "ExtraBold",
+                        "Heavy"
+                    ]
+                }
+            },
+            "required": [
+                "family",
+                "weight",
+                "style"
             ],
             "type": "object"
         }

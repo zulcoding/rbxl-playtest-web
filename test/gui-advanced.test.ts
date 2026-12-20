@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import {
+  existsSync, mkdtempSync, readFileSync, writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -12,7 +14,10 @@ import {
 import { DomHud, viewportPolygons } from '../src/gui/DomHud';
 import { StudioEditModel } from '../src/studio/editModel';
 import { exportBundle } from '../tools/save-back/saveBack.mjs';
-import { bundleToRojoProject } from '../tools/save-back/rojoProject.mjs';
+import {
+  bundleToRojoProject, canonicalProperties, compareBundles,
+  encodeRojoAttribute, encodeRojoProperty,
+} from '../tools/save-back/rojoProject.mjs';
 import fixture from './fixtures/gui-advanced-bundle.json';
 
 /**
@@ -1744,5 +1749,104 @@ describe('slice17 regresi Dot PR84 (3 P2)', () => {
     expect([editor2.selectionStart, editor2.selectionEnd])
       .toEqual([1, 4]);
     expect(events.length).toBe(eventsBeforeSuperseded);
+  });
+});
+
+describe('slice44 FontFace save-back/exporter', () => {
+  const fontFace = {
+    $type: 'Font',
+    value: {
+      family: 'rbxasset://fonts/families/Nunito.json',
+      weight: 'ExtraBold', style: 'Italic',
+    },
+  };
+
+  it('encode Rojo property/atribut + kanonisasi Font legacy', () => {
+    expect(encodeRojoProperty(fontFace, 'FontFace')).toEqual({
+      family: 'rbxasset://fonts/families/Nunito.json',
+      weight: 'ExtraBold', style: 'Italic',
+    });
+    expect(encodeRojoAttribute(fontFace, 'attr')).toEqual({
+      Font: {
+        family: 'rbxasset://fonts/families/Nunito.json',
+        weight: 'ExtraBold', style: 'Italic',
+      },
+    });
+    expect(() => encodeRojoProperty({
+      $type: 'Font',
+      value: { family: 'x', weight: 'Black', style: 'Normal' },
+    }, 'FontFace')).toThrow(/FontWeight/);
+    expect(canonicalProperties({
+      className: 'TextLabel',
+      properties: {
+        Font: {
+          $type: 'Enum', value: { enum: 'Font', name: 'GothamBold' },
+        },
+      },
+    })).toEqual({
+      FontFace: {
+        $type: 'Font',
+        value: {
+          family: 'rbxasset://fonts/families/GothamSSm.json',
+          weight: 'Bold', style: 'Normal',
+        },
+      },
+    });
+    expect(canonicalProperties({
+      className: 'TextLabel',
+      properties: {
+        Font: {
+          $type: 'Enum', value: { enum: 'Font', name: 'Legacy' },
+        },
+        FontFace: fontFace,
+      },
+    })).toEqual({ FontFace: fontFace });
+  });
+
+  it('bundle FontFace -> proyek Rojo; compare legacy vs modern setara', () => {
+    const modern = bundle([...root, {
+      id: 'game/startergui/label', className: 'TextLabel',
+      name: 'Label', parentId: 'game/startergui',
+      properties: { Text: 'Halo', FontFace: fontFace },
+    }]);
+    const project = bundleToRojoProject(
+      structuredClone(modern)) as { files: Map<string, string> };
+    const all = [...project.files.values()].join('\n');
+    expect(all).toContain('"FontFace"');
+    expect(all).toContain('Nunito.json');
+    expect(all).toContain('ExtraBold');
+    const legacy = bundle([...root, {
+      id: 'game/startergui/label', className: 'TextLabel',
+      name: 'Label', parentId: 'game/startergui',
+      properties: {
+        Text: 'Halo',
+        Font: {
+          $type: 'Enum', value: { enum: 'Font', name: 'GothamBold' },
+        },
+      },
+    }]);
+    const reimported = bundle([...root, {
+      id: 'game/startergui/label', className: 'TextLabel',
+      name: 'Label', parentId: 'game/startergui',
+      properties: {
+        Text: 'Halo',
+        FontFace: {
+          $type: 'Font',
+          value: {
+            family: 'rbxasset://fonts/families/GothamSSm.json',
+            weight: 'Bold', style: 'Normal',
+          },
+        },
+      },
+    }]);
+    expect(compareBundles(legacy, reimported).errors).toEqual([]);
+  });
+
+  it('exporter emit FontFace typed, bukan downgrade legacy', () => {
+    const exporter = readFileSync(
+      'tools/exporter/export.luau').toString();
+    expect(exporter).toContain('["$type"] = "Font"');
+    expect(exporter).toContain('weight = value.Weight.Name');
+    expect(exporter).not.toContain('FontFace diekspor sebagai Font');
   });
 });

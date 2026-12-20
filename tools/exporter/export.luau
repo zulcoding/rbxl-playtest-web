@@ -246,44 +246,14 @@ encodeValue = function(value, instanceId: string, what: string, quiet: boolean?)
 		end
 		return { ["$type"] = "NumberSequence", value = arr(keypoints) }
 	elseif t == "Font" then
-		-- FontFace modern -> Enum.Font legacy shim (V9): property
-		-- Font lama tidak terbaca refleksi Lune, FontFace terbaca.
-		-- Family rbxasset://fonts/families/<Nama>.json + Weight.
-		local family = string.match(value.Family, "([^/]+)%.json$") or ""
-		local weight = value.Weight.Name
-		local base = ({
-			LegacyArial = "Legacy", Arial = "Arial",
-			SourceSansPro = "SourceSans", GothamSSm = "Gotham",
-			Montserrat = "Montserrat", FredokaOne = "FredokaOne",
-			Nunito = "Nunito", Cartoon = "Cartoon", Code = "Code",
-			RobotoMono = "Code",
-		})[family]
-		if base == nil then
-			if not quiet then
-				warn("unencodable-value", instanceId,
-					what .. " font family " .. family ..
-					" belum dipetakan; Font Legacy dipakai")
-			end
-			base = "Legacy"
-		end
-		local name = base
-		if weight == "Bold" or weight == "ExtraBold"
-			or weight == "Heavy" then
-			if base == "Gotham" or base == "SourceSans"
-				or base == "Montserrat" or base == "Arial" then
-				name = base .. "Bold"
-			end
-		elseif weight == "SemiBold" and base == "Montserrat" then
-			name = "MontserratSemiBold"
-		elseif weight == "Medium" then
-			if base == "Gotham" or base == "Montserrat" then
-				name = base .. "Medium"
-			end
-		elseif weight == "Black" and base == "Gotham" then
-			name = "GothamBlack"
-		end
-		return { ["$type"] = "Enum",
-			value = { enum = "Font", name = name } }
+		-- FontFace modern (slice44): family/weight/style
+		-- diekspor persis sebagai typed Font; downgrade ke
+		-- Enum.Font legacy lama membuang bobot, italic, dan
+		-- family custom/Creator Store.
+		return { ["$type"] = "Font", value = {
+			family = value.Family,
+			weight = value.Weight.Name,
+			style = value.Style.Name } }
 	elseif t == "Instance" then
 		local targetId = idByInstance[value]
 		if targetId == nil then
@@ -734,8 +704,7 @@ for _, entry in ordered do
 			end
 			continue
 		end
-		-- FontFace diekspor sebagai Font (Enum legacy) untuk shim.
-		properties[if prop == "FontFace" then "Font" else prop] = encoded
+		properties[prop] = encoded
 		hasProperties = true
 	end
 
