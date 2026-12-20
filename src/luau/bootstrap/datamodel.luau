@@ -3873,7 +3873,12 @@ end
 local animationApi = {}
 local cancelTweensFor = function() end -- diisi blok Tween T08
 destroyRecord = function(record, replicaRemoved)
-	if record.destroyed then
+	-- Idempotent + reentrant (Dot PR103 R4 P2): Destroy
+	-- lagi saat destroy in-flight (callback ChildRemoved/
+	-- notify turunan) adalah no-op — satu destroy saja,
+	-- liveCount berkurang tepat sekali, notify tidak
+	-- berulang. Kaskade luar yang menyelesaikan.
+	if record.destroyed or record._destroying then
 		return
 	end
 	-- Tandai sedang hancur sebelum kaskade anak: Destroy

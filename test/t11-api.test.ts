@@ -829,6 +829,83 @@ describe('T11 stub kosmetik + class baru', () => {
     expect(ctx.telemetry()).toEqual([]);
   });
 
+  it('Destroy reentrant idempotent: satu destroy, liveCount benar, notify sekali (Dot PR103 R4)', async () => {
+    const { ctx, records } = await makeContext('client');
+    const baseline = (await ctx.snapshot()).liveInstances;
+    await ctx.run(
+      `
+      local gui = Instance.new("ScreenGui",
+        game:GetService("Players").LocalPlayer.PlayerGui)
+      local frame = Instance.new("Frame", gui)
+      frame.Size = UDim2.new(0, 200, 0, 100)
+      local label = Instance.new("TextLabel", frame)
+      label.Size = UDim2.new(0, 50, 0, 20)
+      label.Text = "abcd"
+      label.TextSize = 10
+      local scale = Instance.new("UIScale", frame)
+      scale.Scale = 2
+      local n = { childRemoved = 0, aSize = 0, labelSize = 0,
+        labelBounds = 0 }
+      -- Callback di tengah destroy (ChildRemoved + notify
+      -- turunan) memanggil Destroy lagi pada record yang
+      -- sama: harus no-op, bukan destroy kedua.
+      frame.ChildRemoved:Connect(function(child)
+        if child == scale then
+          n.childRemoved += 1
+          scale:Destroy()
+        end
+      end)
+      frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        n.aSize += 1
+        scale:Destroy()
+      end)
+      label:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        n.labelSize += 1
+      end)
+      label:GetPropertyChangedSignal("TextBounds"):Connect(function()
+        n.labelBounds += 1
+      end)
+      scale:Destroy()
+      scale:Destroy()
+      record("reentrantScale", n.childRemoved, n.aSize,
+        n.labelSize, n.labelBounds, frame.AbsoluteSize.X,
+        label.TextBounds.X, #frame:GetChildren())
+      -- Parent reentrant: ChildRemoved child memanggil
+      -- Destroy parent yang sedang in-flight; kaskade luar
+      -- yang menyelesaikan, tepat satu ChildRemoved di gui.
+      local frameP = Instance.new("Frame", gui)
+      local labelP = Instance.new("TextLabel", frameP)
+      local m = { guiRemoved = 0, childRemoved = 0 }
+      gui.ChildRemoved:Connect(function(child)
+        if child == frameP then m.guiRemoved += 1 end
+      end)
+      frameP.ChildRemoved:Connect(function(child)
+        if child == labelP then
+          m.childRemoved += 1
+          frameP:Destroy()
+          labelP:Destroy()
+        end
+      end)
+      frameP:Destroy()
+      frameP:Destroy()
+      record("reentrantParent", m.guiRemoved, m.childRemoved,
+        #gui:GetChildren())
+      frame:Destroy()
+      gui:Destroy()
+      `,
+      'destroy-reentrant',
+    );
+    expect(records).toEqual([
+      ['reentrantScale', 1, 1, 1, 1, 200, 24, 1],
+      ['reentrantParent', 1, 1, 1],
+    ]);
+    // Semua yang dibuat di tes ini sudah hancur: liveCount
+    // kembali persis baseline (destroy ganda tidak boleh
+    // mengurangi liveCount dua kali).
+    expect((await ctx.snapshot()).liveInstances).toBe(baseline);
+    expect(ctx.telemetry()).toEqual([]);
+  });
+
   it('stdlib Luau: os.clock/math/string/table tersedia untuk script Desa', async () => {
     const { ctx, records } = await makeContext();
     await ctx.run(
