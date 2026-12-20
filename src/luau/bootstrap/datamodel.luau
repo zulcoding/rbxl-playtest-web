@@ -436,7 +436,7 @@ local ENUM_SUBSET = {
 	ItemLineAlignment = { Automatic = 0, Start = 1, Center = 2,
 		End = 3, Stretch = 4 },
 	LineJoinMode = { Round = 0, Bevel = 1, Miter = 2 },
-	UIFlexMode = { None = 0, Fill = 1, Grow = 2, Shrink = 3, Custom = 4 },
+	UIFlexMode = { None = 0, Grow = 1, Shrink = 2, Fill = 3, Custom = 4 },
 	ResamplerMode = { Default = 0, Pixelated = 1 },
 	ProximityPromptExclusivity = { OnePerButton = 0, OneGlobally = 1, AlwaysShow = 2 },
 	ProximityPromptStyle = { Default = 0, Custom = 1 },
@@ -3272,6 +3272,24 @@ local function setPropertyValue(record, key, value)
 					fireComputed(descendant)
 				end
 			end
+			-- UIFlexItem (Dot PR104 P2): turunan sibling
+			-- terdampak flex (mis. TextLabel nested di item
+			-- sibling) harus ternotifikasi: traversal dari
+			-- akar container ke seluruh subtree, dedupe
+			-- notified menjaga tepat sekali.
+			if record.className == "UIFlexItem"
+				and (key == "FlexMode" or key == "GrowRatio"
+					or key == "ShrinkRatio"
+					or key == "ItemLineAlignment")
+				and record.parent ~= nil
+				and isGuiClass(record.parent.className) then
+				local container = record.parent.parent
+					or record.parent
+				fireComputed(container)
+				for _, descendant in descendantsOf(container) do
+					fireComputed(descendant)
+				end
+			end
 		end
 	end
 	if record.className == "Sound" and key == "TimePosition"
@@ -3570,6 +3588,24 @@ local function setPropertyValue(record, key, value)
 				and isGuiClass(record.parent.className) then
 				fireComputed(record.parent)
 				for _, descendant in descendantsOf(record.parent) do
+					fireComputed(descendant)
+				end
+			end
+			-- UIFlexItem (Dot PR104 P2): turunan sibling
+			-- terdampak flex (mis. TextLabel nested di item
+			-- sibling) harus ternotifikasi: traversal dari
+			-- akar container ke seluruh subtree, dedupe
+			-- notified menjaga tepat sekali.
+			if record.className == "UIFlexItem"
+				and (key == "FlexMode" or key == "GrowRatio"
+					or key == "ShrinkRatio"
+					or key == "ItemLineAlignment")
+				and record.parent ~= nil
+				and isGuiClass(record.parent.className) then
+				local container = record.parent.parent
+					or record.parent
+				fireComputed(container)
+				for _, descendant in descendantsOf(container) do
 					fireComputed(descendant)
 				end
 			end

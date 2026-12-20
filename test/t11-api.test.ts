@@ -933,6 +933,10 @@ describe('T11 stub kosmetik + class baru', () => {
         end
         return f, nil
       end
+      -- Nilai resmi Enum.UIFlexMode (Dot PR104 P2).
+      record("enum", Enum.UIFlexMode.None.Value,
+        Enum.UIFlexMode.Grow.Value, Enum.UIFlexMode.Shrink.Value,
+        Enum.UIFlexMode.Fill.Value, Enum.UIFlexMode.Custom.Value)
       -- Grow: free 100 dibagi rasio 1:3 -> A 75, B 125, C tetap.
       local frame, list = listFrame(300, 100, Enum.FillDirection.Horizontal)
       local a, flexA = item(frame, 1, 50, 20, Enum.UIFlexMode.Grow, 1)
@@ -965,6 +969,22 @@ describe('T11 stub kosmetik + class baru', () => {
       end)
       flexA.GrowRatio = 3
       record("notify", fired, a.AbsoluteSize.X, b.AbsoluteSize.X)
+      -- Nested sibling (Dot PR104 P2): TextLabel wrapped di
+      -- dalam item sibling B; ubah GrowRatio A menggeser
+      -- lebar B, listener TextBounds label tepat 1 event.
+      local label = Instance.new("TextLabel", b)
+      label.Size = UDim2.new(1, 0, 1, 0)
+      label.Text = "hello world wrap"
+      label.TextSize = 10
+      label.TextWrapped = true
+      local boundsFired, boundsBefore = 0, label.TextBounds.X
+      local widthBefore = b.AbsoluteSize.X
+      label:GetPropertyChangedSignal("TextBounds"):Connect(function()
+        boundsFired += 1
+      end)
+      flexA.GrowRatio = 1
+      record("nested", boundsFired, widthBefore, b.AbsoluteSize.X,
+        boundsBefore, label.TextBounds.X)
       -- Detach flexA: A kembali 50, B grow penuh 150;
       -- sibling B ternotifikasi tepat sekali. Destroy flex
       -- B: B kembali 50, A ternotifikasi tepat sekali.
@@ -982,11 +1002,13 @@ describe('T11 stub kosmetik + class baru', () => {
       'uiflexitem',
     );
     expect(records).toEqual([
+      ['enum', 0, 1, 2, 3, 4],
       ['grow', 75, 125, 100, 75, 200, 80, 300],
       ['shrink', 75, 75, 50, 75],
       ['fill', 150, 150],
       ['floor', 20, 20],
       ['notify', 1, 100, 100],
+      ['nested', 1, 100, 125, 93, 93],
       ['detach', 1, 50, 150],
       ['destroy', 1, 50, 50],
     ]);
