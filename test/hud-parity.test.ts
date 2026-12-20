@@ -414,8 +414,14 @@ describe('V9 DomHud styling parity', () => {
     }, { width: 800, height: 600 });
     const label = el(hud, 'l');
     expect(label.textContent).toContain('Pesanan');
-    expect(label.children[0]?.style.fontWeight).toBe('700');
-    expect(label.children.every((c) => c.tagName === 'span')).toBe(true);
+    // Span di dalam satu wrapper paragraf inline (Dot
+    // PR113 R1 P2), bukan flex item anak langsung label.
+    expect(label.children).toHaveLength(1);
+    const paragraph = label.children[0]!;
+    expect(paragraph.dataset.richParagraph).toBe('1');
+    expect(paragraph.children[0]?.style.fontWeight).toBe('700');
+    expect(paragraph.children.every((c) => c.tagName === 'span'))
+      .toBe(true);
   });
 
   it('AutomaticSize + constraint + Wraps + grid StartCorner + ScrollingFrame', () => {

@@ -35,7 +35,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   membawa nilai. DomHud: Auto = `unicode-bidi:
   plaintext` (karakter kuat pertama), LTR/RTL memaku
   `direction`, justify flex dikompensasi supaya
-  TextXAlignment tetap fisik; worldGui canvas memakai
+  TextXAlignment tetap fisik; span RichText dalam satu
+  wrapper paragraf inline (direction di wrapper, el
+  alignment fisik) supaya bidi browser mengurutkan run
+  dan rtl tidak membalik flex item (Dot PR113 R1 P2,
+  dipin `npm run proof:textdirection` di Chromium);
+  worldGui canvas memakai
   `ctx.direction` (Auto = inherit) dan ikut cache key
   raster. Exporter Lune emit TextDirection, save-back
   Rojo default Auto. P3: nested listener mengganti

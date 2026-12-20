@@ -3820,6 +3820,25 @@ export class DomHud {
         if (el.dataset.richText !== richKey) {
           el.dataset.richText = richKey;
           el.textContent = '';
+          // Satu paragraf inline (Dot PR113 R1 P2): span
+          // RichText TIDAK boleh jadi flex item terpisah di
+          // el (display:flex) — direction rtl membalik urutan
+          // flex sehingga run Latin <b>A</b><i>B</i> tampil
+          // B/A, padahal satu run LTR harus tetap A/B di
+          // paragraf RTL. Wrapper ini satu-satunya flex item
+          // teks; span di dalamnya inline dan bidi browser
+          // mengurutkan run dalam satu paragraf. Direction/
+          // unicode-bidi/text-align paragraf dipasang di
+          // wrapper pada blok gaya teks di bawah; el hanya
+          // alignment fisik (justify/align).
+          const paragraph = document.createElement('span');
+          paragraph.dataset.richParagraph = '1';
+          Object.assign(paragraph.style, {
+            display: 'block',
+            minWidth: '0',
+            maxWidth: '100%',
+          });
+          el.appendChild(paragraph);
           for (const span of visibleSpans) {
             const spanEl = document.createElement('span');
             // Satu kondisi stroke untuk webkitTextStroke +
@@ -3859,7 +3878,7 @@ export class DomHud {
               paintOrder: hasStroke ? 'stroke fill' : '',
               whiteSpace: 'pre-wrap',
             });
-            el.appendChild(spanEl);
+            paragraph.appendChild(spanEl);
           }
         }
         el.dataset.plainText = spans.map((span) => span.text).join('');
@@ -3908,12 +3927,22 @@ export class DomHud {
       // Auto = unicode-bidi plaintext (karakter kuat
       // pertama menentukan, seperti bidi Roblox);
       // LeftToRight/RightToLeft memaku direction.
-      // direction rtl membalik sumbu utama flex, jadi
-      // justifyContent dikompensasi supaya TextXAlignment
-      // tetap fisik (Left = kiri) seperti Roblox.
+      // Plain/TextBox: direction di el; rtl membalik sumbu
+      // utama flex, jadi justifyContent dikompensasi supaya
+      // TextXAlignment tetap fisik (Left = kiri) seperti
+      // Roblox. RichText: direction di wrapper paragraf
+      // inline (Dot PR113 R1 P2), el tetap LTR dan
+      // justifyContent fisik langsung — span tidak lagi
+      // flex item yang urutannya dibalik rtl.
       const textDirection = enumName(props.TextDirection, 'Auto');
       const rtl = textDirection === 'RightToLeft';
+      const outerRtl = rtl && !richText;
       el.dataset.textDirection = textDirection;
+      const paragraph = richText
+        ? [...(el.children ?? [])].find(
+            (childEl) => (childEl as HTMLElement).dataset
+              ?.richParagraph) as HTMLElement | undefined
+        : undefined;
       // Outline teks asli (V9): TextStrokeTransparency/Color3
       // atau UIStroke Contextual; -webkit-text-stroke + shadow.
       let strokeAlpha = 1 - THREE.MathUtils.clamp(
@@ -3950,18 +3979,36 @@ export class DomHud {
         fontWeight: fontCss.fontWeight,
         fontStyle: fontCss.fontStyle,
         justifyContent: xAlign === 'Center' ? 'center'
-          : (xAlign === 'Left') !== rtl ? 'flex-start' : 'flex-end',
+          : (xAlign === 'Left') !== outerRtl
+            ? 'flex-start' : 'flex-end',
         alignItems: yAlign === 'Top' ? 'flex-start'
           : yAlign === 'Bottom' ? 'flex-end' : 'center',
         textAlign: xAlign.toLowerCase(),
-        direction: rtl ? 'rtl'
-          : textDirection === 'LeftToRight' ? 'ltr' : '',
-        unicodeBidi: textDirection === 'Auto' ? 'plaintext' : '',
+        direction: richText ? ''
+          : rtl ? 'rtl'
+            : textDirection === 'LeftToRight' ? 'ltr' : '',
+        unicodeBidi: !richText && textDirection === 'Auto'
+          ? 'plaintext' : '',
         whiteSpace: bool(props.TextWrapped, false) || richText
           ? 'pre-wrap' : 'pre',
         overflowWrap: bool(props.TextWrapped, false) ? 'anywhere' : 'normal',
         lineHeight: String(num(props.LineHeight, 1)),
       });
+      if (paragraph) {
+        // Gaya paragraf RichText: direction/unicode-bidi
+        // menentukan basis bidi satu paragraf inline;
+        // textAlign fisik untuk baris wrap di dalam wrapper
+        // (posisi wrapper sendiri dari justifyContent el).
+        Object.assign(paragraph.style, {
+          direction: rtl ? 'rtl'
+            : textDirection === 'LeftToRight' ? 'ltr' : '',
+          unicodeBidi: textDirection === 'Auto' ? 'plaintext' : '',
+          textAlign: xAlign.toLowerCase(),
+          whiteSpace: 'pre-wrap',
+          overflowWrap: bool(props.TextWrapped, false)
+            ? 'anywhere' : 'normal',
+        });
+      }
       if (isTextBox) {
         // Wrapper blok (bukan flex: anak absolut + editor
         // inset-0); editor transparan tanpa border/outline
