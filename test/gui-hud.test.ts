@@ -16,6 +16,7 @@ import {
 } from '../src/luau/DataModel';
 import {
   DomHud,
+  flexStats,
   parseRichText,
   placeholderHue,
   projectWorldPoint,
@@ -1434,7 +1435,10 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       ])],
       world: [],
     };
+    flexStats.remeasureVisits = 0;
     hud.update(nestedSnap, { width: 800, height: 600 });
+    // Main NA berubah -> remeasure jalan (>0).
+    expect(flexStats.remeasureVisits).toBeGreaterThan(0);
     expect(el(hud, 'na').style.width).toBe('100px');
     expect(el(hud, 'na').style.height).toBe('40px');
     expect(el(hud, 'nframe').style.height).toBe('40px');
@@ -1442,6 +1446,103 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'n2').style.top).toBe('20px');
     expect(el(hud, 'nb').style.left).toBe('100px');
     expect(el(hud, 'nb').style.top).toBe('0px');
+    // Grow reclamp MaxSize (Dot newbrief R1 P2, cermin
+    // Luau): A 100 Grow cap 120, B 50 Grow, C 50,
+    // parent 300 free 100 -> A 120, sisa ke B 130.
+    const capSnap: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('gframe', 'Frame', 'GFrame', {
+          Size: udim2(0, 300, 0, 20), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('glist', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'),
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          node('ga', 'Frame', 'GA', {
+            LayoutOrder: 1, Size: udim2(0, 100, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }, [
+            node('flex-ga', 'UIFlexItem', 'Flex', {
+              FlexMode: enumV('Grow'), GrowRatio: 1,
+              ShrinkRatio: 0,
+            }),
+            node('cap-ga', 'UISizeConstraint', 'Cap', {
+              MaxSize: vec2(120, 1000), MinSize: vec2(0, 0),
+            }),
+          ]),
+          node('gb', 'Frame', 'GB', {
+            LayoutOrder: 2, Size: udim2(0, 50, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }, [node('flex-gb', 'UIFlexItem', 'Flex', {
+            FlexMode: enumV('Grow'), GrowRatio: 1,
+            ShrinkRatio: 0,
+          })]),
+          node('gc', 'Frame', 'GC', {
+            LayoutOrder: 3, Size: udim2(0, 50, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }),
+        ]),
+      ])],
+      world: [],
+    };
+    hud.update(capSnap, { width: 800, height: 600 });
+    expect(el(hud, 'ga').style.width).toBe('120px');
+    expect(el(hud, 'gb').style.width).toBe('130px');
+    expect(el(hud, 'gc').style.left).toBe('250px');
+    // No-flex: remeasure nol kunjungan (Dot newbrief
+    // R1 P2) walau nested list AutomaticSize dalam.
+    const noFlexSnap: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('xframe', 'Frame', 'XFrame', {
+          Size: udim2(0, 200, 0, 20), Visible: true,
+          AutomaticSize: enumV('Y'),
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('xlist', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'),
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          node('xa', 'Frame', 'XA', {
+            LayoutOrder: 1, Size: udim2(0, 150, 0, 20),
+            Visible: true, AutomaticSize: enumV('Y'),
+            BackgroundTransparency: 0, BorderSizePixel: 0,
+          }, [
+            node('xinner', 'UIListLayout', 'Inner', {
+              FillDirection: enumV('Horizontal'),
+              SortOrder: enumV('LayoutOrder'), Wraps: true,
+              Padding: { __t: 'UDim', v: [0, 0] },
+            }),
+            node('x1', 'Frame', 'X1', {
+              LayoutOrder: 1, Size: udim2(0, 60, 0, 20),
+              Visible: true, BackgroundTransparency: 0,
+              BorderSizePixel: 0,
+            }),
+            node('x2', 'Frame', 'X2', {
+              LayoutOrder: 2, Size: udim2(0, 60, 0, 20),
+              Visible: true, BackgroundTransparency: 0,
+              BorderSizePixel: 0,
+            }),
+          ]),
+          node('xb', 'Frame', 'XB', {
+            LayoutOrder: 2, Size: udim2(0, 40, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }),
+        ]),
+      ])],
+      world: [],
+    };
+    flexStats.remeasureVisits = 0;
+    hud.update(noFlexSnap, { width: 800, height: 600 });
+    expect(flexStats.remeasureVisits).toBe(0);
+    expect(el(hud, 'xa').style.height).toBe('20px');
+    expect(el(hud, 'xframe').style.height).toBe('20px');
   });
 
   it('CanvasGroup GroupColor3 tint feColorMatrix + putih/prune bersih (slice25)', () => {

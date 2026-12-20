@@ -294,6 +294,8 @@ export function flexOf(child: GuiNode):
   return { grow: 0, shrink: 0, item: flex };
 }
 
+export const flexStats = { remeasureVisits: 0 };
+
 export function applyFlex(
   sizes: Array<{ w: number; h: number }>,
   objects: GuiNode[],
@@ -301,7 +303,18 @@ export function applyFlex(
   limit: number,
   gap: number,
   lines: Array<{ first: number; last: number }>,
-): void {
+): number[] {
+  // Snapshot sumbu utama pra-flex: remeasureCross hanya
+  // item main berubah (Dot newbrief R1 P2, cermin Luau).
+  const beforeMain = sizes.map((item) => horizontal ? item.w : item.h);
+  const mainCap = (child: GuiNode): number => {
+    const constraint = child.children.find(
+      (c) => c.className === 'UISizeConstraint');
+    if (!constraint) return Number.POSITIVE_INFINITY;
+    const max = vec2(constraint.props.MaxSize);
+    const cap = horizontal ? max[0] : max[1];
+    return cap > 0 ? cap : Number.POSITIVE_INFINITY;
+  };
   for (const line of lines) {
     const count = line.last - line.first + 1;
     let used = gap * Math.max(0, count - 1);
@@ -310,19 +323,36 @@ export function applyFlex(
     }
     const free = limit - used;
     if (free > 0) {
-      let totalGrow = 0;
-      for (let i = line.first; i <= line.last; i++) {
-        totalGrow += flexOf(objects[i]!)?.grow ?? 0;
-      }
-      if (totalGrow > 0) {
+      // Grow ter-clamp MaxSize sumbu utama (Dot newbrief
+      // R1 P2): mentok cap berhenti, sisa didistribusi
+      // ulang ke grower lain.
+      let remaining = free;
+      for (let round = 0; round < count && remaining > 0; round++) {
+        let totalGrow = 0;
+        for (let i = line.first; i <= line.last; i++) {
+          const grow = flexOf(objects[i]!)?.grow ?? 0;
+          const main = horizontal ? sizes[i]!.w : sizes[i]!.h;
+          if (grow > 0 && main < mainCap(objects[i]!)) {
+            totalGrow += grow;
+          }
+        }
+        if (totalGrow <= 0) break;
+        let applied = 0;
         for (let i = line.first; i <= line.last; i++) {
           const grow = flexOf(objects[i]!)?.grow ?? 0;
           if (grow > 0) {
-            const add = free * grow / totalGrow;
-            if (horizontal) sizes[i]!.w += add;
-            else sizes[i]!.h += add;
+            const main = horizontal ? sizes[i]!.w : sizes[i]!.h;
+            const add = Math.min(mainCap(objects[i]!) - main,
+              remaining * grow / totalGrow);
+            if (add > 0) {
+              if (horizontal) sizes[i]!.w += add;
+              else sizes[i]!.h += add;
+              applied += add;
+            }
           }
         }
+        remaining -= applied;
+        if (applied <= 0) break;
       }
     } else if (free < 0) {
       let overflow = -free;
@@ -351,6 +381,7 @@ export function applyFlex(
       }
     }
   }
+  return beforeMain;
 }
 
 /** Placeholder ImageLabel deterministik dari id+image (tanpa fetch). */
@@ -2299,8 +2330,10 @@ export class DomHud {
       if (sizes.length > 0) {
         flexLines.push({ first: fStart, last: sizes.length - 1 });
       }
-      applyFlex(sizes, ordered, horizontal, limit, gap, flexLines);
-      this.remeasureCross(sizes, ordered, horizontal, innerW, innerH);
+      const beforeMain = applyFlex(
+        sizes, ordered, horizontal, limit, gap, flexLines);
+      this.remeasureCross(
+        sizes, ordered, horizontal, innerW, innerH, beforeMain);
       // Partisi yang sama dengan penempatan (Dot PR104 R3
       // P2, cermin Luau): jangan partisi ulang sesudah
       // flex — shrink item oversize bisa membuat item
@@ -2376,9 +2409,15 @@ export class DomHud {
     horizontal: boolean,
     innerW: number,
     innerH: number,
+    beforeMain: number[],
   ): void {
     objects.forEach((child, i) => {
       const item = sizes[i]!;
+      const main = horizontal ? item.w : item.h;
+      // Hanya main berubah; sisanya sudah benar dari
+      // applySizeModifiers awal (nol kunjungan no-flex).
+      if (Math.abs(main - beforeMain[i]!) <= 1e-9) return;
+      flexStats.remeasureVisits++;
       const modified = this.applySizeModifiers(child,
         { left: 0, top: 0, width: item.w, height: item.h },
         innerW, innerH);
@@ -2561,9 +2600,10 @@ export class DomHud {
           first: lineStart, last: sizes.length - 1, cross: lineCross,
         });
       }
-      applyFlex(sizes, sorted, horizontal,
+      const beforeMain = applyFlex(sizes, sorted, horizontal,
         horizontal ? contentW : contentH, gap, lines);
-      this.remeasureCross(sizes, sorted, horizontal, contentW, contentH);
+      this.remeasureCross(
+        sizes, sorted, horizontal, contentW, contentH, beforeMain);
       for (const line of lines) {
         line.cross = 0;
         for (let i = line.first; i <= line.last; i++) {

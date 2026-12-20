@@ -1074,6 +1074,19 @@ describe('T11 stub kosmetik + class baru', () => {
         na.AbsoluteSize.Y, frame9.AbsoluteSize.Y,
         n2.AbsolutePosition.X, n2.AbsolutePosition.Y,
         nb.AbsolutePosition.X, nb.AbsolutePosition.Y)
+      -- Grow reclamp MaxSize (Dot newbrief R1 P2):
+      -- parent 300, A 100 Grow cap MaxSize.X 120,
+      -- B 50 Grow, C 50. Free 100 sama rata +50:
+      -- A mentok 120, sisa 30 ke B -> B 130, C x 250.
+      local frame10 = listFrame(300, 20,
+        Enum.FillDirection.Horizontal)
+      local ga = item(frame10, 1, 100, 20, Enum.UIFlexMode.Grow)
+      local gcap = Instance.new("UISizeConstraint", ga)
+      gcap.MaxSize = Vector2.new(120, 1000)
+      local gb = item(frame10, 2, 50, 20, Enum.UIFlexMode.Grow)
+      local gc = item(frame10, 3, 50, 20, nil)
+      record("growcap", ga.AbsoluteSize.X, gb.AbsoluteSize.X,
+        gc.AbsolutePosition.X)
       `,
       'uiflexitem',
     );
@@ -1092,6 +1105,7 @@ describe('T11 stub kosmetik + class baru', () => {
       ['wrapsshrink', 200, 40, 0, 20],
       ['wrapsclamp', 150, 40, 120, 0, 20],
       ['nestedflex', 100, 40, 40, 0, 20, 100, 0],
+      ['growcap', 120, 130, 250],
     ]);
     const snapshot = await ctx.guiSnapshot();
     const flexNodes: unknown[] = [];

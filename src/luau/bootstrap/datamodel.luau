@@ -4900,6 +4900,22 @@ function guiLayout.flexOf(child)
 	return { grow = 0, shrink = 0, item = flex }
 end
 function guiLayout.applyFlex(sizes, objects, horizontal, limit, gap, lines)
+	-- Snapshot sumbu utama pra-flex: remeasureCross hanya
+	-- untuk item yang main-nya benar berubah (Dot
+	-- newbrief R1 P2). Tanpa flex / main tetap = nol
+	-- kunjungan ulang subtree.
+	local beforeMain = {}
+	for i, item in sizes do
+		beforeMain[i] = horizontal and item.w or item.h
+	end
+	local function mainCap(child)
+		local constraint =
+			guiLayout.childOfClass(child, "UISizeConstraint")
+		if constraint == nil then return math.huge end
+		local maxX, maxY = guiLayout.vec2(constraint, "MaxSize")
+		local cap = horizontal and maxX or maxY
+		return cap > 0 and cap or math.huge
+	end
 	for _, line in lines do
 		local count = line.last - line.first + 1
 		local used = gap * math.max(0, count - 1)
@@ -4908,20 +4924,41 @@ function guiLayout.applyFlex(sizes, objects, horizontal, limit, gap, lines)
 		end
 		local free = limit - used
 		if free > 0 then
-			local totalGrow = 0
-			for i = line.first, line.last do
-				local flex = guiLayout.flexOf(objects[i])
-				if flex ~= nil then totalGrow += flex.grow end
-			end
-			if totalGrow > 0 then
+			-- Grow ter-clamp MaxSize sumbu utama (Dot
+			-- newbrief R1 P2): item mentok cap berhenti,
+			-- sisa free didistribusi ulang ke grower lain.
+			local remaining = free
+			for _ = 1, count do
+				if remaining <= 0 then break end
+				local totalGrow = 0
+				for i = line.first, line.last do
+					local flex = guiLayout.flexOf(objects[i])
+					local main = horizontal and sizes[i].w
+						or sizes[i].h
+					if flex ~= nil and flex.grow > 0
+							and main < mainCap(objects[i]) then
+						totalGrow += flex.grow
+					end
+				end
+				if totalGrow <= 0 then break end
+				local applied = 0
 				for i = line.first, line.last do
 					local flex = guiLayout.flexOf(objects[i])
 					if flex ~= nil and flex.grow > 0 then
-						local add = free * flex.grow / totalGrow
-						if horizontal then sizes[i].w += add
-						else sizes[i].h += add end
+						local main = horizontal and sizes[i].w
+							or sizes[i].h
+						local add = math.min(
+							mainCap(objects[i]) - main,
+							remaining * flex.grow / totalGrow)
+						if add > 0 then
+							if horizontal then sizes[i].w += add
+							else sizes[i].h += add end
+							applied += add
+						end
 					end
 				end
+				remaining -= applied
+				if applied <= 0 then break end
 			end
 		elseif free < 0 then
 			local overflow = -free
@@ -4953,6 +4990,7 @@ function guiLayout.applyFlex(sizes, objects, horizontal, limit, gap, lines)
 			end
 		end
 	end
+	return beforeMain
 end
 -- Nested flex (new brief Rizky 2026-12-20): item flex
 -- dengan AutomaticSize sumbu silang (mis. frame
@@ -4962,12 +5000,18 @@ end
 -- dari ukuran final sebelum extent silang/line cross
 -- dihitung; sumbu utama hasil flex dipertahankan.
 function guiLayout.remeasureCross(sizes, objects, horizontal,
-		innerW, innerH)
+		innerW, innerH, beforeMain)
 	for i, child in objects do
-		local w, h = guiLayout.applyModifiers(child,
-			sizes[i].w, sizes[i].h, innerW, innerH)
-		if horizontal then sizes[i].h = h
-		else sizes[i].w = w end
+		local main = horizontal and sizes[i].w or sizes[i].h
+		-- Hanya main berubah yang perlu ukur ulang silang;
+		-- sisanya sudah benar dari applyModifiers awal.
+		if beforeMain == nil
+				or math.abs(main - beforeMain[i]) > 1e-9 then
+			local w, h = guiLayout.applyModifiers(child,
+				sizes[i].w, sizes[i].h, innerW, innerH)
+			if horizontal then sizes[i].h = h
+			else sizes[i].w = w end
+		end
 	end
 end
 function guiLayout.paddingOf(record, parentW, parentH)
@@ -5072,10 +5116,10 @@ function guiLayout.contentSize(record, parentW, parentH)
 		if #sizes > 0 then
 			table.insert(flexLines, { first = fStart, last = #sizes })
 		end
-		guiLayout.applyFlex(sizes, objects, horizontal, limit, gap,
-			flexLines)
+		local beforeMain = guiLayout.applyFlex(sizes, objects,
+			horizontal, limit, gap, flexLines)
 		guiLayout.remeasureCross(sizes, objects, horizontal,
-			innerW, innerH)
+			innerW, innerH, beforeMain)
 		-- Partisi yang sama dengan penempatan (Dot PR104 R3
 		-- P2): jangan partisi ulang sesudah flex. Shrink
 		-- item oversize (250 -> 200) bisa membuat item
@@ -5326,10 +5370,11 @@ function guiLayout.box(record)
 			table.insert(lines, { first = lineStart,
 				last = #sizes, cross = lineCross })
 		end
-		guiLayout.applyFlex(sizes, sorted, horizontal,
-			horizontal and contentW or contentH, gap, lines)
+		local beforeMain = guiLayout.applyFlex(sizes, sorted,
+			horizontal, horizontal and contentW or contentH,
+			gap, lines)
 		guiLayout.remeasureCross(sizes, sorted, horizontal,
-			contentW, contentH)
+			contentW, contentH, beforeMain)
 		for _, line in lines do
 			line.cross = 0
 			for i = line.first, line.last do
