@@ -1047,10 +1047,14 @@ pathApi.font.make = function(family, weightName, styleName)
 		style = enumItem("FontStyle", styleName or "Normal"),
 	})
 end
+-- Nama family hanya dari URI Content kanonis (Dot PR112
+-- R1 P2): basename sama di namespace lain (custom URI,
+-- nama polos) bukan family Roblox yang sama. Renderer
+-- DomHud punya fallback basename sendiri, terpisah.
 pathApi.font.familyName = function(family)
 	if type(family) ~= "string" then return nil end
-	return string.match(family, "([^/]+)%.json$")
-		or (string.match(family, "^[%w]+$") and family or nil)
+	return string.match(family,
+		"^rbxasset://fonts/families/([%w]+)%.json$")
 end
 -- Enum.Font legacy -> FontFace, terverifikasi Lune
 -- Font.fromEnum: Gotham* -> GothamSSm, Code ->
@@ -3819,6 +3823,22 @@ local function setPropertyValue(record, key, value)
 	end
 	markDirty(record, key)
 	replicationState.mark(record, "prop", key)
+	-- Revisi pasangan Font (Dot PR112 R1 P2): setiap
+	-- commit Font/FontFace menaikkan revisi kedua kunci,
+	-- supaya ekor notifikasi luar yang digantikan write
+	-- bersarang saat notifikasi alias terdeteksi basi
+	-- dari revisi (termasuk kembali ke nilai sama),
+	-- bukan dari nilai. Pola sama revisi inset di bawah.
+	local fontTailRevision = nil
+	if aliasKey ~= nil
+		and (key == "Font" or key == "FontFace") then
+		record._fontRevisions = record._fontRevisions or {}
+		record._fontRevisions.Font =
+			(record._fontRevisions.Font or 0) + 1
+		record._fontRevisions.FontFace =
+			(record._fontRevisions.FontFace or 0) + 1
+		fontTailRevision = record._fontRevisions[key]
+	end
 	-- Revisi per properti inset (Sol PR90 turn2 P2): write
 	-- langsung maupun coupled menaikkan revisi kuncinya,
 	-- supaya notifikasi tertunda yang digantikan write
@@ -3842,7 +3862,13 @@ local function setPropertyValue(record, key, value)
 	if aliasKey ~= nil and aliasChanged then
 		firePropertyChanged(record, aliasKey, aliasValue)
 	end
-	firePropertyChanged(record, key, value)
+	-- Ekor Font/FontFace basi (Dot PR112 R1 P2): listener
+	-- alias menulis pasangan lain, notifikasi nyatanya
+	-- sudah fire bersarang; ekor luar tidak fire lagi.
+	if fontTailRevision == nil
+		or record._fontRevisions[key] == fontTailRevision then
+		firePropertyChanged(record, key, value)
+	end
 	-- Page-controlled ScrollingFrame: geometri halaman
 	-- berubah -> CanvasPosition ikut halaman efektif.
 	if pathApi.page ~= nil
@@ -15402,10 +15428,21 @@ function replicationState.apply(json)
 			markDirty(record, "FontFace")
 			replicationState.mark(record, "prop", "FontFace")
 		end
+		-- Revisi pasangan Font (Dot PR112 R1 P2): commit
+		-- receiver menaikkan revisi kedua kunci seperti
+		-- write lokal, ekor FontFace yang digantikan
+		-- write bersarang listener Font tidak fire lagi.
+		record._fontRevisions = record._fontRevisions or {}
+		record._fontRevisions.Font =
+			(record._fontRevisions.Font or 0) + 1
+		record._fontRevisions.FontFace =
+			(record._fontRevisions.FontFace or 0) + 1
+		local faceRevision = record._fontRevisions.FontFace
 		if fontChanged then
 			firePropertyChanged(record, "Font", fontValue)
 		end
-		if faceChanged then
+		if faceChanged
+			and record._fontRevisions.FontFace == faceRevision then
 			firePropertyChanged(record, "FontFace", faceValue)
 		end
 	end
