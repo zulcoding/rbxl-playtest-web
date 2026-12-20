@@ -3615,6 +3615,62 @@ local function setPropertyValue(record, key, value)
 			pathApi.page.syncCanvas(layout)
 		end
 	end
+	-- Ancestor resize (Dot PR108 R4 P2): tulis geometri
+	-- pada ancestor (Size/AutomaticSize GuiObject,
+	-- UIPadding, constraint, layout/flex penentu ukuran
+	-- terpasang) mengubah window ter-resolve pager
+	-- scale-sized di subtree-nya; offset halaman aktif
+	-- derive ulang dari geometri terpasang, bukan nilai
+	-- authored tersimpan. syncCanvas no-op bila offset
+	-- sama, jadi tulis geometri tanpa pager tetap murah
+	-- selain traversal subtree yang sudah dilakukan
+	-- notifikasi Absolute di bawah.
+	if pathApi.page ~= nil
+		and pathApi.page.syncSubtree ~= nil then
+		local geometryRoot = nil
+		if (key == "Size" or key == "AutomaticSize")
+			and isAClass(record.className, "GuiObject") then
+			-- Root parent: sibling resize bisa mengubah
+			-- AutomaticSize/flex ancestor bersama.
+			geometryRoot = record.parent or record
+		elseif record.parent ~= nil
+			and ((record.className == "UIPadding"
+				and (key == "PaddingLeft"
+					or key == "PaddingRight"
+					or key == "PaddingTop"
+					or key == "PaddingBottom"))
+				or (record.className == "UISizeConstraint"
+					and (key == "MinSize" or key == "MaxSize"))
+				or (record.className
+					== "UIAspectRatioConstraint"
+					and (key == "AspectRatio"
+						or key == "DominantAxis"))
+				or (record.className == "UIFlexItem"
+					and (key == "FlexMode"
+						or key == "GrowRatio"
+						or key == "ShrinkRatio"
+						or key == "ItemLineAlignment"))
+				or ((record.className == "UIListLayout"
+					or record.className == "UIGridLayout"
+					or record.className == "UITableLayout")
+					and (key == "Padding"
+						or key == "FillDirection"
+						or key == "SortOrder"
+						or key == "HorizontalFlex"
+						or key == "VerticalFlex"
+						or key == "Wraps"
+						or key == "FillEmptySpaceColumns"
+						or key == "FillEmptySpaceRows"
+						or key == "MajorAxis"
+						or key == "CellSize"
+						or key == "CellPadding"
+						or key == "FillDirectionMaxCells"))) then
+			geometryRoot = record.parent
+		end
+		if geometryRoot ~= nil then
+			pathApi.page.syncSubtree(geometryRoot)
+		end
+	end
 	-- Callback reentrant bisa mengganti pasangan coupled
 	-- saat notifikasi kunci tertulis; notifikasi coupled
 	-- tertunda yang nilainya sudah digantikan itu basi
@@ -5995,6 +6051,23 @@ function pathApi.page.syncCanvas(layout)
 	setPropertyValue(parent, "CanvasPosition",
 		makeTyped("Vector2", { x = x, y = y }))
 end
+-- Ancestor resize (Dot PR108 R4 P2): geometri terpasang
+-- pager scale-sized berubah dari ancestor/viewport,
+-- bukan dari Size pager sendiri. Derive ulang offset
+-- halaman aktif semua UIPageLayout di subtree root dari
+-- geometri ter-resolve saat ini; syncCanvas no-op bila
+-- offset tidak berubah, authored sequence tidak disentuh.
+function pathApi.page.syncSubtree(root)
+	if root == nil then return end
+	if root.className == "UIPageLayout" then
+		pathApi.page.syncCanvas(root)
+	end
+	for _, descendant in descendantsOf(root) do
+		if descendant.className == "UIPageLayout" then
+			pathApi.page.syncCanvas(descendant)
+		end
+	end
+end
 function pathApi.page.fixSilent(layout, notifyChanged)
 	if layout.destroyed or layout._destroying then return end
 	local effective = pathApi.page.effective(layout)
@@ -6028,6 +6101,9 @@ function pathApi.page.onParentChanged(record, oldParent, newParent)
 	end
 	pathApi.page.fixForContainer(oldParent)
 	pathApi.page.fixForContainer(newParent)
+	-- Reparent ancestor/pager ke container beda ukuran:
+	-- window ter-resolve berubah tanpa tulis Size.
+	pathApi.page.syncSubtree(record)
 end
 -- Notifikasi Absolute+turunan subtree tepat sekali
 -- (rename halaman mengubah urutan SortOrder Name /
@@ -16954,6 +17030,18 @@ return function(action, ...)
 			return false
 		end
 		GUI_VIEWPORT.x, GUI_VIEWPORT.y = w, h
+		-- Viewport resize = ancestor resize untuk pager
+		-- scale-sized (Dot PR108 R4 P2): offset halaman
+		-- aktif derive ulang sebelum sinyal Absolute,
+		-- supaya handler membaca CanvasPosition baru.
+		if pathApi.page ~= nil
+			and pathApi.page.syncCanvas ~= nil then
+			for _, record in recordsById do
+				if record.className == "UIPageLayout" then
+					pathApi.page.syncCanvas(record)
+				end
+			end
+		end
 		for _, record in recordsById do
 			if isAClass(record.className, "GuiObject")
 				or isAClass(record.className, "LayerCollector") then

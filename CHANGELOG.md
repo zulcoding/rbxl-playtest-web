@@ -7,6 +7,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Dot PR108 R4 P2: ancestor/viewport resize kini
+  men-derive ulang CanvasPosition halaman aktif pager
+  scale-sized dari geometri terpasang ter-resolve
+  (tulis Size/AutomaticSize/UIPadding/constraint/
+  layout-flex ancestor, reparent, setGuiViewport),
+  sinyal CanvasPosition tepat sekali per perubahan
+  offset; DomHud dipin apply scroll efektif walau
+  CanvasPosition authored + sequence tidak berubah.
 - Dot PR108 R2 (3 P2): CanvasPosition ScrollingFrame
   ber-UIPageLayout page-owned di kedua jalur tulis
   (script + diff replikasi dinormalisasi ke offset
