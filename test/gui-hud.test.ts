@@ -24,6 +24,7 @@ import {
   projectWorldPoint,
   resolveGuiBox,
   retainRichTextSpans,
+  transformedDisplayWidths,
 } from '../src/gui/DomHud';
 import spikegame from './fixtures/spikegame-bundle.json';
 
@@ -4309,6 +4310,46 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
         { text: '\ny' }],
       new Set([0, 1, 2, 3]),
     ).map((span) => span.text)).toEqual(['e', '́x\n', 'y']);
+  });
+
+  it('transformedDisplayWidths bounded: cursor span + skip '
+    + 'tanpa uppercase (P3 PR118)', () => {
+    // N span 1 grapheme: spans.some per grapheme memindai
+    // ulang span yang sudah lewat = O(N^2) akses; cursor
+    // monoton + skip tanpa uppercase = O(N). Hitung akses
+    // indeks numerik lewat Proxy, bukan timing.
+    const n = 400;
+    const counted = (base: Array<{ text: string;
+      uppercase?: boolean }>) => {
+      let accesses = 0;
+      const spans = new Proxy(base, {
+        get(target, prop, receiver) {
+          if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+            accesses++;
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return { spans, count: () => accesses };
+    };
+    const upper = counted(Array.from({ length: n },
+      () => ({ text: 'ß', uppercase: true })));
+    expect(transformedDisplayWidths(upper.spans))
+      .toEqual(Array.from({ length: n }, () => 2));
+    expect(upper.count()).toBeLessThan(10 * n);
+    const plain = counted(Array.from({ length: n },
+      () => ({ text: 'ß' })));
+    expect(transformedDisplayWidths(plain.spans))
+      .toEqual(Array.from({ length: n }, () => 1));
+    expect(plain.count()).toBeLessThan(10 * n);
+    // Grapheme melintasi markup + span kosong: bagian di
+    // span uppercase membuat grapheme utuh dihitung
+    // transform; sesudahnya cursor tidak mundur.
+    expect(transformedDisplayWidths([
+      { text: 'e' }, { text: '' },
+      { text: '́ß', uppercase: true }, { text: 'a' },
+    ])).toEqual([1, 2, 1]);
+    expect(transformedDisplayWidths([])).toEqual([]);
   });
 });
 

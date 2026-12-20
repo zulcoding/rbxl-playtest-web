@@ -1053,17 +1053,33 @@ export function transformedDisplayWidths(
   spans: RichTextSpan[],
 ): number[] {
   const combined = spans.map((span) => span.text).join('');
+  const segments = graphemeSegments(combined);
+  // Tanpa span uppercase semua lebar 1: skip scan range
+  // (P3 PR118, hasil dipakai hanya budget truncation).
+  if (!spans.some((span) => span.uppercase)) {
+    return segments.map(() => 1);
+  }
   const ranges: Array<{ start: number; end: number }> = [];
   let offset = 0;
   for (const span of spans) {
     ranges.push({ start: offset, end: offset + span.text.length });
     offset += span.text.length;
   }
-  return graphemeSegments(combined).map((segment) => {
+  // Cursor span monoton (P3 PR118): segment.index tidak
+  // pernah mundur, span yang sudah lewat tidak dipindai
+  // lagi. Scan semua span per grapheme = O(grapheme x
+  // span); cursor + span tumpang-tindih saja =
+  // O(grapheme + span).
+  let cursor = 0;
+  return segments.map((segment) => {
     const segEnd = segment.index + segment.segment.length;
-    const uppercase = spans.some((span, i) => span.uppercase
-      && ranges[i]!.start < segEnd
-      && segment.index < ranges[i]!.end);
+    while (cursor < ranges.length
+        && ranges[cursor]!.end <= segment.index) cursor++;
+    let uppercase = false;
+    for (let i = cursor; i < ranges.length
+        && ranges[i]!.start < segEnd; i++) {
+      if (spans[i]!.uppercase) { uppercase = true; break; }
+    }
     return uppercase
       ? Math.max(1, graphemeCount(segment.segment.toUpperCase()))
       : 1;
@@ -4035,7 +4051,13 @@ export class DomHud {
       // Lebar tampil sejajar grapheme mvgText (P3 PR117):
       // MaxVisibleGraphemes memotong prefix sumber, jadi
       // lebar transform cukup di-slice sejumlah itu.
-      const displayWidths = richSpansAll
+      // Skip bila tidak dipakai (P3 PR118): TextScaled
+      // tidak dipotong dan mode None mengabaikan lebar.
+      const widthsUsed = richSpansAll
+        && !bool(props.TextScaled, false)
+        && (truncateMode === 'AtEnd'
+          || truncateMode === 'SplitWord');
+      const displayWidths = widthsUsed
         ? transformedDisplayWidths(richSpansAll)
           .slice(0, graphemeCount(mvgText))
         : undefined;
