@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- P3 Dot PR113: outer RichText dipin `direction: ltr`
+  eksplisit (sebelumnya kosong mewarisi ancestor RTL,
+  sumbu flex terbalik dan TextXAlignment Left fisik jadi
+  kanan); direction paragraf tetap di wrapper inline.
 - Dot PR108 R4 P2: ancestor/viewport resize kini
   men-derive ulang CanvasPosition halaman aktif pager
   scale-sized dari geometri terpasang ter-resolve

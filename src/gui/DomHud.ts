@@ -4237,8 +4237,9 @@ export class DomHud {
       // utama flex, jadi justifyContent dikompensasi supaya
       // TextXAlignment tetap fisik (Left = kiri) seperti
       // Roblox. RichText: direction di wrapper paragraf
-      // inline (Dot PR113 R1 P2), el tetap LTR dan
-      // justifyContent fisik langsung — span tidak lagi
+      // inline (Dot PR113 R1 P2), el dipin LTR eksplisit
+      // (P3: '' mewarisi ancestor RTL, sumbu flex terbalik)
+      // dan justifyContent fisik langsung — span tidak lagi
       // flex item yang urutannya dibalik rtl.
       const textDirection = enumName(props.TextDirection, 'Auto');
       const rtl = textDirection === 'RightToLeft';
@@ -4290,7 +4291,7 @@ export class DomHud {
         alignItems: yAlign === 'Top' ? 'flex-start'
           : yAlign === 'Bottom' ? 'flex-end' : 'center',
         textAlign: xAlign.toLowerCase(),
-        direction: richText ? ''
+        direction: richText ? 'ltr'
           : rtl ? 'rtl'
             : textDirection === 'LeftToRight' ? 'ltr' : '',
         unicodeBidi: !richText && textDirection === 'Auto'
