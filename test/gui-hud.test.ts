@@ -825,6 +825,174 @@ describe('T09 Luau GUI + DomHud E2E', () => {
     expect(ctx.telemetry()).toHaveLength(0);
   });
 
+  it('CanvasPosition page-owned kedua jalur + padding negatif + CanvasSize floor (Dot PR108 R2)', async () => {
+    const container = installFakeDom();
+    const ctx = await contexts();
+    await ctx.server.run(`
+      local rs = game:GetService("ReplicatedStorage")
+      local frame = Instance.new("ScrollingFrame", rs)
+      frame.Name = "Pager"
+      frame.Size = UDim2.new(0, 200, 0, 100)
+      frame.CanvasSize = UDim2.new(0, 0, 0, 0)
+      local layout = Instance.new("UIPageLayout", frame)
+      layout.Name = "PagerLayout"
+      layout.Padding = UDim.new(0, 10)
+      for i = 1, 3 do
+        local page = Instance.new("Frame", frame)
+        page.Name = "Page" .. i
+        page.LayoutOrder = i
+      end
+    `, 'page-r2-server');
+    await ctx.client.applyReplication(
+      await ctx.server.drainReplication());
+    const state = async (): Promise<string> => {
+      await ctx.client.run(`
+        local pg = game:GetService("Players")
+          .LocalPlayer:WaitForChild("PlayerGui")
+        local gui = pg:FindFirstChild("StateGui")
+        if gui == nil then
+          gui = Instance.new("ScreenGui", pg)
+          gui.Name = "StateGui"
+        end
+        local label = gui:FindFirstChild("PageState")
+        if label == nil then
+          label = Instance.new("TextLabel", gui)
+          label.Name = "PageState"
+        end
+        local frame = game:GetService("ReplicatedStorage").Pager
+        label.Text = frame.PagerLayout.CurrentPage.Name
+          .. "|" .. frame.CanvasPosition.X
+          .. "|" .. frame.Page1.AbsolutePosition.X
+          .. "|" .. frame.Page2.AbsolutePosition.X
+          .. "|" .. frame.AbsoluteCanvasSize.X
+          .. "|" .. frame.AbsoluteCanvasSize.Y
+      `, 'page-r2-read');
+      const snap = await ctx.client.guiSnapshot();
+      return String(findNode(snap.screen, 'PageState')!
+        .props.Text);
+    };
+    // CanvasSize authored 0: floor extent halaman 620x100
+    // hanya karena page memiliki viewport.
+    expect(await state()).toBe('Page1|0|0|210|620|100');
+    await ctx.client.run(
+      'game:GetService("ReplicatedStorage")' +
+        '.Pager.PagerLayout:Next()', 'page-r2-next');
+    expect(await state()).toBe('Page2|210|-210|0|620|100');
+    // Jalur tulis 1: script menulis CanvasPosition beda
+    // halaman lokal -> dinormalisasi ke offset Page2.
+    await ctx.client.run(
+      'game:GetService("ReplicatedStorage").Pager' +
+        '.CanvasPosition = Vector2.new(999, 999)',
+      'page-r2-script-write');
+    expect(await state()).toBe('Page2|210|-210|0|620|100');
+    // Jalur tulis 2: diff replikasi server Page3
+    // (CanvasPosition 420) ke client lokal Page2 ->
+    // halaman lokal menang, diff tidak menggeser.
+    await ctx.server.run(
+      'game:GetService("ReplicatedStorage")' +
+        '.Pager.PagerLayout:JumpToIndex(2)',
+      'page-r2-server-jump');
+    const diff = await ctx.server.drainReplication();
+    expect(diff).toContain('CanvasPosition');
+    await ctx.client.applyReplication(diff);
+    expect(await state()).toBe('Page2|210|-210|0|620|100');
+    // Padding negatif besar: step -50, start mentah
+    // 0/-50/-100 dinormalisasi min-start -> 100/50/0,
+    // CanvasPosition Page2 = 50 (tidak negatif),
+    // extent bounding 300.
+    await ctx.client.run(
+      'game:GetService("ReplicatedStorage").Pager' +
+        '.PagerLayout.Padding = UDim.new(0, -250)',
+      'page-r2-negpad');
+    expect(await state()).toBe('Page2|50|50|0|300|100');
+    // Kontrol tanpa page: extent anak tidak memaksa
+    // AbsoluteCanvasSize melewati authored/parent.
+    await ctx.client.run(`
+      local rs = game:GetService("ReplicatedStorage")
+      local plain = Instance.new("ScrollingFrame", rs)
+      plain.Name = "Plain"
+      plain.Size = UDim2.new(0, 200, 0, 100)
+      plain.CanvasSize = UDim2.new(0, 0, 0, 0)
+      local child = Instance.new("Frame", plain)
+      child.Position = UDim2.new(0, 500, 0, 0)
+      child.Size = UDim2.new(0, 200, 0, 100)
+      local pg = game:GetService("Players")
+        .LocalPlayer:WaitForChild("PlayerGui")
+      pg.StateGui.PageState.Text =
+        plain.AbsoluteCanvasSize.X .. "|" ..
+        plain.AbsoluteCanvasSize.Y
+    `, 'page-r2-control');
+    const snap = await ctx.client.guiSnapshot();
+    expect(String(findNode(snap.screen, 'PageState')!
+      .props.Text)).toBe('200|100');
+    // DomHud browser pin padding negatif: left
+    // 100/50/0, scrollLeft 50, spacer extent 300x100.
+    const pageChild = (id: string, order: number) =>
+      node(id, 'Frame', id, {
+        LayoutOrder: order, Visible: true,
+        Size: udim2(0, 50, 0, 50),
+        Position: udim2(0, 0, 0, 0),
+        BackgroundTransparency: 0, BorderSizePixel: 0,
+      });
+    const hud = makeHud(container);
+    hud.update({
+      screen: [node('gui', 'ScreenGui', 'Hud',
+        { Enabled: true }, [
+          node('scroll', 'ScrollingFrame', 'Scroll', {
+            Size: udim2(0, 200, 0, 100),
+            Position: udim2(0, 0, 0, 0),
+            Visible: true, ScrollingEnabled: true,
+            CanvasSize: udim2(0, 0, 0, 0),
+            CanvasPosition: vec2(999, 999),
+            BackgroundTransparency: 1, BorderSizePixel: 0,
+          }, [
+            node('playout', 'UIPageLayout', 'Page', {
+              FillDirection: enumV('Horizontal'),
+              SortOrder: enumV('LayoutOrder'),
+              Padding: udim(0, -250),
+              CurrentPage: { __ref: 'p2' },
+            }),
+            pageChild('p1', 1),
+            pageChild('p2', 2),
+            pageChild('p3', 3),
+          ]),
+          node('plain', 'ScrollingFrame', 'Plain', {
+            Size: udim2(0, 200, 0, 100),
+            Position: udim2(0, 0, 0, 300),
+            Visible: true, ScrollingEnabled: true,
+            CanvasSize: udim2(0, 0, 0, 0),
+            CanvasPosition: vec2(0, 0),
+            BackgroundTransparency: 1, BorderSizePixel: 0,
+          }, [
+            node('plainchild', 'Frame', 'PlainChild', {
+              Visible: true,
+              Size: udim2(0, 200, 0, 100),
+              Position: udim2(0, 500, 0, 0),
+              BackgroundTransparency: 0, BorderSizePixel: 0,
+            }),
+          ]),
+        ])],
+      world: [],
+    }, { width: 800, height: 600 });
+    expect(el(hud, 'p1').style.left).toBe('100px');
+    expect(el(hud, 'p2').style.left).toBe('50px');
+    expect(el(hud, 'p3').style.left).toBe('0px');
+    const scrollEl = el(hud, 'scroll') as unknown as
+      FakeElement & { scrollLeft: number; scrollTop: number };
+    expect(scrollEl.scrollLeft).toBe(50);
+    expect(scrollEl.scrollTop).toBe(0);
+    const spacer = scrollEl.children.find(
+      (c) => c.dataset.scrollSpacer);
+    expect(spacer?.dataset.extent).toBe('300x100');
+    // Kontrol DomHud tanpa page: spacer tidak di-floor
+    // extent anak 700, tetap parent 200x100.
+    const plainEl = el(hud, 'plain');
+    const plainSpacer = plainEl.children.find(
+      (c) => c.dataset.scrollSpacer);
+    expect(plainSpacer?.dataset.extent).toBe('200x100');
+    expect(ctx.telemetry()).toHaveLength(0);
+  });
+
   it('klik TextButton DOM sampai Luau: Down/Up/Click/Activated', async () => {
     const container = installFakeDom();
     const ctx = await contexts();

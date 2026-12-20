@@ -3119,6 +3119,24 @@ local function setPropertyValue(record, key, value)
 		and suppressDirty == 0 and not record._pageMethod then
 		error("UIPageLayout.CurrentPage is read-only", 3)
 	end
+	-- CanvasPosition page-owned (Dot PR108 R2 P2):
+	-- ScrollingFrame ber-UIPageLayout, CanvasPosition
+	-- selalu offset halaman efektif lokal. Kedua jalur
+	-- tulis dinormalisasi di sini: script langsung dan
+	-- diff replikasi (writeProperty -> setPropertyValue;
+	-- CurrentPage NotReplicated, jadi CanvasPosition
+	-- server tidak boleh menggeser viewport dari halaman
+	-- lokal penerima). Host scroll sudah ditolak terpisah.
+	if record.className == "ScrollingFrame"
+		and key == "CanvasPosition"
+		and pathApi.page ~= nil then
+		local pageLayoutNode = pathApi.page.layoutOf(record)
+		if pageLayoutNode ~= nil then
+			local ox, oy =
+				pathApi.page.canvasOffset(pageLayoutNode)
+			value = makeTyped("Vector2", { x = ox, y = oy })
+		end
+	end
 	if record.className == "UIPageLayout" and key == "TweenTime"
 		and (value ~= value or value == math.huge
 			or value == -math.huge) then
@@ -5646,6 +5664,18 @@ function guiLayout.canvasSize(parent, parentW, parentH)
 		canvasH = math.max(parentH, ys * parentH + yo)
 		local autoCanvas =
 			guiLayout.enum(parent, "AutomaticCanvasSize", "None")
+		-- Floor extent halaman hanya bila UIPageLayout
+		-- memiliki viewport (Dot PR108 R2 P2): halaman
+		-- berjejer di kanvas wajib muat walau CanvasSize
+		-- authored kecil/AutomaticCanvasSize None; tanpa
+		-- page, extent anak tidak memaksa kanvas (kontrol).
+		if guiLayout.childOfClass(parent, "UIPageLayout")
+			~= nil then
+			local cw, ch =
+				guiLayout.contentSize(parent, parentW, parentH)
+			canvasW = math.max(canvasW, cw)
+			canvasH = math.max(canvasH, ch)
+		end
 		if autoCanvas ~= "None" then
 			local cw, ch =
 				guiLayout.contentSize(parent, parentW, parentH)
@@ -5843,6 +5873,11 @@ function guiLayout.pageLayout(container, layout, innerW, innerH)
 	for i, page in pages do
 		if page == storedRecord then current = i end
 	end
+	-- Padding negatif besar: start halaman bisa negatif
+	-- (step < 0); normalisasi min-start ke 0 supaya
+	-- semua halaman di kanvas >= 0 dan CanvasPosition
+	-- halaman aktif tidak negatif (browser meng-clamp
+	-- scroll negatif, Dot PR108 R2 P2). Cermin DomHud.
 	local function extent(size)
 		local pos, minPos, maxEdge = 0, 0, 0
 		for _ = 1, #pages do
@@ -5850,15 +5885,20 @@ function guiLayout.pageLayout(container, layout, innerW, innerH)
 			maxEdge = math.max(maxEdge, pos + size)
 			pos += size + gap
 		end
-		return maxEdge - minPos
+		return maxEdge - minPos, -minPos
 	end
+	local mainSize = horizontal and innerW or innerH
+	local mainTotal, startOffset = extent(mainSize)
+	local step = mainSize + gap
 	return {
 		pages = pages, current = current,
 		horizontal = horizontal, gap = gap,
+		startOffset = startOffset,
+		currentStart = startOffset + (current - 1) * step,
 		totalW = #pages == 0 and 0
-			or horizontal and extent(innerW) or innerW,
+			or horizontal and mainTotal or innerW,
 		totalH = #pages == 0 and 0
-			or horizontal and innerH or extent(innerH),
+			or horizontal and innerH or mainTotal,
 	}
 end
 -- API halaman untuk method/hook di luar blok guiLayout
@@ -5898,6 +5938,19 @@ end
 -- CanvasPosition ke offset halaman efektif (Dot PR108
 -- R1 P2); halaman seukuran window, berjejer di kanvas,
 -- scroll DOM mengikuti halaman, bukan authored bebas.
+function pathApi.page.canvasOffset(layout)
+	local parent = layout.parent
+	if parent == nil then return 0, 0 end
+	local pw, ph = guiAbsolute.authoredSize(parent)
+	local padL, padR, padT, padB =
+		guiLayout.paddingOf(parent, pw, ph)
+	local innerW = math.max(0, pw - padL - padR)
+	local innerH = math.max(0, ph - padT - padB)
+	local pg = guiLayout.pageLayout(parent, layout,
+		innerW, innerH)
+	return pg.horizontal and pg.currentStart or 0,
+		pg.horizontal and 0 or pg.currentStart
+end
 function pathApi.page.syncCanvas(layout)
 	local parent = layout.parent
 	if parent == nil
@@ -5912,10 +5965,8 @@ function pathApi.page.syncCanvas(layout)
 	local innerH = math.max(0, ph - padT - padB)
 	local pg = guiLayout.pageLayout(parent, layout,
 		innerW, innerH)
-	local offset = (pg.current - 1)
-		* ((pg.horizontal and innerW or innerH) + pg.gap)
-	local x = pg.horizontal and offset or 0
-	local y = pg.horizontal and 0 or offset
+	local x = pg.horizontal and pg.currentStart or 0
+	local y = pg.horizontal and 0 or pg.currentStart
 	local current = typedData[
 		getPropertyValue(parent, "CanvasPosition")]
 	if current ~= nil
@@ -6110,10 +6161,11 @@ function guiLayout.box(record)
 			if page == record then
 				local index = scrolling and (i - 1)
 					or (i - pg.current)
+				local start = scrolling and pg.startOffset or 0
 				return pad.left + (pg.horizontal
-					and index * (winW + pg.gap) or 0),
+					and start + index * (winW + pg.gap) or 0),
 					pad.top + (not pg.horizontal
-						and index * (winH + pg.gap) or 0),
+						and start + index * (winH + pg.gap) or 0),
 					winW, winH
 			end
 		end

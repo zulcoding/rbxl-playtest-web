@@ -535,6 +535,10 @@ export interface PageLayoutResult {
   current: number;
   horizontal: boolean;
   gap: number;
+  /** Normalisasi min-start padding negatif (Dot PR108
+   *  R2 P2, cermin Luau): start halaman >= 0. */
+  startOffset: number;
+  currentStart: number;
   totalW: number;
   totalH: number;
 }
@@ -564,7 +568,7 @@ export function pageLayout(
   const currentId = refId(layout.props.CurrentPage);
   const found = pages.findIndex((page) => page.id === currentId);
   const current = found >= 0 ? found : 0;
-  const extent = (size: number): number => {
+  const extent = (size: number): [number, number] => {
     let pos = 0;
     let min = 0;
     let max = 0;
@@ -573,14 +577,17 @@ export function pageLayout(
       max = Math.max(max, pos + size);
       pos += size + gap;
     }
-    return max - min;
+    return [max - min, -min];
   };
+  const mainSize = horizontal ? innerW : innerH;
+  const [mainTotal, startOffset] = extent(mainSize);
   return {
-    pages, current, horizontal, gap,
+    pages, current, horizontal, gap, startOffset,
+    currentStart: startOffset + current * (mainSize + gap),
     totalW: pages.length === 0 ? 0
-      : horizontal ? extent(innerW) : innerW,
+      : horizontal ? mainTotal : innerW,
     totalH: pages.length === 0 ? 0
-      : horizontal ? innerH : extent(innerH),
+      : horizontal ? innerH : mainTotal,
   };
 }
 
@@ -2956,17 +2963,17 @@ export class DomHud {
       const pg = pageLayout(parent, page, winW, winH);
       pg.pages.forEach((child, i) => {
         const index = scrolling ? i : i - pg.current;
+        const start = scrolling ? pg.startOffset : 0;
         boxes.set(child.id, {
           left: pad.left + (pg.horizontal
-            ? index * (winW + pg.gap) : 0),
+            ? start + index * (winW + pg.gap) : 0),
           top: pad.top + (!pg.horizontal
-            ? index * (winH + pg.gap) : 0),
+            ? start + index * (winH + pg.gap) : 0),
           width: winW, height: winH,
         });
       });
       if (scrolling) {
-        const offset = pg.current *
-          ((pg.horizontal ? winW : winH) + pg.gap);
+        const offset = pg.currentStart;
         this.stateFor(parent.id).pageScroll =
           pg.horizontal ? [offset, 0] : [0, offset];
       }

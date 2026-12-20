@@ -5,6 +5,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Dot PR108 R2 (3 P2): CanvasPosition ScrollingFrame
+  ber-UIPageLayout page-owned di kedua jalur tulis
+  (script + diff replikasi dinormalisasi ke offset
+  halaman efektif lokal; CurrentPage NotReplicated),
+  padding negatif besar dinormalisasi min-start
+  (start halaman >= 0, CanvasPosition tidak negatif,
+  cermin DomHud), floor AbsoluteCanvasSize extent
+  halaman hanya bila page memiliki viewport (kontrol
+  tanpa page tidak di-floor extent anak).
+
 ### Added
 
 - UIPageLayout (slice41) + P3 Dot PR107: class di Luau
