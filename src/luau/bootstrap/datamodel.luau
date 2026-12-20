@@ -2527,6 +2527,10 @@ local EVENT_NAMES = {
 	MoveToFinished = true, Touched = true, TouchEnded = true,
 	MouseButton1Click = true, MouseButton1Down = true,
 	MouseButton1Up = true, Activated = true,
+	-- Slice57: tombol kanan + wheel GuiObject host.
+	MouseButton2Click = true, MouseButton2Down = true,
+	MouseButton2Up = true,
+	MouseWheelForward = true, MouseWheelBackward = true,
 	-- T11: RunService frame signals (di-fire __tweenStep),
 	-- BindableEvent.Event, input (UserInputService + GuiObject;
 	-- host belum me-wire input fisik, sinyal connectable saja).
@@ -2564,6 +2568,8 @@ local EVENT_CLASS = {
 	Touched = "BasePart", TouchEnded = "BasePart",
 	MouseButton1Click = "GuiButton", MouseButton1Down = "GuiButton",
 	MouseButton1Up = "GuiButton", Activated = "GuiButton",
+	MouseButton2Click = "GuiButton", MouseButton2Down = "GuiButton",
+	MouseButton2Up = "GuiButton",
 	Paused = "Sound", Resumed = "Sound",
 	KeyframeReached = "AnimationTrack",
 	Heartbeat = "RunService", RenderStepped = "RunService",
@@ -2591,7 +2597,9 @@ local function eventAllowed(record, key)
 			or isAClass(record.className, "GuiObject")
 	end
 	if key == "MouseEnter" or key == "MouseLeave"
-		or key == "MouseMoved" then
+		or key == "MouseMoved"
+		or key == "MouseWheelForward"
+		or key == "MouseWheelBackward" then
 		return isAClass(record.className, "GuiObject")
 	end
 	if key == "Focused" or key == "FocusLost" then
@@ -18230,13 +18238,21 @@ return function(action, ...)
 		if type(px) == "number" then inputState.mouse.x = px end
 		if type(py) == "number" then inputState.mouse.y = py end
 		local pointerType = inputTypeName == "Touch"
-			and "Touch" or "MouseButton1"
+			and "Touch"
+			or inputTypeName == "MouseButton2"
+			and "MouseButton2" or "MouseButton1"
 		-- Slice56: GuiObject InputBegan/Ended/Changed +
 		-- MouseMoved host. Input* hanya bila Active (default
 		-- GuiButton/TextBox true, Frame false; pola drag
 		-- Roblox mewajibkan Active=true). Objek plain sama
 		-- bentuk makeInputObject UIS.
 		local function guiInput(stateName, typeName)
+			-- Wheel (slice57): pdy = z ternormalisasi host
+			-- (positif ke atas), masuk Position.Z/Delta.Z
+			-- seperti InputObject MouseWheel UIS.
+			local wheel = typeName == "MouseWheel"
+			local wz = wheel and type(pdy) == "number"
+				and pdy or 0
 			return {
 				UserInputType = enumItem("UserInputType", typeName),
 				UserInputState = enumItem(
@@ -18244,22 +18260,59 @@ return function(action, ...)
 				KeyCode = enumItem("KeyCode", "Unknown"),
 				Position = makeTyped("Vector3", {
 					x = inputState.mouse.x,
-					y = inputState.mouse.y, z = 0 }),
+					y = inputState.mouse.y, z = wz }),
 				Delta = makeTyped("Vector3", {
-					x = type(pdx) == "number" and pdx or 0,
-					y = type(pdy) == "number" and pdy or 0,
-					z = 0 }),
+					x = not wheel and type(pdx) == "number"
+						and pdx or 0,
+					y = not wheel and type(pdy) == "number"
+						and pdy or 0,
+					z = wz }),
 			}
 		end
 		local guiActive = getPropertyValue(record, "Active") == true
-		local ownerKey = record.id .. ":"
-			.. tostring(pointerId or 0)
+		-- Ownership per tipe tombol (slice57): chord
+		-- kiri+kanan satu pointerId tidak saling
+		-- mengakhiri InputEnded.
+		local ownerKey = record.id .. ":" .. pointerType
+			.. ":" .. tostring(pointerId or 0)
 		local guiOwned = inputState.guiInputOwners[ownerKey]
 			== true
-		if phase == "move" then
+		local guiOwnedAny = guiOwned
+			or inputState.guiInputOwners[record.id
+				.. ":MouseButton1:"
+				.. tostring(pointerId or 0)] == true
+			or inputState.guiInputOwners[record.id
+				.. ":MouseButton2:"
+				.. tostring(pointerId or 0)] == true
+			or inputState.guiInputOwners[record.id
+				.. ":Touch:"
+				.. tostring(pointerId or 0)] == true
+		if phase == "wheel" then
+			-- MouseWheelForward/Backward GuiObject +
+			-- InputChanged gate Active + UIS processed
+			-- (slice57): wheel di atas GUI tidak zoom
+			-- kamera, scroll native frame tetap jalan
+			-- di host. pdy positif = ke atas = Forward.
+			local wz = type(pdy) == "number" and pdy or 0
+			if wz == 0 then return false end
+			getSignal(record, wz > 0
+				and "MouseWheelForward"
+				or "MouseWheelBackward"):Fire(
+				inputState.mouse.x, inputState.mouse.y)
+			if guiActive then
+				getSignal(record, "InputChanged"):Fire(
+					guiInput("Change", "MouseWheel"))
+			end
+			inputApi.dispatch({
+				phase = "InputChanged", key = "",
+				type = "MouseWheel", processed = true,
+				x = inputState.mouse.x,
+				y = inputState.mouse.y, z = wz, dz = wz,
+			})
+		elseif phase == "move" then
 			getSignal(record, "MouseMoved"):Fire(
 				inputState.mouse.x, inputState.mouse.y)
-			if guiActive or guiOwned then
+			if guiActive or guiOwnedAny then
 				getSignal(record, "InputChanged"):Fire(guiInput(
 					"Change", pointerType == "Touch" and "Touch"
 						or "MouseMovement"))
@@ -18278,7 +18331,8 @@ return function(action, ...)
 				getSignal(record, "InputEnded"):Fire(
 					guiInput("Cancel", pointerType))
 			end
-			if not inputApi.buttonPress(record, "cancel",
+			if pointerType == "MouseButton2"
+				or not inputApi.buttonPress(record, "cancel",
 				pointerType, inputState.mouse.x,
 				inputState.mouse.y, pointerId) then
 				inputApi.dispatch({
@@ -18300,9 +18354,15 @@ return function(action, ...)
 					guiInput("Begin", pointerType))
 			end
 			if isAClass(record.className, "GuiButton") then
-				getSignal(record, "MouseButton1Down"):Fire()
+				getSignal(record, pointerType
+					== "MouseButton2"
+					and "MouseButton2Down"
+					or "MouseButton1Down"):Fire()
 			end
-			if not inputApi.buttonPress(record, "down",
+			-- Tombol CAS hanya aktivasi kiri/sentuh;
+			-- kanan tetap UIS processed (slice57).
+			if pointerType == "MouseButton2"
+				or not inputApi.buttonPress(record, "down",
 				pointerType, inputState.mouse.x,
 				inputState.mouse.y, pointerId) then
 				inputApi.dispatch({
@@ -18316,14 +18376,18 @@ return function(action, ...)
 			end
 		elseif phase == "up" then
 			if isAClass(record.className, "GuiButton") then
-				getSignal(record, "MouseButton1Up"):Fire()
+				getSignal(record, pointerType
+					== "MouseButton2"
+					and "MouseButton2Up"
+					or "MouseButton1Up"):Fire()
 			end
 			if guiOwned then
 				inputState.guiInputOwners[ownerKey] = nil
 				getSignal(record, "InputEnded"):Fire(
 					guiInput("End", pointerType))
 			end
-			if not inputApi.buttonPress(record, "up",
+			if pointerType == "MouseButton2"
+				or not inputApi.buttonPress(record, "up",
 				pointerType, inputState.mouse.x,
 				inputState.mouse.y, pointerId) then
 				inputApi.dispatch({
@@ -18337,8 +18401,13 @@ return function(action, ...)
 			end
 		elseif phase == "click"
 			and isAClass(record.className, "GuiButton") then
-			getSignal(record, "MouseButton1Click"):Fire()
-			getSignal(record, "Activated"):Fire()
+			if pointerType == "MouseButton2" then
+				-- Klik kanan bukan Activated (slice57).
+				getSignal(record, "MouseButton2Click"):Fire()
+			else
+				getSignal(record, "MouseButton1Click"):Fire()
+				getSignal(record, "Activated"):Fire()
+			end
 		else
 			return false
 		end

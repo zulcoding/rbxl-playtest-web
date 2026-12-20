@@ -7,6 +7,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice57 MouseButton2 + MouseWheel GuiObject host:
+  klik kanan di atas GuiButton kini
+  `MouseButton2Down`/`Up`/`Click` (tanpa Activated)
+  dan GuiObject Active menerima
+  InputBegan/Ended `MouseButton2`; chord kiri+kanan
+  satu pointerId punya ownership per tombol. Wheel
+  di atas elemen interaktif (tombol/TextBox/Active/
+  ScrollingFrame) menjadi
+  `MouseWheelForward`/`Backward` + InputChanged
+  `MouseWheel` gate Active + UIS processed=true,
+  bukan zoom kamera host; scroll native
+  ScrollingFrame tetap jalan. Click sintetis sentuh
+  kini memakai jarak maksimum selama gesture
+  (menjauh >10px lalu kembali bukan tap).
+
 - Slice56 GuiObject input host: `InputBegan`/
   `InputChanged`/`InputEnded` + `MouseMoved` kini
   di-wire dari pointer DomHud (sebelumnya connectable

@@ -148,6 +148,19 @@ class FakeElement {
     this.scrollLeft = x;
     this.scrollTop = y;
   }
+  getBoundingClientRect(): {
+    left: number; top: number; right: number; bottom: number;
+  } {
+    const px = (v: string | undefined) =>
+      Number.parseFloat(v ?? '0') || 0;
+    const left = px(this.style.left);
+    const top = px(this.style.top);
+    return {
+      left, top,
+      right: left + px(this.style.width),
+      bottom: top + px(this.style.height),
+    };
+  }
   getContext(): FakeContext { return this.ctx; }
   find(pred: (el: FakeElement) => boolean): FakeElement | undefined {
     if (pred(this)) return this;
@@ -663,6 +676,135 @@ describe('slice17 Luau GUI advanced', () => {
       ['drag', 'ended', 'End'],
       ['drag', 'began', 'Touch', 'Begin', 10, 10],
       ['drag', 'ended', 'Cancel'],
+    ]);
+  });
+
+  it('MouseButton2 + MouseWheel GuiObject host (slice57)',
+    async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "Gui"
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local button = Instance.new("TextButton")
+      button.Name = "Btn"
+      button.Parent = gui
+      local drag = Instance.new("Frame")
+      drag.Name = "Drag"
+      drag.Active = true
+      drag.Parent = gui
+      local UIS = game:GetService("UserInputService")
+      UIS.InputBegan:Connect(function(input, processed)
+        record("uis", "began", input.UserInputType.Name,
+          processed)
+      end)
+      UIS.InputEnded:Connect(function(input, processed)
+        record("uis", "ended", input.UserInputType.Name,
+          input.UserInputState.Name, processed)
+      end)
+      UIS.InputChanged:Connect(function(input, processed)
+        record("uis", "changed", input.UserInputType.Name,
+          input.Position.Z, processed)
+      end)
+      local function watch(obj, tag)
+        obj.InputBegan:Connect(function(input)
+          record(tag, "began", input.UserInputType.Name)
+        end)
+        obj.InputEnded:Connect(function(input)
+          record(tag, "ended", input.UserInputType.Name,
+            input.UserInputState.Name)
+        end)
+        obj.InputChanged:Connect(function(input)
+          record(tag, "changed", input.UserInputType.Name,
+            input.Delta.Z, input.Position.Z)
+        end)
+        obj.MouseWheelForward:Connect(function(x, y)
+          record(tag, "wheelF", x, y)
+        end)
+        obj.MouseWheelBackward:Connect(function(x, y)
+          record(tag, "wheelB", x, y)
+        end)
+      end
+      watch(button, "btn")
+      watch(drag, "drag")
+      button.MouseButton2Down:Connect(
+        function() record("btn", "down2") end)
+      button.MouseButton2Up:Connect(
+        function() record("btn", "up2") end)
+      button.MouseButton2Click:Connect(
+        function() record("btn", "click2") end)
+      button.MouseButton1Click:Connect(
+        function() record("btn", "click1") end)
+      button.Activated:Connect(
+        function() record("btn", "activated") end)
+    `, 'gui-advanced');
+    const snapshot = await ctx.client.guiSnapshot();
+    const button = findNode(snapshot.screen, 'Btn')!;
+    const drag = findNode(snapshot.screen, 'Drag')!;
+    // Klik kanan tombol: Down2/Up2/Click2, tanpa
+    // Activated; UIS processed=true.
+    expect(await ctx.client.fireGuiPointer(
+      button.id, 'down', 'MouseButton2', 10, 10, 5)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      button.id, 'up', 'MouseButton2', 10, 10, 5)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      button.id, 'click', 'MouseButton2', 10, 10, 5))
+      .toBe(true);
+    // Chord kiri+kanan satu pointerId: terminal kanan
+    // tidak mengakhiri ownership kiri.
+    expect(await ctx.client.fireGuiPointer(
+      button.id, 'down', 'MouseButton1', 10, 10, 5)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      button.id, 'down', 'MouseButton2', 10, 10, 5)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      button.id, 'up', 'MouseButton2', 10, 10, 5)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      button.id, 'up', 'MouseButton1', 10, 10, 5)).toBe(true);
+    // Frame Active drag kanan + cancel.
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'down', 'MouseButton2', 3, 4, 6)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'cancel', 'MouseButton2', 3, 4, 6)).toBe(true);
+    // Wheel: dy positif host = Forward; InputChanged
+    // gate Active (tombol+drag), UIS processed.
+    expect(await ctx.client.fireGuiPointer(
+      button.id, 'wheel', 'MouseWheel', 10, 10, 0, 0, 1.2))
+      .toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'wheel', 'MouseWheel', 3, 4, 0, 0, -0.5))
+      .toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      button.id, 'wheel', 'MouseWheel', 10, 10, 0, 0, 0))
+      .toBe(false);
+    expect(records).toEqual([
+      ['btn', 'began', 'MouseButton2'],
+      ['btn', 'down2'],
+      ['uis', 'began', 'MouseButton2', true],
+      ['btn', 'up2'],
+      ['btn', 'ended', 'MouseButton2', 'End'],
+      ['uis', 'ended', 'MouseButton2', 'End', true],
+      ['btn', 'click2'],
+      ['btn', 'began', 'MouseButton1'],
+      ['uis', 'began', 'MouseButton1', true],
+      ['btn', 'began', 'MouseButton2'],
+      ['btn', 'down2'],
+      ['uis', 'began', 'MouseButton2', true],
+      ['btn', 'up2'],
+      ['btn', 'ended', 'MouseButton2', 'End'],
+      ['uis', 'ended', 'MouseButton2', 'End', true],
+      ['btn', 'ended', 'MouseButton1', 'End'],
+      ['uis', 'ended', 'MouseButton1', 'End', true],
+      ['drag', 'began', 'MouseButton2'],
+      ['uis', 'began', 'MouseButton2', true],
+      ['drag', 'ended', 'MouseButton2', 'Cancel'],
+      ['uis', 'ended', 'MouseButton2', 'Cancel', true],
+      ['btn', 'wheelF', 10, 10],
+      ['btn', 'changed', 'MouseWheel', 1.2, 1.2],
+      ['uis', 'changed', 'MouseWheel', 1.2, true],
+      ['drag', 'wheelB', 3, 4],
+      ['drag', 'changed', 'MouseWheel', -0.5, -0.5],
+      ['uis', 'changed', 'MouseWheel', -0.5, true],
     ]);
   });
 
@@ -1336,6 +1478,128 @@ describe('slice17 DomHud advanced', () => {
     ]);
     el('row').dispatch('click');
     expect(pointer).toHaveLength(6);
+    // Jarak maksimum gesture (P3 Dot PR128 R5): tombol
+    // luar ScrollingFrame (touch-action none, capture),
+    // jari menjauh 50px lalu kembali ke titik down:
+    // bukan tap, tanpa Activated. Ekskursi tepat 10px
+    // masih tap.
+    touch(el('outside'), 'pointerdown', 3, 50, 350);
+    touch(el('outside'), 'pointermove', 3, 50, 300);
+    touch(el('outside'), 'pointermove', 3, 50, 352);
+    touch(el('outside'), 'pointerup', 3, 50, 352);
+    expect(pointer).toEqual([
+      'row:down', 'row:move', 'row:up',
+      'row:down', 'row:up', 'row:click',
+      'outside:down', 'outside:move', 'outside:move',
+      'outside:up',
+    ]);
+    el('outside').dispatch('click');
+    expect(pointer).toHaveLength(10);
+    touch(el('outside'), 'pointerdown', 4, 50, 350);
+    touch(el('outside'), 'pointermove', 4, 50, 340);
+    touch(el('outside'), 'pointerup', 4, 50, 350);
+    expect(pointer.at(-1)).toBe('outside:click');
+  });
+
+  it('DomHud MouseButton2 + wheel interaktif (slice57)', () => {
+    const container = installFakeDom();
+    const pointer: string[] = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+      onGuiPointer: (id, phase, type, _x, _y, _p, _dx, dy) =>
+        pointer.push(
+          `${id}:${phase}:${type}:${dy ?? 0}`),
+    });
+    hud.update(screen([
+      node('btn', 'TextButton', 'Btn', {
+        ...baseProps, Position: udim2(0, 0, 0, 0),
+        Size: udim2(0, 180, 0, 60), Text: 'Btn',
+      }),
+      node('idle', 'Frame', 'Idle', {
+        ...baseProps, Position: udim2(0, 0, 0, 100),
+        Size: udim2(0, 180, 0, 60),
+      }),
+      node('scroll', 'ScrollingFrame', 'Scroll', {
+        ...baseProps, Position: udim2(0, 0, 0, 200),
+        Size: udim2(0, 200, 0, 200),
+        CanvasSize: udim2(0, 0, 3, 0),
+        AutomaticCanvasSize: enumV('None'),
+        ScrollingEnabled: true, ScrollingDirection: enumV('Y'),
+        ScrollBarThickness: 12,
+      }),
+    ]), { width: 960, height: 640 });
+    const el = (id: string) =>
+      hud.elementFor(id) as unknown as FakeElement;
+    const btn = el('btn');
+    // Chord kiri+kanan satu pointerId: up kanan tidak
+    // mengakhiri kiri; click2 di dalam rect, click kiri
+    // sesudahnya tetap jalan.
+    btn.dispatch('pointerdown', {
+      clientX: 10, clientY: 10, pointerId: 5,
+      pointerType: 'mouse', button: 0,
+    });
+    btn.dispatch('pointerdown', {
+      clientX: 10, clientY: 10, pointerId: 5,
+      pointerType: 'mouse', button: 2,
+    });
+    btn.dispatch('pointerup', {
+      clientX: 10, clientY: 10, pointerId: 5,
+      pointerType: 'mouse', button: 2,
+    });
+    btn.dispatch('pointerup', {
+      clientX: 10, clientY: 10, pointerId: 5,
+      pointerType: 'mouse', button: 0,
+    });
+    // Lepas kanan di luar rect: up2 tanpa click2.
+    btn.dispatch('pointerdown', {
+      clientX: 10, clientY: 10, pointerId: 5,
+      pointerType: 'mouse', button: 2,
+    });
+    btn.dispatch('pointerup', {
+      clientX: 500, clientY: 500, pointerId: 5,
+      pointerType: 'mouse', button: 2,
+    });
+    // Frame idle: kanan + wheel tembus (tanpa
+    // stopPropagation, host kamera/UIS yang menerima).
+    let stopped = 0;
+    const stop = () => { stopped++; };
+    el('idle').dispatch('pointerdown', {
+      clientX: 10, clientY: 110, pointerId: 6,
+      pointerType: 'mouse', button: 2, stopPropagation: stop,
+    });
+    el('idle').dispatch('wheel', {
+      clientX: 10, clientY: 110, deltaY: -100, deltaMode: 0,
+      stopPropagation: stop,
+    });
+    expect(stopped).toBe(0);
+    // Wheel tombol + ScrollingFrame: diteruskan
+    // ternormalisasi (positif = atas), stopPropagation
+    // menahan zoom host; deltaY 0 tembus.
+    btn.dispatch('wheel', {
+      clientX: 10, clientY: 10, deltaY: -100, deltaMode: 0,
+      stopPropagation: stop,
+    });
+    el('scroll').dispatch('wheel', {
+      clientX: 10, clientY: 210, deltaY: 3, deltaMode: 1,
+      stopPropagation: stop,
+    });
+    btn.dispatch('wheel', {
+      clientX: 10, clientY: 10, deltaY: 0, deltaMode: 0,
+      stopPropagation: stop,
+    });
+    expect(stopped).toBe(2);
+    expect(pointer).toEqual([
+      'btn:down:MouseButton1:0',
+      'btn:down:MouseButton2:0',
+      'btn:up:MouseButton2:0',
+      'btn:click:MouseButton2:0',
+      'btn:up:MouseButton1:0',
+      'btn:click:MouseButton1:0',
+      'btn:down:MouseButton2:0',
+      'btn:up:MouseButton2:0',
+      'btn:wheel:MouseWheel:1',
+      'scroll:wheel:MouseWheel:-3',
+    ]);
   });
 
   it('viewportPolygons deterministik, culling, Ball, tint/alpha', () => {
@@ -1720,13 +1984,17 @@ describe('slice17 regresi review Sol', () => {
       world: [],
     }, { width: 960, height: 640 });
     const el = hud.elementFor('btn') as unknown as FakeElement;
+    // Slice57: kanan adalah MouseButton2 GUI, bukan
+    // diabaikan; klik keyboard sesudahnya tetap utuh.
     el.dispatch('pointerdown', { button: 2 });
     el.dispatch('pointerup', { button: 2 });
-    expect(pointer).toEqual([]);
+    expect(pointer).toEqual(['down', 'up', 'click']);
+    expect(clicks).toEqual([]);
     el.dispatch('pointerdown', { button: 0 });
     el.dispatch('pointerleave');
     el.dispatch('click');
-    expect(pointer).toEqual(['down', 'leave']);
+    expect(pointer).toEqual(
+      ['down', 'up', 'click', 'down', 'leave']);
     expect(clicks).toEqual(['btn']);
   });
 
