@@ -7,6 +7,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- ImageColor3 tint eksak (slice26) + tes P3 Dot PR92:
+  `ImageColor3` ImageLabel/ImageButton kini multiply
+  kanal RGB via SVG feColorMatrix sRGB yang sama
+  dengan CanvasGroup (sebelumnya brightness luminansi
+  aproksimasi); AutoButtonColor brightness tetap
+  sesudah tint, putih/missing tanpa def, def dibuang
+  saat putih/prune/dispose. Tes dua DomHud dokumen
+  sama, id CanvasGroup sama warna beda: id filter SVG
+  beda, matrix masing-masing, dispose satu yang lain
+  tetap. Batasan: filter elemen ikut menint latar/anak
+  DOM, bukan hanya piksel gambar.
+
 - CanvasGroup GroupColor3 tint (slice25):
   `GroupColor3` kini mengalikan kanal RGB seluruh
   grup (sebelumnya tersimpan tanpa pengaruh) lewat
