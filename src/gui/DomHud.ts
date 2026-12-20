@@ -3210,8 +3210,14 @@ export class DomHud {
           // interaktif (Active/tombol/TextBox/scroll) yang
           // pointer-events auto; tanpa stopPropagation
           // supaya ancestor interaktif ikut menerima
-          // seperti MouseEnter tumpang-tindih.
-          if (this.isInteractive(record?.node ?? node)) {
+          // seperti MouseEnter tumpang-tindih. Pointer yang
+          // sudah dimiliki (down diteruskan + capture)
+          // tetap diteruskan walau Active mati di tengah
+          // drag (Dot PR128 R2 P2): kepemilikan per
+          // pointerId, move ID lain tetap terfilter hover.
+          if (this.isInteractive(record?.node ?? node)
+            || state.pointerIds.has(
+              (event as PointerEvent).pointerId)) {
             pointer('move', event as PointerEvent);
           }
         });
@@ -4751,7 +4757,11 @@ export class DomHud {
     const interactive = BUTTONS.has(node.className) ||
       node.className === 'TextBox' ||
       node.className === 'ScrollingFrame' ||
-      bool(props.Active, false);
+      bool(props.Active, false) ||
+      // Drag yang dimiliki tetap menerima move walau
+      // Active mati di tengah jalan (Dot PR128 R2 P2);
+      // terminal menghapus ID lalu restyle mematikan lagi.
+      this.stateFor(node.id).pointerIds.size > 0;
     const gradient = node.children.find((c) => c.className === 'UIGradient');
     const gradientImage = gradient ? gradientCss(gradient) : null;
     const uiScale = node.children.find((c) => c.className === 'UIScale');

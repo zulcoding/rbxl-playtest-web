@@ -1206,6 +1206,46 @@ describe('slice17 DomHud advanced', () => {
     ]);
   });
 
+  it('move pointer pemilik tetap masuk saat Active mati '
+    + 'di tengah drag (Dot PR128 R2 P2)', () => {
+    const container = installFakeDom();
+    const pointer: string[] = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+      onGuiPointer: (id, phase, _t, _x, _y, pid, dx, dy) =>
+        pointer.push(
+          `${id}:${phase}:${pid}:${dx ?? 0},${dy ?? 0}`),
+    });
+    const drag = (active: boolean) => node('drag', 'Frame', 'Drag', {
+      ...baseProps, Active: active,
+      Position: udim2(0, 0, 0, 0), Size: udim2(0, 200, 0, 100),
+    });
+    hud.update(screen([drag(true)]), { width: 960, height: 640 });
+    const el = hud.elementFor('drag') as unknown as FakeElement;
+    const touch = (type: string, id: number, x: number, y = 0) =>
+      el.dispatch(type, {
+        clientX: x, clientY: y, pointerId: id,
+        pointerType: 'touch', button: 0,
+      });
+    touch('pointerdown', 1, 10, 10);
+    // Callback InputBegan mematikan Active; snapshot baru
+    // tidak boleh memutus move pointer yang ditangkap.
+    hud.update(screen([drag(false)]), { width: 960, height: 640 });
+    expect(el.style.pointerEvents).toBe('auto');
+    touch('pointermove', 1, 25, 4);
+    // Move ID lain bukan pemilik: filter hover biasa.
+    touch('pointermove', 2, 90, 90);
+    touch('pointerup', 1, 25, 4);
+    // Terminal tepat sekali; sesudahnya move/up diam dan
+    // pointer-events kembali none.
+    touch('pointermove', 1, 40, 4);
+    touch('pointerup', 1, 40, 4);
+    expect(el.style.pointerEvents).toBe('none');
+    expect(pointer).toEqual([
+      'drag:down:1:0,0', 'drag:move:1:15,-6', 'drag:up:1:0,0',
+    ]);
+  });
+
   it('viewportPolygons deterministik, culling, Ball, tint/alpha', () => {
     const scene: GuiNode['viewport'] = {
       total: 3, truncated: false,
