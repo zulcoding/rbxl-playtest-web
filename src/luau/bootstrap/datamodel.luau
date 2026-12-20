@@ -4899,6 +4899,34 @@ function guiLayout.flexOf(child)
 	-- None: tanpa flex, tapi ItemLineAlignment item tetap berlaku.
 	return { grow = 0, shrink = 0, item = flex }
 end
+-- Item flex AutomaticSize sumbu silang murni: measure
+-- silang ditunda sampai sesudah flex (Dot newbrief R2
+-- P2, cermin DomHud flexDeferredCross). Ukur pra-flex
+-- + remeasure pasca-flex tiap level nested Grow =
+-- kunjungan eksponensial; tunda = subtree diukur
+-- tepat sekali dari main final. Aspect dikecualikan.
+function guiLayout.flexDeferredCross(child, horizontal)
+	local flex = guiLayout.flexOf(child)
+	if flex == nil or flex.grow + flex.shrink <= 0 then
+		return false
+	end
+	if guiLayout.childOfClass(child,
+			"UIAspectRatioConstraint") ~= nil then
+		return false
+	end
+	return guiLayout.enum(child, "AutomaticSize", "None")
+		== (horizontal and "Y" or "X")
+end
+function guiLayout.clampOnly(child, w, h)
+	local constraint =
+		guiLayout.childOfClass(child, "UISizeConstraint")
+	if constraint == nil then return w, h end
+	local maxX, maxY = guiLayout.vec2(constraint, "MaxSize")
+	local minX, minY = guiLayout.vec2(constraint, "MinSize")
+	if maxX > 0 then w = math.min(w, maxX) end
+	if maxY > 0 then h = math.min(h, maxY) end
+	return math.max(w, minX), math.max(h, minY)
+end
 function guiLayout.applyFlex(sizes, objects, horizontal, limit, gap, lines)
 	-- Snapshot sumbu utama pra-flex: remeasureCross hanya
 	-- untuk item yang main-nya benar berubah (Dot
@@ -5003,9 +5031,9 @@ function guiLayout.remeasureCross(sizes, objects, horizontal,
 		innerW, innerH, beforeMain)
 	for i, child in objects do
 		local main = horizontal and sizes[i].w or sizes[i].h
-		-- Hanya main berubah yang perlu ukur ulang silang;
-		-- sisanya sudah benar dari applyModifiers awal.
-		if beforeMain == nil
+		-- Main berubah, atau deferred (belum pernah
+		-- diukur: measure silang sekali ini sesudah flex).
+		if sizes[i].deferred or beforeMain == nil
 				or math.abs(main - beforeMain[i]) > 1e-9 then
 			local w, h = guiLayout.applyModifiers(child,
 				sizes[i].w, sizes[i].h, innerW, innerH)
@@ -5077,17 +5105,28 @@ function guiLayout.contentSize(record, parentW, parentH)
 	end
 	local innerW = math.max(0, basisW - padL - padR)
 	local innerH = math.max(0, basisH - padT - padB)
+	local listHorizontal = list ~= nil
+		and guiLayout.enum(list, "FillDirection", "Vertical")
+			== "Horizontal"
 	local sizes = {}
 	for _, child in objects do
 		local xs, xo, ys, yo =
 			guiLayout.udim2(child, "Size", 0, 100, 0, 100)
 		local w = math.max(0, xs * innerW + xo)
 		local h = math.max(0, ys * innerH + yo)
-		w, h = guiLayout.applyModifiers(child, w, h, innerW, innerH)
+		local deferred = list ~= nil
+			and guiLayout.flexDeferredCross(child,
+				listHorizontal)
+		if deferred then
+			w, h = guiLayout.clampOnly(child, w, h)
+		else
+			w, h = guiLayout.applyModifiers(child, w, h,
+				innerW, innerH)
+		end
 		local pxs, pxo, pys, pyo =
 			guiLayout.udim2(child, "Position", 0, 0, 0, 0)
 		table.insert(sizes, {
-			w = w, h = h,
+			w = w, h = h, deferred = deferred,
 			left = pxs * innerW + pxo, top = pys * innerH + pyo,
 		})
 	end
@@ -5338,10 +5377,20 @@ function guiLayout.box(record)
 		for _, child in sorted do
 			local xs, xo, ys, yo =
 				guiLayout.udim2(child, "Size", 0, 100, 0, 100)
-			local w, h = guiLayout.applyModifiers(child,
-				math.max(0, xs * contentW + xo),
-				math.max(0, ys * contentH + yo), contentW, contentH)
-			table.insert(sizes, { w = w, h = h })
+			local authoredW = math.max(0, xs * contentW + xo)
+			local authoredH = math.max(0, ys * contentH + yo)
+			local deferred = guiLayout.flexDeferredCross(
+				child, horizontal)
+			local w, h
+			if deferred then
+				w, h = guiLayout.clampOnly(child,
+					authoredW, authoredH)
+			else
+				w, h = guiLayout.applyModifiers(child,
+					authoredW, authoredH, contentW, contentH)
+			end
+			table.insert(sizes,
+				{ w = w, h = h, deferred = deferred })
 		end
 		local total = gap * math.max(0, #sizes - 1)
 		for _, item in sizes do

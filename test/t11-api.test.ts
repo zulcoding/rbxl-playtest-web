@@ -1087,6 +1087,32 @@ describe('T11 stub kosmetik + class baru', () => {
       local gc = item(frame10, 3, 50, 20, nil)
       record("growcap", ga.AbsoluteSize.X, gb.AbsoluteSize.X,
         gc.AbsolutePosition.X)
+      -- Nested Grow depth 10 (Dot newbrief R2 P2):
+      -- measure silang sekali sesudah flex, bukan
+      -- pra+pasca tiap level (eksponensial). Tiap level
+      -- Grow AutoY + leaf 10: lebar menyusut 10/level
+      -- dari 400, tinggi tetap 20 satu garis.
+      local frame11, list11 = listFrame(400, 20,
+        Enum.FillDirection.Horizontal)
+      frame11.AutomaticSize = Enum.AutomaticSize.Y
+      local parent11 = frame11
+      local first11, last11 = nil, nil
+      for depth = 1, 10 do
+        local lvl = item(parent11, 1, 50, 20,
+          Enum.UIFlexMode.Grow)
+        lvl.AutomaticSize = Enum.AutomaticSize.Y
+        local ll = Instance.new("UIListLayout", lvl)
+        ll.FillDirection = Enum.FillDirection.Horizontal
+        ll.SortOrder = Enum.SortOrder.LayoutOrder
+        ll.Wraps = true
+        item(lvl, 2, 10, 20, nil)
+        if first11 == nil then first11 = lvl end
+        last11 = lvl
+        parent11 = lvl
+      end
+      record("deepgrow", first11.AbsoluteSize.X,
+        first11.AbsoluteSize.Y, last11.AbsoluteSize.X,
+        last11.AbsoluteSize.Y, frame11.AbsoluteSize.Y)
       `,
       'uiflexitem',
     );
@@ -1106,6 +1132,7 @@ describe('T11 stub kosmetik + class baru', () => {
       ['wrapsclamp', 150, 40, 120, 0, 20],
       ['nestedflex', 100, 40, 40, 0, 20, 100, 0],
       ['growcap', 120, 130, 250],
+      ['deepgrow', 400, 20, 310, 20, 20],
     ]);
     const snapshot = await ctx.guiSnapshot();
     const flexNodes: unknown[] = [];

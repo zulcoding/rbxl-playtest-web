@@ -294,10 +294,44 @@ export function flexOf(child: GuiNode):
   return { grow: 0, shrink: 0, item: flex };
 }
 
-export const flexStats = { remeasureVisits: 0 };
+export const flexStats = { remeasureVisits: 0, measureVisits: 0 };
+
+/** Item flex AutomaticSize sumbu silang murni: measure
+ *  silang ditunda sampai sesudah flex (Dot newbrief R2
+ *  P2). Ukur pra-flex + remeasure pasca-flex di tiap
+ *  level nested Grow = kunjungan eksponensial 2^depth;
+ *  dengan tunda, subtree diukur tepat sekali dari main
+ *  final. Aspect constraint dikecualikan (cross ikut
+ *  menentukan main). */
+export function flexDeferredCross(
+  child: GuiNode, horizontal: boolean,
+): boolean {
+  const flex = flexOf(child);
+  if (!flex || flex.grow + flex.shrink <= 0) return false;
+  if (child.children.some(
+    (c) => c.className === 'UIAspectRatioConstraint')) return false;
+  return enumName(child.props.AutomaticSize, 'None') ===
+    (horizontal ? 'Y' : 'X');
+}
+
+/** Clamp UISizeConstraint saja, tanpa AutomaticSize:
+ *  ukuran awal item deferred (main authored ter-clamp,
+ *  cross placeholder authored). */
+export function clampOnly(
+  child: GuiNode, w: number, h: number,
+): [number, number] {
+  const constraint = child.children.find(
+    (c) => c.className === 'UISizeConstraint');
+  if (!constraint) return [w, h];
+  const max = vec2(constraint.props.MaxSize);
+  const min = vec2(constraint.props.MinSize);
+  if (max[0] > 0) w = Math.min(w, max[0]);
+  if (max[1] > 0) h = Math.min(h, max[1]);
+  return [Math.max(w, min[0]), Math.max(h, min[1])];
+}
 
 export function applyFlex(
-  sizes: Array<{ w: number; h: number }>,
+  sizes: Array<{ w: number; h: number; deferred?: boolean }>,
   objects: GuiNode[],
   horizontal: boolean,
   limit: number,
@@ -2289,17 +2323,27 @@ export class DomHud {
           return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
         })
       : objects;
+    const listHorizontal = list
+      ? enumName(list.props.FillDirection, 'Vertical') ===
+        'Horizontal'
+      : true;
     const sizes = ordered.map((child) => {
       const size = udim2(child.props.Size, [0, 100, 0, 100]);
       let w = Math.max(0, size[0] * innerW + size[1]);
       let h = Math.max(0, size[2] * innerH + size[3]);
-      const modified = this.applySizeModifiers(child,
-        { left: 0, top: 0, width: w, height: h }, innerW, innerH);
-      w = modified.width;
-      h = modified.height;
+      const deferred = !!list &&
+        flexDeferredCross(child, listHorizontal);
+      if (deferred) {
+        [w, h] = clampOnly(child, w, h);
+      } else {
+        const modified = this.applySizeModifiers(child,
+          { left: 0, top: 0, width: w, height: h }, innerW, innerH);
+        w = modified.width;
+        h = modified.height;
+      }
       const pos = udim2(child.props.Position, [0, 0, 0, 0]);
       return {
-        w, h,
+        w, h, deferred,
         left: pos[0] * innerW + pos[1],
         top: pos[2] * innerH + pos[3],
       };
@@ -2404,7 +2448,7 @@ export class DomHud {
    *  flex sebelum extent/line cross. Sumbu utama
    *  hasil flex dipertahankan. */
   private remeasureCross(
-    sizes: Array<{ w: number; h: number }>,
+    sizes: Array<{ w: number; h: number; deferred?: boolean }>,
     objects: GuiNode[],
     horizontal: boolean,
     innerW: number,
@@ -2414,9 +2458,12 @@ export class DomHud {
     objects.forEach((child, i) => {
       const item = sizes[i]!;
       const main = horizontal ? item.w : item.h;
-      // Hanya main berubah; sisanya sudah benar dari
-      // applySizeModifiers awal (nol kunjungan no-flex).
-      if (Math.abs(main - beforeMain[i]!) <= 1e-9) return;
+      // Main berubah, atau deferred (belum pernah diukur:
+      // measure silang sekali ini saja sesudah flex).
+      // Sisanya sudah benar dari applySizeModifiers awal
+      // (nol kunjungan no-flex).
+      if (!item.deferred &&
+          Math.abs(main - beforeMain[i]!) <= 1e-9) return;
       flexStats.remeasureVisits++;
       const modified = this.applySizeModifiers(child,
         { left: 0, top: 0, width: item.w, height: item.h },
@@ -2448,6 +2495,7 @@ export class DomHud {
     };
     const auto = enumName(node.props.AutomaticSize, 'None');
     if (auto !== 'None') {
+      flexStats.measureVisits++;
       // Basis measure = ukuran authored node sendiri
       // sesudah clamp UISizeConstraint, sama seperti
       // limit penempatan (Dot PR104 R3 + R4 P2, cermin
@@ -2565,12 +2613,16 @@ export class DomHud {
       const gap = this.udimPx(list.props.Padding, horizontal ? contentW : contentH);
       const sizes = sorted.map((child) => {
         const size = udim2(child.props.Size, [0, 100, 0, 100]);
+        const authoredW = Math.max(0, size[0] * contentW + size[1]);
+        const authoredH = Math.max(0, size[2] * contentH + size[3]);
+        if (flexDeferredCross(child, horizontal)) {
+          const [w, h] = clampOnly(child, authoredW, authoredH);
+          return { w, h, deferred: true };
+        }
         const box = this.applySizeModifiers(child, {
-          left: 0, top: 0,
-          width: Math.max(0, size[0] * contentW + size[1]),
-          height: Math.max(0, size[2] * contentH + size[3]),
+          left: 0, top: 0, width: authoredW, height: authoredH,
         }, contentW, contentH);
-        return { w: box.width, h: box.height };
+        return { w: box.width, h: box.height, deferred: false };
       });
       let total = sizes.reduce(
         (sum, item) => sum + (horizontal ? item.w : item.h), 0,

@@ -1543,6 +1543,62 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(flexStats.remeasureVisits).toBe(0);
     expect(el(hud, 'xa').style.height).toBe('20px');
     expect(el(hud, 'xframe').style.height).toBe('20px');
+    // Nested Grow depth 12 (Dot newbrief R2 P2):
+    // measure silang sekali sesudah flex tiap level,
+    // kunjungan linear bukan 2^12. Tiap level Grow
+    // AutoY + leaf 10: lebar 400 -> menyusut 10/level,
+    // tinggi 20.
+    const deepLevel = (depth: number): GuiNode => node(
+      `d${depth}`, 'Frame', `D${depth}`, {
+        LayoutOrder: 1, Size: udim2(0, 50, 0, 20),
+        Visible: true, AutomaticSize: enumV('Y'),
+        BackgroundTransparency: 0, BorderSizePixel: 0,
+      }, [
+        node(`dflex${depth}`, 'UIFlexItem', 'Flex', {
+          FlexMode: enumV('Grow'), GrowRatio: 1,
+          ShrinkRatio: 0,
+        }),
+        node(`dlist${depth}`, 'UIListLayout', 'List', {
+          FillDirection: enumV('Horizontal'),
+          SortOrder: enumV('LayoutOrder'), Wraps: true,
+          Padding: { __t: 'UDim', v: [0, 0] },
+        }),
+        ...(depth < 12 ? [deepLevel(depth + 1)] : []),
+        node(`dleaf${depth}`, 'Frame', `Leaf${depth}`, {
+          LayoutOrder: 2, Size: udim2(0, 10, 0, 20),
+          Visible: true, BackgroundTransparency: 0,
+          BorderSizePixel: 0,
+        }),
+      ]);
+    const deepSnap: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('dframe', 'Frame', 'DFrame', {
+          Size: udim2(0, 400, 0, 20), Visible: true,
+          AutomaticSize: enumV('Y'),
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('dlist0', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'),
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          deepLevel(1),
+        ]),
+      ])],
+      world: [],
+    };
+    flexStats.remeasureVisits = 0;
+    flexStats.measureVisits = 0;
+    hud.update(deepSnap, { width: 800, height: 600 });
+    expect(el(hud, 'd1').style.width).toBe('400px');
+    expect(el(hud, 'd1').style.height).toBe('20px');
+    expect(el(hud, 'd12').style.width).toBe('290px');
+    expect(el(hud, 'd12').style.height).toBe('20px');
+    expect(el(hud, 'dframe').style.height).toBe('20px');
+    // Bound linear: contentSize + placement, beberapa
+    // kunjungan per level; eksponensial lama ribuan.
+    expect(flexStats.measureVisits).toBeLessThanOrEqual(8 * 12 + 16);
+    expect(flexStats.remeasureVisits).toBeLessThanOrEqual(8 * 12 + 16);
   });
 
   it('CanvasGroup GroupColor3 tint feColorMatrix + putih/prune bersih (slice25)', () => {
