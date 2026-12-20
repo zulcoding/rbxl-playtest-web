@@ -752,102 +752,142 @@ export function truncateGraphemes(text: string, max: number): string {
  * diganti "...". Kapasitas dari estimasi lebar glyph yang sama
  * dengan TextScaled (0.56*fontSize), bukan metrik font asli.
  * Wrapped: simulasi greedy word-wrap; baris eksplisit dihitung.
- * Mengembalikan teks tampil, apakah terpotong, dan sourceKeep:
- * jumlah grapheme SUMBER yang dipertahankan (tanpa ellipsis).
- * Break paksa di tengah kata panjang adalah newline sintetik
- * yang tidak mengonsumsi grapheme sumber, sedangkan break
- * word-wrap (spasi) dan newline eksplisit mengonsumsi satu —
- * membedakan keduanya menjaga batas potong RichText sama
- * dengan plain (Dot PR111: a-g, bukan a-h). */
+ * Mengembalikan teks tampil, apakah terpotong, dan
+ * sourceIndices: indeks grapheme SUMBER yang dipertahankan
+ * (tanpa ellipsis), dibawa lewat wrapping. Count prefix saja
+ * tidak cukup: break paksa kata panjang adalah newline
+ * sintetik tanpa grapheme sumber (Dot PR111 R1: a-g, bukan
+ * a-h), dan wrapper membuang leading space sehingga budget
+ * count ke span asli mempertahankan spasi + kehilangan glyph
+ * berikutnya (Dot PR111 R2). Break word-wrap (spasi) dan
+ * newline eksplisit adalah grapheme sumber yang dipertahankan. */
 export function truncateDisplayText(
   text: string,
   mode: string,
   perLine: number,
   maxLines: number,
   wrapped: boolean,
-): { text: string; truncated: boolean; sourceKeep: number } {
+): {
+  text: string; truncated: boolean;
+  sourceKeep: number; sourceIndices: number[];
+} {
+  const allIndices = graphemeParts(text).map((_, i) => i);
   if (mode !== 'AtEnd' && mode !== 'SplitWord') {
-    return { text, truncated: false, sourceKeep: graphemeCount(text) };
+    return {
+      text, truncated: false,
+      sourceKeep: allIndices.length, sourceIndices: allIndices,
+    };
   }
   const width = Math.max(0, Math.floor(perLine));
   const height = Math.max(1, Math.floor(maxLines));
   if (width === 0) {
-    return { text: '', truncated: text.length > 0, sourceKeep: 0 };
+    return {
+      text: '', truncated: text.length > 0,
+      sourceKeep: 0, sourceIndices: [],
+    };
   }
-  type Line = {
-    text: string;
-    breakBefore: 'none' | 'source' | 'synthetic';
-  };
+  type Part = { g: string; src: number };
+  type Line = { parts: Part[]; breakSrc: number | null };
+  const sourceParts: Part[] = graphemeParts(text)
+    .map((g, src) => ({ g, src }));
+  // Segmen eksplisit + indeks grapheme newline pemisahnya.
+  const explicits: Array<{ parts: Part[]; breakSrc: number | null }> =
+    [{ parts: [], breakSrc: null }];
+  for (const part of sourceParts) {
+    if (part.g === '\n') {
+      explicits.push({ parts: [], breakSrc: part.src });
+    } else {
+      explicits[explicits.length - 1]!.parts.push(part);
+    }
+  }
   const lines: Line[] = [];
-  let firstExplicit = true;
-  for (const explicit of text.split('\n')) {
-    const explicitBreak: Line['breakBefore'] =
-      firstExplicit ? 'none' : 'source';
-    firstExplicit = false;
+  for (const explicit of explicits) {
     if (!wrapped) {
-      lines.push({ text: explicit, breakBefore: explicitBreak });
+      lines.push({
+        parts: explicit.parts, breakSrc: explicit.breakSrc,
+      });
       continue;
     }
-    let current = '';
-    let currentBreak: Line['breakBefore'] = explicitBreak;
-    for (const word of explicit.split(' ')) {
-      const parts = graphemeParts(word);
-      if (parts.length > width) {
-        if (current) {
-          lines.push({ text: current, breakBefore: currentBreak });
-          current = '';
+    // Kata = run antar-spasi tunggal; separator dicatat
+    // indeks sumbernya supaya spasi yang dibuang wrapper
+    // (leading space saat current kosong) tidak terhitung.
+    const words: Part[][] = [[]];
+    const separators: number[] = [];
+    for (const part of explicit.parts) {
+      if (part.g === ' ') {
+        separators.push(part.src);
+        words.push([]);
+      } else {
+        words[words.length - 1]!.push(part);
+      }
+    }
+    let current: Part[] = [];
+    let currentBreak: number | null = explicit.breakSrc;
+    words.forEach((word, wordIndex) => {
+      const sepSrc = wordIndex > 0
+        ? separators[wordIndex - 1]! : null;
+      if (word.length > width) {
+        if (current.length > 0) {
+          lines.push({ parts: current, breakSrc: currentBreak });
+          current = [];
           // Spasi sebelum kata panjang adalah grapheme sumber.
-          currentBreak = 'source';
+          currentBreak = sepSrc;
         }
-        for (let i = 0; i < parts.length; i += width) {
-          const chunk = parts.slice(i, i + width).join('');
-          const chunkBreak: Line['breakBefore'] =
-            i === 0 ? currentBreak : 'synthetic';
-          if (i + width < parts.length) {
-            lines.push({ text: chunk, breakBefore: chunkBreak });
+        for (let i = 0; i < word.length; i += width) {
+          const chunk = word.slice(i, i + width);
+          const chunkBreak = i === 0 ? currentBreak : null;
+          if (i + width < word.length) {
+            lines.push({ parts: chunk, breakSrc: chunkBreak });
           } else {
             current = chunk;
             currentBreak = chunkBreak;
           }
         }
-        continue;
+        return;
       }
-      const candidate = current ? `${current} ${word}` : word;
-      if (graphemeParts(candidate).length <= width) {
+      const candidate = current.length > 0
+        ? [...current, { g: ' ', src: sepSrc! }, ...word]
+        : word;
+      if (candidate.length <= width) {
         current = candidate;
       } else {
-        lines.push({ text: current, breakBefore: currentBreak });
+        lines.push({ parts: current, breakSrc: currentBreak });
         current = word;
         // Break word-wrap menggantikan spasi sumber.
-        currentBreak = 'source';
+        currentBreak = sepSrc;
       }
-    }
-    lines.push({ text: current, breakBefore: currentBreak });
+    });
+    lines.push({ parts: current, breakSrc: currentBreak });
   }
+  const lineText = (line: Line): string =>
+    line.parts.map((part) => part.g).join('');
   const overflowAt = lines.findIndex(
-    (line) => graphemeParts(line.text).length > width);
+    (line) => line.parts.length > width);
   if (overflowAt < 0 && lines.length <= height) {
-    return { text, truncated: false, sourceKeep: graphemeCount(text) };
+    return {
+      text, truncated: false,
+      sourceKeep: allIndices.length, sourceIndices: allIndices,
+    };
   }
   const keepCount = overflowAt >= 0 && overflowAt < height
     ? overflowAt + 1 : height;
   const kept = lines.slice(0, keepCount);
-  const last = kept[kept.length - 1]?.text ?? '';
-  // Offset sumber akhir teks yang dipertahankan: grapheme
-  // baris-baris utuh + satu per break sumber antar-baris
-  // (break sintetik tidak dihitung) + grapheme potongan
-  // baris terakhir (tanpa ellipsis).
-  const sourceKeepFor = (lastKeep: number): number =>
-    kept.reduce((sum, line, i) => sum
-      + (i > 0 && line.breakBefore === 'source' ? 1 : 0)
-      + (i < kept.length - 1
-        ? graphemeParts(line.text).length : lastKeep), 0);
+  const last = kept[kept.length - 1]
+    ? lineText(kept[kept.length - 1]!) : '';
+  const sourceIndicesFor = (lastKeep: number): number[] =>
+    kept.flatMap((line, i) => [
+      ...(i > 0 && line.breakSrc !== null ? [line.breakSrc] : []),
+      ...line.parts
+        .slice(0, i < kept.length - 1 ? line.parts.length : lastKeep)
+        .map((part) => part.src),
+    ]);
   if (width < 3) {
     const display = kept.map((line, i) => i < kept.length - 1
-      ? line.text : '.'.repeat(width));
+      ? lineText(line) : '.'.repeat(width));
+    const sourceIndices = sourceIndicesFor(0);
     return {
       text: display.join('\n'), truncated: true,
-      sourceKeep: sourceKeepFor(0),
+      sourceKeep: sourceIndices.length, sourceIndices,
     };
   }
   const budget = width - 3;
@@ -860,11 +900,54 @@ export function truncateDisplayText(
   }
   cut = cut.replace(/ +$/, '');
   const display = kept.map((line, i) => i < kept.length - 1
-    ? line.text : `${cut}...`);
+    ? lineText(line) : `${cut}...`);
+  const sourceIndices = sourceIndicesFor(graphemeParts(cut).length);
   return {
     text: display.join('\n'), truncated: true,
-    sourceKeep: sourceKeepFor(graphemeParts(cut).length),
+    sourceKeep: sourceIndices.length, sourceIndices,
   };
+}
+
+/** Rekonstruksi span RichText dari indeks grapheme sumber yang
+ * dipertahankan (bukan prefix count): grapheme yang dibuang
+ * wrapper (leading space) hilang, glyph sesudahnya tetap ada,
+ * styling span asal dipertahankan. Segmentasi sekali atas teks
+ * gabungan; grapheme melintasi markup utuh per potongan span. */
+export function retainRichTextSpans(
+  spans: RichTextSpan[], indices: ReadonlySet<number>,
+): RichTextSpan[] {
+  const combined = spans.map((span) => span.text).join('');
+  const segments = graphemeSegments(combined);
+  const ranges: Array<{ start: number; end: number }> = [];
+  let offset = 0;
+  for (const span of spans) {
+    ranges.push({ start: offset, end: offset + span.text.length });
+    offset += span.text.length;
+  }
+  const visible: RichTextSpan[] = [];
+  let lastSpanIndex = -1;
+  segments.forEach((segment, ordinal) => {
+    if (!indices.has(ordinal)) return;
+    const segStart = segment.index;
+    const segEnd = segStart + segment.segment.length;
+    spans.forEach((span, spanIndex) => {
+      const range = ranges[spanIndex]!;
+      const start = Math.max(segStart, range.start);
+      const end = Math.min(segEnd, range.end);
+      if (start >= end) return;
+      const piece = combined.slice(start, end);
+      if (spanIndex === lastSpanIndex && visible.length > 0) {
+        visible[visible.length - 1] = {
+          ...visible[visible.length - 1]!,
+          text: visible[visible.length - 1]!.text + piece,
+        };
+      } else {
+        visible.push({ ...span, text: piece });
+        lastSpanIndex = spanIndex;
+      }
+    });
+  });
+  return visible;
 }
 
 /** Potong span RichText ke maks N grapheme teks terlihat gabungan.
@@ -3725,7 +3808,9 @@ export class DomHud {
       const mvgText = truncateGraphemes(plainFull, maxGraphemesAll);
       const display = isTextBox || bool(props.TextScaled, false)
         ? { text: mvgText, truncated: false,
-            sourceKeep: graphemeCount(mvgText) }
+            sourceKeep: graphemeCount(mvgText),
+            sourceIndices: graphemeParts(mvgText)
+              .map((_, i) => i) }
         : truncateDisplayText(
           mvgText,
           truncateMode, perLine, maxLines,
@@ -3897,12 +3982,17 @@ export class DomHud {
         const maxGraphemes = num(props.MaxVisibleGraphemes, -1);
         const ellipsisCount = display.truncated
           ? Math.min(3, Math.max(0, perLine)) : 0;
-        // Budget span = grapheme sumber yang dipertahankan;
-        // newline sintetik break paksa tidak mengonsumsi
-        // grapheme sumber (Dot PR111).
-        const budget = display.sourceKeep;
-        let visibleSpans = truncateRichTextSpans(
-          spans, Math.max(0, budget));
+        // Span direkonstruksi dari indeks grapheme sumber
+        // yang dipertahankan: newline sintetik break paksa
+        // bukan grapheme sumber (Dot PR111 R1) dan leading
+        // space yang dibuang wrapper tidak menahan budget
+        // (Dot PR111 R2). Prefix kontigu memakai jalur lama
+        // supaya pemotongan MaxVisibleGraphemes identik.
+        const indices = display.sourceIndices;
+        const isPrefix = indices.every((src, i) => src === i);
+        let visibleSpans = isPrefix
+          ? truncateRichTextSpans(spans, indices.length)
+          : retainRichTextSpans(spans, new Set(indices));
         if (display.truncated && ellipsisCount > 0) {
           const dots = '.'.repeat(ellipsisCount);
           visibleSpans = visibleSpans.length > 0

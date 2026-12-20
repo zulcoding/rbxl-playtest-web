@@ -3839,6 +3839,45 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       false, 33), { width: 800, height: 600 });
     expect(el(hud, 'lbl').children.map((c) => c.textContent))
       .toEqual(['hi ab...']);
+    // Leading space dibuang wrapper (Dot PR111 R2): budget
+    // count ke span asli mempertahankan spasi + kehilangan g;
+    // offset sumber harus memberi glyph sama dengan plain.
+    hud.update(snap('SplitWord', 20, ' abcdefghijk', false, true, 33),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent).toBe('abcde\nfg...');
+    hud.update(snap('SplitWord', 20,
+      '<i> </i><b>abcdefghijk</b>', true, false, 33),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['abcdefg...']);
+    // Dua leading space styled juga dibuang keduanya.
+    hud.update(snap('SplitWord', 20,
+      '<i>  </i><b>abcdefghijk</b>', true, false, 33),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['abcdefg...']);
+    // Leading space di baris eksplisit kedua: newline sumber
+    // dipertahankan, spasi sesudahnya dibuang seperti plain.
+    hud.update(snap('SplitWord', 20, 'abcde\n fghijk', false,
+      true, 33), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent).toBe('abcde\nfg...');
+    hud.update(snap('SplitWord', 20,
+      '<b>abcde\n</b><i> </i><b>fghijk</b>', true, false, 33),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['abcde\n', 'fg...']);
+    // Leading space AtEnd satu baris + sempit: sama-sama
+    // dibuang, glyph berikutnya tidak ikut hilang.
+    hud.update(snap('AtEnd', 10,
+      '<i> </i><b>hello world again</b>', true),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['hello...']);
+    hud.update(snap('SplitWord', 20,
+      '<i> </i><b>abcdef</b>', true, false, 16),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['ab..']);
     // Sempit 2 grapheme rich: titik mengganti baris terakhir,
     // break sintetik tidak menambah keep (ab, bukan abc).
     hud.update(snap('SplitWord', 20, '<b>abcdefgh</b>', true,
