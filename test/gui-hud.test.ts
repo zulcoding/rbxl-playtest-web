@@ -4883,6 +4883,57 @@ describe('slice50 nine-slice ScaleType=Slice DomHud', () => {
       .toBe('load-failed');
   });
 
+  it('cooldown load-failed pulih sesudah 15s: tepat satu '
+    + 'load baru lalu image aktif (Dot PR122 P3)', () => {
+    const container = installFakeDom();
+    installFakeImage({});
+    const hud = makeHud(container, () => {},
+      (image) => `local://${image}.png`);
+    const instances = (installFakeImage as unknown as {
+      instances: Array<{
+        naturalWidth: number; naturalHeight: number;
+        onload: (() => void) | null;
+        onerror: (() => void) | null;
+      }>;
+    }).instances;
+    const realNow = Date.now;
+    let now = 1_000_000;
+    Date.now = () => now;
+    try {
+      hud.update(screen([sliceNode('bad', { Image: 'bad' })]),
+        { width: 400, height: 200 });
+      expect(instances).toHaveLength(1);
+      instances[0]!.onerror?.();
+      expect(el(hud, 'bad').dataset.sliceState)
+        .toBe('load-failed');
+      // Di dalam cooldown: update berulang nol request baru.
+      now += 14_999;
+      hud.update(screen([sliceNode('bad', { Image: 'bad' })]),
+        { width: 400, height: 200 });
+      expect(instances).toHaveLength(1);
+      expect(el(hud, 'bad').dataset.sliceState)
+        .toBe('load-failed');
+      // Lewat 15s: tepat satu load baru dimulai.
+      now += 2;
+      hud.update(screen([sliceNode('bad', { Image: 'bad' })]),
+        { width: 400, height: 200 });
+      expect(instances).toHaveLength(2);
+      expect(el(hud, 'bad').dataset.sliceState)
+        .toBe('pending-size');
+      // Load pemulihan sukses: image aktif + overlay, tanpa
+      // request tambahan.
+      const retry = instances[1]!;
+      retry.naturalWidth = 100;
+      retry.naturalHeight = 50;
+      retry.onload?.();
+      expect(el(hud, 'bad').dataset.sliceState).toBe('active');
+      expect(overlay(hud, 'bad')).toBeDefined();
+      expect(instances).toHaveLength(2);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
   it('rect aktif / placeholder / ganti ScaleType: overlay '
     + 'dibuang, dataset jujur', () => {
     const container = installFakeDom();
