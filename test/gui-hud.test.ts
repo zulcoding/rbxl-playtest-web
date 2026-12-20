@@ -1635,6 +1635,80 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(kids[2]!.style.opacity).toBe('');
   });
 
+  it('RichText attr quoted-state + font face (slice30)', () => {
+    // P3 Dot PR96: isi nilai ter-quote atribut yang diabaikan
+    // tidak boleh menyuplai weight/transparency/color/size.
+    expect(parseRichText(
+      '<font face="x weight=900 transparency=0.5 '
+      + 'color=#ff0000 size=99">bc</font>',
+    )).toEqual([{ text: 'bc' }]);
+    expect(parseRichText(
+      "<font data-x='weight=900' weight=\"300\">bc</font>",
+    )).toEqual([{ text: 'bc', weight: 300 }]);
+    // '>' di dalam quote tidak mengakhiri tag; atribut sesudah
+    // quote tetap terbaca, isi quote tidak.
+    expect(parseRichText(
+      '<font face="a> weight=900" transparency="0.5">bc</font>',
+    )).toEqual([{ text: 'bc', transparency: 0.5 }]);
+    // Duplikat: yang pertama menang.
+    expect(parseRichText(
+      '<font weight="300" weight="900">bc</font>',
+    )).toEqual([{ text: 'bc', weight: 300 }]);
+    // weight nama warisan Object.prototype bukan bobot valid;
+    // bold warisan dari <b> luar selamat.
+    for (const name of ['constructor', 'toString', '__proto__']) {
+      expect(parseRichText(
+        `<b><font weight="${name}">bc</font></b>`,
+      )).toEqual([{ text: 'bc', bold: true }]);
+    }
+    // Slice30: face enum valid; invalid tidak menimpa warisan.
+    expect(parseRichText('<font face="GothamBold">bc</font>'))
+      .toEqual([{ text: 'bc', face: 'GothamBold' }]);
+    expect(parseRichText(
+      '<font face="Code"><font face="bad face!">bc</font></font>',
+    )).toEqual([{ text: 'bc', face: 'Code' }]);
+    // P2 Dot PR97: token alfanumerik tak dikenal bukan face
+    // valid — tidak menimpa face warisan.
+    expect(parseRichText(
+      '<font face="GothamBold"><font face="NotAFont">bc</font></font>',
+    )).toEqual([{ text: 'bc', face: 'GothamBold' }]);
+    expect(parseRichText('<font face="NotAFont">bc</font>'))
+      .toEqual([{ text: 'bc' }]);
+    // P3 Dot PR97: atribut tak dikenal bersuffix _weight
+    // dikonsumsi utuh beserta nilainya, bukan bocor jadi
+    // atribut weight; weight asli sesudahnya tetap terbaca.
+    expect(parseRichText(
+      '<font data_weight="900" _weight="900">bc</font>',
+    )).toEqual([{ text: 'bc' }]);
+    expect(parseRichText(
+      '<font data_weight="900" weight="300">bc</font>',
+    )).toEqual([{ text: 'bc', weight: 300 }]);
+    // Render: face -> stack lokal + bobot tersirat; weight
+    // eksplisit menang atas face; tetangga bersih.
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    hud.update({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('lbl', 'TextLabel', 'Lbl', {
+          Size: udim2(0, 200, 0, 40), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+          Text: 'a<font face="GothamBold">bc</font>'
+            + '<font face="GothamBold" weight="300">d</font>e',
+          RichText: true, TextSize: 16,
+        }),
+      ])],
+      world: [],
+    }, { width: 800, height: 600 });
+    const kids = el(hud, 'lbl').children;
+    expect(kids.map((c) => c.textContent))
+      .toEqual(['a', 'bc', 'd', 'e']);
+    expect(kids[1]!.style.fontFamily).toContain('Montserrat');
+    expect(kids[1]!.style.fontWeight).toBe('700');
+    expect(kids[2]!.style.fontWeight).toBe('300');
+    expect(kids[0]!.style.fontFamily).toBe('');
+    expect(kids[3]!.style.fontWeight).toBe('');
+  });
+
   it('UIGradient Enabled=false dan tanpa gradient: backgroundImage bersih', () => {
     const container = installFakeDom();
     const hud = makeHud(container);
