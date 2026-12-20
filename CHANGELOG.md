@@ -7,6 +7,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice58 GuiObject TouchTap host + bukti integrasi
+  terminal: `GuiObject.TouchTap({Vector2})` kini
+  di-fire untuk tap sentuh di elemen interaktif gate
+  Active saat down (GuiButton/TextBox default, Frame
+  Active — konsisten InputBegan slice56; Frame idle
+  diam), jarak maksimum selama gesture <=10px (maxDist
+  yang sama click sintetis; UIS TouchTap <=12px tidak
+  diubah) dan durasi <=0,5 dtk dari timeStamp
+  pointerdown/up bila tersedia, lepas di dalam rect.
+  Urutan lokal: sesudah InputEnded dan sesudah
+  MouseButton1Click/Activated; posisi = posisi up;
+  cancel/swipe/mouse/long-press tidak fire, pen ikut
+  jalur Touch lokal sama UIS, multi-touch tiap pointer
+  tap sendiri. Wiring pointer aplikasi diekstrak ke
+  `createGuiPointerWiring` (dipakai main.ts dan fixture
+  proof): proof:gui-terminal Chromium membuktikan
+  terminal host kiri processed=false dan terminal GUI
+  kanan masing-masing tepat sekali pada chord bermula
+  di luar HUD, chord GUI, dan klik GUI biasa —
+  menghapus noteExternal wiring membuat proof gagal
+  (mutant-check manual).
+
 - Slice57 MouseButton2 + MouseWheel GuiObject host:
   klik kanan di atas GuiButton kini
   `MouseButton2Down`/`Up`/`Click` (tanpa Activated)
