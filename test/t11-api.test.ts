@@ -1015,6 +1015,23 @@ describe('T11 stub kosmetik + class baru', () => {
       fired = 0
       flexB:Destroy()
       record("destroy", fired, a.AbsoluteSize.X, b.AbsoluteSize.X)
+      -- Wraps + shrink partisi sama measure/placement
+      -- (Dot PR104 R3 P2): A authored 250 > limit 200
+      -- shrink ke 200, B lebar 50 sudah wrap ke garis
+      -- kedua dari partisi pra-flex (limit authored
+      -- parent 200, bukan grandparent). Measure tidak
+      -- boleh partisi ulang sesudah shrink:
+      -- tinggi parent AutomaticSize Y = 2 garis = 40,
+      -- B di y 20, bukan parent 20 dengan B di luar.
+      local frame7, list7 = listFrame(200, 20,
+        Enum.FillDirection.Horizontal)
+      frame7.AutomaticSize = Enum.AutomaticSize.Y
+      list7.Wraps = true
+      local wa = item(frame7, 1, 250, 20, Enum.UIFlexMode.Shrink)
+      local wb = item(frame7, 2, 50, 20, nil)
+      record("wrapsshrink", wa.AbsoluteSize.X,
+        frame7.AbsoluteSize.Y, wb.AbsolutePosition.X,
+        wb.AbsolutePosition.Y)
       `,
       'uiflexitem',
     );
@@ -1030,6 +1047,7 @@ describe('T11 stub kosmetik + class baru', () => {
       ['nested', 1, 100, 125, 93, 93],
       ['detach', 1, 50, 150],
       ['destroy', 1, 50, 50],
+      ['wrapsshrink', 200, 40, 0, 20],
     ]);
     const snapshot = await ctx.guiSnapshot();
     const flexNodes: unknown[] = [];

@@ -1301,6 +1301,44 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'b').style.width).toBe('100px');
     expect(el(hud, 'b').style.left).toBe('100px');
     expect(el(hud, 'c').style.left).toBe('200px');
+    // Wraps + shrink partisi sama measure/placement
+    // (Dot PR104 R3 P2, cermin Luau): A 250 shrink ke
+    // 200, B lebar 50 wrap garis kedua; tinggi parent
+    // AutomaticSize Y = 40, B top 20.
+    const wrapSnap: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('wframe', 'Frame', 'WFrame', {
+          Size: udim2(0, 200, 0, 20), Visible: true,
+          AutomaticSize: enumV('Y'),
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('wlist', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'), Wraps: true,
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          node('wa', 'Frame', 'WA', {
+            LayoutOrder: 1, Size: udim2(0, 250, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }, [node('flex-wa', 'UIFlexItem', 'Flex', {
+            FlexMode: enumV('Shrink'), GrowRatio: 0,
+            ShrinkRatio: 1,
+          })]),
+          node('wb', 'Frame', 'WB', {
+            LayoutOrder: 2, Size: udim2(0, 50, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }),
+        ]),
+      ])],
+      world: [],
+    };
+    hud.update(wrapSnap, { width: 800, height: 600 });
+    expect(el(hud, 'wa').style.width).toBe('200px');
+    expect(el(hud, 'wframe').style.height).toBe('40px');
+    expect(el(hud, 'wb').style.left).toBe('0px');
+    expect(el(hud, 'wb').style.top).toBe('20px');
   });
 
   it('CanvasGroup GroupColor3 tint feColorMatrix + putih/prune bersih (slice25)', () => {

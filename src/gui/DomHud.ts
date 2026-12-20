@@ -2300,27 +2300,27 @@ export class DomHud {
         flexLines.push({ first: fStart, last: sizes.length - 1 });
       }
       applyFlex(sizes, ordered, horizontal, limit, gap, flexLines);
+      // Partisi yang sama dengan penempatan (Dot PR104 R3
+      // P2, cermin Luau): jangan partisi ulang sesudah
+      // flex — shrink item oversize bisa membuat item
+      // berikutnya yang sudah wrap tampak muat, tinggi
+      // parent AutomaticSize menyusut padahal B ditaruh
+      // di garis kedua.
       let main = 0;
       let cross = 0;
-      let lineMain = 0;
-      let lineCross = 0;
-      let lineCount = 0;
-      sizes.forEach((item) => {
-        const itemMain = horizontal ? item.w : item.h;
-        const itemCross = horizontal ? item.h : item.w;
-        if (wraps && lineCount > 0 && lineMain + gap + itemMain > limit) {
-          main = Math.max(main, lineMain);
-          cross += lineCross + gap;
-          lineMain = 0;
-          lineCross = 0;
-          lineCount = 0;
+      flexLines.forEach((line, lineIndex) => {
+        let lineMain = 0;
+        let lineCross = 0;
+        for (let i = line.first; i <= line.last; i++) {
+          const item = sizes[i]!;
+          lineMain += (i > line.first ? gap : 0)
+            + (horizontal ? item.w : item.h);
+          lineCross = Math.max(lineCross,
+            horizontal ? item.h : item.w);
         }
-        lineMain += (lineCount > 0 ? gap : 0) + itemMain;
-        lineCount++;
-        lineCross = Math.max(lineCross, itemCross);
+        main = Math.max(main, lineMain);
+        cross += lineCross + (lineIndex > 0 ? gap : 0);
       });
-      main = Math.max(main, lineMain);
-      cross += lineCross;
       return horizontal
         ? {
             width: main + pad.left + pad.right,
@@ -2374,7 +2374,11 @@ export class DomHud {
     let { width, height } = box;
     const auto = enumName(node.props.AutomaticSize, 'None');
     if (auto !== 'None') {
-      const content = this.contentSize(node, parentWidth, parentHeight);
+      // Basis measure = ukuran authored node sendiri,
+      // sama seperti limit penempatan (Dot PR104 R3 P2,
+      // cermin Luau): basis grandparent membuat partisi
+      // wraps+shrink beda dari placement.
+      const content = this.contentSize(node, box.width, box.height);
       if (auto === 'X' || auto === 'XY') width = content.width;
       if (auto === 'Y' || auto === 'XY') height = content.height;
     }

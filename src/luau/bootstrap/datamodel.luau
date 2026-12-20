@@ -5058,22 +5058,27 @@ function guiLayout.contentSize(record, parentW, parentH)
 		end
 		guiLayout.applyFlex(sizes, objects, horizontal, limit, gap,
 			flexLines)
-		local main, cross, lineMain, lineCross, lineCount = 0, 0, 0, 0, 0
-		for i, item in sizes do
-			local itemMain = horizontal and item.w or item.h
-			local itemCross = horizontal and item.h or item.w
-			if wraps and lineCount > 0
-				and lineMain + gap + itemMain > limit then
-				main = math.max(main, lineMain)
-				cross += lineCross + gap
-				lineMain, lineCross, lineCount = 0, 0, 0
+		-- Partisi yang sama dengan penempatan (Dot PR104 R3
+		-- P2): jangan partisi ulang sesudah flex. Shrink
+		-- item oversize (250 -> 200) bisa membuat item
+		-- berikutnya yang sudah wrap tampak muat di garis
+		-- yang sama, jadi tinggi parent AutomaticSize
+		-- menyusut padahal penempatan menaruh B di garis
+		-- kedua. Ukur dari flexLines apa adanya.
+		local main, cross = 0, 0
+		for lineIndex, line in flexLines do
+			local lineMain, lineCross = 0, 0
+			for i = line.first, line.last do
+				local item = sizes[i]
+				lineMain += (i > line.first and gap or 0)
+					+ (horizontal and item.w or item.h)
+				lineCross = math.max(lineCross,
+					horizontal and item.h or item.w)
 			end
-			lineMain += (lineCount > 0 and gap or 0) + itemMain
-			lineCount += 1
-			lineCross = math.max(lineCross, itemCross)
+			main = math.max(main, lineMain)
+			cross += lineCross
+				+ (lineIndex > 1 and gap or 0)
 		end
-		main = math.max(main, lineMain)
-		cross += lineCross
 		if horizontal then
 			return main + padL + padR, cross + padT + padB
 		end
@@ -5123,7 +5128,13 @@ end
 function guiLayout.applyModifiers(record, width, height, parentW, parentH)
 	local auto = guiLayout.enum(record, "AutomaticSize", "None")
 	if auto ~= "None" then
-		local cw, ch = guiLayout.contentSize(record, parentW, parentH)
+		-- Basis measure = ukuran authored record sendiri,
+		-- sama seperti limit penempatan parentContent
+		-- (Dot PR104 R3 P2). Basis grandparent membuat
+		-- partisi wraps+shrink beda dari placement:
+		-- tinggi AutomaticSize satu garis padahal B
+		-- wrap ke garis kedua.
+		local cw, ch = guiLayout.contentSize(record, width, height)
 		if auto == "X" or auto == "XY" then width = cw end
 		if auto == "Y" or auto == "XY" then height = ch end
 	end
