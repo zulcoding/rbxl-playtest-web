@@ -1199,11 +1199,19 @@ describe('slice17 DomHud advanced', () => {
     touch('pointercancel', 1, 15);
     touch('pointermove', 2, 95);
     touch('pointerup', 2, 95);
+    // Click disintesis di pointerup (browser menekan
+    // click sentuhan kedua selagi sentuhan pertama
+    // ditahan, Dot PR128 R3 P2); click browser pasangan
+    // urutan itu ditekan, tidak dobel.
     expect(pointer).toEqual([
       'btn:down:0,0', 'btn:down:0,0',
       'btn:move:5,0', 'btn:move:-10,0',
       'btn:cancel:0,0', 'btn:move:5,0', 'btn:up:0,0',
+      'btn:click:0,0',
     ]);
+    el.dispatch('click');
+    expect(pointer).toHaveLength(8);
+    expect(clicks).toEqual(['btn']);
   });
 
   it('move pointer pemilik tetap masuk saat Active mati '
@@ -1229,12 +1237,25 @@ describe('slice17 DomHud advanced', () => {
       });
     touch('pointerdown', 1, 10, 10);
     // Callback InputBegan mematikan Active; snapshot baru
-    // tidak boleh memutus move pointer yang ditangkap.
+    // tidak boleh memutus move pointer yang ditangkap,
+    // tapi juga tidak boleh memperluas area hit: pointer-
+    // events kembali none (capture yang mengantar move A),
+    // pointer B tembus ke tombol di balik Frame (Dot
+    // PR128 R3 P2; hit-testing asli di proof browser).
     hud.update(screen([drag(false)]), { width: 960, height: 640 });
-    expect(el.style.pointerEvents).toBe('auto');
+    expect(el.style.pointerEvents).toBe('none');
     touch('pointermove', 1, 25, 4);
-    // Move ID lain bukan pemilik: filter hover biasa.
+    // Move/down ID lain bukan pemilik: move terfilter
+    // hover biasa, down tidak ditelan (tanpa
+    // stopPropagation) dan tidak dilaporkan.
     touch('pointermove', 2, 90, 90);
+    let stopped = 0;
+    el.dispatch('pointerdown', {
+      clientX: 90, clientY: 90, pointerId: 2,
+      pointerType: 'touch', button: 0,
+      stopPropagation: () => { stopped++; },
+    });
+    expect(stopped).toBe(0);
     touch('pointerup', 1, 25, 4);
     // Terminal tepat sekali; sesudahnya move/up diam dan
     // pointer-events kembali none.
