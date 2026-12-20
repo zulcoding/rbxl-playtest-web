@@ -747,6 +747,75 @@ export function truncateGraphemes(text: string, max: number): string {
   return parts.length <= limit ? text : parts.slice(0, limit).join('');
 }
 
+/** TextTruncate (slice43): AtEnd memotong di batas kata bila
+ * mungkin, SplitWord memotong di tengah kata; grapheme berlebih
+ * diganti "...". Kapasitas dari estimasi lebar glyph yang sama
+ * dengan TextScaled (0.56*fontSize), bukan metrik font asli.
+ * Wrapped: simulasi greedy word-wrap; baris eksplisit dihitung.
+ * Mengembalikan teks tampil + apakah terpotong. */
+export function truncateDisplayText(
+  text: string,
+  mode: string,
+  perLine: number,
+  maxLines: number,
+  wrapped: boolean,
+): { text: string; truncated: boolean } {
+  if (mode !== 'AtEnd' && mode !== 'SplitWord') {
+    return { text, truncated: false };
+  }
+  const width = Math.max(0, Math.floor(perLine));
+  const height = Math.max(1, Math.floor(maxLines));
+  if (width === 0) return { text: '', truncated: text.length > 0 };
+  const lines: string[] = [];
+  for (const explicit of text.split('\n')) {
+    if (!wrapped) { lines.push(explicit); continue; }
+    let current = '';
+    for (const word of explicit.split(' ')) {
+      const parts = graphemeParts(word);
+      if (parts.length > width) {
+        if (current) { lines.push(current); current = ''; }
+        for (let i = 0; i < parts.length; i += width) {
+          const chunk = parts.slice(i, i + width).join('');
+          if (i + width < parts.length) lines.push(chunk);
+          else current = chunk;
+        }
+        continue;
+      }
+      const candidate = current ? `${current} ${word}` : word;
+      if (graphemeParts(candidate).length <= width) {
+        current = candidate;
+      } else {
+        lines.push(current);
+        current = word;
+      }
+    }
+    lines.push(current);
+  }
+  const overflowAt = lines.findIndex(
+    (line) => graphemeParts(line).length > width);
+  if (overflowAt < 0 && lines.length <= height) {
+    return { text, truncated: false };
+  }
+  const keepCount = overflowAt >= 0 && overflowAt < height
+    ? overflowAt + 1 : height;
+  const kept = lines.slice(0, keepCount);
+  const last = kept[kept.length - 1] ?? '';
+  if (width < 3) {
+    kept[kept.length - 1] = '.'.repeat(width);
+    return { text: kept.join('\n'), truncated: true };
+  }
+  const budget = width - 3;
+  const parts = graphemeParts(last);
+  let cut = parts.slice(0, budget).join('');
+  if (mode === 'AtEnd' && parts.length > budget
+      && parts[budget] !== ' ' && !cut.endsWith(' ')) {
+    const boundary = cut.lastIndexOf(' ');
+    if (boundary > 0) cut = cut.slice(0, boundary);
+  }
+  kept[kept.length - 1] = `${cut.replace(/ +$/, '')}...`;
+  return { text: kept.join('\n'), truncated: true };
+}
+
 /** Potong span RichText ke maks N grapheme teks terlihat gabungan.
  * Segmentasi sekali atas teks gabungan, lalu boundary UTF-16
  * dipetakan balik ke span: grapheme yang melintasi markup
@@ -3579,6 +3648,38 @@ export class DomHud {
       const text = str(props.Text);
       const isTextBox = node.className === 'TextBox';
       const richText = bool(props.RichText, false) && !isTextBox;
+      // TextTruncate (slice43): kapasitas estimasi glyph
+      // 0.56*fontSize; TextBox editor + TextScaled tidak
+      // dipotong (nilai utuh / font menyesuaikan kotak).
+      const truncateMode = enumName(props.TextTruncate, 'None');
+      let truncateFont = num(props.TextSize, 8);
+      const earlyConstraint = node.children.find(
+        (c) => c.className === 'UITextSizeConstraint');
+      if (earlyConstraint) {
+        truncateFont = THREE.MathUtils.clamp(
+          truncateFont,
+          num(earlyConstraint.props.MinTextSize, 1),
+          num(earlyConstraint.props.MaxTextSize, 100));
+      }
+      const perLine = truncateFont > 0
+        ? Math.floor(box.width / (truncateFont * 0.56)) : 0;
+      const maxLines = truncateFont > 0
+        ? Math.max(1, Math.floor(box.height
+          / (truncateFont * Math.max(0.01,
+            num(props.LineHeight, 1))))) : 1;
+      const maxGraphemesAll = num(props.MaxVisibleGraphemes, -1);
+      const plainFull = richText
+        ? parseRichText(text).map((span) => span.text).join('')
+        : text;
+      const display = isTextBox || bool(props.TextScaled, false)
+        ? { text: truncateGraphemes(plainFull, maxGraphemesAll),
+            truncated: false }
+        : truncateDisplayText(
+          truncateGraphemes(plainFull, maxGraphemesAll),
+          truncateMode, perLine, maxLines,
+          bool(props.TextWrapped, false) || richText);
+      el.dataset.textTruncate = truncateMode;
+      el.dataset.textTruncated = display.truncated ? '1' : '';
       // XSS: hanya textContent (span RichText pun textContent),
       // markup Luau tidak pernah jadi HTML.
       if (isTextBox) {
@@ -3742,8 +3843,20 @@ export class DomHud {
         // (max naik per frame) benar-benar me-render ulang.
         // plainText dataset tetap teks penuh (TextScaled stabil).
         const maxGraphemes = num(props.MaxVisibleGraphemes, -1);
-        const visibleSpans = truncateRichTextSpans(spans, maxGraphemes);
-        const richKey = `${maxGraphemes}\n${text}`;
+        const ellipsisCount = display.truncated
+          ? Math.min(3, Math.max(0, perLine)) : 0;
+        const budget = graphemeCount(display.text) - ellipsisCount;
+        let visibleSpans = truncateRichTextSpans(
+          spans, Math.max(0, budget));
+        if (display.truncated && ellipsisCount > 0) {
+          const dots = '.'.repeat(ellipsisCount);
+          visibleSpans = visibleSpans.length > 0
+            ? visibleSpans.map((span, i) => i
+              === visibleSpans.length - 1
+              ? { ...span, text: span.text + dots } : span)
+            : [{ text: dots }];
+        }
+        const richKey = `${maxGraphemes}\n${display.text}\n${text}`;
         if (el.dataset.richText !== richKey) {
           el.dataset.richText = richKey;
           el.textContent = '';
@@ -3794,8 +3907,7 @@ export class DomHud {
         if (el.dataset.richText !== undefined) delete el.dataset.richText;
         // MaxVisibleGraphemes plain (slice27); TextBox di atas
         // tidak dipotong (nilai editor harus utuh).
-        const visible = truncateGraphemes(
-          text, num(props.MaxVisibleGraphemes, -1));
+        const visible = display.text;
         el.dataset.maxVisibleGraphemes =
           String(num(props.MaxVisibleGraphemes, -1));
         if (el.textContent !== visible) el.textContent = visible;

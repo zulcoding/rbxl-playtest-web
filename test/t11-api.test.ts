@@ -1824,3 +1824,36 @@ describe('Gate71 Desa HUD di RoPlay', () => {
     ]);
   });
 });
+
+describe('slice43 TextTruncate', () => {
+  it('enum resmi, default None, set + snapshot', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      record("values", Enum.TextTruncate.None.Value,
+        Enum.TextTruncate.AtEnd.Value,
+        Enum.TextTruncate.SplitWord.Value)
+      local gui = Instance.new("ScreenGui", game:GetService("Players").LocalPlayer.PlayerGui)
+      local label = Instance.new("TextLabel", gui)
+      label.Name = "TruncLabel"
+      record("default", label.TextTruncate.Name)
+      label.TextTruncate = Enum.TextTruncate.SplitWord
+      record("set", label.TextTruncate.Name)
+      local button = Instance.new("TextButton", gui)
+      local box = Instance.new("TextBox", gui)
+      record("defaults", button.TextTruncate.Name,
+        box.TextTruncate.Name)
+      `,
+      'texttruncate',
+    );
+    expect(records).toEqual([
+      ['values', 0, 1, 2],
+      ['default', 'None'],
+      ['set', 'SplitWord'],
+      ['defaults', 'None', 'None'],
+    ]);
+    const snap = await ctx.guiSnapshot();
+    const label = findNode(snap.screen, 'TruncLabel');
+    expect(label?.props.TextTruncate).toEqual({ __enum: 'SplitWord' });
+  });
+});

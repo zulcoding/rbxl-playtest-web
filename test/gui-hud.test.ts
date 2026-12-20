@@ -3769,4 +3769,54 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'f').style.backgroundImage).toBe('');
     expect(el(hud, 'f').style.backgroundColor).toContain('255,0,0');
   });
+
+  it('TextTruncate AtEnd/SplitWord/wrapped/rich (slice43)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    // TextSize 10 -> estimasi glyph 5.6px; lebar 62 = 11
+    // grapheme/baris, tinggi 10 = 1 baris, 20 = 2 baris.
+    const snap = (
+      mode: string, h = 10, text = 'hello world again',
+      rich = false, wrapped = false, w = 62,
+    ): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('lbl', 'TextLabel', 'Lbl', {
+          Size: udim2(0, w, 0, h), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+          Text: text, TextSize: 10, RichText: rich,
+          TextWrapped: wrapped, TextTruncate: enumV(mode),
+        }),
+      ])],
+      world: [],
+    });
+    hud.update(snap('None'), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent).toBe('hello world again');
+    expect(el(hud, 'lbl').dataset.textTruncated).toBe('');
+    // AtEnd: batas kata; SplitWord: tengah kata.
+    hud.update(snap('AtEnd'), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent).toBe('hello...');
+    expect(el(hud, 'lbl').dataset.textTruncated).toBe('1');
+    hud.update(snap('SplitWord'), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent).toBe('hello wo...');
+    // Wrapped 2 baris: baris ketiga diganti ellipsis.
+    hud.update(snap('AtEnd', 20, 'hello world again', false, true, 56),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent).toBe('hello\nworld...');
+    // RichText: ellipsis menempel span terakhir terlihat.
+    hud.update(snap('AtEnd', 10, '<b>hello</b> world again', true),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['hello...']);
+    // Sempit 1 grapheme: satu titik, grapheme emoji utuh.
+    hud.update(snap('SplitWord', 10, 'hello', false, false, 11),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent).toBe('.');
+    hud.update(snap('SplitWord', 10, 'a\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}bcdefghijk'),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent)
+      .toBe('a\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}bcdefg...');
+    // Muat: tidak dipotong.
+    hud.update(snap('AtEnd', 10, 'hi'), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent).toBe('hi');
+  });
 });
