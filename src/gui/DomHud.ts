@@ -2300,6 +2300,7 @@ export class DomHud {
         flexLines.push({ first: fStart, last: sizes.length - 1 });
       }
       applyFlex(sizes, ordered, horizontal, limit, gap, flexLines);
+      this.remeasureCross(sizes, ordered, horizontal, innerW, innerH);
       // Partisi yang sama dengan penempatan (Dot PR104 R3
       // P2, cermin Luau): jangan partisi ulang sesudah
       // flex — shrink item oversize bisa membuat item
@@ -2361,6 +2362,29 @@ export class DomHud {
       height: Math.max(0, ...sizes.map((item) => item.top + item.h)) +
         pad.top + pad.bottom,
     };
+  }
+
+  /** Nested flex (new brief Rizky 2026-12-20, cermin
+   *  Luau remeasureCross): item flex AutomaticSize
+   *  sumbu silang diukur pra-flex terhadap authored;
+   *  ukur ulang sumbu silang dari ukuran utama final
+   *  flex sebelum extent/line cross. Sumbu utama
+   *  hasil flex dipertahankan. */
+  private remeasureCross(
+    sizes: Array<{ w: number; h: number }>,
+    objects: GuiNode[],
+    horizontal: boolean,
+    innerW: number,
+    innerH: number,
+  ): void {
+    objects.forEach((child, i) => {
+      const item = sizes[i]!;
+      const modified = this.applySizeModifiers(child,
+        { left: 0, top: 0, width: item.w, height: item.h },
+        innerW, innerH);
+      if (horizontal) item.h = modified.height;
+      else item.w = modified.width;
+    });
   }
 
   /** Terapkan AutomaticSize + UISizeConstraint +
@@ -2539,6 +2563,14 @@ export class DomHud {
       }
       applyFlex(sizes, sorted, horizontal,
         horizontal ? contentW : contentH, gap, lines);
+      this.remeasureCross(sizes, sorted, horizontal, contentW, contentH);
+      for (const line of lines) {
+        line.cross = 0;
+        for (let i = line.first; i <= line.last; i++) {
+          line.cross = Math.max(line.cross,
+            horizontal ? sizes[i]!.h : sizes[i]!.w);
+        }
+      }
       total = sizes.reduce(
         (sum, item) => sum + (horizontal ? item.w : item.h), 0,
       ) + gap * Math.max(0, sizes.length - 1);

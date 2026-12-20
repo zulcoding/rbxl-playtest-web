@@ -1382,6 +1382,66 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'ca').style.width).toBe('120px');
     expect(el(hud, 'cb').style.left).toBe('0px');
     expect(el(hud, 'cb').style.top).toBe('20px');
+    // Nested flex auto axis (new brief Rizky
+    // 2026-12-20, cermin Luau): A authored 150
+    // AutomaticSize Y berisi Wraps 60+60 (h 20
+    // pra-flex); shrink outer ke 100 -> inner wrap
+    // 2 garis, A h 40, parent h 40, inner kedua
+    // (0,20), B outer left 100.
+    const nestedSnap: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('nframe', 'Frame', 'NFrame', {
+          Size: udim2(0, 200, 0, 20), Visible: true,
+          AutomaticSize: enumV('Y'),
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('nlist', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'),
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          node('na', 'Frame', 'NA', {
+            LayoutOrder: 1, Size: udim2(0, 150, 0, 20),
+            Visible: true, AutomaticSize: enumV('Y'),
+            BackgroundTransparency: 0, BorderSizePixel: 0,
+          }, [
+            node('flex-na', 'UIFlexItem', 'Flex', {
+              FlexMode: enumV('Shrink'), GrowRatio: 0,
+              ShrinkRatio: 1,
+            }),
+            node('ninner', 'UIListLayout', 'Inner', {
+              FillDirection: enumV('Horizontal'),
+              SortOrder: enumV('LayoutOrder'), Wraps: true,
+              Padding: { __t: 'UDim', v: [0, 0] },
+            }),
+            node('n1', 'Frame', 'N1', {
+              LayoutOrder: 1, Size: udim2(0, 60, 0, 20),
+              Visible: true, BackgroundTransparency: 0,
+              BorderSizePixel: 0,
+            }),
+            node('n2', 'Frame', 'N2', {
+              LayoutOrder: 2, Size: udim2(0, 60, 0, 20),
+              Visible: true, BackgroundTransparency: 0,
+              BorderSizePixel: 0,
+            }),
+          ]),
+          node('nb', 'Frame', 'NB', {
+            LayoutOrder: 2, Size: udim2(0, 100, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }),
+        ]),
+      ])],
+      world: [],
+    };
+    hud.update(nestedSnap, { width: 800, height: 600 });
+    expect(el(hud, 'na').style.width).toBe('100px');
+    expect(el(hud, 'na').style.height).toBe('40px');
+    expect(el(hud, 'nframe').style.height).toBe('40px');
+    expect(el(hud, 'n2').style.left).toBe('0px');
+    expect(el(hud, 'n2').style.top).toBe('20px');
+    expect(el(hud, 'nb').style.left).toBe('100px');
+    expect(el(hud, 'nb').style.top).toBe('0px');
   });
 
   it('CanvasGroup GroupColor3 tint feColorMatrix + putih/prune bersih (slice25)', () => {

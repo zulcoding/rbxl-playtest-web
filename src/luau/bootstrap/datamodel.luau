@@ -4954,6 +4954,22 @@ function guiLayout.applyFlex(sizes, objects, horizontal, limit, gap, lines)
 		end
 	end
 end
+-- Nested flex (new brief Rizky 2026-12-20): item flex
+-- dengan AutomaticSize sumbu silang (mis. frame
+-- AutomaticSize Y berisi list Wraps) diukur pra-flex
+-- terhadap ukuran authored, padahal flex mengubah
+-- ukuran sumbu utama final. Ukur ulang sumbu silang
+-- dari ukuran final sebelum extent silang/line cross
+-- dihitung; sumbu utama hasil flex dipertahankan.
+function guiLayout.remeasureCross(sizes, objects, horizontal,
+		innerW, innerH)
+	for i, child in objects do
+		local w, h = guiLayout.applyModifiers(child,
+			sizes[i].w, sizes[i].h, innerW, innerH)
+		if horizontal then sizes[i].h = h
+		else sizes[i].w = w end
+	end
+end
 function guiLayout.paddingOf(record, parentW, parentH)
 	local padding = guiLayout.childOfClass(record, "UIPadding")
 	if padding == nil then return 0, 0, 0, 0 end
@@ -5058,6 +5074,8 @@ function guiLayout.contentSize(record, parentW, parentH)
 		end
 		guiLayout.applyFlex(sizes, objects, horizontal, limit, gap,
 			flexLines)
+		guiLayout.remeasureCross(sizes, objects, horizontal,
+			innerW, innerH)
 		-- Partisi yang sama dengan penempatan (Dot PR104 R3
 		-- P2): jangan partisi ulang sesudah flex. Shrink
 		-- item oversize (250 -> 200) bisa membuat item
@@ -5310,6 +5328,15 @@ function guiLayout.box(record)
 		end
 		guiLayout.applyFlex(sizes, sorted, horizontal,
 			horizontal and contentW or contentH, gap, lines)
+		guiLayout.remeasureCross(sizes, sorted, horizontal,
+			contentW, contentH)
+		for _, line in lines do
+			line.cross = 0
+			for i = line.first, line.last do
+				line.cross = math.max(line.cross,
+					horizontal and sizes[i].h or sizes[i].w)
+			end
+		end
 		total = gap * math.max(0, #sizes - 1)
 		for _, item in sizes do
 			total += horizontal and item.w or item.h

@@ -1050,6 +1050,30 @@ describe('T11 stub kosmetik + class baru', () => {
       record("wrapsclamp", frame8.AbsoluteSize.X,
         frame8.AbsoluteSize.Y, ca.AbsoluteSize.X,
         cb.AbsolutePosition.X, cb.AbsolutePosition.Y)
+      -- Nested flex auto axis (new brief Rizky
+      -- 2026-12-20): A authored 150 AutomaticSize Y
+      -- berisi list Wraps 60+60 (satu garis, h 20
+      -- pra-flex). Overflow outer 50 shrink A ke 100,
+      -- inner wrap jadi 2 garis: A h final 40, tinggi
+      -- parent AutomaticSize Y 40, inner kedua
+      -- (0,20), B outer x 100. Measure silang harus
+      -- dari lebar flex final, bukan authored 150.
+      local frame9, list9 = listFrame(200, 20,
+        Enum.FillDirection.Horizontal)
+      frame9.AutomaticSize = Enum.AutomaticSize.Y
+      local na = item(frame9, 1, 150, 20, Enum.UIFlexMode.Shrink)
+      na.AutomaticSize = Enum.AutomaticSize.Y
+      local nlist = Instance.new("UIListLayout", na)
+      nlist.FillDirection = Enum.FillDirection.Horizontal
+      nlist.SortOrder = Enum.SortOrder.LayoutOrder
+      nlist.Wraps = true
+      local n1 = item(na, 1, 60, 20, nil)
+      local n2 = item(na, 2, 60, 20, nil)
+      local nb = item(frame9, 2, 100, 20, nil)
+      record("nestedflex", na.AbsoluteSize.X,
+        na.AbsoluteSize.Y, frame9.AbsoluteSize.Y,
+        n2.AbsolutePosition.X, n2.AbsolutePosition.Y,
+        nb.AbsolutePosition.X, nb.AbsolutePosition.Y)
       `,
       'uiflexitem',
     );
@@ -1067,6 +1091,7 @@ describe('T11 stub kosmetik + class baru', () => {
       ['destroy', 1, 50, 50],
       ['wrapsshrink', 200, 40, 0, 20],
       ['wrapsclamp', 150, 40, 120, 0, 20],
+      ['nestedflex', 100, 40, 40, 0, 20, 100, 0],
     ]);
     const snapshot = await ctx.guiSnapshot();
     const flexNodes: unknown[] = [];
