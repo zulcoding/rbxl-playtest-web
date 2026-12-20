@@ -1374,15 +1374,18 @@ export class DataModelContext {
    * Down/up GuiButton juga UIS processed + tombol CAS (0055). */
   async fireGuiPointer(
     instanceId: string,
-    phase: 'enter' | 'leave' | 'down' | 'up' | 'click' | 'cancel',
+    phase: 'enter' | 'leave' | 'down' | 'up' | 'click' | 'cancel'
+      | 'move',
     inputTypeName = 'MouseButton1',
     x = 0,
     y = 0,
     pointerId = 0,
+    dx = 0,
+    dy = 0,
   ): Promise<boolean> {
     const [ok] = await this.#dispatch(
       'fireGuiPointer', instanceId, phase, inputTypeName, x, y,
-      pointerId);
+      pointerId, dx, dy);
     return ok as boolean;
   }
 

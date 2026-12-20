@@ -402,10 +402,11 @@ try {
     },
     // GUI advanced (ADR-0054): pointer/TextBox/scroll host
     // masuk konteks client yang sama dengan klik tombol.
-    onGuiPointer: (id, phase, inputTypeName, x, y, pointerId) => {
+    onGuiPointer: (id, phase, inputTypeName, x, y, pointerId,
+      dx, dy) => {
       if (!dispatchAllowed) return;
       void contexts.client.fireGuiPointer(
-        id, phase, inputTypeName, x, y, pointerId);
+        id, phase, inputTypeName, x, y, pointerId, dx, dy);
     },
     onTextBox: (id, phase, text, enterPressed, cursor, selection) => {
       if (!dispatchAllowed) return;

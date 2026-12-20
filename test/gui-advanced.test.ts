@@ -544,6 +544,85 @@ describe('slice17 Luau GUI advanced', () => {
     ]);
   });
 
+
+  it('GuiObject InputBegan/Changed/Ended + MouseMoved (slice56)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "Gui"
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local drag = Instance.new("Frame")
+      drag.Name = "Drag"
+      drag.Active = true
+      drag.Parent = gui
+      local idle = Instance.new("Frame")
+      idle.Name = "Idle"
+      idle.Parent = gui
+      local button = Instance.new("TextButton")
+      button.Name = "Btn"
+      button.Parent = gui
+      local function watch(obj, tag)
+        obj.InputBegan:Connect(function(input)
+          record(tag, "began", input.UserInputType.Name,
+            input.UserInputState.Name, input.Position.X,
+            input.Position.Y)
+        end)
+        obj.InputChanged:Connect(function(input)
+          record(tag, "changed", input.UserInputType.Name,
+            input.Delta.X, input.Delta.Y)
+        end)
+        obj.InputEnded:Connect(function(input)
+          record(tag, "ended", input.UserInputState.Name)
+        end)
+        obj.MouseMoved:Connect(function(x, y)
+          record(tag, "moved", x, y)
+        end)
+      end
+      watch(drag, "drag")
+      watch(idle, "idle")
+      watch(button, "btn")
+      button.MouseButton1Down:Connect(
+        function() record("btn", "down") end)
+    `, 'gui-advanced');
+    const snapshot = await ctx.client.guiSnapshot();
+    const drag = findNode(snapshot.screen, 'Drag')!;
+    const idle = findNode(snapshot.screen, 'Idle')!;
+    const button = findNode(snapshot.screen, 'Btn')!;
+    // Frame Active: pola drag began -> changed -> ended.
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'down', 'MouseButton1', 10, 20)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'move', 'MouseButton1', 25, 14, 0, 15, -6))
+      .toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'up', 'MouseButton1', 25, 14)).toBe(true);
+    // Frame tidak Active: Input* diam, MouseMoved tetap.
+    expect(await ctx.client.fireGuiPointer(
+      idle.id, 'down', 'MouseButton1', 1, 2)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      idle.id, 'move', 'MouseButton1', 3, 4, 0, 2, 2))
+      .toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      idle.id, 'up', 'MouseButton1', 3, 4)).toBe(true);
+    // Tombol Active default: InputBegan sebelum Down,
+    // cancel = InputEnded Cancel.
+    expect(await ctx.client.fireGuiPointer(
+      button.id, 'down', 'Touch', 7, 8)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      button.id, 'cancel', 'Touch', 7, 8)).toBe(true);
+    expect(records).toEqual([
+      ['drag', 'began', 'MouseButton1', 'Begin', 10, 20],
+      ['drag', 'moved', 25, 14],
+      ['drag', 'changed', 'MouseMovement', 15, -6],
+      ['drag', 'ended', 'End'],
+      ['idle', 'moved', 3, 4],
+      ['btn', 'began', 'Touch', 'Begin', 7, 8],
+      ['btn', 'down'],
+      ['btn', 'ended', 'Cancel'],
+    ]);
+  });
+
   it('ViewportFrame snapshot: WorldModel/kamera fallback/dirty/cap', async () => {
     const records: unknown[][] = [];
     const ctx = await contexts(records);
@@ -1021,7 +1100,8 @@ describe('slice17 DomHud advanced', () => {
     const clicks: string[] = [];
     const hud = new DomHud(container as unknown as HTMLElement, {
       onButtonClick: (id) => clicks.push(id),
-      onGuiPointer: (id, phase) => pointer.push(`${id}:${phase}`),
+      onGuiPointer: (id, phase, _t, _x, _y, _p, dx, dy) =>
+        pointer.push(`${id}:${phase}:${dx ?? 0},${dy ?? 0}`),
     });
     hud.update(screen([
       node('btn', 'ImageButton', 'Btn', {
@@ -1041,7 +1121,8 @@ describe('slice17 DomHud advanced', () => {
     expect(el.dataset.imageRect).toBe('4,8,32,32');
     expect(el.dataset.sliceCenter).toBe('1,2,3,4');
     expect(el.style.imageRendering).toBe('pixelated');
-    el.dispatch('pointerenter');
+    el.dispatch('pointerenter', { clientX: 10, clientY: 10 });
+    el.dispatch('pointermove', { clientX: 25, clientY: 4 });
     expect(el.dataset.image).toBe('rbxassetid://2');
     expect(el.style.filter).toBe('brightness(0.880)');
     el.dispatch('pointerdown');
@@ -1050,7 +1131,8 @@ describe('slice17 DomHud advanced', () => {
     el.dispatch('pointerup');
     el.dispatch('click');
     expect(pointer).toEqual([
-      'btn:enter', 'btn:down', 'btn:up', 'btn:click',
+      'btn:enter:0,0', 'btn:move:15,-6', 'btn:down:0,0',
+      'btn:up:0,0', 'btn:click:0,0',
     ]);
     expect(clicks).toEqual([]);
     el.dispatch('pointerleave');

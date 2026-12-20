@@ -7,6 +7,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice56 GuiObject input host: `InputBegan`/
+  `InputChanged`/`InputEnded` + `MouseMoved` kini
+  di-wire dari pointer DomHud (sebelumnya connectable
+  saja, tidak pernah di-fire). Input* hanya bila
+  `Active` (default GuiButton/TextBox true, Frame
+  false — pola drag mewajibkan Active=true), objek
+  InputObject plain (type Touch/MouseButton1,
+  MouseMovement untuk move, Position/Delta).
+  MouseMoved untuk elemen interaktif. Urutan down:
+  InputBegan sebelum MouseButton1Down; up:
+  MouseButton1Up sebelum InputEnded; cancel =
+  InputEnded Cancel.
+
 - Slice55 ZIndexBehavior: `LayerCollector.ZIndexBehavior`
   kini hidup end-to-end di DomHud (skema Luau, snapshot,
   exporter, save-back sudah ada). Global (default Roblox):

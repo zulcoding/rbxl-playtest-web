@@ -49,11 +49,14 @@ export interface DomHudOptions {
    * up/click tanpa dobel Down/Up dari klik keyboard. */
   onGuiPointer?: (
     instanceId: string,
-    phase: 'enter' | 'leave' | 'down' | 'up' | 'click' | 'cancel',
+    phase: 'enter' | 'leave' | 'down' | 'up' | 'click' | 'cancel'
+      | 'move',
     inputTypeName?: string,
     x?: number,
     y?: number,
     pointerId?: number,
+    dx?: number,
+    dy?: number,
   ) => void;
   /** TextBox editable (ADR-0054). */
   onTextBox?: (
@@ -2022,6 +2025,7 @@ export class DomHud {
     reportedTexts: string[];
     reportedScrollCount: number; reportedTextCount: number;
     pointerDown: boolean; pointerIds: Set<number>;
+    lastMove: [number, number] | null;
     preserveFocus: boolean;
     preservedValue: string;
     expectedEcho: [number, number] | null;
@@ -2170,7 +2174,7 @@ export class DomHud {
         focused: false, enterBlur: false, focusSeq: 0,
         authoredCanvas: null, reportedCanvas: [], reportedTexts: [],
         reportedScrollCount: 0, reportedTextCount: 0, pointerDown: false,
-        pointerIds: new Set(),
+        pointerIds: new Set(), lastMove: null,
         preserveFocus: false, preservedValue: '', expectedEcho: null,
         preservedOldText: '', preservePending: false,
         viewportKey: '', lastReportedText: '', textBacking: '',
@@ -3129,16 +3133,35 @@ export class DomHud {
       const state = this.stateFor(node.id);
       const pointer = (
         phase: 'enter' | 'leave' | 'down' | 'up' | 'click'
-          | 'cancel',
+          | 'cancel' | 'move',
         event?: PointerEvent,
       ) => {
         this.stats.pointerEvents++;
+        const x = event?.clientX ?? 0;
+        const y = event?.clientY ?? 0;
+        // Delta MouseMoved/InputChanged (slice56): dari
+        // posisi move terakhir elemen ini; enter/down
+        // mengawali ulang supaya delta pertama tidak
+        // melompat dari hover sebelumnya.
+        let dx = 0;
+        let dy = 0;
+        if (phase === 'move' && state.lastMove) {
+          dx = x - state.lastMove[0];
+          dy = y - state.lastMove[1];
+        }
+        if (phase === 'move' || phase === 'enter'
+          || phase === 'down') {
+          state.lastMove = [x, y];
+        }
+        if (phase === 'leave' || phase === 'cancel') {
+          state.lastMove = null;
+        }
         this.options.onGuiPointer?.(
           node.id, phase,
           event?.pointerType === 'touch' || event?.pointerType === 'pen'
             ? 'Touch' : 'MouseButton1',
-          event?.clientX ?? 0, event?.clientY ?? 0,
-          event?.pointerId ?? 0);
+          x, y,
+          event?.pointerId ?? 0, dx, dy);
       };
       if (BUTTONS.has(node.className)) {
         (el as HTMLButtonElement).type = 'button';
@@ -3174,6 +3197,16 @@ export class DomHud {
           state.pointerSeq = false;
           this.restyle(node.id);
           if (this.isInteractive(record?.node ?? node)) pointer('leave', event as PointerEvent);
+        });
+        el.addEventListener('pointermove', (event) => {
+          // MouseMoved/InputChanged slice56: hanya elemen
+          // interaktif (Active/tombol/TextBox/scroll) yang
+          // pointer-events auto; tanpa stopPropagation
+          // supaya ancestor interaktif ikut menerima
+          // seperti MouseEnter tumpang-tindih.
+          if (this.isInteractive(record?.node ?? node)) {
+            pointer('move', event as PointerEvent);
+          }
         });
         el.addEventListener('pointercancel', (event) => {
           // Ownership per pointerId: dua jari satu tombol
