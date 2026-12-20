@@ -1645,6 +1645,9 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'dframe').style.height).toBe('20px');
     // Bound linear: contentSize + placement, beberapa
     // kunjungan per level; eksponensial lama ribuan.
+    // P3 Dot PR106 R2: positif + ceiling, kedua fixture.
+    expect(flexStats.measureVisits).toBeGreaterThan(0);
+    expect(flexStats.remeasureVisits).toBeGreaterThan(0);
     expect(flexStats.measureVisits).toBeLessThanOrEqual(8 * 12 + 16);
     expect(flexStats.remeasureVisits).toBeLessThanOrEqual(8 * 12 + 16);
     // Implicit Fill (Dot PR106 R1 P2): tanpa UIFlexItem,
@@ -1698,6 +1701,9 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'f12').style.width).toBe('290px');
     expect(el(hud, 'f12').style.height).toBe('20px');
     expect(el(hud, 'fframe').style.height).toBe('20px');
+    // P3 Dot PR106 R2: positif + ceiling, kedua fixture.
+    expect(flexStats.measureVisits).toBeGreaterThan(0);
+    expect(flexStats.remeasureVisits).toBeGreaterThan(0);
     expect(flexStats.measureVisits).toBeLessThanOrEqual(8 * 12 + 16);
     expect(flexStats.remeasureVisits).toBeLessThanOrEqual(8 * 12 + 16);
     // UIFlexAlignment (slice39, cermin Luau):
@@ -1748,6 +1754,227 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'a2').style.width).toBe('175px');
     expect(el(hud, 'a1').style.height).toBe('100px');
     expect(el(hud, 'a2').style.left).toBe('125px');
+    // UITableLayout (slice40, cermin Luau): colW 70/80,
+    // rowH 30/25, Padding 10/5; FillEmptySpaceColumns
+    // track sama rata 290 -> 145/145 (Dot PR107 R1 P2).
+    const cell = (id: string, order: number, w: number, h: number) =>
+      node(id, 'Frame', id, {
+        LayoutOrder: order, Size: udim2(0, w, 0, h),
+        Visible: true, BackgroundTransparency: 0,
+        BorderSizePixel: 0,
+      });
+    const tableSnap = (fillCols: boolean): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('tframe', 'Frame', 'TFrame', {
+          Size: udim2(0, 300, 0, 100), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('tlayout', 'UITableLayout', 'Table', {
+            FillDirection: enumV('Vertical'),
+            SortOrder: enumV('LayoutOrder'),
+            MajorAxis: enumV('RowMajor'),
+            FillEmptySpaceColumns: fillCols,
+            FillEmptySpaceRows: false,
+            Padding: udim2(0, 10, 0, 5),
+          }),
+          node('trow1', 'Frame', 'Row1', {
+            LayoutOrder: 1, Size: udim2(0, 10, 0, 10),
+            Visible: true, BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, [cell('tc11', 1, 50, 20), cell('tc12', 2, 80, 30)]),
+          node('trow2', 'Frame', 'Row2', {
+            LayoutOrder: 2, Size: udim2(0, 10, 0, 10),
+            Visible: true, BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, [cell('tc21', 1, 70, 10), cell('tc22', 2, 40, 25)]),
+        ]),
+      ])],
+      world: [],
+    });
+    hud.update(tableSnap(false), { width: 800, height: 600 });
+    expect(el(hud, 'tc11').style.width).toBe('70px');
+    expect(el(hud, 'tc11').style.height).toBe('30px');
+    expect(el(hud, 'tc12').style.left).toBe('80px');
+    expect(el(hud, 'trow2').style.top).toBe('35px');
+    expect(el(hud, 'tc21').style.height).toBe('25px');
+    hud.update(tableSnap(true), { width: 800, height: 600 });
+    expect(el(hud, 'tc11').style.width).toBe('145px');
+    expect(el(hud, 'tc12').style.width).toBe('145px');
+    expect(el(hud, 'tc12').style.left).toBe('155px');
+    // Floor MinSize sebelum origin + overflow +
+    // padding negatif signed (cermin Luau).
+    const constraint = (id: string, minX: number) =>
+      node(id, 'UISizeConstraint', id, {
+        MinSize: vec2(minX, 0), MaxSize: vec2(0, 0),
+      });
+    const floorSnap = (min2: number): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('fframe', 'Frame', 'FFrame', {
+          Size: udim2(0, 200, 0, 100), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('flayout', 'UITableLayout', 'Table', {
+            FillDirection: enumV('Vertical'),
+            SortOrder: enumV('LayoutOrder'),
+            MajorAxis: enumV('RowMajor'),
+            FillEmptySpaceColumns: true,
+            FillEmptySpaceRows: false,
+            Padding: udim2(0, 0, 0, 0),
+          }),
+          node('frow', 'Frame', 'Row', {
+            LayoutOrder: 1, Size: udim2(0, 10, 0, 10),
+            Visible: true, BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, [
+            node('fc1', 'Frame', 'C1', {
+              LayoutOrder: 1, Size: udim2(0, 50, 0, 20),
+              Visible: true, BackgroundTransparency: 0,
+              BorderSizePixel: 0,
+            }, [constraint('fcon1', 160)]),
+            node('fc2', 'Frame', 'C2', {
+              LayoutOrder: 2, Size: udim2(0, 50, 0, 20),
+              Visible: true, BackgroundTransparency: 0,
+              BorderSizePixel: 0,
+            }, min2 > 0 ? [constraint('fcon2', min2)] : []),
+          ]),
+        ]),
+      ])],
+      world: [],
+    });
+    hud.update(floorSnap(0), { width: 800, height: 600 });
+    expect(el(hud, 'fc1').style.width).toBe('160px');
+    expect(el(hud, 'fc2').style.width).toBe('40px');
+    expect(el(hud, 'fc2').style.left).toBe('160px');
+    hud.update(floorSnap(80), { width: 800, height: 600 });
+    expect(el(hud, 'fc1').style.width).toBe('160px');
+    expect(el(hud, 'fc2').style.width).toBe('80px');
+    expect(el(hud, 'fc2').style.left).toBe('160px');
+    const negSnap: GuiSnapshot = ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('nframe', 'Frame', 'NFrame', {
+          Size: udim2(0, 300, 0, 100), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('nlayout', 'UITableLayout', 'Table', {
+            FillDirection: enumV('Vertical'),
+            SortOrder: enumV('LayoutOrder'),
+            MajorAxis: enumV('RowMajor'),
+            FillEmptySpaceColumns: false,
+            FillEmptySpaceRows: false,
+            Padding: udim2(0, -10, 0, -5),
+          }),
+          node('nrow1', 'Frame', 'Row1', {
+            LayoutOrder: 1, Size: udim2(0, 10, 0, 10),
+            Visible: true, BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, [cell('nc1', 1, 50, 20), cell('nc2', 2, 50, 20)]),
+          node('nrow2', 'Frame', 'Row2', {
+            LayoutOrder: 2, Size: udim2(0, 10, 0, 10),
+            Visible: true, BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, [cell('nc3', 1, 50, 20)]),
+        ]),
+      ])],
+      world: [],
+    });
+    hud.update(negSnap, { width: 800, height: 600 });
+    expect(el(hud, 'nc2').style.left).toBe('40px');
+    expect(el(hud, 'nrow2').style.top).toBe('15px');
+    // Dot PR107 R2 P2: padding negatif + track tidak
+    // sama = measure extent aktual (bounding), bukan
+    // sum+gap. Kolom 100/20 gap -30: x 0/70, edge
+    // 100/90 -> lebar 100 (lama 90). Baris 80/10
+    // gap -50: y 0/30, edge 80/40 -> tinggi 80
+    // (lama 40). Parent AutomaticSize mengikuti.
+    const negExtentSnap = (reverse: boolean): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('uframe', 'Frame', 'UFrame', {
+          Size: udim2(0, 300, 0, 100), Visible: true,
+          AutomaticSize: enumV('XY'),
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('ulayout', 'UITableLayout', 'Table', {
+            FillDirection: enumV('Vertical'),
+            SortOrder: enumV('LayoutOrder'),
+            MajorAxis: enumV('RowMajor'),
+            FillEmptySpaceColumns: false,
+            FillEmptySpaceRows: false,
+            Padding: reverse
+              ? udim2(0, -50, 0, -50) : udim2(0, -30, 0, -50),
+          }),
+          node('urow1', 'Frame', 'Row1', {
+            LayoutOrder: 1, Size: udim2(0, 10, 0, 10),
+            Visible: true, BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, reverse
+            ? [cell('uc1', 1, 20, 10), cell('uc2', 2, 100, 10)]
+            : [cell('uc1', 1, 100, 80), cell('uc2', 2, 20, 10)]),
+          node('urow2', 'Frame', 'Row2', {
+            LayoutOrder: 2, Size: udim2(0, 10, 0, 10),
+            Visible: true, BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, reverse
+            ? [cell('uc3', 1, 10, 80), cell('uc4', 2, 10, 10)]
+            : [cell('uc3', 1, 10, 10), cell('uc4', 2, 10, 10)]),
+        ]),
+      ])],
+      world: [],
+    });
+    hud.update(negExtentSnap(false), { width: 800, height: 600 });
+    expect(el(hud, 'uframe').style.width).toBe('100px');
+    expect(el(hud, 'uframe').style.height).toBe('80px');
+    expect(el(hud, 'uc2').style.left).toBe('70px');
+    expect(el(hud, 'urow2').style.top).toBe('30px');
+    // Terbalik: kolom 20/100 gap -50 -> start mentah
+    // 0/-30, baris 10/80 gap -50 -> 0/-40. Bounding
+    // tetap 100x80 dan posisi dinormalisasi offset
+    // +30/+40 agar extent mulai di origin parent.
+    hud.update(negExtentSnap(true), { width: 800, height: 600 });
+    expect(el(hud, 'uframe').style.width).toBe('100px');
+    expect(el(hud, 'uframe').style.height).toBe('80px');
+    expect(el(hud, 'uc1').style.left).toBe('30px');
+    expect(el(hud, 'uc2').style.left).toBe('0px');
+    expect(el(hud, 'urow1').style.top).toBe('40px');
+    expect(el(hud, 'urow2').style.top).toBe('0px');
+    // ColumnMajor cermin Luau: kolom 20/100, baris
+    // 10/80, gap -50/-50 -> bounding 100x80, kolom
+    // x 30/0, sel baris y 40/0.
+    const negColSnap: GuiSnapshot = ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('uframe', 'Frame', 'UFrame', {
+          Size: udim2(0, 300, 0, 100), Visible: true,
+          AutomaticSize: enumV('XY'),
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('ulayout', 'UITableLayout', 'Table', {
+            FillDirection: enumV('Vertical'),
+            SortOrder: enumV('LayoutOrder'),
+            MajorAxis: enumV('ColumnMajor'),
+            FillEmptySpaceColumns: false,
+            FillEmptySpaceRows: false,
+            Padding: udim2(0, -50, 0, -50),
+          }),
+          node('urow1', 'Frame', 'Col1', {
+            LayoutOrder: 1, Size: udim2(0, 10, 0, 10),
+            Visible: true, BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, [cell('uc1', 1, 20, 10), cell('uc2', 2, 10, 80)]),
+          node('urow2', 'Frame', 'Col2', {
+            LayoutOrder: 2, Size: udim2(0, 10, 0, 10),
+            Visible: true, BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, [cell('uc3', 1, 100, 10), cell('uc4', 2, 10, 10)]),
+        ]),
+      ])],
+      world: [],
+    });
+    hud.update(negColSnap, { width: 800, height: 600 });
+    expect(el(hud, 'uframe').style.width).toBe('100px');
+    expect(el(hud, 'uframe').style.height).toBe('80px');
+    expect(el(hud, 'urow1').style.left).toBe('30px');
+    expect(el(hud, 'urow2').style.left).toBe('0px');
+    expect(el(hud, 'uc1').style.top).toBe('40px');
+    expect(el(hud, 'uc2').style.top).toBe('0px');
   });
 
   it('CanvasGroup GroupColor3 tint feColorMatrix + putih/prune bersih (slice25)', () => {

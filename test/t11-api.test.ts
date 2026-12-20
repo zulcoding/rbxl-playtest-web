@@ -1170,6 +1170,158 @@ describe('T11 stub kosmetik + class baru', () => {
       record("fillalign", f1.AbsoluteSize.X, f2.AbsoluteSize.X,
         f1.AbsoluteSize.Y, f2.AbsolutePosition.X,
         list15.AbsoluteContentSize.X)
+      -- UITableLayout (slice40): sibling baris, anak sel;
+      -- colW maks sekolom (70/80), rowH maks sebaris
+      -- (30/25), Padding 10/5 -> total 160x60.
+      record("tablemajor", Enum.TableMajorAxis.RowMajor.Value,
+        Enum.TableMajorAxis.ColumnMajor.Value)
+      local tframe = listFrame(300, 100,
+        Enum.FillDirection.Vertical)
+      local tlayout = Instance.new("UITableLayout", tframe)
+      tlayout.SortOrder = Enum.SortOrder.LayoutOrder
+      tlayout.Padding = UDim2.new(0, 10, 0, 5)
+      local trow1 = item(tframe, 1, 10, 10, nil)
+      local tc11 = item(trow1, 1, 50, 20, nil)
+      local tc12 = item(trow1, 2, 80, 30, nil)
+      local trow2 = item(tframe, 2, 10, 10, nil)
+      local tc21 = item(trow2, 1, 70, 10, nil)
+      local tc22 = item(trow2, 2, 40, 25, nil)
+      local tNotify = 0
+      tc12:GetPropertyChangedSignal("AbsolutePosition")
+        :Connect(function() tNotify += 1 end)
+      record("table", tc11.AbsoluteSize.X, tc11.AbsoluteSize.Y,
+        tc12.AbsolutePosition.X, trow2.AbsolutePosition.Y,
+        tc21.AbsoluteSize.Y, tlayout.AbsoluteContentSize.X,
+        tlayout.AbsoluteContentSize.Y)
+      -- FillEmptySpaceColumns: track sama rata mengisi
+      -- 290 (300 - gap 10) walau authored 70/80 -> 145/145
+      -- (Dot PR107 R1 P2 equal tracks).
+      tlayout.FillEmptySpaceColumns = true
+      record("tablefill", math.floor(tc11.AbsoluteSize.X),
+        math.floor(tc12.AbsoluteSize.X), tNotify)
+      -- ColumnMajor: sibling kolom, sel vertikal;
+      -- colW 60/30 (sel 60 terlebar), rowH 40/20,
+      -- total 90x60.
+      local cframe = listFrame(300, 100,
+        Enum.FillDirection.Vertical)
+      local clayout = Instance.new("UITableLayout", cframe)
+      clayout.SortOrder = Enum.SortOrder.LayoutOrder
+      clayout.MajorAxis = Enum.TableMajorAxis.ColumnMajor
+      local ccol1 = item(cframe, 1, 10, 10, nil)
+      local cc11 = item(ccol1, 1, 50, 20, nil)
+      local cc12 = item(ccol1, 2, 60, 10, nil)
+      local ccol2 = item(cframe, 2, 10, 10, nil)
+      local cc21 = item(ccol2, 1, 30, 40, nil)
+      local cc22 = item(ccol2, 2, 20, 20, nil)
+      record("tablecol", ccol2.AbsolutePosition.X,
+        cc12.AbsolutePosition.Y, cc12.AbsoluteSize.X,
+        cc12.AbsoluteSize.Y, clayout.AbsoluteContentSize.X,
+        clayout.AbsoluteContentSize.Y)
+      -- Fill + floor MinSize sebelum origin: frame 200,
+      -- jatah sama 100, kolom1 floor 160 dikunci,
+      -- kolom2 sisa 40, origin kolom2 x=160.
+      local fframe = listFrame(200, 100,
+        Enum.FillDirection.Vertical)
+      local flayout = Instance.new("UITableLayout", fframe)
+      flayout.SortOrder = Enum.SortOrder.LayoutOrder
+      flayout.FillEmptySpaceColumns = true
+      local frow = item(fframe, 1, 10, 10, nil)
+      local fc1 = item(frow, 1, 50, 20, nil)
+      local fcon = Instance.new("UISizeConstraint", fc1)
+      fcon.MinSize = Vector2.new(160, 0)
+      local fc2 = item(frow, 2, 50, 20, nil)
+      record("tablefloor", fc1.AbsoluteSize.X,
+        fc2.AbsoluteSize.X, fc2.AbsolutePosition.X,
+        flayout.AbsoluteContentSize.X)
+      -- Overflow: floor 160+80 > 200, track tetap floor,
+      -- origin kolom2 sesudah 160, content 240.
+      local fcon2 = Instance.new("UISizeConstraint", fc2)
+      fcon2.MinSize = Vector2.new(80, 0)
+      record("tableoverflow", fc1.AbsoluteSize.X,
+        fc2.AbsoluteSize.X, fc2.AbsolutePosition.X,
+        flayout.AbsoluteContentSize.X)
+      -- Padding negatif signed dipertahankan (P3):
+      -- sel 50/50 gap -10 -> x kedua 40; baris h20
+      -- gapY -5 -> baris2 y=15.
+      local nframe = listFrame(300, 100,
+        Enum.FillDirection.Vertical)
+      local nlayout = Instance.new("UITableLayout", nframe)
+      nlayout.SortOrder = Enum.SortOrder.LayoutOrder
+      nlayout.Padding = UDim2.new(0, -10, 0, -5)
+      local nrow1 = item(nframe, 1, 10, 10, nil)
+      local nc1 = item(nrow1, 1, 50, 20, nil)
+      local nc2 = item(nrow1, 2, 50, 20, nil)
+      local nrow2 = item(nframe, 2, 10, 10, nil)
+      local nc3 = item(nrow2, 1, 50, 20, nil)
+      record("tablenegpad", nc2.AbsolutePosition.X,
+        nrow2.AbsolutePosition.Y,
+        nlayout.AbsoluteContentSize.X,
+        nlayout.AbsoluteContentSize.Y)
+      -- Dot PR107 R2 P2: padding negatif + track tidak
+      -- sama = AbsoluteContentSize/parent extent
+      -- aktual (bounding), bukan sum+gap. Kolom
+      -- 100/20 gap -30 -> x 0/70 edge 100/90 lebar
+      -- 100 (lama 90); baris 80/10 gap -50 -> y 0/30
+      -- edge 80/40 tinggi 80 (lama 40).
+      local uframe = listFrame(300, 100,
+        Enum.FillDirection.Vertical)
+      uframe.AutomaticSize = Enum.AutomaticSize.XY
+      local ulayout = Instance.new("UITableLayout", uframe)
+      ulayout.SortOrder = Enum.SortOrder.LayoutOrder
+      ulayout.Padding = UDim2.new(0, -30, 0, -50)
+      local urow1 = item(uframe, 1, 10, 10, nil)
+      local uc1 = item(urow1, 1, 100, 80, nil)
+      local uc2 = item(urow1, 2, 20, 10, nil)
+      local urow2 = item(uframe, 2, 10, 10, nil)
+      local uc3 = item(urow2, 1, 10, 10, nil)
+      local uc4 = item(urow2, 2, 10, 10, nil)
+      record("tablenegunequal", uc2.AbsolutePosition.X,
+        urow2.AbsolutePosition.Y,
+        ulayout.AbsoluteContentSize.X,
+        ulayout.AbsoluteContentSize.Y,
+        uframe.AbsoluteSize.X, uframe.AbsoluteSize.Y)
+      -- Terbalik: kolom 20/100 gap -50 start mentah
+      -- 0/-30, baris 10/80 gap -50 start 0/-40;
+      -- bounding 100x80, posisi dinormalisasi
+      -- offset +30/+40 mulai di origin parent.
+      local vframe = listFrame(300, 100,
+        Enum.FillDirection.Vertical)
+      vframe.AutomaticSize = Enum.AutomaticSize.XY
+      local vlayout = Instance.new("UITableLayout", vframe)
+      vlayout.SortOrder = Enum.SortOrder.LayoutOrder
+      vlayout.Padding = UDim2.new(0, -50, 0, -50)
+      local vrow1 = item(vframe, 1, 10, 10, nil)
+      local vc1 = item(vrow1, 1, 20, 10, nil)
+      local vc2 = item(vrow1, 2, 100, 10, nil)
+      local vrow2 = item(vframe, 2, 10, 10, nil)
+      local vc3 = item(vrow2, 1, 10, 80, nil)
+      local vc4 = item(vrow2, 2, 10, 10, nil)
+      record("tablenegreverse", vc1.AbsolutePosition.X,
+        vc2.AbsolutePosition.X, vrow1.AbsolutePosition.Y,
+        vrow2.AbsolutePosition.Y,
+        vlayout.AbsoluteContentSize.X,
+        vlayout.AbsoluteContentSize.Y,
+        vframe.AbsoluteSize.X, vframe.AbsoluteSize.Y)
+      -- ColumnMajor cermin: kolom 20/100, baris
+      -- 10/80, gap -50/-50 -> bounding sama 100x80,
+      -- kolom x 30/0, sel baris y 40/0.
+      local wframe = listFrame(300, 100,
+        Enum.FillDirection.Vertical)
+      local wlayout = Instance.new("UITableLayout", wframe)
+      wlayout.SortOrder = Enum.SortOrder.LayoutOrder
+      wlayout.MajorAxis = Enum.TableMajorAxis.ColumnMajor
+      wlayout.Padding = UDim2.new(0, -50, 0, -50)
+      local wcol1 = item(wframe, 1, 10, 10, nil)
+      local wc1 = item(wcol1, 1, 20, 10, nil)
+      local wc2 = item(wcol1, 2, 10, 80, nil)
+      local wcol2 = item(wframe, 2, 10, 10, nil)
+      local wc3 = item(wcol2, 1, 100, 10, nil)
+      local wc4 = item(wcol2, 2, 10, 10, nil)
+      record("tablenegcolmajor", wcol1.AbsolutePosition.X,
+        wcol2.AbsolutePosition.X, wc1.AbsolutePosition.Y,
+        wc2.AbsolutePosition.Y,
+        wlayout.AbsoluteContentSize.X,
+        wlayout.AbsoluteContentSize.Y)
       `,
       'uiflexitem',
     );
@@ -1197,6 +1349,16 @@ describe('T11 stub kosmetik + class baru', () => {
       ['spacearound', 25, 125, 225, 1],
       ['spaceevenly', 37.5, 125, 212.5],
       ['fillalign', 125, 175, 100, 125, 300],
+      ['tablemajor', 0, 1],
+      ['table', 70, 30, 80, 35, 25, 160, 60],
+      ['tablefill', 145, 145, 1],
+      ['tablecol', 60, 40, 60, 20, 90, 60],
+      ['tablefloor', 160, 40, 160, 200],
+      ['tableoverflow', 160, 80, 160, 240],
+      ['tablenegpad', 40, 15, 90, 35],
+      ['tablenegunequal', 70, 30, 100, 80, 100, 80],
+      ['tablenegreverse', 30, 0, 40, 0, 100, 80, 100, 80],
+      ['tablenegcolmajor', 30, 0, 40, 0, 100, 80],
     ]);
     // Bound traversal (P3 + Dot PR106 R1): counter
     // privat harness via dispatch, reset per run.
@@ -1253,6 +1415,9 @@ describe('T11 stub kosmetik + class baru', () => {
       const stats = await ctx.flexStats();
       expect(stats.measure).toBeGreaterThan(0);
       expect(stats.measure).toBeLessThanOrEqual(2 * 24 * 24 + 128);
+      // P3 Dot PR106 R2: remeasure positif juga dipin
+      // (bukan hanya ceiling) di kedua fixture.
+      expect(stats.remeasure).toBeGreaterThan(0);
       expect(stats.remeasure).toBeLessThanOrEqual(2 * 24 * 24 + 128);
     }
     expect(records.slice(-2)).toEqual([

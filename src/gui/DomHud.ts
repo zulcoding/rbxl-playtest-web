@@ -72,6 +72,7 @@ type UDim2 = [number, number, number, number];
 
 const MODIFIERS = new Set([
   'UICorner', 'UIStroke', 'UIPadding', 'UIListLayout', 'UIGridLayout',
+  'UITableLayout',
   // T11: modifier visual, bukan kotak layout sendiri.
   'UIGradient', 'UIScale',
   // V9: constraint layout/teks.
@@ -364,6 +365,156 @@ export function clampOnly(
   if (max[0] > 0) w = Math.min(w, max[0]);
   if (max[1] > 0) h = Math.min(h, max[1]);
   return [Math.max(w, min[0]), Math.max(h, min[1])];
+}
+
+/** Urutan flow SortOrder Name/LayoutOrder, tie-break
+ *  nama lalu id (cermin guiLayout.sortedObjects). */
+export function sortFlow(objects: GuiNode[], flow: GuiNode): GuiNode[] {
+  return [...objects].sort((a, b) => {
+    const byName = enumName(flow.props.SortOrder, 'Name') === 'Name';
+    if (!byName) {
+      const byOrder =
+        num(a.props.LayoutOrder, 0) - num(b.props.LayoutOrder, 0);
+      if (byOrder !== 0) return byOrder;
+    }
+    const aa = [...a.name]; const bb = [...b.name];
+    for (let i = 0; i < Math.min(aa.length, bb.length); i++) {
+      const d = aa[i]!.codePointAt(0)! - bb[i]!.codePointAt(0)!;
+      if (d !== 0) return d;
+    }
+    if (aa.length !== bb.length) return aa.length - bb.length;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+}
+
+export interface TableLayoutResult {
+  columnMajor: boolean;
+  groups: GuiNode[];
+  cells: GuiNode[][];
+  colW: number[];
+  rowH: number[];
+  gapX: number;
+  gapY: number;
+  totalW: number;
+  totalH: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+/** UITableLayout (slice40, cermin Luau tableLayout):
+ *  sibling = baris/kolom, anak sibling = sel; lebar
+ *  kolom/tinggi baris = maks sel, FillEmptySpace
+ *  membagi ruang dalam sama rata antar track dengan
+ *  floor MinSize sel per track diselesaikan sebelum
+ *  origin (Dot PR107 R1 P2); Padding signed. */
+export function tableLayout(
+  container: GuiNode, table: GuiNode,
+  innerW: number, innerH: number,
+): TableLayoutResult {
+  const columnMajor =
+    enumName(table.props.MajorAxis, 'RowMajor') === 'ColumnMajor' ||
+    enumName(table.props.FillDirection, 'Vertical') === 'Horizontal';
+  const groups = sortFlow(container.children.filter(
+    (c) => GUI_OBJECTS.has(c.className) &&
+      bool(c.props.Visible, true)), table);
+  const pad = udim2(table.props.Padding, [0, 0, 0, 0]);
+  // Padding signed (Dot PR107 R1 P3): negatif
+  // dipertahankan, sel boleh overlap.
+  const gapX = pad[0] * innerW + pad[1];
+  const gapY = pad[2] * innerH + pad[3];
+  const colW: number[] = [];
+  const rowH: number[] = [];
+  const colFloor: number[] = [];
+  const rowFloor: number[] = [];
+  let colCount = columnMajor ? groups.length : 0;
+  let rowCount = columnMajor ? 0 : groups.length;
+  const cells = groups.map((group, g) => {
+    const groupCells = sortFlow(group.children.filter(
+      (c) => GUI_OBJECTS.has(c.className) &&
+        bool(c.props.Visible, true)), table);
+    groupCells.forEach((cell, i) => {
+      const size = udim2(cell.props.Size, [0, 100, 0, 100]);
+      const [w, h] = clampOnly(cell,
+        Math.max(0, size[0] * innerW + size[1]),
+        Math.max(0, size[2] * innerH + size[3]));
+      const col = columnMajor ? g : i;
+      const row = columnMajor ? i : g;
+      colCount = Math.max(colCount, col + 1);
+      rowCount = Math.max(rowCount, row + 1);
+      colW[col] = Math.max(colW[col] ?? 0, w);
+      rowH[row] = Math.max(rowH[row] ?? 0, h);
+      const constraint = cell.children.find(
+        (c) => c.className === 'UISizeConstraint');
+      const min = constraint
+        ? vec2(constraint.props.MinSize) : [0, 0];
+      colFloor[col] = Math.max(colFloor[col] ?? 0, min[0]!, 0);
+      rowFloor[row] = Math.max(rowFloor[row] ?? 0, min[1]!, 0);
+    });
+    return groupCells;
+  });
+  // Equal tracks: bagi sama rata; track yang floor
+  // MinSize-nya di atas jatah dikunci di floor dan
+  // sisa dibagi ulang ke track bebas. Floor total
+  // melebihi ruang = overflow (origin tetap sesudah
+  // track ter-resolve, bukan jatah sama rata).
+  const fill = (
+    sizes: number[], floors: number[],
+    inner: number, gap: number, enabled: boolean,
+  ): void => {
+    if (!enabled || sizes.length === 0) return;
+    let remaining = Math.max(0,
+      inner - gap * Math.max(0, sizes.length - 1));
+    let active = sizes.map((_, i) => i);
+    while (active.length > 0) {
+      const share = remaining / active.length;
+      const locked = active.filter(
+        (i) => (floors[i] ?? 0) > share);
+      if (locked.length === 0) {
+        active.forEach((i) => { sizes[i] = share; });
+        break;
+      }
+      locked.forEach((i) => {
+        sizes[i] = floors[i] ?? 0;
+        remaining -= sizes[i]!;
+      });
+      const lockedSet = new Set(locked);
+      active = active.filter((i) => !lockedSet.has(i));
+      if (remaining < 0) remaining = 0;
+    }
+  };
+  // Track kosong (grup/sel tidak sama banyak) tetap
+  // track 0 agar gap/extent tidak hilang di lubang.
+  for (let i = 0; i < colCount; i++) colW[i] ??= 0;
+  for (let i = 0; i < rowCount; i++) rowH[i] ??= 0;
+  fill(colW, colFloor, innerW, gapX,
+    bool(table.props.FillEmptySpaceColumns, false));
+  fill(rowH, rowFloor, innerH, gapY,
+    bool(table.props.FillEmptySpaceRows, false));
+  // Extent aktual (Dot PR107 R2 P2): padding negatif
+  // membuat track overlap; sum+gap meremehkan ukuran
+  // bila track tidak sama (100/20 gap -30: sum 90,
+  // edge terjauh 100). Total = bounding maxEdge -
+  // minStart; offset -minStart menormalisasi posisi
+  // agar extent mulai di origin (start mentah bisa
+  // negatif: 20/100 gap -50 -> 0/-30, offset +30).
+  const extent = (sizes: number[], gap: number) => {
+    let pos = 0;
+    let min = 0;
+    let max = 0;
+    for (const v of sizes) {
+      min = Math.min(min, pos);
+      max = Math.max(max, pos + v);
+      pos += v + gap;
+    }
+    return { total: max - min, offset: -min };
+  };
+  const extX = extent(colW, gapX);
+  const extY = extent(rowH, gapY);
+  return {
+    columnMajor, groups, cells, colW, rowH,
+    gapX, gapY, totalW: extX.total, totalH: extY.total,
+    offsetX: extX.offset, offsetY: extY.offset,
+  };
 }
 
 export function applyFlex(
@@ -2306,7 +2457,8 @@ export class DomHud {
     } : { left: 0, right: 0, top: 0, bottom: 0 };
     const hasFlow = node.children.some(
       (c) => c.className === 'UIListLayout' ||
-        c.className === 'UIGridLayout');
+        c.className === 'UIGridLayout' ||
+        c.className === 'UITableLayout');
     // Flow mengabaikan Visible=false; anak non-GuiObject bukan
     // kotak (cermin guiLayout Luau, ADR-0054).
     const objects = node.children.filter(
@@ -2333,6 +2485,8 @@ export class DomHud {
     }
     const list = node.children.find((c) => c.className === 'UIListLayout');
     const grid = node.children.find((c) => c.className === 'UIGridLayout');
+    const table = node.children.find(
+      (c) => c.className === 'UITableLayout');
     // Ukur terhadap ruang dalam (sesudah padding) + urutan
     // flow terurut, sama seperti penempatan layoutChildren:
     // extent tidak boleh beda dari kotak yang ditempatkan.
@@ -2353,7 +2507,7 @@ export class DomHud {
     }
     const innerW = Math.max(0, basisW - pad.left - pad.right);
     const innerH = Math.max(0, basisH - pad.top - pad.bottom);
-    const flow = list ?? grid;
+    const flow = list ?? grid ?? table;
     const ordered = flow
       ? [...objects].sort((a, b) => {
           const byName = enumName(flow.props.SortOrder, 'Name') === 'Name';
@@ -2400,6 +2554,13 @@ export class DomHud {
         top: pos[2] * innerH + pos[3],
       };
     });
+    if (table) {
+      const t = tableLayout(node, table, innerW, innerH);
+      return {
+        width: t.totalW + pad.left + pad.right,
+        height: t.totalH + pad.top + pad.bottom,
+      };
+    }
     if (list) {
       const horizontal =
         enumName(list.props.FillDirection, 'Vertical') === 'Horizontal';
@@ -2598,6 +2759,9 @@ export class DomHud {
     parentWidth: number,
     parentHeight: number,
     seen: Set<string>,
+    // Kotak sel UITableLayout dari container grandparent,
+    // diteruskan saat rekursi ke baris/kolom (slice40).
+    cellBoxes?: Map<string, ReturnType<typeof resolveGuiBox>>,
   ): void {
     const modifiers = parent.children.filter((c) => MODIFIERS.has(c.className));
     for (const modifier of modifiers) this.ensure(modifier, seen).remove();
@@ -2638,7 +2802,8 @@ export class DomHud {
       (c) => GUI_OBJECTS.has(c.className));
     const list = modifiers.find((c) => c.className === 'UIListLayout');
     const grid = modifiers.find((c) => c.className === 'UIGridLayout');
-    const flow = list ?? grid;
+    const table = modifiers.find((c) => c.className === 'UITableLayout');
+    const flow = list ?? grid ?? table;
     // Default Roblox SortOrder=Name (V9); flow mengabaikan
     // Visible=false, tie-break nama lalu id = cermin Luau.
     const flowObjects = flow
@@ -2665,8 +2830,62 @@ export class DomHud {
         })
       : objects;
 
-    const boxes = new Map<string, ReturnType<typeof resolveGuiBox>>();
-    if (list) {
+    const boxes = new Map<string, ReturnType<typeof resolveGuiBox>>(
+      cellBoxes ?? []);
+    const childCellBoxes = new Map<
+      string, Map<string, ReturnType<typeof resolveGuiBox>>>();
+    if (table) {
+      const t = tableLayout(parent, table, contentW, contentH);
+      const hAlign = enumName(table.props.HorizontalAlignment, 'Left');
+      const vAlign = enumName(table.props.VerticalAlignment, 'Top');
+      const originX = pad.left + (hAlign === 'Center'
+        ? Math.max(0, (contentW - t.totalW) / 2)
+        : hAlign === 'Right'
+          ? Math.max(0, contentW - t.totalW) : 0);
+      const originY = pad.top + (vAlign === 'Center'
+        ? Math.max(0, (contentH - t.totalH) / 2)
+        : vAlign === 'Bottom'
+          ? Math.max(0, contentH - t.totalH) : 0);
+      t.groups.forEach((group, g) => {
+        if (t.columnMajor) {
+          let x = originX + t.offsetX;
+          for (let c = 0; c < g; c++) x += (t.colW[c] ?? 0) + t.gapX;
+          boxes.set(group.id, {
+            left: x, top: originY,
+            width: t.colW[g] ?? 0, height: t.totalH,
+          });
+        } else {
+          let y = originY + t.offsetY;
+          for (let r = 0; r < g; r++) y += (t.rowH[r] ?? 0) + t.gapY;
+          boxes.set(group.id, {
+            left: originX, top: y,
+            width: t.totalW, height: t.rowH[g] ?? 0,
+          });
+        }
+        const perGroup = new Map<
+          string, ReturnType<typeof resolveGuiBox>>();
+        t.cells[g]!.forEach((cell, i) => {
+          const col = t.columnMajor ? g : i;
+          const row = t.columnMajor ? i : g;
+          const [w, h] = clampOnly(
+            cell, t.colW[col] ?? 0, t.rowH[row] ?? 0);
+          if (t.columnMajor) {
+            let y = t.offsetY;
+            for (let r = 0; r < row; r++) {
+              y += (t.rowH[r] ?? 0) + t.gapY;
+            }
+            perGroup.set(cell.id, { left: 0, top: y, width: w, height: h });
+          } else {
+            let x = t.offsetX;
+            for (let c = 0; c < col; c++) {
+              x += (t.colW[c] ?? 0) + t.gapX;
+            }
+            perGroup.set(cell.id, { left: x, top: 0, width: w, height: h });
+          }
+        });
+        childCellBoxes.set(group.id, perGroup);
+      });
+    } else     if (list) {
       const horizontal = enumName(list.props.FillDirection, 'Vertical') === 'Horizontal';
       const wraps = bool(list.props.Wraps, false);
       const gap = this.udimPx(list.props.Padding, horizontal ? contentW : contentH);
@@ -2887,7 +3106,8 @@ export class DomHud {
         childExtentH = Math.max(childExtentH, box.top + box.height);
       }
       this.styleObject(child, el, box);
-      this.layoutChildren(child, el, box.width, box.height, seen);
+      this.layoutChildren(child, el, box.width, box.height, seen,
+        childCellBoxes.get(child.id));
     });
     if (parent.className === 'ScrollingFrame') {
       // Materialisasi extent SEBELUM scroll/retry (Dot PR84):

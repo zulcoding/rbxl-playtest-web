@@ -7,6 +7,33 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- UITableLayout (slice40) + P3 Dot PR106 R2: class +
+  `Enum.TableMajorAxis` (RowMajor/ColumnMajor),
+  FillEmptySpaceColumns/Rows, Padding UDim2 di Luau
+  (`guiLayout.tableLayout`) dan cermin DomHud. Sibling
+  container = baris (atau kolom bila ColumnMajor /
+  FillDirection Horizontal), anaknya sel; lebar kolom =
+  sel terlebar sekolom, tinggi baris = sel tertinggi
+  sebaris, sel mengisi kotaknya (UISizeConstraint
+  MinSize menaikkan kolom/baris, MaxSize membatasi sel
+  di kiri-atas). FillEmptySpace membagi ruang dalam
+  sama rata antar track (Dot PR107 R1 P2: floor
+  MinSize sel per track dikunci sebelum origin, sisa
+  dibagi ulang, floor total melebihi ruang =
+  overflow); Padding signed, negatif dipertahankan
+  (P3); measure/AbsoluteContentSize padding negatif
+  memakai extent aktual bounding track overlap tidak
+  sama + offset normalisasi posisi (Dot PR107 R2 P2).
+  AbsoluteContentSize + notifikasi Absolute subtree
+  tepat sekali saat properti layout berubah /
+  attach/detach/Destroy. P3: fixture deepGrow24/
+  deepFill24 Luau dan depth-12 DomHud kini memin
+  remeasure > 0 (bukan hanya ceiling), reset dan
+  ceiling lama dipertahankan. Batasan: model
+  FillDirection vs MajorAxis yang konflik memakai OR
+  (salah satu memicu kolom); SortOrder sel mengikuti
+  SortOrder tabel.
+
 - UIFlexItem (slice37): class + `Enum.UIFlexMode`
   (None/Fill/Grow/Shrink/Custom), GrowRatio/ShrinkRatio,
   ItemLineAlignment per-item. Distribusi ruang sumbu utama
