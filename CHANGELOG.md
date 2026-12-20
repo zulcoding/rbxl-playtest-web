@@ -7,6 +7,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- CanvasGroup GroupColor3 tint (slice25):
+  `GroupColor3` kini mengalikan kanal RGB seluruh
+  grup (sebelumnya tersimpan tanpa pengaruh) lewat
+  SVG feColorMatrix diagonal sRGB, alpha utuh;
+  putih/missing tanpa filter, def dibuang saat
+  putih/prune/dispose. Bukti: tes gui-hud tint
+  nested/clamp/putih/prune.
+
 - Raycast RespectCanCollide (slice24):
   `RaycastParams.RespectCanCollide=true` kini beralih
   sebagai pengganti CanQuery (sebelumnya disimpan

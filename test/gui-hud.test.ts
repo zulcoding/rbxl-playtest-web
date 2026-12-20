@@ -1242,6 +1242,82 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(label.textContent).toBe('Desa Hijau Asri');
   });
 
+  it('CanvasGroup GroupColor3 tint feColorMatrix + putih/prune bersih (slice25)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const snap = (
+      tint: GuiNode['props'][string], withGroup = true,
+    ): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true },
+        withGroup ? [
+          node('group', 'CanvasGroup', 'Group', {
+            Size: udim2(0, 150, 0, 52), Visible: true,
+            BackgroundTransparency: 1, GroupTransparency: 0.25,
+            GroupColor3: tint, BorderSizePixel: 0,
+          }, [
+            node('inner', 'CanvasGroup', 'Inner', {
+              Size: udim2(0, 80, 0, 40), Visible: true,
+              BackgroundTransparency: 1,
+              GroupColor3: color(0, 1, 1), BorderSizePixel: 0,
+            }, [
+              node('label', 'TextLabel', 'Label', {
+                Text: 'Tint', Size: udim2(1, 0, 1, 0), Visible: true,
+                BackgroundTransparency: 1, TextColor3: color(1, 1, 1),
+              }),
+            ]),
+          ]),
+        ] : [])],
+      world: [],
+    });
+    const svgDefs = () => (hud.root as unknown as FakeElement)
+      .children.filter((c) => c.tagName === 'svg');
+    const matrices = () => svgDefs().flatMap((svg) => svg.children
+      .flatMap((f) => f.children.map((m) => ({
+        filter: f as unknown as Record<string, string>,
+        matrix: m as unknown as Record<string, string>,
+      }))));
+    hud.update(snap(color(1, 0.5, 0)), { width: 800, height: 600 });
+    const group = el(hud, 'group');
+    const inner = el(hud, 'inner');
+    expect(group.style.opacity).toBe('0.75');
+    expect(group.style.filter).toMatch(/^url\(#rbxl-group-tint-\d+-1-group\)$/);
+    expect(inner.style.filter).toMatch(/^url\(#rbxl-group-tint-\d+-2-inner\)$/);
+    expect(group.style.filter).not.toBe(inner.style.filter);
+    const defs = matrices();
+    expect(defs).toHaveLength(2);
+    expect(defs[0]?.filter['color-interpolation-filters']).toBe('sRGB');
+    expect(defs[0]?.filter.width).toBe('300%');
+    // Diagonal RGB multiply, alpha identitas.
+    expect(defs[0]?.matrix.values).toBe(
+      '1 0 0 0 0 0 0.5 0 0 0 0 0 0 0 0 0 0 0 1 0');
+    expect(defs[1]?.matrix.values).toBe(
+      '0 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0');
+    // Kanal di luar 0..1 ter-clamp, def yang sama dipakai ulang.
+    hud.update(snap(color(2, -1, 0.25)), { width: 800, height: 600 });
+    expect(matrices()).toHaveLength(2);
+    expect(matrices()[0]?.matrix.values).toBe(
+      '1 0 0 0 0 0 0 0 0 0 0 0 0.25 0 0 0 0 0 1 0');
+    // Putih = tanpa filter + def luar dibuang, inner tetap.
+    hud.update(snap(color(1, 1, 1)), { width: 800, height: 600 });
+    expect(el(hud, 'group').style.filter).toBe('');
+    expect(matrices()).toHaveLength(1);
+    // Prune grup: def inner ikut dibuang, tidak orphan.
+    hud.update(snap(color(1, 0, 0), false), { width: 800, height: 600 });
+    expect(matrices()).toHaveLength(0);
+    // Missing GroupColor3 = putih default, tanpa filter.
+    hud.update({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('plain', 'CanvasGroup', 'Plain', {
+          Size: udim2(0, 50, 0, 50), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }),
+      ])],
+      world: [],
+    }, { width: 800, height: 600 });
+    expect(el(hud, 'plain').style.filter).toBe('');
+    expect(matrices()).toHaveLength(0);
+  });
+
   it('UIGradient Enabled=false dan tanpa gradient: backgroundImage bersih', () => {
     const container = installFakeDom();
     const hud = makeHud(container);

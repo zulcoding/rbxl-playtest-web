@@ -587,8 +587,21 @@ export function viewportPolygons(
 }
 
 export class DomHud {
+  /** Urutan instance untuk id filter SVG unik antar-DomHud
+   * (url(#id) resolusi dokumen-global, bukan per-root). */
+  private static nextHudSeq = 0;
+  private readonly hudSeq = ++DomHud.nextHudSeq;
   readonly root: HTMLElement;
   private readonly elements = new Map<string, ElementRecord>();
+  /** Def filter tint CanvasGroup per instance id (slice25):
+   * feColorMatrix diagonal GroupColor3, alpha utuh. */
+  private readonly groupFilters = new Map<string, {
+    filterId: string;
+    filterEl: Element;
+    matrixEl: Element;
+  }>();
+  private filterDefs: Element | null = null;
+  private nextFilterSeq = 0;
   private snapshot: GuiSnapshot = { screen: [], world: [] };
   private worldOverrides: ReadonlyMap<string, GuiWorldOverride> = new Map();
   private viewport: HudViewport = { width: 0, height: 0 };
@@ -685,6 +698,86 @@ export class DomHud {
     id: string; text: string; x: number; y: number;
   }> = [];
   private lastAerialTotal = 0;
+
+  /** Buang def filter tint satu grup (putih/ganti kelas/prune). */
+  private dropGroupFilter(id: string): void {
+    const entry = this.groupFilters.get(id);
+    if (!entry) return;
+    entry.filterEl.remove();
+    this.groupFilters.delete(id);
+  }
+
+  /**
+   * CSS filter tint CanvasGroup (slice25): GroupColor3 mengalikan
+   * kanal RGB seluruh grup (anak + latar sendiri) lewat
+   * feColorMatrix diagonal, baris alpha identitas. Putih/missing
+   * = tanpa filter (tanpa containing block/biaya raster).
+   * color-interpolation-filters sRGB: perkalian kanal authored,
+   * bukan linearRGB default SVG. Region diperluas 300% supaya
+   * turunan overflow/bayangan tidak terpotong region default.
+   */
+  private groupTintFilter(node: GuiNode): string {
+    if (node.className !== 'CanvasGroup') {
+      this.dropGroupFilter(node.id);
+      return '';
+    }
+    const raw = typed(node.props.GroupColor3) ?? [1, 1, 1];
+    const channel = (x: number | undefined) => {
+      const v = typeof x === 'number' && Number.isFinite(x) ? x : 1;
+      return THREE.MathUtils.clamp(v, 0, 1);
+    };
+    const [r, g, b] = [channel(raw[0]), channel(raw[1]), channel(raw[2])];
+    if (r === 1 && g === 1 && b === 1) {
+      this.dropGroupFilter(node.id);
+      return '';
+    }
+    const setAttr = (el: Element, name: string, value: string) => {
+      if (typeof el.setAttribute === 'function') {
+        el.setAttribute(name, value);
+      } else {
+        (el as unknown as Record<string, string>)[name] = value;
+      }
+    };
+    const createSvg = (tag: string): Element => (
+      typeof document.createElementNS === 'function'
+        ? document.createElementNS('http://www.w3.org/2000/svg', tag)
+        : document.createElement(tag) as unknown as Element
+    );
+    if (!this.filterDefs) {
+      const svg = createSvg('svg');
+      setAttr(svg, 'width', '0');
+      setAttr(svg, 'height', '0');
+      setAttr(svg, 'aria-hidden', 'true');
+      Object.assign((svg as HTMLElement).style, {
+        position: 'absolute', width: '0', height: '0',
+        overflow: 'hidden', pointerEvents: 'none',
+      });
+      this.root.appendChild(svg as unknown as Node);
+      this.filterDefs = svg;
+    }
+    let entry = this.groupFilters.get(node.id);
+    if (!entry) {
+      const filterId = `rbxl-group-tint-${this.hudSeq}-` +
+        `${++this.nextFilterSeq}-${node.id.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+      const filterEl = createSvg('filter');
+      setAttr(filterEl, 'id', filterId);
+      setAttr(filterEl, 'x', '-100%');
+      setAttr(filterEl, 'y', '-100%');
+      setAttr(filterEl, 'width', '300%');
+      setAttr(filterEl, 'height', '300%');
+      setAttr(filterEl, 'color-interpolation-filters', 'sRGB');
+      const matrixEl = createSvg('feColorMatrix');
+      setAttr(matrixEl, 'type', 'matrix');
+      filterEl.appendChild(matrixEl as unknown as Node);
+      this.filterDefs.appendChild(filterEl as unknown as Node);
+      entry = { filterId, filterEl, matrixEl };
+      this.groupFilters.set(node.id, entry);
+    }
+    const f = (v: number) => String(Math.round(v * 10000) / 10000);
+    setAttr(entry.matrixEl, 'values',
+      `${f(r)} 0 0 0 0 0 ${f(g)} 0 0 0 0 0 ${f(b)} 0 0 0 0 0 1 0`);
+    return `url(#${entry.filterId})`;
+  }
 
   constructor(
     container: HTMLElement,
@@ -1004,6 +1097,7 @@ export class DomHud {
         this.guiState.delete(id);
         this.viewportCanvases.delete(id);
         this.textEditors.delete(id);
+        this.dropGroupFilter(id);
         this.stats.removed++;
       }
     }
@@ -2408,12 +2502,15 @@ export class DomHud {
         ? `${50 + (vec2(gradient.props.Offset)[0] ?? 0) * 100}% ` +
           `${50 + (vec2(gradient.props.Offset)[1] ?? 0) * 100}%`
         : '',
-      // CanvasGroup: GroupTransparency = opacity grup (anak ikut).
-      // GroupColor3 tint tidak dimodelkan (butuh filter per anak).
+      // CanvasGroup: GroupTransparency = opacity grup (anak ikut),
+      // GroupColor3 = tint multiply seluruh grup (slice25).
+      // Kelas lain: '' membersihkan filter basi; Image/TextButton
+      // menimpa filter-nya sendiri sesudah Object.assign ini.
       opacity: node.className === 'CanvasGroup'
         ? String(1 - THREE.MathUtils.clamp(
             num(props.GroupTransparency, 0), 0, 1))
         : '',
+      filter: this.groupTintFilter(node),
       fontFamily: 'system-ui, sans-serif',
       margin: '0', padding: '0',
     });
@@ -2903,6 +3000,8 @@ export class DomHud {
     this.worldLayoutSize.clear();
     this.guiState.clear();
     this.viewportCanvases.clear();
+    this.groupFilters.clear();
+    this.filterDefs = null;
     this.snapshot = { screen: [], world: [] };
     this.worldOverrides = new Map();
   }
