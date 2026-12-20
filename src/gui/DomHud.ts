@@ -1961,20 +1961,67 @@ export class DomHud {
   private readonly viewportCanvases = new Map<string, HTMLElement>();
   /** Ukuran natural aset lokal untuk nine-slice (slice50):
    *  inset kanan/bawah SliceCenter = natural - Rect.Max,
-   *  tidak diketahui sinkron dari URL. Dimuat sekali per URL;
-   *  null = sedang dimuat/gagal (fallback stretch sementara,
-   *  update snapshot berikutnya memakai ukuran ter-cache). */
+   *  tidak diketahui sinkron dari URL. State eksplisit per
+   *  URL (Dot PR122): pending / ukuran / failed+sejak kapan.
+   *  Gagal bukan pending: dataset load-failed, dan retry
+   *  hanya sesudah cooldown lewat update snapshot berikut
+   *  (aset lokal bisa muncul belakangan) — snapshot berulang
+   *  dalam cooldown tidak membuat request baru (no churn). */
   private readonly sliceNaturalSizes = new Map<
-    string, { width: number; height: number } | null
+    string,
+    | { width: number; height: number }
+    | 'pending'
+    | { failedAt: number }
   >();
+  private static readonly SLICE_RETRY_COOLDOWN_MS = 15_000;
+  /** Load aset selesai di tengah update() (onload sinkron
+   *  sebagian engine): rerender ditunda sampai update
+   *  selesai, bukan rekursi di tengah reconcile. */
+  private updating = false;
+  private sliceRerenderQueued = false;
+
+  /** Aset slice selesai dimuat/gagal: HUD statis tanpa dirty
+   *  GUI lain harus tetap beralih dari pending-size, jadi
+   *  rerender scoped dari snapshot mounted terakhir — tapi
+   *  hanya bila snapshot itu masih memakai URL ini sebagai
+   *  ScaleType=Slice (load basi untuk gambar yang sudah
+   *  diganti/dihapus tidak menghidupkan apa pun). */
+  private rerenderForSliceAsset(url: string): void {
+    const uses = (node: GuiNode): boolean => {
+      if (IMAGE_CLASSES.has(node.className) &&
+          enumName(node.props.ScaleType, 'Stretch') === 'Slice') {
+        for (const key of ['Image', 'HoverImage', 'PressedImage']) {
+          const image = str(node.props[key]);
+          if (image && this.options.assetUrl?.(image) === url) {
+            return true;
+          }
+        }
+      }
+      return node.children.some(uses);
+    };
+    if (![...this.snapshot.screen, ...this.snapshot.world]
+      .some(uses)) return;
+    if (this.updating) {
+      this.sliceRerenderQueued = true;
+      return;
+    }
+    this.update(this.snapshot, this.viewport, this.worldOverrides);
+  }
 
   private sliceNaturalSize(
     url: string,
   ): { width: number; height: number } | null {
-    if (this.sliceNaturalSizes.has(url)) {
-      return this.sliceNaturalSizes.get(url) ?? null;
+    const cached = this.sliceNaturalSizes.get(url);
+    if (cached && cached !== 'pending' && 'width' in cached) {
+      return cached;
     }
-    this.sliceNaturalSizes.set(url, null);
+    if (cached === 'pending') return null;
+    if (cached && 'failedAt' in cached &&
+        Date.now() - cached.failedAt <
+          DomHud.SLICE_RETRY_COOLDOWN_MS) {
+      return null;
+    }
+    this.sliceNaturalSizes.set(url, 'pending');
     if (typeof Image !== 'undefined') {
       const img = new Image();
       img.onload = () => {
@@ -1983,14 +2030,13 @@ export class DomHud {
             width: img.naturalWidth, height: img.naturalHeight,
           });
         } else {
-          this.sliceNaturalSizes.delete(url);
+          this.sliceNaturalSizes.set(url, { failedAt: Date.now() });
         }
+        this.rerenderForSliceAsset(url);
       };
-      // Gagal muat bukan vonis permanen: hapus entri supaya
-      // update berikutnya mencoba lagi (aset lokal bisa
-      // muncul belakangan), bukan pending selamanya.
       img.onerror = () => {
-        this.sliceNaturalSizes.delete(url);
+        this.sliceNaturalSizes.set(url, { failedAt: Date.now() });
+        this.rerenderForSliceAsset(url);
       };
       img.src = url;
       // Aset ter-cache browser bisa selesai sinkron sebelum
@@ -2005,6 +2051,13 @@ export class DomHud {
       }
     }
     return null;
+  }
+
+  /** State aset slice untuk dataset jujur: gagal dibedakan
+   *  dari pending (Dot PR122 P3). */
+  private sliceAssetFailed(url: string): boolean {
+    const cached = this.sliceNaturalSizes.get(url);
+    return !!cached && cached !== 'pending' && 'failedAt' in cached;
   }
   /** Editor native TextBox (input/textarea) sebagai saudara
    *  anak GuiObject di dalam wrapper div TextBox (Dot PR84):
@@ -2398,6 +2451,26 @@ export class DomHud {
     snapshot: GuiSnapshot,
     viewport: HudViewport,
     worldOverrides: ReadonlyMap<string, GuiWorldOverride> = new Map(),
+  ): void {
+    this.updating = true;
+    try {
+      this.updateInner(snapshot, viewport, worldOverrides);
+    } finally {
+      this.updating = false;
+    }
+    // Load aset slice yang selesai di tengah update di atas
+    // (onload sinkron) direrender sekali dari snapshot
+    // mounted terakhir, bukan rekursi di tengah reconcile.
+    if (this.sliceRerenderQueued) {
+      this.sliceRerenderQueued = false;
+      this.update(this.snapshot, this.viewport, this.worldOverrides);
+    }
+  }
+
+  private updateInner(
+    snapshot: GuiSnapshot,
+    viewport: HudViewport,
+    worldOverrides: ReadonlyMap<string, GuiWorldOverride>,
   ): void {
     this.worldOverrides = worldOverrides;
     snapshot = {
@@ -4854,7 +4927,9 @@ export class DomHud {
       el.dataset.sliceState = scaleType !== 'Slice' ? ''
         : !localUrl ? 'placeholder'
         : rectActive ? 'rect-unsupported'
-        : sliceInsets ? 'active' : 'pending-size';
+        : sliceInsets ? 'active'
+        : this.sliceAssetFailed(localUrl) ? 'load-failed'
+        : 'pending-size';
       // Overlay nine-slice: anak absolut tanpa instanceId
       // (seperti placeholder/spacer, tidak ikut reconcile
       // anak GuiObject), zIndex -1 di atas latar elemen tapi

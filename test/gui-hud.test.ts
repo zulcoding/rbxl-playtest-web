@@ -4789,7 +4789,8 @@ describe('slice50 nine-slice ScaleType=Slice DomHud', () => {
   });
 
   it('ukuran natural belum diketahui: pending-size + '
-    + 'fallback stretch, aktif sesudah load + update', () => {
+    + 'fallback stretch, HUD diam aktif sendiri sesudah load '
+    + 'tanpa update Luau lain (Dot PR122 P2)', () => {
     const container = installFakeDom();
     const sizes: Record<string, [number, number]> = {};
     installFakeImage(sizes);
@@ -4802,12 +4803,14 @@ describe('slice50 nine-slice ScaleType=Slice DomHud', () => {
     expect(el(hud, 'img').style.backgroundImage)
       .toBe('url("local://late.png")');
     expect(overlay(hud, 'img')).toBeUndefined();
-    // Load async selesai: onload mengisi cache, update
-    // berikutnya slice aktif tanpa load ulang.
+    // Load async selesai: TANPA hud.update manual (HUD
+    // statis startup), onload sendiri memicu rerender
+    // scoped dari snapshot mounted terakhir.
     const pending = (installFakeImage as unknown as {
       instances: Array<{
         naturalWidth: number; naturalHeight: number;
         onload: (() => void) | null;
+        onerror: (() => void) | null;
       }>;
     }).instances;
     expect(pending).toHaveLength(1);
@@ -4815,12 +4818,69 @@ describe('slice50 nine-slice ScaleType=Slice DomHud', () => {
     img.naturalWidth = 100;
     img.naturalHeight = 50;
     img.onload?.();
-    hud.update(screen([sliceNode('img')]),
-      { width: 400, height: 200 });
     expect(el(hud, 'img').dataset.sliceState).toBe('active');
     expect(overlay(hud, 'img')?.dataset.insets)
       .toBe('8,12,8,12');
+    expect(el(hud, 'img').style.backgroundImage).toBe('');
     expect(pending).toHaveLength(1);
+  });
+
+  it('load basi tidak menghidupkan gambar diganti/dihapus; '
+    + 'gagal = load-failed tanpa churn request (Dot PR122)',
+  () => {
+    const container = installFakeDom();
+    installFakeImage({});
+    const hud = makeHud(container, () => {},
+      (image) => `local://${image}.png`);
+    hud.update(screen([
+      sliceNode('swap', { Image: 'old' }),
+      sliceNode('gone', { Image: 'gone' }),
+      sliceNode('bad', { Image: 'bad' }),
+    ]), { width: 400, height: 200 });
+    const instances = (installFakeImage as unknown as {
+      instances: Array<{
+        naturalWidth: number; naturalHeight: number;
+        onload: (() => void) | null;
+        onerror: (() => void) | null;
+      }>;
+    }).instances;
+    expect(instances).toHaveLength(3);
+    // Gambar diganti + node dihapus sebelum load lama selesai.
+    hud.update(screen([
+      sliceNode('swap', { Image: 'new' }),
+      sliceNode('bad', { Image: 'bad' }),
+    ]), { width: 400, height: 200 });
+    expect(instances).toHaveLength(4); // 'new' mulai dimuat
+    const [oldImg, goneImg, badImg] = instances as [
+      typeof instances[0], typeof instances[0],
+      typeof instances[0],
+    ];
+    oldImg.naturalWidth = 100;
+    oldImg.naturalHeight = 50;
+    oldImg.onload?.();
+    goneImg.naturalWidth = 100;
+    goneImg.naturalHeight = 50;
+    goneImg.onload?.();
+    // 'swap' tetap pending gambar baru, 'gone' tidak bangkit.
+    expect(el(hud, 'swap').dataset.sliceState)
+      .toBe('pending-size');
+    expect(overlay(hud, 'swap')).toBeUndefined();
+    expect(hud.elementFor('gone')).toBeUndefined();
+    // Decode gagal: dataset load-failed (bukan pending),
+    // snapshot berulang tidak membuat request baru.
+    badImg.onerror?.();
+    expect(el(hud, 'bad').dataset.sliceState)
+      .toBe('load-failed');
+    const before = instances.length;
+    for (let i = 0; i < 3; i++) {
+      hud.update(screen([
+        sliceNode('swap', { Image: 'new' }),
+        sliceNode('bad', { Image: 'bad' }),
+      ]), { width: 400, height: 200 });
+    }
+    expect(instances).toHaveLength(before);
+    expect(el(hud, 'bad').dataset.sliceState)
+      .toBe('load-failed');
   });
 
   it('rect aktif / placeholder / ganti ScaleType: overlay '
