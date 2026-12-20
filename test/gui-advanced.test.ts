@@ -678,7 +678,9 @@ describe('slice17 DomHud advanced', () => {
     expect(panel.dataset.strokeZIndex).toBe('7');
     expect(panel.style.backgroundImage).toContain('linear-gradient');
     expect(panel.style.transform).toBe('scale(1.5)');
-    expect(panel.style.transformOrigin).toBe('25% 50%');
+    // Origin px dari anchor authored (0.25*400, 0.5*300);
+    // UIStroke kotak tanpa outset (Dot PR121 P2).
+    expect(panel.style.transformOrigin).toBe('100px 150px');
     const scroll = hud.elementFor('scroll') as unknown as FakeElement;
     expect(scroll.style.overflowY).toBe('auto');
     expect(scroll.style.overflowX).toBe('hidden');

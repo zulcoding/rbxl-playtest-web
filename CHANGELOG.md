@@ -19,6 +19,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- P2 Dot PR121: transform-origin UIScale/rotasi kini
+  dalam px dari AnchorPoint terhadap kotak authored
+  ditambah outset BorderMode, bukan persentase kotak
+  visual yang diperbesar — titik anchor dan posisi anak
+  tidak lagi bergeser pada Outline/Middle dengan anchor
+  bukan tengah dan skala bukan 1. Pin save-back
+  BorderMode kini parse file objek dan assert nilai
+  Inset + default Outline terpisah.
 - P2 Dot PR120 R3: fallback grapheme tanpa
   `Intl.Segmenter` kini menegakkan hard control boundary
   GB3-GB5 (CRLF tetap satu grapheme; mark/ZWJ tidak

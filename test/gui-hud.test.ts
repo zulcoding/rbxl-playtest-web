@@ -4597,6 +4597,55 @@ describe('slice49 BorderMode DomHud', () => {
     expect(el(hud, 'inset-kid').style.top).toBe('2px');
   });
 
+  it('transform-origin px dari anchor authored + outset '
+    + '(Dot PR121 P2)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const scaled = (id: string, mode: string, x: number,
+      anchor: [number, number]) =>
+      node(id, 'Frame', id, {
+        Visible: true, BackgroundTransparency: 0,
+        BorderSizePixel: 4, BorderMode: enumV(mode),
+        AnchorPoint: vec2(anchor[0], anchor[1]),
+        Position: udim2(0, x, 0, 10), Size: udim2(0, 100, 0, 40),
+      }, [
+        node(`${id}-scale`, 'UIScale', 'Scale', { Scale: 2 }),
+        node(`${id}-kid`, 'Frame', 'Kid', {
+          Visible: true, BackgroundTransparency: 0,
+          BorderSizePixel: 0,
+          Position: udim2(0, 5, 0, 6), Size: udim2(0, 20, 0, 10),
+        }),
+      ]);
+    hud.update({
+      screen: [node('g', 'ScreenGui', 'G', { Enabled: true }, [
+        scaled('outline', 'Outline', 100, [0, 0]),
+        scaled('middle', 'Middle', 300, [1, 0.5]),
+        node('rotated', 'Frame', 'Rotated', {
+          Visible: true, BackgroundTransparency: 0,
+          BorderSizePixel: 4, BorderMode: enumV('Outline'),
+          AnchorPoint: vec2(0, 0), Rotation: 30,
+          Position: udim2(0, 100, 0, 100), Size: udim2(0, 100, 0, 40),
+        }),
+      ])],
+      world: [],
+    }, { width: 500, height: 200 });
+    // Origin dalam px relatif kotak visual: outset + anchor
+    // terhadap dimensi authored, bukan % kotak visual.
+    // Outline outset 4 anchor (0,0): titik anchor global =
+    // left visual 96 + origin 4 = authored 100 (tetap saat
+    // skala 2; % lama menggeser isi ke 104).
+    expect(el(hud, 'outline').style.left).toBe('96px');
+    expect(el(hud, 'outline').style.transformOrigin).toBe('4px 4px');
+    // Middle outset 2 anchor (1,0.5): 2+100, 2+20.
+    expect(el(hud, 'middle').style.transformOrigin)
+      .toBe('102px 22px');
+    // Rotasi saja berporos anchor authored yang sama.
+    expect(el(hud, 'rotated').style.transformOrigin).toBe('4px 4px');
+    // Anak tetap relatif authored.
+    expect(el(hud, 'outline-kid').style.left).toBe('5px');
+    expect(el(hud, 'middle-kid').style.left).toBe('3px');
+  });
+
   it('UIStroke kotak tidak ikut BorderMode; tanpa prop = Outline', () => {
     const container = installFakeDom();
     const hud = makeHud(container);
