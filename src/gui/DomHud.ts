@@ -4249,7 +4249,13 @@ export class DomHud {
       // inline (Dot PR113 R1 P2), el dipin LTR eksplisit
       // (P3: '' mewarisi ancestor RTL, sumbu flex terbalik)
       // dan justifyContent fisik langsung — span tidak lagi
-      // flex item yang urutannya dibalik rtl.
+      // flex item yang urutannya dibalik rtl. Plain Auto
+      // (non-TextBox) juga dipin LTR (P3 Dot PR115:
+      // transisi RichText->plain Auto di host RTL kehilangan
+      // pin, '' mewarisi rtl dan Left fisik jadi kanan);
+      // basis bidi Auto tetap dari unicode-bidi plaintext,
+      // bukan direction el. TextBox tidak berubah: editor
+      // native mewarisi host seperti sebelumnya.
       const textDirection = enumName(props.TextDirection, 'Auto');
       const rtl = textDirection === 'RightToLeft';
       const outerRtl = rtl && !richText;
@@ -4302,7 +4308,9 @@ export class DomHud {
         textAlign: xAlign.toLowerCase(),
         direction: richText ? 'ltr'
           : rtl ? 'rtl'
-            : textDirection === 'LeftToRight' ? 'ltr' : '',
+            : textDirection === 'LeftToRight'
+              || (!isTextBox && textDirection === 'Auto')
+              ? 'ltr' : '',
         unicodeBidi: !richText && textDirection === 'Auto'
           ? 'plaintext' : '',
         whiteSpace: bool(props.TextWrapped, false) || richText
