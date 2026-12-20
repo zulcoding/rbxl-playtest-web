@@ -182,6 +182,64 @@ describe('World GUI 3D', () => {
     }]);
   });
 
+  it('fallback tanpa Intl.Segmenter: cluster grapheme utuh '
+    + '(ZWJ/flag/combining/CRLF, P3 Dot PR120 R2)', () => {
+    const node = sign();
+    const props = node.children[0]!.props;
+    const intlAny = Intl as unknown as { Segmenter?: unknown };
+    const savedSegmenter = intlAny.Segmenter;
+    intlAny.Segmenter = undefined;
+    try {
+      const family = '\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}';
+      // Cap 4096 code unit: ZWJ melintasi batas dibuang utuh
+      // juga di fallback (bukan terpotong per code point).
+      props.MaxVisibleGraphemes = -1;
+      props.Text = `${'a'.repeat(4093)}${family}b`;
+      expect(signPaint(node, 100, 50, noImages))
+        .toMatchObject([{ text: 'a'.repeat(4093) }]);
+      props.Text = `${'a'.repeat(4096 - family.length)}${family}`;
+      expect(signPaint(node, 100, 50, noImages)).toMatchObject([{
+        text: `${'a'.repeat(4096 - family.length)}${family}`,
+      }]);
+      // MaxVisibleGraphemes fallback menghitung cluster:
+      // ZWJ keluarga, flag RI pair, combining mark, skin
+      // tone, keycap, dan CRLF masing-masing SATU grapheme.
+      const flag = '\u{1F1EE}\u{1F1E9}';
+      const accented = 'e\u{301}';
+      const thumb = '\u{1F44D}\u{1F3FD}';
+      const keycap = '1\u{FE0F}\u{20E3}';
+      props.Text = `a${family}${flag}${accented}${thumb}`
+        + `${keycap}\r\nz`;
+      const cases: Array<[number, string]> = [
+        [1, 'a'],
+        [2, `a${family}`],
+        [3, `a${family}${flag}`],
+        [4, `a${family}${flag}${accented}`],
+        [5, `a${family}${flag}${accented}${thumb}`],
+        [6, `a${family}${flag}${accented}${thumb}${keycap}`],
+        // CRLF = 1 grapheme: max 8 mencapai z (bukan berhenti
+        // di break); trailing CRLF sendiri ke-trim signPaint.
+        [8, `a${family}${flag}${accented}${thumb}${keycap}\r\nz`],
+      ];
+      for (const [max, text] of cases) {
+        props.MaxVisibleGraphemes = max;
+        expect(signPaint(node, 100, 50, noImages))
+          .toMatchObject([{ text }]);
+      }
+      // Dua flag berurutan = dua grapheme (RI berpasangan,
+      // bukan satu cluster empat RI).
+      props.Text = `${flag}${flag}x`;
+      props.MaxVisibleGraphemes = 1;
+      expect(signPaint(node, 100, 50, noImages))
+        .toMatchObject([{ text: flag }]);
+      props.MaxVisibleGraphemes = 2;
+      expect(signPaint(node, 100, 50, noImages))
+        .toMatchObject([{ text: `${flag}${flag}` }]);
+    } finally {
+      intlAny.Segmenter = savedSegmenter;
+    }
+  });
+
   it('hanya menerima ImageLabel dengan aset lokal yang terdaftar', () => {
     const images = localImagePaths([
       { assetId: 'rbxassetid://1', placeholder: false, localPath: 'local/a.png' },

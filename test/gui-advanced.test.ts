@@ -872,6 +872,112 @@ describe('slice17 DomHud advanced', () => {
     expect(el.value).toBe('Hello!');
   });
 
+  it('stale echo + swap MultiLine + ReleaseFocus: draft '
+    + 'otoritatif backing/display/report (P2 Dot PR120 R2)', () => {
+    const container = installFakeDom();
+    const events: unknown[][] = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+      onTextBox: (...args) => events.push(args),
+    });
+    const make = (props: GuiNode['props']) => screen([
+      node('box', 'TextBox', 'Box', {
+        ...baseProps, Position: udim2(0, 0, 0, 0),
+        Size: udim2(0, 240, 0, 44), Text: 'Apple',
+        TextColor3: color(1, 1, 1), TextSize: 18,
+        ClearTextOnFocus: false, TextEditable: true,
+        MultiLine: false, CursorPosition: -1,
+        SelectionStart: -1, FocusSeq: 0, FocusAction: '',
+        MaxVisibleGraphemes: 2,
+        TextSeq: 0, TextAuthoredSeq: 1, TextAuthoredAtAck: 0,
+        ...props,
+      }),
+    ]);
+    hud.update(make({}), { width: 960, height: 640 });
+    let el = hud.textEditorFor('box') as unknown as FakeElement;
+    expect(el.value).toBe('Ap'); // display cap, backing Apple
+    el.focus(); // laporan 1: focused Apple (backing utuh)
+    expect(el.value).toBe('Apple');
+    el.value = 'Berry';
+    el.selectionStart = 5;
+    el.selectionEnd = 5;
+    el.dispatch('input'); // laporan 2: draft Berry
+    // Snapshot basi (echo Apple, TextSeq 1 < 2 laporan) +
+    // swap MultiLine + ReleaseFocus pada snapshot yang sama:
+    // draft terpilih Berry otoritatif untuk report focusLost,
+    // backing, DAN display cap — bukan Apple/"Ap".
+    hud.update(make({
+      MultiLine: true, TextSeq: 1,
+      FocusSeq: 1, FocusAction: 'release',
+    }), { width: 960, height: 640 });
+    el = hud.textEditorFor('box') as unknown as FakeElement;
+    expect(el.tagName).toBe('textarea');
+    expect(events.at(-1)).toEqual(
+      ['box', 'focusLost', 'Berry', false, -1, -1]);
+    expect(el.value).toBe('Be');
+    // Refocus memulihkan backing Berry utuh (bukan Apple).
+    el.focus(); // laporan 4
+    expect(el.value).toBe('Berry');
+    expect(events.at(-1)?.[1]).toBe('focused');
+    expect(events.at(-1)?.[2]).toBe('Berry');
+    el.blur(); // laporan 5
+    expect(events.at(-1)?.[2]).toBe('Berry');
+    expect(el.value).toBe('Be');
+    // Sibling: echo basi yang kebetulan sama dengan display
+    // cap ("Be", presentasi pendek) tidak boleh mengganti
+    // backing draft Berry saat unfocused.
+    hud.update(make({
+      Text: 'Be', MultiLine: true, TextSeq: 2,
+      FocusSeq: 1, FocusAction: 'release',
+    }), { width: 960, height: 640 });
+    expect(el.value).toBe('Be');
+    el.focus(); // laporan 6: backing masih Berry utuh
+    expect(el.value).toBe('Berry');
+    // Echo benar + swap balik + refocus: draft utuh diteruskan
+    // tanpa Focused/FocusLost baru, blur report draft penuh.
+    el.value = 'Berry!';
+    el.selectionStart = 6;
+    el.selectionEnd = 6;
+    el.dispatch('input'); // laporan 7
+    const eventsBeforeSwap = events.length;
+    hud.update(make({
+      Text: 'Berry!', MultiLine: false, TextSeq: 7,
+      FocusSeq: 1, FocusAction: 'release',
+    }), { width: 960, height: 640 });
+    el = hud.textEditorFor('box') as unknown as FakeElement;
+    expect(el.tagName).toBe('input');
+    expect(el.value).toBe('Berry!');
+    expect(events.length).toBe(eventsBeforeSwap);
+    el.blur();
+    expect(events.at(-1)?.[2]).toBe('Berry!');
+    expect(el.value).toBe('Be');
+
+    // Kontrol authored segar pada swap+release yang sama:
+    // nilai authored terpilih yang otoritatif (report Kiwi,
+    // display cap "Ki", backing Kiwi) — cap tidak mengganti.
+    const hud2 = new DomHud(
+      installFakeDom() as unknown as HTMLElement, {
+        onButtonClick: () => {},
+        onTextBox: (...args) => events.push(args),
+      });
+    hud2.update(make({}), { width: 960, height: 640 });
+    let el2 = hud2.textEditorFor('box') as unknown as FakeElement;
+    el2.focus(); // laporan hud2 1
+    el2.value = 'Berry';
+    el2.dispatch('input'); // laporan hud2 2
+    hud2.update(make({
+      Text: 'Kiwi', MultiLine: true, TextSeq: 2,
+      TextAuthoredSeq: 2, TextAuthoredAtAck: 2,
+      FocusSeq: 1, FocusAction: 'release',
+    }), { width: 960, height: 640 });
+    el2 = hud2.textEditorFor('box') as unknown as FakeElement;
+    expect(events.at(-1)).toEqual(
+      ['box', 'focusLost', 'Kiwi', false, -1, -1]);
+    expect(el2.value).toBe('Ki');
+    el2.focus();
+    expect(el2.value).toBe('Kiwi');
+  });
+
   it('ImageButton hover/pressed/AutoButtonColor + pointer tanpa dobel', () => {
     const container = installFakeDom();
     const pointer: string[] = [];

@@ -779,6 +779,32 @@ export function placeholderHue(seed: string): number {
 /** Potong teks ke maks N grapheme utuh (slice27
  * MaxVisibleGraphemes): emoji ZWJ/bendera/diakritik gabungan
  * tidak terpotong tengah. max < 0 = semua (default Roblox -1). */
+/** Kelas Hangul Jamo/syllable untuk fallback grapheme. */
+function isHangulL(cp: number): boolean {
+  return (cp >= 0x1100 && cp <= 0x115f)
+    || (cp >= 0xa960 && cp <= 0xa97c);
+}
+function isHangulV(cp: number): boolean {
+  return (cp >= 0x1160 && cp <= 0x11a7)
+    || (cp >= 0xd7b0 && cp <= 0xd7c6);
+}
+function isHangulT(cp: number): boolean {
+  return (cp >= 0x11a8 && cp <= 0x11ff)
+    || (cp >= 0xd7fb && cp <= 0xd7ff);
+}
+function isHangulLV(cp: number): boolean {
+  return cp >= 0xac00 && cp <= 0xd7a3 && (cp - 0xac00) % 28 === 0;
+}
+function isHangulLVT(cp: number): boolean {
+  return cp >= 0xac00 && cp <= 0xd7a3 && (cp - 0xac00) % 28 !== 0;
+}
+/** Virama/link Indic umum (GB9c pendekatan fallback). */
+const INDIC_LINK = new Set([
+  0x094d, 0x09cd, 0x0a4d, 0x0acd, 0x0b4d, 0x0bcd, 0x0c4d,
+  0x0ccd, 0x0d4d, 0x0dca, 0x17d2, 0x1bab, 0x11046, 0x110b9,
+  0x111c0, 0x11241, 0x11722, 0x11932, 0x11a47, 0x11c3f,
+]);
+
 function graphemeSegments(
   text: string,
 ): Array<{ segment: string; index: number }> {
@@ -796,21 +822,73 @@ function graphemeSegments(
       .segment(text)]
       .map((part) => ({ segment: part.segment, index: part.index }));
   }
-  // Fallback tanpa Intl.Segmenter: per code point, tapi
-  // CRLF tetap SATU grapheme (Dot PR111 R4) — tanpa coalesce
-  // ini "\r"+"\n" jadi dua break eksplisit (baris dobel,
-  // glyph hilang) dan MaxVisibleGraphemes/indeks sumber
-  // menyimpang dari jalur Segmenter. Index tetap offset
-  // UTF-16 awal grapheme; grapheme sesudah CRLF bergeser 2.
+  // Fallback tanpa Intl.Segmenter (P3 Dot PR120 R2): cluster
+  // grapheme UAX #29 inti, bukan per code point — Extend/
+  // SpacingMark (\p{M}: combining, virama, keycap U+20E3),
+  // variation selector, emoji modifier, tag, ZWJ sequence,
+  // pasangan Regional Indicator (flag), Hangul Jamo, Prepend,
+  // dan CRLF (Dot PR111 R4) tidak pernah dibelah, jadi
+  // MaxVisibleGraphemes dan cap code-unit 4096 berperilaku
+  // sama seperti jalur Segmenter untuk cluster tersebut.
+  // Batasan jujur: tailorings langka di luar aturan inti ini
+  // (mis. Indic conjunct GB9c penuh di luar virama umum,
+  // SpacingMark pengecualian) bisa berbeda dari Segmenter;
+  // jaminan fallback = cluster inti di atas utuh, bukan
+  // ekuivalensi UAX #29 lengkap. Index = offset UTF-16 awal.
   const parts: Array<{ segment: string; index: number }> = [];
   let index = 0;
+  let prevCp = -1;
+  let riRun = 0; // RI berurutan dalam cluster berjalan
   for (const segment of text) {
+    const cp = segment.codePointAt(0) ?? 0;
     const prev = parts[parts.length - 1];
-    if (segment === '\n' && prev?.segment === '\r') {
-      prev.segment = '\r\n';
+    const joinsPrev = prev !== undefined && (
+      // GB3: CRLF satu grapheme; GB4/GB5 break di sekitar
+      // control lain ditangani cabang default (tidak join).
+      (segment === '\n' && prevCp === 0x0d)
+      // GB9: Extend + ZWJ; GB9a SpacingMark (keduanya \p{M}
+      // untuk combining/virama/vowel sign umum).
+      || /^\p{M}$/u.test(segment)
+      || cp === 0x200c || cp === 0x200d
+      // Variation selector + tag + emoji modifier (Extend
+      // yang bukan \p{M}).
+      || (cp >= 0xfe00 && cp <= 0xfe0f)
+      || (cp >= 0xe0100 && cp <= 0xe01ef)
+      || (cp >= 0xe0020 && cp <= 0xe007f)
+      || (cp >= 0x1f3fb && cp <= 0x1f3ff)
+      // GB11: sesudah ZWJ cluster berlanjut (emoji sequence).
+      || prevCp === 0x200d
+      // GB12/13: Regional Indicator berpasangan (flag).
+      || (cp >= 0x1f1e6 && cp <= 0x1f1ff && riRun % 2 === 1)
+      // GB9b: Prepend menempel ke grapheme berikutnya.
+      || (prevCp >= 0x0600 && prevCp <= 0x0605)
+      || prevCp === 0x06dd || prevCp === 0x070f
+      || prevCp === 0x08e2 || prevCp === 0x0d4e
+      || prevCp === 0x110bd || prevCp === 0x110cd
+      || (prevCp >= 0x111c2 && prevCp <= 0x111c5)
+      || prevCp === 0x111c9 || prevCp === 0x111cc
+      || prevCp === 0x10a06 || prevCp === 0x10a0c
+      || prevCp === 0x10a15 || prevCp === 0x10a38
+      || prevCp === 0x10a3b || prevCp === 0x10a3e
+      // GB6-8: Hangul Jamo L/V/T dan syllable LV/LVT.
+      || (isHangulL(prevCp) && (isHangulL(cp) || isHangulV(cp)
+        || isHangulLV(cp) || isHangulLVT(cp)))
+      || ((isHangulLV(prevCp) || isHangulV(prevCp))
+        && (isHangulV(cp) || isHangulT(cp)))
+      || ((isHangulLVT(prevCp) || isHangulT(prevCp))
+        && isHangulT(cp))
+      // GB9c pendekatan: konsonan sesudah virama umum tetap
+      // satu cluster (Indic conjunct dasar).
+      || INDIC_LINK.has(prevCp)
+    );
+    if (joinsPrev && prev) {
+      prev.segment += segment;
+      riRun = cp >= 0x1f1e6 && cp <= 0x1f1ff ? riRun + 1 : 0;
     } else {
       parts.push({ segment, index });
+      riRun = cp >= 0x1f1e6 && cp <= 0x1f1ff ? 1 : 0;
     }
+    prevCp = cp;
     index += segment.length;
   }
   return parts;
@@ -834,7 +912,9 @@ export function truncateGraphemes(text: string, max: number): string {
 
 /** Cap code-unit (UTF-16) tanpa membelah grapheme (P3 Dot
  * PR120): grapheme yang melintasi batas dibuang utuh, jadi
- * hasil <= max code unit dan tidak pernah partial ZWJ/flag. */
+ * hasil <= max code unit dan tidak pernah partial ZWJ/flag.
+ * Tanpa Intl.Segmenter jaminan yang sama berlaku untuk
+ * cluster inti fallback graphemeSegments (batasannya di sana). */
 export function truncateCodeUnits(text: string, max: number): string {
   if (text.length <= max) return text;
   let end = 0;
@@ -4147,11 +4227,18 @@ export class DomHud {
           authoredAtAck < state.reportedTextCount;
         const authoredApplicable = authoredChanged &&
           !authoredSuperseded;
-        const staleAck = state.focused && text !== input.value &&
-          !authoredApplicable &&
+        // Seq membuktikan echo basi tanpa syarat fokus/display
+        // (P2 Dot PR120 R2): swap MultiLine membuat focused
+        // sesaat false sebelum refocus/release, dan echo basi
+        // yang kebetulan sama dengan display cap (presentasi
+        // pendek) tidak boleh mengganti backing draft utuh.
+        // Legacy tanpa seq tetap hanya saat fokus, supaya
+        // reset script unfocused lama tetap diterapkan.
+        const staleAck = !authoredApplicable &&
           (textSeq !== null
             ? textSeq < state.reportedTextCount
-            : state.reportedTexts.includes(text));
+            : state.focused && text !== input.value &&
+              state.reportedTexts.includes(text));
         if (authoredApplicable ||
             (!staleAck && text !== state.lastReportedText)) {
           // Backing selalu teks penuh; display editor
@@ -4194,6 +4281,18 @@ export class DomHud {
           }
           state.preservedOldText = text;
           state.lastReportedText = state.preservedValue;
+          // Draft terpilih otoritatif sebelum refocus/release
+          // dilaporkan (P2 Dot PR120 R2): backing dan display
+          // cap mengikuti preservedValue, bukan echo basi yang
+          // mungkin sudah menulis backing/display di atas.
+          // Refocus di bawah menimpa display cap ini dengan
+          // nilai utuh yang sama; release melaporkan nilai
+          // yang sama dan display tetap cap-nya.
+          state.textBacking = state.preservedValue;
+          if (state.preservePending) {
+            input.value = truncateGraphemes(
+              state.preservedValue, maxGraphemesAll);
+          }
         }
         el.dataset.maxVisibleGraphemes = String(maxGraphemesAll);
         input.placeholder = str(props.PlaceholderText);
