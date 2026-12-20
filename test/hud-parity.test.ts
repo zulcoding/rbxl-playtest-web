@@ -727,6 +727,30 @@ describe('V9 fix loop1 Dot PR47', () => {
       aspectParent.Size = UDim2.new(0, 400, 0, 200)
       record("aspect-reexpand", scaled.AbsoluteSize.X,
         scaled.AbsoluteSize.Y)
+      -- P3 PR123: FitWithinMaxSize authored 0x50 di Luau
+      -- juga bounded 0x0 (sibling pin DomHud fit-zero).
+      local fitZero = frame(aspectParent, "FitZero", 0, 50)
+      local fitZeroC = Instance.new("UIAspectRatioConstraint")
+      fitZeroC.AspectRatio = 2
+      fitZeroC.AspectType = Enum.AspectType.FitWithinMaxSize
+      fitZeroC.Parent = fitZero
+      record("aspect-fit-zero", fitZero.AbsoluteSize.X,
+        fitZero.AbsoluteSize.Y)
+      -- Frame.Style slice52: padding preset menggeser
+      -- AbsolutePosition anak (ChatBlue 15, Custom 0).
+      local styledFrame = frame(gui, "Styled", 200, 100)
+      styledFrame.Style = Enum.FrameStyle.ChatBlue
+      local styledKid = frame(styledFrame, "StyledKid", 50, 50)
+      record("frame-style-chat", styledKid.AbsolutePosition.X
+        - styledFrame.AbsolutePosition.X,
+        styledKid.AbsolutePosition.Y
+        - styledFrame.AbsolutePosition.Y,
+        styledFrame.Style.Name)
+      styledFrame.Style = Enum.FrameStyle.Custom
+      record("frame-style-custom", styledKid.AbsolutePosition.X
+        - styledFrame.AbsolutePosition.X,
+        styledKid.AbsolutePosition.Y
+        - styledFrame.AbsolutePosition.Y)
       -- UIGridLayout: sel persis, baris kedua.
       local gridBox = frame(gui, "GridBox", 210, 210)
       gridBox.Position = UDim2.new(0, 0, 0, 320)
@@ -761,6 +785,10 @@ describe('V9 fix loop1 Dot PR47', () => {
     expect(records).toContainEqual(['aspect-collapse-w', 0, 0]);
     expect(records).toContainEqual(['aspect-collapse-h', 0, 0]);
     expect(records).toContainEqual(['aspect-reexpand', 400, 200]);
+    expect(records).toContainEqual(['aspect-fit-zero', 0, 0]);
+    expect(records).toContainEqual(
+      ['frame-style-chat', 15, 15, 'ChatBlue']);
+    expect(records).toContainEqual(['frame-style-custom', 0, 0]);
     expect(records).toContainEqual(['grid', 50, 50, 0, 380]);
     expect(records).toContainEqual(['scroll', 100, 50]);
   });

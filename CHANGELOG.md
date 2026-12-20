@@ -7,6 +7,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice52 Frame.Style: preset `ChatBlue/Green/Red`
+  (padding 15px), `RobloxSquare/RobloxRound` (5px),
+  `DropShadow` (8px) kini hidup end-to-end — snapshot
+  GUI, padding anak DomHud + cermin Luau
+  `guiLayout.frameStylePadding` (menambah UIPadding),
+  penampilan preset aproksimasi visual menggantikan
+  BackgroundColor3/border polos (UICorner/UIStroke
+  authored tetap), exporter sudah emit Style. Custom
+  tetap perilaku authored. Pin P3 PR123: Luau
+  FitWithinMaxSize authored 0x50 bounded 0x0.
+- Slice51 AspectType ScaleWithParentSize + slice50
+  nine-slice ScaleType=Slice (lihat PR #123/#122).
 - Slice49 BorderMode: `GuiObject.BorderMode`
   (Outline/Middle/Inset) kini hidup end-to-end — skema
   Luau + enum, snapshot GUI, geometri DomHud (Outline
