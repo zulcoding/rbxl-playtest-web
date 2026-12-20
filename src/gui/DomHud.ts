@@ -260,6 +260,33 @@ export function placeholderHue(seed: string): number {
   return hash % 360;
 }
 
+/** Potong teks ke maks N grapheme utuh (slice27
+ * MaxVisibleGraphemes): emoji ZWJ/bendera/diakritik gabungan
+ * tidak terpotong tengah. max < 0 = semua (default Roblox -1). */
+function graphemeParts(text: string): string[] {
+  const Segmenter = (Intl as unknown as {
+    Segmenter?: new (
+      locales?: string, options?: { granularity: string },
+    ) => { segment: (s: string) => Iterable<{ segment: string }> };
+  }).Segmenter;
+  return Segmenter
+    ? [...new Segmenter(undefined, { granularity: 'grapheme' })
+      .segment(text)].map((part) => part.segment)
+    : [...text];
+}
+
+export function graphemeCount(text: string): number {
+  return graphemeParts(text).length;
+}
+
+export function truncateGraphemes(text: string, max: number): string {
+  if (!Number.isFinite(max) || max < 0) return text;
+  const limit = Math.floor(max);
+  if (limit === 0) return '';
+  const parts = graphemeParts(text);
+  return parts.length <= limit ? text : parts.slice(0, limit).join('');
+}
+
 export interface ProjectedPoint {
   x: number;
   y: number;
@@ -2709,10 +2736,23 @@ export class DomHud {
         }
       } else if (richText) {
         const spans = parseRichText(text);
-        if (el.dataset.richText !== text) {
-          el.dataset.richText = text;
+        // MaxVisibleGraphemes (slice27): potong kumulatif
+        // antar-span; cache key ikut max supaya typewriter
+        // (max naik per frame) benar-benar me-render ulang.
+        // plainText dataset tetap teks penuh (TextScaled stabil).
+        const maxGraphemes = num(props.MaxVisibleGraphemes, -1);
+        let remaining = maxGraphemes;
+        const visibleSpans = spans.map((span) => {
+          if (remaining < 0) return span;
+          const visible = truncateGraphemes(span.text, remaining);
+          remaining = Math.max(0, remaining - graphemeCount(span.text));
+          return { ...span, text: visible };
+        }).filter((span) => span.text.length > 0);
+        const richKey = `${maxGraphemes}\n${text}`;
+        if (el.dataset.richText !== richKey) {
+          el.dataset.richText = richKey;
           el.textContent = '';
-          for (const span of spans) {
+          for (const span of visibleSpans) {
             const spanEl = document.createElement('span');
             spanEl.textContent = span.text;
             Object.assign(spanEl.style, {
@@ -2732,7 +2772,13 @@ export class DomHud {
         el.dataset.plainText = spans.map((span) => span.text).join('');
       } else {
         if (el.dataset.richText !== undefined) delete el.dataset.richText;
-        if (el.textContent !== text) el.textContent = text;
+        // MaxVisibleGraphemes plain (slice27); TextBox di atas
+        // tidak dipotong (nilai editor harus utuh).
+        const visible = truncateGraphemes(
+          text, num(props.MaxVisibleGraphemes, -1));
+        el.dataset.maxVisibleGraphemes =
+          String(num(props.MaxVisibleGraphemes, -1));
+        if (el.textContent !== visible) el.textContent = visible;
       }
       const textAlpha = 1 - THREE.MathUtils.clamp(
         num(props.TextTransparency, 0), 0, 1,

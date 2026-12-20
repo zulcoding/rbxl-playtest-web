@@ -29,7 +29,7 @@ Telemetry selama E2E Desa hanya:
 | Material proxy flat per Material enum, tanpa tekstur | Permukaan polos | Aset cloud tidak di-fetch (cut list) |
 | MeshPart tanpa mesh lokal = box placeholder | Siluet MeshPart beda | Desa gate26 hampir semua Part/Wedge |
 | BillboardGui/SurfaceGui = label HTML proyeksi kamera | Bukan permukaan 3D, tidak ter-occlude persis | Teks terbaca, MaxDistance/belakang kamera benar |
-| UIScale visual saja | Skala layout anak tidak ikut | CanvasGroup opacity + GroupColor3 tint benar (slice25); ImageColor3 tint multiply benar (slice26, filter elemen) |
+| UIScale visual saja | Skala layout anak tidak ikut | CanvasGroup opacity + GroupColor3 tint benar (slice25); ImageColor3 tint multiply benar (slice26, filter elemen, fixture asset lokal P3 PR93); MaxVisibleGraphemes grapheme-utuh (slice27, TextBox tidak dipotong) |
 | TextScaled aproksimasi, RichText polos, Font FredokaOne fallback rounded lokal | Tipografi tidak piksel-persis | Teks + layout terbaca |
 | Avatar HRP+Head proxy, tanpa animasi R6/R15, Tool visual seadanya | Karakter kaku | Movement/collision sesuai controller |
 | Shadow 1024 + pixel ratio maks 1,5 + LOD segmen Ball/Cylinder | Kualitas gambar turun | Diizinkan Rizky; siluet/bentuk part tetap sama |
