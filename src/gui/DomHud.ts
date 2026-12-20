@@ -469,9 +469,17 @@ export function parseRichText(input: string): RichTextSpan[] {
   // (P3 Dot PR98).
   type Style = Omit<RichTextSpan, 'text' | 'italic'>
     & { italicExplicit?: boolean };
-  const stack: Style[] = [{}];
+  // Slice33: tiap entri stack membawa nama tag pembukanya
+  // agar closing tag hanya menutup tag yang cocok (sebelumnya
+  // pop buta: </i> bisa melepas <b>). Closing tak cocok /
+  // tanpa pembuka diabaikan; closing yang cocok dengan tag
+  // luar ikut menutup tag dalam yang belum tertutup.
+  const stack: { tag: string; style: Style }[] = [
+    { tag: '', style: {} },
+  ];
   const currentSpan = (text: string): RichTextSpan => {
-    const { italicExplicit, ...style } = stack[stack.length - 1]!;
+    const { italicExplicit, ...style } =
+      stack[stack.length - 1]!.style;
     return {
       ...style,
       ...(italicExplicit || style.face === 'SourceSansItalic'
@@ -514,10 +522,15 @@ export function parseRichText(input: string): RichTextSpan[] {
       continue;
     }
     if (closing) {
-      if (stack.length > 1) stack.pop();
+      for (let i = stack.length - 1; i >= 1; i--) {
+        if (stack[i]!.tag === tag) {
+          stack.length = i;
+          break;
+        }
+      }
       continue;
     }
-    const next = { ...stack[stack.length - 1] };
+    const next = { ...stack[stack.length - 1]!.style };
     if (tag === 'b') {
       next.bold = true;
       delete next.weight;
@@ -597,7 +610,7 @@ export function parseRichText(input: string): RichTextSpan[] {
         );
       }
     }
-    stack.push(next);
+    stack.push({ tag, style: next });
   }
   return spans;
 }
