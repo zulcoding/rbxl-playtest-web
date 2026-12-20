@@ -5249,3 +5249,190 @@ describe('slice52 Frame.Style preset DomHud', () => {
     expect(el(hud, 'chat-kid').style.left).toBe('15px');
   });
 });
+
+describe('slice53 ScrollBarInset + posisi scrollbar DomHud', () => {
+  const screen = (kids: GuiNode[]): GuiSnapshot => ({
+    screen: [node('g', 'ScreenGui', 'G', { Enabled: true }, kids)],
+    world: [],
+  });
+  const scroll = (
+    id: string, extra: GuiNode['props'] = {},
+  ) => node(id, 'ScrollingFrame', id, {
+    Visible: true, BorderSizePixel: 0, ScrollingEnabled: true,
+    Position: udim2(0, 0, 0, 0), Size: udim2(0, 200, 0, 100),
+    CanvasSize: udim2(0, 0, 2, 0), CanvasPosition: vec2(0, 0),
+    ScrollBarThickness: 10, ...extra,
+  }, [
+    node(`${id}-kid`, 'Frame', `${id}-kid`, {
+      Visible: true, BorderSizePixel: 0,
+      Position: udim2(0, 0, 0, 0), Size: udim2(1, 0, 0, 50),
+    }),
+  ]);
+
+  it('inset ScrollBar/Always/None + Left menggeser anak; '
+    + 'direction rtl hanya frame', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    hud.update(screen([
+      scroll('bar', {
+        VerticalScrollBarInset: enumV('ScrollBar'),
+      }),
+      scroll('always', {
+        CanvasSize: udim2(0, 0, 0, 50),
+        VerticalScrollBarInset: enumV('Always'),
+      }),
+      scroll('none', {
+        VerticalScrollBarInset: enumV('None'),
+      }),
+      scroll('left', {
+        VerticalScrollBarInset: enumV('ScrollBar'),
+        VerticalScrollBarPosition: enumV('Left'),
+      }),
+      scroll('fit', {
+        CanvasSize: udim2(0, 0, 0, 50),
+        VerticalScrollBarInset: enumV('ScrollBar'),
+      }),
+    ]), { width: 800, height: 600 });
+    // Canvas authored 200 tinggi > jendela 100: inset kanan
+    // 10 memakan lebar anak scale-1 (200 -> 190).
+    expect(el(hud, 'bar').dataset.scrollInset).toBe('0,10,0');
+    expect(el(hud, 'bar-kid').style.left).toBe('0px');
+    expect(el(hud, 'bar-kid').style.width).toBe('190px');
+    // Always: inset walau kanvas muat.
+    expect(el(hud, 'always-kid').style.width).toBe('190px');
+    // None: melayang, anak penuh. ScrollBar tapi muat: 0.
+    expect(el(hud, 'none-kid').style.width).toBe('200px');
+    expect(el(hud, 'fit-kid').style.width).toBe('200px');
+    // Left: inset kiri, anak bergeser 10, frame rtl,
+    // anak tetap ltr.
+    expect(el(hud, 'left').dataset.scrollInset).toBe('10,0,0');
+    expect(el(hud, 'left').style.direction).toBe('rtl');
+    expect(el(hud, 'left-kid').style.direction).toBe('ltr');
+    expect(el(hud, 'left-kid').style.left).toBe('10px');
+    expect(el(hud, 'left-kid').style.width).toBe('190px');
+    expect(el(hud, 'bar').style.direction).toBe('ltr');
+  });
+
+  it('inset horizontal bawah + ScrollingEnabled=false '
+    + 'tanpa inset', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    hud.update(screen([
+      scroll('h', {
+        CanvasSize: udim2(2, 0, 0, 0),
+        ScrollingDirection: enumV('X'),
+        HorizontalScrollBarInset: enumV('ScrollBar'),
+        VerticalScrollBarInset: enumV('Always'),
+      }),
+      scroll('off', {
+        ScrollingEnabled: false,
+        VerticalScrollBarInset: enumV('Always'),
+      }),
+    ]), { width: 800, height: 600 });
+    // Sumbu X saja: inset vertikal Always tidak berlaku,
+    // horizontal memakan bawah (anak scale lebar terhadap
+    // kanvas 400, tinggi authored tetap).
+    expect(el(hud, 'h').dataset.scrollInset).toBe('0,0,10');
+    expect(el(hud, 'h-kid').style.width).toBe('400px');
+    expect(el(hud, 'off').dataset.scrollInset).toBe('0,0,0');
+    expect(el(hud, 'off-kid').style.width).toBe('200px');
+  });
+
+  it('Left XY: CanvasPosition authored + scroll pengguna '
+    + 'konversi asal-kanan rtl (Dot PR125 R1 P2)', () => {
+    const container = installFakeDom();
+    const reports: Array<[string, number, number]> = [];
+    const hud = new DomHud(
+      container as unknown as HTMLElement, {
+        onButtonClick: () => {},
+        onScroll: (id, x, y) => { reports.push([id, x, y]); },
+      });
+    const frame = (canvasW: number, posX: number) =>
+      screen([node('leftxy', 'ScrollingFrame', 'leftxy', {
+        Visible: true, BorderSizePixel: 0,
+        ScrollingEnabled: true,
+        Position: udim2(0, 0, 0, 0), Size: udim2(0, 200, 0, 100),
+        CanvasSize: udim2(0, canvasW, 0, 300),
+        CanvasPosition: vec2(posX, 20),
+        ScrollBarThickness: 10,
+        VerticalScrollBarPosition: enumV('Left'),
+      }, [
+        node('leftxy-kid', 'Frame', 'leftxy-kid', {
+          Visible: true, BorderSizePixel: 0,
+          Position: udim2(0, 250, 0, 0), Size: udim2(0, 50, 0, 50),
+        }),
+      ])]);
+    hud.update(frame(600, 150), { width: 800, height: 600 });
+    const scrollEl = el(hud, 'leftxy') as unknown as
+      FakeElement & { scrollLeft: number; scrollTop: number };
+    // Shift = extent 600 - jendela 200; konten digeser
+    // -400, authored X 150 -> scrollLeft DOM -250.
+    expect(scrollEl.dataset.scrollShiftX).toBe('400');
+    expect(el(hud, 'leftxy-kid').style.left).toBe('-150px');
+    expect(scrollEl.scrollLeft).toBe(-250);
+    expect(scrollEl.scrollTop).toBe(20);
+    // Scroll pengguna ke scrollLeft -100 = authored 300.
+    scrollEl.scrollLeft = -100;
+    for (const fn of scrollEl.listeners.get('scroll') ?? []) {
+      fn({});
+    }
+    expect(reports).toEqual([['leftxy', 300, 20]]);
+    // Extent tumbuh 600 -> 800 (shift 600): posisi authored
+    // pengguna 300 dipertahankan, scrollLeft jadi -300.
+    hud.update(frame(800, 150), { width: 800, height: 600 });
+    expect(scrollEl.dataset.scrollShiftX).toBe('600');
+    expect(scrollEl.scrollLeft).toBe(-300);
+    // Authored baru 0 -> scrollLeft -600 (asal kanan).
+    hud.update(frame(800, 0), { width: 800, height: 600 });
+    expect(scrollEl.scrollLeft).toBe(-600);
+    // Growth saat X0 (Dot PR125 R2): geometry extent baru
+    // terpasang sebelum restore, authored 0 dipertahankan
+    // (scrollLeft -800) dan echo programatik ditekan;
+    // clamp extent lama di Chromium dipin proof browser.
+    hud.update(frame(1000, 0), { width: 800, height: 600 });
+    expect(scrollEl.dataset.scrollShiftX).toBe('800');
+    expect(scrollEl.scrollLeft).toBe(-800);
+    for (const fn of scrollEl.listeners.get('scroll') ?? []) {
+      fn({});
+    }
+    expect(reports).toEqual([['leftxy', 300, 20]]);
+  });
+
+  it('inset ScrollBar sumbu AutomaticCanvasSize dari '
+    + 'extent efektif konten (Dot PR125 R1 P2)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    const auto = (
+      id: string, kidH: number, canvasY = 0,
+    ) => node(id, 'ScrollingFrame', id, {
+      Visible: true, BorderSizePixel: 0, ScrollingEnabled: true,
+      Position: udim2(0, 0, 0, 0), Size: udim2(0, 200, 0, 100),
+      CanvasSize: udim2(0, 0, 0, canvasY),
+      CanvasPosition: vec2(0, 0), ScrollBarThickness: 10,
+      AutomaticCanvasSize: enumV('Y'),
+      VerticalScrollBarInset: enumV('ScrollBar'),
+    }, [
+      node(`${id}-kid`, 'Frame', `${id}-kid`, {
+        Visible: true, BorderSizePixel: 0,
+        Position: udim2(0, 0, 0, 0), Size: udim2(1, 0, 0, kidH),
+      }),
+    ]);
+    hud.update(screen([
+      auto('auto-over', 240),
+      auto('auto-fit', 50),
+      auto('auto-authored-big', 50, 500),
+    ]), { width: 800, height: 600 });
+    // Kanvas authored kosong tapi anak 240 meluap: inset.
+    expect(el(hud, 'auto-over').dataset.scrollInset)
+      .toBe('0,10,0');
+    expect(el(hud, 'auto-over-kid').style.width).toBe('190px');
+    // Anak muat: tanpa inset walau CanvasSize authored 500
+    // (sumbu auto mengabaikan authored).
+    expect(el(hud, 'auto-fit').dataset.scrollInset)
+      .toBe('0,0,0');
+    expect(el(hud, 'auto-authored-big').dataset.scrollInset)
+      .toBe('0,0,0');
+    expect(el(hud, 'auto-authored-big-kid').style.width)
+      .toBe('200px');
+  });
+});

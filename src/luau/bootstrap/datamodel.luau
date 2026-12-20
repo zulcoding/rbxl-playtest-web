@@ -3590,6 +3590,7 @@ local function setPropertyValue(record, key, value)
 			ScrollBarThickness = true,
 			VerticalScrollBarInset = true,
 			HorizontalScrollBarInset = true,
+			VerticalScrollBarPosition = true,
 			MinSize = true, MaxSize = true,
 			AspectRatio = true, AspectType = true, Style = true,
 			DominantAxis = true,
@@ -4114,6 +4115,7 @@ local function setPropertyValue(record, key, value)
 			ScrollBarThickness = true,
 			VerticalScrollBarInset = true,
 			HorizontalScrollBarInset = true,
+			VerticalScrollBarPosition = true,
 			MinSize = true, MaxSize = true,
 			AspectRatio = true, AspectType = true, Style = true,
 			DominantAxis = true,
@@ -5896,8 +5898,13 @@ function guiLayout.contentSize(record, parentW, parentH)
 		and record.className == "ScrollingFrame" then
 		basisW, basisH = parentW, parentH
 	end
-	local innerW = math.max(0, basisW - padL - padR)
-	local innerH = math.max(0, basisH - padT - padB)
+	-- ScrollBarInset memakan ruang dalam (slice53); extent
+	-- hasil ukur tetap +padding saja, inset bukan kanvas.
+	local insetL, insetR, insetB =
+		guiLayout.scrollInset(record, parentW, parentH)
+	local innerW = math.max(0,
+		basisW - padL - padR - insetL - insetR)
+	local innerH = math.max(0, basisH - padT - padB - insetB)
 	if page0 ~= nil then
 		local pg = guiLayout.pageLayout(record, page0,
 			innerW, innerH)
@@ -6113,12 +6120,70 @@ function guiLayout.applyModifiers(record, width, height, parentW, parentH)
 end
 -- Ukuran konten parent (padding + kanvas ScrollingFrame) +
 -- padding, cermin awal DomHud.layoutChildren.
+-- ScrollBarInset (slice53, cermin DomHud.scrollInset):
+-- Always selalu pada sumbu scroll aktif, ScrollBar hanya
+-- bila kanvas efektif melampaui jendela, None melayang.
+-- Vertikal di sisi VerticalScrollBarPosition, horizontal
+-- di bawah. Return left, right, bottom.
+function guiLayout.scrollInset(record, parentW, parentH)
+	if record.className ~= "ScrollingFrame"
+		or getPropertyValue(record, "ScrollingEnabled") == false then
+		return 0, 0, 0
+	end
+	local thick = math.max(0,
+		guiLayout.num(record, "ScrollBarThickness", 12))
+	if thick <= 0 then return 0, 0, 0 end
+	local dir = guiLayout.enum(record, "ScrollingDirection", "XY")
+	local xs, xo, ys, yo =
+		guiLayout.udim2(record, "CanvasSize", 0, 0, 2, 0)
+	local canvasW = math.max(parentW, xs * parentW + xo)
+	local canvasH = math.max(parentH, ys * parentH + yo)
+	-- Sumbu AutomaticCanvasSize: extent efektif konten
+	-- yang menentukan overflow ScrollBar, bukan CanvasSize
+	-- authored (Dot PR125 R1 P2, cermin DomHud). canvasSize
+	-- mengukur contentSize yang memanggil scrollInset lagi:
+	-- guard membuat inner pengukuran memakai inset authored,
+	-- keputusan akhir dari extent terukur.
+	local autoCanvas =
+		guiLayout.enum(record, "AutomaticCanvasSize", "None")
+	if autoCanvas ~= "None"
+		and not guiLayout.scrollInsetMeasuring then
+		guiLayout.scrollInsetMeasuring = true
+		local effW, effH =
+			guiLayout.canvasSize(record, parentW, parentH)
+		guiLayout.scrollInsetMeasuring = false
+		if autoCanvas == "X" or autoCanvas == "XY" then
+			canvasW = effW
+		end
+		if autoCanvas == "Y" or autoCanvas == "XY" then
+			canvasH = effH
+		end
+	end
+	local function applies(mode, scrollable)
+		return mode == "Always"
+			or (mode == "ScrollBar" and scrollable)
+	end
+	local v = (dir == "Y" or dir == "XY") and applies(
+		guiLayout.enum(record, "VerticalScrollBarInset", "None"),
+		canvasH > parentH) and thick or 0
+	local h = (dir == "X" or dir == "XY") and applies(
+		guiLayout.enum(record, "HorizontalScrollBarInset", "None"),
+		canvasW > parentW) and thick or 0
+	if guiLayout.enum(record, "VerticalScrollBarPosition",
+		"Right") == "Left" then
+		return v, 0, h
+	end
+	return 0, v, h
+end
 function guiLayout.parentContent(parent)
 	local parentW, parentH = guiAbsolute.authoredSize(parent)
 	local padL, padR, padT, padB =
 		guiLayout.paddingOf(parent, parentW, parentH)
+	local insetL, insetR, insetB =
+		guiLayout.scrollInset(parent, parentW, parentH)
 	local pad = {
-		top = padT, bottom = padB, left = padL, right = padR,
+		top = padT, bottom = padB + insetB,
+		left = padL + insetL, right = padR + insetR,
 	}
 	local canvasW, canvasH =
 		guiLayout.canvasSize(parent, parentW, parentH)
@@ -7068,29 +7133,13 @@ guiAbsolute.computed = function(record, key)
 	elseif key == "AbsoluteWindowSize"
 		and record.className == "ScrollingFrame" then
 		local pw, ph = guiAbsolute.authoredSize(record)
-		local cw, ch = guiLayout.canvasSize(record, pw, ph)
-		local dir = guiLayout.enum(
-			record, "ScrollingDirection", "XY")
-		local thick = math.max(0,
-			guiLayout.num(record, "ScrollBarThickness", 12))
-		local enabled =
-			getPropertyValue(record, "ScrollingEnabled") ~= false
-		-- Inset None = scrollbar melayang di atas konten,
-		-- window tetap penuh; ScrollBar/Always memakan ruang
-		-- hanya bila sumbu itu benar-benar bisa scroll.
-		local vInset = guiLayout.enum(
-			record, "VerticalScrollBarInset", "None")
-		local hInset = guiLayout.enum(
-			record, "HorizontalScrollBarInset", "None")
-		local w, h = pw, ph
-		if enabled and vInset ~= "None" and ch > ph
-			and (dir == "Y" or dir == "XY") then
-			w = math.max(0, w - thick)
-		end
-		if enabled and hInset ~= "None" and cw > pw
-			and (dir == "X" or dir == "XY") then
-			h = math.max(0, h - thick)
-		end
+		-- Window = frame - ScrollBarInset (slice53): Always
+		-- selalu memakan ruang, ScrollBar hanya kanvas
+		-- authored melampaui jendela, None melayang.
+		local insetL, insetR, insetB =
+			guiLayout.scrollInset(record, pw, ph)
+		local w = math.max(0, pw - insetL - insetR)
+		local h = math.max(0, ph - insetB)
 		local scale = guiLayout.cumulativeScale(record)
 		return makeTyped("Vector2",
 			{ x = w * scale, y = h * scale })
