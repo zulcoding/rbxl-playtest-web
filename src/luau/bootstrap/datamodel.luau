@@ -2711,6 +2711,10 @@ local inputState = {
 	actions = {}, actionSeq = 0, dirtySeq = 0, bindingGen = 0,
 	held = {}, heldByKey = {}, touches = {},
 	gamepads = {}, focusedTextBox = nil, windowFocused = true,
+	-- Ownership InputBegan GUI per instance+pointer
+	-- (Dot PR128 P2): terminal mengikuti Begin yang
+	-- benar-benar dipancarkan, bukan Active saat release.
+	guiInputOwners = {},
 }
 local inputApi = {}
 local dirtyOrder = {}
@@ -18175,7 +18179,8 @@ return function(action, ...)
 		-- processed=true ke UIS (host pointerdown tertelan
 		-- DomHud stopPropagation); tombol ContextAction
 		-- memanggil aksinya Begin/End/Cancel.
-		local id, phase, inputTypeName, px, py, pointerId = ...
+		local id, phase, inputTypeName, px, py, pointerId,
+			pdx, pdy = ...
 		local record = recordsById[id]
 		if record == nil or record.destroyed
 			or not isAClass(record.className, "GuiObject") then
@@ -18226,7 +18231,40 @@ return function(action, ...)
 		if type(py) == "number" then inputState.mouse.y = py end
 		local pointerType = inputTypeName == "Touch"
 			and "Touch" or "MouseButton1"
-		if phase == "enter" then
+		-- Slice56: GuiObject InputBegan/Ended/Changed +
+		-- MouseMoved host. Input* hanya bila Active (default
+		-- GuiButton/TextBox true, Frame false; pola drag
+		-- Roblox mewajibkan Active=true). Objek plain sama
+		-- bentuk makeInputObject UIS.
+		local function guiInput(stateName, typeName)
+			return {
+				UserInputType = enumItem("UserInputType", typeName),
+				UserInputState = enumItem(
+					"UserInputState", stateName),
+				KeyCode = enumItem("KeyCode", "Unknown"),
+				Position = makeTyped("Vector3", {
+					x = inputState.mouse.x,
+					y = inputState.mouse.y, z = 0 }),
+				Delta = makeTyped("Vector3", {
+					x = type(pdx) == "number" and pdx or 0,
+					y = type(pdy) == "number" and pdy or 0,
+					z = 0 }),
+			}
+		end
+		local guiActive = getPropertyValue(record, "Active") == true
+		local ownerKey = record.id .. ":"
+			.. tostring(pointerId or 0)
+		local guiOwned = inputState.guiInputOwners[ownerKey]
+			== true
+		if phase == "move" then
+			getSignal(record, "MouseMoved"):Fire(
+				inputState.mouse.x, inputState.mouse.y)
+			if guiActive or guiOwned then
+				getSignal(record, "InputChanged"):Fire(guiInput(
+					"Change", pointerType == "Touch" and "Touch"
+						or "MouseMovement"))
+			end
+		elseif phase == "enter" then
 			getSignal(record, "MouseEnter"):Fire(
 				inputState.mouse.x, inputState.mouse.y)
 		elseif phase == "leave" then
@@ -18235,6 +18273,11 @@ return function(action, ...)
 			inputApi.buttonPress(record, "cancel", pointerType,
 				inputState.mouse.x, inputState.mouse.y, pointerId)
 		elseif phase == "cancel" then
+			if guiOwned then
+				inputState.guiInputOwners[ownerKey] = nil
+				getSignal(record, "InputEnded"):Fire(
+					guiInput("Cancel", pointerType))
+			end
 			if not inputApi.buttonPress(record, "cancel",
 				pointerType, inputState.mouse.x,
 				inputState.mouse.y, pointerId) then
@@ -18248,6 +18291,14 @@ return function(action, ...)
 				})
 			end
 		elseif phase == "down" then
+			if guiActive then
+				-- Catat sebelum Fire: callback boleh
+				-- mematikan Active, terminal tetap milik
+				-- pointer ini (Dot PR128 P2).
+				inputState.guiInputOwners[ownerKey] = true
+				getSignal(record, "InputBegan"):Fire(
+					guiInput("Begin", pointerType))
+			end
 			if isAClass(record.className, "GuiButton") then
 				getSignal(record, "MouseButton1Down"):Fire()
 			end
@@ -18266,6 +18317,11 @@ return function(action, ...)
 		elseif phase == "up" then
 			if isAClass(record.className, "GuiButton") then
 				getSignal(record, "MouseButton1Up"):Fire()
+			end
+			if guiOwned then
+				inputState.guiInputOwners[ownerKey] = nil
+				getSignal(record, "InputEnded"):Fire(
+					guiInput("End", pointerType))
 			end
 			if not inputApi.buttonPress(record, "up",
 				pointerType, inputState.mouse.x,

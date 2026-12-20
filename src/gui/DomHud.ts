@@ -49,11 +49,14 @@ export interface DomHudOptions {
    * up/click tanpa dobel Down/Up dari klik keyboard. */
   onGuiPointer?: (
     instanceId: string,
-    phase: 'enter' | 'leave' | 'down' | 'up' | 'click' | 'cancel',
+    phase: 'enter' | 'leave' | 'down' | 'up' | 'click' | 'cancel'
+      | 'move',
     inputTypeName?: string,
     x?: number,
     y?: number,
     pointerId?: number,
+    dx?: number,
+    dy?: number,
   ) => void;
   /** TextBox editable (ADR-0054). */
   onTextBox?: (
@@ -105,6 +108,11 @@ interface PaintContext {
   offsetY: number;
   ancestorVisible: boolean;
   ranks: Map<string, number>;
+  /** Pan native yang diizinkan ancestor ScrollingFrame
+   * terdekat yang scrollable ('' bila tidak ada): tombol
+   * biasa di dalam daftar scroll harus membiarkan browser
+   * mengambil swipe jadi scroll (Dot PR128 R4 P2). */
+  scrollPan: string;
 }
 
 function num(value: GuiValue | undefined, fallback: number): number {
@@ -2015,13 +2023,23 @@ export class DomHud {
    * ImageButton, urutan pointer, fokus TextBox, seq fokus
    * Luau terakhir, CanvasPosition authored terakhir. */
   private readonly guiState = new Map<string, {
-    hover: boolean; pressed: boolean; pointerSeq: boolean;
+    hover: boolean; pressed: boolean;
+    /** Click browser yang harus ditekan: fase click sudah
+     * disintesis di pointerup (Dot PR128 R3). */
+    clickSuppress: number;
     focused: boolean; enterBlur: boolean; focusSeq: number;
     authoredCanvas: [number, number] | null;
     reportedCanvas: Array<[number, number]>;
     reportedTexts: string[];
     reportedScrollCount: number; reportedTextCount: number;
     pointerDown: boolean; pointerIds: Set<number>;
+    /** Posisi down per pointerId: click sintetis sentuh
+     * hanya untuk tap, swipe yang berakhir masih dalam
+     * rect tombol tinggi bukan Activated (Dot PR128 R4). */
+    downPos: Map<number, { x: number; y: number; touch: boolean }>;
+    /** Baseline delta move per pointerId (Dot PR128 P2):
+     *  dua jari satu elemen tidak saling mengotori delta. */
+    lastMove: Map<number, [number, number]>;
     preserveFocus: boolean;
     preservedValue: string;
     expectedEcho: [number, number] | null;
@@ -2166,11 +2184,12 @@ export class DomHud {
     let state = this.guiState.get(id);
     if (!state) {
       state = {
-        hover: false, pressed: false, pointerSeq: false,
+        hover: false, pressed: false, clickSuppress: 0,
         focused: false, enterBlur: false, focusSeq: 0,
         authoredCanvas: null, reportedCanvas: [], reportedTexts: [],
         reportedScrollCount: 0, reportedTextCount: 0, pointerDown: false,
-        pointerIds: new Set(),
+        pointerIds: new Set(), downPos: new Map(),
+        lastMove: new Map(),
         preserveFocus: false, preservedValue: '', expectedEcho: null,
         preservedOldText: '', preservePending: false,
         viewportKey: '', lastReportedText: '', textBacking: '',
@@ -3129,35 +3148,59 @@ export class DomHud {
       const state = this.stateFor(node.id);
       const pointer = (
         phase: 'enter' | 'leave' | 'down' | 'up' | 'click'
-          | 'cancel',
+          | 'cancel' | 'move',
         event?: PointerEvent,
       ) => {
         this.stats.pointerEvents++;
+        const x = event?.clientX ?? 0;
+        const y = event?.clientY ?? 0;
+        // Delta MouseMoved/InputChanged (slice56): dari
+        // posisi move terakhir pointer ini (Dot PR128 P2:
+        // baseline per pointerId, dua jari selang-seling
+        // tidak meloncat); enter/down mengawali ulang
+        // supaya delta pertama tidak melompat dari hover
+        // sebelumnya; terminal hanya menghapus ID-nya.
+        const pid = event?.pointerId ?? 0;
+        let dx = 0;
+        let dy = 0;
+        const last = state.lastMove.get(pid);
+        if (phase === 'move' && last) {
+          dx = x - last[0];
+          dy = y - last[1];
+        }
+        if (phase === 'move' || phase === 'enter'
+          || phase === 'down') {
+          state.lastMove.set(pid, [x, y]);
+        }
+        if (phase === 'leave' || phase === 'cancel'
+          || phase === 'up') {
+          state.lastMove.delete(pid);
+        }
         this.options.onGuiPointer?.(
           node.id, phase,
           event?.pointerType === 'touch' || event?.pointerType === 'pen'
             ? 'Touch' : 'MouseButton1',
-          event?.clientX ?? 0, event?.clientY ?? 0,
-          event?.pointerId ?? 0);
+          x, y,
+          event?.pointerId ?? 0, dx, dy);
       };
       if (BUTTONS.has(node.className)) {
         (el as HTMLButtonElement).type = 'button';
         el.addEventListener('click', (event) => {
           event.stopPropagation();
-          this.stats.clicks++;
-          // Klik sesudah urutan pointer: Down/Up sudah di-fire,
-          // tinggal Click+Activated. Klik keyboard/programatik
-          // (tanpa pointerdown) = urutan penuh lama.
-          if (state.pointerSeq && (event as MouseEvent).detail !== 0 &&
-              this.options.onGuiPointer) {
-            state.pointerSeq = false;
-            pointer('click');
-          } else {
-            state.pointerSeq = false;
-            state.pointerDown = false;
-            // Klik keyboard tidak mengubah ownership pointer.
-            this.options.onButtonClick(node.id);
+          // Fase click sudah disintesis di pointerup tombol
+          // (browser menekan click sentuhan kedua selagi
+          // sentuhan pertama ditahan, Dot PR128 R3 P2):
+          // click browser pasangan urutan itu ditekan sekali
+          // supaya Activated tidak dobel. Klik keyboard/
+          // programatik (tanpa pointerdown) = urutan penuh.
+          if (state.clickSuppress > 0) {
+            state.clickSuppress--;
+            return;
           }
+          this.stats.clicks++;
+          state.pointerDown = false;
+          // Klik keyboard tidak mengubah ownership pointer.
+          this.options.onButtonClick(node.id);
         });
       }
       if (GUI_OBJECTS.has(node.className)) {
@@ -3169,19 +3212,33 @@ export class DomHud {
         el.addEventListener('pointerleave', (event) => {
           state.hover = false;
           state.pressed = false;
-          // Urutan pointer batal (drag keluar): klik keyboard
-          // berikutnya wajib urutan penuh lagi.
-          state.pointerSeq = false;
           this.restyle(node.id);
           if (this.isInteractive(record?.node ?? node)) pointer('leave', event as PointerEvent);
+        });
+        el.addEventListener('pointermove', (event) => {
+          // MouseMoved/InputChanged slice56: hanya elemen
+          // interaktif (Active/tombol/TextBox/scroll) yang
+          // pointer-events auto; tanpa stopPropagation
+          // supaya ancestor interaktif ikut menerima
+          // seperti MouseEnter tumpang-tindih. Pointer yang
+          // sudah dimiliki (down diteruskan + capture)
+          // tetap diteruskan walau Active mati di tengah
+          // drag (Dot PR128 R2 P2): kepemilikan per
+          // pointerId, move ID lain tetap terfilter hover.
+          if (this.isInteractive(record?.node ?? node)
+            || state.pointerIds.has(
+              (event as PointerEvent).pointerId)) {
+            pointer('move', event as PointerEvent);
+          }
         });
         el.addEventListener('pointercancel', (event) => {
           // Ownership per pointerId: dua jari satu tombol
           // masing-masing dapat terminalnya (Sol P2).
           const wasDown = state.pointerIds.delete(
             (event as PointerEvent).pointerId);
+          state.downPos.delete(
+            (event as PointerEvent).pointerId);
           state.pressed = state.pointerIds.size > 0;
-          state.pointerSeq = false;
           state.pointerDown = state.pointerIds.size > 0;
           this.restyle(node.id);
           // Cancel tombol ContextAction/GUI held (ADR-0055):
@@ -3193,26 +3250,42 @@ export class DomHud {
         el.addEventListener('pointerdown', (event) => {
           if ((event as PointerEvent).button !== undefined &&
               (event as PointerEvent).button !== 0) return;
-          event.stopPropagation();
           if (state.pointerIds.has(
             (event as PointerEvent).pointerId)) return;
+          // Elemen non-interaktif tidak boleh menelan down
+          // pointer lain (Dot PR128 R3 P2): tanpa
+          // stopPropagation/capture/pressed, gesture tembus
+          // ke tombol di baliknya. Drag yang sudah dimiliki
+          // tidak lewat sini lagi (pointerId tercatat).
+          if (!BUTTONS.has(node.className)
+            && !this.isInteractive(record?.node ?? node)) return;
+          event.stopPropagation();
           state.pressed = true;
           this.restyle(node.id);
-          // Capture: up/cancel selalu sampai elemen ini walau
-          // pointer keluar, jadi held GUI/CAS tidak macet.
+          // Capture: move/up/cancel pointer ini selalu sampai
+          // elemen ini walau pointer keluar atau Active mati
+          // di tengah drag (pointer-events jadi none), jadi
+          // held GUI/CAS tidak macet dan area hit tidak perlu
+          // diperluas untuk pointer lain.
           try {
             el.setPointerCapture?.(
               (event as PointerEvent).pointerId);
           } catch { /* pointer sudah lepas */ }
-          if (BUTTONS.has(node.className)
-            || this.isInteractive(record?.node ?? node)) {
-            // Catat hanya down yang benar-benar diteruskan:
-            // terminal mengikuti catatan ini, bukan
-            // isInteractive saat release (Sol P2).
-            state.pointerIds.add((event as PointerEvent).pointerId);
-            state.pointerDown = true;
-            pointer('down', event as PointerEvent);
-          }
+          // Catat hanya down yang benar-benar diteruskan:
+          // terminal mengikuti catatan ini, bukan
+          // isInteractive saat release (Sol P2).
+          state.pointerIds.add((event as PointerEvent).pointerId);
+          state.downPos.set(
+            (event as PointerEvent).pointerId, {
+              x: (event as PointerEvent).clientX ?? 0,
+              y: (event as PointerEvent).clientY ?? 0,
+              touch: (event as PointerEvent).pointerType
+                  === 'touch'
+                || (event as PointerEvent).pointerType
+                  === 'pen',
+            });
+          state.pointerDown = true;
+          pointer('down', event as PointerEvent);
         });
         el.addEventListener('pointerup', (event) => {
           // Chord mouse: pointerup terakhir bisa button=2;
@@ -3220,17 +3293,54 @@ export class DomHud {
           // supaya terminal tetap terkirim (Sol P2).
           const wasDown = state.pointerIds.delete(
             (event as PointerEvent).pointerId);
+          const downPos = state.downPos.get(
+            (event as PointerEvent).pointerId);
+          state.downPos.delete(
+            (event as PointerEvent).pointerId);
           if (!wasDown && (event as PointerEvent).button !== undefined &&
               (event as PointerEvent).button !== 0) return;
           event.stopPropagation();
           state.pressed = state.pointerIds.size > 0;
-          if (wasDown && state.pointerIds.size === 0) {
-            state.pointerSeq = true;
-          }
           state.pointerDown = state.pointerIds.size > 0;
           this.restyle(node.id);
           if (wasDown) {
             pointer('up', event as PointerEvent);
+            // Activated disintesis di sini, bukan menunggu
+            // click browser: click sentuhan kedua ditekan
+            // browser selagi sentuhan pertama ditahan (Dot
+            // PR128 R3 P2), jadi tap B di tombol selagi A
+            // drag akan kehilangan Activated. Lepas di luar
+            // tombol tidak mengaktifkan. Click browser
+            // pasangan urutan ini ditekan sekali; timer
+            // membersihkan sisa penekanan bila click memang
+            // tidak pernah datang (multitouch), supaya klik
+            // keyboard berikutnya tidak ikut tertelan.
+            if (BUTTONS.has(node.className)
+              && this.options.onGuiPointer) {
+              state.clickSuppress++;
+              setTimeout(() => {
+                if (state.clickSuppress > 0) state.clickSuppress--;
+              }, 50);
+              const rect = typeof el.getBoundingClientRect
+                  === 'function'
+                ? el.getBoundingClientRect() : null;
+              const x = (event as PointerEvent).clientX ?? 0;
+              const y = (event as PointerEvent).clientY ?? 0;
+              // Tap vs swipe (Dot PR128 R4 P2): sentuh yang
+              // bergeser jauh dari down adalah swipe/scroll,
+              // bukan Activated, walau lepas masih dalam
+              // rect tombol tinggi. Mouse tetap click bila
+              // lepas di tombol (tanpa pan native mouse).
+              const tap = !downPos || !downPos.touch
+                || Math.hypot(x - downPos.x, y - downPos.y)
+                  <= 10;
+              if (tap && (!rect || (x >= rect.left
+                && x <= rect.right
+                && y >= rect.top && y <= rect.bottom))) {
+                this.stats.clicks++;
+                pointer('click', event as PointerEvent);
+              }
+            }
           }
         });
       }
@@ -3337,6 +3447,21 @@ export class DomHud {
       }
     }
     return record.el;
+  }
+
+  /** Pan native untuk descendant node ini: ScrollingFrame
+   * scrollable menentukan sumbu pan-nya sendiri; yang
+   * tidak scrollable mewarisi ancestor scroll luarnya
+   * (browser mengiris touch-action sampai scroll
+   * container, Dot PR128 R4 P2). */
+  private scrollPanFor(node: GuiNode, inherited: string): string {
+    if (node.className !== 'ScrollingFrame'
+      || !bool(node.props.ScrollingEnabled, true)) {
+      return inherited;
+    }
+    const direction = enumName(node.props.ScrollingDirection, 'XY');
+    return direction === 'X' ? 'pan-x'
+      : direction === 'Y' ? 'pan-y' : 'pan-x pan-y';
   }
 
   private isInteractive(node: GuiNode): boolean {
@@ -3915,6 +4040,7 @@ export class DomHud {
       offsetY: 0,
       ancestorVisible: true,
       ranks: this.globalZRank(parent),
+      scrollPan: '',
     };
     const modifiers = parent.children.filter((c) => MODIFIERS.has(c.className));
     for (const modifier of modifiers) this.ensure(modifier, seen).remove();
@@ -4328,6 +4454,7 @@ export class DomHud {
       el.dataset.zIndexBehavior = paintCtx.behavior;
       el.dataset.zRank = String(paintCtx.ranks.get(child.id) ?? '');
       el.dataset.ancestorVisible = paintCtx.ancestorVisible ? '1' : '0';
+      el.dataset.scrollPan = paintCtx.scrollPan;
       this.styleObject(child, el, {
         ...box,
         left: paintCtx.offsetX + box.left,
@@ -4348,6 +4475,7 @@ export class DomHud {
           ancestorVisible: paintCtx.ancestorVisible &&
             bool(child.props.Visible, true),
           ranks: paintCtx.ranks,
+          scrollPan: this.scrollPanFor(child, paintCtx.scrollPan),
         });
     });
     if (parent.className === 'ScrollingFrame') {
@@ -4708,6 +4836,12 @@ export class DomHud {
     el.dataset.borderMode = borderMode;
     el.dataset.sizeConstraint =
       enumName(props.SizeConstraint, 'RelativeXY');
+    // pointer-events hanya dari interaktivitas authored:
+    // drag yang dimiliki diantar pointer capture, bukan
+    // hit area. Menaikkan auto selama satu drag membuat
+    // Frame yang Active-nya mati di tengah jalan menelan
+    // pointer lain yang seharusnya mengenai tombol di
+    // baliknya (Dot PR128 R3 P2).
     const interactive = BUTTONS.has(node.className) ||
       node.className === 'TextBox' ||
       node.className === 'ScrollingFrame' ||
@@ -4773,6 +4907,23 @@ export class DomHud {
         ? el.dataset.zRank
         : String(num(props.ZIndex, 1)),
       pointerEvents: interactive ? 'auto' : 'none',
+      // Sentuh pada elemen interaktif milik GUI, bukan
+      // gesture scroll browser: tanpa ini drag touch
+      // kena pointercancel di tengah jalan. Pengecualian
+      // tombol biasa di dalam ScrollingFrame (Dot PR128
+      // R4 P2): pan native sumbu scroll ancestor harus
+      // tetap jalan walau swipe mulai di atas tombol yang
+      // mengisi baris daftar; browser mempertimbangkan
+      // touch-action elemen awal gesture sampai scroll
+      // container. Drag surface Active non-tombol tetap
+      // menahan pan (none). ScrollingFrame scroll native,
+      // TextBox editor native.
+      touchAction: !interactive ||
+          node.className === 'ScrollingFrame' ||
+          node.className === 'TextBox' ? 'auto'
+        : BUTTONS.has(node.className) && el.dataset.scrollPan
+          ? el.dataset.scrollPan
+          : 'none',
       // Longhand eksplisit selalu: shorthand overflow lalu
       // longhand '' menghapus nilai shorthand di CSSOM.
       // Container UIPageLayout meng-clip halaman

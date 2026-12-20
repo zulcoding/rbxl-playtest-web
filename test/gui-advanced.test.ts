@@ -544,6 +544,128 @@ describe('slice17 Luau GUI advanced', () => {
     ]);
   });
 
+
+  it('GuiObject InputBegan/Changed/Ended + MouseMoved (slice56)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "Gui"
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local drag = Instance.new("Frame")
+      drag.Name = "Drag"
+      drag.Active = true
+      drag.Parent = gui
+      local idle = Instance.new("Frame")
+      idle.Name = "Idle"
+      idle.Parent = gui
+      local button = Instance.new("TextButton")
+      button.Name = "Btn"
+      button.Parent = gui
+      local function watch(obj, tag)
+        obj.InputBegan:Connect(function(input)
+          record(tag, "began", input.UserInputType.Name,
+            input.UserInputState.Name, input.Position.X,
+            input.Position.Y)
+        end)
+        obj.InputChanged:Connect(function(input)
+          record(tag, "changed", input.UserInputType.Name,
+            input.Delta.X, input.Delta.Y)
+        end)
+        obj.InputEnded:Connect(function(input)
+          record(tag, "ended", input.UserInputState.Name)
+        end)
+        obj.MouseMoved:Connect(function(x, y)
+          record(tag, "moved", x, y)
+        end)
+      end
+      watch(drag, "drag")
+      watch(idle, "idle")
+      watch(button, "btn")
+      button.MouseButton1Down:Connect(
+        function() record("btn", "down") end)
+    `, 'gui-advanced');
+    const snapshot = await ctx.client.guiSnapshot();
+    const drag = findNode(snapshot.screen, 'Drag')!;
+    const idle = findNode(snapshot.screen, 'Idle')!;
+    const button = findNode(snapshot.screen, 'Btn')!;
+    // Frame Active: pola drag began -> changed -> ended.
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'down', 'MouseButton1', 10, 20)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'move', 'MouseButton1', 25, 14, 0, 15, -6))
+      .toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'up', 'MouseButton1', 25, 14)).toBe(true);
+    // Frame tidak Active: Input* diam, MouseMoved tetap.
+    expect(await ctx.client.fireGuiPointer(
+      idle.id, 'down', 'MouseButton1', 1, 2)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      idle.id, 'move', 'MouseButton1', 3, 4, 0, 2, 2))
+      .toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      idle.id, 'up', 'MouseButton1', 3, 4)).toBe(true);
+    // Tombol Active default: InputBegan sebelum Down,
+    // cancel = InputEnded Cancel.
+    expect(await ctx.client.fireGuiPointer(
+      button.id, 'down', 'Touch', 7, 8)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      button.id, 'cancel', 'Touch', 7, 8)).toBe(true);
+    expect(records).toEqual([
+      ['drag', 'began', 'MouseButton1', 'Begin', 10, 20],
+      ['drag', 'moved', 25, 14],
+      ['drag', 'changed', 'MouseMovement', 15, -6],
+      ['drag', 'ended', 'End'],
+      ['idle', 'moved', 3, 4],
+      ['btn', 'began', 'Touch', 'Begin', 7, 8],
+      ['btn', 'down'],
+      ['btn', 'ended', 'Cancel'],
+    ]);
+    // Ownership terminal (Dot PR128 P2): Active mati di
+    // tengah drag tetap dapat InputEnded (up + cancel);
+    // down saat inactive lalu aktif sebelum up tidak
+    // menghasilkan End tanpa Begin.
+    records.length = 0;
+    await ctx.client.run(`
+      local gui = game:GetService("Players").LocalPlayer
+        .PlayerGui.Gui
+      gui.Drag.InputBegan:Connect(function()
+        gui.Drag.Active = false
+      end)
+    `, 'gui-advanced');
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'down', 'Touch', 10, 10, 11)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'up', 'Touch', 10, 10, 11)).toBe(true);
+    await ctx.client.run(`
+      local gui = game:GetService("Players").LocalPlayer
+        .PlayerGui.Gui
+      gui.Drag.Active = true
+    `, 'gui-advanced');
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'down', 'Touch', 10, 10, 12)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      drag.id, 'cancel', 'Touch', 10, 10, 12)).toBe(true);
+    // Idle: down inactive, aktif sebelum up -> diam.
+    expect(await ctx.client.fireGuiPointer(
+      idle.id, 'down', 'Touch', 1, 1, 13)).toBe(true);
+    await ctx.client.run(`
+      local gui = game:GetService("Players").LocalPlayer
+        .PlayerGui.Gui
+      gui.Idle.Active = true
+    `, 'gui-advanced');
+    expect(await ctx.client.fireGuiPointer(
+      idle.id, 'up', 'Touch', 1, 1, 13)).toBe(true);
+    expect(await ctx.client.fireGuiPointer(
+      idle.id, 'cancel', 'Touch', 1, 1, 13)).toBe(true);
+    expect(records).toEqual([
+      ['drag', 'began', 'Touch', 'Begin', 10, 10],
+      ['drag', 'ended', 'End'],
+      ['drag', 'began', 'Touch', 'Begin', 10, 10],
+      ['drag', 'ended', 'Cancel'],
+    ]);
+  });
+
   it('ViewportFrame snapshot: WorldModel/kamera fallback/dirty/cap', async () => {
     const records: unknown[][] = [];
     const ctx = await contexts(records);
@@ -1021,7 +1143,8 @@ describe('slice17 DomHud advanced', () => {
     const clicks: string[] = [];
     const hud = new DomHud(container as unknown as HTMLElement, {
       onButtonClick: (id) => clicks.push(id),
-      onGuiPointer: (id, phase) => pointer.push(`${id}:${phase}`),
+      onGuiPointer: (id, phase, _t, _x, _y, _p, dx, dy) =>
+        pointer.push(`${id}:${phase}:${dx ?? 0},${dy ?? 0}`),
     });
     hud.update(screen([
       node('btn', 'ImageButton', 'Btn', {
@@ -1041,7 +1164,8 @@ describe('slice17 DomHud advanced', () => {
     expect(el.dataset.imageRect).toBe('4,8,32,32');
     expect(el.dataset.sliceCenter).toBe('1,2,3,4');
     expect(el.style.imageRendering).toBe('pixelated');
-    el.dispatch('pointerenter');
+    el.dispatch('pointerenter', { clientX: 10, clientY: 10 });
+    el.dispatch('pointermove', { clientX: 25, clientY: 4 });
     expect(el.dataset.image).toBe('rbxassetid://2');
     expect(el.style.filter).toBe('brightness(0.880)');
     el.dispatch('pointerdown');
@@ -1050,7 +1174,8 @@ describe('slice17 DomHud advanced', () => {
     el.dispatch('pointerup');
     el.dispatch('click');
     expect(pointer).toEqual([
-      'btn:enter', 'btn:down', 'btn:up', 'btn:click',
+      'btn:enter:0,0', 'btn:move:15,-6', 'btn:down:0,0',
+      'btn:up:0,0', 'btn:click:0,0',
     ]);
     expect(clicks).toEqual([]);
     el.dispatch('pointerleave');
@@ -1058,6 +1183,159 @@ describe('slice17 DomHud advanced', () => {
     // Klik keyboard/programatik: jalur lama urutan penuh.
     el.dispatch('click');
     expect(clicks).toEqual(['btn']);
+    // Delta per pointer (Dot PR128 P2): dua jari
+    // selang-seling, cancel satu tidak menghapus
+    // baseline jari lain.
+    pointer.length = 0;
+    const touch = (type: string, id: number, x: number) =>
+      el.dispatch(type, {
+        clientX: x, clientY: 0, pointerId: id,
+        pointerType: 'touch', button: 0,
+      });
+    touch('pointerdown', 1, 10);
+    touch('pointerdown', 2, 100);
+    touch('pointermove', 1, 15);
+    touch('pointermove', 2, 90);
+    touch('pointercancel', 1, 15);
+    touch('pointermove', 2, 95);
+    touch('pointerup', 2, 95);
+    // Click disintesis di pointerup (browser menekan
+    // click sentuhan kedua selagi sentuhan pertama
+    // ditahan, Dot PR128 R3 P2); click browser pasangan
+    // urutan itu ditekan, tidak dobel.
+    expect(pointer).toEqual([
+      'btn:down:0,0', 'btn:down:0,0',
+      'btn:move:5,0', 'btn:move:-10,0',
+      'btn:cancel:0,0', 'btn:move:5,0', 'btn:up:0,0',
+      'btn:click:0,0',
+    ]);
+    el.dispatch('click');
+    expect(pointer).toHaveLength(8);
+    expect(clicks).toEqual(['btn']);
+  });
+
+  it('move pointer pemilik tetap masuk saat Active mati '
+    + 'di tengah drag (Dot PR128 R2 P2)', () => {
+    const container = installFakeDom();
+    const pointer: string[] = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+      onGuiPointer: (id, phase, _t, _x, _y, pid, dx, dy) =>
+        pointer.push(
+          `${id}:${phase}:${pid}:${dx ?? 0},${dy ?? 0}`),
+    });
+    const drag = (active: boolean) => node('drag', 'Frame', 'Drag', {
+      ...baseProps, Active: active,
+      Position: udim2(0, 0, 0, 0), Size: udim2(0, 200, 0, 100),
+    });
+    hud.update(screen([drag(true)]), { width: 960, height: 640 });
+    const el = hud.elementFor('drag') as unknown as FakeElement;
+    const touch = (type: string, id: number, x: number, y = 0) =>
+      el.dispatch(type, {
+        clientX: x, clientY: y, pointerId: id,
+        pointerType: 'touch', button: 0,
+      });
+    touch('pointerdown', 1, 10, 10);
+    // Callback InputBegan mematikan Active; snapshot baru
+    // tidak boleh memutus move pointer yang ditangkap,
+    // tapi juga tidak boleh memperluas area hit: pointer-
+    // events kembali none (capture yang mengantar move A),
+    // pointer B tembus ke tombol di balik Frame (Dot
+    // PR128 R3 P2; hit-testing asli di proof browser).
+    hud.update(screen([drag(false)]), { width: 960, height: 640 });
+    expect(el.style.pointerEvents).toBe('none');
+    touch('pointermove', 1, 25, 4);
+    // Move/down ID lain bukan pemilik: move terfilter
+    // hover biasa, down tidak ditelan (tanpa
+    // stopPropagation) dan tidak dilaporkan.
+    touch('pointermove', 2, 90, 90);
+    let stopped = 0;
+    el.dispatch('pointerdown', {
+      clientX: 90, clientY: 90, pointerId: 2,
+      pointerType: 'touch', button: 0,
+      stopPropagation: () => { stopped++; },
+    });
+    expect(stopped).toBe(0);
+    touch('pointerup', 1, 25, 4);
+    // Terminal tepat sekali; sesudahnya move/up diam dan
+    // pointer-events kembali none.
+    touch('pointermove', 1, 40, 4);
+    touch('pointerup', 1, 40, 4);
+    expect(el.style.pointerEvents).toBe('none');
+    expect(pointer).toEqual([
+      'drag:down:1:0,0', 'drag:move:1:15,-6', 'drag:up:1:0,0',
+    ]);
+  });
+
+  it('tombol dalam ScrollingFrame: pan native + tap vs swipe '
+    + '(Dot PR128 R4 P2)', () => {
+    const container = installFakeDom();
+    const pointer: string[] = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+      onGuiPointer: (id, phase) => pointer.push(`${id}:${phase}`),
+    });
+    const btn = (id: string, y: number) => node(
+      id, 'TextButton', id, {
+        ...baseProps, Position: udim2(0, 0, 0, y),
+        Size: udim2(0, 180, 0, 200), Text: id,
+      });
+    hud.update(screen([
+      node('scroll', 'ScrollingFrame', 'Scroll', {
+        ...baseProps, Position: udim2(0, 0, 0, 0),
+        Size: udim2(0, 200, 0, 200),
+        CanvasSize: udim2(0, 0, 3, 0),
+        AutomaticCanvasSize: enumV('None'),
+        ScrollingEnabled: true, ScrollingDirection: enumV('Y'),
+        ScrollBarThickness: 12,
+      }, [
+        btn('row', 0),
+        node('plain', 'Frame', 'Plain', {
+          ...baseProps, Position: udim2(0, 0, 0, 210),
+          Size: udim2(0, 180, 0, 200),
+        }, [btn('nested', 0)]),
+        node('drag', 'Frame', 'Drag', {
+          ...baseProps, Active: true,
+          Position: udim2(0, 0, 0, 420),
+          Size: udim2(0, 180, 0, 80),
+        }),
+      ]),
+      btn('outside', 300),
+    ]), { width: 960, height: 640 });
+    const el = (id: string) =>
+      hud.elementFor(id) as unknown as FakeElement;
+    // Tombol biasa (termasuk bersarang plain) mewarisi pan
+    // sumbu scroll; drag surface Active + tombol luar
+    // tetap menahan pan.
+    expect(el('row').style.touchAction).toBe('pan-y');
+    expect(el('nested').style.touchAction).toBe('pan-y');
+    expect(el('drag').style.touchAction).toBe('none');
+    expect(el('outside').style.touchAction).toBe('none');
+    const touch = (
+      target: FakeElement, type: string,
+      id: number, x: number, y: number,
+    ) => target.dispatch(type, {
+      clientX: x, clientY: y, pointerId: id,
+      pointerType: 'touch', button: 0,
+    });
+    // Swipe jauh berakhir masih dalam rect tombol tinggi:
+    // terminal InputEnded tetap, Activated tidak.
+    touch(el('row'), 'pointerdown', 1, 50, 180);
+    touch(el('row'), 'pointermove', 1, 50, 60);
+    touch(el('row'), 'pointerup', 1, 50, 60);
+    expect(pointer).toEqual(['row:down', 'row:move', 'row:up']);
+    // Click browser pasangan swipe ikut ditekan.
+    el('row').dispatch('click');
+    expect(pointer).toHaveLength(3);
+    // Tap tetap Activated tepat sekali.
+    touch(el('row'), 'pointerdown', 2, 50, 100);
+    touch(el('row'), 'pointerup', 2, 53, 104);
+    expect(pointer).toEqual([
+      'row:down', 'row:move', 'row:up',
+      'row:down', 'row:up', 'row:click',
+    ]);
+    el('row').dispatch('click');
+    expect(pointer).toHaveLength(6);
   });
 
   it('viewportPolygons deterministik, culling, Ball, tint/alpha', () => {
