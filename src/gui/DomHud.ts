@@ -4168,16 +4168,21 @@ export class DomHud {
         ? (num(props.ScrollBarThickness, 12) <= 0 ? 'none' : 'thin')
         : '',
       transform: transforms.join(' '),
-      // UIScale/rotasi berporos AnchorPoint terhadap kotak
-      // authored (ADR-0054), bukan tengah/% kotak visual:
+      // Pivot terpisah per mode (Dot PR121 R1/R2): UIScale
+      // berporos AnchorPoint terhadap kotak authored
+      // (ADR-0054); rotasi saja berporos pusat GuiObject
+      // (kontrak Rotation resmi), bukan AnchorPoint.
       // BorderMode memperbesar kotak visual sebesar outset,
-      // jadi origin CSS dalam px = outset + anchor * dimensi
-      // authored (Dot PR121 P2). Tanpa outset hasil sama
-      // dengan % lama.
-      transformOrigin: transforms.length > 0
+      // jadi origin CSS dalam px = outset + titik pivot
+      // authored. Kombinasi rotasi+UIScale memakai pivot
+      // anchor skala (satu transform-origin CSS).
+      transformOrigin: scale !== 1
         ? `${borderOutset + vec2(props.AnchorPoint)[0] * box.width}px ` +
           `${borderOutset + vec2(props.AnchorPoint)[1] * box.height}px`
-        : '',      // UIGradient menimpa BackgroundColor3; tanpa gradient,
+        : rotation !== 0
+          ? `${borderOutset + box.width / 2}px ` +
+            `${borderOutset + box.height / 2}px`
+          : '',      // UIGradient menimpa BackgroundColor3; tanpa gradient,
       // backgroundImage dikosongkan supaya tidak basi. Offset
       // gradient menggeser posisi latar (aproksimasi CSS).
       backgroundImage: gradientImage ?? '',
