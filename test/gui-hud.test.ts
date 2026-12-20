@@ -253,7 +253,11 @@ describe('T09 DomHud reconcile', () => {
     const label = el(hud, 'label-b');
     expect(label.textContent).toBe('B');
     expect(label.style.left).toBe('10px');
-    expect(label.style.zIndex).toBe('5');
+    // slice55 Global (default): z-index CSS = rank paint
+    // lintas subtree (Hidden ZIndex 1 rank 1, LabelB 5 rank 2),
+    // bukan ZIndex authored apa adanya.
+    expect(label.style.zIndex).toBe('2');
+    expect(label.dataset.zIndexBehavior).toBe('Global');
     expect(label.style.borderRadius).toBe('12px');
     expect(label.style.border).toContain('3px');
     expect(label.style.backgroundColor).toContain('0.5');
@@ -319,8 +323,10 @@ describe('T09 DomHud reconcile', () => {
     expect(el(hud, 'first').style.left).toBe('19px');
     expect(el(hud, 'first').style.top).toBe('9px');
     expect(el(hud, 'second').style.top).toBe('44px');
-    expect(el(hud, 'c2').style.left).toBe('109px');
-    expect(el(hud, 'c3').style.left).toBe('-1px');
+    // slice55 Global datar: koordinat CSS anak = absolut
+    // terhadap ScreenGui (grid x=300 + sel 110 - outset 1).
+    expect(el(hud, 'c2').style.left).toBe('409px');
+    expect(el(hud, 'c3').style.left).toBe('299px');
     expect(el(hud, 'c3').style.top).toBe('59px');
     expect(el(hud, 'c3').style.width).toBe('102px');
   });
@@ -4589,12 +4595,15 @@ describe('slice49 BorderMode DomHud', () => {
     // Inset: kotak authored, border ke dalam.
     expect(el(hud, 'inset').style.left).toBe('290px');
     expect(el(hud, 'inset').style.width).toBe('100px');
-    // Anak relatif dimensi authored di semua mode:
-    // left CSS dikurangi inset parent (0/2/4).
-    expect(el(hud, 'outline-kid').style.left).toBe('5px');
-    expect(el(hud, 'middle-kid').style.left).toBe('3px');
-    expect(el(hud, 'inset-kid').style.left).toBe('1px');
-    expect(el(hud, 'inset-kid').style.top).toBe('2px');
+    // Anak tetap authored di semua mode; slice55 Global
+    // datar: left CSS absolut = asal authored parent +
+    // offset anak (5), tanpa kompensasi inset border parent
+    // (kompensasi itu hanya untuk anak bersarang Sibling/
+    // boundary yang beracuan padding-box parent).
+    expect(el(hud, 'outline-kid').style.left).toBe('15px');
+    expect(el(hud, 'middle-kid').style.left).toBe('155px');
+    expect(el(hud, 'inset-kid').style.left).toBe('295px');
+    expect(el(hud, 'inset-kid').style.top).toBe('16px');
   });
 
   it('transform-origin px dari anchor authored + outset '
@@ -5234,13 +5243,14 @@ describe('slice52 Frame.Style preset DomHud', () => {
     expect(el(hud, 'mid-kid').style.left).toBe('15px');
     expect(el(hud, 'stroke-kid').style.left).toBe('15px');
     // Transisi ke Custom: border Inset 10 kini dirender,
-    // padding preset hilang; anak authored 0 dikompensasi
-    // -10 relatif padding-box (visual tetap 0).
+    // padding preset hilang; slice55 Global datar: anak
+    // authored 0 tampil absolut 0 (tanpa kompensasi -10
+    // padding-box parent bersarang).
     hud.update(screen([
       styled('chat', 'Custom', [kid('chat-kid')], inset),
     ]), { width: 800, height: 600 });
-    expect(el(hud, 'chat-kid').style.left).toBe('-10px');
-    expect(el(hud, 'chat-kid').style.top).toBe('-10px');
+    expect(el(hud, 'chat-kid').style.left).toBe('0px');
+    expect(el(hud, 'chat-kid').style.top).toBe('0px');
     expect(el(hud, 'chat-kid').style.width).toBe('200px');
     // Kembali ke preset: inset tersembunyi lagi.
     hud.update(screen([
@@ -5489,5 +5499,248 @@ describe('slice54 SizeConstraint RelativeXX/YY DomHud', () => {
     // Flow list: 0.25 terhadap lebar 400 kedua sumbu.
     expect(el(hud, 'flowxx').style.width).toBe('100px');
     expect(el(hud, 'flowxx').style.height).toBe('100px');
+  });
+});
+
+describe('slice55 ZIndexBehavior Global/Sibling DomHud', () => {
+  const frame = (
+    id: string, z: number, x: number, y: number,
+    children: GuiNode[] = [], extra: GuiNode['props'] = {},
+  ) => node(id, 'Frame', id, {
+    Visible: true, BorderSizePixel: 0, ZIndex: z,
+    Position: udim2(0, x, 0, y), Size: udim2(0, 200, 0, 200),
+    ...extra,
+  }, children);
+  const label = (id: string, z: number) =>
+    node(id, 'TextLabel', id, {
+      Text: id, Visible: true, BorderSizePixel: 0, ZIndex: z,
+      Position: udim2(0, 10, 0, 10), Size: udim2(0, 100, 0, 40),
+    });
+  const screen = (
+    behavior: string | null, kids: GuiNode[],
+  ): GuiSnapshot => ({
+    screen: [node('g', 'ScreenGui', 'G', {
+      Enabled: true,
+      ...(behavior ? { ZIndexBehavior: enumV(behavior) } : {}),
+    }, kids)],
+    world: [],
+  });
+  // A (Z1) berisi label (Z10); B (Z5) sibling A.
+  const tree = () => [
+    frame('a', 1, 50, 60, [label('a-label', 10)]),
+    frame('b', 5, 0, 0),
+  ];
+
+  it('Global (default): label anak A paint di atas B, '
+    + 'koordinat absolut, elemen diratakan ke ScreenGui', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    hud.update(screen(null, tree()), { width: 800, height: 600 });
+    // Rank global: A=1, B=2, a-label=3 (ZIndex 1<5<10).
+    expect(el(hud, 'a').style.zIndex).toBe('1');
+    expect(el(hud, 'b').style.zIndex).toBe('2');
+    expect(el(hud, 'a-label').style.zIndex).toBe('3');
+    expect(el(hud, 'a-label').dataset.zIndexBehavior)
+      .toBe('Global');
+    // Diratakan: parent DOM label = ScreenGui, bukan A,
+    // jadi stacking context A tidak memerangkap label.
+    expect(el(hud, 'a-label').parent?.dataset.instanceId)
+      .toBe('g');
+    // Koordinat absolut: A di (50,60) + label (10,10).
+    expect(el(hud, 'a-label').style.left).toBe('60px');
+    expect(el(hud, 'a-label').style.top).toBe('70px');
+  });
+
+  it('Sibling: label terperangkap subtree A, koordinat '
+    + 'relatif parent, z-index = ZIndex authored', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    hud.update(screen('Sibling', tree()),
+      { width: 800, height: 600 });
+    expect(el(hud, 'a').style.zIndex).toBe('1');
+    expect(el(hud, 'b').style.zIndex).toBe('5');
+    expect(el(hud, 'a-label').style.zIndex).toBe('10');
+    expect(el(hud, 'a-label').parent?.dataset.instanceId)
+      .toBe('a');
+    expect(el(hud, 'a-label').style.left).toBe('10px');
+    expect(el(hud, 'a-label').style.top).toBe('10px');
+  });
+
+  it('switch runtime Global<->Sibling memindah elemen + '
+    + 'koordinat + z tanpa elemen yatim', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    hud.update(screen('Global', tree()),
+      { width: 800, height: 600 });
+    expect(el(hud, 'a-label').parent?.dataset.instanceId)
+      .toBe('g');
+    hud.update(screen('Sibling', tree()),
+      { width: 800, height: 600 });
+    expect(el(hud, 'a-label').parent?.dataset.instanceId)
+      .toBe('a');
+    expect(el(hud, 'a-label').style.left).toBe('10px');
+    expect(el(hud, 'a-label').style.zIndex).toBe('10');
+    hud.update(screen('Global', tree()),
+      { width: 800, height: 600 });
+    expect(el(hud, 'a-label').parent?.dataset.instanceId)
+      .toBe('g');
+    expect(el(hud, 'a-label').style.left).toBe('60px');
+    expect(el(hud, 'a-label').style.zIndex).toBe('3');
+  });
+
+  it('tie ZIndex Global: urutan preorder (parent dulu, '
+    + 'sibling berikutnya menang)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    hud.update(screen('Global', [
+      frame('a', 2, 0, 0, [label('a-label', 2)]),
+      frame('b', 2, 0, 0),
+    ]), { width: 800, height: 600 });
+    expect(el(hud, 'a').style.zIndex).toBe('1');
+    expect(el(hud, 'a-label').style.zIndex).toBe('2');
+    expect(el(hud, 'b').style.zIndex).toBe('3');
+  });
+
+  it('ancestor Visible=false menyembunyikan descendant '
+    + 'Global datar; hidup lagi saat ancestor visible', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    const hiddenTree = (visible: boolean) => [
+      frame('a', 1, 0, 0, [label('a-label', 10)],
+        { Visible: visible }),
+    ];
+    hud.update(screen('Global', hiddenTree(false)),
+      { width: 800, height: 600 });
+    expect(el(hud, 'a').style.display).toBe('none');
+    expect(el(hud, 'a-label').style.display).toBe('none');
+    hud.update(screen('Global', hiddenTree(true)),
+      { width: 800, height: 600 });
+    expect(el(hud, 'a-label').style.display).toBe('flex');
+  });
+
+  it('boundary clip/scroll/rotasi: anak tetap bersarang '
+    + 'di boundary (flatten berlanjut di dalamnya)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    hud.update(screen('Global', [
+      frame('clip', 1, 0, 0, [label('clip-label', 10)],
+        { ClipsDescendants: true }),
+      node('scroll', 'ScrollingFrame', 'scroll', {
+        Visible: true, BorderSizePixel: 0, ZIndex: 1,
+        Position: udim2(0, 300, 0, 0), Size: udim2(0, 200, 0, 200),
+        CanvasSize: udim2(0, 0, 0, 400),
+      }, [label('scroll-label', 10)]),
+      frame('rot', 1, 0, 300, [label('rot-label', 10)],
+        { Rotation: 30 }),
+      frame('b', 5, 0, 0),
+    ]), { width: 800, height: 600 });
+    // Anak boundary tidak diratakan ke ScreenGui: clip/
+    // scroll/transform ancestor tetap berlaku. Koordinat
+    // relatif boundary.
+    for (const [kid, parent] of [
+      ['clip-label', 'clip'],
+      ['scroll-label', 'scroll'],
+      ['rot-label', 'rot'],
+    ] as const) {
+      expect(el(hud, kid).parent?.dataset.instanceId)
+        .toBe(parent);
+      expect(el(hud, kid).style.left).toBe('10px');
+      expect(el(hud, kid).dataset.zIndexBehavior)
+        .toBe('Global');
+    }
+  });
+
+  it('Global + ScrollingFrame Left/RTL: geseran -shift '
+    + 'mengenai semua anak paint langsung boundary sekali '
+    + '(Dot PR127 R1 P2)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    // Frame 200, kanvas 600 -> shift 400. Plain frame anak
+    // logis x250; label cucu x0 diratakan (Global) ke
+    // ScrollingFrame yang sama, jadi label harus ikut
+    // -400 seperti parent-nya: left akhir -150, bukan +250.
+    // Boundary bersarang (ClipsDescendants) digeser sekali
+    // sebagai anak paint langsung; label di dalamnya tetap
+    // relatif boundary (tidak digeser dua kali).
+    hud.update(screen('Global', [
+      node('scroll', 'ScrollingFrame', 'scroll', {
+        Visible: true, BorderSizePixel: 0, ZIndex: 1,
+        Position: udim2(0, 0, 0, 0), Size: udim2(0, 200, 0, 100),
+        CanvasSize: udim2(0, 600, 0, 300),
+        CanvasPosition: vec2(0, 0), ScrollBarThickness: 0,
+        VerticalScrollBarPosition: enumV('Left'),
+      }, [
+        frame('plain', 1, 250, 0, [
+          node('plain-label', 'TextLabel', 'plain-label', {
+            Text: 'x', Visible: true, BorderSizePixel: 0,
+            ZIndex: 2, Position: udim2(0, 0, 0, 0),
+            Size: udim2(0, 50, 0, 20),
+          }),
+          frame('clip', 1, 10, 30, [
+            node('clip-label', 'TextLabel', 'clip-label', {
+              Text: 'y', Visible: true, BorderSizePixel: 0,
+              ZIndex: 2, Position: udim2(0, 0, 0, 0),
+              Size: udim2(0, 50, 0, 20),
+            }),
+          ], { ClipsDescendants: true,
+            Size: udim2(0, 80, 0, 40) }),
+        ], { Size: udim2(0, 100, 0, 80) }),
+      ]),
+    ]), { width: 800, height: 600 });
+    expect(el(hud, 'scroll').dataset.scrollShiftX).toBe('400');
+    expect(el(hud, 'plain').parent?.dataset.instanceId)
+      .toBe('scroll');
+    expect(el(hud, 'plain').style.left).toBe('-150px');
+    expect(el(hud, 'plain-label').parent?.dataset.instanceId)
+      .toBe('scroll');
+    expect(el(hud, 'plain-label').style.left).toBe('-150px');
+    // Clip hoisted ke scroll: authored absolut 260 -> -140.
+    expect(el(hud, 'clip').parent?.dataset.instanceId)
+      .toBe('scroll');
+    expect(el(hud, 'clip').style.left).toBe('-140px');
+    // Di dalam boundary: relatif, tanpa geseran kedua.
+    expect(el(hud, 'clip-label').parent?.dataset.instanceId)
+      .toBe('clip');
+    expect(el(hud, 'clip-label').style.left).toBe('0px');
+    // Layout ulang tidak mengakumulasi geseran.
+    hud.update(screen('Global', [
+      node('scroll', 'ScrollingFrame', 'scroll', {
+        Visible: true, BorderSizePixel: 0, ZIndex: 1,
+        Position: udim2(0, 0, 0, 0), Size: udim2(0, 200, 0, 100),
+        CanvasSize: udim2(0, 600, 0, 300),
+        CanvasPosition: vec2(0, 0), ScrollBarThickness: 0,
+        VerticalScrollBarPosition: enumV('Left'),
+      }, [
+        frame('plain', 1, 250, 0, [
+          node('plain-label', 'TextLabel', 'plain-label', {
+            Text: 'x', Visible: true, BorderSizePixel: 0,
+            ZIndex: 2, Position: udim2(0, 0, 0, 0),
+            Size: udim2(0, 50, 0, 20),
+          }),
+        ], { Size: udim2(0, 100, 0, 80) }),
+      ]),
+    ]), { width: 800, height: 600 });
+    expect(el(hud, 'plain-label').style.left).toBe('-150px');
+  });
+
+  it('BillboardGui Global: anak diratakan ke akar billboard', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    const bb = node('bb', 'BillboardGui', 'BB', {
+      Enabled: true, Size: udim2(0, 200, 0, 100),
+      ZIndexBehavior: enumV('Global'),
+    }, [
+      frame('bb-a', 1, 0, 0, [label('bb-label', 10)]),
+      frame('bb-b', 5, 0, 0),
+    ]);
+    bb.adorneePosition = [0, 0, 0];
+    hud.update({ screen: [], world: [bb] },
+      { width: 800, height: 600 });
+    expect(el(hud, 'bb-label').parent?.dataset.instanceId)
+      .toBe('bb');
+    expect(Number(el(hud, 'bb-label').style.zIndex))
+      .toBeGreaterThan(Number(el(hud, 'bb-b').style.zIndex));
+    expect(el(hud, 'bb').dataset.zIndexBehavior)
+      .toBe('Global');
   });
 });

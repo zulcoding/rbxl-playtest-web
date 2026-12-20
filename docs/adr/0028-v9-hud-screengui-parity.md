@@ -66,7 +66,12 @@ Roblox (diverifikasi `Instance.new` via Lune).
   CanvasPosition, urutan DOM mengikuti ZIndex. ZIndexBehavior
   Global belum flatten lintas-subtree penuh (stacking context
   DOM per parent tetap; DisplayOrder + ZIndex sibling +
-  paint order yang berlaku) — batas dicatat.
+  paint order yang berlaku) — batas dicatat. (Slice55:
+  Global kini diratakan ke akar LayerCollector dengan rank
+  paint ZIndex+preorder dan koordinat absolut; Sibling tetap
+  bersarang per parent. Boundary clip/scroll/rotasi/UIScale/
+  CanvasGroup/TextBox/UIPageLayout tetap satu stacking
+  context terhadap luar — flatten berlanjut di dalamnya.)
 - **Default Roblox** (Lune `Instance.new`): TextSize 8,
   ZIndexBehavior Global, LightInfluence 0, UIStroke Enabled,
   UIListLayout HorizontalAlignment Left + SortOrder Name +
