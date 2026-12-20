@@ -1781,7 +1781,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(kids[2]!.style.webkitTextStroke).toBe('');
   });
 
-  it('RichText P3 PR98 stroke tr + italic face, <comment> (slice32)', () => {
+  it('RichText P3 PR98 stroke tr + italic face, komentar resmi (slice32)', () => {
     // Italic tersirat ikut face efektif: nested face polos
     // menimpa, sesudahnya pulih; <i> eksplisit terpisah dan
     // tetap menang atas face polos.
@@ -1802,28 +1802,33 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       { text: 'c', face: 'SourceSansItalic', italic: true },
       { text: 'd' },
     ]);
-    // <comment>: isi + tag di dalamnya tidak dirender,
-    // bersarang, belum tertutup menyembunyikan sisa,
-    // near-prefix literal, gaya luar selamat sesudahnya.
+    // Komentar resmi <!-- --> (P2 Dot PR99): isi + tag di
+    // dalamnya tidak dirender/di-decode/digayakan, belum
+    // tertutup menyembunyikan sisa, gaya luar selamat.
+    // <comment> bukan tag resmi -> teks literal utuh.
     expect(parseRichText(
-      'a<comment>hidden <b>x</b></comment>b',
+      'a<!-- hidden <b>x</b> &lt;y&gt; -->b',
     )).toEqual([{ text: 'a' }, { text: 'b' }]);
-    expect(parseRichText(
-      'a<comment>x<comment>y</comment>z</comment>b',
-    )).toEqual([{ text: 'a' }, { text: 'b' }]);
-    expect(parseRichText('a<comment>hidden'))
+    expect(parseRichText('a<!-- hidden'))
       .toEqual([{ text: 'a' }]);
-    expect(parseRichText('<b>a<comment>x</comment>b</b>c'))
+    expect(parseRichText('<b>a<!-- x -->b</b>c'))
       .toEqual([
         { text: 'a', bold: true },
         { text: 'b', bold: true },
         { text: 'c' },
       ]);
-    const nearPrefix = parseRichText('<comment-x>bc</comment-x>');
-    expect(nearPrefix.map((sp) => sp.text).join(''))
-      .toBe('<comment-x>bc</comment-x>');
+    // Tag sesudah komentar tetap bergaya; -- di dalam isi
+    // bukan penutup; penutup pertama yang mengakhiri.
+    expect(parseRichText('a<!-- x -- y --><b>b</b>'))
+      .toEqual([{ text: 'a' }, { text: 'b', bold: true }]);
+    // Escaped delimiter = literal terlihat, bukan komentar.
+    expect(parseRichText('&lt;!-- x --&gt;')
+      .map((sp) => sp.text).join('')).toBe('<!-- x -->');
+    const literal = parseRichText('<comment>bc</comment>');
+    expect(literal.map((sp) => sp.text).join(''))
+      .toBe('<comment>bc</comment>');
     // Render: stroke tr saja -> webkitTextStroke default
-    // hitam/1px + paintOrder (satu kondisi); comment hilang.
+    // hitam/1px + paintOrder (satu kondisi); komentar hilang.
     const container = installFakeDom();
     const hud = makeHud(container);
     hud.update({
@@ -1832,7 +1837,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
           Size: udim2(0, 200, 0, 40), Visible: true,
           BackgroundTransparency: 1, BorderSizePixel: 0,
           Text: 'a<stroke tr="0.25">bc</stroke>'
-            + '<comment>hidden</comment>d',
+            + '<!-- hidden <b>x</b> -->d',
           RichText: true, TextSize: 16,
         }),
       ])],
@@ -1840,6 +1845,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     }, { width: 800, height: 600 });
     const kids = el(hud, 'lbl').children;
     expect(kids.map((c) => c.textContent)).toEqual(['a', 'bc', 'd']);
+    expect(el(hud, 'lbl').dataset.plainText).toBe('abcd');
     expect(kids[1]!.style.webkitTextStroke)
       .toBe('1px rgba(0,0,0,0.75)');
     expect(kids[1]!.style.paintOrder).toBe('stroke fill');

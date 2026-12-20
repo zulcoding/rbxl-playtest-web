@@ -452,8 +452,10 @@ function strokeColorCss(color: string, alpha: number): string | null {
 /**
  * Parser RichText Roblox subset aman (V9): <b> <i> <u> <s>
  * <sc> <font color size weight transparency face>
- * <stroke color thickness transparency> <comment> <br/>.
- * Isi <comment> tidak dirender (slice32). Nama tag
+ * <stroke color thickness transparency> <!-- --> <br/>.
+ * Komentar resmi Roblox <!-- ... --> tidak dirender dan
+ * isinya tidak di-decode/digayakan (P2 Dot PR99);
+ * <comment> bukan tag resmi, jadi teks literal. Nama tag
  * harus diakhiri delimiter legal (spasi, '/', '>') — tag
  * near-prefix seperti <sc-note> bukan <sc> dan tidak bergaya.
  * Teks selalu masuk DOM lewat textContent span — tidak pernah
@@ -468,7 +470,6 @@ export function parseRichText(input: string): RichTextSpan[] {
   type Style = Omit<RichTextSpan, 'text' | 'italic'>
     & { italicExplicit?: boolean };
   const stack: Style[] = [{}];
-  let commentDepth = 0;
   const currentSpan = (text: string): RichTextSpan => {
     const { italicExplicit, ...style } = stack[stack.length - 1]!;
     return {
@@ -480,8 +481,12 @@ export function parseRichText(input: string): RichTextSpan[] {
   };
   // Bagian atribut sadar quote: '>' di dalam nilai ter-quote
   // tidak mengakhiri tag lebih awal.
+  // Alternatif pertama: komentar resmi <!-- ... --> satu
+  // token non-visual (belum tertutup menyembunyikan sisa);
+  // tag/entitas di dalamnya tidak pernah diparse.
   const token = new RegExp(
-    '<(/?)(sc|font|stroke|comment|br|b|i|u|s)(?=[\\s/>])'
+    '<!--[\\s\\S]*?(?:-->|$)'
+    + '|<(/?)(sc|font|stroke|br|b|i|u|s)(?=[\\s/>])'
     + '((?:[^>"\']|"[^"]*"|\'[^\']*\')*)>|([^<]+)|<', 'gi');
   let match: RegExpExecArray | null;
   const decode = (text: string): string => text
@@ -492,28 +497,18 @@ export function parseRichText(input: string): RichTextSpan[] {
     const [, closing, tagRaw, attrs, text] = match;
     if (text !== undefined) {
       const decoded = decode(text);
-      if (decoded && commentDepth === 0) {
-        spans.push(currentSpan(decoded));
-      }
+      if (decoded) spans.push(currentSpan(decoded));
       continue;
     }
     if (!tagRaw) {
-      if (commentDepth === 0) spans.push(currentSpan('<'));
+      // Token komentar resmi (non-visual) atau '<' liar:
+      // bedakan dari match utuh, bukan grup.
+      if (!match[0].startsWith('<!--')) {
+        spans.push(currentSpan('<'));
+      }
       continue;
     }
     const tag = tagRaw.toLowerCase();
-    // <comment> (slice32): isi tidak dirender; tag lain di
-    // dalamnya diabaikan (tidak masuk stack gaya), comment
-    // bersarang dihitung depth, belum tertutup menyembunyi-
-    // kan sisa teks. Closing liar diabaikan.
-    if (commentDepth > 0) {
-      if (tag === 'comment') commentDepth += closing ? -1 : 1;
-      continue;
-    }
-    if (tag === 'comment') {
-      if (!closing) commentDepth = 1;
-      continue;
-    }
     if (tag === 'br') {
       spans.push(currentSpan('\n'));
       continue;
