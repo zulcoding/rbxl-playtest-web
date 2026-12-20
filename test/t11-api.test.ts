@@ -1322,6 +1322,129 @@ describe('T11 stub kosmetik + class baru', () => {
         wc2.AbsolutePosition.Y,
         wlayout.AbsoluteContentSize.X,
         wlayout.AbsoluteContentSize.Y)
+      -- P3 Dot PR107: baris kosong sebelum baris
+      -- h20, Padding gapY=12: track kosong tinggi 0
+      -- tapi gap tetap dihitung -> baris2 y=12,
+      -- AbsoluteContentSize 50x32.
+      local eframe = listFrame(300, 100,
+        Enum.FillDirection.Vertical)
+      local elayout = Instance.new("UITableLayout", eframe)
+      elayout.SortOrder = Enum.SortOrder.LayoutOrder
+      elayout.Padding = UDim2.new(0, 0, 0, 12)
+      local erow1 = item(eframe, 1, 10, 10, nil)
+      local erow2 = item(eframe, 2, 10, 10, nil)
+      local ec1 = item(erow2, 1, 50, 20, nil)
+      record("tableemptyrow", erow1.AbsoluteSize.Y,
+        erow2.AbsolutePosition.Y,
+        elayout.AbsoluteContentSize.X,
+        elayout.AbsoluteContentSize.Y)
+      -- UIPageLayout (slice41): 3 halaman container
+      -- 200x100 Padding 10; halaman full-size container
+      -- (authored 50x50/posisi diabaikan), aktif di
+      -- origin, lain x=210/420, content 620x100.
+      local pframe = Instance.new("Frame", gui)
+      pframe.Size = UDim2.new(0, 200, 0, 100)
+      local play = Instance.new("UIPageLayout", pframe)
+      record("pagedefaults", play.Animated, play.Circular,
+        play.FillDirection.Name, play.Padding.Offset,
+        play.TweenTime, play.CurrentPage,
+        play.SortOrder.Name)
+      play.Padding = UDim.new(0, 10)
+      local p1 = item(pframe, 1, 50, 50, nil)
+      p1.Name = "Page1"
+      local p2 = item(pframe, 2, 50, 50, nil)
+      p2.Name = "Page2"
+      local p2label = Instance.new("TextLabel", p2)
+      p2label.Size = UDim2.new(0, 40, 0, 20)
+      local p3 = item(pframe, 3, 50, 50, nil)
+      p3.Name = "Page3"
+      record("pageinit", play.CurrentPage == p1,
+        p1.AbsolutePosition.X, p2.AbsolutePosition.X,
+        p3.AbsolutePosition.X, p1.AbsoluteSize.X,
+        p1.AbsoluteSize.Y, play.AbsoluteContentSize.X,
+        play.AbsoluteContentSize.Y)
+      local pageEvents = {}
+      play.PageLeave:Connect(function(page)
+        table.insert(pageEvents, "leave:" .. page.Name)
+      end)
+      play.PageEnter:Connect(function(page)
+        table.insert(pageEvents, "enter:" .. page.Name)
+      end)
+      play.Stopped:Connect(function(page)
+        table.insert(pageEvents, "stopped:" .. page.Name)
+      end)
+      local pNotify, p2Notify = 0, 0
+      p1:GetPropertyChangedSignal("AbsolutePosition")
+        :Connect(function() pNotify += 1 end)
+      p2label:GetPropertyChangedSignal("AbsolutePosition")
+        :Connect(function() p2Notify += 1 end)
+      play:Next()
+      record("pagenext", play.CurrentPage == p2,
+        p1.AbsolutePosition.X, p2.AbsolutePosition.X,
+        p3.AbsolutePosition.X, pNotify, p2Notify,
+        table.concat(pageEvents, ","))
+      play:Previous()
+      play:Previous()
+      record("pageprevclamp", play.CurrentPage == p1,
+        p1.AbsolutePosition.X, #pageEvents)
+      -- JumpToIndex 0-based; Next mentok ujung clamp,
+      -- Circular wrap ke pertama, Previous wrap balik.
+      play:JumpToIndex(2)
+      play:Next()
+      record("pageendclamp", play.CurrentPage == p3,
+        p3.AbsolutePosition.X, p1.AbsolutePosition.X)
+      play.Circular = true
+      play:Next()
+      record("pagewrapnext", play.CurrentPage == p1,
+        p1.AbsolutePosition.X, p3.AbsolutePosition.X)
+      play:Previous()
+      record("pagewrapprev", play.CurrentPage == p3,
+        p3.AbsolutePosition.X)
+      play.Circular = false
+      -- JumpToIndex di luar rentang wrap modulo:
+      -- 4 % 3 = 1 -> Page2, -1 -> Page3.
+      play:JumpToIndex(4)
+      local jumpMod = play.CurrentPage == p2
+      play:JumpToIndex(-1)
+      record("pagejumpindex", jumpMod,
+        play.CurrentPage == p3)
+      play:JumpTo(p1)
+      play:JumpTo(eframe)
+      play:JumpTo(nil)
+      record("pagejumpinvalid", play.CurrentPage == p1,
+        p1.AbsolutePosition.X)
+      -- Vertical: y 0/110/220, content 200x320.
+      play.FillDirection = Enum.FillDirection.Vertical
+      record("pagevertical", p1.AbsolutePosition.Y,
+        p2.AbsolutePosition.Y, p3.AbsolutePosition.Y,
+        p2.AbsolutePosition.X,
+        play.AbsoluteContentSize.X,
+        play.AbsoluteContentSize.Y)
+      -- CurrentPage read-only script.
+      local writeOk = pcall(function()
+        play.CurrentPage = p2
+      end)
+      record("pagereadonly", writeOk,
+        play.CurrentPage == p1)
+      -- Destroy halaman aktif: CurrentPage betulkan ke
+      -- halaman pertama tersisa, sibling ternotifikasi
+      -- Absolute tepat sekali.
+      play:JumpTo(p2)
+      local p3Notify = 0
+      p3:GetPropertyChangedSignal("AbsolutePosition")
+        :Connect(function() p3Notify += 1 end)
+      p2:Destroy()
+      record("pagedestroy", play.CurrentPage == p1,
+        p3.AbsolutePosition.Y, p3Notify,
+        play.AbsoluteContentSize.Y)
+      -- Detach layout: halaman kembali authored,
+      -- CurrentPage nil; reattach: halaman pertama.
+      play.Parent = nil
+      local detached = { p1.AbsoluteSize.X, play.CurrentPage }
+      play.Parent = pframe
+      record("pagedetach", detached[1], detached[2],
+        play.CurrentPage == p1, p1.AbsoluteSize.X,
+        p1.AbsoluteSize.Y)
       `,
       'uiflexitem',
     );
@@ -1359,6 +1482,22 @@ describe('T11 stub kosmetik + class baru', () => {
       ['tablenegunequal', 70, 30, 100, 80, 100, 80],
       ['tablenegreverse', 30, 0, 40, 0, 100, 80, 100, 80],
       ['tablenegcolmajor', 30, 0, 40, 0, 100, 80],
+      ['tableemptyrow', 0, 12, 50, 32],
+      ['pagedefaults', true, false, 'Horizontal', 0, 1,
+        null, 'LayoutOrder'],
+      ['pageinit', true, 0, 210, 420, 200, 100, 620, 100],
+      ['pagenext', true, -210, 0, 210, 1, 1,
+        'leave:Page1,enter:Page2,stopped:Page2'],
+      ['pageprevclamp', true, 0, 6],
+      ['pageendclamp', true, 0, -420],
+      ['pagewrapnext', true, 0, 420],
+      ['pagewrapprev', true, 0],
+      ['pagejumpindex', true, true],
+      ['pagejumpinvalid', true, 0],
+      ['pagevertical', 0, 110, 220, 0, 200, 320],
+      ['pagereadonly', false, true],
+      ['pagedestroy', true, 110, 1, 210],
+      ['pagedetach', 50, null, true, 200, 100],
     ]);
     // Bound traversal (P3 + Dot PR106 R1): counter
     // privat harness via dispatch, reset per run.

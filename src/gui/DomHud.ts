@@ -72,7 +72,7 @@ type UDim2 = [number, number, number, number];
 
 const MODIFIERS = new Set([
   'UICorner', 'UIStroke', 'UIPadding', 'UIListLayout', 'UIGridLayout',
-  'UITableLayout',
+  'UITableLayout', 'UIPageLayout',
   // T11: modifier visual, bukan kotak layout sendiri.
   'UIGradient', 'UIScale',
   // V9: constraint layout/teks.
@@ -371,7 +371,9 @@ export function clampOnly(
  *  nama lalu id (cermin guiLayout.sortedObjects). */
 export function sortFlow(objects: GuiNode[], flow: GuiNode): GuiNode[] {
   return [...objects].sort((a, b) => {
-    const byName = enumName(flow.props.SortOrder, 'Name') === 'Name';
+    const byName = enumName(flow.props.SortOrder,
+      flow.className === 'UIPageLayout' ? 'LayoutOrder' : 'Name') ===
+      'Name';
     if (!byName) {
       const byOrder =
         num(a.props.LayoutOrder, 0) - num(b.props.LayoutOrder, 0);
@@ -514,6 +516,78 @@ export function tableLayout(
     columnMajor, groups, cells, colW, rowH,
     gapX, gapY, totalW: extX.total, totalH: extY.total,
     offsetX: extX.offset, offsetY: extY.offset,
+  };
+}
+
+/** Ref snapshot GUI ({__ref: id}) atau null. */
+function refId(value: GuiValue | undefined): string | null {
+  if (value && typeof value === 'object' && '__ref' in value) {
+    const id = (value as { __ref: unknown }).__ref;
+    return typeof id === 'string' ? id : null;
+  }
+  return null;
+}
+
+export interface PageLayoutResult {
+  pages: GuiNode[];
+  /** Indeks 0-based halaman aktif (0 bila CurrentPage
+   *  absen/tidak valid, cermin Luau effective). */
+  current: number;
+  horizontal: boolean;
+  gap: number;
+  /** Normalisasi min-start padding negatif (Dot PR108
+   *  R2 P2, cermin Luau): start halaman >= 0. */
+  startOffset: number;
+  currentStart: number;
+  totalW: number;
+  totalH: number;
+}
+
+/** UIPageLayout (slice41, cermin Luau pageLayout):
+ *  sibling GuiObject = halaman full-size ruang dalam
+ *  container (Position/Size/AnchorPoint authored
+ *  diabaikan, Visible=false tetap halaman), urut
+ *  SortOrder (default LayoutOrder). Halaman aktif di
+ *  origin, lain bergeser (indeks-aktif)*(extent+
+ *  Padding) searah FillDirection (default
+ *  Horizontal). Total = extent semua halaman +
+ *  Padding (bounding), silang = ukuran container,
+ *  tanpa halaman 0x0. Animated/TweenTime disimpan
+ *  Luau saja, transisi seketika di snapshot. */
+export function pageLayout(
+  container: GuiNode, layout: GuiNode,
+  innerW: number, innerH: number,
+): PageLayoutResult {
+  const pages = sortFlow(container.children.filter(
+    (c) => GUI_OBJECTS.has(c.className)), layout);
+  const horizontal =
+    enumName(layout.props.FillDirection, 'Horizontal') !==
+      'Vertical';
+  const pad = udim(layout.props.Padding);
+  const gap = pad[0] * (horizontal ? innerW : innerH) + pad[1];
+  const currentId = refId(layout.props.CurrentPage);
+  const found = pages.findIndex((page) => page.id === currentId);
+  const current = found >= 0 ? found : 0;
+  const extent = (size: number): [number, number] => {
+    let pos = 0;
+    let min = 0;
+    let max = 0;
+    for (let i = 0; i < pages.length; i++) {
+      min = Math.min(min, pos);
+      max = Math.max(max, pos + size);
+      pos += size + gap;
+    }
+    return [max - min, -min];
+  };
+  const mainSize = horizontal ? innerW : innerH;
+  const [mainTotal, startOffset] = extent(mainSize);
+  return {
+    pages, current, horizontal, gap, startOffset,
+    currentStart: startOffset + current * (mainSize + gap),
+    totalW: pages.length === 0 ? 0
+      : horizontal ? mainTotal : innerW,
+    totalH: pages.length === 0 ? 0
+      : horizontal ? innerH : mainTotal,
   };
 }
 
@@ -1306,6 +1380,9 @@ export class DomHud {
      *  dimaterialisasi pada layout berikutnya; scroll
      *  pengguna membatalkannya (pengguna mengambil alih). */
     pendingCanvas: [number, number] | null;
+    /** ScrollingFrame page-controlled: target scroll
+     *  halaman efektif; scroll pengguna snap balik. */
+    pageScroll: [number, number] | null;
     preservedSelection: [number | null, number | null, string | null];
   }>();
   private readonly viewportCanvases = new Map<string, HTMLElement>();
@@ -1329,7 +1406,7 @@ export class DomHud {
         viewportKey: '', lastReportedText: '',
         appliedCanvasAuthoredSeq: null,
         appliedTextAuthoredSeq: null,
-        pendingCanvas: null,
+        pendingCanvas: null, pageScroll: null,
         preservedSelection: [null, null, null],
       };
       this.guiState.set(id, state);
@@ -2337,6 +2414,22 @@ export class DomHud {
         el.addEventListener('scroll', () => {
           const x = el.scrollLeft ?? 0;
           const y = el.scrollTop ?? 0;
+          // Page-controlled (Dot PR108 R1 P2): viewport
+          // dikunci halaman efektif, scroll pengguna
+          // snap balik dan tidak dilaporkan ke Luau.
+          if (state.pageScroll &&
+              (Math.abs(state.pageScroll[0] - x) >= 0.5 ||
+               Math.abs(state.pageScroll[1] - y) >= 0.5)) {
+            state.expectedEcho = [...state.pageScroll];
+            if (typeof el.scrollTo === 'function') {
+              el.scrollTo(state.pageScroll[0],
+                state.pageScroll[1]);
+            } else {
+              el.scrollLeft = state.pageScroll[0];
+              el.scrollTop = state.pageScroll[1];
+            }
+            return;
+          }
           // Hanya echo scrollTo programatik terakhir yang
           // ditekan; kembali ke posisi authored sesudah
           // scroll pengguna adalah laporan nyata.
@@ -2458,12 +2551,16 @@ export class DomHud {
     const hasFlow = node.children.some(
       (c) => c.className === 'UIListLayout' ||
         c.className === 'UIGridLayout' ||
-        c.className === 'UITableLayout');
-    // Flow mengabaikan Visible=false; anak non-GuiObject bukan
-    // kotak (cermin guiLayout Luau, ADR-0054).
+        c.className === 'UITableLayout' ||
+        c.className === 'UIPageLayout');
+    const hasPage = node.children.some(
+      (c) => c.className === 'UIPageLayout');
+    // Flow mengabaikan Visible=false (halaman page
+    // layout tetap halaman, slice41); anak
+    // non-GuiObject bukan kotak (cermin Luau).
     const objects = node.children.filter(
       (c) => GUI_OBJECTS.has(c.className) &&
-        (!hasFlow || bool(c.props.Visible, true)));
+        (!hasFlow || hasPage || bool(c.props.Visible, true)));
     if (objects.length === 0) {
       if (TEXT_CLASSES.has(node.className)) {
         const text = str(node.props.Text);
@@ -2487,6 +2584,8 @@ export class DomHud {
     const grid = node.children.find((c) => c.className === 'UIGridLayout');
     const table = node.children.find(
       (c) => c.className === 'UITableLayout');
+    const page = node.children.find(
+      (c) => c.className === 'UIPageLayout');
     // Ukur terhadap ruang dalam (sesudah padding) + urutan
     // flow terurut, sama seperti penempatan layoutChildren:
     // extent tidak boleh beda dari kotak yang ditempatkan.
@@ -2495,7 +2594,7 @@ export class DomHud {
     // terhadap jendela (konten yang menentukan kanvas).
     let basisW = parentWidth;
     let basisH = parentHeight;
-    if (node.className === 'ScrollingFrame') {
+    if (node.className === 'ScrollingFrame' && !page) {
       const auto = enumName(node.props.AutomaticCanvasSize, 'None');
       const canvas = udim2(node.props.CanvasSize, [0, 0, 2, 0]);
       if (auto !== 'X' && auto !== 'XY') {
@@ -2507,10 +2606,14 @@ export class DomHud {
     }
     const innerW = Math.max(0, basisW - pad.left - pad.right);
     const innerH = Math.max(0, basisH - pad.top - pad.bottom);
-    const flow = list ?? grid ?? table;
+    // Preseden layout ganda (slice41, cermin Luau):
+    // page > table > list > grid.
+    const flow = page ?? table ?? list ?? grid;
     const ordered = flow
       ? [...objects].sort((a, b) => {
-          const byName = enumName(flow.props.SortOrder, 'Name') === 'Name';
+          const byName = enumName(flow.props.SortOrder,
+            flow.className === 'UIPageLayout'
+              ? 'LayoutOrder' : 'Name') === 'Name';
           if (!byName) {
             const byOrder =
               num(a.props.LayoutOrder, 0) - num(b.props.LayoutOrder, 0);
@@ -2528,6 +2631,13 @@ export class DomHud {
           return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
         })
       : objects;
+    if (page) {
+      const pg = pageLayout(node, page, innerW, innerH);
+      return {
+        width: pg.totalW + pad.left + pad.right,
+        height: pg.totalH + pad.top + pad.bottom,
+      };
+    }
     const listHorizontal = list
       ? enumName(list.props.FillDirection, 'Vertical') ===
         'Horizontal'
@@ -2803,15 +2913,19 @@ export class DomHud {
     const list = modifiers.find((c) => c.className === 'UIListLayout');
     const grid = modifiers.find((c) => c.className === 'UIGridLayout');
     const table = modifiers.find((c) => c.className === 'UITableLayout');
-    const flow = list ?? grid ?? table;
+    const page = modifiers.find((c) => c.className === 'UIPageLayout');
+    // Preseden layout ganda (slice41, cermin Luau).
+    const flow = page ?? table ?? list ?? grid;
     // Default Roblox SortOrder=Name (V9); flow mengabaikan
     // Visible=false, tie-break nama lalu id = cermin Luau.
-    const flowObjects = flow
+    const flowObjects = flow && !page
       ? objects.filter((c) => bool(c.props.Visible, true))
       : objects;
     const sorted = flow
       ? [...flowObjects].sort((a, b) => {
-          const byName = enumName(flow.props.SortOrder, 'Name') === 'Name';
+          const byName = enumName(flow.props.SortOrder,
+            flow.className === 'UIPageLayout'
+              ? 'LayoutOrder' : 'Name') === 'Name';
           if (!byName) {
             const byOrder =
               num(a.props.LayoutOrder, 0) - num(b.props.LayoutOrder, 0);
@@ -2834,7 +2948,36 @@ export class DomHud {
       cellBoxes ?? []);
     const childCellBoxes = new Map<
       string, Map<string, ReturnType<typeof resolveGuiBox>>>();
-    if (table) {
+    if (page) {
+      // ScrollingFrame page-controlled: halaman
+      // window-size berjejer di kanvas, scroll efektif
+      // = offset halaman aktif (Dot PR108 R1 P2).
+      const scrolling =
+        parent.className === 'ScrollingFrame';
+      const winW = scrolling
+        ? Math.max(0, parentWidth - pad.left - pad.right)
+        : contentW;
+      const winH = scrolling
+        ? Math.max(0, parentHeight - pad.top - pad.bottom)
+        : contentH;
+      const pg = pageLayout(parent, page, winW, winH);
+      pg.pages.forEach((child, i) => {
+        const index = scrolling ? i : i - pg.current;
+        const start = scrolling ? pg.startOffset : 0;
+        boxes.set(child.id, {
+          left: pad.left + (pg.horizontal
+            ? start + index * (winW + pg.gap) : 0),
+          top: pad.top + (!pg.horizontal
+            ? start + index * (winH + pg.gap) : 0),
+          width: winW, height: winH,
+        });
+      });
+      if (scrolling) {
+        const offset = pg.currentStart;
+        this.stateFor(parent.id).pageScroll =
+          pg.horizontal ? [offset, 0] : [0, offset];
+      }
+    } else if (table) {
       const t = tableLayout(parent, table, contentW, contentH);
       const hAlign = enumName(table.props.HorizontalAlignment, 'Left');
       const vAlign = enumName(table.props.VerticalAlignment, 'Top');
@@ -3118,14 +3261,28 @@ export class DomHud {
       const canvas = udim2(parent.props.CanvasSize, [0, 0, 2, 0]);
       const autoCanvas = enumName(
         parent.props.AutomaticCanvasSize, 'None');
-      const extentW = autoCanvas === 'X' || autoCanvas === 'XY'
+      const hasPage = parent.children.some(
+        (c) => c.className === 'UIPageLayout');
+      // Sumbu AutomaticCanvasSize: extent konten saja,
+      // authored CanvasSize lebih besar diabaikan pada
+      // sumbu itu (cermin Luau canvasSize, Dot PR108
+      // R3 P2). Floor halaman hanya sumbu non-auto.
+      const extentW = autoCanvas === 'X' ||
+          autoCanvas === 'XY'
         ? Math.max(parentWidth, childExtentW + pad.right)
-        : Math.max(parentWidth,
-            canvas[0] * parentWidth + canvas[1]);
-      const extentH = autoCanvas === 'Y' || autoCanvas === 'XY'
+        : hasPage
+          ? Math.max(parentWidth, childExtentW + pad.right,
+              canvas[0] * parentWidth + canvas[1])
+          : Math.max(parentWidth,
+              canvas[0] * parentWidth + canvas[1]);
+      const extentH = autoCanvas === 'Y' ||
+          autoCanvas === 'XY'
         ? Math.max(parentHeight, childExtentH + pad.bottom)
-        : Math.max(parentHeight,
-            canvas[2] * parentHeight + canvas[3]);
+        : hasPage
+          ? Math.max(parentHeight, childExtentH + pad.bottom,
+              canvas[2] * parentHeight + canvas[3])
+          : Math.max(parentHeight,
+              canvas[2] * parentHeight + canvas[3]);
       let spacer = [...(parentEl.children ?? [])].find(
         (childEl) => (childEl as HTMLElement).dataset
           ?.scrollSpacer) as HTMLElement | undefined;
@@ -3149,8 +3306,16 @@ export class DomHud {
       // PR84), bukan hanya beda nilai: reset script ke nilai
       // authored lama pada turn yang sama dengan ack scroll
       // pengguna tetap perintah, bukan ack basi.
-      const pos = vec2(parent.props.CanvasPosition);
       const state = this.stateFor(parent.id);
+      const pageNode = parent.children.find(
+        (c) => c.className === 'UIPageLayout');
+      if (!pageNode) state.pageScroll = null;
+      // Page-controlled: scroll efektif halaman aktif
+      // menang atas CanvasPosition authored snapshot.
+      const pos: [number, number] = pageNode &&
+          state.pageScroll
+        ? [...state.pageScroll]
+        : vec2(parent.props.CanvasPosition);
       const authored = state.authoredCanvas;
       const scrollSeq = typeof parent.props.ScrollSeq === 'number'
         ? parent.props.ScrollSeq : null;
@@ -3192,13 +3357,21 @@ export class DomHud {
       const valueChanged = !authored ||
         Math.abs(authored[0] - pos[0]) >= 0.5 ||
         Math.abs(authored[1] - pos[1]) >= 0.5;
+      // Page-controlled: pos derive geometri halaman
+      // aktif; reorder mengubah pos tanpa authored seq
+      // baru, tetap wajib apply (Dot PR108 R3 P2).
+      const pageControlled = Boolean(pageNode &&
+        state.pageScroll);
       const shouldApply = authoredApplicable || pendingRetry ||
-        (authoredSeq === null && valueChanged);
-      if (authoredSuperseded && !staleAck) {
+        (authoredSeq === null && valueChanged) ||
+        (pageControlled && valueChanged);
+      if (authoredSuperseded && !staleAck &&
+          !pageControlled) {
         state.appliedCanvasAuthoredSeq = authoredSeq;
         state.authoredCanvas = [pos[0], pos[1]];
         state.pendingCanvas = null;
-      } else if (staleAck && !authoredApplicable) {
+      } else if (staleAck && !authoredApplicable &&
+          !pageControlled) {
         // authoredCanvas tetap posisi terapan terakhir; ack
         // basi tidak boleh menyamar jadi perintah script.
       } else if (scrollHidden) {
@@ -3319,11 +3492,15 @@ export class DomHud {
       pointerEvents: interactive ? 'auto' : 'none',
       // Longhand eksplisit selalu: shorthand overflow lalu
       // longhand '' menghapus nilai shorthand di CSSOM.
+      // Container UIPageLayout meng-clip halaman
+      // di luar viewport (slice41).
       overflowX: node.className === 'ScrollingFrame'
         ? (bool(props.ScrollingEnabled, true) &&
             enumName(props.ScrollingDirection, 'XY') !== 'Y'
             ? 'auto' : 'hidden')
         : node.className === 'ViewportFrame' ||
+            node.children.some(
+              (c) => c.className === 'UIPageLayout') ||
             bool(props.ClipsDescendants,
               node.className === 'CanvasGroup')
           ? 'hidden' : 'visible',
@@ -3332,6 +3509,8 @@ export class DomHud {
             enumName(props.ScrollingDirection, 'XY') !== 'X'
             ? 'auto' : 'hidden')
         : node.className === 'ViewportFrame' ||
+            node.children.some(
+              (c) => c.className === 'UIPageLayout') ||
             bool(props.ClipsDescendants,
               node.className === 'CanvasGroup')
           ? 'hidden' : 'visible',

@@ -31,7 +31,8 @@ export const CREATABLE_CLASSES = [
   'ScreenGui', 'ScrollingFrame', 'CanvasGroup', 'TextBox',
   'ImageLabel', 'ImageButton', 'ViewportFrame', 'WorldModel',
   'Camera', 'UICorner', 'UIStroke', 'UIPadding', 'UIListLayout',
-  'UIGridLayout', 'UIGradient', 'UIScale',
+  'UIGridLayout', 'UITableLayout', 'UIPageLayout',
+  'UIGradient', 'UIScale', 'UIFlexItem',
   'UIAspectRatioConstraint', 'UISizeConstraint',
   'UITextSizeConstraint',
   'Attachment', 'ParticleEmitter', 'Beam', 'Trail',
@@ -352,6 +353,32 @@ function defaultProperties(className: string): Record<string, unknown> {
         CellSize: { $type: 'UDim2', value: [0, 64, 0, 64] },
         CellPadding: { $type: 'UDim2', value: [0, 5, 0, 5] },
         SortOrder: { $type: 'Enum', value: { enum: 'SortOrder', name: 'LayoutOrder' } },
+      };
+    case 'UITableLayout':
+      return {
+        FillDirection: { $type: 'Enum', value: { enum: 'FillDirection', name: 'Vertical' } },
+        Padding: { $type: 'UDim2', value: [0, 0, 0, 0] },
+        SortOrder: { $type: 'Enum', value: { enum: 'SortOrder', name: 'LayoutOrder' } },
+        MajorAxis: { $type: 'Enum', value: { enum: 'TableMajorAxis', name: 'RowMajor' } },
+        FillEmptySpaceColumns: false,
+        FillEmptySpaceRows: false,
+      };
+    case 'UIPageLayout':
+      // CurrentPage read-only: tidak ditulis default,
+      // halaman pertama jadi aktif saat runtime.
+      return {
+        Animated: true, Circular: false, TweenTime: 1,
+        FillDirection: { $type: 'Enum', value: { enum: 'FillDirection', name: 'Horizontal' } },
+        Padding: { $type: 'UDim', value: [0, 0] },
+        SortOrder: { $type: 'Enum', value: { enum: 'SortOrder', name: 'LayoutOrder' } },
+        EasingDirection: { $type: 'Enum', value: { enum: 'EasingDirection', name: 'Out' } },
+        EasingStyle: { $type: 'Enum', value: { enum: 'EasingStyle', name: 'Quad' } },
+      };
+    case 'UIFlexItem':
+      return {
+        FlexMode: { $type: 'Enum', value: { enum: 'UIFlexMode', name: 'None' } },
+        GrowRatio: 1, ShrinkRatio: 1,
+        ItemLineAlignment: { $type: 'Enum', value: { enum: 'ItemLineAlignment', name: 'Automatic' } },
       };
     case 'UIGradient':
       return {
