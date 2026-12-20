@@ -752,32 +752,63 @@ export function truncateGraphemes(text: string, max: number): string {
  * diganti "...". Kapasitas dari estimasi lebar glyph yang sama
  * dengan TextScaled (0.56*fontSize), bukan metrik font asli.
  * Wrapped: simulasi greedy word-wrap; baris eksplisit dihitung.
- * Mengembalikan teks tampil + apakah terpotong. */
+ * Mengembalikan teks tampil, apakah terpotong, dan sourceKeep:
+ * jumlah grapheme SUMBER yang dipertahankan (tanpa ellipsis).
+ * Break paksa di tengah kata panjang adalah newline sintetik
+ * yang tidak mengonsumsi grapheme sumber, sedangkan break
+ * word-wrap (spasi) dan newline eksplisit mengonsumsi satu —
+ * membedakan keduanya menjaga batas potong RichText sama
+ * dengan plain (Dot PR111: a-g, bukan a-h). */
 export function truncateDisplayText(
   text: string,
   mode: string,
   perLine: number,
   maxLines: number,
   wrapped: boolean,
-): { text: string; truncated: boolean } {
+): { text: string; truncated: boolean; sourceKeep: number } {
   if (mode !== 'AtEnd' && mode !== 'SplitWord') {
-    return { text, truncated: false };
+    return { text, truncated: false, sourceKeep: graphemeCount(text) };
   }
   const width = Math.max(0, Math.floor(perLine));
   const height = Math.max(1, Math.floor(maxLines));
-  if (width === 0) return { text: '', truncated: text.length > 0 };
-  const lines: string[] = [];
+  if (width === 0) {
+    return { text: '', truncated: text.length > 0, sourceKeep: 0 };
+  }
+  type Line = {
+    text: string;
+    breakBefore: 'none' | 'source' | 'synthetic';
+  };
+  const lines: Line[] = [];
+  let firstExplicit = true;
   for (const explicit of text.split('\n')) {
-    if (!wrapped) { lines.push(explicit); continue; }
+    const explicitBreak: Line['breakBefore'] =
+      firstExplicit ? 'none' : 'source';
+    firstExplicit = false;
+    if (!wrapped) {
+      lines.push({ text: explicit, breakBefore: explicitBreak });
+      continue;
+    }
     let current = '';
+    let currentBreak: Line['breakBefore'] = explicitBreak;
     for (const word of explicit.split(' ')) {
       const parts = graphemeParts(word);
       if (parts.length > width) {
-        if (current) { lines.push(current); current = ''; }
+        if (current) {
+          lines.push({ text: current, breakBefore: currentBreak });
+          current = '';
+          // Spasi sebelum kata panjang adalah grapheme sumber.
+          currentBreak = 'source';
+        }
         for (let i = 0; i < parts.length; i += width) {
           const chunk = parts.slice(i, i + width).join('');
-          if (i + width < parts.length) lines.push(chunk);
-          else current = chunk;
+          const chunkBreak: Line['breakBefore'] =
+            i === 0 ? currentBreak : 'synthetic';
+          if (i + width < parts.length) {
+            lines.push({ text: chunk, breakBefore: chunkBreak });
+          } else {
+            current = chunk;
+            currentBreak = chunkBreak;
+          }
         }
         continue;
       }
@@ -785,24 +816,39 @@ export function truncateDisplayText(
       if (graphemeParts(candidate).length <= width) {
         current = candidate;
       } else {
-        lines.push(current);
+        lines.push({ text: current, breakBefore: currentBreak });
         current = word;
+        // Break word-wrap menggantikan spasi sumber.
+        currentBreak = 'source';
       }
     }
-    lines.push(current);
+    lines.push({ text: current, breakBefore: currentBreak });
   }
   const overflowAt = lines.findIndex(
-    (line) => graphemeParts(line).length > width);
+    (line) => graphemeParts(line.text).length > width);
   if (overflowAt < 0 && lines.length <= height) {
-    return { text, truncated: false };
+    return { text, truncated: false, sourceKeep: graphemeCount(text) };
   }
   const keepCount = overflowAt >= 0 && overflowAt < height
     ? overflowAt + 1 : height;
   const kept = lines.slice(0, keepCount);
-  const last = kept[kept.length - 1] ?? '';
+  const last = kept[kept.length - 1]?.text ?? '';
+  // Offset sumber akhir teks yang dipertahankan: grapheme
+  // baris-baris utuh + satu per break sumber antar-baris
+  // (break sintetik tidak dihitung) + grapheme potongan
+  // baris terakhir (tanpa ellipsis).
+  const sourceKeepFor = (lastKeep: number): number =>
+    kept.reduce((sum, line, i) => sum
+      + (i > 0 && line.breakBefore === 'source' ? 1 : 0)
+      + (i < kept.length - 1
+        ? graphemeParts(line.text).length : lastKeep), 0);
   if (width < 3) {
-    kept[kept.length - 1] = '.'.repeat(width);
-    return { text: kept.join('\n'), truncated: true };
+    const display = kept.map((line, i) => i < kept.length - 1
+      ? line.text : '.'.repeat(width));
+    return {
+      text: display.join('\n'), truncated: true,
+      sourceKeep: sourceKeepFor(0),
+    };
   }
   const budget = width - 3;
   const parts = graphemeParts(last);
@@ -812,8 +858,13 @@ export function truncateDisplayText(
     const boundary = cut.lastIndexOf(' ');
     if (boundary > 0) cut = cut.slice(0, boundary);
   }
-  kept[kept.length - 1] = `${cut.replace(/ +$/, '')}...`;
-  return { text: kept.join('\n'), truncated: true };
+  cut = cut.replace(/ +$/, '');
+  const display = kept.map((line, i) => i < kept.length - 1
+    ? line.text : `${cut}...`);
+  return {
+    text: display.join('\n'), truncated: true,
+    sourceKeep: sourceKeepFor(graphemeParts(cut).length),
+  };
 }
 
 /** Potong span RichText ke maks N grapheme teks terlihat gabungan.
@@ -3671,11 +3722,12 @@ export class DomHud {
       const plainFull = richText
         ? parseRichText(text).map((span) => span.text).join('')
         : text;
+      const mvgText = truncateGraphemes(plainFull, maxGraphemesAll);
       const display = isTextBox || bool(props.TextScaled, false)
-        ? { text: truncateGraphemes(plainFull, maxGraphemesAll),
-            truncated: false }
+        ? { text: mvgText, truncated: false,
+            sourceKeep: graphemeCount(mvgText) }
         : truncateDisplayText(
-          truncateGraphemes(plainFull, maxGraphemesAll),
+          mvgText,
           truncateMode, perLine, maxLines,
           bool(props.TextWrapped, false) || richText);
       el.dataset.textTruncate = truncateMode;
@@ -3845,7 +3897,10 @@ export class DomHud {
         const maxGraphemes = num(props.MaxVisibleGraphemes, -1);
         const ellipsisCount = display.truncated
           ? Math.min(3, Math.max(0, perLine)) : 0;
-        const budget = graphemeCount(display.text) - ellipsisCount;
+        // Budget span = grapheme sumber yang dipertahankan;
+        // newline sintetik break paksa tidak mengonsumsi
+        // grapheme sumber (Dot PR111).
+        const budget = display.sourceKeep;
         let visibleSpans = truncateRichTextSpans(
           spans, Math.max(0, budget));
         if (display.truncated && ellipsisCount > 0) {

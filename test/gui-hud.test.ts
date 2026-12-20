@@ -3807,6 +3807,44 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       { width: 800, height: 600 });
     expect(el(hud, 'lbl').children.map((c) => c.textContent))
       .toEqual(['hello...']);
+    // RichText wrapped kata panjang (Dot PR111): break paksa
+    // di tengah kata BUKAN grapheme sumber — batas keep rich
+    // sama dengan plain (a-g), bukan a-h karena newline
+    // sintetik ikut terhitung. Lebar 33 = 5 grapheme/baris.
+    hud.update(snap('SplitWord', 20, 'abcdefghijk', false, true, 33),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').textContent).toBe('abcde\nfg...');
+    hud.update(snap('SplitWord', 20, '<b>abcdefghijk</b>', true,
+      false, 33), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['abcdefg...']);
+    hud.update(snap('SplitWord', 20, '<b>abcde</b>fghijk', true,
+      false, 33), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['abcde', 'fg...']);
+    // Newline eksplisit ADALAH grapheme sumber: tetap terhitung.
+    hud.update(snap('SplitWord', 20, '<b>abcde\nfghijk</b>', true,
+      false, 33), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['abcde\nfg...']);
+    // Break word-wrap (spasi sumber) tetap terhitung satu:
+    // keep "hello world", bukan "hello worl".
+    hud.update(snap('AtEnd', 20, '<b>hello world again</b>', true,
+      false, 56), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['hello world...']);
+    // Kata panjang setelah kata pendek: spasi sumber terhitung,
+    // break paksa berikutnya tidak.
+    hud.update(snap('SplitWord', 20, '<b>hi abcdefghijk</b>', true,
+      false, 33), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['hi ab...']);
+    // Sempit 2 grapheme rich: titik mengganti baris terakhir,
+    // break sintetik tidak menambah keep (ab, bukan abc).
+    hud.update(snap('SplitWord', 20, '<b>abcdefgh</b>', true,
+      false, 16), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      .toEqual(['ab..']);
     // Sempit 1 grapheme: satu titik, grapheme emoji utuh.
     hud.update(snap('SplitWord', 10, 'hello', false, false, 11),
       { width: 800, height: 600 });
