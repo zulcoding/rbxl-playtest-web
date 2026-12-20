@@ -4221,6 +4221,41 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       hud.update(mvgSnap('ab\r\ncd', 3, false),
         { width: 800, height: 600 });
       expect(el(hud, 'lbl').textContent).toBe('ab\n');
+      // Hard control boundary GB3-GB5 (Dot PR120 R3):
+      // fallback tidak boleh menggabung mark/ZWJ melintasi
+      // control — newline+mark bukan satu cluster (baris
+      // eksplisit hilang dari hitungan), ZWJ menggantung
+      // sebelum newline tidak menyerap break-nya. CRLF
+      // tetap berpasangan (GB3), mark sesudahnya terpisah.
+      hud.update(snap('SplitWord', 20, 'abcde\n\u0301fghijk',
+        false, true, 33), { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('abcde\n\u0301f...');
+      hud.update(snap('SplitWord', 20,
+        '<b>abcde\n</b>\u0301fghijk', true, false, 33),
+      { width: 800, height: 600 });
+      expect(richSpans(hud, 'lbl').map((c) => c.textContent))
+        .toEqual(['abcde\n', '\u0301f...']);
+      hud.update(snap('SplitWord', 20, 'abcde\r\n\u0301fghijk',
+        false, true, 33), { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('abcde\n\u0301f...');
+      hud.update(snap('SplitWord', 20, 'abcde\u200d\nfghijk',
+        false, true, 33), { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent)
+        .toBe('abcde\u200d\nfg...');
+      hud.update(snap('SplitWord', 20, 'abcde\n\u200dfghijk',
+        false, true, 33), { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('abcde\n\u200df...');
+      // MVG fallback: mark sesudah newline grapheme sendiri,
+      // ZWJ sebelum newline tidak menyerap break.
+      hud.update(mvgSnap('a\n\u0301b', 2, false),
+        { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('a\n');
+      hud.update(mvgSnap('a\u200d\nb', 2, false),
+        { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('a\u200d\n');
+      hud.update(mvgSnap('a\t\u0301b', 2, false),
+        { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('a\t');
     } finally {
       intlAny.Segmenter = savedSegmenter;
     }

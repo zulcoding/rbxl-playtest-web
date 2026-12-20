@@ -805,6 +805,24 @@ const INDIC_LINK = new Set([
   0x111c0, 0x11241, 0x11722, 0x11932, 0x11a47, 0x11c3f,
 ]);
 
+/** Control grapheme (GCB Control/CR/LF) untuk GB4/GB5:
+ * break keras di kedua sisi, mengalahkan semua aturan join
+ * (GB6-GB13) kecuali pasangan CRLF GB3. Mencakup C0/C1,
+ * Zl/Zp, dan format control umum; ZWNJ/ZWJ bukan control
+ * (Extend/ZWJ), tag/VS/modifier tetap Extend. */
+function isGraphemeControl(cp: number): boolean {
+  return cp <= 0x1f
+    || (cp >= 0x7f && cp <= 0x9f)
+    || cp === 0x00ad || cp === 0x061c || cp === 0x180e
+    || cp === 0x200b || cp === 0x200e || cp === 0x200f
+    || cp === 0x2028 || cp === 0x2029
+    || (cp >= 0x202a && cp <= 0x202e)
+    || (cp >= 0x2060 && cp <= 0x2064)
+    || (cp >= 0x2066 && cp <= 0x206f)
+    || cp === 0xfeff
+    || (cp >= 0xfff0 && cp <= 0xfff8);
+}
+
 function graphemeSegments(
   text: string,
 ): Array<{ segment: string; index: number }> {
@@ -843,12 +861,17 @@ function graphemeSegments(
     const cp = segment.codePointAt(0) ?? 0;
     const prev = parts[parts.length - 1];
     const joinsPrev = prev !== undefined && (
-      // GB3: CRLF satu grapheme; GB4/GB5 break di sekitar
-      // control lain ditangani cabang default (tidak join).
+      // GB3: CRLF satu grapheme. GB4/GB5 (Dot PR120 R3):
+      // break keras sesudah/sebelum control mengalahkan
+      // semua join di bawah — newline+mark dan ZWJ
+      // menggantung sebelum newline tidak boleh menyerap
+      // break eksplisit ke cluster gabungan.
       (segment === '\n' && prevCp === 0x0d)
+      || (!isGraphemeControl(cp) && !isGraphemeControl(prevCp)
+        && (
       // GB9: Extend + ZWJ; GB9a SpacingMark (keduanya \p{M}
       // untuk combining/virama/vowel sign umum).
-      || /^\p{M}$/u.test(segment)
+      /^\p{M}$/u.test(segment)
       || cp === 0x200c || cp === 0x200d
       // Variation selector + tag + emoji modifier (Extend
       // yang bukan \p{M}).
@@ -856,8 +879,15 @@ function graphemeSegments(
       || (cp >= 0xe0100 && cp <= 0xe01ef)
       || (cp >= 0xe0020 && cp <= 0xe007f)
       || (cp >= 0x1f3fb && cp <= 0x1f3ff)
-      // GB11: sesudah ZWJ cluster berlanjut (emoji sequence).
-      || prevCp === 0x200d
+      // GB11: sesudah ZWJ cluster berlanjut hanya untuk
+      // emoji sequence (Extended_Pictographic dua sisi)
+      // atau Indic conjunct (virama di cluster); ZWJ
+      // menggantung sebelum huruf biasa tetap break.
+      || (prevCp === 0x200d
+        && ((/\p{Extended_Pictographic}/u.test(prev.segment)
+          && /^\p{Extended_Pictographic}$/u.test(segment))
+          || [...prev.segment].some((ch) => INDIC_LINK
+            .has(ch.codePointAt(0) ?? 0))))
       // GB12/13: Regional Indicator berpasangan (flag).
       || (cp >= 0x1f1e6 && cp <= 0x1f1ff && riRun % 2 === 1)
       // GB9b: Prepend menempel ke grapheme berikutnya.
@@ -880,6 +910,7 @@ function graphemeSegments(
       // GB9c pendekatan: konsonan sesudah virama umum tetap
       // satu cluster (Indic conjunct dasar).
       || INDIC_LINK.has(prevCp)
+        ))
     );
     if (joinsPrev && prev) {
       prev.segment += segment;

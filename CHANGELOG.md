@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- P2 Dot PR120 R3: fallback grapheme tanpa
+  `Intl.Segmenter` kini menegakkan hard control boundary
+  GB3-GB5 (CRLF tetap satu grapheme; mark/ZWJ tidak
+  menggabung melintasi newline/control lain, ZWJ
+  menggantung sebelum huruf biasa tetap break), jadi
+  hitungan baris eksplisit dan retensi RichText tidak
+  lagi undercount di lingkungan tanpa Segmenter.
 - P2/P3 Dot PR120: editor TextBox unfocused kini
   menampilkan cap MaxVisibleGraphemes (max 0 = kosong),
   backing/kursor/seleksi utuh saat fokus dan report
