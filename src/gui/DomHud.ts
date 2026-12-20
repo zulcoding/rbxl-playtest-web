@@ -3563,13 +3563,44 @@ export class DomHud {
     );
     if (aspect) {
       const ratio = num(aspect.props.AspectRatio, 1);
-      if (ratio > 0 && width > 0 && height > 0) {
+      // AspectType (slice51): FitWithinMaxSize (default)
+      // batasnya kotak authored ter-clamp sendiri;
+      // ScaleWithParentSize batasnya ukuran parent —
+      // objek diskalakan sebesar mungkin di dalam parent
+      // sambil menjaga rasio, ukuran authored diabaikan
+      // sebagai batas. MaxSize UISizeConstraint (>0)
+      // tetap membatasi batas parent supaya hasil tidak
+      // melampaui MaxSize; MinSize tidak memaksa naik
+      // (bisa memecah rasio, belum terverifikasi Studio).
+      const scaleParent =
+        enumName(aspect.props.AspectType, 'FitWithinMaxSize')
+          === 'ScaleWithParentSize';
+      let boundW = width;
+      let boundH = height;
+      if (scaleParent) {
+        boundW = Math.max(0, parentWidth);
+        boundH = Math.max(0, parentHeight);
+        if (sizeConstraint) {
+          const max = vec2(sizeConstraint.props.MaxSize);
+          if (max[0] > 0) boundW = Math.min(boundW, max[0]);
+          if (max[1] > 0) boundH = Math.min(boundH, max[1]);
+        }
+      }
+      if (ratio > 0 && (boundW <= 0 || boundH <= 0)) {
+        // Batas nol eksplisit (Dot PR123 R1 P2): parent
+        // collapse ke 0 di satu sumbu tidak boleh fallback
+        // ke kotak authored positif yang melampaui parent
+        // dan memecah rasio — hasil bounded 0x0, lalu
+        // re-expand pulih dari batas parent lagi.
+        width = 0;
+        height = 0;
+      } else if (ratio > 0) {
         const dominant = enumName(aspect.props.DominantAxis, 'Width');
         if (dominant === 'Height') {
-          width = Math.min(width, height * ratio);
+          width = Math.min(boundW, boundH * ratio);
           height = width / ratio;
         } else {
-          height = Math.min(height, width / ratio);
+          height = Math.min(boundH, boundW / ratio);
           width = height * ratio;
         }
       }

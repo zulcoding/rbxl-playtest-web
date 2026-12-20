@@ -4883,6 +4883,57 @@ describe('slice50 nine-slice ScaleType=Slice DomHud', () => {
       .toBe('load-failed');
   });
 
+  it('cooldown load-failed pulih sesudah 15s: tepat satu '
+    + 'load baru lalu image aktif (Dot PR122 P3)', () => {
+    const container = installFakeDom();
+    installFakeImage({});
+    const hud = makeHud(container, () => {},
+      (image) => `local://${image}.png`);
+    const instances = (installFakeImage as unknown as {
+      instances: Array<{
+        naturalWidth: number; naturalHeight: number;
+        onload: (() => void) | null;
+        onerror: (() => void) | null;
+      }>;
+    }).instances;
+    const realNow = Date.now;
+    let now = 1_000_000;
+    Date.now = () => now;
+    try {
+      hud.update(screen([sliceNode('bad', { Image: 'bad' })]),
+        { width: 400, height: 200 });
+      expect(instances).toHaveLength(1);
+      instances[0]!.onerror?.();
+      expect(el(hud, 'bad').dataset.sliceState)
+        .toBe('load-failed');
+      // Di dalam cooldown: update berulang nol request baru.
+      now += 14_999;
+      hud.update(screen([sliceNode('bad', { Image: 'bad' })]),
+        { width: 400, height: 200 });
+      expect(instances).toHaveLength(1);
+      expect(el(hud, 'bad').dataset.sliceState)
+        .toBe('load-failed');
+      // Lewat 15s: tepat satu load baru dimulai.
+      now += 2;
+      hud.update(screen([sliceNode('bad', { Image: 'bad' })]),
+        { width: 400, height: 200 });
+      expect(instances).toHaveLength(2);
+      expect(el(hud, 'bad').dataset.sliceState)
+        .toBe('pending-size');
+      // Load pemulihan sukses: image aktif + overlay, tanpa
+      // request tambahan.
+      const retry = instances[1]!;
+      retry.naturalWidth = 100;
+      retry.naturalHeight = 50;
+      retry.onload?.();
+      expect(el(hud, 'bad').dataset.sliceState).toBe('active');
+      expect(overlay(hud, 'bad')).toBeDefined();
+      expect(instances).toHaveLength(2);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
   it('rect aktif / placeholder / ganti ScaleType: overlay '
     + 'dibuang, dataset jujur', () => {
     const container = installFakeDom();
@@ -4935,5 +4986,140 @@ describe('slice50 nine-slice ScaleType=Slice DomHud', () => {
     expect(over?.style.borderWidth).toBe('0px 0px 0px 0px');
     expect(over?.style.left).toBe('-4px');
     expect(over?.style.top).toBe('-4px');
+  });
+});
+
+describe('slice51 AspectType ScaleWithParentSize DomHud', () => {
+  const screen = (kids: GuiNode[]): GuiSnapshot => ({
+    screen: [node('g', 'ScreenGui', 'G', { Enabled: true }, kids)],
+    world: [],
+  });
+  const parent = (kids: GuiNode[]) => node('p', 'Frame', 'P', {
+    Visible: true, BorderSizePixel: 0,
+    Position: udim2(0, 0, 0, 0), Size: udim2(0, 400, 0, 200),
+  }, kids);
+  const child = (
+    id: string, aspectProps: GuiNode['props'],
+    extra: GuiNode['props'] = {}, siblings: GuiNode[] = [],
+  ) => node(id, 'Frame', id, {
+    Visible: true, BorderSizePixel: 0,
+    Position: udim2(0, 0, 0, 0), Size: udim2(0, 50, 0, 50),
+    ...extra,
+  }, [
+    node(`${id}-c`, 'UIAspectRatioConstraint', 'C', aspectProps),
+    ...siblings,
+  ]);
+
+  it('ScaleWithParentSize: batas parent, authored diabaikan; '
+    + 'FitWithinMaxSize tetap kotak authored', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    hud.update(screen([parent([
+      child('scaled', {
+        AspectRatio: 2, DominantAxis: enumV('Width'),
+        AspectType: enumV('ScaleWithParentSize'),
+      }),
+      child('fit', {
+        AspectRatio: 2, DominantAxis: enumV('Width'),
+        AspectType: enumV('FitWithinMaxSize'),
+      }, { Size: udim2(0, 200, 0, 200) }),
+      child('fit-default', {
+        AspectRatio: 2, DominantAxis: enumV('Width'),
+      }, { Size: udim2(0, 200, 0, 200) }),
+    ])]), { width: 800, height: 600 });
+    // Parent 400x200 rasio 2 -> penuh 400x200 walau
+    // authored cuma 50x50.
+    expect(el(hud, 'scaled').style.width).toBe('400px');
+    expect(el(hud, 'scaled').style.height).toBe('200px');
+    expect(el(hud, 'fit').style.width).toBe('200px');
+    expect(el(hud, 'fit').style.height).toBe('100px');
+    expect(el(hud, 'fit-default').style.width).toBe('200px');
+    expect(el(hud, 'fit-default').style.height).toBe('100px');
+  });
+
+  // Fit math saja, bukan parity DominantAxis (Dot PR123
+  // R1 P3): rumus Height/Width ekuivalen aljabar untuk
+  // rasio positif, jadi tes ini tidak bisa mendeteksi
+  // implementasi yang mengabaikan enum; label parity
+  // menunggu kasus Studio yang membedakan sumbu.
+  it('fit math rasio 0.5 + MaxSize membatasi batas parent; '
+    + 'anchor tengah tetap', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    hud.update(screen([parent([
+      child('tall', {
+        AspectRatio: 0.5, DominantAxis: enumV('Height'),
+        AspectType: enumV('ScaleWithParentSize'),
+      }),
+      child('capped', {
+        AspectRatio: 2, DominantAxis: enumV('Width'),
+        AspectType: enumV('ScaleWithParentSize'),
+      }, {}, [
+        node('capped-s', 'UISizeConstraint', 'S', {
+          MaxSize: { __t: 'Vector2', v: [300, 999] },
+          MinSize: { __t: 'Vector2', v: [0, 0] },
+        }),
+      ]),
+      child('anchored', {
+        AspectRatio: 1, DominantAxis: enumV('Width'),
+        AspectType: enumV('ScaleWithParentSize'),
+      }, {
+        Position: udim2(0.5, 0, 0.5, 0),
+        AnchorPoint: { __t: 'Vector2', v: [0.5, 0.5] },
+      }),
+    ])]), { width: 800, height: 600 });
+    // Fit math rasio 0.5: lebar=min(400,200*0.5)=100.
+    expect(el(hud, 'tall').style.width).toBe('100px');
+    expect(el(hud, 'tall').style.height).toBe('200px');
+    // MaxSize X 300 membatasi batas: 300x150, bukan 400x200.
+    expect(el(hud, 'capped').style.width).toBe('300px');
+    expect(el(hud, 'capped').style.height).toBe('150px');
+    // Rasio 1 di parent 400x200 -> 200x200, titik anchor
+    // tengah parent (200,100) tetap: left 100, top 0.
+    expect(el(hud, 'anchored').style.width).toBe('200px');
+    expect(el(hud, 'anchored').style.height).toBe('200px');
+    expect(el(hud, 'anchored').style.left).toBe('100px');
+    expect(el(hud, 'anchored').style.top).toBe('0px');
+  });
+
+  it('parent collapse ke batas nol: 0x0 bounded, bukan '
+    + 'fallback authored; re-expand pulih (Dot PR123 R1)',
+  () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    const sized = (w: number, h: number) => screen([
+      node('p', 'Frame', 'P', {
+        Visible: true, BorderSizePixel: 0,
+        Position: udim2(0, 0, 0, 0), Size: udim2(0, w, 0, h),
+      }, [
+        child('scaled', {
+          AspectRatio: 2, DominantAxis: enumV('Width'),
+          AspectType: enumV('ScaleWithParentSize'),
+        }),
+        child('fit-zero', {
+          AspectRatio: 2, DominantAxis: enumV('Width'),
+          AspectType: enumV('FitWithinMaxSize'),
+        }, { Size: udim2(0, 0, 0, 50) }),
+      ]),
+    ]);
+    hud.update(sized(400, 200), { width: 800, height: 600 });
+    expect(el(hud, 'scaled').style.width).toBe('400px');
+    expect(el(hud, 'scaled').style.height).toBe('200px');
+    // Sibling invariant: batas authored nol juga bounded.
+    expect(el(hud, 'fit-zero').style.width).toBe('0px');
+    expect(el(hud, 'fit-zero').style.height).toBe('0px');
+    // Collapse lebar parent: authored positif 50x50 tidak
+    // boleh muncul melampaui parent lebar nol.
+    hud.update(sized(0, 200), { width: 800, height: 600 });
+    expect(el(hud, 'scaled').style.width).toBe('0px');
+    expect(el(hud, 'scaled').style.height).toBe('0px');
+    // Collapse tinggi parent sama.
+    hud.update(sized(400, 0), { width: 800, height: 600 });
+    expect(el(hud, 'scaled').style.width).toBe('0px');
+    expect(el(hud, 'scaled').style.height).toBe('0px');
+    // Re-expand pulih penuh dari batas parent.
+    hud.update(sized(400, 200), { width: 800, height: 600 });
+    expect(el(hud, 'scaled').style.width).toBe('400px');
+    expect(el(hud, 'scaled').style.height).toBe('200px');
   });
 });
