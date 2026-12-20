@@ -3288,11 +3288,13 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       ])],
       world: [],
     });
-    // Tanpa prop (snapshot lama) = Auto: plaintext, tanpa
-    // direction paksa, Left tetap flex-start.
+    // Tanpa prop (snapshot lama) = Auto: plaintext untuk
+    // basis bidi, el dipin LTR eksplisit (P3 Dot PR115:
+    // '' mewarisi host RTL, sumbu flex terbalik), Left
+    // tetap flex-start fisik.
     hud.update(snap(undefined), { width: 800, height: 600 });
     expect(el(hud, 'lbl').dataset.textDirection).toBe('Auto');
-    expect(el(hud, 'lbl').style.direction).toBe('');
+    expect(el(hud, 'lbl').style.direction).toBe('ltr');
     expect(el(hud, 'lbl').style.unicodeBidi).toBe('plaintext');
     expect(el(hud, 'lbl').style.justifyContent).toBe('flex-start');
     // RTL memaku direction; flex terbalik dikompensasi
@@ -3316,7 +3318,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'lbl').style.direction).toBe('ltr');
     expect(el(hud, 'lbl').style.justifyContent).toBe('flex-end');
     hud.update(snap('Auto'), { width: 800, height: 600 });
-    expect(el(hud, 'lbl').style.direction).toBe('');
+    expect(el(hud, 'lbl').style.direction).toBe('ltr');
     expect(el(hud, 'lbl').style.unicodeBidi).toBe('plaintext');
   });
 
@@ -3406,6 +3408,35 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'lbl').textContent).toBe('halo');
     expect(el(hud, 'lbl').style.direction).toBe('rtl');
     expect(el(hud, 'lbl').style.justifyContent).toBe('flex-end');
+    // Transisi RichText Auto -> plain Auto di host RTL
+    // (container direction rtl dari atas, P3 Dot PR115):
+    // pin LTR outer tidak boleh hilang jadi '' yang mewarisi
+    // ancestor RTL — sumbu flex terbalik dan Left fisik
+    // jadi kanan. Auto tetap plaintext untuk basis bidi.
+    hud.update(snap('<b>A</b><i>B</i>', 'Auto'),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').style.direction).toBe('ltr');
+    hud.update(snap('halo', 'Auto', 'Left', false),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children).toHaveLength(0);
+    expect(el(hud, 'lbl').style.direction).toBe('ltr');
+    expect(el(hud, 'lbl').style.unicodeBidi).toBe('plaintext');
+    expect(el(hud, 'lbl').style.justifyContent)
+      .toBe('flex-start');
+    expect(el(hud, 'lbl').style.textAlign).toBe('left');
+    // Right fisik plain Auto host RTL = flex-end.
+    hud.update(snap('halo', 'Auto', 'Right', false),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').style.direction).toBe('ltr');
+    expect(el(hud, 'lbl').style.justifyContent).toBe('flex-end');
+    // Balik plain Auto -> RichText Auto: wrapper plaintext,
+    // el tetap pin LTR.
+    hud.update(snap('<b>A</b><i>B</i>', 'Auto'),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').style.direction).toBe('ltr');
+    expect(el(hud, 'lbl').children[0]!.style.direction).toBe('');
+    expect(el(hud, 'lbl').children[0]!.style.unicodeBidi)
+      .toBe('plaintext');
   });
 
   it('MaxVisibleGraphemes typewriter plain+rich+emoji (slice27)', () => {

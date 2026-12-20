@@ -7,6 +7,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- P3 Dot PR115: plain Auto (non-TextBox) dipin
+  `direction: ltr` eksplisit seperti outer RichText;
+  transisi RichText->plain Auto di host RTL sebelumnya
+  kehilangan pin (kosong mewarisi ancestor RTL, sumbu
+  flex terbalik, Left fisik jadi kanan). Basis bidi Auto
+  tetap `unicode-bidi: plaintext`.
 - P3 Dot PR113: outer RichText dipin `direction: ltr`
   eksplisit (sebelumnya kosong mewarisi ancestor RTL,
   sumbu flex terbalik dan TextXAlignment Left fisik jadi
