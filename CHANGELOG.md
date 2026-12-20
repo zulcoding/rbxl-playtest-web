@@ -7,6 +7,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice55 ZIndexBehavior: `LayerCollector.ZIndexBehavior`
+  kini hidup end-to-end di DomHud (skema Luau, snapshot,
+  exporter, save-back sudah ada). Global (default Roblox):
+  GuiObject diratakan ke akar LayerCollector, z-index CSS =
+  rank paint global (ZIndex, tie-break preorder), koordinat
+  absolut terhadap akar, descendant ancestor Visible=false
+  ikut sembunyi. Sibling: bersarang per parent, z-index =
+  ZIndex authored. Boundary clip/scroll/rotasi/UIScale/
+  CanvasGroup/TextBox/UIPageLayout tetap satu stacking
+  context terhadap luar (flatten berlanjut di dalamnya).
+  Switch runtime Global<->Sibling memindah elemen dengan
+  fokus editor TextBox dipulihkan.
+
 - Slice52 Frame.Style: preset `ChatBlue/Green/Red`
   (padding 15px), `RobloxSquare/RobloxRound` (5px),
   `DropShadow` (8px) kini hidup end-to-end — snapshot

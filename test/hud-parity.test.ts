@@ -238,6 +238,75 @@ describe('V9 viewport GUI host', () => {
       'defaults', 8, 'Global', true, 'Name', 'Left', 'Name', true, 1,
     ]);
   });
+
+  it('slice55 ZIndexBehavior: snapshot Luau -> DomHud Global, '
+    + 'switch Sibling runtime ikut snapshot berikutnya', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "ZGui"
+      local a = Instance.new("Frame")
+      a.Name = "A"
+      a.ZIndex = 1
+      a.Position = UDim2.new(0, 50, 0, 60)
+      a.Size = UDim2.new(0, 200, 0, 200)
+      a.BorderSizePixel = 0
+      a.Parent = gui
+      local label = Instance.new("TextLabel")
+      label.Name = "ALabel"
+      label.ZIndex = 10
+      label.Position = UDim2.new(0, 10, 0, 10)
+      label.Size = UDim2.new(0, 100, 0, 40)
+      label.BorderSizePixel = 0
+      label.Parent = a
+      local b = Instance.new("Frame")
+      b.Name = "B"
+      b.ZIndex = 5
+      b.Size = UDim2.new(0, 200, 0, 200)
+      b.BorderSizePixel = 0
+      b.Parent = gui
+      gui.Parent = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+    `, 'slice55-zindex-create');
+    await ctx.step(1 / 60);
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const byName = (nodes: GuiNode[], name: string):
+      GuiNode | undefined => {
+      for (const n of nodes) {
+        if (n.name === name) return n;
+        const inner = byName(n.children, name);
+        if (inner) return inner;
+      }
+      return undefined;
+    };
+    let snapshot = await ctx.client.guiSnapshot();
+    const guiNode = byName(snapshot.screen, 'ZGui');
+    expect(guiNode?.props.ZIndexBehavior)
+      .toEqual({ __enum: 'Global' });
+    hud.update(snapshot, { width: 800, height: 600 });
+    const labelId = byName(snapshot.screen, 'ALabel')!.id;
+    const bId = byName(snapshot.screen, 'B')!.id;
+    // Global: label (Z10) paint di atas B (Z5) lintas subtree.
+    expect(Number(el(hud, labelId).style.zIndex))
+      .toBeGreaterThan(Number(el(hud, bId).style.zIndex));
+    expect(el(hud, labelId).style.left).toBe('60px');
+    await ctx.client.run(`
+      game:GetService("Players").LocalPlayer.PlayerGui
+        .ZGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    `, 'slice55-zindex-sibling');
+    await ctx.step(1 / 60);
+    snapshot = await ctx.client.guiSnapshot();
+    expect(byName(snapshot.screen, 'ZGui')
+      ?.props.ZIndexBehavior).toEqual({ __enum: 'Sibling' });
+    hud.update(snapshot, { width: 800, height: 600 });
+    // Sibling: z-index authored, koordinat relatif A.
+    expect(el(hud, labelId).style.zIndex).toBe('10');
+    expect(el(hud, bId).style.zIndex).toBe('5');
+    expect(el(hud, labelId).style.left).toBe('10px');
+    expect(el(hud, labelId).parent?.dataset.name).toBe('A');
+  });
 });
 
 describe('V9 replikasi server->client', () => {
@@ -492,11 +561,13 @@ describe('V9 DomHud styling parity', () => {
     // AutomaticSize XY dari list vertikal 80x(30+5+30). (visual +2 border Outline slice49).
     expect(el(hud, 'auto').style.width).toBe('82px');
     expect(el(hud, 'auto').style.height).toBe('67px');
-    // Wraps: item ketiga turun baris.
+    // Wraps: item ketiga turun baris. slice55 Global datar:
+    // top absolut = wrap y=100 + baris 40 - outset 1.
     expect(el(hud, 'w3').style.left).toBe('-1px');
-    expect(el(hud, 'w3').style.top).toBe('39px');
-    // StartCorner BottomRight: A di kanan-bawah grid 2x2.
-    expect(el(hud, 'g1').style.left).toBe('109px');
+    expect(el(hud, 'w3').style.top).toBe('139px');
+    // StartCorner BottomRight: A di kanan-bawah grid 2x2
+    // (absolut: grid x=300 + sel 110 - outset 1).
+    expect(el(hud, 'g1').style.left).toBe('409px');
     expect(el(hud, 'g1').style.top).toBe('59px');
     // ScrollingFrame: overflow auto, anak terhadap CanvasSize 400.
     expect(el(hud, 'scroll').style.overflowX).toBe('auto');

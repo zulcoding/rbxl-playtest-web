@@ -700,7 +700,9 @@ describe('slice17 DomHud advanced', () => {
     expect([b.style.left, b.style.top]).toEqual(['55px', '55px']);
     expect(hidden.style.display).toBe('none');
     const cell5 = hud.elementFor('cell5') as unknown as FakeElement;
-    expect([cell5.style.left, cell5.style.top]).toEqual(['0px', '100px']);
+    // slice55 Global datar: absolut ScreenGui
+    // (gridframe 220,320 + sel authored 0,100).
+    expect([cell5.style.left, cell5.style.top]).toEqual(['220px', '420px']);
   });
 
   it('scroll authored vs pengguna tanpa echo loop', () => {

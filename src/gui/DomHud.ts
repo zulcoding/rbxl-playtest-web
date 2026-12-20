@@ -89,6 +89,24 @@ const GUI_OBJECTS = new Set([
   'ImageLabel', 'ImageButton', 'ScrollingFrame', 'ViewportFrame',
 ]);
 
+/**
+ * Konteks paint ZIndexBehavior (slice55) yang diteruskan
+ * layoutChildren: behavior LayerCollector akar, elemen DOM
+ * tempat GuiObject di-append (akar LayerCollector untuk
+ * Global datar, elemen parent untuk Sibling / di dalam
+ * boundary), asal koordinat authored parent relatif
+ * padding-box rootEl, visibilitas ancestor, dan rank paint
+ * global per id (ZIndex lalu urutan preorder).
+ */
+interface PaintContext {
+  behavior: 'Global' | 'Sibling';
+  rootEl: HTMLElement;
+  offsetX: number;
+  offsetY: number;
+  ancestorVisible: boolean;
+  ranks: Map<string, number>;
+}
+
 function num(value: GuiValue | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
@@ -2585,6 +2603,7 @@ export class DomHud {
       // appendChild elemen yang sudah di parent yang sama
       // memindahkan node DOM dan mem-blur TextBox fokus.
       if (el.parentElement !== this.root) this.root.appendChild(el);
+      el.dataset.zIndexBehavior = this.zIndexBehavior(node);
       Object.assign(el.style, {
         position: 'absolute', inset: '0', pointerEvents: 'none',
         display: this.screenVisible && bool(node.props.Enabled, true) ? 'block' : 'none',
@@ -2595,6 +2614,7 @@ export class DomHud {
     for (const node of snapshot.world) {
       const el = this.ensure(node, seen);
       if (el.parentElement !== this.root) this.root.appendChild(el);
+      el.dataset.zIndexBehavior = this.zIndexBehavior(node);
       // Layout anak langsung dengan lebar final ter-clamp viewport
       // (mobile 390: billboard 600 -> anak 100% = 374, bukan 600
       // yang terpotong). updateProjection mengulangi bila viewport
@@ -3733,6 +3753,92 @@ export class DomHud {
       : mode === 'Middle' ? size / 2 : 0;
   }
 
+  /** ZIndexBehavior LayerCollector (slice55): default Roblox
+   *  Global; nilai lain selain Sibling diperlakukan Global. */
+  private zIndexBehavior(node: GuiNode): 'Global' | 'Sibling' {
+    return enumName(node.props.ZIndexBehavior, 'Global') === 'Sibling'
+      ? 'Sibling' : 'Global';
+  }
+
+  /**
+   * Boundary paint Global (slice55): subtree GuiObject ini
+   * tidak bisa diratakan ke akar LayerCollector karena elemen
+   * DOM-nya meng-clip (ClipsDescendants/ScrollingFrame/
+   * ViewportFrame/UIPageLayout), men-transform (Rotation/
+   * UIScale), meng-opacity/filter grup (CanvasGroup), atau
+   * memuat editor native (TextBox). Di dalam boundary,
+   * perataan Global berlanjut dengan rootEl = elemen ini;
+   * terhadap luar, subtree tetap satu stacking context pada
+   * rank GuiObject boundary itu sendiri (batas dicatat ADR).
+   */
+  private isPaintBoundary(node: GuiNode): boolean {
+    if (node.className === 'ScrollingFrame' ||
+        node.className === 'ViewportFrame' ||
+        node.className === 'CanvasGroup' ||
+        node.className === 'TextBox') return true;
+    if (bool(node.props.ClipsDescendants, false)) return true;
+    if (num(node.props.Rotation, 0) !== 0) return true;
+    const uiScale = node.children.find((c) => c.className === 'UIScale');
+    if (uiScale && num(uiScale.props.Scale, 1) !== 1) return true;
+    return node.children.some((c) => c.className === 'UIPageLayout');
+  }
+
+  /** Rank paint Global satu LayerCollector: urut ZIndex,
+   *  tie-break urutan preorder pohon (anak sesudah parent). */
+  private globalZRank(root: GuiNode): Map<string, number> {
+    const flat: Array<{ id: string; z: number; order: number }> = [];
+    const walk = (node: GuiNode): void => {
+      for (const child of node.children) {
+        if (GUI_OBJECTS.has(child.className)) {
+          flat.push({
+            id: child.id,
+            z: num(child.props.ZIndex, 1),
+            order: flat.length,
+          });
+        }
+        walk(child);
+      }
+    };
+    walk(root);
+    flat.sort((a, b) => a.z - b.z || a.order - b.order);
+    return new Map(flat.map((entry, i) => [entry.id, i + 1]));
+  }
+
+  /**
+   * Pindah elemen DOM (switch ZIndexBehavior / urutan
+   * Sibling) tanpa kehilangan fokus editor TextBox di
+   * dalamnya: memindahkan node terfokus mem-blur di browser,
+   * jadi fokus + seleksi dipulihkan sesudah pindah.
+   */
+  private moveElement(
+    el: HTMLElement,
+    move: () => void,
+  ): void {
+    const active = typeof document !== 'undefined'
+      ? document.activeElement as HTMLInputElement | null
+      : null;
+    const inside = active !== null && active !== el &&
+      typeof el.contains === 'function' && el.contains(active);
+    const selection: [number | null, number | null] | null = inside
+      ? [active.selectionStart ?? null, active.selectionEnd ?? null]
+      : null;
+    move();
+    if (inside && typeof document !== 'undefined' &&
+        document.activeElement !== active &&
+        typeof active.focus === 'function') {
+      active.focus();
+      if (selection && selection[0] !== null &&
+          selection[1] !== null &&
+          typeof active.setSelectionRange === 'function') {
+        try {
+          active.setSelectionRange(selection[0], selection[1]);
+        } catch {
+          // Editor tipe yang tidak mendukung seleksi: abaikan.
+        }
+      }
+    }
+  }
+
   private layoutChildren(
     parent: GuiNode,
     parentEl: HTMLElement,
@@ -3742,7 +3848,19 @@ export class DomHud {
     // Kotak sel UITableLayout dari container grandparent,
     // diteruskan saat rekursi ke baris/kolom (slice40).
     cellBoxes?: Map<string, ReturnType<typeof resolveGuiBox>>,
+    paint?: PaintContext,
   ): void {
+    // Panggilan akar LayerCollector (Screen/Billboard/Surface):
+    // bangun konteks paint dari ZIndexBehavior akar. Rekursi
+    // meneruskan konteks; Sibling/boundary mengganti rootEl.
+    const paintCtx: PaintContext = paint ?? {
+      behavior: this.zIndexBehavior(parent),
+      rootEl: parentEl,
+      offsetX: 0,
+      offsetY: 0,
+      ancestorVisible: true,
+      ranks: this.globalZRank(parent),
+    };
     const modifiers = parent.children.filter((c) => MODIFIERS.has(c.className));
     for (const modifier of modifiers) this.ensure(modifier, seen).remove();
     const padding = modifiers.find((c) => c.className === 'UIPadding');
@@ -4102,15 +4220,27 @@ export class DomHud {
     let childExtentH = 0;
     paintOrder.forEach((child, index) => {
       const el = this.ensure(child, seen);
-      const siblings = [...(parentEl.children ?? [])]
-        .filter((childEl) => (childEl as HTMLElement).dataset
-          ?.instanceId !== undefined);
-      if (siblings[index] !== el) {
-        if (typeof parentEl.insertBefore === 'function') {
-          parentEl.insertBefore(el, siblings[index] ?? null);
-        } else {
-          parentEl.appendChild(el);
+      if (paintCtx.behavior === 'Sibling') {
+        const siblings = [...(parentEl.children ?? [])]
+          .filter((childEl) => (childEl as HTMLElement).dataset
+            ?.instanceId !== undefined);
+        if (siblings[index] !== el) {
+          this.moveElement(el, () => {
+            if (typeof parentEl.insertBefore === 'function') {
+              parentEl.insertBefore(el, siblings[index] ?? null);
+            } else {
+              parentEl.appendChild(el);
+            }
+          });
         }
+      } else if (el.parentElement !== paintCtx.rootEl) {
+        // Global (slice55): GuiObject diratakan ke rootEl
+        // (akar LayerCollector / boundary terdekat) supaya
+        // z-index rank global benar-benar bersaing lintas
+        // subtree; urutan DOM tidak menentukan paint (rank
+        // unik), jadi elemen yang sudah di rootEl tidak
+        // dipindah (memindahkan node mem-blur TextBox fokus).
+        this.moveElement(el, () => paintCtx.rootEl.appendChild(el));
       }
       const rawBox = boxes.get(child.id) ?? (() => {
         const resolved = resolveGuiBox(
@@ -4134,17 +4264,36 @@ export class DomHud {
         childExtentW = Math.max(childExtentW, box.left + box.width);
         childExtentH = Math.max(childExtentH, box.top + box.height);
       }
-      // Anak absolut CSS beracuan padding-box parent;
-      // kurangi inset border parent supaya koordinat anak
-      // tetap relatif dimensi authored (slice49).
-      const parentInset = this.borderInset(parent);
+      // Koordinat CSS beracuan padding-box rootEl paint:
+      // offset konteks = asal authored parent relatif
+      // padding-box rootEl (Sibling/boundary: -inset border
+      // parent, slice49; Global datar: akumulasi box.left
+      // ancestor plain). Dataset paint dibaca styleObject
+      // (termasuk restyle hover tanpa layout ulang).
+      el.dataset.zIndexBehavior = paintCtx.behavior;
+      el.dataset.zRank = String(paintCtx.ranks.get(child.id) ?? '');
+      el.dataset.ancestorVisible = paintCtx.ancestorVisible ? '1' : '0';
       this.styleObject(child, el, {
         ...box,
-        left: box.left - parentInset,
-        top: box.top - parentInset,
+        left: paintCtx.offsetX + box.left,
+        top: paintCtx.offsetY + box.top,
       });
+      const boundary = paintCtx.behavior === 'Sibling' ||
+        this.isPaintBoundary(child);
       this.layoutChildren(child, el, box.width, box.height, seen,
-        childCellBoxes.get(child.id));
+        childCellBoxes.get(child.id), {
+          behavior: paintCtx.behavior,
+          rootEl: boundary ? el : paintCtx.rootEl,
+          offsetX: boundary
+            ? -this.borderInset(child)
+            : paintCtx.offsetX + box.left,
+          offsetY: boundary
+            ? -this.borderInset(child)
+            : paintCtx.offsetY + box.top,
+          ancestorVisible: paintCtx.ancestorVisible &&
+            bool(child.props.Visible, true),
+          ranks: paintCtx.ranks,
+        });
     });
     if (parent.className === 'ScrollingFrame') {
       // Materialisasi extent SEBELUM scroll/retry (Dot PR84):
@@ -4441,7 +4590,11 @@ export class DomHud {
     box: { left: number; top: number; width: number; height: number },
   ): void {
     const props = node.props;
-    const visible = bool(props.Visible, true);
+    // Global datar (slice55): descendant ancestor Visible=false
+    // tidak lagi disembunyikan display:none ancestor DOM,
+    // jadi visibilitas efektif ikut dataset layout.
+    const visible = bool(props.Visible, true) &&
+      el.dataset.ancestorVisible !== '0';
     const bgAlpha = 1 - THREE.MathUtils.clamp(
       num(props.BackgroundTransparency, 0), 0, 1,
     );
@@ -4550,7 +4703,13 @@ export class DomHud {
       boxShadow: preset?.shadow ?? '',
       border: borderSize > 0 ? `${borderSize}px solid ${borderColor}` : 'none',
       borderRadius: `${radius}px`,
-      zIndex: String(num(props.ZIndex, 1)),
+      // ZIndexBehavior (slice55): Global = rank paint lintas
+      // subtree dari layout (dataset, bertahan di restyle);
+      // Sibling = ZIndex apa adanya di dalam parent.
+      zIndex: el.dataset.zIndexBehavior === 'Global' &&
+          el.dataset.zRank
+        ? el.dataset.zRank
+        : String(num(props.ZIndex, 1)),
       pointerEvents: interactive ? 'auto' : 'none',
       // Longhand eksplisit selalu: shorthand overflow lalu
       // longhand '' menghapus nilai shorthand di CSSOM.
