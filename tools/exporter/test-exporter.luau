@@ -1450,6 +1450,50 @@ do
 	end
 end
 
+-- ------------------------------------------------------------ case P
+-- MaxVisibleGraphemes (slice48): exporter emit untuk tiga
+-- kelas teks; sebelumnya prop hilang dari bundle sehingga
+-- DomHud slice27 tidak pernah menerima nilai authored.
+do
+	local game = newPlace()
+	local starterGui = roblox.Instance.new("StarterGui")
+	starterGui.Name = "StarterGui"
+	starterGui.Parent = game
+	local gui = roblox.Instance.new("ScreenGui")
+	gui.Name = "Hud"
+	gui.Parent = starterGui
+	local label = roblox.Instance.new("TextLabel")
+	label.Name = "Label"
+	label.MaxVisibleGraphemes = 5
+	label.Parent = gui
+	local button = roblox.Instance.new("TextButton")
+	button.Name = "Button"
+	button.MaxVisibleGraphemes = 0
+	button.Parent = gui
+	local box = roblox.Instance.new("TextBox")
+	box.Name = "Box"
+	box.Parent = gui
+	local ok, bundle, _, err = exportPlace(game, "max-visible-graphemes")
+	check(ok, "P: MaxVisibleGraphemes export" .. (if ok then "" else " (stderr: " .. tostring(err) .. ")"))
+	if ok then
+		local map = byId(bundle)
+		local exportedLabel = map["game/startergui/hud/label"]
+		local exportedButton = map["game/startergui/hud/button"]
+		local exportedBox = map["game/startergui/hud/box"]
+		check(exportedLabel ~= nil
+			and exportedLabel.properties.MaxVisibleGraphemes == 5,
+			"P: TextLabel MaxVisibleGraphemes=5 ter-emit")
+		check(exportedButton ~= nil
+			and exportedButton.properties.MaxVisibleGraphemes == 0,
+			"P: TextButton MaxVisibleGraphemes=0 ter-emit")
+		-- Default -1 di-omit exporter (non-default only);
+		-- skema datamodel mengisi -1 saat bundle dimuat.
+		check(exportedBox ~= nil
+			and exportedBox.properties.MaxVisibleGraphemes == nil,
+			"P: TextBox MaxVisibleGraphemes default -1 di-omit")
+	end
+end
+
 -- Combined fixture for CI shape coverage: id collision + marker
 -- attributes in one bundle (schema + TS validator run in CI).
 if fixturePath ~= nil then

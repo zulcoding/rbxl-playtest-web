@@ -4221,6 +4221,41 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       hud.update(mvgSnap('ab\r\ncd', 3, false),
         { width: 800, height: 600 });
       expect(el(hud, 'lbl').textContent).toBe('ab\n');
+      // Hard control boundary GB3-GB5 (Dot PR120 R3):
+      // fallback tidak boleh menggabung mark/ZWJ melintasi
+      // control — newline+mark bukan satu cluster (baris
+      // eksplisit hilang dari hitungan), ZWJ menggantung
+      // sebelum newline tidak menyerap break-nya. CRLF
+      // tetap berpasangan (GB3), mark sesudahnya terpisah.
+      hud.update(snap('SplitWord', 20, 'abcde\n\u0301fghijk',
+        false, true, 33), { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('abcde\n\u0301f...');
+      hud.update(snap('SplitWord', 20,
+        '<b>abcde\n</b>\u0301fghijk', true, false, 33),
+      { width: 800, height: 600 });
+      expect(richSpans(hud, 'lbl').map((c) => c.textContent))
+        .toEqual(['abcde\n', '\u0301f...']);
+      hud.update(snap('SplitWord', 20, 'abcde\r\n\u0301fghijk',
+        false, true, 33), { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('abcde\n\u0301f...');
+      hud.update(snap('SplitWord', 20, 'abcde\u200d\nfghijk',
+        false, true, 33), { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent)
+        .toBe('abcde\u200d\nfg...');
+      hud.update(snap('SplitWord', 20, 'abcde\n\u200dfghijk',
+        false, true, 33), { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('abcde\n\u200df...');
+      // MVG fallback: mark sesudah newline grapheme sendiri,
+      // ZWJ sebelum newline tidak menyerap break.
+      hud.update(mvgSnap('a\n\u0301b', 2, false),
+        { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('a\n');
+      hud.update(mvgSnap('a\u200d\nb', 2, false),
+        { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('a\u200d\n');
+      hud.update(mvgSnap('a\t\u0301b', 2, false),
+        { width: 800, height: 600 });
+      expect(el(hud, 'lbl').textContent).toBe('a\t');
     } finally {
       intlAny.Segmenter = savedSegmenter;
     }
@@ -4350,6 +4385,73 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       { text: '́ß', uppercase: true }, { text: 'a' },
     ])).toEqual([1, 2, 1]);
     expect(transformedDisplayWidths([])).toEqual([]);
+  });
+
+  it('non-call pin: TextScaled/None tidak menghitung lebar '
+    + 'transform; AtEnd/SplitWord positif (P3 PR119)', () => {
+    // transformedDisplayWidths hanya memanggil toUpperCase
+    // per grapheme span <uppercase> (satu-satunya situs
+    // toUpperCase di DomHud), jadi counter receiver ß
+    // membuktikan non-call di jalur HUD update — bukan
+    // sekadar hasil akhir sama. Mutant yang menghapus guard
+    // widthsUsed (TextScaled/None ikut menghitung) gagal
+    // di count 0; mutant yang tidak pernah menghitung
+    // gagal di kasus positif AtEnd/SplitWord.
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    // Lebar 62/TextSize 10 = 11 unit; 6 ß tampil "SS" x6 =
+    // 12 unit > 11, jadi mode potong wajib memotong.
+    const snap = (mode: string, scaled: boolean): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('lbl', 'TextLabel', 'Lbl', {
+          Size: udim2(0, 62, 0, 10), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+          Text: '<uc>ßßßßßß</uc>', TextSize: 10, RichText: true,
+          TextScaled: scaled, TextTruncate: enumV(mode),
+        }),
+      ])],
+      world: [],
+    });
+    const original = String.prototype.toUpperCase;
+    let upperCalls = 0;
+    String.prototype.toUpperCase = function (this: string) {
+      if (String(this).includes('ß')) upperCalls++;
+      return original.call(this);
+    };
+    try {
+      const run = (mode: string, scaled: boolean) => {
+        upperCalls = 0;
+        hud.update(snap(mode, scaled), { width: 800, height: 600 });
+        return {
+          calls: upperCalls,
+          spans: richSpans(hud, 'lbl').map((c) => c.textContent),
+          truncated: el(hud, 'lbl').dataset.textTruncated,
+        };
+      };
+      // None: lebar transform tidak dipakai, tidak dihitung.
+      expect(run('None', false)).toEqual({
+        calls: 0, spans: ['ßßßßßß'], truncated: '',
+      });
+      // TextScaled menang atas mode potong: tidak dihitung,
+      // teks utuh (font menyesuaikan kotak).
+      expect(run('AtEnd', true)).toEqual({
+        calls: 0, spans: ['ßßßßßß'], truncated: '',
+      });
+      expect(run('SplitWord', true)).toEqual({
+        calls: 0, spans: ['ßßßßßß'], truncated: '',
+      });
+      // Positif: AtEnd/SplitWord non-scaled benar-benar
+      // menghitung lebar transform dan memotong ke budget
+      // 11-3=8 unit = 4 ß + ellipsis.
+      for (const mode of ['AtEnd', 'SplitWord']) {
+        const result = run(mode, false);
+        expect(result.calls).toBeGreaterThan(0);
+        expect(result.spans).toEqual(['ßßßß...']);
+        expect(result.truncated).toBe('1');
+      }
+    } finally {
+      String.prototype.toUpperCase = original;
+    }
   });
 });
 

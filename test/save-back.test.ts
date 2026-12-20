@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { PlaytestBundle } from '../src/bundle/validateBundle';
 import { requestSaveBack, saveBackFilename } from '../src/studio/saveBack';
 import {
-  bundleToRojoProject, compareBundles,
+  bundleToRojoProject, classPropertyDefault, compareBundles,
 } from '../tools/save-back/rojoProject.mjs';
 import { diffBundles } from '../tools/save-back/bundleDiff.mjs';
 import {
@@ -70,6 +70,26 @@ describe('S4 konverter bundle -> proyek Rojo', () => {
     // Atribut + tags CoinPad ter-encode variant Rojo.
     expect(workspace).toContain('"Float64": 10');
     expect(workspace).toContain('SpikeCoin');
+  });
+
+  it('MaxVisibleGraphemes non-default dipertahankan, '
+    + 'default -1 dikenal round-trip (slice48)', () => {
+    const labelOf = (bundle: PlaytestBundle) =>
+      bundle.instances.find(
+        (i) => i.id === 'game/startergui/spikehud/scorelabel')!;
+    const withValue = spike();
+    labelOf(withValue).properties = {
+      ...labelOf(withValue).properties, MaxVisibleGraphemes: 5,
+    };
+    const kept = bundleToRojoProject(withValue);
+    expect([...kept.files.values()].join('\n'))
+      .toContain('"MaxVisibleGraphemes": 5');
+    // Default dikenal pembanding round-trip: bundle tanpa
+    // prop == reimpor -1, bukan mismatch palsu.
+    for (const className of ['TextLabel', 'TextButton', 'TextBox']) {
+      expect(classPropertyDefault(className, 'MaxVisibleGraphemes'))
+        .toBe(-1);
+    }
   });
 
   it('nama sibling duplikat utuh sebagai Children array', () => {

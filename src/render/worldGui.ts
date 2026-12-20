@@ -4,7 +4,10 @@ import type { BundleAsset, BundleInstance } from '../bundle/validateBundle';
 import { getEnumName, getVector3 } from './typed';
 import type { GuiNode, GuiValue, GuiWorldOverride } from '../luau/DataModel';
 import { rectsOverlap, type PlacedLabel } from '../gui/layoutLabels';
-import { resolveFontCss } from '../gui/DomHud';
+import {
+  parseRichText, resolveFontCss, truncateCodeUnits,
+  truncateGraphemes,
+} from '../gui/DomHud';
 import { BILLBOARD_REF_PPS, MAX_WORLD_LABELS, pixelsPerStud, type UDim2Tuple } from '../gui/worldLabels';
 
 export function parseWorldGuiParam(params: URLSearchParams): '3d' | 'dom' {
@@ -117,7 +120,23 @@ export function signPaint(node: GuiNode, width: number, height: number, images: 
       const isText = child.className === 'TextLabel' || child.className === 'TextButton';
       const isImage = child.className === 'ImageLabel';
       const textAlpha = alpha(p.TextTransparency, 0);
-      const text = isText && textAlpha && typeof p.Text === 'string' ? p.Text.trim().slice(0, 4096) : '';
+      // MaxVisibleGraphemes (slice48): batas grapheme
+      // terlihat sama seperti DomHud slice27; RichText
+      // dihitung dari teks terlihat (markup bukan grapheme).
+      // Tanpa batas (-1/absen) teks mentah lama dipertahankan.
+      const maxGraphemes = number(p.MaxVisibleGraphemes, -1);
+      const visibleText = typeof p.Text === 'string'
+        && maxGraphemes >= 0
+        ? truncateGraphemes(
+          p.RichText === true
+            ? parseRichText(p.Text).map((span) => span.text).join('')
+            : p.Text,
+          maxGraphemes)
+        : p.Text;
+      // Cap 4096 code unit di batas grapheme (P3 Dot
+      // PR120): ZWJ yang melintasi batas dibuang utuh.
+      const text = isText && textAlpha && typeof visibleText === 'string'
+        ? truncateCodeUnits(visibleText.trim(), 4096) : '';
       const imageAlpha = alpha(p.ImageTransparency, 0);
       const image = isImage && imageAlpha && typeof p.Image === 'string' ? images.get(p.Image) ?? null : null;
       // Image yang tak tersedia tidak memunculkan kotak placeholder.

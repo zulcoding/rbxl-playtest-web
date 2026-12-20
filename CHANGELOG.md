@@ -7,6 +7,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- P2 Dot PR120 R3: fallback grapheme tanpa
+  `Intl.Segmenter` kini menegakkan hard control boundary
+  GB3-GB5 (CRLF tetap satu grapheme; mark/ZWJ tidak
+  menggabung melintasi newline/control lain, ZWJ
+  menggantung sebelum huruf biasa tetap break), jadi
+  hitungan baris eksplisit dan retensi RichText tidak
+  lagi undercount di lingkungan tanpa Segmenter.
+- P2/P3 Dot PR120: editor TextBox unfocused kini
+  menampilkan cap MaxVisibleGraphemes (max 0 = kosong),
+  backing/kursor/seleksi utuh saat fokus dan report
+  FocusLost; cap 4096 code unit paint sign dunia berhenti
+  di batas grapheme (ZWJ melintasi batas dibuang utuh).
 - P3 Dot PR118: transformedDisplayWidths memakai
   cursor span monoton (O(grapheme + span), bukan
   O(grapheme x span)), skip scan tanpa span uppercase,
@@ -53,6 +65,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- MaxVisibleGraphemes wiring end-to-end (slice48):
+  DomHud slice27 sudah memotong tampilan, tetapi
+  properti tidak ada di skema Luau, whitelist snapshot
+  GUI, exporter, maupun default save-back — nilai
+  authored/script tidak pernah sampai HUD (script
+  membaca nil, bundle-authored tidak dikirim snapshot).
+  Kini TextLabel/TextButton/TextBox default -1, set +
+  sinyal + replikasi + snapshot, exporter emit
+  non-default (default -1 di-omit, skema mengisi),
+  save-back mengenal default -1, dan paint sign
+  Billboard/Surface ikut memotong grapheme-utuh
+  (RichText dihitung dari teks terlihat). Batasan:
+  nilai pecahan di-floor saat render (skema number,
+  pola CursorPosition), TextBounds estimasi tidak
+  berubah, paritas Studio belum terbukti.
 - RichText `<uppercase>`/`<uc>`, `<smallcaps>`,
   `<mark color transparency>` (slice47): tag resmi
   Roblox yang sebelumnya tampil literal kini dirender —
