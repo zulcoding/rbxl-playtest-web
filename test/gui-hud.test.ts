@@ -4223,6 +4223,56 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     } finally {
       intlAny.Segmenter = savedSegmenter;
     }
+    // Transformed width (P3 PR117): budget truncation harus
+    // menghitung lebar tampil sesudah text-transform, bukan
+    // grapheme sumber — ß di <uc> tampil "SS" (2 unit).
+    // Lebar 62 = 11 unit: 6 ß sumber muat, 12 unit tampil
+    // tidak; budget 11-3=8 unit = 4 ß + ellipsis, marker
+    // truncation wajib terpasang (bukan clip diam-diam).
+    hud.update(snap('SplitWord', 10,
+      '<uc>ßßßßßß</uc>', true), { width: 800, height: 600 });
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
+      .toEqual(['ßßßß...']);
+    expect(el(hud, 'lbl').dataset.textTruncated).toBe('1');
+    // 5 ß = 10 unit tampil <= 11: muat, tidak dipotong.
+    hud.update(snap('SplitWord', 10,
+      '<uc>ßßßßß</uc>', true), { width: 800, height: 600 });
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
+      .toEqual(['ßßßßß']);
+    expect(el(hud, 'lbl').dataset.textTruncated).toBe('');
+    // Campuran: ß (2 unit) + 10 huruf = 12 unit > 11;
+    // budget 8 = ß + 6 huruf, indeks sumber tetap grapheme.
+    hud.update(snap('SplitWord', 10,
+      '<uc>ß</uc>abcdefghij', true),
+      { width: 800, height: 600 });
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
+      .toEqual(['ß', 'abcdef...']);
+    expect(el(hud, 'lbl').dataset.textTruncated).toBe('1');
+    // Wrapped sempit 33 = 5 unit: kata ßßß lebar tampil
+    // 6 > 5 dipecah ßß|ß, lalu "xx" gabung baris kedua
+    // (ß + spasi + xx = 5 unit). 2 baris muat tanpa potong
+    // (newline sintetik tidak disisipkan ke span; CSS wrap).
+    hud.update(snap('SplitWord', 20,
+      '<uc>ßßß</uc> xx', true, false, 33),
+      { width: 800, height: 600 });
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
+      .toEqual(['ßßß', ' xx']);
+    expect(el(hud, 'lbl').dataset.textTruncated).toBe('');
+    // 1 baris: baris pertama ßß (4 unit), budget 5-3=2
+    // hanya muat satu ß + ellipsis. Tanpa lebar transform
+    // baris pertama ßßß dan keep-nya ßß — pin bedanya.
+    hud.update(snap('SplitWord', 10,
+      '<uc>ßßß</uc> xx', true, false, 33),
+      { width: 800, height: 600 });
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
+      .toEqual(['ß...']);
+    expect(el(hud, 'lbl').dataset.textTruncated).toBe('1');
+    // Tanpa <uc> ß tetap 1 unit: 6 ß muat di 11 unit.
+    hud.update(snap('SplitWord', 10,
+      '<b>ßßßßßß</b>', true), { width: 800, height: 600 });
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
+      .toEqual(['ßßßßßß']);
+    expect(el(hud, 'lbl').dataset.textTruncated).toBe('');
     // Muat: tidak dipotong.
     hud.update(snap('AtEnd', 10, 'hi'), { width: 800, height: 600 });
     expect(el(hud, 'lbl').textContent).toBe('hi');

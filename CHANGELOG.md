@@ -7,6 +7,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- P3 Dot PR117: budget TextTruncate kini menghitung
+  lebar tampil sesudah `<uppercase>` (ß tampil "SS" =
+  2 unit), bukan grapheme sumber; label sempit yang
+  sebelumnya clip/wrap tanpa marker truncation kini
+  terpotong dengan ellipsis. Indeks grapheme sumber
+  (typewriter/span) tidak berubah.
 - P3 Dot PR115: plain Auto (non-TextBox) dipin
   `direction: ltr` eksplisit seperti outer RichText;
   transisi RichText->plain Auto di host RTL sebelumnya
