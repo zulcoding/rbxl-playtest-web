@@ -1143,6 +1143,9 @@ export interface RichTextSpan {
   underline?: boolean;
   strike?: boolean;
   smallCaps?: boolean;
+  uppercase?: boolean;
+  markColor?: string;
+  markTransparency?: number;
   color?: string;
   size?: number;
   weight?: number;
@@ -1206,7 +1209,8 @@ function strokeColorCss(color: string, alpha: number): string | null {
 
 /**
  * Parser RichText Roblox subset aman (V9): <b> <i> <u> <s>
- * <sc> <font color size weight transparency face>
+ * <sc>/<smallcaps> <uppercase>/<uc> <mark color transparency>
+ * <font color size weight transparency face>
  * <stroke color thickness transparency> <!-- --> <br/>.
  * Komentar resmi Roblox <!-- ... --> tidak dirender dan
  * isinya tidak di-decode/digayakan (P2 Dot PR99);
@@ -1262,7 +1266,8 @@ export function parseRichText(input: string): RichTextSpan[] {
   // tag/entitas di dalamnya tidak pernah diparse.
   const token = new RegExp(
     '<!--[\\s\\S]*?(?:-->|$)'
-    + '|<(/?)(sc|font|stroke|br|b|i|u|s)(?=[\\s/>])'
+    + '|<(/?)(uppercase|smallcaps|mark|font|stroke|sc|uc|br|b|i|u|s)'
+    + '(?=[\\s/>])'
     + '((?:[^>"\']|"[^"]*"|\'[^\']*\')*)>|([^<]+)|<', 'gi');
   let match: RegExpExecArray | null;
   // Entitas satu lintasan (slice35): bernama + numerik
@@ -1337,7 +1342,29 @@ export function parseRichText(input: string): RichTextSpan[] {
     if (tag === 'i') next.italicExplicit = true;
     if (tag === 'u') next.underline = true;
     if (tag === 's') next.strike = true;
-    if (tag === 'sc') next.smallCaps = true;
+    if (tag === 'sc' || tag === 'smallcaps') {
+      next.smallCaps = true;
+    }
+    if (tag === 'uc' || tag === 'uppercase') {
+      next.uppercase = true;
+    }
+    if (tag === 'mark') {
+      // Slice47: <mark color transparency> highlight latar
+      // span; parsial menimpa per-field, invalid diabaikan
+      // (warisan selamat, pola stroke).
+      const parsed = parseTagAttrs(attrs ?? '');
+      const color = parsed.get('color');
+      if (color && strokeColorCss(color, 1)) {
+        next.markColor = color;
+      }
+      const transparency = parsed.get('transparency');
+      if (transparency !== undefined
+        && /^-?\d+(?:\.\d+)?$/.test(transparency)) {
+        next.markTransparency = Math.min(
+          1, Math.max(0, Number(transparency)),
+        );
+      }
+    }
     if (tag === 'font') {
       const parsed = parseTagAttrs(attrs ?? '');
       const attr = (name: string) => parsed.get(name);
@@ -4173,6 +4200,13 @@ export class DomHud {
               fontFamily: span.face ? fontFamilyCss(span.face) : '',
               fontStyle: span.italic ? 'italic' : '',
               fontVariantCaps: span.smallCaps ? 'small-caps' : '',
+              textTransform: span.uppercase ? 'uppercase' : '',
+              backgroundColor: span.markColor
+                ? (strokeColorCss(
+                  span.markColor,
+                  1 - (span.markTransparency ?? 0),
+                ) ?? '')
+                : '',
               textDecoration: [
                 span.underline ? 'underline' : '',
                 span.strike ? 'line-through' : '',

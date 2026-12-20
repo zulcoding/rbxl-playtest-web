@@ -41,6 +41,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- RichText `<uppercase>`/`<uc>`, `<smallcaps>`,
+  `<mark color transparency>` (slice47): tag resmi
+  Roblox yang sebelumnya tampil literal kini dirender —
+  uppercase via `text-transform`, smallcaps alias
+  `<sc>`, mark highlight latar span rgba (parsial
+  menimpa per-field, warna invalid diabaikan warisan
+  selamat, near-prefix tetap literal). Batasan:
+  mark tanpa warna valid tanpa latar; paritas Studio
+  belum terbukti.
 - TextDirection (slice45) + pin P3 Dot PR112:
   `Enum.TextDirection` (Auto=0/LeftToRight=1/
   RightToLeft=2, default Auto) di TextLabel/TextButton/
