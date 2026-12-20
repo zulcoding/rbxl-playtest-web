@@ -1853,6 +1853,45 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(kids[2]!.style.webkitTextStroke).toBe('');
   });
 
+  it('RichText closing tag cocok nama (slice33)', () => {
+    // Closing tak cocok tidak melepas gaya lain.
+    expect(parseRichText('<b>a</i>b</b>c')).toEqual([
+      { text: 'a', bold: true },
+      { text: 'b', bold: true },
+      { text: 'c' },
+    ]);
+    // Closing tanpa pembuka diabaikan, teks utuh.
+    expect(parseRichText('a</b>b')).toEqual([
+      { text: 'a' }, { text: 'b' },
+    ]);
+    // Closing tag luar ikut menutup tag dalam belum tertutup;
+    // sesudahnya tidak ada gaya bocor, closing sisa diabaikan.
+    expect(parseRichText('<b>a<i>b</b>c</i>d')).toEqual([
+      { text: 'a', bold: true },
+      { text: 'b', bold: true, italic: true },
+      { text: 'c' },
+      { text: 'd' },
+    ]);
+    // Tag sama bersarang: closing menutup yang terdalam saja.
+    expect(parseRichText(
+      '<font color="#ff0000">a<font color="#00ff00">b</font>c</font>d',
+    )).toEqual([
+      { text: 'a', color: '#ff0000' },
+      { text: 'b', color: '#00ff00' },
+      { text: 'c', color: '#ff0000' },
+      { text: 'd' },
+    ]);
+    // Case-insensitive + closing stroke/font tidak saling lepas.
+    expect(parseRichText(
+      '<B>a</b><stroke tr="0.5">b</font>c</stroke>d',
+    )).toEqual([
+      { text: 'a', bold: true },
+      { text: 'b', strokeTransparency: 0.5 },
+      { text: 'c', strokeTransparency: 0.5 },
+      { text: 'd' },
+    ]);
+  });
+
   it('UIGradient Enabled=false dan tanpa gradient: backgroundImage bersih', () => {
     const container = installFakeDom();
     const hud = makeHud(container);
