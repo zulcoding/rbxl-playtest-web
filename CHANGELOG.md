@@ -7,6 +7,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- RichText `<stroke>` (slice31) + P3 Dot PR97: tag
+  `<stroke color thickness/th transparency/tr>` kini
+  dirender per-span `-webkit-text-stroke` rgba +
+  `paint-order: stroke fill` (sebelumnya dibuang parser);
+  warna `#hex`/`rgb()`, parsial menimpa per-field warisan,
+  invalid diabaikan. Parser atribut kini helper bersama
+  `<font>`/`<stroke>`; nama berawalan `:`/`.`/`-`
+  (`:weight`) dikonsumsi utuh, tidak restart di suffix.
+  Face `SourceSansItalic` mengimplikasikan italic.
+  Batasan: `joins`/`sizing` stroke diabaikan, `<comment>`
+  belum; closing tag pop stack tanpa cek nama.
+
 - RichText attr quoted-state + `<font face>` (slice30) +
   P3 Dot PR96: parser atribut `<font>` kini state-machine
   sadar quote — isi nilai ter-quote atribut yang diabaikan

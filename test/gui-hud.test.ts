@@ -1683,6 +1683,21 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(parseRichText(
       '<font data_weight="900" weight="300">bc</font>',
     )).toEqual([{ text: 'bc', weight: 300 }]);
+    // P3 Dot PR97: nama berawalan ':' (juga '.'/'-') token
+    // utuh tak dikenal — parser tidak restart di suffix
+    // weight sesudah punctuation.
+    expect(parseRichText(
+      '<font :weight="900" .weight="900" -weight="900">bc</font>',
+    )).toEqual([{ text: 'bc' }]);
+    expect(parseRichText(
+      '<font :weight="900" weight="300">bc</font>',
+    )).toEqual([{ text: 'bc', weight: 300 }]);
+    // P3 Dot PR97: SourceSansItalic mengimplikasikan italic
+    // tanpa tag <i>; face lain tidak.
+    expect(parseRichText('<font face="SourceSansItalic">bc</font>'))
+      .toEqual([{ text: 'bc', face: 'SourceSansItalic', italic: true }]);
+    expect(parseRichText('<font face="SourceSans">bc</font>'))
+      .toEqual([{ text: 'bc', face: 'SourceSans' }]);
     // Render: face -> stack lokal + bobot tersirat; weight
     // eksplisit menang atas face; tetangga bersih.
     const container = installFakeDom();
@@ -1707,6 +1722,63 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(kids[2]!.style.fontWeight).toBe('300');
     expect(kids[0]!.style.fontFamily).toBe('');
     expect(kids[3]!.style.fontWeight).toBe('');
+  });
+
+  it('RichText <stroke> color/thickness/transparency (slice31)', () => {
+    expect(parseRichText(
+      'a<stroke color="#00A2FF" thickness="2" '
+      + 'transparency="0.25">bc</stroke>d',
+    )).toEqual([
+      { text: 'a' },
+      {
+        text: 'bc', strokeColor: '#00A2FF',
+        strokeThickness: 2, strokeTransparency: 0.25,
+      },
+      { text: 'd' },
+    ]);
+    // Alias th/tr + rgb(); parsial menimpa per-field warisan.
+    expect(parseRichText(
+      '<stroke color="rgb(255,125,0)" th="0.5" tr="0.5">'
+      + '<stroke th="4">bc</stroke></stroke>',
+    )).toEqual([{
+      text: 'bc', strokeColor: 'rgb(255,125,0)',
+      strokeThickness: 4, strokeTransparency: 0.5,
+    }]);
+    // Invalid diabaikan, warisan selamat; near-prefix bukan tag.
+    expect(parseRichText(
+      '<stroke color="#00A2FF"><stroke color="red" '
+      + 'thickness="-1" transparency="x">bc</stroke></stroke>',
+    )).toEqual([{ text: 'bc', strokeColor: '#00A2FF' }]);
+    const nearPrefix = parseRichText('<stroke-x>bc</stroke-x>');
+    expect(nearPrefix.every((sp) => !sp.strokeColor)).toBe(true);
+    expect(nearPrefix.map((sp) => sp.text).join(''))
+      .toBe('<stroke-x>bc</stroke-x>');
+    // Isi quote atribut lain tidak menyuplai stroke.
+    expect(parseRichText(
+      '<stroke joins="x color=#ff0000 thickness=9">bc</stroke>',
+    )).toEqual([{ text: 'bc' }]);
+    // Render: webkitTextStroke rgba + paint-order; tetangga bersih.
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    hud.update({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('lbl', 'TextLabel', 'Lbl', {
+          Size: udim2(0, 200, 0, 40), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+          Text: 'a<stroke color="#00A2FF" thickness="2" '
+            + 'transparency="0.25">bc</stroke>d',
+          RichText: true, TextSize: 16,
+        }),
+      ])],
+      world: [],
+    }, { width: 800, height: 600 });
+    const kids = el(hud, 'lbl').children;
+    expect(kids.map((c) => c.textContent)).toEqual(['a', 'bc', 'd']);
+    expect(kids[1]!.style.webkitTextStroke)
+      .toBe('2px rgba(0,162,255,0.75)');
+    expect(kids[1]!.style.paintOrder).toBe('stroke fill');
+    expect(kids[0]!.style.webkitTextStroke).toBe('');
+    expect(kids[2]!.style.webkitTextStroke).toBe('');
   });
 
   it('UIGradient Enabled=false dan tanpa gradient: backgroundImage bersih', () => {
