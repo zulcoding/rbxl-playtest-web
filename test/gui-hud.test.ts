@@ -1667,6 +1667,22 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(parseRichText(
       '<font face="Code"><font face="bad face!">bc</font></font>',
     )).toEqual([{ text: 'bc', face: 'Code' }]);
+    // P2 Dot PR97: token alfanumerik tak dikenal bukan face
+    // valid — tidak menimpa face warisan.
+    expect(parseRichText(
+      '<font face="GothamBold"><font face="NotAFont">bc</font></font>',
+    )).toEqual([{ text: 'bc', face: 'GothamBold' }]);
+    expect(parseRichText('<font face="NotAFont">bc</font>'))
+      .toEqual([{ text: 'bc' }]);
+    // P3 Dot PR97: atribut tak dikenal bersuffix _weight
+    // dikonsumsi utuh beserta nilainya, bukan bocor jadi
+    // atribut weight; weight asli sesudahnya tetap terbaca.
+    expect(parseRichText(
+      '<font data_weight="900" _weight="900">bc</font>',
+    )).toEqual([{ text: 'bc' }]);
+    expect(parseRichText(
+      '<font data_weight="900" weight="300">bc</font>',
+    )).toEqual([{ text: 'bc', weight: 300 }]);
     // Render: face -> stack lokal + bobot tersirat; weight
     // eksplisit menang atas face; tetangga bersih.
     const container = installFakeDom();

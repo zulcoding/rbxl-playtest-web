@@ -18,6 +18,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (prioritas weight eksplisit > `<b>` > face); face
   invalid tidak menimpa warisan. Batasan: `<stroke>`,
   `<comment>` belum; closing tag pop stack tanpa cek nama.
+  Fix Dot PR97: face hanya di-assign bila nama enum yang
+  didukung (`NotAFont` tidak menimpa warisan); atribut tak
+  dikenal `data_weight`/`_weight` dikonsumsi utuh beserta
+  nilainya, tidak bocor jadi `weight`.
 
 - RichText token boundary + `<font weight/transparency>`
   (slice29) + P3 Dot PR95: nama tag RichText kini wajib

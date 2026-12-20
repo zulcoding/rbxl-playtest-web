@@ -203,6 +203,28 @@ export function gradientCss(gradient: GuiNode): string | null {
   return `linear-gradient(${angle}deg, ${stops.join(', ')})`;
 }
 
+/** Nama face Enum.Font Roblox yang dikenal resolver lokal.
+ *  Nilai alfanumerik lain (mis. NotAFont) bukan face valid:
+ *  jangan assign, supaya tidak menimpa face warisan dengan
+ *  fallback system-ui/400 (P2 Dot PR97). */
+const SUPPORTED_FACES = new Set([
+  'Legacy', 'Arial', 'ArialBold', 'Arimo', 'ArimoBold',
+  'SourceSans', 'SourceSansBold', 'SourceSansSemibold',
+  'SourceSansLight', 'SourceSansItalic', 'SourceSansPro',
+  'Bodoni', 'Garamond', 'Cartoon', 'Code', 'Highway', 'SciFi',
+  'Arcade', 'Fantasy', 'Antique', 'Gotham', 'GothamMedium',
+  'GothamSemibold', 'GothamBold', 'GothamBlack', 'AmaticSC',
+  'Bangers', 'Creepster', 'DenkOne', 'Fondamento', 'FredokaOne',
+  'GrenzeGotisch', 'IndieFlower', 'JosefinSans', 'Jura', 'Kalam',
+  'LuckiestGuy', 'Merriweather', 'Michroma', 'Montserrat',
+  'MontserratBold', 'Nunito', 'Oswald', 'PatrickHand',
+  'PermanentMarker', 'Roboto', 'RobotoCondensed', 'RobotoMono',
+  'Sarpanch', 'SpecialElite', 'TitilliumWeb', 'Ubuntu',
+  'UbuntuMono', 'BuilderSans', 'BuilderSansMedium',
+  'BuilderSansBold', 'BuilderSansExtraBold', 'BuilderExtended',
+  'BuilderMono',
+]);
+
 /** Font Roblox -> stack CSS lokal (tanpa fetch font cloud). */
 export function fontFamilyCss(font: string): string {
   if (font === 'FredokaOne' || font === 'Nunito') {
@@ -437,7 +459,12 @@ export function parseRichText(input: string): RichTextSpan[] {
       let i = 0;
       while (i < raw.length) {
         while (i < raw.length && /[\s/]/.test(raw[i]!)) i++;
-        const nameMatch = /^[A-Za-z][A-Za-z0-9-]*/.exec(raw.slice(i));
+        // Nama atribut token utuh termasuk '_' '.' ':' —
+        // data_weight/_weight adalah atribut tak dikenal yang
+        // harus dikonsumsi beserta nilainya, bukan suffix
+        // weight yang bocor jadi atribut weight (P3 Dot PR97).
+        const nameMatch = /^[_A-Za-z][A-Za-z0-9_.:-]*/
+          .exec(raw.slice(i));
         if (!nameMatch) { i++; continue; }
         const name = nameMatch[0].toLowerCase();
         i += nameMatch[0].length;
@@ -492,11 +519,12 @@ export function parseRichText(input: string): RichTextSpan[] {
           1, Math.max(0, Number(transparency)),
         );
       }
-      // Slice30: <font face> nama enum Roblox (token alfanumerik
-      // saja) -> stack lokal fontFamilyCss saat render; nilai
-      // lain diabaikan, face warisan tidak ditimpa nilai invalid.
+      // Slice30 + P2 Dot PR97: <font face> hanya di-assign
+      // bila nama enum Roblox yang didukung resolver lokal;
+      // token alfanumerik tak dikenal (NotAFont) diabaikan
+      // agar face warisan tidak tertimpa fallback.
       const face = attr('face');
-      if (face && /^[A-Za-z][A-Za-z0-9]*$/.test(face)) {
+      if (face && SUPPORTED_FACES.has(face)) {
         next.face = face;
       }
     }
