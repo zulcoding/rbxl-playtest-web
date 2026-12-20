@@ -1922,6 +1922,31 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       { text: 'b', bold: true },
       { text: 'c' },
     ]);
+    // P3 Dot PR101: slash di dalam quote dengan atribut
+    // warna terlihat — tag membuka, warna hanya di dalam,
+    // teks sesudah </font> polos (bukan self-closing).
+    expect(parseRichText(
+      '<font face="x/" color="#ff0000">a</font>b',
+    )).toEqual([
+      { text: 'a', color: '#ff0000' },
+      { text: 'b' },
+    ]);
+  });
+
+  it('RichText entitas numerik desimal/hex (slice35)', () => {
+    expect(parseRichText('&#65;&#x42;&#X43;&#128512;'))
+      .toEqual([{ text: 'ABC\u{1F600}' }]);
+    // Satu lintasan: &amp; tidak membuka decode kedua.
+    expect(parseRichText('&amp;#65;&amp;lt;'))
+      .toEqual([{ text: '&#65;&lt;' }]);
+    // Invalid tetap literal: 0, surrogate, di luar range.
+    expect(parseRichText('&#0;&#xD800;&#x110000;&#;'))
+      .toEqual([{ text: '&#0;&#xD800;&#x110000;&#;' }]);
+    // Di dalam gaya + entitas tag tetap literal terlihat.
+    expect(parseRichText('<b>&#60;b&#62;</b>c')).toEqual([
+      { text: '<b>', bold: true },
+      { text: 'c' },
+    ]);
   });
 
   it('UIGradient Enabled=false dan tanpa gradient: backgroundImage bersih', () => {
