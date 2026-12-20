@@ -76,6 +76,7 @@ const MODIFIERS = new Set([
   'UIGradient', 'UIScale',
   // V9: constraint layout/teks.
   'UIAspectRatioConstraint', 'UISizeConstraint', 'UITextSizeConstraint',
+  'UIFlexItem',
 ]);
 const BUTTONS = new Set(['TextButton', 'ImageButton']);
 const TEXT_CLASSES = new Set(['TextLabel', 'TextButton', 'TextBox']);
@@ -271,6 +272,84 @@ export function resolveGuiBox(
     width,
     height,
   };
+}
+
+/** UIFlexItem (slice37, cermin guiLayout.flexOf/applyFlex
+ * Luau): Fill = grow+shrink rasio 1, Grow/Shrink satu arah,
+ * Custom dua rasio, None tanpa flex (ItemLineAlignment item
+ * tetap berlaku). Shrink berbobot rasio x basis, lantai 0
+ * dengan redistribusi sisa overflow. */
+export function flexOf(child: GuiNode):
+  { grow: number; shrink: number; item: GuiNode } | null {
+  const flex = child.children.find((c) => c.className === 'UIFlexItem');
+  if (!flex) return null;
+  const mode = enumName(flex.props.FlexMode, 'None');
+  const grow = Math.max(0, num(flex.props.GrowRatio, 1));
+  const shrink = Math.max(0, num(flex.props.ShrinkRatio, 1));
+  if (mode === 'Fill') return { grow: 1, shrink: 1, item: flex };
+  if (mode === 'Grow') return { grow, shrink: 0, item: flex };
+  if (mode === 'Shrink') return { grow: 0, shrink, item: flex };
+  if (mode === 'Custom') return { grow, shrink, item: flex };
+  return { grow: 0, shrink: 0, item: flex };
+}
+
+export function applyFlex(
+  sizes: Array<{ w: number; h: number }>,
+  objects: GuiNode[],
+  horizontal: boolean,
+  limit: number,
+  gap: number,
+  lines: Array<{ first: number; last: number }>,
+): void {
+  for (const line of lines) {
+    const count = line.last - line.first + 1;
+    let used = gap * Math.max(0, count - 1);
+    for (let i = line.first; i <= line.last; i++) {
+      used += horizontal ? sizes[i]!.w : sizes[i]!.h;
+    }
+    const free = limit - used;
+    if (free > 0) {
+      let totalGrow = 0;
+      for (let i = line.first; i <= line.last; i++) {
+        totalGrow += flexOf(objects[i]!)?.grow ?? 0;
+      }
+      if (totalGrow > 0) {
+        for (let i = line.first; i <= line.last; i++) {
+          const grow = flexOf(objects[i]!)?.grow ?? 0;
+          if (grow > 0) {
+            const add = free * grow / totalGrow;
+            if (horizontal) sizes[i]!.w += add;
+            else sizes[i]!.h += add;
+          }
+        }
+      }
+    } else if (free < 0) {
+      let overflow = -free;
+      for (let round = 0; round < count && overflow > 0; round++) {
+        let totalWeight = 0;
+        for (let i = line.first; i <= line.last; i++) {
+          const shrink = flexOf(objects[i]!)?.shrink ?? 0;
+          const basis = horizontal ? sizes[i]!.w : sizes[i]!.h;
+          if (shrink > 0 && basis > 0) totalWeight += shrink * basis;
+        }
+        if (totalWeight <= 0) break;
+        let applied = 0;
+        for (let i = line.first; i <= line.last; i++) {
+          const shrink = flexOf(objects[i]!)?.shrink ?? 0;
+          const basis = horizontal ? sizes[i]!.w : sizes[i]!.h;
+          if (shrink > 0 && basis > 0) {
+            const cut = Math.min(
+              basis, overflow * shrink * basis / totalWeight);
+            if (horizontal) sizes[i]!.w -= cut;
+            else sizes[i]!.h -= cut;
+            applied += cut;
+          }
+        }
+        overflow -= applied;
+        if (applied <= 0) break;
+      }
+    }
+  }
 }
 
 /** Placeholder ImageLabel deterministik dari id+image (tanpa fetch). */
@@ -2201,6 +2280,25 @@ export class DomHud {
       );
       const wraps = bool(list.props.Wraps, false);
       const limit = horizontal ? innerW : innerH;
+      const flexLines: Array<{ first: number; last: number }> = [];
+      let fStart = 0;
+      let fMain = 0;
+      let fCount = 0;
+      sizes.forEach((item, i) => {
+        const itemMain = horizontal ? item.w : item.h;
+        if (wraps && fCount > 0 && fMain + gap + itemMain > limit) {
+          flexLines.push({ first: fStart, last: i - 1 });
+          fStart = i;
+          fMain = 0;
+          fCount = 0;
+        }
+        fMain += (fCount > 0 ? gap : 0) + itemMain;
+        fCount++;
+      });
+      if (sizes.length > 0) {
+        flexLines.push({ first: fStart, last: sizes.length - 1 });
+      }
+      applyFlex(sizes, ordered, horizontal, limit, gap, flexLines);
       let main = 0;
       let cross = 0;
       let lineMain = 0;
@@ -2402,7 +2500,7 @@ export class DomHud {
         }, contentW, contentH);
         return { w: box.width, h: box.height };
       });
-      const total = sizes.reduce(
+      let total = sizes.reduce(
         (sum, item) => sum + (horizontal ? item.w : item.h), 0,
       ) + gap * Math.max(0, sizes.length - 1);
       // Dua pass (ADR-0054, cermin Luau): garis wraps + cross
@@ -2430,6 +2528,11 @@ export class DomHud {
           first: lineStart, last: sizes.length - 1, cross: lineCross,
         });
       }
+      applyFlex(sizes, sorted, horizontal,
+        horizontal ? contentW : contentH, gap, lines);
+      total = sizes.reduce(
+        (sum, item) => sum + (horizontal ? item.w : item.h), 0,
+      ) + gap * Math.max(0, sizes.length - 1);
       const itemAlign = enumName(list.props.ItemLineAlignment, 'Automatic');
       const crossAlign = horizontal
         ? enumName(list.props.VerticalAlignment, 'Top')
@@ -2463,14 +2566,21 @@ export class DomHud {
           let { w, h } = sizes[i] ?? { w: 0, h: 0 };
           const itemCross = horizontal ? h : w;
           let offset = 0;
-          if (itemAlign === 'Center' ||
-              (itemAlign === 'Automatic' && crossAlign === 'Center')) {
+          const flexItem = flexOf(child);
+          let align = itemAlign;
+          if (flexItem) {
+            const own = enumName(
+              flexItem.item.props.ItemLineAlignment, 'Automatic');
+            if (own !== 'Automatic') align = own;
+          }
+          if (align === 'Center' ||
+              (align === 'Automatic' && crossAlign === 'Center')) {
             offset = (availCross - itemCross) / 2;
-          } else if (itemAlign === 'End' ||
-              (itemAlign === 'Automatic' &&
+          } else if (align === 'End' ||
+              (align === 'Automatic' &&
                 (crossAlign === 'Bottom' || crossAlign === 'Right'))) {
             offset = availCross - itemCross;
-          } else if (itemAlign === 'Stretch') {
+          } else if (align === 'Stretch') {
             if (horizontal) h = availCross;
             else w = availCross;
           }

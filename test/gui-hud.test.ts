@@ -1243,6 +1243,51 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(label.textContent).toBe('Desa Hijau Asri');
   });
 
+  it('UIFlexItem grow DomHud sama dengan Luau (slice37)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const flex = (id: string, grow: number) => node(
+      id, 'UIFlexItem', 'Flex', {
+        FlexMode: enumV('Grow'), GrowRatio: grow, ShrinkRatio: 1,
+        ItemLineAlignment: enumV('End'),
+      });
+    const snapshot: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('frame', 'Frame', 'Frame', {
+          Size: udim2(0, 300, 0, 100), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('list', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'),
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          node('a', 'Frame', 'A', {
+            LayoutOrder: 1, Size: udim2(0, 50, 0, 20), Visible: true,
+            BackgroundTransparency: 0, BorderSizePixel: 0,
+          }, [flex('flex-a', 1)]),
+          node('b', 'Frame', 'B', {
+            LayoutOrder: 2, Size: udim2(0, 50, 0, 20), Visible: true,
+            BackgroundTransparency: 0, BorderSizePixel: 0,
+          }, [flex('flex-b', 3)]),
+          node('c', 'Frame', 'C', {
+            LayoutOrder: 3, Size: udim2(0, 100, 0, 20), Visible: true,
+            BackgroundTransparency: 0, BorderSizePixel: 0,
+          }),
+        ]),
+      ])],
+      world: [],
+    };
+    hud.update(snapshot, { width: 800, height: 600 });
+    // Free 100 rasio 1:3 -> A 75 (y End = 80), B 125, C 100.
+    expect(el(hud, 'a').style.width).toBe('75px');
+    expect(el(hud, 'a').style.top).toBe('80px');
+    expect(el(hud, 'b').style.width).toBe('125px');
+    expect(el(hud, 'b').style.left).toBe('75px');
+    expect(el(hud, 'c').style.left).toBe('200px');
+    expect(el(hud, 'flex-a').parent).toBeNull();
+  });
+
   it('CanvasGroup GroupColor3 tint feColorMatrix + putih/prune bersih (slice25)', () => {
     const container = installFakeDom();
     const hud = makeHud(container);

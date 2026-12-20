@@ -135,6 +135,7 @@ local CLASS_PARENT = {
 	UICorner = "Instance",
 	UIGradient = "Instance",
 	UIScale = "Instance",
+	UIFlexItem = "Instance",
 	UIStroke = "Instance",
 	UIPadding = "Instance",
 	UIGridStyleLayout = "Instance",
@@ -254,7 +255,7 @@ for _, name in {
 	"TextButton", "TextBox", "ImageLabel", "ImageButton",
 	"ScrollingFrame", "ViewportFrame", "WorldModel",
 	"UICorner", "UIStroke",
-	"UIPadding", "UIListLayout", "UIGridLayout", "UIAspectRatioConstraint",
+	"UIPadding", "UIListLayout", "UIGridLayout", "UIAspectRatioConstraint", "UIFlexItem",
 	"UISizeConstraint", "UITextSizeConstraint", "Sound", "SoundGroup",
 	"Animation", "Animator", "AnimationController", "KeyframeSequence",
 	"Keyframe", "Pose", "KeyframeMarker", "PointLight",
@@ -435,6 +436,7 @@ local ENUM_SUBSET = {
 	ItemLineAlignment = { Automatic = 0, Start = 1, Center = 2,
 		End = 3, Stretch = 4 },
 	LineJoinMode = { Round = 0, Bevel = 1, Miter = 2 },
+	UIFlexMode = { None = 0, Fill = 1, Grow = 2, Shrink = 3, Custom = 4 },
 	ResamplerMode = { Default = 0, Pixelated = 1 },
 	ProximityPromptExclusivity = { OnePerButton = 0, OneGlobally = 1, AlwaysShow = 2 },
 	ProximityPromptStyle = { Default = 0, Custom = 1 },
@@ -1494,6 +1496,13 @@ local PROPERTY_SCHEMA = {
 		StartCorner = P("Enum", TV("Enum", { enum = "StartCorner", name = "TopLeft" })),
 		HorizontalAlignment = P("Enum", TV("Enum", { enum = "HorizontalAlignment", name = "Left" })),
 		VerticalAlignment = P("Enum", TV("Enum", { enum = "VerticalAlignment", name = "Top" })),
+	},
+	UIFlexItem = {
+		FlexMode = P("Enum", TV("Enum", { enum = "UIFlexMode", name = "None" })),
+		GrowRatio = P("number", 1),
+		ShrinkRatio = P("number", 1),
+		ItemLineAlignment = P("Enum", TV("Enum",
+			{ enum = "ItemLineAlignment", name = "Automatic" })),
 	},
 	-- Audio lokal (ADR-0051): default terverifikasi Lune
 	-- Instance.new. IsLoaded/TimeLength/IsPaused diisi host
@@ -2699,7 +2708,7 @@ local GUI_CLASSES = {
 	ImageLabel = true, ImageButton = true, ScrollingFrame = true,
 	CanvasGroup = true, UICorner = true, UIStroke = true,
 	UIPadding = true, UIListLayout = true, UIGridLayout = true,
-	UIGradient = true, UIScale = true,
+	UIGradient = true, UIScale = true, UIFlexItem = true,
 	UIAspectRatioConstraint = true, UISizeConstraint = true,
 	UITextSizeConstraint = true, ViewportFrame = true,
 }
@@ -3190,6 +3199,7 @@ local function setPropertyValue(record, key, value)
 			MinSize = true, MaxSize = true,
 			AspectRatio = true, DominantAxis = true,
 			MinTextSize = true, MaxTextSize = true, Scale = true,
+			FlexMode = true, GrowRatio = true, ShrinkRatio = true,
 		}
 		if computedKeys[key] and record._computedOldValue ~= value
 			and (isGuiClass(record.className)
@@ -3432,11 +3442,17 @@ local function setPropertyValue(record, key, value)
 		and record._insetRevisions[coupledKey] == coupledRevision then
 		firePropertyChanged(record, coupledKey, coupledValue)
 	end
+	local flexKey = record.className == "UIFlexItem"
+		and (key == "FlexMode" or key == "GrowRatio"
+			or key == "ShrinkRatio" or key == "ItemLineAlignment")
+		and record.parent ~= nil
+		and isGuiClass(record.parent.className)
 	if ((key == "Size" or key == "Position" or key == "AnchorPoint")
 		and isGuiClass(record.className))
 		or (key == "Scale" and record.className == "UIScale"
 			and record.parent ~= nil
-			and isGuiClass(record.parent.className)) then
+			and isGuiClass(record.parent.className))
+		or flexKey then
 		-- AbsoluteSize/AbsolutePosition terhitung (T11): sinyalnya
 		-- ikut fire untuk record + descendant GUI.
 		local function fireAbsolute(node)
@@ -3446,8 +3462,14 @@ local function setPropertyValue(record, key, value)
 			if posSignal ~= nil then posSignal:Fire() end
 		end
 		-- UIScale: yang berubah Absolute parent-nya + turunan.
-		local root = record.className == "UIScale"
-			and record.parent or record
+		-- UIFlexItem: item + sibling se-container ikut berubah,
+		-- root = container (grandparent) bila ada.
+		local root = record
+		if record.className == "UIScale" then
+			root = record.parent
+		elseif flexKey then
+			root = record.parent.parent or record.parent
+		end
 		fireAbsolute(root)
 		for _, descendant in descendantsOf(root) do
 			if isGuiClass(descendant.className) then
@@ -3478,6 +3500,7 @@ local function setPropertyValue(record, key, value)
 			MinSize = true, MaxSize = true,
 			AspectRatio = true, DominantAxis = true,
 			MinTextSize = true, MaxTextSize = true, Scale = true,
+			FlexMode = true, GrowRatio = true, ShrinkRatio = true,
 		}
 		if computedKeys[key] and record._computedOldValue ~= value
 			and (isGuiClass(record.className)
@@ -3784,8 +3807,14 @@ setParent = function(record, newParent)
 		-- subtree lama kehilangan skala, baru mendapatkannya).
 		-- fireOnce yang sama menjamin tepat satu event turunan
 		-- walau node sudah kena jalur generik di atas.
-		if record.className == "UIScale"
-			and getPropertyValue(record, "Scale") ~= 1 then
+		local flexActive = record.className == "UIFlexItem"
+			and (typedData[getPropertyValue(record, "FlexMode")].name
+					~= "None"
+				or typedData[getPropertyValue(
+					record, "ItemLineAlignment")].name ~= "Automatic")
+		if (record.className == "UIScale"
+				and getPropertyValue(record, "Scale") ~= 1)
+			or flexActive then
 			local scaleNames = {
 				"AbsoluteSize", "AbsolutePosition",
 				"AbsoluteContentSize", "AbsoluteCanvasSize",
@@ -3800,8 +3829,17 @@ setParent = function(record, newParent)
 					fireOnce(descendant, scaleNames)
 				end
 			end
-			fireScaleSubtree(oldParent)
-			fireScaleSubtree(newParent)
+			-- UIFlexItem: sibling se-container ikut berubah,
+			-- root subtree = container (grandparent).
+			if flexActive then
+				fireScaleSubtree(oldParent ~= nil
+					and (oldParent.parent or oldParent) or nil)
+				fireScaleSubtree(newParent ~= nil
+					and (newParent.parent or newParent) or nil)
+			else
+				fireScaleSubtree(oldParent)
+				fireScaleSubtree(newParent)
+			end
 		end
 	end
 	-- Ancestry berubah: part keturunan ikut dirty supaya host
@@ -3948,10 +3986,20 @@ destroyRecord = function(record, replicaRemoved)
 		-- nilai sudah tanpa skala karena record terlepas).
 		-- Parent ikut hancur (_destroying/destroyed) = diam,
 		-- callback tidak jalan di subtree yang sedang mati.
-		if record.className == "UIScale"
-			and getPropertyValue(record, "Scale") ~= 1
+		local flexActive = record.className == "UIFlexItem"
+			and (typedData[getPropertyValue(record, "FlexMode")].name
+					~= "None"
+				or typedData[getPropertyValue(
+					record, "ItemLineAlignment")].name ~= "Automatic")
+		local notifyRoot = flexActive
+			and (parent.parent or parent) or parent
+		if ((record.className == "UIScale"
+				and getPropertyValue(record, "Scale") ~= 1)
+				or flexActive)
 			and not parent._destroying
 			and not parent.destroyed
+			and not notifyRoot._destroying
+			and not notifyRoot.destroyed
 			and isGuiClass(parent.className) then
 			local notified = {}
 			local function fireOnce(node, names)
@@ -3976,15 +4024,15 @@ destroyRecord = function(record, replicaRemoved)
 				"AbsoluteContentSize", "AbsoluteCanvasSize",
 				"AbsoluteWindowSize", "TextBounds", "TextFits",
 			}
-			fireOnce(parent, scaleNames)
-			for _, descendant in descendantsOf(parent) do
+			fireOnce(notifyRoot, scaleNames)
+			for _, descendant in descendantsOf(notifyRoot) do
 				fireOnce(descendant, scaleNames)
 			end
 			local computedNames = {
 				"AbsoluteContentSize", "AbsoluteCanvasSize",
 				"AbsoluteWindowSize", "TextBounds", "TextFits",
 			}
-			local cursor = parent.parent
+			local cursor = notifyRoot.parent
 			local guard = 0
 			while cursor ~= nil and guard < 64 do
 				guard += 1
@@ -4714,7 +4762,7 @@ local guiLayout = {}
 guiLayout.modifiers = {
 	UICorner = true, UIStroke = true, UIPadding = true,
 	UIListLayout = true, UIGridLayout = true, UIGradient = true,
-	UIScale = true, UIAspectRatioConstraint = true,
+	UIScale = true, UIFlexItem = true, UIAspectRatioConstraint = true,
 	UISizeConstraint = true, UITextSizeConstraint = true,
 }
 function guiLayout.enum(record, key, fallback)
@@ -4793,6 +4841,81 @@ function guiLayout.flowObjects(record)
 		end
 	end
 	return objects
+end
+-- UIFlexItem (slice37): distribusi ruang sumbu utama
+-- UIListLayout per garis. Fill = grow+shrink rasio 1,
+-- Grow/Shrink satu arah, Custom dua rasio. Shrink
+-- berbobot rasio x basis (cermin flex CSS), lantai 0
+-- dengan redistribusi sisa overflow ke item lain.
+function guiLayout.flexOf(child)
+	local flex = guiLayout.childOfClass(child, "UIFlexItem")
+	if flex == nil then return nil end
+	local mode = guiLayout.enum(flex, "FlexMode", "None")
+	local grow = math.max(0, guiLayout.num(flex, "GrowRatio", 1))
+	local shrink = math.max(0, guiLayout.num(flex, "ShrinkRatio", 1))
+	if mode == "Fill" then return { grow = 1, shrink = 1, item = flex } end
+	if mode == "Grow" then return { grow = grow, shrink = 0, item = flex } end
+	if mode == "Shrink" then return { grow = 0, shrink = shrink, item = flex } end
+	if mode == "Custom" then
+		return { grow = grow, shrink = shrink, item = flex }
+	end
+	-- None: tanpa flex, tapi ItemLineAlignment item tetap berlaku.
+	return { grow = 0, shrink = 0, item = flex }
+end
+function guiLayout.applyFlex(sizes, objects, horizontal, limit, gap, lines)
+	for _, line in lines do
+		local count = line.last - line.first + 1
+		local used = gap * math.max(0, count - 1)
+		for i = line.first, line.last do
+			used += horizontal and sizes[i].w or sizes[i].h
+		end
+		local free = limit - used
+		if free > 0 then
+			local totalGrow = 0
+			for i = line.first, line.last do
+				local flex = guiLayout.flexOf(objects[i])
+				if flex ~= nil then totalGrow += flex.grow end
+			end
+			if totalGrow > 0 then
+				for i = line.first, line.last do
+					local flex = guiLayout.flexOf(objects[i])
+					if flex ~= nil and flex.grow > 0 then
+						local add = free * flex.grow / totalGrow
+						if horizontal then sizes[i].w += add
+						else sizes[i].h += add end
+					end
+				end
+			end
+		elseif free < 0 then
+			local overflow = -free
+			for _ = 1, count do
+				if overflow <= 0 then break end
+				local totalWeight = 0
+				for i = line.first, line.last do
+					local flex = guiLayout.flexOf(objects[i])
+					local basis = horizontal and sizes[i].w or sizes[i].h
+					if flex ~= nil and flex.shrink > 0 and basis > 0 then
+						totalWeight += flex.shrink * basis
+					end
+				end
+				if totalWeight <= 0 then break end
+				local applied = 0
+				for i = line.first, line.last do
+					local flex = guiLayout.flexOf(objects[i])
+					local basis = horizontal and sizes[i].w or sizes[i].h
+					if flex ~= nil and flex.shrink > 0 and basis > 0 then
+						local cut = math.min(basis,
+							overflow * flex.shrink * basis / totalWeight)
+						if horizontal then sizes[i].w -= cut
+						else sizes[i].h -= cut end
+						applied += cut
+					end
+				end
+				overflow -= applied
+				if applied <= 0 then break end
+			end
+		end
+	end
 end
 function guiLayout.paddingOf(record, parentW, parentH)
 	local padding = guiLayout.childOfClass(record, "UIPadding")
@@ -4879,6 +5002,25 @@ function guiLayout.contentSize(record, parentW, parentH)
 			horizontal and innerW or innerH)
 		local wraps = getPropertyValue(list, "Wraps") == true
 		local limit = horizontal and innerW or innerH
+		-- Flex per garis wraps yang sama dengan penempatan.
+		local flexLines = {}
+		local fStart, fMain, fCount = 1, 0, 0
+		for i, item in sizes do
+			local itemMain = horizontal and item.w or item.h
+			if wraps and fCount > 0
+				and fMain + gap + itemMain > limit then
+				table.insert(flexLines,
+					{ first = fStart, last = i - 1 })
+				fStart, fMain, fCount = i, 0, 0
+			end
+			fMain += (fCount > 0 and gap or 0) + itemMain
+			fCount += 1
+		end
+		if #sizes > 0 then
+			table.insert(flexLines, { first = fStart, last = #sizes })
+		end
+		guiLayout.applyFlex(sizes, objects, horizontal, limit, gap,
+			flexLines)
 		local main, cross, lineMain, lineCross, lineCount = 0, 0, 0, 0, 0
 		for i, item in sizes do
 			local itemMain = horizontal and item.w or item.h
@@ -5114,6 +5256,12 @@ function guiLayout.box(record)
 			table.insert(lines, { first = lineStart,
 				last = #sizes, cross = lineCross })
 		end
+		guiLayout.applyFlex(sizes, sorted, horizontal,
+			horizontal and contentW or contentH, gap, lines)
+		total = gap * math.max(0, #sizes - 1)
+		for _, item in sizes do
+			total += horizontal and item.w or item.h
+		end
 		local itemAlign = guiLayout.enum(
 			list, "ItemLineAlignment", "Automatic")
 		local crossAlign = horizontal
@@ -5150,16 +5298,23 @@ function guiLayout.box(record)
 				local w, h = sizes[i].w, sizes[i].h
 				local itemCross = horizontal and h or w
 				local offset = 0
-				if itemAlign == "Center"
-					or (itemAlign == "Automatic"
+				local flexItem = guiLayout.flexOf(child)
+				local align = itemAlign
+				if flexItem ~= nil then
+					local own = guiLayout.enum(flexItem.item,
+						"ItemLineAlignment", "Automatic")
+					if own ~= "Automatic" then align = own end
+				end
+				if align == "Center"
+					or (align == "Automatic"
 						and crossAlign == "Center") then
 					offset = (availCross - itemCross) / 2
-				elseif itemAlign == "End"
-					or (itemAlign == "Automatic"
+				elseif align == "End"
+					or (align == "Automatic"
 						and (crossAlign == "Bottom"
 							or crossAlign == "Right")) then
 					offset = availCross - itemCross
-				elseif itemAlign == "Stretch" then
+				elseif align == "Stretch" then
 					if horizontal then h = availCross
 					else w = availCross end
 				end
@@ -13050,6 +13205,7 @@ local GUI_SNAPSHOT_PROPS = {
 	VerticalScrollBarPosition = true,
 	VerticalScrollBarInset = true, HorizontalScrollBarInset = true,
 	ItemLineAlignment = true, LineJoinMode = true,
+	FlexMode = true, GrowRatio = true, ShrinkRatio = true,
 }
 
 local function guiNode(record)

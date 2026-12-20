@@ -906,6 +906,105 @@ describe('T11 stub kosmetik + class baru', () => {
     expect(ctx.telemetry()).toEqual([]);
   });
 
+  it('UIFlexItem grow/shrink/fill + ItemLineAlignment (slice37)', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local player = game:GetService("Players").LocalPlayer
+      local gui = Instance.new("ScreenGui", player:WaitForChild("PlayerGui"))
+      local function listFrame(w, h, dir)
+        local frame = Instance.new("Frame", gui)
+        frame.Size = UDim2.new(0, w, 0, h)
+        local list = Instance.new("UIListLayout", frame)
+        list.FillDirection = dir
+        list.SortOrder = Enum.SortOrder.LayoutOrder
+        return frame, list
+      end
+      local function item(frame, order, w, h, mode, grow, shrink)
+        local f = Instance.new("Frame", frame)
+        f.LayoutOrder = order
+        f.Size = UDim2.new(0, w, 0, h)
+        if mode ~= nil then
+          local flex = Instance.new("UIFlexItem", f)
+          flex.FlexMode = mode
+          if grow ~= nil then flex.GrowRatio = grow end
+          if shrink ~= nil then flex.ShrinkRatio = shrink end
+          return f, flex
+        end
+        return f, nil
+      end
+      -- Grow: free 100 dibagi rasio 1:3 -> A 75, B 125, C tetap.
+      local frame, list = listFrame(300, 100, Enum.FillDirection.Horizontal)
+      local a, flexA = item(frame, 1, 50, 20, Enum.UIFlexMode.Grow, 1)
+      flexA.ItemLineAlignment = Enum.ItemLineAlignment.End
+      local b = item(frame, 2, 50, 20, Enum.UIFlexMode.Grow, 3)
+      local c = item(frame, 3, 100, 20, nil)
+      record("grow", a.AbsoluteSize.X, b.AbsoluteSize.X, c.AbsoluteSize.X,
+        b.AbsolutePosition.X, c.AbsolutePosition.X, a.AbsolutePosition.Y,
+        list.AbsoluteContentSize.X)
+      -- Shrink berbobot basis sama: overflow 150 -> D/E 75.
+      local frame2 = listFrame(200, 100, Enum.FillDirection.Horizontal)
+      local d = item(frame2, 1, 150, 20, Enum.UIFlexMode.Shrink, nil, 1)
+      local e = item(frame2, 2, 150, 20, Enum.UIFlexMode.Shrink, nil, 1)
+      local f = item(frame2, 3, 50, 20, nil)
+      record("shrink", d.AbsoluteSize.X, e.AbsoluteSize.X, f.AbsoluteSize.X,
+        e.AbsolutePosition.X)
+      -- Fill vertikal mengisi sisa; Custom shrink lantai 0.
+      local frame3 = listFrame(100, 200, Enum.FillDirection.Vertical)
+      local g = item(frame3, 1, 20, 50, Enum.UIFlexMode.Fill)
+      local h = item(frame3, 2, 20, 50, nil)
+      record("fill", g.AbsoluteSize.Y, h.AbsolutePosition.Y)
+      local frame4 = listFrame(100, 100, Enum.FillDirection.Horizontal)
+      local i1 = item(frame4, 1, 80, 20, Enum.UIFlexMode.Custom, 0, 1)
+      local i2 = item(frame4, 2, 80, 20, nil)
+      record("floor", i1.AbsoluteSize.X, i2.AbsolutePosition.X)
+      -- Ubah GrowRatio -> notifikasi AbsoluteSize turunan.
+      local fired = 0
+      a:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        fired += 1
+      end)
+      flexA.GrowRatio = 3
+      record("notify", fired, a.AbsoluteSize.X, b.AbsoluteSize.X)
+      -- Detach flexA: A kembali 50, B grow penuh 150;
+      -- sibling B ternotifikasi tepat sekali. Destroy flex
+      -- B: B kembali 50, A ternotifikasi tepat sekali.
+      local firedB = 0
+      b:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        firedB += 1
+      end)
+      flexA.Parent = nil
+      record("detach", firedB, a.AbsoluteSize.X, b.AbsoluteSize.X)
+      local flexB = b:FindFirstChildOfClass("UIFlexItem")
+      fired = 0
+      flexB:Destroy()
+      record("destroy", fired, a.AbsoluteSize.X, b.AbsoluteSize.X)
+      `,
+      'uiflexitem',
+    );
+    expect(records).toEqual([
+      ['grow', 75, 125, 100, 75, 200, 80, 300],
+      ['shrink', 75, 75, 50, 75],
+      ['fill', 150, 150],
+      ['floor', 20, 20],
+      ['notify', 1, 100, 100],
+      ['detach', 1, 50, 150],
+      ['destroy', 1, 50, 50],
+    ]);
+    const snapshot = await ctx.guiSnapshot();
+    const flexNodes: unknown[] = [];
+    const walk = (node: { className: string; props: unknown;
+      children: unknown[] }): void => {
+      if (node.className === 'UIFlexItem') flexNodes.push(node.props);
+      for (const child of node.children as typeof node[]) walk(child);
+    };
+    for (const root of snapshot.screen) walk(root as never);
+    expect(flexNodes.length).toBeGreaterThan(0);
+    expect(flexNodes).toContainEqual(expect.objectContaining({
+      FlexMode: { __enum: 'Shrink' }, ShrinkRatio: 1,
+    }));
+    expect(ctx.telemetry()).toEqual([]);
+  });
+
   it('stdlib Luau: os.clock/math/string/table tersedia untuk script Desa', async () => {
     const { ctx, records } = await makeContext();
     await ctx.run(
