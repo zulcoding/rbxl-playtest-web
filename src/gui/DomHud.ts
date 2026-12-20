@@ -108,6 +108,11 @@ interface PaintContext {
   offsetY: number;
   ancestorVisible: boolean;
   ranks: Map<string, number>;
+  /** Pan native yang diizinkan ancestor ScrollingFrame
+   * terdekat yang scrollable ('' bila tidak ada): tombol
+   * biasa di dalam daftar scroll harus membiarkan browser
+   * mengambil swipe jadi scroll (Dot PR128 R4 P2). */
+  scrollPan: string;
 }
 
 function num(value: GuiValue | undefined, fallback: number): number {
@@ -2028,6 +2033,10 @@ export class DomHud {
     reportedTexts: string[];
     reportedScrollCount: number; reportedTextCount: number;
     pointerDown: boolean; pointerIds: Set<number>;
+    /** Posisi down per pointerId: click sintetis sentuh
+     * hanya untuk tap, swipe yang berakhir masih dalam
+     * rect tombol tinggi bukan Activated (Dot PR128 R4). */
+    downPos: Map<number, { x: number; y: number; touch: boolean }>;
     /** Baseline delta move per pointerId (Dot PR128 P2):
      *  dua jari satu elemen tidak saling mengotori delta. */
     lastMove: Map<number, [number, number]>;
@@ -2179,7 +2188,8 @@ export class DomHud {
         focused: false, enterBlur: false, focusSeq: 0,
         authoredCanvas: null, reportedCanvas: [], reportedTexts: [],
         reportedScrollCount: 0, reportedTextCount: 0, pointerDown: false,
-        pointerIds: new Set(), lastMove: new Map(),
+        pointerIds: new Set(), downPos: new Map(),
+        lastMove: new Map(),
         preserveFocus: false, preservedValue: '', expectedEcho: null,
         preservedOldText: '', preservePending: false,
         viewportKey: '', lastReportedText: '', textBacking: '',
@@ -3226,6 +3236,8 @@ export class DomHud {
           // masing-masing dapat terminalnya (Sol P2).
           const wasDown = state.pointerIds.delete(
             (event as PointerEvent).pointerId);
+          state.downPos.delete(
+            (event as PointerEvent).pointerId);
           state.pressed = state.pointerIds.size > 0;
           state.pointerDown = state.pointerIds.size > 0;
           this.restyle(node.id);
@@ -3263,6 +3275,15 @@ export class DomHud {
           // terminal mengikuti catatan ini, bukan
           // isInteractive saat release (Sol P2).
           state.pointerIds.add((event as PointerEvent).pointerId);
+          state.downPos.set(
+            (event as PointerEvent).pointerId, {
+              x: (event as PointerEvent).clientX ?? 0,
+              y: (event as PointerEvent).clientY ?? 0,
+              touch: (event as PointerEvent).pointerType
+                  === 'touch'
+                || (event as PointerEvent).pointerType
+                  === 'pen',
+            });
           state.pointerDown = true;
           pointer('down', event as PointerEvent);
         });
@@ -3271,6 +3292,10 @@ export class DomHud {
           // ownership pointerId dicek sebelum filter button
           // supaya terminal tetap terkirim (Sol P2).
           const wasDown = state.pointerIds.delete(
+            (event as PointerEvent).pointerId);
+          const downPos = state.downPos.get(
+            (event as PointerEvent).pointerId);
+          state.downPos.delete(
             (event as PointerEvent).pointerId);
           if (!wasDown && (event as PointerEvent).button !== undefined &&
               (event as PointerEvent).button !== 0) return;
@@ -3301,8 +3326,17 @@ export class DomHud {
                 ? el.getBoundingClientRect() : null;
               const x = (event as PointerEvent).clientX ?? 0;
               const y = (event as PointerEvent).clientY ?? 0;
-              if (!rect || (x >= rect.left && x <= rect.right
-                && y >= rect.top && y <= rect.bottom)) {
+              // Tap vs swipe (Dot PR128 R4 P2): sentuh yang
+              // bergeser jauh dari down adalah swipe/scroll,
+              // bukan Activated, walau lepas masih dalam
+              // rect tombol tinggi. Mouse tetap click bila
+              // lepas di tombol (tanpa pan native mouse).
+              const tap = !downPos || !downPos.touch
+                || Math.hypot(x - downPos.x, y - downPos.y)
+                  <= 10;
+              if (tap && (!rect || (x >= rect.left
+                && x <= rect.right
+                && y >= rect.top && y <= rect.bottom))) {
                 this.stats.clicks++;
                 pointer('click', event as PointerEvent);
               }
@@ -3413,6 +3447,21 @@ export class DomHud {
       }
     }
     return record.el;
+  }
+
+  /** Pan native untuk descendant node ini: ScrollingFrame
+   * scrollable menentukan sumbu pan-nya sendiri; yang
+   * tidak scrollable mewarisi ancestor scroll luarnya
+   * (browser mengiris touch-action sampai scroll
+   * container, Dot PR128 R4 P2). */
+  private scrollPanFor(node: GuiNode, inherited: string): string {
+    if (node.className !== 'ScrollingFrame'
+      || !bool(node.props.ScrollingEnabled, true)) {
+      return inherited;
+    }
+    const direction = enumName(node.props.ScrollingDirection, 'XY');
+    return direction === 'X' ? 'pan-x'
+      : direction === 'Y' ? 'pan-y' : 'pan-x pan-y';
   }
 
   private isInteractive(node: GuiNode): boolean {
@@ -3991,6 +4040,7 @@ export class DomHud {
       offsetY: 0,
       ancestorVisible: true,
       ranks: this.globalZRank(parent),
+      scrollPan: '',
     };
     const modifiers = parent.children.filter((c) => MODIFIERS.has(c.className));
     for (const modifier of modifiers) this.ensure(modifier, seen).remove();
@@ -4404,6 +4454,7 @@ export class DomHud {
       el.dataset.zIndexBehavior = paintCtx.behavior;
       el.dataset.zRank = String(paintCtx.ranks.get(child.id) ?? '');
       el.dataset.ancestorVisible = paintCtx.ancestorVisible ? '1' : '0';
+      el.dataset.scrollPan = paintCtx.scrollPan;
       this.styleObject(child, el, {
         ...box,
         left: paintCtx.offsetX + box.left,
@@ -4424,6 +4475,7 @@ export class DomHud {
           ancestorVisible: paintCtx.ancestorVisible &&
             bool(child.props.Visible, true),
           ranks: paintCtx.ranks,
+          scrollPan: this.scrollPanFor(child, paintCtx.scrollPan),
         });
     });
     if (parent.className === 'ScrollingFrame') {
@@ -4857,11 +4909,21 @@ export class DomHud {
       pointerEvents: interactive ? 'auto' : 'none',
       // Sentuh pada elemen interaktif milik GUI, bukan
       // gesture scroll browser: tanpa ini drag touch
-      // kena pointercancel di tengah jalan. ScrollingFrame
-      // tetap scroll native, TextBox editor native.
-      touchAction: interactive &&
-          node.className !== 'ScrollingFrame' &&
-          node.className !== 'TextBox' ? 'none' : 'auto',
+      // kena pointercancel di tengah jalan. Pengecualian
+      // tombol biasa di dalam ScrollingFrame (Dot PR128
+      // R4 P2): pan native sumbu scroll ancestor harus
+      // tetap jalan walau swipe mulai di atas tombol yang
+      // mengisi baris daftar; browser mempertimbangkan
+      // touch-action elemen awal gesture sampai scroll
+      // container. Drag surface Active non-tombol tetap
+      // menahan pan (none). ScrollingFrame scroll native,
+      // TextBox editor native.
+      touchAction: !interactive ||
+          node.className === 'ScrollingFrame' ||
+          node.className === 'TextBox' ? 'auto'
+        : BUTTONS.has(node.className) && el.dataset.scrollPan
+          ? el.dataset.scrollPan
+          : 'none',
       // Longhand eksplisit selalu: shorthand overflow lalu
       // longhand '' menghapus nilai shorthand di CSSOM.
       // Container UIPageLayout meng-clip halaman

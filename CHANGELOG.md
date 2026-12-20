@@ -18,7 +18,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   MouseMoved untuk elemen interaktif. Urutan down:
   InputBegan sebelum MouseButton1Down; up:
   MouseButton1Up sebelum InputEnded; cancel =
-  InputEnded Cancel.
+  InputEnded Cancel. Tombol biasa di dalam
+  ScrollingFrame mempertahankan pan native sumbu
+  scroll (swipe dari atas tombol menggeser
+  CanvasPosition, bukan Activated; drag surface
+  Active non-tombol tetap menahan pan), dan click
+  sintetis sentuh membedakan tap dari swipe.
 
 - Slice55 ZIndexBehavior: `LayerCollector.ZIndexBehavior`
   kini hidup end-to-end di DomHud (skema Luau, snapshot,

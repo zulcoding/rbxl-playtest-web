@@ -1267,6 +1267,77 @@ describe('slice17 DomHud advanced', () => {
     ]);
   });
 
+  it('tombol dalam ScrollingFrame: pan native + tap vs swipe '
+    + '(Dot PR128 R4 P2)', () => {
+    const container = installFakeDom();
+    const pointer: string[] = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+      onGuiPointer: (id, phase) => pointer.push(`${id}:${phase}`),
+    });
+    const btn = (id: string, y: number) => node(
+      id, 'TextButton', id, {
+        ...baseProps, Position: udim2(0, 0, 0, y),
+        Size: udim2(0, 180, 0, 200), Text: id,
+      });
+    hud.update(screen([
+      node('scroll', 'ScrollingFrame', 'Scroll', {
+        ...baseProps, Position: udim2(0, 0, 0, 0),
+        Size: udim2(0, 200, 0, 200),
+        CanvasSize: udim2(0, 0, 3, 0),
+        AutomaticCanvasSize: enumV('None'),
+        ScrollingEnabled: true, ScrollingDirection: enumV('Y'),
+        ScrollBarThickness: 12,
+      }, [
+        btn('row', 0),
+        node('plain', 'Frame', 'Plain', {
+          ...baseProps, Position: udim2(0, 0, 0, 210),
+          Size: udim2(0, 180, 0, 200),
+        }, [btn('nested', 0)]),
+        node('drag', 'Frame', 'Drag', {
+          ...baseProps, Active: true,
+          Position: udim2(0, 0, 0, 420),
+          Size: udim2(0, 180, 0, 80),
+        }),
+      ]),
+      btn('outside', 300),
+    ]), { width: 960, height: 640 });
+    const el = (id: string) =>
+      hud.elementFor(id) as unknown as FakeElement;
+    // Tombol biasa (termasuk bersarang plain) mewarisi pan
+    // sumbu scroll; drag surface Active + tombol luar
+    // tetap menahan pan.
+    expect(el('row').style.touchAction).toBe('pan-y');
+    expect(el('nested').style.touchAction).toBe('pan-y');
+    expect(el('drag').style.touchAction).toBe('none');
+    expect(el('outside').style.touchAction).toBe('none');
+    const touch = (
+      target: FakeElement, type: string,
+      id: number, x: number, y: number,
+    ) => target.dispatch(type, {
+      clientX: x, clientY: y, pointerId: id,
+      pointerType: 'touch', button: 0,
+    });
+    // Swipe jauh berakhir masih dalam rect tombol tinggi:
+    // terminal InputEnded tetap, Activated tidak.
+    touch(el('row'), 'pointerdown', 1, 50, 180);
+    touch(el('row'), 'pointermove', 1, 50, 60);
+    touch(el('row'), 'pointerup', 1, 50, 60);
+    expect(pointer).toEqual(['row:down', 'row:move', 'row:up']);
+    // Click browser pasangan swipe ikut ditekan.
+    el('row').dispatch('click');
+    expect(pointer).toHaveLength(3);
+    // Tap tetap Activated tepat sekali.
+    touch(el('row'), 'pointerdown', 2, 50, 100);
+    touch(el('row'), 'pointerup', 2, 53, 104);
+    expect(pointer).toEqual([
+      'row:down', 'row:move', 'row:up',
+      'row:down', 'row:up', 'row:click',
+    ]);
+    el('row').dispatch('click');
+    expect(pointer).toHaveLength(6);
+  });
+
   it('viewportPolygons deterministik, culling, Ball, tint/alpha', () => {
     const scene: GuiNode['viewport'] = {
       total: 3, truncated: false,
