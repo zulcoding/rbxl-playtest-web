@@ -2741,3 +2741,41 @@ describe('slice45 TextDirection', () => {
     expect(node?.props.TextDirection).toEqual({ __enum: 'RightToLeft' });
   });
 });
+
+describe('slice49 BorderMode wiring', () => {
+  it('default Outline, enum set + sinyal + snapshot', async () => {
+    const { ctx, records } = await makeContext('client');
+    await ctx.run(
+      `
+      local gui = Instance.new("ScreenGui", game:GetService("Players").LocalPlayer.PlayerGui)
+      local frame = Instance.new("Frame", gui)
+      frame.Name = "BorderFrame"
+      local label = Instance.new("TextLabel", gui)
+      record("defaults", frame.BorderMode.Name,
+        frame.BorderMode.Value, label.BorderMode.Name)
+      frame:GetPropertyChangedSignal("BorderMode")
+        :Connect(function()
+          record("signal", frame.BorderMode.Name)
+        end)
+      frame.BorderMode = Enum.BorderMode.Middle
+      record("set", frame.BorderMode.Name, frame.BorderMode.Value)
+      local ok = pcall(function()
+        frame.BorderMode = Enum.BorderMode.Bogus
+      end)
+      record("bogus", ok, frame.BorderMode.Name)
+      frame.BorderMode = Enum.BorderMode.Inset
+      `,
+      'bordermode',
+    );
+    expect(records).toEqual([
+      ['defaults', 'Outline', 0, 'Outline'],
+      ['signal', 'Middle'],
+      ['set', 'Middle', 1],
+      ['bogus', false, 'Middle'],
+      ['signal', 'Inset'],
+    ]);
+    const snap = await ctx.guiSnapshot();
+    const frame = findNode(snap.screen, 'BorderFrame');
+    expect(frame?.props.BorderMode).toEqual({ __enum: 'Inset' });
+  });
+});

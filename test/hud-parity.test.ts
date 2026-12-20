@@ -489,22 +489,22 @@ describe('V9 DomHud styling parity', () => {
       ])],
       world: [],
     }, { width: 960, height: 600 });
-    // AutomaticSize XY dari list vertikal 80x(30+5+30).
-    expect(el(hud, 'auto').style.width).toBe('80px');
-    expect(el(hud, 'auto').style.height).toBe('65px');
+    // AutomaticSize XY dari list vertikal 80x(30+5+30). (visual +2 border Outline slice49).
+    expect(el(hud, 'auto').style.width).toBe('82px');
+    expect(el(hud, 'auto').style.height).toBe('67px');
     // Wraps: item ketiga turun baris.
-    expect(el(hud, 'w3').style.left).toBe('0px');
-    expect(el(hud, 'w3').style.top).toBe('40px');
+    expect(el(hud, 'w3').style.left).toBe('-1px');
+    expect(el(hud, 'w3').style.top).toBe('39px');
     // StartCorner BottomRight: A di kanan-bawah grid 2x2.
-    expect(el(hud, 'g1').style.left).toBe('110px');
-    expect(el(hud, 'g1').style.top).toBe('60px');
+    expect(el(hud, 'g1').style.left).toBe('109px');
+    expect(el(hud, 'g1').style.top).toBe('59px');
     // ScrollingFrame: overflow auto, anak terhadap CanvasSize 400.
     expect(el(hud, 'scroll').style.overflowX).toBe('auto');
     expect(el(hud, 'scroll').style.overflowY).toBe('auto');
-    expect(el(hud, 'scroll-child').style.top).toBe('200px');
+    expect(el(hud, 'scroll-child').style.top).toBe('199px');
     // UISizeConstraint 120 lalu aspect 2:1 -> 120x60.
-    expect(el(hud, 'aspect').style.width).toBe('120px');
-    expect(el(hud, 'aspect').style.height).toBe('60px');
+    expect(el(hud, 'aspect').style.width).toBe('122px');
+    expect(el(hud, 'aspect').style.height).toBe('62px');
   });
 });
 

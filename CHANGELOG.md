@@ -5,8 +5,31 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Slice49 BorderMode: `GuiObject.BorderMode`
+  (Outline/Middle/Inset) kini hidup end-to-end — skema
+  Luau + enum, snapshot GUI, geometri DomHud (Outline
+  border tumbuh keluar penuh, Middle separuh, Inset ke
+  dalam; anak tetap relatif dimensi authored; UIStroke
+  kotak tidak ikut), exporter, dan default save-back.
+  Pin P3 PR120: ZWJ di antara huruf biasa pada fallback
+  tanpa `Intl.Segmenter` terpotong sesudah ZWJ, sama
+  seperti Segmenter.
+
 ### Fixed
 
+- P2 Dot PR121: transform-origin UIScale kini dalam px
+  dari AnchorPoint terhadap kotak authored ditambah
+  outset BorderMode, bukan persentase kotak visual yang
+  diperbesar — titik anchor dan posisi anak tidak lagi
+  bergeser pada Outline/Middle dengan anchor bukan
+  tengah dan skala bukan 1; rotasi saja tetap berporos
+  pusat GuiObject, dan kombinasi rotasi+UIScale memakai
+  pivot independen (pusat tidak bergerak oleh rotasi).
+  Pin save-back
+  BorderMode kini parse file objek dan assert nilai
+  Inset + default Outline terpisah.
 - P2 Dot PR120 R3: fallback grapheme tanpa
   `Intl.Segmenter` kini menegakkan hard control boundary
   GB3-GB5 (CRLF tetap satu grapheme; mark/ZWJ tidak

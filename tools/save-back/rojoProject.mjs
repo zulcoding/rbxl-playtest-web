@@ -630,6 +630,7 @@ const BASE_PART_DEFAULTS = {
 const GUI_OBJECT_DEFAULTS = {
   AnchorPoint: dV2(0, 0), BackgroundColor3: GREY,
   BackgroundTransparency: 0, BorderSizePixel: 1,
+  BorderMode: dEnum('BorderMode', 'Outline'),
   BorderColor3: DARK, Visible: true, ZIndex: 1, Rotation: 0,
   LayoutOrder: 0, ClipsDescendants: false, Active: false,
   AutomaticSize: dEnum('AutomaticSize', 'None'),

@@ -3463,6 +3463,25 @@ export class DomHud {
     };
   }
 
+  /** Porsi border polos yang masuk ke dalam dimensi
+   * authored (slice49 BorderMode): Outline 0, Middle
+   * separuh, Inset penuh. UIStroke kotak menggantikan
+   * border polos dan tidak ikut BorderMode. */
+  private borderInset(node: GuiNode): number {
+    if (!GUI_OBJECTS.has(node.className)) return 0;
+    const stroke = node.children.find(
+      (c) => c.className === 'UIStroke');
+    const strokeBox = stroke !== undefined &&
+      bool(stroke.props.Enabled, true) &&
+      !(enumName(stroke.props.ApplyStrokeMode, 'Border')
+        === 'Contextual' && TEXT_CLASSES.has(node.className));
+    if (strokeBox) return 0;
+    const size = Math.max(0, num(node.props.BorderSizePixel, 1));
+    const mode = enumName(node.props.BorderMode, 'Outline');
+    return mode === 'Inset' ? size
+      : mode === 'Middle' ? size / 2 : 0;
+  }
+
   private layoutChildren(
     parent: GuiNode,
     parentEl: HTMLElement,
@@ -3848,7 +3867,15 @@ export class DomHud {
         childExtentW = Math.max(childExtentW, box.left + box.width);
         childExtentH = Math.max(childExtentH, box.top + box.height);
       }
-      this.styleObject(child, el, box);
+      // Anak absolut CSS beracuan padding-box parent;
+      // kurangi inset border parent supaya koordinat anak
+      // tetap relatif dimensi authored (slice49).
+      const parentInset = this.borderInset(parent);
+      this.styleObject(child, el, {
+        ...box,
+        left: box.left - parentInset,
+        top: box.top - parentInset,
+      });
       this.layoutChildren(child, el, box.width, box.height, seen,
         childCellBoxes.get(child.id));
     });
@@ -4059,6 +4086,19 @@ export class DomHud {
     const borderColor = strokeEnabled && !strokeOnText
       ? colorCss(stroke.props.Color, 1 - num(stroke.props.Transparency, 0))
       : colorCss(props.BorderColor3, bgAlpha);
+    // BorderMode (slice49): border polos tumbuh keluar
+    // (Outline, konten utuh), separuh keluar (Middle), atau
+    // ke dalam saja (Inset) relatif dimensi GuiObject.
+    // CSS border-box selalu ke dalam, jadi kotak visual
+    // diperluas sebesar porsi luar di tiap sisi; layout
+    // anak/AbsoluteSize tetap memakai box authored.
+    // UIStroke kotak bukan BorderSizePixel: tidak ikut.
+    const plainBorder = !(strokeEnabled && !strokeOnText);
+    const borderMode = plainBorder
+      ? enumName(props.BorderMode, 'Outline') : 'Inset';
+    const borderOutset = plainBorder && borderSize > 0
+      ? Math.max(0, borderSize - this.borderInset(node)) : 0;
+    el.dataset.borderMode = borderMode;
     const interactive = BUTTONS.has(node.className) ||
       node.className === 'TextBox' ||
       node.className === 'ScrollingFrame' ||
@@ -4073,16 +4113,42 @@ export class DomHud {
       el.dataset.strokeZIndex = String(num(stroke.props.ZIndex, 1));
     }
     const rotation = num(props.Rotation, 0);
+    const anchorPx: [number, number] = [
+      borderOutset + vec2(props.AnchorPoint)[0] * box.width,
+      borderOutset + vec2(props.AnchorPoint)[1] * box.height,
+    ];
+    const centerPx: [number, number] = [
+      borderOutset + box.width / 2,
+      borderOutset + box.height / 2,
+    ];
     const transforms: string[] = [];
-    if (rotation !== 0) transforms.push(`rotate(${rotation}deg)`);
-    // UIScale: transform skala subtree visual; layout authored,
-    // AbsoluteSize/Position Luau dikali skala kumulatif
-    // (slice36) supaya sama dengan kotak visual ini.
-    if (scale !== 1) transforms.push(`scale(${scale})`);
+    if (rotation !== 0 && scale !== 1) {
+      // Pivot independen (Dot PR121 R3): skala berporos
+      // AnchorPoint, rotasi berporos pusat hasil skala,
+      // jadi pusat tidak bergerak saat rotasi ditambah.
+      // Dengan origin di anchor: T(d) R T(-d) S, d =
+      // scale * (pusat - anchor).
+      const dx = scale * (centerPx[0] - anchorPx[0]);
+      const dy = scale * (centerPx[1] - anchorPx[1]);
+      transforms.push(
+        `translate(${dx}px, ${dy}px)`,
+        `rotate(${rotation}deg)`,
+        `translate(${-dx}px, ${-dy}px)`,
+        `scale(${scale})`,
+      );
+    } else {
+      if (rotation !== 0) transforms.push(`rotate(${rotation}deg)`);
+      // UIScale: transform skala subtree visual; layout
+      // authored, AbsoluteSize/Position Luau dikali skala
+      // kumulatif (slice36) supaya sama dengan kotak ini.
+      if (scale !== 1) transforms.push(`scale(${scale})`);
+    }
     Object.assign(el.style, {
       position: 'absolute',
-      left: `${box.left}px`, top: `${box.top}px`,
-      width: `${box.width}px`, height: `${box.height}px`,
+      left: `${box.left - borderOutset}px`,
+      top: `${box.top - borderOutset}px`,
+      width: `${box.width + borderOutset * 2}px`,
+      height: `${box.height + borderOutset * 2}px`,
       display: visible ? 'flex' : 'none',
       boxSizing: 'border-box',
       backgroundColor: colorCss(props.BackgroundColor3, bgAlpha),
@@ -4126,11 +4192,15 @@ export class DomHud {
         ? (num(props.ScrollBarThickness, 12) <= 0 ? 'none' : 'thin')
         : '',
       transform: transforms.join(' '),
-      // UIScale berporos AnchorPoint (ADR-0054), bukan tengah.
+      // Origin px = outset BorderMode + titik pivot
+      // authored: anchor untuk UIScale (termasuk kombinasi,
+      // rotasinya dikomposisi di transform), pusat untuk
+      // rotasi saja (kontrak Rotation resmi).
       transformOrigin: scale !== 1
-        ? `${vec2(props.AnchorPoint)[0] * 100}% ` +
-          `${vec2(props.AnchorPoint)[1] * 100}%`
-        : '',      // UIGradient menimpa BackgroundColor3; tanpa gradient,
+        ? `${anchorPx[0]}px ${anchorPx[1]}px`
+        : rotation !== 0
+          ? `${centerPx[0]}px ${centerPx[1]}px`
+          : '',      // UIGradient menimpa BackgroundColor3; tanpa gradient,
       // backgroundImage dikosongkan supaya tidak basi. Offset
       // gradient menggeser posisi latar (aproksimasi CSS).
       backgroundImage: gradientImage ?? '',

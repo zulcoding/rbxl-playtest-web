@@ -444,6 +444,8 @@ local ENUM_SUBSET = {
 	ZIndexBehavior = { Sibling = 0, Global = 1 },
 	ScreenInsets = { None = 0, DeviceSafeInsets = 1, CoreUISafeInsets = 2 },
 	ApplyStrokeMode = { Contextual = 0, Border = 1 },
+	-- slice49: Enum.BorderMode resmi Outline0 Middle1 Inset2.
+	BorderMode = { Outline = 0, Middle = 1, Inset = 2 },
 	AspectType = { FitWithinMaxSize = 0, ScaleWithParentSize = 1 },
 	DominantAxis = { Width = 0, Height = 1 },
 	SizeConstraint = { RelativeXY = 0, RelativeXX = 1, RelativeYY = 2 },
@@ -1484,6 +1486,9 @@ local PROPERTY_SCHEMA = {
 		BackgroundTransparency = P("number", 0),
 		BorderColor3 = P("Color3", TV("Color3", { 0.106, 0.165, 0.208 })),
 		BorderSizePixel = P("number", 1),
+		-- slice49: posisi border relatif dimensi GuiObject;
+		-- DomHud memperluas kotak visual Outline/Middle.
+		BorderMode = P("Enum", TV("Enum", { enum = "BorderMode", name = "Outline" })),
 		Position = P("UDim2", TV("UDim2", { 0, 0, 0, 0 })),
 		Size = P("UDim2", TV("UDim2", { 0, 100, 0, 100 })),
 		AnchorPoint = P("Vector2", TV("Vector2", { 0, 0 })),
@@ -14758,7 +14763,7 @@ local GUI_SNAPSHOT_PROPS = {
 	ApplyStrokeMode = true, AspectRatio = true, AspectType = true,
 	AutomaticCanvasSize = true, AutomaticSize = true,
 	BackgroundColor3 = true, BackgroundTransparency = true,
-	BorderColor3 = true, BorderSizePixel = true,
+	BorderColor3 = true, BorderMode = true, BorderSizePixel = true,
 	CanvasPosition = true, CanvasSize = true,
 	CellPadding = true, CellSize = true, ClipsDescendants = true,
 	Color = true, CornerRadius = true, DisplayOrder = true,

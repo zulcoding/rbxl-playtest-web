@@ -92,6 +92,60 @@ describe('S4 konverter bundle -> proyek Rojo', () => {
     }
   });
 
+  it('BorderMode non-default dipertahankan, default Outline '
+    + 'dikenal round-trip (slice49)', () => {
+    const labelOf = (bundle: PlaytestBundle) =>
+      bundle.instances.find(
+        (i) => i.id === 'game/startergui/spikehud/scorelabel')!;
+    const withValue = spike();
+    labelOf(withValue).properties = {
+      ...labelOf(withValue).properties,
+      BorderMode: { $type: 'Enum', value: { enum: 'BorderMode', name: 'Inset' } },
+    };
+    const kept = bundleToRojoProject(withValue);
+    // Parse file objek yang benar (Dot PR121 P3): nilai pada
+    // instance itu harus Inset, bukan sekadar nama properti
+    // muncul di gabungan output.
+    const findByName = (value: unknown, name: string): any => {
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const hit = findByName(item, name);
+          if (hit) return hit;
+        }
+      } else if (value && typeof value === 'object') {
+        const obj = value as Record<string, unknown>;
+        if (obj.Name === name) return obj;
+        for (const item of Object.values(obj)) {
+          const hit = findByName(item, name);
+          if (hit) return hit;
+        }
+      }
+      return undefined;
+    };
+    const labelIn = (files: Map<string, string>) => {
+      for (const [path, text] of files) {
+        if (!path.endsWith('.model.json')) continue;
+        const hit = findByName(JSON.parse(text), 'ScoreLabel');
+        if (hit) return hit;
+      }
+      return undefined;
+    };
+    expect(labelIn(kept.files)?.Properties?.BorderMode)
+      .toBe('Inset');
+    // Default Outline terpisah: tanpa prop, save-back tidak
+    // menulis BorderMode (default dikenal round-trip di bawah).
+    const plain = bundleToRojoProject(spike());
+    expect(labelIn(plain.files)?.Properties?.BorderMode)
+      .toBeUndefined();
+    for (const className of ['Frame', 'TextLabel', 'TextButton']) {
+      expect(classPropertyDefault(className, 'BorderMode'))
+        .toEqual({
+          $type: 'Enum',
+          value: { enum: 'BorderMode', name: 'Outline' },
+        });
+    }
+  });
+
   it('nama sibling duplikat utuh sebagai Children array', () => {
     const bundle = spike();
     const coinpad = bundle.instances
