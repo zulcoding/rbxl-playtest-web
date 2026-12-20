@@ -5436,3 +5436,58 @@ describe('slice53 ScrollBarInset + posisi scrollbar DomHud', () => {
       .toBe('200px');
   });
 });
+
+describe('slice54 SizeConstraint RelativeXX/YY DomHud', () => {
+  it('basis skala Size kedua sumbu; Position tetap per sumbu; '
+    + 'flow list ikut', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    const kid = (id: string, mode: string) =>
+      node(id, 'Frame', id, {
+        Visible: true, BorderSizePixel: 0,
+        Position: udim2(0.5, 0, 0.5, 0),
+        Size: udim2(0.5, 0, 0.5, 0),
+        SizeConstraint: enumV(mode),
+      });
+    hud.update({
+      screen: [node('g', 'ScreenGui', 'G', { Enabled: true }, [
+        node('parent', 'Frame', 'parent', {
+          Visible: true, BorderSizePixel: 0,
+          Position: udim2(0, 0, 0, 0), Size: udim2(0, 400, 0, 200),
+        }, [kid('xx', 'RelativeXX'), kid('yy', 'RelativeYY'),
+          kid('xy', 'RelativeXY')]),
+        node('listbox', 'Frame', 'listbox', {
+          Visible: true, BorderSizePixel: 0,
+          Position: udim2(0, 0, 0, 300), Size: udim2(0, 400, 0, 200),
+        }, [
+          node('list', 'UIListLayout', 'list', {
+            SortOrder: enumV('LayoutOrder'),
+          }),
+          node('flowxx', 'Frame', 'flowxx', {
+            Visible: true, BorderSizePixel: 0, LayoutOrder: 1,
+            Position: udim2(0, 0, 0, 0), Size: udim2(0.25, 0, 0.25, 0),
+            SizeConstraint: enumV('RelativeXX'),
+          }),
+        ]),
+      ])],
+      world: [],
+    }, { width: 800, height: 600 });
+    // Parent 400x200, Size scale 0.5/0.5.
+    expect(el(hud, 'xx').style.width).toBe('200px');
+    expect(el(hud, 'xx').style.height).toBe('200px');
+    expect(el(hud, 'yy').style.width).toBe('100px');
+    expect(el(hud, 'yy').style.height).toBe('100px');
+    expect(el(hud, 'xy').style.width).toBe('200px');
+    expect(el(hud, 'xy').style.height).toBe('100px');
+    expect(el(hud, 'xx').dataset.sizeConstraint)
+      .toBe('RelativeXX');
+    // Position scale tetap per sumbu parent (200,100).
+    for (const id of ['xx', 'yy', 'xy']) {
+      expect(el(hud, id).style.left).toBe('200px');
+      expect(el(hud, id).style.top).toBe('100px');
+    }
+    // Flow list: 0.25 terhadap lebar 400 kedua sumbu.
+    expect(el(hud, 'flowxx').style.width).toBe('100px');
+    expect(el(hud, 'flowxx').style.height).toBe('100px');
+  });
+});

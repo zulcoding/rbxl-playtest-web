@@ -3593,6 +3593,7 @@ local function setPropertyValue(record, key, value)
 			VerticalScrollBarPosition = true,
 			MinSize = true, MaxSize = true,
 			AspectRatio = true, AspectType = true, Style = true,
+			SizeConstraint = true,
 			DominantAxis = true,
 			MinTextSize = true, MaxTextSize = true, Scale = true,
 			FlexMode = true, GrowRatio = true, ShrinkRatio = true,
@@ -4118,6 +4119,7 @@ local function setPropertyValue(record, key, value)
 			VerticalScrollBarPosition = true,
 			MinSize = true, MaxSize = true,
 			AspectRatio = true, AspectType = true, Style = true,
+			SizeConstraint = true,
 			DominantAxis = true,
 			MinTextSize = true, MaxTextSize = true, Scale = true,
 			FlexMode = true, GrowRatio = true, ShrinkRatio = true,
@@ -5510,6 +5512,20 @@ function guiLayout.udim2(record, key, xs, xo, ys, yo)
 	if data == nil then return xs, xo, ys, yo end
 	return data.xs, data.xo, data.ys, data.yo
 end
+-- SizeConstraint (slice54, cermin DomHud sizeBasis):
+-- RelativeXX kedua sumbu skala Size terhadap lebar parent,
+-- RelativeYY terhadap tinggi, RelativeXY per sumbu.
+-- Position tidak ikut.
+function guiLayout.authoredSize(record, parentW, parentH)
+	local xs, xo, ys, yo =
+		guiLayout.udim2(record, "Size", 0, 100, 0, 100)
+	local mode = guiLayout.enum(record, "SizeConstraint",
+		"RelativeXY")
+	local basisW = mode == "RelativeYY" and parentH or parentW
+	local basisH = mode == "RelativeXX" and parentW or parentH
+	return math.max(0, xs * basisW + xo),
+		math.max(0, ys * basisH + yo)
+end
 function guiLayout.udimPx(record, key, parent)
 	local value = getPropertyValue(record, key)
 	local data = type(value) == "table" and typedData[value] or nil
@@ -5916,10 +5932,7 @@ function guiLayout.contentSize(record, parentW, parentH)
 			== "Horizontal"
 	local sizes = {}
 	for _, child in objects do
-		local xs, xo, ys, yo =
-			guiLayout.udim2(child, "Size", 0, 100, 0, 100)
-		local w = math.max(0, xs * innerW + xo)
-		local h = math.max(0, ys * innerH + yo)
+		local w, h = guiLayout.authoredSize(child, innerW, innerH)
 		local deferred = list ~= nil
 			and guiLayout.flexDeferredCross(child,
 				listHorizontal,
@@ -6289,11 +6302,9 @@ function guiLayout.tableLayout(container, table, innerW, innerH)
 	for g, group in groups do
 		cells[g] = guiLayout.sortedObjects(group, table)
 		for i, cell in cells[g] do
-			local xs, xo, ys, yo =
-				guiLayout.udim2(cell, "Size", 0, 100, 0, 100)
-			local w, h = guiLayout.clampOnly(cell,
-				math.max(0, xs * innerW + xo),
-				math.max(0, ys * innerH + yo))
+			local aw, ah =
+				guiLayout.authoredSize(cell, innerW, innerH)
+			local w, h = guiLayout.clampOnly(cell, aw, ah)
 			local col = columnMajor and g or i
 			local row = columnMajor and i or g
 			colCount = math.max(colCount, col)
@@ -6706,13 +6717,11 @@ end
 function guiLayout.box(record)
 	local parent = record.parent
 	if not isGuiContainer(parent) then
-		local xs, xo, ys, yo =
-			guiLayout.udim2(record, "Size", 0, 100, 0, 100)
 		local pxs, pxo, pys, pyo =
 			guiLayout.udim2(record, "Position", 0, 0, 0, 0)
 		local ax, ay = guiLayout.vec2(record, "AnchorPoint")
-		local w = math.max(0, xs * GUI_VIEWPORT.x + xo)
-		local h = math.max(0, ys * GUI_VIEWPORT.y + yo)
+		local w, h = guiLayout.authoredSize(record,
+			GUI_VIEWPORT.x, GUI_VIEWPORT.y)
 		return pxs * GUI_VIEWPORT.x + pxo - ax * w,
 			pys * GUI_VIEWPORT.y + pyo - ay * h, w, h
 	end
@@ -6834,10 +6843,8 @@ function guiLayout.box(record)
 			horizontal and contentW or contentH)
 		local sizes = {}
 		for _, child in sorted do
-			local xs, xo, ys, yo =
-				guiLayout.udim2(child, "Size", 0, 100, 0, 100)
-			local authoredW = math.max(0, xs * contentW + xo)
-			local authoredH = math.max(0, ys * contentH + yo)
+			local authoredW, authoredH =
+				guiLayout.authoredSize(child, contentW, contentH)
 			local deferred = guiLayout.flexDeferredCross(
 				child, horizontal,
 				guiLayout.mainFlex(list, horizontal))
@@ -7038,13 +7045,11 @@ function guiLayout.box(record)
 			end
 		end
 	end
-	local xs, xo, ys, yo =
-		guiLayout.udim2(record, "Size", 0, 100, 0, 100)
 	local pxs, pxo, pys, pyo =
 		guiLayout.udim2(record, "Position", 0, 0, 0, 0)
 	local ax, ay = guiLayout.vec2(record, "AnchorPoint")
-	local rawW = math.max(0, xs * contentW + xo)
-	local rawH = math.max(0, ys * contentH + yo)
+	local rawW, rawH =
+		guiLayout.authoredSize(record, contentW, contentH)
 	local w, h = guiLayout.applyModifiers(
 		record, rawW, rawH, contentW, contentH)
 	return pad.left + pxs * contentW + pxo - ax * w,
