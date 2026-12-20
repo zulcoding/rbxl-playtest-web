@@ -3590,9 +3590,27 @@ local function setPropertyValue(record, key, value)
 				or key == "FillDirection"
 				or key == "SortOrder"))
 			or (record.className == "ScrollingFrame"
-				and key == "Size")) then
+				and key == "Size")
+			-- Reorder halaman aktif (Dot PR108 R3 P2):
+			-- LayoutOrder/UIPadding mengubah indeks/start
+			-- halaman efektif, CanvasPosition efektif
+			-- harus derive ulang dari geometri, bukan
+			-- nilai tersimpan sebelum reorder.
+			or (key == "LayoutOrder"
+				and pathApi.page.isPageChild(record))
+			or (record.className == "UIPadding"
+				and (key == "PaddingLeft"
+					or key == "PaddingRight"
+					or key == "PaddingTop"
+					or key == "PaddingBottom")
+				and record.parent ~= nil
+				and pathApi.page.layoutOf(record.parent)
+					~= nil)) then
 		local layout = record.className == "UIPageLayout"
-			and record or pathApi.page.layoutOf(record)
+			and record
+			or pathApi.page.layoutOf(
+				record.className == "ScrollingFrame"
+					and record or record.parent)
 		if layout ~= nil then
 			pathApi.page.syncCanvas(layout)
 		end
@@ -12001,6 +12019,14 @@ makeProxy = function(record)
 				-- SortOrder Name/tie-break bisa berubah.
 				if pathApi.page ~= nil
 					and pathApi.page.isPageChild(record) then
+					-- Rename reorder SortOrder Name:
+					-- CanvasPosition derive geometri baru
+					-- (Dot PR108 R3 P2).
+					local layout = pathApi.page
+						.layoutOf(record.parent)
+					if layout ~= nil then
+						pathApi.page.syncCanvas(layout)
+					end
 					pathApi.page.notifySubtree(record.parent)
 				end
 				if record.parent ~= nil then
@@ -14969,6 +14995,17 @@ function replicationState.apply(json)
 					if not isNew then
 						markDirty(record, "Name")
 						firePropertyChanged(record, "Name", entry.name)
+						-- Rename replikasi reorder halaman:
+						-- CanvasPosition lokal derive ulang
+						-- (Dot PR108 R3 P2).
+						if pathApi.page ~= nil
+							and pathApi.page.isPageChild(record) then
+							local layout = pathApi.page
+								.layoutOf(record.parent)
+							if layout ~= nil then
+								pathApi.page.syncCanvas(layout)
+							end
+						end
 					end
 				end
 				-- Alias BodyColors: kunci BrickColor diurutkan

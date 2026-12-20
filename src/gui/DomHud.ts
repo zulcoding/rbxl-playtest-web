@@ -3263,18 +3263,26 @@ export class DomHud {
         parent.props.AutomaticCanvasSize, 'None');
       const hasPage = parent.children.some(
         (c) => c.className === 'UIPageLayout');
-      const extentW = autoCanvas === 'X' || autoCanvas === 'XY' ||
-          hasPage
-        ? Math.max(parentWidth, childExtentW + pad.right,
-            canvas[0] * parentWidth + canvas[1])
-        : Math.max(parentWidth,
-            canvas[0] * parentWidth + canvas[1]);
-      const extentH = autoCanvas === 'Y' || autoCanvas === 'XY' ||
-          hasPage
-        ? Math.max(parentHeight, childExtentH + pad.bottom,
-            canvas[2] * parentHeight + canvas[3])
-        : Math.max(parentHeight,
-            canvas[2] * parentHeight + canvas[3]);
+      // Sumbu AutomaticCanvasSize: extent konten saja,
+      // authored CanvasSize lebih besar diabaikan pada
+      // sumbu itu (cermin Luau canvasSize, Dot PR108
+      // R3 P2). Floor halaman hanya sumbu non-auto.
+      const extentW = autoCanvas === 'X' ||
+          autoCanvas === 'XY'
+        ? Math.max(parentWidth, childExtentW + pad.right)
+        : hasPage
+          ? Math.max(parentWidth, childExtentW + pad.right,
+              canvas[0] * parentWidth + canvas[1])
+          : Math.max(parentWidth,
+              canvas[0] * parentWidth + canvas[1]);
+      const extentH = autoCanvas === 'Y' ||
+          autoCanvas === 'XY'
+        ? Math.max(parentHeight, childExtentH + pad.bottom)
+        : hasPage
+          ? Math.max(parentHeight, childExtentH + pad.bottom,
+              canvas[2] * parentHeight + canvas[3])
+          : Math.max(parentHeight,
+              canvas[2] * parentHeight + canvas[3]);
       let spacer = [...(parentEl.children ?? [])].find(
         (childEl) => (childEl as HTMLElement).dataset
           ?.scrollSpacer) as HTMLElement | undefined;
@@ -3349,13 +3357,21 @@ export class DomHud {
       const valueChanged = !authored ||
         Math.abs(authored[0] - pos[0]) >= 0.5 ||
         Math.abs(authored[1] - pos[1]) >= 0.5;
+      // Page-controlled: pos derive geometri halaman
+      // aktif; reorder mengubah pos tanpa authored seq
+      // baru, tetap wajib apply (Dot PR108 R3 P2).
+      const pageControlled = Boolean(pageNode &&
+        state.pageScroll);
       const shouldApply = authoredApplicable || pendingRetry ||
-        (authoredSeq === null && valueChanged);
-      if (authoredSuperseded && !staleAck) {
+        (authoredSeq === null && valueChanged) ||
+        (pageControlled && valueChanged);
+      if (authoredSuperseded && !staleAck &&
+          !pageControlled) {
         state.appliedCanvasAuthoredSeq = authoredSeq;
         state.authoredCanvas = [pos[0], pos[1]];
         state.pendingCanvas = null;
-      } else if (staleAck && !authoredApplicable) {
+      } else if (staleAck && !authoredApplicable &&
+          !pageControlled) {
         // authoredCanvas tetap posisi terapan terakhir; ack
         // basi tidak boleh menyamar jadi perintah script.
       } else if (scrollHidden) {

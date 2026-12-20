@@ -993,6 +993,163 @@ describe('T09 Luau GUI + DomHud E2E', () => {
     expect(ctx.telemetry()).toHaveLength(0);
   });
 
+  it('reorder halaman aktif derive CanvasPosition + auto axis authored (Dot PR108 R3)', async () => {
+    const container = installFakeDom();
+    const ctx = await contexts();
+    await ctx.client.run(`
+      local pg = game:GetService("Players")
+        .LocalPlayer:WaitForChild("PlayerGui")
+      local gui = Instance.new("ScreenGui", pg)
+      gui.Name = "StateGui"
+      local label = Instance.new("TextLabel", gui)
+      label.Name = "PageState"
+      local frame = Instance.new("ScrollingFrame", gui)
+      frame.Name = "Pager"
+      frame.Size = UDim2.new(0, 200, 0, 100)
+      frame.CanvasSize = UDim2.new(0, 0, 0, 0)
+      local layout = Instance.new("UIPageLayout", frame)
+      layout.Name = "PagerLayout"
+      layout.Padding = UDim.new(0, 10)
+      for i = 1, 3 do
+        local page = Instance.new("Frame", frame)
+        page.Name = "Page" .. i
+        page.LayoutOrder = i
+      end
+      layout:Next()
+    `, 'page-r3-setup');
+    const state = async (): Promise<string> => {
+      await ctx.client.run(`
+        local gui = game:GetService("Players")
+          .LocalPlayer.PlayerGui.StateGui
+        local frame = gui.Pager
+        gui.PageState.Text =
+          frame.PagerLayout.CurrentPage.Name
+          .. "|" .. frame.CanvasPosition.X
+          .. "|" .. frame.Page1.AbsolutePosition.X
+          .. "|" .. frame.Page2.AbsolutePosition.X
+      `, 'page-r3-read');
+      const snap = await ctx.client.guiSnapshot();
+      return String(findNode(snap.screen, 'PageState')!
+        .props.Text);
+    };
+    expect(await state()).toBe('Page2|210|-210|0');
+    // Reorder LayoutOrder halaman aktif ke depan:
+    // CanvasPosition derive geometri baru 0, bukan
+    // tersimpan 210.
+    await ctx.client.run(
+      'game:GetService("Players").LocalPlayer.PlayerGui' +
+        '.StateGui.Pager.Page2.LayoutOrder = 0',
+      'page-r3-reorder');
+    expect(await state()).toBe('Page2|0|210|0');
+    // Rename reorder SortOrder Name: Page2 -> ZPage
+    // pindah ke belakang (indeks 3, start 420).
+    await ctx.client.run(`
+      local frame = game:GetService("Players")
+        .LocalPlayer.PlayerGui.StateGui.Pager
+      frame.PagerLayout.SortOrder = Enum.SortOrder.Name
+      frame.Page2.Name = "ZPage"
+    `, 'page-r3-rename');
+    await ctx.client.run(`
+      local gui = game:GetService("Players")
+        .LocalPlayer.PlayerGui.StateGui
+      gui.PageState.Text =
+        gui.Pager.PagerLayout.CurrentPage.Name
+        .. "|" .. gui.Pager.CanvasPosition.X
+    `, 'page-r3-rename-read');
+    let snap = await ctx.client.guiSnapshot();
+    expect(String(findNode(snap.screen, 'PageState')!
+      .props.Text)).toBe('ZPage|420');
+    // Tanpa page, sumbu AutomaticCanvasSize X:
+    // authored CanvasSize 900 diabaikan, konten
+    // pendek -> AbsoluteCanvasSize X = parent 200;
+    // sumbu Y non-auto authored 500 tetap.
+    await ctx.client.run(`
+      local gui = game:GetService("Players")
+        .LocalPlayer.PlayerGui.StateGui
+      local plain = Instance.new("ScrollingFrame", gui)
+      plain.Name = "PlainAuto"
+      plain.Size = UDim2.new(0, 200, 0, 100)
+      plain.CanvasSize = UDim2.new(0, 900, 0, 500)
+      plain.AutomaticCanvasSize =
+        Enum.AutomaticSize.X
+      local child = Instance.new("Frame", plain)
+      child.Size = UDim2.new(0, 100, 0, 50)
+      gui.PageState.Text = plain.AbsoluteCanvasSize.X
+        .. "|" .. plain.AbsoluteCanvasSize.Y
+    `, 'page-r3-auto-luau');
+    snap = await ctx.client.guiSnapshot();
+    expect(String(findNode(snap.screen, 'PageState')!
+      .props.Text)).toBe('200|500');
+    // DomHud pin yang sama + reorder scroll apply
+    // walau authored seq tidak berubah.
+    const pageChild = (id: string, order: number) =>
+      node(id, 'Frame', id, {
+        LayoutOrder: order, Visible: true,
+        Size: udim2(0, 50, 0, 50),
+        Position: udim2(0, 0, 0, 0),
+        BackgroundTransparency: 0, BorderSizePixel: 0,
+      });
+    const hud = makeHud(container);
+    const snapshot = (p2Order: number) => ({
+      screen: [node('gui', 'ScreenGui', 'Hud',
+        { Enabled: true }, [
+          node('scroll', 'ScrollingFrame', 'Scroll', {
+            Size: udim2(0, 200, 0, 100),
+            Position: udim2(0, 0, 0, 0),
+            Visible: true, ScrollingEnabled: true,
+            CanvasSize: udim2(0, 0, 0, 0),
+            CanvasPosition: vec2(210, 0),
+            CanvasAuthoredSeq: 1,
+            BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, [
+            node('playout', 'UIPageLayout', 'Page', {
+              FillDirection: enumV('Horizontal'),
+              SortOrder: enumV('LayoutOrder'),
+              Padding: udim(0, 10),
+              CurrentPage: { __ref: 'p2' },
+            }),
+            pageChild('p1', 1),
+            pageChild('p2', p2Order),
+            pageChild('p3', 3),
+          ]),
+          node('plain', 'ScrollingFrame', 'Plain', {
+            Size: udim2(0, 200, 0, 100),
+            Position: udim2(0, 0, 0, 300),
+            Visible: true, ScrollingEnabled: true,
+            CanvasSize: udim2(0, 900, 0, 500),
+            AutomaticCanvasSize: enumV('X'),
+            CanvasPosition: vec2(0, 0),
+            BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, [
+            node('plainchild', 'Frame', 'PlainChild', {
+              Visible: true,
+              Size: udim2(0, 100, 0, 50),
+              Position: udim2(0, 0, 0, 0),
+              BackgroundTransparency: 0,
+              BorderSizePixel: 0,
+            }),
+          ]),
+        ])],
+      world: [],
+    });
+    hud.update(snapshot(2), { width: 800, height: 600 });
+    const scrollEl = el(hud, 'scroll') as unknown as
+      FakeElement & { scrollLeft: number; scrollTop: number };
+    expect(scrollEl.scrollLeft).toBe(210);
+    const plainSpacer = el(hud, 'plain').children.find(
+      (c) => c.dataset.scrollSpacer);
+    expect(plainSpacer?.dataset.extent).toBe('200x500');
+    // Reorder p2 ke depan, authored seq sama:
+    // scroll efektif derive 0 dan ter-apply.
+    hud.update(snapshot(0), { width: 800, height: 600 });
+    expect(el(hud, 'p2').style.left).toBe('0px');
+    expect(el(hud, 'p1').style.left).toBe('210px');
+    expect(scrollEl.scrollLeft).toBe(0);
+    expect(ctx.telemetry()).toHaveLength(0);
+  });
+
   it('klik TextButton DOM sampai Luau: Down/Up/Click/Activated', async () => {
     const container = installFakeDom();
     const ctx = await contexts();
