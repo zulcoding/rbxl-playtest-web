@@ -2256,4 +2256,102 @@ describe('slice44 FontFace', () => {
           'rbxasset://fonts/families/Nunito.json'],
       ]);
     });
+
+  it('receiver delta: ekor FontFace dipertahankan nested '
+    + 'hanya-ubah-Font (Dot PR112 R2)', async () => {
+      const records: unknown[][] = [];
+      const contexts = await PlaytestContexts.create(bundle([...root]), {
+        hostFunctions: {
+          record: (...args: unknown[]) => records.push(args),
+        },
+      });
+      cleanups.push(() => contexts.destroy());
+      await contexts.server.run(
+        `
+        local label = Instance.new("TextLabel")
+        label.Name = "ReplPreserved"
+        label.Parent = game:GetService("ReplicatedStorage")
+        `,
+        'fontface-repl-preserved-server',
+      );
+      await contexts.syncReplication();
+      await contexts.client.run(
+        `
+        local label = game:GetService("ReplicatedStorage")
+          .ReplPreserved
+        record("start", label.Font.Name, label.FontFace.Family)
+        local faceSignals, fontSignals = 0, 0
+        local function syncCounts()
+          label:SetAttribute("FaceSignals", faceSignals)
+          label:SetAttribute("FontSignals", fontSignals)
+        end
+        label:GetPropertyChangedSignal("FontFace"):Connect(function()
+          faceSignals += 1
+          syncCounts()
+        end)
+        label:GetPropertyChangedSignal("Font"):Connect(function()
+          fontSignals += 1
+          syncCounts()
+        end)
+        label.Changed:Connect(function(key)
+          record("changed", key, label.Font.Name,
+            label.FontFace.Family)
+        end)
+        -- Nested hanya mengubah Font: FontFace GothamSSm
+        -- sudah tersimpan dari pasangan delta, alias tidak
+        -- berubah, jadi notifikasi FontFace receiver yang
+        -- tertunda adalah satu-satunya publikasi
+        -- LegacyArial -> GothamSSm dan tidak boleh ditelan
+        -- revisi FontFace yang naik tanpa perubahan.
+        local once = false
+        label:GetPropertyChangedSignal("Font"):Connect(function()
+          if not once then
+            once = true
+            label.Font = Enum.Font.Gotham
+            record("signals-after-nested", faceSignals, fontSignals)
+          end
+        end)
+        `,
+        'fontface-repl-preserved-client',
+      );
+      await contexts.server.run(
+        `
+        local label = game:GetService("ReplicatedStorage")
+          .ReplPreserved
+        label.FontFace = Font.fromName("Montserrat",
+          Enum.FontWeight.Regular)
+        `,
+        'fontface-repl-preserved-server-2',
+      );
+      // Pasangan exact-pair well-typed (Montserrat,
+      // GothamSSm Regular): delta server dimutasi family-nya
+      // saja, bentuk encoding tetap hasil drain asli.
+      const delta = (await contexts.server.drainReplication())
+        .replace('rbxasset://fonts/families/Montserrat.json',
+          'rbxasset://fonts/families/GothamSSm.json');
+      await contexts.client.applyReplication(delta);
+      await contexts.client.run(
+        `
+        local label = game:GetService("ReplicatedStorage")
+          .ReplPreserved
+        record("final", label.Font.Name, label.FontFace.Family,
+          label:GetAttribute("FaceSignals"),
+          label:GetAttribute("FontSignals"))
+        `,
+        'fontface-repl-preserved-client-2',
+      );
+      expect(records).toEqual([
+        ['start', 'Legacy',
+          'rbxasset://fonts/families/LegacyArial.json'],
+        ['changed', 'Font', 'Montserrat',
+          'rbxasset://fonts/families/GothamSSm.json'],
+        ['changed', 'Font', 'Gotham',
+          'rbxasset://fonts/families/GothamSSm.json'],
+        ['signals-after-nested', 0, 2],
+        ['changed', 'FontFace', 'Gotham',
+          'rbxasset://fonts/families/GothamSSm.json'],
+        ['final', 'Gotham',
+          'rbxasset://fonts/families/GothamSSm.json', 1, 2],
+      ]);
+    });
 });

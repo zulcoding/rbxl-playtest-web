@@ -3823,20 +3823,29 @@ local function setPropertyValue(record, key, value)
 	end
 	markDirty(record, key)
 	replicationState.mark(record, "prop", key)
-	-- Revisi pasangan Font (Dot PR112 R1 P2): setiap
-	-- commit Font/FontFace menaikkan revisi kedua kunci,
-	-- supaya ekor notifikasi luar yang digantikan write
-	-- bersarang saat notifikasi alias terdeteksi basi
+	-- Revisi pasangan Font (Dot PR112 R1+R2 P2): revisi
+	-- hanya naik untuk properti yang benar-benar
+	-- berubah/dipublikasikan commit ini — kunci tertulis
+	-- selalu (ekornya dipublikasikan), alias hanya bila
+	-- aliasChanged. Menaikkan keduanya menelan ekor
+	-- tertunda properti lain yang tidak diterbitkan ulang
+	-- write bersarang hanya-ubah-satu (mis. listener Font
+	-- receiver menulis Font=Gotham saat FontFace
+	-- GothamSSm sudah tersimpan: publikasi FontFace
+	-- LegacyArial -> GothamSSm hilang). Ekor yang
+	-- digantikan write bersarang tetap terdeteksi basi
 	-- dari revisi (termasuk kembali ke nilai sama),
 	-- bukan dari nilai. Pola sama revisi inset di bawah.
 	local fontTailRevision = nil
 	if aliasKey ~= nil
 		and (key == "Font" or key == "FontFace") then
 		record._fontRevisions = record._fontRevisions or {}
-		record._fontRevisions.Font =
-			(record._fontRevisions.Font or 0) + 1
-		record._fontRevisions.FontFace =
-			(record._fontRevisions.FontFace or 0) + 1
+		record._fontRevisions[key] =
+			(record._fontRevisions[key] or 0) + 1
+		if aliasChanged then
+			record._fontRevisions[aliasKey] =
+				(record._fontRevisions[aliasKey] or 0) + 1
+		end
 		fontTailRevision = record._fontRevisions[key]
 	end
 	-- Revisi per properti inset (Sol PR90 turn2 P2): write
@@ -15428,15 +15437,22 @@ function replicationState.apply(json)
 			markDirty(record, "FontFace")
 			replicationState.mark(record, "prop", "FontFace")
 		end
-		-- Revisi pasangan Font (Dot PR112 R1 P2): commit
-		-- receiver menaikkan revisi kedua kunci seperti
-		-- write lokal, ekor FontFace yang digantikan
-		-- write bersarang listener Font tidak fire lagi.
+		-- Revisi pasangan Font (Dot PR112 R1+R2 P2):
+		-- commit receiver hanya menaikkan revisi sisi yang
+		-- berubah/dipublikasikan, seperti write lokal.
+		-- Ekor FontFace yang digantikan write bersarang
+		-- listener Font tidak fire lagi, tapi ekor yang
+		-- write bersarangnya hanya mengubah Font (alias
+		-- FontFace sudah sama) tetap dipertahankan.
 		record._fontRevisions = record._fontRevisions or {}
-		record._fontRevisions.Font =
-			(record._fontRevisions.Font or 0) + 1
-		record._fontRevisions.FontFace =
-			(record._fontRevisions.FontFace or 0) + 1
+		if fontChanged then
+			record._fontRevisions.Font =
+				(record._fontRevisions.Font or 0) + 1
+		end
+		if faceChanged then
+			record._fontRevisions.FontFace =
+				(record._fontRevisions.FontFace or 0) + 1
+		end
 		local faceRevision = record._fontRevisions.FontFace
 		if fontChanged then
 			firePropertyChanged(record, "Font", fontValue)
