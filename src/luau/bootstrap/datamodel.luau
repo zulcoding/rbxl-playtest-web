@@ -429,6 +429,11 @@ local ENUM_SUBSET = {
 	AutomaticSize = { None = 0, X = 1, Y = 2, XY = 3 },
 	TextXAlignment = { Left = 0, Center = 1, Right = 2 },
 	TextYAlignment = { Top = 0, Center = 1, Bottom = 2 },
+	-- Arah dasar paragraf teks (slice45; docs resmi
+	-- Enum.TextDirection, default Auto = bidi Unicode
+	-- dari karakter kuat pertama).
+	TextDirection = { Auto = 0, LeftToRight = 1,
+		RightToLeft = 2 },
 	-- slice43: nilai resmi None0 AtEnd1 SplitWord2.
 	TextTruncate = { None = 0, AtEnd = 1, SplitWord = 2 },
 	ScaleType = { Stretch = 0, Slice = 1, Tile = 2, Fit = 3, Crop = 4 },
@@ -1510,6 +1515,7 @@ local PROPERTY_SCHEMA = {
 		TextTruncate = P("Enum", TV("Enum", { enum = "TextTruncate", name = "None" })),
 		TextXAlignment = P("Enum", TV("Enum", { enum = "TextXAlignment", name = "Center" })),
 		TextYAlignment = P("Enum", TV("Enum", { enum = "TextYAlignment", name = "Center" })),
+		TextDirection = P("Enum", TV("Enum", { enum = "TextDirection", name = "Auto" })),
 		RichText = P("boolean", false),
 		LineHeight = P("number", 1),
 		TextTransparency = P("number", 0),
@@ -1531,6 +1537,7 @@ local PROPERTY_SCHEMA = {
 		Modal = P("boolean", false),
 		TextXAlignment = P("Enum", TV("Enum", { enum = "TextXAlignment", name = "Center" })),
 		TextYAlignment = P("Enum", TV("Enum", { enum = "TextYAlignment", name = "Center" })),
+		TextDirection = P("Enum", TV("Enum", { enum = "TextDirection", name = "Auto" })),
 		RichText = P("boolean", false),
 		LineHeight = P("number", 1),
 		TextTransparency = P("number", 0),
@@ -1553,6 +1560,7 @@ local PROPERTY_SCHEMA = {
 		TextTruncate = P("Enum", TV("Enum", { enum = "TextTruncate", name = "None" })),
 		TextXAlignment = P("Enum", TV("Enum", { enum = "TextXAlignment", name = "Center" })),
 		TextYAlignment = P("Enum", TV("Enum", { enum = "TextYAlignment", name = "Center" })),
+		TextDirection = P("Enum", TV("Enum", { enum = "TextDirection", name = "Auto" })),
 		RichText = P("boolean", false),
 		LineHeight = P("number", 1),
 		TextTransparency = P("number", 0),
@@ -3449,6 +3457,18 @@ local function setPropertyValue(record, key, value)
 			or pathApi.font.fromEnumName(data.name) == nil then
 			error(`{record.className}.Font Enum.Font.{data.name} `
 				.. "tidak bisa ditulis; pakai FontFace", 3)
+		end
+	end
+	-- TextDirection (slice45): pola ScreenInsets/Font —
+	-- skema Enum generik menerima EnumItem apa pun; enum
+	-- salah jenis ditolak sebelum mutasi/dirty/sinyal.
+	if pathApi.font.isTextClass(record.className)
+		and key == "TextDirection" then
+		local data = type(value) == "table" and typedData[value] or nil
+		if data == nil or data.kind ~= "EnumItem"
+			or data.enumName ~= "TextDirection" then
+			error(`{record.className}.TextDirection harus `
+				.. "Enum.TextDirection", 3)
 		end
 	end
 	-- Seq authored script terpisah dari seq ack pengguna
@@ -14751,6 +14771,7 @@ local GUI_SNAPSHOT_PROPS = {
 	TextTransparency = true, TextTruncate = true,
 	TextWrapped = true,
 	TextXAlignment = true, TextYAlignment = true,
+	TextDirection = true,
 	Thickness = true, TileSize = true, Transparency = true,
 	VerticalAlignment = true, Visible = true, Wraps = true,
 	ZIndex = true, ZIndexBehavior = true,

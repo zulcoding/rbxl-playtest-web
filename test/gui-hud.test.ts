@@ -117,6 +117,15 @@ function el(hud: DomHud, id: string): FakeElement {
   return found;
 }
 
+/** Span RichText di dalam wrapper paragraf inline (Dot
+ *  PR113 R1 P2): span bukan lagi anak flex langsung label. */
+function richSpans(hud: DomHud, id: string): FakeElement[] {
+  const wrap = el(hud, id).children
+    .find((c) => c.dataset.richParagraph);
+  if (!wrap) throw new Error(`wrapper paragraf ${id} tidak ada`);
+  return wrap.children;
+}
+
 function node(
   id: string,
   className: string,
@@ -3261,6 +3270,130 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'img').dataset.placeholder).toBe('');
   });
 
+  it('TextDirection direction/unicode-bidi + align fisik (slice45)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const snap = (
+      direction: string | undefined, align = 'Left',
+    ): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('lbl', 'TextLabel', 'Lbl', {
+          Size: udim2(0, 200, 0, 40), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+          Text: 'halo', TextSize: 16,
+          TextXAlignment: enumV(align),
+          ...(direction ? { TextDirection: enumV(direction) } : {}),
+        }),
+      ])],
+      world: [],
+    });
+    // Tanpa prop (snapshot lama) = Auto: plaintext, tanpa
+    // direction paksa, Left tetap flex-start.
+    hud.update(snap(undefined), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').dataset.textDirection).toBe('Auto');
+    expect(el(hud, 'lbl').style.direction).toBe('');
+    expect(el(hud, 'lbl').style.unicodeBidi).toBe('plaintext');
+    expect(el(hud, 'lbl').style.justifyContent).toBe('flex-start');
+    // RTL memaku direction; flex terbalik dikompensasi
+    // supaya Left tetap fisik kiri (flex-end di sumbu rtl).
+    hud.update(snap('RightToLeft'), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').dataset.textDirection).toBe('RightToLeft');
+    expect(el(hud, 'lbl').style.direction).toBe('rtl');
+    expect(el(hud, 'lbl').style.unicodeBidi).toBe('');
+    expect(el(hud, 'lbl').style.justifyContent).toBe('flex-end');
+    expect(el(hud, 'lbl').style.textAlign).toBe('left');
+    hud.update(snap('RightToLeft', 'Right'),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').style.justifyContent).toBe('flex-start');
+    expect(el(hud, 'lbl').style.textAlign).toBe('right');
+    hud.update(snap('RightToLeft', 'Center'),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').style.justifyContent).toBe('center');
+    // LTR eksplisit + reset bersih dari rtl sebelumnya.
+    hud.update(snap('LeftToRight', 'Right'),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').style.direction).toBe('ltr');
+    expect(el(hud, 'lbl').style.justifyContent).toBe('flex-end');
+    hud.update(snap('Auto'), { width: 800, height: 600 });
+    expect(el(hud, 'lbl').style.direction).toBe('');
+    expect(el(hud, 'lbl').style.unicodeBidi).toBe('plaintext');
+  });
+
+  it('RichText satu paragraf inline, direction di wrapper '
+    + '(Dot PR113 R1 P2)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const snap = (
+      text: string, direction: string, align = 'Left',
+      rich = true,
+    ): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('lbl', 'TextLabel', 'Lbl', {
+          Size: udim2(0, 200, 0, 40), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+          Text: text, RichText: rich, TextSize: 16,
+          TextXAlignment: enumV(align),
+          TextDirection: enumV(direction),
+        }),
+      ])],
+      world: [],
+    });
+    // Latin di paragraf RTL: span BUKAN flex item terpisah
+    // (rtl akan membalik urutan flex jadi B/A); satu wrapper
+    // paragraf inline, bidi browser mengurutkan run A lalu B
+    // (urutan visual dipin tools/textdirection-proof.mjs).
+    hud.update(snap('<b>A</b><i>B</i>', 'RightToLeft'),
+      { width: 800, height: 600 });
+    const lbl = el(hud, 'lbl');
+    expect(lbl.children).toHaveLength(1);
+    const wrap = lbl.children[0]!;
+    expect(wrap.dataset.richParagraph).toBe('1');
+    expect(wrap.children.map((c) => c.textContent))
+      .toEqual(['A', 'B']);
+    // Direction paragraf di wrapper; el tetap LTR supaya
+    // justifyContent fisik (Left = flex-start, bukan
+    // kompensasi rtl), textAlign wrapper fisik.
+    expect(wrap.style.direction).toBe('rtl');
+    expect(wrap.style.unicodeBidi).toBe('');
+    expect(wrap.style.textAlign).toBe('left');
+    expect(lbl.style.direction).toBe('');
+    expect(lbl.style.unicodeBidi).toBe('');
+    expect(lbl.style.justifyContent).toBe('flex-start');
+    // Right fisik = flex-end + textAlign right, urutan span
+    // DOM tetap A,B.
+    hud.update(snap('<b>A</b><i>B</i>', 'RightToLeft', 'Right'),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').style.justifyContent).toBe('flex-end');
+    expect(el(hud, 'lbl').children[0]!.style.textAlign)
+      .toBe('right');
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
+      .toEqual(['A', 'B']);
+    // Campuran RTL/LTR + Auto: basis dari wrapper plaintext,
+    // span tetap satu paragraf urutan sumber.
+    hud.update(snap('<b>\u05d0\u05d0</b> <i>B</i>', 'Auto'),
+      { width: 800, height: 600 });
+    const autoWrap = el(hud, 'lbl').children[0]!;
+    expect(autoWrap.style.direction).toBe('');
+    expect(autoWrap.style.unicodeBidi).toBe('plaintext');
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
+      .toEqual(['\u05d0\u05d0', ' ', 'B']);
+    // Ganti direction tanpa ganti teks: gaya wrapper ikut
+    // (richKey tidak berubah, blok gaya tetap jalan).
+    hud.update(snap('<b>\u05d0\u05d0</b> <i>B</i>', 'LeftToRight'),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children[0]!.style.direction)
+      .toBe('ltr');
+    expect(el(hud, 'lbl').children[0]!.style.unicodeBidi)
+      .toBe('');
+    // Rich -> plain: wrapper hilang, direction kembali ke el.
+    hud.update(snap('halo', 'RightToLeft', 'Left', false),
+      { width: 800, height: 600 });
+    expect(el(hud, 'lbl').children).toHaveLength(0);
+    expect(el(hud, 'lbl').textContent).toBe('halo');
+    expect(el(hud, 'lbl').style.direction).toBe('rtl');
+    expect(el(hud, 'lbl').style.justifyContent).toBe('flex-end');
+  });
+
   it('MaxVisibleGraphemes typewriter plain+rich+emoji (slice27)', () => {
     const container = installFakeDom();
     const hud = makeHud(container);
@@ -3290,10 +3423,10 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'lbl').textContent).toBe('a👨‍👩‍👧b🇮🇩c');
     // RichText: potong kumulatif antar-span, tag tidak bocor.
     hud.update(snap(3, true), { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['ab', 'c']);
     hud.update(snap(-1, true), { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['ab', 'cd', 'ef']);
   });
 
@@ -3311,7 +3444,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       ])],
       world: [],
     });
-    const kids = () => el(hud, 'lbl').children
+    const kids = () => richSpans(hud, 'lbl')
       .map((c) => c.textContent);
     // e + combining acute di span bold = 1 grapheme gabungan;
     // max 1 harus menampilkan kedua potongannya, bukan 'e' saja.
@@ -3319,7 +3452,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(kids()).toEqual(['e', '\u0301']);
     // P3 Dot PR94: gaya ikut terpotong dengan benar — anak
     // bold yang ter-clip tetap 700, tetangga plain tidak bold.
-    const clipped = el(hud, 'lbl').children;
+    const clipped = richSpans(hud, 'lbl');
     expect(clipped[0]!.style.fontWeight).toBe('');
     expect(clipped[1]!.style.fontWeight).toBe('700');
     // Emoji ZWJ melintasi markup: 👨 + ZWJ👩 = 1 grapheme.
@@ -3351,7 +3484,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     // <sc> bukan <s>: small-caps tanpa line-through, tetangga
     // plain bersih, sesudah </sc> gaya tidak bocor.
     hud.update(snap('a<sc>bc</sc>d', -1), { width: 800, height: 600 });
-    let kids = el(hud, 'lbl').children;
+    let kids = richSpans(hud, 'lbl');
     expect(kids.map((c) => c.textContent)).toEqual(['a', 'bc', 'd']);
     expect(kids[0]!.style.fontVariantCaps).toBe('');
     expect(kids[1]!.style.fontVariantCaps).toBe('small-caps');
@@ -3361,7 +3494,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     // MaxVisibleGraphemes gaya anak yang tersisa utuh.
     hud.update(snap('a<sc><b>bc</b></sc>d', 2),
       { width: 800, height: 600 });
-    kids = el(hud, 'lbl').children;
+    kids = richSpans(hud, 'lbl');
     expect(kids.map((c) => c.textContent)).toEqual(['a', 'b']);
     expect(kids[1]!.style.fontVariantCaps).toBe('small-caps');
     expect(kids[1]!.style.fontWeight).toBe('700');
@@ -3419,7 +3552,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       ])],
       world: [],
     }, { width: 800, height: 600 });
-    const kids = el(hud, 'lbl').children;
+    const kids = richSpans(hud, 'lbl');
     expect(kids.map((c) => c.textContent)).toEqual(['a', 'bc', 'd']);
     expect(kids[1]!.style.fontWeight).toBe('800');
     expect(kids[1]!.style.opacity).toBe('0.5');
@@ -3507,7 +3640,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       ])],
       world: [],
     }, { width: 800, height: 600 });
-    const kids = el(hud, 'lbl').children;
+    const kids = richSpans(hud, 'lbl');
     expect(kids.map((c) => c.textContent))
       .toEqual(['a', 'bc', 'd', 'e']);
     expect(kids[1]!.style.fontFamily).toContain('Montserrat');
@@ -3565,7 +3698,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       ])],
       world: [],
     }, { width: 800, height: 600 });
-    const kids = el(hud, 'lbl').children;
+    const kids = richSpans(hud, 'lbl');
     expect(kids.map((c) => c.textContent)).toEqual(['a', 'bc', 'd']);
     expect(kids[1]!.style.webkitTextStroke)
       .toBe('2px rgba(0,162,255,0.75)');
@@ -3636,7 +3769,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       ])],
       world: [],
     }, { width: 800, height: 600 });
-    const kids = el(hud, 'lbl').children;
+    const kids = richSpans(hud, 'lbl');
     expect(kids.map((c) => c.textContent)).toEqual(['a', 'bc', 'd']);
     expect(el(hud, 'lbl').dataset.plainText).toBe('abcd');
     expect(kids[1]!.style.webkitTextStroke)
@@ -3806,7 +3939,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     // RichText: ellipsis menempel span terakhir terlihat.
     hud.update(snap('AtEnd', 10, '<b>hello</b> world again', true),
       { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['hello...']);
     // RichText wrapped kata panjang (Dot PR111): break paksa
     // di tengah kata BUKAN grapheme sumber — batas keep rich
@@ -3817,28 +3950,28 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'lbl').textContent).toBe('abcde\nfg...');
     hud.update(snap('SplitWord', 20, '<b>abcdefghijk</b>', true,
       false, 33), { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['abcdefg...']);
     hud.update(snap('SplitWord', 20, '<b>abcde</b>fghijk', true,
       false, 33), { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['abcde', 'fg...']);
     // Newline eksplisit ADALAH grapheme sumber: tetap terhitung.
     hud.update(snap('SplitWord', 20, '<b>abcde\nfghijk</b>', true,
       false, 33), { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['abcde\nfg...']);
     // Break word-wrap (spasi sumber) tetap terhitung satu:
     // keep "hello world", bukan "hello worl".
     hud.update(snap('AtEnd', 20, '<b>hello world again</b>', true,
       false, 56), { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['hello world...']);
     // Kata panjang setelah kata pendek: spasi sumber terhitung,
     // break paksa berikutnya tidak.
     hud.update(snap('SplitWord', 20, '<b>hi abcdefghijk</b>', true,
       false, 33), { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['hi ab...']);
     // Leading space dibuang wrapper (Dot PR111 R2): budget
     // count ke span asli mempertahankan spasi + kehilangan g;
@@ -3849,13 +3982,13 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     hud.update(snap('SplitWord', 20,
       '<i> </i><b>abcdefghijk</b>', true, false, 33),
       { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['abcdefg...']);
     // Dua leading space styled juga dibuang keduanya.
     hud.update(snap('SplitWord', 20,
       '<i>  </i><b>abcdefghijk</b>', true, false, 33),
       { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['abcdefg...']);
     // Leading space di baris eksplisit kedua: newline sumber
     // dipertahankan, spasi sesudahnya dibuang seperti plain.
@@ -3865,25 +3998,25 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     hud.update(snap('SplitWord', 20,
       '<b>abcde\n</b><i> </i><b>fghijk</b>', true, false, 33),
       { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['abcde\n', 'fg...']);
     // Leading space AtEnd satu baris + sempit: sama-sama
     // dibuang, glyph berikutnya tidak ikut hilang.
     hud.update(snap('AtEnd', 10,
       '<i> </i><b>hello world again</b>', true),
       { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['hello...']);
     hud.update(snap('SplitWord', 20,
       '<i> </i><b>abcdef</b>', true, false, 16),
       { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['ab..']);
     // Sempit 2 grapheme rich: titik mengganti baris terakhir,
     // break sintetik tidak menambah keep (ab, bukan abc).
     hud.update(snap('SplitWord', 20, '<b>abcdefgh</b>', true,
       false, 16), { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['ab..']);
     // Sempit 1 grapheme: satu titik, grapheme emoji utuh.
     hud.update(snap('SplitWord', 10, 'hello', false, false, 11),
@@ -3901,12 +4034,12 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'lbl').textContent).toBe('abcde\nfg...');
     hud.update(snap('SplitWord', 20, '<b>abcde\r\nfghijk</b>',
       true, false, 33), { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['abcde\nfg...']);
     // CRLF melintasi markup: tetap satu break, bukan dua.
     hud.update(snap('SplitWord', 20, '<b>abcde\r</b>\nfghijk',
       true, false, 33), { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['abcde\n', 'fg...']);
     // Muat persis 2 baris CRLF: tidak dipotong, tampil LF.
     hud.update(snap('SplitWord', 20, 'abcde\r\nfg', false,
@@ -3915,7 +4048,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'lbl').dataset.textTruncated).toBe('');
     hud.update(snap('SplitWord', 20, '<b>abcde\r\nfg</b>',
       true, false, 33), { width: 800, height: 600 });
-    expect(el(hud, 'lbl').children.map((c) => c.textContent))
+    expect(richSpans(hud, 'lbl').map((c) => c.textContent))
       .toEqual(['abcde\nfg']);
     // CR tunggal juga satu break eksplisit.
     hud.update(snap('SplitWord', 20, 'abcde\rfghijk', false,
@@ -3955,12 +4088,12 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       expect(el(hud, 'lbl').textContent).toBe('abcde\nfg...');
       hud.update(snap('SplitWord', 20, '<b>abcde\r\nfghijk</b>',
         true, false, 33), { width: 800, height: 600 });
-      expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      expect(richSpans(hud, 'lbl').map((c) => c.textContent))
         .toEqual(['abcde\nfg...']);
       // CRLF melintasi markup di fallback: satu break.
       hud.update(snap('SplitWord', 20, '<b>abcde\r</b>\nfghijk',
         true, false, 33), { width: 800, height: 600 });
-      expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      expect(richSpans(hud, 'lbl').map((c) => c.textContent))
         .toEqual(['abcde\n', 'fg...']);
       // Muat persis + CRLF berurutan + CRLF trailing: baris
       // eksplisit tidak dobel di fallback.
@@ -3999,7 +4132,7 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       expect(el(hud, 'lbl').textContent).toBe('ab\nc');
       hud.update(mvgSnap('<b>ab\r</b>\ncd', 4, true),
         { width: 800, height: 600 });
-      expect(el(hud, 'lbl').children.map((c) => c.textContent))
+      expect(richSpans(hud, 'lbl').map((c) => c.textContent))
         .toEqual(['ab\n', 'c']);
       hud.update(mvgSnap('ab\r\ncd', 3, false),
         { width: 800, height: 600 });
@@ -4080,7 +4213,7 @@ describe('slice44 FontFace DomHud', () => {
     expect(el(hud, 'button').style.fontWeight).toBe('800');
     expect(el(hud, 'button').style.fontStyle).toBe('normal');
     expect(el(hud, 'rich').style.fontWeight).toBe('300');
-    const spans = el(hud, 'rich').children;
+    const spans = richSpans(hud, 'rich');
     expect(spans[0]?.style.fontWeight).toBe('');
     expect(spans[1]?.style.fontWeight).toBe('700');
   });
