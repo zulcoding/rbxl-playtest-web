@@ -6122,7 +6122,7 @@ end
 -- padding, cermin awal DomHud.layoutChildren.
 -- ScrollBarInset (slice53, cermin DomHud.scrollInset):
 -- Always selalu pada sumbu scroll aktif, ScrollBar hanya
--- bila kanvas authored melampaui jendela, None melayang.
+-- bila kanvas efektif melampaui jendela, None melayang.
 -- Vertikal di sisi VerticalScrollBarPosition, horizontal
 -- di bawah. Return left, right, bottom.
 function guiLayout.scrollInset(record, parentW, parentH)
@@ -6138,6 +6138,27 @@ function guiLayout.scrollInset(record, parentW, parentH)
 		guiLayout.udim2(record, "CanvasSize", 0, 0, 2, 0)
 	local canvasW = math.max(parentW, xs * parentW + xo)
 	local canvasH = math.max(parentH, ys * parentH + yo)
+	-- Sumbu AutomaticCanvasSize: extent efektif konten
+	-- yang menentukan overflow ScrollBar, bukan CanvasSize
+	-- authored (Dot PR125 R1 P2, cermin DomHud). canvasSize
+	-- mengukur contentSize yang memanggil scrollInset lagi:
+	-- guard membuat inner pengukuran memakai inset authored,
+	-- keputusan akhir dari extent terukur.
+	local autoCanvas =
+		guiLayout.enum(record, "AutomaticCanvasSize", "None")
+	if autoCanvas ~= "None"
+		and not guiLayout.scrollInsetMeasuring then
+		guiLayout.scrollInsetMeasuring = true
+		local effW, effH =
+			guiLayout.canvasSize(record, parentW, parentH)
+		guiLayout.scrollInsetMeasuring = false
+		if autoCanvas == "X" or autoCanvas == "XY" then
+			canvasW = effW
+		end
+		if autoCanvas == "Y" or autoCanvas == "XY" then
+			canvasH = effH
+		end
+	end
 	local function applies(mode, scrollable)
 		return mode == "Always"
 			or (mode == "ScrollBar" and scrollable)

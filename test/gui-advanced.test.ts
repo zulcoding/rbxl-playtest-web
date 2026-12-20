@@ -693,9 +693,11 @@ describe('slice17 DomHud advanced', () => {
     const a = hud.elementFor('a') as unknown as FakeElement;
     const b = hud.elementFor('b') as unknown as FakeElement;
     const hidden = hud.elementFor('hidden') as unknown as FakeElement;
-    // Center di konten 180: x=10+(180-100)/2=50; Hidden reflow.
-    expect([a.style.left, a.style.top]).toEqual(['50px', '10px']);
-    expect([b.style.left, b.style.top]).toEqual(['50px', '55px']);
+    // Extent efektif auto 105 > jendela 100: inset Left
+    // ScrollBar 10 berlaku (Dot PR125 R1); konten 170,
+    // Center x=20+(170-100)/2=55; Hidden reflow.
+    expect([a.style.left, a.style.top]).toEqual(['55px', '10px']);
+    expect([b.style.left, b.style.top]).toEqual(['55px', '55px']);
     expect(hidden.style.display).toBe('none');
     const cell5 = hud.elementFor('cell5') as unknown as FakeElement;
     expect([cell5.style.left, cell5.style.top]).toEqual(['0px', '100px']);
@@ -2075,5 +2077,44 @@ describe('slice53 ScrollBarInset Luau mirror', () => {
       'inset', 190, 190, 0, 190, 190, 200, 200, 190, 190, 10,
     ]);
     expect(records[1]).toEqual(['moved', 10, 190]);
+  });
+
+  it('inset ScrollBar AutomaticCanvasSize dari extent '
+    + 'efektif, bukan CanvasSize authored (Dot PR125 R1)',
+  async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local function auto(name, canvasY, kidH)
+        local sf = Instance.new("ScrollingFrame")
+        sf.Name = name
+        sf.Size = UDim2.new(0, 200, 0, 100)
+        sf.CanvasSize = UDim2.new(0, 0, 0, canvasY)
+        sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
+        sf.ScrollBarThickness = 10
+        sf.VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar
+        sf.Parent = gui
+        local kid = Instance.new("Frame")
+        kid.Size = UDim2.new(1, 0, 0, kidH)
+        kid.Parent = sf
+        return sf, kid
+      end
+      local over, overKid = auto("Over", 0, 240)
+      local fit, fitKid = auto("Fit", 0, 50)
+      local big, bigKid = auto("Big", 500, 50)
+      record("auto",
+        over.AbsoluteWindowSize.X, overKid.AbsoluteSize.X,
+        over.AbsoluteCanvasSize.Y,
+        fit.AbsoluteWindowSize.X, fitKid.AbsoluteSize.X,
+        big.AbsoluteWindowSize.X, bigKid.AbsoluteSize.X)
+    `, 'slice53-auto');
+    // Anak 240 meluap walau CanvasSize kosong: window 190.
+    // Anak muat: 200 penuh, CanvasSize authored 500 diabaikan
+    // pada sumbu auto.
+    expect(records[0]).toEqual([
+      'auto', 190, 190, 240, 200, 200, 200, 200,
+    ]);
   });
 });

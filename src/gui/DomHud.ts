@@ -1998,6 +1998,11 @@ export class DomHud {
     /** ScrollingFrame page-controlled: target scroll
      *  halaman efektif; scroll pengguna snap balik. */
     pageScroll: [number, number] | null;
+    /** VerticalScrollBarPosition Left (Dot PR125 R1 P2):
+     *  direction rtl membuat scrollLeft DOM negatif dari
+     *  asal kanan; konten digeser -scrollShiftX supaya
+     *  CanvasPosition authored X = scrollLeft + shift. */
+    scrollShiftX: number;
     preservedSelection: [number | null, number | null, string | null];
   }>();
   private readonly viewportCanvases = new Map<string, HTMLElement>();
@@ -2021,6 +2026,9 @@ export class DomHud {
    *  selesai, bukan rekursi di tengah reconcile. */
   private updating = false;
   private sliceRerenderQueued = false;
+  /** Guard ukur extent efektif scrollInset: contentSize
+   *  memanggil scrollInset lagi untuk inner-nya. */
+  private scrollInsetMeasuring = false;
 
   /** Aset slice selesai dimuat/gagal: HUD statis tanpa dirty
    *  GUI lain harus tetap beralih dari pending-size, jadi
@@ -2121,7 +2129,7 @@ export class DomHud {
         viewportKey: '', lastReportedText: '', textBacking: '',
         appliedCanvasAuthoredSeq: null,
         appliedTextAuthoredSeq: null,
-        pendingCanvas: null, pageScroll: null,
+        pendingCanvas: null, pageScroll: null, scrollShiftX: 0,
         preservedSelection: [null, null, null],
       };
       this.guiState.set(id, state);
@@ -3174,7 +3182,9 @@ export class DomHud {
       }
       if (node.className === 'ScrollingFrame') {
         el.addEventListener('scroll', () => {
-          const x = el.scrollLeft ?? 0;
+          // Konversi asal-kanan rtl Left -> CanvasPosition
+          // authored (Dot PR125 R1 P2); shift 0 selain Left.
+          const x = (el.scrollLeft ?? 0) + state.scrollShiftX;
           const y = el.scrollTop ?? 0;
           // Page-controlled (Dot PR108 R1 P2): viewport
           // dikunci halaman efektif, scroll pengguna
@@ -3184,10 +3194,11 @@ export class DomHud {
                Math.abs(state.pageScroll[1] - y) >= 0.5)) {
             state.expectedEcho = [...state.pageScroll];
             if (typeof el.scrollTo === 'function') {
-              el.scrollTo(state.pageScroll[0],
-                state.pageScroll[1]);
+              el.scrollTo(state.pageScroll[0]
+                - state.scrollShiftX, state.pageScroll[1]);
             } else {
-              el.scrollLeft = state.pageScroll[0];
+              el.scrollLeft = state.pageScroll[0]
+                - state.scrollShiftX;
               el.scrollTop = state.pageScroll[1];
             }
             return;
@@ -4152,9 +4163,47 @@ export class DomHud {
         spacer.dataset.scrollSpacer = '1';
         parentEl.appendChild(spacer);
       }
+      // Left + rtl (Dot PR125 R1 P2): overflow kanan tidak
+      // scrollable di rtl, jadi konten+spacer digeser
+      // -shift; scrollLeft DOM = authored X - shift
+      // (negatif dari asal kanan, terbukti Chromium).
+      // Anak sudah di-style ulang loop di atas tiap layout,
+      // geseran diterapkan sesudahnya; restyle membaca
+      // left terakhir sehingga geseran bertahan.
+      const leftScroll = enumName(
+        parent.props.VerticalScrollBarPosition, 'Right')
+        === 'Left';
+      const scrollShiftX = leftScroll
+        ? Math.max(0, extentW - parentWidth) : 0;
+      const shiftState = this.stateFor(parent.id);
+      const shiftDelta = scrollShiftX
+        - shiftState.scrollShiftX;
+      shiftState.scrollShiftX = scrollShiftX;
+      if (shiftDelta !== 0) {
+        // Extent/sisi berubah: pertahankan CanvasPosition
+        // authored yang sedang tampil, bukan scrollLeft
+        // mentah (asal rtl bergeser sebesar delta).
+        const authoredX = (parentEl.scrollLeft ?? 0)
+          + scrollShiftX - shiftDelta;
+        shiftState.expectedEcho = [
+          authoredX, parentEl.scrollTop ?? 0];
+        parentEl.scrollLeft = authoredX - scrollShiftX;
+      }
+      parentEl.dataset.scrollShiftX = String(scrollShiftX);
+      if (scrollShiftX > 0) {
+        for (const child of objects) {
+          const childEl = this.elements.get(child.id)?.el;
+          if (childEl) {
+            const left = Number.parseFloat(
+              childEl.style.left) || 0;
+            childEl.style.left = `${left - scrollShiftX}px`;
+          }
+        }
+      }
       if (spacer) {
         Object.assign(spacer.style, {
-          position: 'absolute', left: '0', top: '0',
+          position: 'absolute',
+          left: `${-scrollShiftX}px`, top: '0',
           width: `${extentW}px`, height: `${extentH}px`,
           pointerEvents: 'none', visibility: 'hidden',
         });
@@ -4204,7 +4253,8 @@ export class DomHud {
         ? scrollSeq < state.reportedScrollCount
         : state.reportedCanvas.some(([x, y]) =>
             Math.abs(x - pos[0]) < 0.5 && Math.abs(y - pos[1]) < 0.5) &&
-          (Math.abs((parentEl.scrollLeft ?? 0) - pos[0]) >= 0.5 ||
+          (Math.abs((parentEl.scrollLeft ?? 0)
+              + state.scrollShiftX - pos[0]) >= 0.5 ||
             Math.abs((parentEl.scrollTop ?? 0) - pos[1]) >= 0.5);
       let scrollHidden = false;
       let scrollCursor: HTMLElement | null = parentEl;
@@ -4246,13 +4296,15 @@ export class DomHud {
           state.appliedCanvasAuthoredSeq = authoredSeq;
         }
         if (typeof parentEl.scrollTo === 'function') {
-          parentEl.scrollTo(pos[0], pos[1]);
+          parentEl.scrollTo(pos[0] - state.scrollShiftX,
+            pos[1]);
         } else {
-          parentEl.scrollLeft = pos[0];
+          parentEl.scrollLeft = pos[0] - state.scrollShiftX;
           parentEl.scrollTop = pos[1];
         }
         const actual: [number, number] = [
-          parentEl.scrollLeft ?? 0, parentEl.scrollTop ?? 0,
+          (parentEl.scrollLeft ?? 0) + state.scrollShiftX,
+          parentEl.scrollTop ?? 0,
         ];
         // Echo yang ditekan adalah posisi aktual sesudah
         // clamp browser, bukan target authored.
@@ -4286,7 +4338,7 @@ export class DomHud {
   /** ScrollBarInset (slice53, cermin Luau guiLayout.scrollInset):
    *  ruang yang dimakan scrollbar dari jendela konten.
    *  Always = selalu (sumbu scroll aktif), ScrollBar = hanya
-   *  bila kanvas authored melampaui jendela sumbu itu, None =
+   *  bila kanvas efektif melampaui jendela sumbu itu, None =
    *  scrollbar melayang. Vertikal di sisi VerticalScrollBar-
    *  Position, horizontal di bawah. */
   private scrollInset(
@@ -4301,10 +4353,32 @@ export class DomHud {
     if (thick <= 0) return none;
     const dir = enumName(node.props.ScrollingDirection, 'XY');
     const canvas = udim2(node.props.CanvasSize, [0, 0, 2, 0]);
-    const canvasW = Math.max(
+    let canvasW = Math.max(
       parentWidth, canvas[0] * parentWidth + canvas[1]);
-    const canvasH = Math.max(
+    let canvasH = Math.max(
       parentHeight, canvas[2] * parentHeight + canvas[3]);
+    // Sumbu AutomaticCanvasSize: extent efektif konten
+    // yang menentukan overflow ScrollBar, bukan CanvasSize
+    // authored (Dot PR125 R1 P2, cermin Luau). Ukur via
+    // contentSize dengan guard: inner pengukuran memakai
+    // inset authored, keputusan akhir dari extent terukur.
+    const autoCanvas = enumName(
+      node.props.AutomaticCanvasSize, 'None');
+    if (autoCanvas !== 'None' && !this.scrollInsetMeasuring) {
+      this.scrollInsetMeasuring = true;
+      try {
+        const content = this.contentSize(
+          node, parentWidth, parentHeight);
+        if (autoCanvas === 'X' || autoCanvas === 'XY') {
+          canvasW = Math.max(parentWidth, content.width);
+        }
+        if (autoCanvas === 'Y' || autoCanvas === 'XY') {
+          canvasH = Math.max(parentHeight, content.height);
+        }
+      } finally {
+        this.scrollInsetMeasuring = false;
+      }
+    }
     const applies = (
       mode: string, scrollable: boolean,
     ): boolean => mode === 'Always' ||
