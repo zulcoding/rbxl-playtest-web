@@ -5126,28 +5126,32 @@ function guiLayout.contentSize(record, parentW, parentH)
 end
 -- Cermin DomHud.applySizeModifiers (ukuran saja).
 function guiLayout.applyModifiers(record, width, height, parentW, parentH)
+	local sizeConstraint =
+		guiLayout.childOfClass(record, "UISizeConstraint")
+	local function clampSize(w, h)
+		if sizeConstraint == nil then return w, h end
+		local maxX, maxY = guiLayout.vec2(sizeConstraint, "MaxSize")
+		local minX, minY = guiLayout.vec2(sizeConstraint, "MinSize")
+		if maxX > 0 then w = math.min(w, maxX) end
+		if maxY > 0 then h = math.min(h, maxY) end
+		return math.max(w, minX), math.max(h, minY)
+	end
 	local auto = guiLayout.enum(record, "AutomaticSize", "None")
 	if auto ~= "None" then
-		-- Basis measure = ukuran authored record sendiri,
-		-- sama seperti limit penempatan parentContent
-		-- (Dot PR104 R3 P2). Basis grandparent membuat
-		-- partisi wraps+shrink beda dari placement:
-		-- tinggi AutomaticSize satu garis padahal B
-		-- wrap ke garis kedua.
-		local cw, ch = guiLayout.contentSize(record, width, height)
+		-- Basis measure = ukuran authored record sendiri
+		-- sesudah clamp UISizeConstraint, sama seperti
+		-- limit penempatan parentContent (Dot PR104 R3
+		-- + R4 P2). Basis grandparent atau authored
+		-- pra-clamp membuat partisi wraps+shrink beda
+		-- dari placement: tinggi AutomaticSize satu
+		-- garis padahal B wrap ke garis kedua di limit
+		-- ter-clamp.
+		local basisW, basisH = clampSize(width, height)
+		local cw, ch = guiLayout.contentSize(record, basisW, basisH)
 		if auto == "X" or auto == "XY" then width = cw end
 		if auto == "Y" or auto == "XY" then height = ch end
 	end
-	local sizeConstraint =
-		guiLayout.childOfClass(record, "UISizeConstraint")
-	if sizeConstraint ~= nil then
-		local maxX, maxY = guiLayout.vec2(sizeConstraint, "MaxSize")
-		local minX, minY = guiLayout.vec2(sizeConstraint, "MinSize")
-		if maxX > 0 then width = math.min(width, maxX) end
-		if maxY > 0 then height = math.min(height, maxY) end
-		width = math.max(width, minX)
-		height = math.max(height, minY)
-	end
+	width, height = clampSize(width, height)
 	local aspect =
 		guiLayout.childOfClass(record, "UIAspectRatioConstraint")
 	if aspect ~= nil then

@@ -2372,27 +2372,31 @@ export class DomHud {
     parentHeight: number,
   ): { left: number; top: number; width: number; height: number } {
     let { width, height } = box;
-    const auto = enumName(node.props.AutomaticSize, 'None');
-    if (auto !== 'None') {
-      // Basis measure = ukuran authored node sendiri,
-      // sama seperti limit penempatan (Dot PR104 R3 P2,
-      // cermin Luau): basis grandparent membuat partisi
-      // wraps+shrink beda dari placement.
-      const content = this.contentSize(node, box.width, box.height);
-      if (auto === 'X' || auto === 'XY') width = content.width;
-      if (auto === 'Y' || auto === 'XY') height = content.height;
-    }
     const sizeConstraint = node.children.find(
       (c) => c.className === 'UISizeConstraint',
     );
-    if (sizeConstraint) {
+    const clampSize = (w: number, h: number): [number, number] => {
+      if (!sizeConstraint) return [w, h];
       const max = vec2(sizeConstraint.props.MaxSize);
       const min = vec2(sizeConstraint.props.MinSize);
-      if (max[0] > 0) width = Math.min(width, max[0]);
-      if (max[1] > 0) height = Math.min(height, max[1]);
-      width = Math.max(width, min[0]);
-      height = Math.max(height, min[1]);
+      if (max[0] > 0) w = Math.min(w, max[0]);
+      if (max[1] > 0) h = Math.min(h, max[1]);
+      return [Math.max(w, min[0]), Math.max(h, min[1])];
+    };
+    const auto = enumName(node.props.AutomaticSize, 'None');
+    if (auto !== 'None') {
+      // Basis measure = ukuran authored node sendiri
+      // sesudah clamp UISizeConstraint, sama seperti
+      // limit penempatan (Dot PR104 R3 + R4 P2, cermin
+      // Luau): basis grandparent atau authored
+      // pra-clamp membuat partisi wraps+shrink beda
+      // dari placement.
+      const [basisW, basisH] = clampSize(box.width, box.height);
+      const content = this.contentSize(node, basisW, basisH);
+      if (auto === 'X' || auto === 'XY') width = content.width;
+      if (auto === 'Y' || auto === 'XY') height = content.height;
     }
+    [width, height] = clampSize(width, height);
     const aspect = node.children.find(
       (c) => c.className === 'UIAspectRatioConstraint',
     );

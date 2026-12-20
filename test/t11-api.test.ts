@@ -1032,6 +1032,24 @@ describe('T11 stub kosmetik + class baru', () => {
       record("wrapsshrink", wa.AbsoluteSize.X,
         frame7.AbsoluteSize.Y, wb.AbsolutePosition.X,
         wb.AbsolutePosition.Y)
+      -- Clamped main axis (Dot PR104 R4 P2): parent
+      -- authored 200 tapi UISizeConstraint MaxSize.X
+      -- 150. Placement limit = 150 (ter-clamp), jadi
+      -- A 120 + B 50 wrap: B garis kedua (0,20).
+      -- Measure AutomaticSize harus memakai basis
+      -- ter-clamp yang sama, bukan authored 200 (satu
+      -- garis, tinggi 20, B di luar parent).
+      local frame8, list8 = listFrame(200, 20,
+        Enum.FillDirection.Horizontal)
+      frame8.AutomaticSize = Enum.AutomaticSize.Y
+      list8.Wraps = true
+      local clamp8 = Instance.new("UISizeConstraint", frame8)
+      clamp8.MaxSize = Vector2.new(150, 1000)
+      local ca = item(frame8, 1, 120, 20, Enum.UIFlexMode.Shrink)
+      local cb = item(frame8, 2, 50, 20, nil)
+      record("wrapsclamp", frame8.AbsoluteSize.X,
+        frame8.AbsoluteSize.Y, ca.AbsoluteSize.X,
+        cb.AbsolutePosition.X, cb.AbsolutePosition.Y)
       `,
       'uiflexitem',
     );
@@ -1048,6 +1066,7 @@ describe('T11 stub kosmetik + class baru', () => {
       ['detach', 1, 50, 150],
       ['destroy', 1, 50, 50],
       ['wrapsshrink', 200, 40, 0, 20],
+      ['wrapsclamp', 150, 40, 120, 0, 20],
     ]);
     const snapshot = await ctx.guiSnapshot();
     const flexNodes: unknown[] = [];

@@ -1339,6 +1339,49 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'wframe').style.height).toBe('40px');
     expect(el(hud, 'wb').style.left).toBe('0px');
     expect(el(hud, 'wb').style.top).toBe('20px');
+    // Clamped main axis (Dot PR104 R4 P2, cermin
+    // Luau): parent authored 200, UISizeConstraint
+    // MaxSize.X 150 -> placement limit 150, A 120 +
+    // B 50 wrap garis kedua. Measure AutomaticSize
+    // basis ter-clamp sama: tinggi 40, B (0,20).
+    const clampSnap: GuiSnapshot = {
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('cframe', 'Frame', 'CFrame', {
+          Size: udim2(0, 200, 0, 20), Visible: true,
+          AutomaticSize: enumV('Y'),
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('clist', 'UIListLayout', 'List', {
+            FillDirection: enumV('Horizontal'),
+            SortOrder: enumV('LayoutOrder'), Wraps: true,
+            Padding: { __t: 'UDim', v: [0, 0] },
+          }),
+          node('cclamp', 'UISizeConstraint', 'Clamp', {
+            MaxSize: vec2(150, 1000), MinSize: vec2(0, 0),
+          }),
+          node('ca', 'Frame', 'CA', {
+            LayoutOrder: 1, Size: udim2(0, 120, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }, [node('flex-ca', 'UIFlexItem', 'Flex', {
+            FlexMode: enumV('Shrink'), GrowRatio: 0,
+            ShrinkRatio: 1,
+          })]),
+          node('cb', 'Frame', 'CB', {
+            LayoutOrder: 2, Size: udim2(0, 50, 0, 20),
+            Visible: true, BackgroundTransparency: 0,
+            BorderSizePixel: 0,
+          }),
+        ]),
+      ])],
+      world: [],
+    };
+    hud.update(clampSnap, { width: 800, height: 600 });
+    expect(el(hud, 'cframe').style.width).toBe('150px');
+    expect(el(hud, 'cframe').style.height).toBe('40px');
+    expect(el(hud, 'ca').style.width).toBe('120px');
+    expect(el(hud, 'cb').style.left).toBe('0px');
+    expect(el(hud, 'cb').style.top).toBe('20px');
   });
 
   it('CanvasGroup GroupColor3 tint feColorMatrix + putih/prune bersih (slice25)', () => {
