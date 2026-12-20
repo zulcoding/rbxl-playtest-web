@@ -25,7 +25,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   diperbesar — titik anchor dan posisi anak tidak lagi
   bergeser pada Outline/Middle dengan anchor bukan
   tengah dan skala bukan 1; rotasi saja tetap berporos
-  pusat GuiObject. Pin save-back
+  pusat GuiObject, dan kombinasi rotasi+UIScale memakai
+  pivot independen (pusat tidak bergerak oleh rotasi).
+  Pin save-back
   BorderMode kini parse file objek dan assert nilai
   Inset + default Outline terpisah.
 - P2 Dot PR120 R3: fallback grapheme tanpa

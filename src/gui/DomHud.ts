@@ -4113,12 +4113,36 @@ export class DomHud {
       el.dataset.strokeZIndex = String(num(stroke.props.ZIndex, 1));
     }
     const rotation = num(props.Rotation, 0);
+    const anchorPx: [number, number] = [
+      borderOutset + vec2(props.AnchorPoint)[0] * box.width,
+      borderOutset + vec2(props.AnchorPoint)[1] * box.height,
+    ];
+    const centerPx: [number, number] = [
+      borderOutset + box.width / 2,
+      borderOutset + box.height / 2,
+    ];
     const transforms: string[] = [];
-    if (rotation !== 0) transforms.push(`rotate(${rotation}deg)`);
-    // UIScale: transform skala subtree visual; layout authored,
-    // AbsoluteSize/Position Luau dikali skala kumulatif
-    // (slice36) supaya sama dengan kotak visual ini.
-    if (scale !== 1) transforms.push(`scale(${scale})`);
+    if (rotation !== 0 && scale !== 1) {
+      // Pivot independen (Dot PR121 R3): skala berporos
+      // AnchorPoint, rotasi berporos pusat hasil skala,
+      // jadi pusat tidak bergerak saat rotasi ditambah.
+      // Dengan origin di anchor: T(d) R T(-d) S, d =
+      // scale * (pusat - anchor).
+      const dx = scale * (centerPx[0] - anchorPx[0]);
+      const dy = scale * (centerPx[1] - anchorPx[1]);
+      transforms.push(
+        `translate(${dx}px, ${dy}px)`,
+        `rotate(${rotation}deg)`,
+        `translate(${-dx}px, ${-dy}px)`,
+        `scale(${scale})`,
+      );
+    } else {
+      if (rotation !== 0) transforms.push(`rotate(${rotation}deg)`);
+      // UIScale: transform skala subtree visual; layout
+      // authored, AbsoluteSize/Position Luau dikali skala
+      // kumulatif (slice36) supaya sama dengan kotak ini.
+      if (scale !== 1) transforms.push(`scale(${scale})`);
+    }
     Object.assign(el.style, {
       position: 'absolute',
       left: `${box.left - borderOutset}px`,
@@ -4168,20 +4192,14 @@ export class DomHud {
         ? (num(props.ScrollBarThickness, 12) <= 0 ? 'none' : 'thin')
         : '',
       transform: transforms.join(' '),
-      // Pivot terpisah per mode (Dot PR121 R1/R2): UIScale
-      // berporos AnchorPoint terhadap kotak authored
-      // (ADR-0054); rotasi saja berporos pusat GuiObject
-      // (kontrak Rotation resmi), bukan AnchorPoint.
-      // BorderMode memperbesar kotak visual sebesar outset,
-      // jadi origin CSS dalam px = outset + titik pivot
-      // authored. Kombinasi rotasi+UIScale memakai pivot
-      // anchor skala (satu transform-origin CSS).
+      // Origin px = outset BorderMode + titik pivot
+      // authored: anchor untuk UIScale (termasuk kombinasi,
+      // rotasinya dikomposisi di transform), pusat untuk
+      // rotasi saja (kontrak Rotation resmi).
       transformOrigin: scale !== 1
-        ? `${borderOutset + vec2(props.AnchorPoint)[0] * box.width}px ` +
-          `${borderOutset + vec2(props.AnchorPoint)[1] * box.height}px`
+        ? `${anchorPx[0]}px ${anchorPx[1]}px`
         : rotation !== 0
-          ? `${borderOutset + box.width / 2}px ` +
-            `${borderOutset + box.height / 2}px`
+          ? `${centerPx[0]}px ${centerPx[1]}px`
           : '',      // UIGradient menimpa BackgroundColor3; tanpa gradient,
       // backgroundImage dikosongkan supaya tidak basi. Offset
       // gradient menggeser posisi latar (aproksimasi CSS).

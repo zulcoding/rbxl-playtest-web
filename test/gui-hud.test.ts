@@ -4651,9 +4651,32 @@ describe('slice49 BorderMode DomHud', () => {
     // bukan AnchorPoint: outset 4 + (50,20) (Dot R2 P2).
     expect(el(hud, 'rotated').style.transformOrigin)
       .toBe('54px 24px');
-    // Kombinasi rotasi+UIScale: pivot anchor skala,
-    // Middle outset 2 anchor (0,1): 2+0, 2+40.
-    expect(el(hud, 'both').style.transformOrigin).toBe('2px 42px');
+    // Kombinasi rotasi+UIScale: pivot independen (Dot R3).
+    // Middle outset 2 anchor (0,1) A=(2,42), pusat C=(52,22),
+    // skala 2: d = 2*(C-A) = (100,-40); origin tetap anchor.
+    const both = el(hud, 'both');
+    expect(both.style.transformOrigin).toBe('2px 42px');
+    expect(both.style.transform).toBe(
+      'translate(100px, -40px) rotate(30deg) '
+      + 'translate(-100px, 40px) scale(2)');
+    // Pusat global tidak bergerak oleh rotasi: terapkan
+    // transform+origin ter-parse ke pusat lokal (52,22),
+    // hasilnya sama dengan pusat skala-saja (400,60):
+    // anchor global (300,100), pusat authored (350,80)
+    // diskala 2 dari anchor -> (400,60).
+    const nums = (both.style.transform!.match(/-?[\d.]+/g) ?? [])
+      .map(Number);
+    const [tx, ty, deg, ux, uy, s] = nums as
+      [number, number, number, number, number, number];
+    const rad = deg * Math.PI / 180;
+    const px = s * (52 - 2) + ux;
+    const py = s * (22 - 42) + uy;
+    const gx = Number.parseFloat(both.style.left!) + 2 + tx
+      + px * Math.cos(rad) - py * Math.sin(rad);
+    const gy = Number.parseFloat(both.style.top!) + 42 + ty
+      + px * Math.sin(rad) + py * Math.cos(rad);
+    expect(gx).toBeCloseTo(400, 9);
+    expect(gy).toBeCloseTo(60, 9);
     // Anak tetap relatif authored.
     expect(el(hud, 'outline-kid').style.left).toBe('5px');
     expect(el(hud, 'middle-kid').style.left).toBe('3px');
