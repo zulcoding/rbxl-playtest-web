@@ -3798,6 +3798,37 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     const literal = parseRichText('<comment>bc</comment>');
     expect(literal.map((sp) => sp.text).join(''))
       .toBe('<comment>bc</comment>');
+    // Slice47: tag resmi <uppercase>/<uc>, <smallcaps>
+    // (alias <sc>), <mark color transparency> highlight.
+    expect(parseRichText(
+      '<uppercase>ab</uppercase><uc>cd</uc>e',
+    )).toEqual([
+      { text: 'ab', uppercase: true },
+      { text: 'cd', uppercase: true },
+      { text: 'e' },
+    ]);
+    expect(parseRichText('<smallcaps>ab</smallcaps>'))
+      .toEqual([{ text: 'ab', smallCaps: true }]);
+    expect(parseRichText(
+      'a<mark color="#009966" transparency="0.25">bc</mark>d',
+    )).toEqual([
+      { text: 'a' },
+      { text: 'bc', markColor: '#009966', markTransparency: 0.25 },
+      { text: 'd' },
+    ]);
+    // Mark bersarang parsial menimpa per-field; warna
+    // invalid tidak menimpa warisan; near-prefix literal.
+    expect(parseRichText(
+      '<mark color="rgb(1,2,3)"><mark transparency="2">x</mark>'
+      + '<mark color="bogus">y</mark></mark>',
+    )).toEqual([
+      { text: 'x', markColor: 'rgb(1,2,3)', markTransparency: 1 },
+      { text: 'y', markColor: 'rgb(1,2,3)' },
+    ]);
+    expect(parseRichText('<mark-x>bc</mark-x>')
+      .map((sp) => sp.text).join('')).toBe('<mark-x>bc</mark-x>');
+    expect(parseRichText('<uc-x>bc</uc-x>')
+      .map((sp) => sp.text).join('')).toBe('<uc-x>bc</uc-x>');
     // Render: stroke tr saja -> webkitTextStroke default
     // hitam/1px + paintOrder (satu kondisi); komentar hilang.
     const container = installFakeDom();
@@ -3808,7 +3839,8 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
           Size: udim2(0, 200, 0, 40), Visible: true,
           BackgroundTransparency: 1, BorderSizePixel: 0,
           Text: 'a<stroke tr="0.25">bc</stroke>'
-            + '<!-- hidden <b>x</b> -->d',
+            + '<!-- hidden <b>x</b> -->'
+            + '<uc><mark color="#009966" transparency="0.5">d</mark></uc>',
           RichText: true, TextSize: 16,
         }),
       ])],
@@ -3822,6 +3854,12 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(kids[1]!.style.paintOrder).toBe('stroke fill');
     expect(kids[0]!.style.paintOrder).toBe('');
     expect(kids[2]!.style.webkitTextStroke).toBe('');
+    // Slice47 render: uc -> textTransform, mark -> latar rgba.
+    expect(kids[2]!.style.textTransform).toBe('uppercase');
+    expect(kids[2]!.style.backgroundColor)
+      .toBe('rgba(0,153,102,0.5)');
+    expect(kids[0]!.style.textTransform).toBe('');
+    expect(kids[0]!.style.backgroundColor).toBe('');
   });
 
   it('RichText closing tag cocok nama (slice33)', () => {
