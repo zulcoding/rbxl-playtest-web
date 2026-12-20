@@ -1170,6 +1170,52 @@ describe('T11 stub kosmetik + class baru', () => {
       record("fillalign", f1.AbsoluteSize.X, f2.AbsoluteSize.X,
         f1.AbsoluteSize.Y, f2.AbsolutePosition.X,
         list15.AbsoluteContentSize.X)
+      -- UITableLayout (slice40): sibling baris, anak sel;
+      -- colW maks sekolom (70/80), rowH maks sebaris
+      -- (30/25), Padding 10/5 -> total 160x60.
+      record("tablemajor", Enum.TableMajorAxis.RowMajor.Value,
+        Enum.TableMajorAxis.ColumnMajor.Value)
+      local tframe = listFrame(300, 100,
+        Enum.FillDirection.Vertical)
+      local tlayout = Instance.new("UITableLayout", tframe)
+      tlayout.SortOrder = Enum.SortOrder.LayoutOrder
+      tlayout.Padding = UDim2.new(0, 10, 0, 5)
+      local trow1 = item(tframe, 1, 10, 10, nil)
+      local tc11 = item(trow1, 1, 50, 20, nil)
+      local tc12 = item(trow1, 2, 80, 30, nil)
+      local trow2 = item(tframe, 2, 10, 10, nil)
+      local tc21 = item(trow2, 1, 70, 10, nil)
+      local tc22 = item(trow2, 2, 40, 25, nil)
+      local tNotify = 0
+      tc12:GetPropertyChangedSignal("AbsolutePosition")
+        :Connect(function() tNotify += 1 end)
+      record("table", tc11.AbsoluteSize.X, tc11.AbsoluteSize.Y,
+        tc12.AbsolutePosition.X, trow2.AbsolutePosition.Y,
+        tc21.AbsoluteSize.Y, tlayout.AbsoluteContentSize.X,
+        tlayout.AbsoluteContentSize.Y)
+      -- FillEmptySpaceColumns: kolom diskala proporsional
+      -- mengisi 290 (300 - gap 10): 70->135, 80->154.
+      tlayout.FillEmptySpaceColumns = true
+      record("tablefill", math.floor(tc11.AbsoluteSize.X),
+        math.floor(tc12.AbsoluteSize.X), tNotify)
+      -- ColumnMajor: sibling kolom, sel vertikal;
+      -- colW 60/30 (sel 60 terlebar), rowH 40/20,
+      -- total 90x60.
+      local cframe = listFrame(300, 100,
+        Enum.FillDirection.Vertical)
+      local clayout = Instance.new("UITableLayout", cframe)
+      clayout.SortOrder = Enum.SortOrder.LayoutOrder
+      clayout.MajorAxis = Enum.TableMajorAxis.ColumnMajor
+      local ccol1 = item(cframe, 1, 10, 10, nil)
+      local cc11 = item(ccol1, 1, 50, 20, nil)
+      local cc12 = item(ccol1, 2, 60, 10, nil)
+      local ccol2 = item(cframe, 2, 10, 10, nil)
+      local cc21 = item(ccol2, 1, 30, 40, nil)
+      local cc22 = item(ccol2, 2, 20, 20, nil)
+      record("tablecol", ccol2.AbsolutePosition.X,
+        cc12.AbsolutePosition.Y, cc12.AbsoluteSize.X,
+        cc12.AbsoluteSize.Y, clayout.AbsoluteContentSize.X,
+        clayout.AbsoluteContentSize.Y)
       `,
       'uiflexitem',
     );
@@ -1197,6 +1243,10 @@ describe('T11 stub kosmetik + class baru', () => {
       ['spacearound', 25, 125, 225, 1],
       ['spaceevenly', 37.5, 125, 212.5],
       ['fillalign', 125, 175, 100, 125, 300],
+      ['tablemajor', 0, 1],
+      ['table', 70, 30, 80, 35, 25, 160, 60],
+      ['tablefill', 135, 154, 1],
+      ['tablecol', 60, 40, 60, 20, 90, 60],
     ]);
     // Bound traversal (P3 + Dot PR106 R1): counter
     // privat harness via dispatch, reset per run.
@@ -1253,6 +1303,9 @@ describe('T11 stub kosmetik + class baru', () => {
       const stats = await ctx.flexStats();
       expect(stats.measure).toBeGreaterThan(0);
       expect(stats.measure).toBeLessThanOrEqual(2 * 24 * 24 + 128);
+      // P3 Dot PR106 R2: remeasure positif juga dipin
+      // (bukan hanya ceiling) di kedua fixture.
+      expect(stats.remeasure).toBeGreaterThan(0);
       expect(stats.remeasure).toBeLessThanOrEqual(2 * 24 * 24 + 128);
     }
     expect(records.slice(-2)).toEqual([

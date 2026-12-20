@@ -1645,6 +1645,9 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'dframe').style.height).toBe('20px');
     // Bound linear: contentSize + placement, beberapa
     // kunjungan per level; eksponensial lama ribuan.
+    // P3 Dot PR106 R2: positif + ceiling, kedua fixture.
+    expect(flexStats.measureVisits).toBeGreaterThan(0);
+    expect(flexStats.remeasureVisits).toBeGreaterThan(0);
     expect(flexStats.measureVisits).toBeLessThanOrEqual(8 * 12 + 16);
     expect(flexStats.remeasureVisits).toBeLessThanOrEqual(8 * 12 + 16);
     // Implicit Fill (Dot PR106 R1 P2): tanpa UIFlexItem,
@@ -1698,6 +1701,9 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'f12').style.width).toBe('290px');
     expect(el(hud, 'f12').style.height).toBe('20px');
     expect(el(hud, 'fframe').style.height).toBe('20px');
+    // P3 Dot PR106 R2: positif + ceiling, kedua fixture.
+    expect(flexStats.measureVisits).toBeGreaterThan(0);
+    expect(flexStats.remeasureVisits).toBeGreaterThan(0);
     expect(flexStats.measureVisits).toBeLessThanOrEqual(8 * 12 + 16);
     expect(flexStats.remeasureVisits).toBeLessThanOrEqual(8 * 12 + 16);
     // UIFlexAlignment (slice39, cermin Luau):
@@ -1748,6 +1754,54 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(el(hud, 'a2').style.width).toBe('175px');
     expect(el(hud, 'a1').style.height).toBe('100px');
     expect(el(hud, 'a2').style.left).toBe('125px');
+    // UITableLayout (slice40, cermin Luau): colW 70/80,
+    // rowH 30/25, Padding 10/5; FillEmptySpaceColumns
+    // skala kolom ke 290 -> 135.33/154.67.
+    const cell = (id: string, order: number, w: number, h: number) =>
+      node(id, 'Frame', id, {
+        LayoutOrder: order, Size: udim2(0, w, 0, h),
+        Visible: true, BackgroundTransparency: 0,
+        BorderSizePixel: 0,
+      });
+    const tableSnap = (fillCols: boolean): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('tframe', 'Frame', 'TFrame', {
+          Size: udim2(0, 300, 0, 100), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+        }, [
+          node('tlayout', 'UITableLayout', 'Table', {
+            FillDirection: enumV('Vertical'),
+            SortOrder: enumV('LayoutOrder'),
+            MajorAxis: enumV('RowMajor'),
+            FillEmptySpaceColumns: fillCols,
+            FillEmptySpaceRows: false,
+            Padding: udim2(0, 10, 0, 5),
+          }),
+          node('trow1', 'Frame', 'Row1', {
+            LayoutOrder: 1, Size: udim2(0, 10, 0, 10),
+            Visible: true, BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, [cell('tc11', 1, 50, 20), cell('tc12', 2, 80, 30)]),
+          node('trow2', 'Frame', 'Row2', {
+            LayoutOrder: 2, Size: udim2(0, 10, 0, 10),
+            Visible: true, BackgroundTransparency: 1,
+            BorderSizePixel: 0,
+          }, [cell('tc21', 1, 70, 10), cell('tc22', 2, 40, 25)]),
+        ]),
+      ])],
+      world: [],
+    });
+    hud.update(tableSnap(false), { width: 800, height: 600 });
+    expect(el(hud, 'tc11').style.width).toBe('70px');
+    expect(el(hud, 'tc11').style.height).toBe('30px');
+    expect(el(hud, 'tc12').style.left).toBe('80px');
+    expect(el(hud, 'trow2').style.top).toBe('35px');
+    expect(el(hud, 'tc21').style.height).toBe('25px');
+    hud.update(tableSnap(true), { width: 800, height: 600 });
+    expect(Number.parseFloat(el(hud, 'tc11').style.width ?? ''))
+      .toBeCloseTo(135.33, 1);
+    expect(Number.parseFloat(el(hud, 'tc12').style.width ?? ''))
+      .toBeCloseTo(154.67, 1);
   });
 
   it('CanvasGroup GroupColor3 tint feColorMatrix + putih/prune bersih (slice25)', () => {

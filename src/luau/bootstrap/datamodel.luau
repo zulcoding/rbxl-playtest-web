@@ -141,6 +141,7 @@ local CLASS_PARENT = {
 	UIGridStyleLayout = "Instance",
 	UIListLayout = "UIGridStyleLayout",
 	UIGridLayout = "UIGridStyleLayout",
+	UITableLayout = "UIGridStyleLayout",
 	UIAspectRatioConstraint = "Instance",
 	UISizeConstraint = "Instance",
 	UITextSizeConstraint = "Instance",
@@ -255,7 +256,7 @@ for _, name in {
 	"TextButton", "TextBox", "ImageLabel", "ImageButton",
 	"ScrollingFrame", "ViewportFrame", "WorldModel",
 	"UICorner", "UIStroke",
-	"UIPadding", "UIListLayout", "UIGridLayout", "UIAspectRatioConstraint", "UIFlexItem",
+	"UIPadding", "UIListLayout", "UIGridLayout", "UITableLayout", "UIAspectRatioConstraint", "UIFlexItem",
 	"UISizeConstraint", "UITextSizeConstraint", "Sound", "SoundGroup",
 	"Animation", "Animator", "AnimationController", "KeyframeSequence",
 	"Keyframe", "Pose", "KeyframeMarker", "PointLight",
@@ -439,6 +440,7 @@ local ENUM_SUBSET = {
 	UIFlexMode = { None = 0, Grow = 1, Shrink = 2, Fill = 3, Custom = 4 },
 	UIFlexAlignment = { None = 0, Fill = 1, SpaceAround = 2,
 		SpaceBetween = 3, SpaceEvenly = 4 },
+	TableMajorAxis = { RowMajor = 0, ColumnMajor = 1 },
 	ResamplerMode = { Default = 0, Pixelated = 1 },
 	ProximityPromptExclusivity = { OnePerButton = 0, OneGlobally = 1, AlwaysShow = 2 },
 	ProximityPromptStyle = { Default = 0, Custom = 1 },
@@ -1502,6 +1504,16 @@ local PROPERTY_SCHEMA = {
 		StartCorner = P("Enum", TV("Enum", { enum = "StartCorner", name = "TopLeft" })),
 		HorizontalAlignment = P("Enum", TV("Enum", { enum = "HorizontalAlignment", name = "Left" })),
 		VerticalAlignment = P("Enum", TV("Enum", { enum = "VerticalAlignment", name = "Top" })),
+	},
+	UITableLayout = {
+		FillDirection = P("Enum", TV("Enum", { enum = "FillDirection", name = "Vertical" })),
+		HorizontalAlignment = P("Enum", TV("Enum", { enum = "HorizontalAlignment", name = "Left" })),
+		VerticalAlignment = P("Enum", TV("Enum", { enum = "VerticalAlignment", name = "Top" })),
+		SortOrder = P("Enum", TV("Enum", { enum = "SortOrder", name = "Name" })),
+		FillEmptySpaceColumns = P("boolean", false),
+		FillEmptySpaceRows = P("boolean", false),
+		MajorAxis = P("Enum", TV("Enum", { enum = "TableMajorAxis", name = "RowMajor" })),
+		Padding = P("UDim2", TV("UDim2", { 0, 0, 0, 0 })),
 	},
 	UIFlexItem = {
 		FlexMode = P("Enum", TV("Enum", { enum = "UIFlexMode", name = "None" })),
@@ -2714,7 +2726,7 @@ local GUI_CLASSES = {
 	ImageLabel = true, ImageButton = true, ScrollingFrame = true,
 	CanvasGroup = true, UICorner = true, UIStroke = true,
 	UIPadding = true, UIListLayout = true, UIGridLayout = true,
-	UIGradient = true, UIScale = true, UIFlexItem = true,
+	UITableLayout = true, UIGradient = true, UIScale = true, UIFlexItem = true,
 	UIAspectRatioConstraint = true, UISizeConstraint = true,
 	UITextSizeConstraint = true, ViewportFrame = true,
 }
@@ -3207,6 +3219,10 @@ local function setPropertyValue(record, key, value)
 			MinTextSize = true, MaxTextSize = true, Scale = true,
 			FlexMode = true, GrowRatio = true, ShrinkRatio = true,
 			HorizontalFlex = true, VerticalFlex = true,
+			FillEmptySpaceColumns = true, FillEmptySpaceRows = true,
+			MajorAxis = true,
+			FillEmptySpaceColumns = true, FillEmptySpaceRows = true,
+			MajorAxis = true,
 		}
 		if computedKeys[key] and record._computedOldValue ~= value
 			and (isGuiClass(record.className)
@@ -3290,10 +3306,20 @@ local function setPropertyValue(record, key, value)
 					or key == "ItemLineAlignment"))
 				or (record.className == "UIListLayout"
 					and (key == "HorizontalFlex"
-						or key == "VerticalFlex")))
+						or key == "VerticalFlex"))
+				or (record.className == "UITableLayout"
+					and (key == "FillEmptySpaceColumns"
+						or key == "FillEmptySpaceRows"
+						or key == "MajorAxis"
+						or key == "Padding"
+						or key == "FillDirection"
+						or key == "SortOrder"
+						or key == "HorizontalAlignment"
+						or key == "VerticalAlignment")))
 				and record.parent ~= nil
 				and isGuiClass(record.parent.className) then
-				local container = record.className == "UIListLayout"
+				local container = (record.className == "UIListLayout"
+					or record.className == "UITableLayout")
 					and record.parent
 					or record.parent.parent or record.parent
 				fireComputed(container)
@@ -3476,7 +3502,15 @@ local function setPropertyValue(record, key, value)
 			or key == "ShrinkRatio" or key == "ItemLineAlignment"))
 		or (record.className == "UIListLayout"
 			and (key == "HorizontalFlex"
-				or key == "VerticalFlex")))
+				or key == "VerticalFlex"))
+		or (record.className == "UITableLayout"
+			and (key == "FillEmptySpaceColumns"
+				or key == "FillEmptySpaceRows"
+				or key == "MajorAxis" or key == "Padding"
+				or key == "FillDirection"
+				or key == "SortOrder"
+				or key == "HorizontalAlignment"
+				or key == "VerticalAlignment")))
 		and record.parent ~= nil
 		and isGuiClass(record.parent.className)
 	if ((key == "Size" or key == "Position" or key == "AnchorPoint")
@@ -3500,7 +3534,8 @@ local function setPropertyValue(record, key, value)
 		if record.className == "UIScale" then
 			root = record.parent
 		elseif flexKey then
-			root = record.className == "UIListLayout"
+			root = (record.className == "UIListLayout"
+				or record.className == "UITableLayout")
 				and record.parent
 				or record.parent.parent or record.parent
 		end
@@ -3536,6 +3571,8 @@ local function setPropertyValue(record, key, value)
 			MinTextSize = true, MaxTextSize = true, Scale = true,
 			FlexMode = true, GrowRatio = true, ShrinkRatio = true,
 			HorizontalFlex = true, VerticalFlex = true,
+			FillEmptySpaceColumns = true, FillEmptySpaceRows = true,
+			MajorAxis = true,
 		}
 		if computedKeys[key] and record._computedOldValue ~= value
 			and (isGuiClass(record.className)
@@ -3619,10 +3656,20 @@ local function setPropertyValue(record, key, value)
 					or key == "ItemLineAlignment"))
 				or (record.className == "UIListLayout"
 					and (key == "HorizontalFlex"
-						or key == "VerticalFlex")))
+						or key == "VerticalFlex"))
+				or (record.className == "UITableLayout"
+					and (key == "FillEmptySpaceColumns"
+						or key == "FillEmptySpaceRows"
+						or key == "MajorAxis"
+						or key == "Padding"
+						or key == "FillDirection"
+						or key == "SortOrder"
+						or key == "HorizontalAlignment"
+						or key == "VerticalAlignment")))
 				and record.parent ~= nil
 				and isGuiClass(record.parent.className) then
-				local container = record.className == "UIListLayout"
+				local container = (record.className == "UIListLayout"
+					or record.className == "UITableLayout")
 					and record.parent
 					or record.parent.parent or record.parent
 				fireComputed(container)
@@ -3871,7 +3918,8 @@ setParent = function(record, newParent)
 					record, "ItemLineAlignment")].name ~= "Automatic")
 		if (record.className == "UIScale"
 				and getPropertyValue(record, "Scale") ~= 1)
-			or flexActive then
+			or flexActive
+			or record.className == "UITableLayout" then
 			local scaleNames = {
 				"AbsoluteSize", "AbsolutePosition",
 				"AbsoluteContentSize", "AbsoluteCanvasSize",
@@ -4052,7 +4100,8 @@ destroyRecord = function(record, replicaRemoved)
 			and (parent.parent or parent) or parent
 		if ((record.className == "UIScale"
 				and getPropertyValue(record, "Scale") ~= 1)
-				or flexActive)
+				or flexActive
+				or record.className == "UITableLayout")
 			and not parent._destroying
 			and not parent.destroyed
 			and not notifyRoot._destroying
@@ -4818,7 +4867,8 @@ do
 local guiLayout = {}
 guiLayout.modifiers = {
 	UICorner = true, UIStroke = true, UIPadding = true,
-	UIListLayout = true, UIGridLayout = true, UIGradient = true,
+	UIListLayout = true, UIGridLayout = true, UITableLayout = true,
+	UIGradient = true,
 	UIScale = true, UIFlexItem = true, UIAspectRatioConstraint = true,
 	UISizeConstraint = true, UITextSizeConstraint = true,
 }
@@ -5150,8 +5200,9 @@ function guiLayout.contentSize(record, parentW, parentH)
 		guiLayout.paddingOf(record, parentW, parentH)
 	local list0 = guiLayout.childOfClass(record, "UIListLayout")
 	local grid0 = guiLayout.childOfClass(record, "UIGridLayout")
-	local objects = (list0 ~= nil or grid0 ~= nil)
-		and guiLayout.sortedObjects(record, list0 or grid0)
+	local table0 = guiLayout.childOfClass(record, "UITableLayout")
+	local objects = (list0 ~= nil or grid0 ~= nil or table0 ~= nil)
+		and guiLayout.sortedObjects(record, list0 or grid0 or table0)
 		or guiLayout.objects(record)
 	if #objects == 0 then
 		if record.className == "TextLabel"
@@ -5174,6 +5225,7 @@ function guiLayout.contentSize(record, parentW, parentH)
 	end
 	local list = guiLayout.childOfClass(record, "UIListLayout")
 	local grid = guiLayout.childOfClass(record, "UIGridLayout")
+	local tableLayoutNode = guiLayout.childOfClass(record, "UITableLayout")
 	-- Ukur terhadap ruang dalam sesudah padding, sama seperti
 	-- penempatan guiLayout.box/layoutChildren DomHud.
 	local basisW, basisH = parentW, parentH
@@ -5216,6 +5268,10 @@ function guiLayout.contentSize(record, parentW, parentH)
 			w = w, h = h, deferred = deferred,
 			left = pxs * innerW + pxo, top = pys * innerH + pyo,
 		})
+	end
+	if tableLayoutNode ~= nil then
+		local t = guiLayout.tableLayout(record, tableLayoutNode, innerW, innerH)
+		return t.totalW + padL + padR, t.totalH + padT + padB
 	end
 	if list ~= nil then
 		local horizontal =
@@ -5442,6 +5498,69 @@ function guiLayout.sortedObjects(parent, flow)
 	end)
 	return objects
 end
+-- UITableLayout (slice40, cermin DomHud tableLayout):
+-- sibling = baris (RowMajor/FillDirection Vertical)
+-- atau kolom (ColumnMajor/Horizontal); anak sibling
+-- = sel. Lebar kolom = maks sel sekolom, tinggi
+-- baris = maks sel sebaris (UISizeConstraint Min
+-- menaikkan, Max membatasi sel sendiri top-left).
+-- FillEmptySpaceColumns/Rows: kolom/baris diskala
+-- proporsional mengisi ruang dalam sesudah Padding.
+function guiLayout.tableLayout(container, table, innerW, innerH)
+	local columnMajor =
+		guiLayout.enum(table, "MajorAxis", "RowMajor")
+			== "ColumnMajor"
+		or guiLayout.enum(table, "FillDirection", "Vertical")
+			== "Horizontal"
+	local groups = guiLayout.sortedObjects(container, table)
+	local pxs, pxo, pys, pyo =
+		guiLayout.udim2(table, "Padding", 0, 0, 0, 0)
+	local gapX = math.max(0, pxs * innerW + pxo)
+	local gapY = math.max(0, pys * innerH + pyo)
+	local cells, colW, rowH = {}, {}, {}
+	for g, group in groups do
+		cells[g] = guiLayout.sortedObjects(group, table)
+		for i, cell in cells[g] do
+			local xs, xo, ys, yo =
+				guiLayout.udim2(cell, "Size", 0, 100, 0, 100)
+			local w, h = guiLayout.clampOnly(cell,
+				math.max(0, xs * innerW + xo),
+				math.max(0, ys * innerH + yo))
+			local col = columnMajor and g or i
+			local row = columnMajor and i or g
+			colW[col] = math.max(colW[col] or 0, w)
+			rowH[row] = math.max(rowH[row] or 0, h)
+		end
+	end
+	local function fill(sizes, inner, gap, enabled)
+		if not enabled or #sizes == 0 then return end
+		local target = math.max(0,
+			inner - gap * math.max(0, #sizes - 1))
+		local total = 0
+		for _, v in sizes do total += v end
+		for i, v in sizes do
+			sizes[i] = total > 0 and v * target / total
+				or target / #sizes
+		end
+	end
+	fill(colW, innerW, gapX,
+		getPropertyValue(table, "FillEmptySpaceColumns") == true)
+	fill(rowH, innerH, gapY,
+		getPropertyValue(table, "FillEmptySpaceRows") == true)
+	local totalW, totalH = 0, 0
+	for i, v in colW do
+		totalW += v + (i > 1 and gapX or 0)
+	end
+	for i, v in rowH do
+		totalH += v + (i > 1 and gapY or 0)
+	end
+	return {
+		columnMajor = columnMajor, groups = groups,
+		cells = cells, colW = colW, rowH = rowH,
+		gapX = gapX, gapY = gapY,
+		totalW = totalW, totalH = totalH,
+	}
+end
 -- Kotak record relatif origin parent, cermin DomHud.layoutChildren.
 function guiLayout.box(record)
 	local parent = record.parent
@@ -5459,11 +5578,79 @@ function guiLayout.box(record)
 	local contentW, contentH, pad = guiLayout.parentContent(parent)
 	local list = guiLayout.childOfClass(parent, "UIListLayout")
 	local grid = guiLayout.childOfClass(parent, "UIGridLayout")
-	local flow = list or grid
+	local tableLayoutNode = guiLayout.childOfClass(parent, "UITableLayout")
+	local flow = list or grid or tableLayoutNode
 	local sorted = guiLayout.sortedObjects(parent, flow)
 	local inFlow = false
 	for _, child in sorted do
 		if child == record then inFlow = true end
+	end
+	if tableLayoutNode ~= nil and inFlow then
+		local t = guiLayout.tableLayout(parent, tableLayoutNode,
+			contentW, contentH)
+		local hAlign =
+			guiLayout.enum(tableLayoutNode, "HorizontalAlignment", "Left")
+		local vAlign =
+			guiLayout.enum(tableLayoutNode, "VerticalAlignment", "Top")
+		local originX = pad.left + (hAlign == "Center"
+			and math.max(0, (contentW - t.totalW) / 2)
+			or hAlign == "Right"
+				and math.max(0, contentW - t.totalW) or 0)
+		local originY = pad.top + (vAlign == "Center"
+			and math.max(0, (contentH - t.totalH) / 2)
+			or vAlign == "Bottom"
+				and math.max(0, contentH - t.totalH) or 0)
+		for g, group in t.groups do
+			if group == record then
+				if t.columnMajor then
+					local x = originX
+					for c = 1, g - 1 do
+						x += (t.colW[c] or 0) + t.gapX
+					end
+					return x, originY, t.colW[g] or 0, t.totalH
+				end
+				local y = originY
+				for r = 1, g - 1 do
+					y += (t.rowH[r] or 0) + t.gapY
+				end
+				return originX, y, t.totalW, t.rowH[g] or 0
+			end
+		end
+	end
+	-- Sel tabel: parent = baris/kolom, grandparent
+	-- container ber-UITableLayout (slice40).
+	local grand = parent.parent
+	if isGuiContainer(grand) then
+		local gTable = guiLayout.childOfClass(grand, "UITableLayout")
+		if gTable ~= nil then
+			local gw, gh = guiLayout.parentContent(grand)
+			local t = guiLayout.tableLayout(grand, gTable, gw, gh)
+			for g, group in t.groups do
+				if group == parent then
+					for i, cell in t.cells[g] do
+						if cell == record then
+							local col = t.columnMajor and g or i
+							local row = t.columnMajor and i or g
+							local w, h = guiLayout.clampOnly(
+								cell, t.colW[col] or 0,
+								t.rowH[row] or 0)
+							if t.columnMajor then
+								local y = 0
+								for r = 1, row - 1 do
+									y += (t.rowH[r] or 0) + t.gapY
+								end
+								return 0, y, w, h
+							end
+							local x = 0
+							for c = 1, col - 1 do
+								x += (t.colW[c] or 0) + t.gapX
+							end
+							return x, 0, w, h
+						end
+					end
+				end
+			end
+		end
 	end
 	if list ~= nil and inFlow then
 		local horizontal =
@@ -5745,7 +5932,8 @@ end
 guiAbsolute.computed = function(record, key)
 	if key == "AbsoluteContentSize"
 		and (record.className == "UIListLayout"
-			or record.className == "UIGridLayout") then
+			or record.className == "UIGridLayout"
+			or record.className == "UITableLayout") then
 		local parent = record.parent
 		if parent == nil
 			or not isAClass(parent.className, "GuiObject") then
@@ -13493,6 +13681,8 @@ local GUI_SNAPSHOT_PROPS = {
 	ItemLineAlignment = true, LineJoinMode = true,
 	FlexMode = true, GrowRatio = true, ShrinkRatio = true,
 			HorizontalFlex = true, VerticalFlex = true,
+			FillEmptySpaceColumns = true, FillEmptySpaceRows = true,
+			MajorAxis = true,
 }
 
 local function guiNode(record)
