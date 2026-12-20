@@ -74,7 +74,22 @@ class FakeElement {
     }
     this.children = [];
   }
+  contains(other: FakeElement): boolean {
+    return other === this
+      || this.children.some((c) => c.contains(other));
+  }
+  // Browser nyata: memindahkan subtree yang memuat elemen
+  // terfokus (appendChild/insertBefore) mem-blur elemen itu
+  // (Dot PR127 R1 P2). Fake meniru persis perilaku itu.
+  private blurActiveInside(child: FakeElement): void {
+    const doc = (globalThis as {
+      document?: { activeElement?: FakeElement | null };
+    }).document;
+    const active = doc?.activeElement;
+    if (active && child.contains(active)) active.blur();
+  }
   insertBefore(child: FakeElement, ref: FakeElement | null): FakeElement {
+    this.blurActiveInside(child);
     child.remove();
     child.parent = this;
     child.parentElement = this;
@@ -84,6 +99,7 @@ class FakeElement {
     return child;
   }
   appendChild(child: FakeElement): FakeElement {
+    this.blurActiveInside(child);
     child.remove();
     child.parent = this;
     child.parentElement = this;
@@ -109,8 +125,20 @@ class FakeElement {
       fn({ stopPropagation() {}, ...event });
     }
   }
-  focus(): void { this.dispatch('focus'); }
-  blur(): void { this.dispatch('blur'); }
+  focus(): void {
+    const doc = (globalThis as {
+      document?: { activeElement?: FakeElement | null };
+    }).document;
+    if (doc) doc.activeElement = this;
+    this.dispatch('focus');
+  }
+  blur(): void {
+    const doc = (globalThis as {
+      document?: { activeElement?: FakeElement | null };
+    }).document;
+    if (doc?.activeElement === this) doc.activeElement = null;
+    this.dispatch('blur');
+  }
   setSelectionRange(start: number, end: number, direction?: string): void {
     this.selectionStart = start;
     this.selectionEnd = end;
@@ -140,6 +168,7 @@ function installFakeDom(): FakeElement {
   const container = new FakeElement('div');
   (globalThis as { document?: unknown }).document = {
     createElement: (tag: string) => new FakeElement(tag),
+    activeElement: null,
   };
   cleanups.push(() => {
     delete (globalThis as { document?: unknown }).document;
@@ -2118,5 +2147,82 @@ describe('slice53 ScrollBarInset Luau mirror', () => {
     expect(records[0]).toEqual([
       'auto', 190, 190, 240, 200, 200, 200, 200,
     ]);
+  });
+});
+
+describe('slice55 r2 toggle ZIndexBehavior saat mengetik '
+  + '(Dot PR127 R1 P2)', () => {
+  it('Sibling<->Global: fokus logis, draft ClearTextOnFocus, '
+    + 'dan seleksi bertahan tanpa FocusLost/Focused sintetis',
+  () => {
+    const container = installFakeDom();
+    const events: unknown[][] = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+      onTextBox: (...args) => events.push(args),
+    });
+    const make = (behavior: string): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Gui', {
+        Enabled: true, ZIndexBehavior: enumV(behavior),
+      }, [
+        node('plain', 'Frame', 'Plain', {
+          ...baseProps, Position: udim2(0, 10, 0, 10),
+          Size: udim2(0, 300, 0, 100),
+        }, [
+          node('box', 'TextBox', 'Box', {
+            ...baseProps, Position: udim2(0, 5, 0, 5),
+            Size: udim2(0, 240, 0, 44), Text: 'awal',
+            TextColor3: color(1, 1, 1), TextSize: 18,
+            ClearTextOnFocus: true, TextEditable: true,
+            MultiLine: false, CursorPosition: -1,
+            SelectionStart: -1, FocusSeq: 0, FocusAction: '',
+          }),
+        ]),
+      ])],
+      world: [],
+    });
+    hud.update(make('Sibling'), { width: 960, height: 640 });
+    const editor = hud.textEditorFor('box') as unknown as FakeElement;
+    const wrapper = hud.elementFor('box') as unknown as FakeElement;
+    expect(wrapper.parent?.dataset.instanceId).toBe('plain');
+    editor.focus();
+    // ClearTextOnFocus: fokus pertama mengosongkan 'awal'.
+    expect(editor.value).toBe('');
+    editor.value = 'draft!';
+    editor.setSelectionRange(1, 4, 'backward');
+    editor.dispatch('input');
+    const eventsBefore = events.length;
+    const doc = (globalThis as {
+      document: { activeElement: unknown };
+    }).document;
+    expect(doc.activeElement).toBe(editor);
+
+    // Toggle ke Global: wrapper TextBox pindah DOM ke akar
+    // ScreenGui; blur akibat pindah bukan FocusLost logis
+    // dan refocus bukan Focused baru (draft tidak ter-clear).
+    hud.update(make('Global'), { width: 960, height: 640 });
+    expect(wrapper.parent?.dataset.instanceId).toBe('gui');
+    expect(events.length).toBe(eventsBefore);
+    expect(editor.value).toBe('draft!');
+    expect(editor.selectionStart).toBe(1);
+    expect(editor.selectionEnd).toBe(4);
+    expect(editor.selectionDirection).toBe('backward');
+    expect(doc.activeElement).toBe(editor);
+
+    // Toggle balik ke Sibling: sama, tanpa event sintetis.
+    hud.update(make('Sibling'), { width: 960, height: 640 });
+    expect(wrapper.parent?.dataset.instanceId).toBe('plain');
+    expect(events.length).toBe(eventsBefore);
+    expect(editor.value).toBe('draft!');
+    expect(editor.selectionStart).toBe(1);
+    expect(editor.selectionEnd).toBe(4);
+    expect(editor.selectionDirection).toBe('backward');
+    expect(doc.activeElement).toBe(editor);
+
+    // Blur nyata sesudah toggle tetap FocusLost sekali.
+    editor.blur();
+    expect(events.length).toBe(eventsBefore + 1);
+    expect(events.at(-1)?.[1]).toBe('focusLost');
+    expect(events.at(-1)?.[2]).toBe('draft!');
   });
 });

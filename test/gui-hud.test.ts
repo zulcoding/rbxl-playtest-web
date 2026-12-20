@@ -5650,6 +5650,79 @@ describe('slice55 ZIndexBehavior Global/Sibling DomHud', () => {
     }
   });
 
+  it('Global + ScrollingFrame Left/RTL: geseran -shift '
+    + 'mengenai semua anak paint langsung boundary sekali '
+    + '(Dot PR127 R1 P2)', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container, () => {});
+    // Frame 200, kanvas 600 -> shift 400. Plain frame anak
+    // logis x250; label cucu x0 diratakan (Global) ke
+    // ScrollingFrame yang sama, jadi label harus ikut
+    // -400 seperti parent-nya: left akhir -150, bukan +250.
+    // Boundary bersarang (ClipsDescendants) digeser sekali
+    // sebagai anak paint langsung; label di dalamnya tetap
+    // relatif boundary (tidak digeser dua kali).
+    hud.update(screen('Global', [
+      node('scroll', 'ScrollingFrame', 'scroll', {
+        Visible: true, BorderSizePixel: 0, ZIndex: 1,
+        Position: udim2(0, 0, 0, 0), Size: udim2(0, 200, 0, 100),
+        CanvasSize: udim2(0, 600, 0, 300),
+        CanvasPosition: vec2(0, 0), ScrollBarThickness: 0,
+        VerticalScrollBarPosition: enumV('Left'),
+      }, [
+        frame('plain', 1, 250, 0, [
+          node('plain-label', 'TextLabel', 'plain-label', {
+            Text: 'x', Visible: true, BorderSizePixel: 0,
+            ZIndex: 2, Position: udim2(0, 0, 0, 0),
+            Size: udim2(0, 50, 0, 20),
+          }),
+          frame('clip', 1, 10, 30, [
+            node('clip-label', 'TextLabel', 'clip-label', {
+              Text: 'y', Visible: true, BorderSizePixel: 0,
+              ZIndex: 2, Position: udim2(0, 0, 0, 0),
+              Size: udim2(0, 50, 0, 20),
+            }),
+          ], { ClipsDescendants: true,
+            Size: udim2(0, 80, 0, 40) }),
+        ], { Size: udim2(0, 100, 0, 80) }),
+      ]),
+    ]), { width: 800, height: 600 });
+    expect(el(hud, 'scroll').dataset.scrollShiftX).toBe('400');
+    expect(el(hud, 'plain').parent?.dataset.instanceId)
+      .toBe('scroll');
+    expect(el(hud, 'plain').style.left).toBe('-150px');
+    expect(el(hud, 'plain-label').parent?.dataset.instanceId)
+      .toBe('scroll');
+    expect(el(hud, 'plain-label').style.left).toBe('-150px');
+    // Clip hoisted ke scroll: authored absolut 260 -> -140.
+    expect(el(hud, 'clip').parent?.dataset.instanceId)
+      .toBe('scroll');
+    expect(el(hud, 'clip').style.left).toBe('-140px');
+    // Di dalam boundary: relatif, tanpa geseran kedua.
+    expect(el(hud, 'clip-label').parent?.dataset.instanceId)
+      .toBe('clip');
+    expect(el(hud, 'clip-label').style.left).toBe('0px');
+    // Layout ulang tidak mengakumulasi geseran.
+    hud.update(screen('Global', [
+      node('scroll', 'ScrollingFrame', 'scroll', {
+        Visible: true, BorderSizePixel: 0, ZIndex: 1,
+        Position: udim2(0, 0, 0, 0), Size: udim2(0, 200, 0, 100),
+        CanvasSize: udim2(0, 600, 0, 300),
+        CanvasPosition: vec2(0, 0), ScrollBarThickness: 0,
+        VerticalScrollBarPosition: enumV('Left'),
+      }, [
+        frame('plain', 1, 250, 0, [
+          node('plain-label', 'TextLabel', 'plain-label', {
+            Text: 'x', Visible: true, BorderSizePixel: 0,
+            ZIndex: 2, Position: udim2(0, 0, 0, 0),
+            Size: udim2(0, 50, 0, 20),
+          }),
+        ], { Size: udim2(0, 100, 0, 80) }),
+      ]),
+    ]), { width: 800, height: 600 });
+    expect(el(hud, 'plain-label').style.left).toBe('-150px');
+  });
+
   it('BillboardGui Global: anak diratakan ke akar billboard', () => {
     const container = installFakeDom();
     const hud = makeHud(container, () => {});

@@ -2601,8 +2601,11 @@ export class DomHud {
     screens.forEach((node, index) => {
       const el = this.ensure(node, seen);
       // appendChild elemen yang sudah di parent yang sama
-      // memindahkan node DOM dan mem-blur TextBox fokus.
-      if (el.parentElement !== this.root) this.root.appendChild(el);
+      // memindahkan node DOM dan mem-blur TextBox fokus;
+      // pindah akar pun lewat moveElement (guard fokus logis).
+      if (el.parentElement !== this.root) {
+        this.moveElement(el, () => this.root.appendChild(el));
+      }
       el.dataset.zIndexBehavior = this.zIndexBehavior(node);
       Object.assign(el.style, {
         position: 'absolute', inset: '0', pointerEvents: 'none',
@@ -2613,7 +2616,9 @@ export class DomHud {
     });
     for (const node of snapshot.world) {
       const el = this.ensure(node, seen);
-      if (el.parentElement !== this.root) this.root.appendChild(el);
+      if (el.parentElement !== this.root) {
+        this.moveElement(el, () => this.root.appendChild(el));
+      }
       el.dataset.zIndexBehavior = this.zIndexBehavior(node);
       // Layout anak langsung dengan lebar final ter-clamp viewport
       // (mobile 390: billboard 600 -> anak 100% = 374, bukan 600
@@ -3322,11 +3327,13 @@ export class DomHud {
       // sudah di posisi itu — memindahkan node mem-blur fokus.
       const first = record.el.children?.[0] as HTMLElement | undefined;
       if (first !== editor) {
-        if (typeof record.el.insertBefore === 'function') {
-          record.el.insertBefore(editor, first ?? null);
-        } else {
-          record.el.appendChild(editor);
-        }
+        this.moveElement(record.el, () => {
+          if (typeof record.el.insertBefore === 'function') {
+            record.el.insertBefore(editor, first ?? null);
+          } else {
+            record.el.appendChild(editor);
+          }
+        });
       }
     }
     return record.el;
@@ -3806,9 +3813,17 @@ export class DomHud {
 
   /**
    * Pindah elemen DOM (switch ZIndexBehavior / urutan
-   * Sibling) tanpa kehilangan fokus editor TextBox di
-   * dalamnya: memindahkan node terfokus mem-blur di browser,
-   * jadi fokus + seleksi dipulihkan sesudah pindah.
+   * Sibling / akar proyeksi) tanpa kehilangan fokus LOGIS
+   * editor TextBox di dalamnya (Dot PR127 R1 P2):
+   * appendChild/insertBefore subtree terfokus mem-blur di
+   * browser, jadi guard preserve yang sama dengan swap
+   * MultiLine dipasang SEBELUM pindah — blur akibat pindah
+   * bukan FocusLost, refocus sesudahnya bukan Focused baru
+   * (ClearTextOnFocus tidak menghapus draft), dan draft +
+   * seleksi (termasuk arah) dipulihkan onFocus. Bila
+   * refocus tidak berhasil (elemen tersembunyi), guard
+   * preservePending tetap terpasang supaya styleObject
+   * berikutnya yang memulihkan/melepas fokus secara logis.
    */
   private moveElement(
     el: HTMLElement,
@@ -3819,22 +3834,62 @@ export class DomHud {
       : null;
     const inside = active !== null && active !== el &&
       typeof el.contains === 'function' && el.contains(active);
-    const selection: [number | null, number | null] | null = inside
-      ? [active.selectionStart ?? null, active.selectionEnd ?? null]
-      : null;
-    move();
-    if (inside && typeof document !== 'undefined' &&
-        document.activeElement !== active &&
-        typeof active.focus === 'function') {
-      active.focus();
-      if (selection && selection[0] !== null &&
-          selection[1] !== null &&
-          typeof active.setSelectionRange === 'function') {
-        try {
-          active.setSelectionRange(selection[0], selection[1]);
-        } catch {
-          // Editor tipe yang tidak mendukung seleksi: abaikan.
+    const selection: [number | null, number | null, string | null]
+      | null = inside
+        ? [active.selectionStart ?? null,
+          active.selectionEnd ?? null,
+          active.selectionDirection ?? null]
+        : null;
+    // Editor TextBox terfokus di dalam subtree yang pindah:
+    // pasang guard sebelum node dilepas browser.
+    let armed: ReturnType<DomHud['stateFor']> | null = null;
+    let editorState: ReturnType<DomHud['stateFor']> | null = null;
+    if (inside) {
+      for (const [id, editor] of this.textEditors) {
+        if (editor !== active) continue;
+        const state = this.stateFor(id);
+        editorState = state;
+        if (state.focused && !state.preservePending) {
+          state.preservedValue = active.value ?? '';
+          state.preservedOldText =
+            str(this.elements.get(id)?.node.props.Text);
+          state.preservedSelection = selection
+            ? [...selection] : [null, null, null];
+          state.focused = false;
+          state.preserveFocus = true;
+          state.preservePending = true;
+          armed = state;
         }
+        break;
+      }
+    }
+    try {
+      move();
+    } finally {
+      if (inside && typeof document !== 'undefined' &&
+          document.activeElement !== active &&
+          typeof active.focus === 'function') {
+        active.focus();
+        if (selection && selection[0] !== null &&
+            selection[1] !== null &&
+            typeof active.setSelectionRange === 'function') {
+          try {
+            active.setSelectionRange(selection[0], selection[1],
+              selection[2] === 'backward' ? 'backward' : 'forward');
+          } catch {
+            // Editor tipe yang tidak mendukung seleksi: abaikan.
+          }
+        }
+      }
+      // Refocus berhasil (onFocus preserve menandai focused
+      // dan editor kembali activeElement): pindah selesai,
+      // guard tidak boleh menekan blur nyata berikutnya.
+      // Belum berhasil: biarkan preservePending untuk jalur
+      // refocus/release styleObject.
+      if ((armed ?? editorState)?.focused &&
+          typeof document !== 'undefined' &&
+          document.activeElement === active) {
+        (armed ?? editorState)!.preservePending = false;
       }
     }
   }
@@ -4368,13 +4423,20 @@ export class DomHud {
       shiftState.scrollShiftX = scrollShiftX;
       parentEl.dataset.scrollShiftX = String(scrollShiftX);
       if (scrollShiftX > 0) {
-        for (const child of objects) {
-          const childEl = this.elements.get(child.id)?.el;
-          if (childEl) {
-            const left = Number.parseFloat(
-              childEl.style.left) || 0;
-            childEl.style.left = `${left - scrollShiftX}px`;
-          }
+        // Geser SEMUA anak paint langsung DOM boundary ini
+        // sekali (Dot PR127 R1 P2): di bawah Global, cucu
+        // plain Frame ter-hoist ke ScrollingFrame yang sama
+        // dengan parent logisnya, jadi menggeser hanya anak
+        // logis langsung meninggalkan cucu sebesar shift.
+        // Turunan di dalam boundary bersarang bukan anak
+        // langsung di sini: ia mewarisi geseran boundary-nya
+        // dan tidak boleh digeser dua kali. Spacer extent
+        // (tanpa instanceId) digeser terpisah di bawah.
+        for (const childEl of [...(parentEl.children ?? [])]) {
+          const el = childEl as HTMLElement;
+          if (el.dataset?.instanceId === undefined) continue;
+          const left = Number.parseFloat(el.style.left) || 0;
+          el.style.left = `${left - scrollShiftX}px`;
         }
       }
       if (spacer) {

@@ -5,6 +5,8 @@
  * kanvas XY lebih lebar: CanvasPosition authored X dan
  * scroll pengguna konversi asal-kanan DOM. Frame 200,
  * kanvas 600 (shift 400), anak authored x250.
+ * R2 (Dot PR127 R1 P2): plain Frame + label bersarang di
+ * bawah Global harus sejajar sesudah geseran -shift.
  * Pakai: npm run proof:scrollbar-left
  */
 import { execFileSync } from 'node:child_process';
@@ -70,6 +72,13 @@ try {
     a150.scrollLeft === -250 && a150.scrollTop === 20);
   check('anak x250 tampil di 250-150 sesudah scrollbar kiri',
     Math.abs(a150.kidRelLeft - barW - 100) <= 1);
+  check('label bersarang ter-hoist ke ScrollingFrame (Global)',
+    a150.labelParent === 'leftxy');
+  check('label sejajar plain parent sesudah geseran -400 '
+    + '(style left -150, bukan +250)',
+    a150.kidStyleLeft === '-150px'
+      && a150.labelStyleLeft === '-150px'
+      && Math.abs(a150.labelRelLeft - a150.kidRelLeft) <= 1);
   check('scroll pengguna -100 dilaporkan authored 300',
     JSON.stringify(result.userReports)
       === JSON.stringify([['leftxy', 300, 20]]));
@@ -83,6 +92,9 @@ try {
     + 'extent lama)', g.shift === '600' && g.scrollLeft === -600);
   check('growth X0 anak tetap tampil authored 250',
     Math.abs(g.kidRelLeft - barW - 250) <= 1);
+  check('growth X0 label tetap sejajar parent (shift 600)',
+    g.kidStyleLeft === '-350px' && g.labelStyleLeft === '-350px'
+      && Math.abs(g.labelRelLeft - g.kidRelLeft) <= 1);
   check('growth X0 echo programatik ditekan, tanpa laporan',
     JSON.stringify(result.growthReports)
       === JSON.stringify(result.userReports));

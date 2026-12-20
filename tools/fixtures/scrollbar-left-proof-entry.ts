@@ -4,6 +4,10 @@
  * CanvasPosition authored X dan scroll pengguna harus
  * konversi asal-kanan DOM, bukan scrollLeft mentah.
  * Frame 200x100, kanvas 600x300, anak authored x250.
+ * R2 (Dot PR127 R1 P2): anak plain Frame berisi label
+ * bersarang x0; di bawah ZIndexBehavior Global (default)
+ * label ter-hoist ke ScrollingFrame yang sama dan harus
+ * ikut geseran -shift sekali, sejajar parent-nya.
  */
 import { DomHud } from '../../src/gui/DomHud';
 import type { GuiNode, GuiSnapshot } from '../../src/luau/DataModel';
@@ -31,7 +35,12 @@ const snapshot = (posX: number, canvasW = 600): GuiSnapshot => ({
       node('kid', 'Frame', 'kid', {
         Visible: true, BorderSizePixel: 0,
         Position: udim2(0, 250, 0, 0), Size: udim2(0, 50, 0, 50),
-      }),
+      }, [
+        node('kidlabel', 'TextLabel', 'kidlabel', {
+          Visible: true, BorderSizePixel: 0, Text: 'x',
+          Position: udim2(0, 0, 0, 0), Size: udim2(0, 50, 0, 20),
+        }),
+      ]),
     ]),
   ])],
   world: [],
@@ -50,7 +59,10 @@ const hud = new DomHud(container, {
 const measure = () => {
   const frame = hud.elementFor('leftxy');
   const kid = hud.elementFor('kid');
-  if (!frame || !kid) throw new Error('frame/kid tidak ada');
+  const label = hud.elementFor('kidlabel');
+  if (!frame || !kid || !label) {
+    throw new Error('frame/kid/label tidak ada');
+  }
   return {
     scrollLeft: frame.scrollLeft,
     scrollTop: frame.scrollTop,
@@ -58,6 +70,11 @@ const measure = () => {
     shift: frame.dataset.scrollShiftX,
     kidRelLeft: kid.getBoundingClientRect().left
       - frame.getBoundingClientRect().left,
+    kidStyleLeft: kid.style.left,
+    labelRelLeft: label.getBoundingClientRect().left
+      - frame.getBoundingClientRect().left,
+    labelStyleLeft: label.style.left,
+    labelParent: label.parentElement?.dataset.instanceId ?? null,
   };
 };
 hud.update(snapshot(150), { width: 800, height: 600 });

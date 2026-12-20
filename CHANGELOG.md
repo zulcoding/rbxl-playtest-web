@@ -17,8 +17,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ZIndex authored. Boundary clip/scroll/rotasi/UIScale/
   CanvasGroup/TextBox/UIPageLayout tetap satu stacking
   context terhadap luar (flatten berlanjut di dalamnya).
-  Switch runtime Global<->Sibling memindah elemen dengan
-  fokus editor TextBox dipulihkan.
+  Switch runtime Global<->Sibling memindah elemen tanpa
+  FocusLost/Focused sintetis: fokus logis, draft
+  ClearTextOnFocus, dan seleksi editor TextBox bertahan
+  (guard preserve dipasang sebelum pindah DOM). Geseran
+  ScrollingFrame Left/RTL mengenai semua anak paint
+  langsung boundary sekali, termasuk cucu plain Frame
+  yang ter-hoist Global.
 
 - Slice52 Frame.Style: preset `ChatBlue/Green/Red`
   (padding 15px), `RobloxSquare/RobloxRound` (5px),
