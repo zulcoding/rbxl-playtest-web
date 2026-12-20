@@ -18,9 +18,10 @@ import { isDebugToggleKey, parseDebugParam } from './gui/debugToggle';
 import { isFormTarget, routeConsoleKey } from './gui/keyboardRouting';
 import {
   cursorDecision, GamepadPollState, handleGamepadDisconnect,
-  initialCapabilities, keyCodeName, PointerTracker,
+  initialCapabilities, keyCodeName,
   wheelPayload, type GamepadSnapshot,
 } from './input/hostInput';
+import { createGuiPointerWiring } from './input/guiPointerWiring';
 import type { InputSnapshot } from './luau/DataModel';
 import { bundleFingerprint } from './diagnostics/diagnostics';
 import type { PromptEntry } from './luau/DataModel';
@@ -395,7 +396,39 @@ try {
   const bridge = new WorldBridge(contexts, renderer, controller);
   const dispatchAllowed = !captureMode
     && canDispatchGameplay(studioOn, studioMode);
-  const pointerTracker = new PointerTracker();
+  // Wiring pointer GUI+host satu jalur (slice58): helper
+  // yang sama dipakai fixture proof gui-terminal, jadi
+  // terminal host/GUI chord terbukti atas kode aplikasi.
+  const guiPointerWiring = createGuiPointerWiring({
+    dispatchAllowed,
+    fireGuiPointer: (id, phase, inputTypeName, x, y,
+      pointerId, dx, dy) => {
+      void contexts.client.fireGuiPointer(
+        id, phase, inputTypeName, x, y, pointerId, dx, dy);
+    },
+    fireUserInput: (payload) =>
+      contexts.client.fireUserInput(payload),
+    onHostPointerDown: () => {
+      // Capture MouseBehavior LockCenter/LockCurrentPosition:
+      // gesture ini satu-satunya kesempatan meminta pointer
+      // lock.
+      if (inputSnapshotCache
+        && cursorDecision(inputSnapshotCache).pointerLock
+        && !document.pointerLockElement) {
+        try {
+          void viewEl.requestPointerLock();
+        } catch { /* browser menolak: cursor tetap none */ }
+      }
+    },
+    onHostDownResult: (event, result, stillCurrent) => {
+      if (result.sunk && stillCurrent) {
+        renderer.cancelPointerDrag(event.pointerId);
+      }
+      refreshInputSoon();
+    },
+    isPointerLocked: (el) => document.pointerLockElement === el,
+  });
+  const pointerTracker = guiPointerWiring.pointerTracker;
   const hud = new DomHud(viewEl, {
     onButtonClick: (id) => {
       if (!dispatchAllowed) return;
@@ -403,20 +436,7 @@ try {
     },
     // GUI advanced (ADR-0054): pointer/TextBox/scroll host
     // masuk konteks client yang sama dengan klik tombol.
-    onGuiPointer: (id, phase, inputTypeName, x, y, pointerId,
-      dx, dy) => {
-      // Tombol mouse GUI dimiliki DomHud (UIS processed di
-      // sana): tracker host mencatatnya external supaya
-      // edge chord mask tidak di-emit dobel (Dot PR129 R1).
-      if (phase === 'down' || phase === 'up'
-        || phase === 'cancel') {
-        pointerTracker.noteExternal(
-          pointerId ?? 0, inputTypeName ?? '', phase === 'down');
-      }
-      if (!dispatchAllowed) return;
-      void contexts.client.fireGuiPointer(
-        id, phase, inputTypeName, x, y, pointerId, dx, dy);
-    },
+    onGuiPointer: guiPointerWiring.onGuiPointer,
     onTextBox: (id, phase, text, enterPressed, cursor, selection) => {
       if (!dispatchAllowed) return;
       void contexts.client.fireGuiTextBox(
@@ -752,102 +772,9 @@ try {
     if (diagnostics.isOpen || isFormTarget(event.target)) return;
     promptOverlay.keyUp(event.code);
   });
-  viewEl.addEventListener('pointerdown', (event) => {
-    if (!dispatchAllowed) return;
-    const payload = pointerTracker.down({
-      pointerId: event.pointerId, pointerType: event.pointerType,
-      button: event.button, x: event.clientX, y: event.clientY,
-    });
-    if (!payload) return;
-    // Identitas penekanan ini: Sink terlambat penekanan lama
-    // tidak boleh membatalkan drag penekanan baru pointerId
-    // sama (Dot PR85 P2).
-    const pressId = pointerTracker.pressId(event.pointerId);
-    // Capture MouseBehavior LockCenter/LockCurrentPosition:
-    // gesture ini satu-satunya kesempatan meminta pointer lock.
-    if (inputSnapshotCache
-      && cursorDecision(inputSnapshotCache).pointerLock
-      && !document.pointerLockElement) {
-      try {
-        void viewEl.requestPointerLock();
-      } catch { /* browser menolak: cursor tetap none */ }
-    }
-    void contexts.client.fireUserInput(payload).then((result) => {
-      if (result.sunk && pressId !== null
-        && pointerTracker.isCurrentPress(event.pointerId, pressId)) {
-        renderer.cancelPointerDrag(event.pointerId);
-      }
-      refreshInputSoon();
-    });
-  });
-  let pendingMouseMove: ReturnType<PointerTracker['move']> | null =
-    null;
-  let mouseMoveQueued = false;
-  viewEl.addEventListener('pointermove', (event) => {
-    if (!dispatchAllowed) return;
-    // Edge chord mouse (Dot PR129 R1): tombol kedua yang
-    // ditekan/dilepas selagi tombol pertama ditahan tidak
-    // menghasilkan pointerdown/up, hanya mask buttons
-    // berubah pada move ini. Tombol GUI sudah dicatat
-    // external lewat onGuiPointer sebelum bubble ke sini.
-    for (const payload of pointerTracker.syncButtons({
-      pointerId: event.pointerId,
-      pointerType: event.pointerType, buttons: event.buttons,
-      x: event.clientX, y: event.clientY,
-    })) {
-      void contexts.client.fireUserInput(payload);
-    }
-    // Pointer lock nyata: clientX/Y diam, delta dari
-    // movementX/Y diakumulasi ke posisi virtual tracker.
-    const locked = document.pointerLockElement === viewEl;
-    const payload = pointerTracker.move({
-      pointerId: event.pointerId, pointerType: event.pointerType,
-      x: locked
-        ? (pointerTracker.hoverX ?? event.clientX)
-          + event.movementX
-        : event.clientX,
-      y: locked
-        ? (pointerTracker.hoverY ?? event.clientY)
-          + event.movementY
-        : event.clientY,
-    });
-    if (payload.type === 'Touch') {
-      void contexts.client.fireUserInput(payload);
-      return;
-    }
-    // MouseMovement di-coalesce per frame: delta diakumulasi
-    // supaya total gerakan tidak hilang, dispatch tidak banjir.
-    if (pendingMouseMove) {
-      payload.dx = (payload.dx ?? 0) + (pendingMouseMove.dx ?? 0);
-      payload.dy = (payload.dy ?? 0) + (pendingMouseMove.dy ?? 0);
-    }
-    pendingMouseMove = payload;
-    if (!mouseMoveQueued) {
-      mouseMoveQueued = true;
-      requestAnimationFrame(() => {
-        mouseMoveQueued = false;
-        const latest = pendingMouseMove;
-        pendingMouseMove = null;
-        if (latest) void contexts.client.fireUserInput(latest);
-      });
-    }
-  });
-  const pointerRelease = (event: PointerEvent, cancelled: boolean) => {
-    if (!dispatchAllowed) return;
-    for (const payload of pointerTracker.up({
-      pointerId: event.pointerId, x: event.clientX,
-      y: event.clientY, cancelled,
-      button: event.button, buttons: event.buttons,
-    })) {
-      void contexts.client.fireUserInput(payload);
-    }
-  };
-  viewEl.addEventListener('pointerup', (event) => {
-    pointerRelease(event, false);
-  });
-  viewEl.addEventListener('pointercancel', (event) => {
-    pointerRelease(event, true);
-  });
+  // Listener pointer host (down/move/up/cancel + edge
+  // chord syncButtons) dari wiring bersama slice58.
+  guiPointerWiring.attachHostPointer(viewEl);
   viewEl.addEventListener('wheel', (event) => {
     if (!dispatchAllowed) return;
     const wheel = wheelPayload({

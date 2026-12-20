@@ -2537,7 +2537,8 @@ local EVENT_NAMES = {
 	Heartbeat = true, RenderStepped = true, Stepped = true,
 	Event = true,
 	InputBegan = true, InputEnded = true, InputChanged = true,
-	-- Event input slice18 (ADR-0055), semua UserInputService.
+	-- Event input slice18 (ADR-0055) UserInputService;
+	-- TouchTap juga GuiObject sejak slice58.
 	TouchStarted = true, TouchMoved = true, TouchEnded = true,
 	TouchTap = true, TouchTapInWorld = true,
 	LastInputTypeChanged = true, GamepadConnected = true,
@@ -2593,6 +2594,12 @@ local function eventAllowed(record, key)
 	if not EVENT_NAMES[key] then return false end
 	if key == "InputBegan" or key == "InputEnded"
 		or key == "InputChanged" then
+		return record.className == "UserInputService"
+			or isAClass(record.className, "GuiObject")
+	end
+	-- Slice58: TouchTap GuiObject + UserInputService
+	-- (TouchTapInWorld tetap UIS saja).
+	if key == "TouchTap" then
 		return record.className == "UserInputService"
 			or isAClass(record.className, "GuiObject")
 	end
@@ -2723,6 +2730,12 @@ local inputState = {
 	-- (Dot PR128 P2): terminal mengikuti Begin yang
 	-- benar-benar dipancarkan, bukan Active saat release.
 	guiInputOwners = {},
+	-- Ownership TouchTap GuiObject slice58 per
+	-- instance+pointer: dicatat saat down Touch gate
+	-- Active, maxDist diperbarui move/up, ditandai ended
+	-- saat up, dikonsumsi fase tap DomHud (kualifikasi
+	-- durasi/jarak gesture di host). Cancel menghapus.
+	guiTouchTapOwners = {},
 }
 local inputApi = {}
 local dirtyOrder = {}
@@ -18230,9 +18243,13 @@ return function(action, ...)
 				cursor = cursor.parent
 			end
 			-- Terminal mengikuti ownership down, bukan
-			-- eligibility saat release (Sol P2).
+			-- eligibility saat release (Sol P2). Fase tap
+			-- slice58 terminal sesudah up: callback
+			-- Activated yang menyembunyikan GUI tidak
+			-- membatalkan TouchTap gesture yang sah.
 			if not eligible and phase ~= "leave"
 				and phase ~= "cancel" and phase ~= "up"
+				and phase ~= "tap"
 				then return false end
 		end
 		if type(px) == "number" then inputState.mouse.x = px end
@@ -18275,6 +18292,8 @@ return function(action, ...)
 		-- mengakhiri InputEnded.
 		local ownerKey = record.id .. ":" .. pointerType
 			.. ":" .. tostring(pointerId or 0)
+		local touchTapKey = record.id .. ":Touch:"
+			.. tostring(pointerId or 0)
 		local guiOwned = inputState.guiInputOwners[ownerKey]
 			== true
 		local guiOwnedAny = guiOwned
@@ -18310,6 +18329,19 @@ return function(action, ...)
 				y = inputState.mouse.y, z = wz, dz = wz,
 			})
 		elseif phase == "move" then
+			-- Jarak gesture TouchTap (slice58): sampel
+			-- move pemilik memperbarui maxDist; menjauh
+			-- lalu kembali tetap bukan tap.
+			local tapOwner =
+				inputState.guiTouchTapOwners[ownerKey]
+			if tapOwner ~= nil then
+				local dist = math.sqrt(
+					(inputState.mouse.x - tapOwner.x) ^ 2
+					+ (inputState.mouse.y - tapOwner.y) ^ 2)
+				if dist > tapOwner.maxDist then
+					tapOwner.maxDist = dist
+				end
+			end
 			getSignal(record, "MouseMoved"):Fire(
 				inputState.mouse.x, inputState.mouse.y)
 			if guiActive or guiOwnedAny then
@@ -18326,6 +18358,9 @@ return function(action, ...)
 			inputApi.buttonPress(record, "cancel", pointerType,
 				inputState.mouse.x, inputState.mouse.y, pointerId)
 		elseif phase == "cancel" then
+			-- Cancel membatalkan TouchTap gesture ini
+			-- (slice58), fase tap sesudahnya diam.
+			inputState.guiTouchTapOwners[touchTapKey] = nil
 			if guiOwned then
 				inputState.guiInputOwners[ownerKey] = nil
 				getSignal(record, "InputEnded"):Fire(
@@ -18345,11 +18380,27 @@ return function(action, ...)
 				})
 			end
 		elseif phase == "down" then
+			-- Down baru pointer ini membuang ownership
+			-- TouchTap basi gesture sebelumnya yang tidak
+			-- dikonsumsi fase tap (long-press/swipe host
+			-- tidak mengirim tap), apa pun tipe/Active-nya.
+			inputState.guiTouchTapOwners[touchTapKey] = nil
 			if guiActive then
 				-- Catat sebelum Fire: callback boleh
 				-- mematikan Active, terminal tetap milik
 				-- pointer ini (Dot PR128 P2).
 				inputState.guiInputOwners[ownerKey] = true
+				if pointerType == "Touch" then
+					-- Ownership TouchTap slice58 mengikuti
+					-- gate Active saat down (GuiButton/
+					-- TextBox default, Frame Active),
+					-- konsisten InputBegan slice56.
+					inputState.guiTouchTapOwners[ownerKey] = {
+						x = inputState.mouse.x,
+						y = inputState.mouse.y,
+						maxDist = 0, ended = false,
+					}
+				end
 				getSignal(record, "InputBegan"):Fire(
 					guiInput("Begin", pointerType))
 			end
@@ -18375,6 +18426,20 @@ return function(action, ...)
 				})
 			end
 		elseif phase == "up" then
+			-- Tandai ownership TouchTap berakhir + jarak
+			-- akhir (slice58); fase tap DomHud sesudah
+			-- click yang memutuskan fire.
+			local tapOwner =
+				inputState.guiTouchTapOwners[ownerKey]
+			if tapOwner ~= nil then
+				local dist = math.sqrt(
+					(inputState.mouse.x - tapOwner.x) ^ 2
+					+ (inputState.mouse.y - tapOwner.y) ^ 2)
+				if dist > tapOwner.maxDist then
+					tapOwner.maxDist = dist
+				end
+				tapOwner.ended = true
+			end
 			if isAClass(record.className, "GuiButton") then
 				getSignal(record, pointerType
 					== "MouseButton2"
@@ -18407,6 +18472,28 @@ return function(action, ...)
 			else
 				getSignal(record, "MouseButton1Click"):Fire()
 				getSignal(record, "Activated"):Fire()
+			end
+		elseif phase == "tap" and pointerType == "Touch" then
+			-- TouchTap GuiObject (slice58): DomHud sudah
+			-- mengkualifikasi gesture (maxDist <=10px,
+			-- durasi <=0,5 dtk timeStamp, lepas di dalam
+			-- rect); Luau memverifikasi ownership down
+			-- gate Active yang sudah berakhir + jarak
+			-- gesture tercatat <=10px, lalu fire tepat
+			-- sekali per pointer. Urutan lokal: sesudah
+			-- InputEnded dan sesudah MouseButton1Click/
+			-- Activated. Posisi = {Vector2 posisi up}.
+			local tapOwner =
+				inputState.guiTouchTapOwners[ownerKey]
+			inputState.guiTouchTapOwners[ownerKey] = nil
+			if tapOwner ~= nil and tapOwner.ended
+				and tapOwner.maxDist <= 10 then
+				getSignal(record, "TouchTap"):Fire({
+					makeTyped("Vector2", {
+						x = inputState.mouse.x,
+						y = inputState.mouse.y,
+					}),
+				})
 			end
 		else
 			return false

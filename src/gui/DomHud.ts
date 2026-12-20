@@ -46,11 +46,13 @@ export interface DomHudOptions {
   /** Petakan Image string ke URL lokal; null = placeholder. */
   assetUrl?: (image: string) => string | null;
   /** Pointer GuiObject/GuiButton (ADR-0054): enter/leave/down/
-   * up/click tanpa dobel Down/Up dari klik keyboard. */
+   * up/click tanpa dobel Down/Up dari klik keyboard.
+   * tap (slice58) = TouchTap GuiObject sesudah up (+click
+   * tombol), hanya gesture sentuh memenuhi syarat tap. */
   onGuiPointer?: (
     instanceId: string,
     phase: 'enter' | 'leave' | 'down' | 'up' | 'click' | 'cancel'
-      | 'move' | 'wheel',
+      | 'move' | 'wheel' | 'tap',
     inputTypeName?: string,
     x?: number,
     y?: number,
@@ -2048,9 +2050,11 @@ export class DomHud {
      * rect tombol tinggi bukan Activated (Dot PR128 R4).
      * maxDist = jarak terjauh selama gesture (P3 Dot
      * PR128 R5): menjauh lalu kembali ke titik awal tetap
-     * bukan tap. */
+     * bukan tap. timeStamp down untuk batas durasi
+     * TouchTap slice58 (<=0,5 dtk bila tersedia). */
     downPos: Map<number, {
       x: number; y: number; touch: boolean; maxDist: number;
+      timeStamp: number | null;
     }>;
     /** Baseline delta move per pointerId (Dot PR128 P2):
      *  dua jari satu elemen tidak saling mengotori delta. */
@@ -3165,7 +3169,7 @@ export class DomHud {
       const state = this.stateFor(node.id);
       const pointer = (
         phase: 'enter' | 'leave' | 'down' | 'up' | 'click'
-          | 'cancel' | 'move',
+          | 'cancel' | 'move' | 'tap',
         event?: PointerEvent,
         typeOverride?: string,
       ) => {
@@ -3252,6 +3256,8 @@ export class DomHud {
           touch: event.pointerType === 'touch'
             || event.pointerType === 'pen',
           maxDist: 0,
+          timeStamp: Number.isFinite(event.timeStamp)
+            ? event.timeStamp : null,
         });
         state.pointerDown = true;
         pointer('down', event);
@@ -3271,8 +3277,9 @@ export class DomHud {
         this.restyle(node.id);
         pointer(cancelled ? 'cancel' : 'up', event,
           right ? 'MouseButton2' : undefined);
-        if (cancelled || !BUTTONS.has(node.className)
-          || !this.options.onGuiPointer) return true;
+        if (cancelled || !this.options.onGuiPointer) {
+          return true;
+        }
         const rect = typeof el.getBoundingClientRect
             === 'function'
           ? el.getBoundingClientRect() : null;
@@ -3283,7 +3290,31 @@ export class DomHud {
           && y <= rect.bottom);
         if (right) {
           // Click2 hanya bila lepas di dalam rect tombol.
-          if (inside) pointer('click', event, 'MouseButton2');
+          if (inside && BUTTONS.has(node.className)) {
+            pointer('click', event, 'MouseButton2');
+          }
+          return true;
+        }
+        // TouchTap GuiObject (slice58): tap sentuh =
+        // down+up milik elemen ini, jarak maksimum selama
+        // gesture <=10px (maxDist PR129, sama click
+        // sintetis; UIS TouchTap 12px tidak diubah),
+        // durasi <=0,5 dtk bila timeStamp down/up
+        // tersedia, lepas di dalam rect. Mouse/cancel/
+        // swipe tidak; pen ikut jalur Touch lokal sama
+        // UIS. Fase tap dikirim sesudah up dan sesudah
+        // click tombol di bawah (urutan lokal: InputEnded
+        // -> MouseButton1Click/Activated -> TouchTap);
+        // gate Active diputuskan Luau dari ownership down.
+        const touchTap = downPos !== undefined
+          && downPos.touch && inside
+          && Math.max(downPos.maxDist,
+            Math.hypot(x - downPos.x, y - downPos.y)) <= 10
+          && (downPos.timeStamp === null
+            || !Number.isFinite(event.timeStamp)
+            || event.timeStamp - downPos.timeStamp <= 500);
+        if (!BUTTONS.has(node.className)) {
+          if (touchTap) pointer('tap', event, 'Touch');
           return true;
         }
         // Activated disintesis di sini, bukan menunggu click
@@ -3310,6 +3341,7 @@ export class DomHud {
           this.stats.clicks++;
           pointer('click', event);
         }
+        if (touchTap) pointer('tap', event, 'Touch');
         return true;
       };
       // Sinkronkan edge mask buttons pada pointermove.

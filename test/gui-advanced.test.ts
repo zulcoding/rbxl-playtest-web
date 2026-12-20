@@ -808,6 +808,141 @@ describe('slice17 Luau GUI advanced', () => {
     ]);
   });
 
+  it('GuiObject TouchTap host (slice58)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "Gui"
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local button = Instance.new("TextButton")
+      button.Name = "Btn"
+      button.Parent = gui
+      local drag = Instance.new("Frame")
+      drag.Name = "Drag"
+      drag.Active = true
+      drag.Parent = gui
+      local idle = Instance.new("Frame")
+      idle.Name = "Idle"
+      idle.Parent = gui
+      local label = Instance.new("TextLabel")
+      label.Name = "Label"
+      label.Parent = gui
+      local function watch(obj, tag)
+        obj.TouchTap:Connect(function(positions)
+          record(tag, "tap", #positions, positions[1].X,
+            positions[1].Y)
+        end)
+      end
+      watch(button, "btn")
+      watch(drag, "drag")
+      watch(idle, "idle")
+      watch(label, "label")
+      button.InputEnded:Connect(function()
+        record("btn", "ended")
+      end)
+      button.Activated:Connect(function()
+        record("btn", "activated")
+      end)
+      -- TouchTap hanya GuiObject + UIS; TouchTapInWorld
+      -- tetap UIS saja.
+      local partOk = pcall(function()
+        Instance.new("Part").TouchTap:Connect(function() end)
+      end)
+      record("part", partOk)
+      local inWorldOk = pcall(function()
+        drag.TouchTapInWorld:Connect(function() end)
+      end)
+      record("frameInWorld", inWorldOk)
+    `, 'gui-advanced');
+    const snapshot = await ctx.client.guiSnapshot();
+    const button = findNode(snapshot.screen, 'Btn')!;
+    const drag = findNode(snapshot.screen, 'Drag')!;
+    const idle = findNode(snapshot.screen, 'Idle')!;
+    const label = findNode(snapshot.screen, 'Label')!;
+    const fire = (
+      id: string,
+      phase: 'down' | 'move' | 'up' | 'click' | 'cancel' | 'tap',
+      type: string, x: number, y: number, pid: number,
+    ) => ctx.client.fireGuiPointer(id, phase, type, x, y, pid);
+    // Tap tombol: urutan lokal InputEnded -> Activated
+    // -> TouchTap({Vector2 posisi up}).
+    expect(await fire(button.id, 'down', 'Touch', 10, 10, 1))
+      .toBe(true);
+    expect(await fire(button.id, 'up', 'Touch', 12, 11, 1))
+      .toBe(true);
+    expect(await fire(button.id, 'click', 'Touch', 12, 11, 1))
+      .toBe(true);
+    expect(await fire(button.id, 'tap', 'Touch', 12, 11, 1))
+      .toBe(true);
+    // Fase tap kedua pointer sama: ownership terkonsumsi.
+    expect(await fire(button.id, 'tap', 'Touch', 12, 11, 1))
+      .toBe(true);
+    // Frame Active tap; Frame idle + TextLabel (Active
+    // false) diam walau TouchTap connectable.
+    await fire(drag.id, 'down', 'Touch', 20, 20, 2);
+    await fire(drag.id, 'up', 'Touch', 20, 20, 2);
+    await fire(drag.id, 'tap', 'Touch', 20, 20, 2);
+    await fire(idle.id, 'down', 'Touch', 5, 5, 3);
+    await fire(idle.id, 'up', 'Touch', 5, 5, 3);
+    await fire(idle.id, 'tap', 'Touch', 5, 5, 3);
+    await fire(label.id, 'down', 'Touch', 5, 5, 3);
+    await fire(label.id, 'up', 'Touch', 5, 5, 3);
+    await fire(label.id, 'tap', 'Touch', 5, 5, 3);
+    // Mouse tidak TouchTap: fase tap mouse ditolak,
+    // tap Touch sesudah down/up mouse tidak punya
+    // ownership.
+    await fire(button.id, 'down', 'MouseButton1', 10, 10, 4);
+    await fire(button.id, 'up', 'MouseButton1', 10, 10, 4);
+    expect(await fire(
+      button.id, 'tap', 'MouseButton1', 10, 10, 4)).toBe(false);
+    await fire(button.id, 'tap', 'Touch', 10, 10, 4);
+    // Cancel membatalkan; swipe jauh lalu kembali bukan
+    // tap (maxDist move tercatat Luau).
+    await fire(button.id, 'down', 'Touch', 10, 10, 5);
+    await fire(button.id, 'cancel', 'Touch', 10, 10, 5);
+    await fire(button.id, 'tap', 'Touch', 10, 10, 5);
+    await fire(drag.id, 'down', 'Touch', 0, 0, 6);
+    await fire(drag.id, 'move', 'Touch', 50, 0, 6);
+    await fire(drag.id, 'move', 'Touch', 0, 0, 6);
+    await fire(drag.id, 'up', 'Touch', 0, 0, 6);
+    await fire(drag.id, 'tap', 'Touch', 0, 0, 6);
+    // Tap tanpa down diam. Multi-touch: tiap pointer
+    // tap sendiri di objeknya.
+    await fire(drag.id, 'tap', 'Touch', 1, 1, 99);
+    await fire(button.id, 'down', 'Touch', 30, 30, 7);
+    await fire(drag.id, 'down', 'Touch', 40, 40, 8);
+    await fire(button.id, 'up', 'Touch', 30, 30, 7);
+    await fire(button.id, 'tap', 'Touch', 30, 30, 7);
+    await fire(drag.id, 'up', 'Touch', 40, 40, 8);
+    await fire(drag.id, 'tap', 'Touch', 40, 40, 8);
+    // Ownership basi: gesture berakhir tanpa fase tap
+    // (long-press host), lalu Active mati dan pointer
+    // sama down/up/tap — tidak fire dari sisa lama.
+    await fire(drag.id, 'down', 'Touch', 40, 40, 8);
+    await fire(drag.id, 'up', 'Touch', 40, 40, 8);
+    await ctx.client.run(
+      'game:GetService("Players").LocalPlayer.PlayerGui'
+      + '.Gui.Drag.Active = false', 'gui-advanced');
+    await fire(drag.id, 'down', 'Touch', 40, 40, 8);
+    await fire(drag.id, 'up', 'Touch', 40, 40, 8);
+    await fire(drag.id, 'tap', 'Touch', 40, 40, 8);
+    expect(records).toEqual([
+      ['part', false],
+      ['frameInWorld', false],
+      ['btn', 'ended'],
+      ['btn', 'activated'],
+      ['btn', 'tap', 1, 12, 11],
+      ['drag', 'tap', 1, 20, 20],
+      // InputEnded tombol: mouse up, cancel, multi up.
+      ['btn', 'ended'],
+      ['btn', 'ended'],
+      ['btn', 'ended'],
+      ['btn', 'tap', 1, 30, 30],
+      ['drag', 'tap', 1, 40, 40],
+    ]);
+  });
+
   it('ViewportFrame snapshot: WorldModel/kamera fallback/dirty/cap', async () => {
     const records: unknown[][] = [];
     const ctx = await contexts(records);
@@ -1349,10 +1484,11 @@ describe('slice17 DomHud advanced', () => {
       'btn:down:0,0', 'btn:down:0,0',
       'btn:move:5,0', 'btn:move:-10,0',
       'btn:cancel:0,0', 'btn:move:5,0', 'btn:up:0,0',
-      'btn:click:0,0',
+      // TouchTap slice58 sesudah click; jari cancel diam.
+      'btn:click:0,0', 'btn:tap:0,0',
     ]);
     el.dispatch('click');
-    expect(pointer).toHaveLength(8);
+    expect(pointer).toHaveLength(9);
     expect(clicks).toEqual(['btn']);
   });
 
@@ -1469,15 +1605,15 @@ describe('slice17 DomHud advanced', () => {
     // Click browser pasangan swipe ikut ditekan.
     el('row').dispatch('click');
     expect(pointer).toHaveLength(3);
-    // Tap tetap Activated tepat sekali.
+    // Tap tetap Activated + TouchTap slice58 tepat sekali.
     touch(el('row'), 'pointerdown', 2, 50, 100);
     touch(el('row'), 'pointerup', 2, 53, 104);
     expect(pointer).toEqual([
       'row:down', 'row:move', 'row:up',
-      'row:down', 'row:up', 'row:click',
+      'row:down', 'row:up', 'row:click', 'row:tap',
     ]);
     el('row').dispatch('click');
-    expect(pointer).toHaveLength(6);
+    expect(pointer).toHaveLength(7);
     // Jarak maksimum gesture (P3 Dot PR128 R5): tombol
     // luar ScrollingFrame (touch-action none, capture),
     // jari menjauh 50px lalu kembali ke titik down:
@@ -1489,16 +1625,17 @@ describe('slice17 DomHud advanced', () => {
     touch(el('outside'), 'pointerup', 3, 50, 352);
     expect(pointer).toEqual([
       'row:down', 'row:move', 'row:up',
-      'row:down', 'row:up', 'row:click',
+      'row:down', 'row:up', 'row:click', 'row:tap',
       'outside:down', 'outside:move', 'outside:move',
       'outside:up',
     ]);
     el('outside').dispatch('click');
-    expect(pointer).toHaveLength(10);
+    expect(pointer).toHaveLength(11);
     touch(el('outside'), 'pointerdown', 4, 50, 350);
     touch(el('outside'), 'pointermove', 4, 50, 340);
     touch(el('outside'), 'pointerup', 4, 50, 350);
-    expect(pointer.at(-1)).toBe('outside:click');
+    expect(pointer.at(-2)).toBe('outside:click');
+    expect(pointer.at(-1)).toBe('outside:tap');
   });
 
   it('DomHud MouseButton2 + wheel interaktif (slice57)', () => {
@@ -1599,6 +1736,106 @@ describe('slice17 DomHud advanced', () => {
       'btn:up:MouseButton2:0',
       'btn:wheel:MouseWheel:1',
       'scroll:wheel:MouseWheel:-3',
+    ]);
+  });
+
+  it('DomHud TouchTap GuiObject (slice58)', () => {
+    const container = installFakeDom();
+    const pointer: string[] = [];
+    const hud = new DomHud(container as unknown as HTMLElement, {
+      onButtonClick: () => {},
+      onGuiPointer: (id, phase, type) =>
+        pointer.push(`${id}:${phase}:${type}`),
+    });
+    hud.update(screen([
+      node('btn', 'TextButton', 'Btn', {
+        ...baseProps, Position: udim2(0, 0, 0, 0),
+        Size: udim2(0, 180, 0, 60), Text: 'Btn',
+      }),
+      node('drag', 'Frame', 'Drag', {
+        ...baseProps, Active: true,
+        Position: udim2(0, 0, 0, 100),
+        Size: udim2(0, 180, 0, 60),
+      }),
+      node('idle', 'Frame', 'Idle', {
+        ...baseProps, Position: udim2(0, 0, 0, 200),
+        Size: udim2(0, 180, 0, 60),
+      }),
+    ]), { width: 960, height: 640 });
+    const el = (id: string) =>
+      hud.elementFor(id) as unknown as FakeElement;
+    const touch = (
+      target: FakeElement, type: string, id: number,
+      x: number, y: number, timeStamp?: number,
+    ) => target.dispatch(type, {
+      clientX: x, clientY: y, pointerId: id,
+      pointerType: 'touch', button: 0, timeStamp,
+    });
+    // Tap tombol: down -> up -> click -> tap tepat sekali.
+    touch(el('btn'), 'pointerdown', 1, 50, 30, 1000);
+    touch(el('btn'), 'pointerup', 1, 53, 32, 1200);
+    expect(pointer).toEqual([
+      'btn:down:Touch', 'btn:up:Touch',
+      'btn:click:Touch', 'btn:tap:Touch',
+    ]);
+    pointer.length = 0;
+    // Swipe jauh lalu kembali ke titik down: bukan tap,
+    // tanpa click/tap (maxDist gesture).
+    touch(el('btn'), 'pointerdown', 2, 50, 30, 2000);
+    touch(el('btn'), 'pointermove', 2, 50, 90, 2100);
+    touch(el('btn'), 'pointermove', 2, 50, 31, 2200);
+    touch(el('btn'), 'pointerup', 2, 50, 31, 2300);
+    expect(pointer).toEqual([
+      'btn:down:Touch', 'btn:move:Touch',
+      'btn:move:Touch', 'btn:up:Touch',
+    ]);
+    pointer.length = 0;
+    // Mouse tidak TouchTap; long-press sentuh >0,5 dtk
+    // tetap Activated tapi bukan TouchTap.
+    el('btn').dispatch('pointerdown', {
+      clientX: 50, clientY: 30, pointerId: 3,
+      pointerType: 'mouse', button: 0, buttons: 1,
+      timeStamp: 3000,
+    });
+    el('btn').dispatch('pointerup', {
+      clientX: 50, clientY: 30, pointerId: 3,
+      pointerType: 'mouse', button: 0, buttons: 0,
+      timeStamp: 3100,
+    });
+    touch(el('btn'), 'pointerdown', 4, 50, 30, 4000);
+    touch(el('btn'), 'pointerup', 4, 50, 30, 4600);
+    expect(pointer).toEqual([
+      'btn:down:MouseButton1', 'btn:up:MouseButton1',
+      'btn:click:MouseButton1',
+      'btn:down:Touch', 'btn:up:Touch', 'btn:click:Touch',
+    ]);
+    pointer.length = 0;
+    // Frame Active tap tanpa click; Frame idle tidak
+    // menelan down sama sekali; cancel bukan tap.
+    touch(el('drag'), 'pointerdown', 5, 50, 130, 5000);
+    touch(el('drag'), 'pointerup', 5, 52, 131, 5100);
+    touch(el('idle'), 'pointerdown', 6, 50, 230, 5200);
+    touch(el('idle'), 'pointerup', 6, 50, 230, 5300);
+    touch(el('btn'), 'pointerdown', 7, 50, 30, 5400);
+    touch(el('btn'), 'pointercancel', 7, 50, 30, 5500);
+    expect(pointer).toEqual([
+      'drag:down:Touch', 'drag:up:Touch', 'drag:tap:Touch',
+      'btn:down:Touch', 'btn:cancel:Touch',
+    ]);
+    pointer.length = 0;
+    // Lepas di luar rect (jarak <=10px) bukan tap;
+    // multi-touch dua objek: tiap pointer tap sendiri.
+    touch(el('btn'), 'pointerdown', 8, 175, 30, 6000);
+    touch(el('btn'), 'pointerup', 8, 185, 30, 6100);
+    touch(el('btn'), 'pointerdown', 9, 50, 30, 6200);
+    touch(el('drag'), 'pointerdown', 10, 50, 130, 6200);
+    touch(el('btn'), 'pointerup', 9, 50, 30, 6300);
+    touch(el('drag'), 'pointerup', 10, 50, 130, 6300);
+    expect(pointer).toEqual([
+      'btn:down:Touch', 'btn:up:Touch',
+      'btn:down:Touch', 'drag:down:Touch',
+      'btn:up:Touch', 'btn:click:Touch', 'btn:tap:Touch',
+      'drag:up:Touch', 'drag:tap:Touch',
     ]);
   });
 
