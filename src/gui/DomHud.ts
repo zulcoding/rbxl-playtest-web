@@ -510,10 +510,25 @@ export function parseRichText(input: string): RichTextSpan[] {
     + '|<(/?)(sc|font|stroke|br|b|i|u|s)(?=[\\s/>])'
     + '((?:[^>"\']|"[^"]*"|\'[^\']*\')*)>|([^<]+)|<', 'gi');
   let match: RegExpExecArray | null;
-  const decode = (text: string): string => text
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&');
+  // Entitas satu lintasan (slice35): bernama + numerik
+  // desimal/hex (&#65; &#x41;). Satu lintasan agar
+  // &amp;#65; jadi literal &#65;, bukan 'A'. Codepoint
+  // invalid (0, surrogate, > U+10FFFF) tetap literal.
+  const decode = (text: string): string => text.replace(
+    /&(#[xX][0-9a-fA-F]+|#\d+|lt|gt|quot|apos|amp);/g,
+    (whole, body: string) => {
+      if (body.startsWith('#')) {
+        const cp = body[1] === 'x' || body[1] === 'X'
+          ? parseInt(body.slice(2), 16)
+          : parseInt(body.slice(1), 10);
+        return cp >= 1 && cp <= 0x10ffff
+          && !(cp >= 0xd800 && cp <= 0xdfff)
+          ? String.fromCodePoint(cp) : whole;
+      }
+      return { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' }[
+        body as 'lt' | 'gt' | 'quot' | 'apos' | 'amp'];
+    },
+  );
   while ((match = token.exec(input)) !== null) {
     const [, closing, tagRaw, attrs, text] = match;
     if (text !== undefined) {
