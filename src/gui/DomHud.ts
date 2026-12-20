@@ -452,7 +452,8 @@ function strokeColorCss(color: string, alpha: number): string | null {
 /**
  * Parser RichText Roblox subset aman (V9): <b> <i> <u> <s>
  * <sc> <font color size weight transparency face>
- * <stroke color thickness transparency> <br/>. Nama tag
+ * <stroke color thickness transparency> <comment> <br/>.
+ * Isi <comment> tidak dirender (slice32). Nama tag
  * harus diakhiri delimiter legal (spasi, '/', '>') — tag
  * near-prefix seperti <sc-note> bukan <sc> dan tidak bergaya.
  * Teks selalu masuk DOM lewat textContent span — tidak pernah
@@ -460,11 +461,27 @@ function strokeColorCss(color: string, alpha: number): string | null {
  */
 export function parseRichText(input: string): RichTextSpan[] {
   const spans: RichTextSpan[] = [];
-  const stack: Array<Omit<RichTextSpan, 'text'>> = [{}];
+  // Italic eksplisit (<i>) terpisah dari italic tersirat
+  // face efektif (SourceSansItalic): face nested lain
+  // menimpa yang tersirat dan pulih sesudahnya, <i> tetap
+  // (P3 Dot PR98).
+  type Style = Omit<RichTextSpan, 'text' | 'italic'>
+    & { italicExplicit?: boolean };
+  const stack: Style[] = [{}];
+  let commentDepth = 0;
+  const currentSpan = (text: string): RichTextSpan => {
+    const { italicExplicit, ...style } = stack[stack.length - 1]!;
+    return {
+      ...style,
+      ...(italicExplicit || style.face === 'SourceSansItalic'
+        ? { italic: true } : {}),
+      text,
+    };
+  };
   // Bagian atribut sadar quote: '>' di dalam nilai ter-quote
   // tidak mengakhiri tag lebih awal.
   const token = new RegExp(
-    '<(/?)(sc|font|stroke|br|b|i|u|s)(?=[\\s/>])'
+    '<(/?)(sc|font|stroke|comment|br|b|i|u|s)(?=[\\s/>])'
     + '((?:[^>"\']|"[^"]*"|\'[^\']*\')*)>|([^<]+)|<', 'gi');
   let match: RegExpExecArray | null;
   const decode = (text: string): string => text
@@ -475,18 +492,30 @@ export function parseRichText(input: string): RichTextSpan[] {
     const [, closing, tagRaw, attrs, text] = match;
     if (text !== undefined) {
       const decoded = decode(text);
-      if (decoded) {
-        spans.push({ ...stack[stack.length - 1], text: decoded });
+      if (decoded && commentDepth === 0) {
+        spans.push(currentSpan(decoded));
       }
       continue;
     }
     if (!tagRaw) {
-      spans.push({ ...stack[stack.length - 1], text: '<' });
+      if (commentDepth === 0) spans.push(currentSpan('<'));
       continue;
     }
     const tag = tagRaw.toLowerCase();
+    // <comment> (slice32): isi tidak dirender; tag lain di
+    // dalamnya diabaikan (tidak masuk stack gaya), comment
+    // bersarang dihitung depth, belum tertutup menyembunyi-
+    // kan sisa teks. Closing liar diabaikan.
+    if (commentDepth > 0) {
+      if (tag === 'comment') commentDepth += closing ? -1 : 1;
+      continue;
+    }
+    if (tag === 'comment') {
+      if (!closing) commentDepth = 1;
+      continue;
+    }
     if (tag === 'br') {
-      spans.push({ ...stack[stack.length - 1], text: '\n' });
+      spans.push(currentSpan('\n'));
       continue;
     }
     if (closing) {
@@ -498,7 +527,7 @@ export function parseRichText(input: string): RichTextSpan[] {
       next.bold = true;
       delete next.weight;
     }
-    if (tag === 'i') next.italic = true;
+    if (tag === 'i') next.italicExplicit = true;
     if (tag === 'u') next.underline = true;
     if (tag === 's') next.strike = true;
     if (tag === 'sc') next.smallCaps = true;
@@ -545,9 +574,8 @@ export function parseRichText(input: string): RichTextSpan[] {
       const face = attr('face');
       if (face && SUPPORTED_FACES.has(face)) {
         next.face = face;
-        // SourceSansItalic adalah face miring: italic
-        // tersirat walau tanpa tag <i> (P3 Dot PR97).
-        if (face === 'SourceSansItalic') next.italic = true;
+        // Italic tersirat SourceSansItalic dihitung dari
+        // face efektif di currentSpan (P3 Dot PR97/PR98).
       }
     }
     if (tag === 'stroke') {
@@ -2950,6 +2978,11 @@ export class DomHud {
           el.textContent = '';
           for (const span of visibleSpans) {
             const spanEl = document.createElement('span');
+            // Satu kondisi stroke untuk webkitTextStroke +
+            // paintOrder: tr saja pun keduanya (P3 Dot PR98).
+            const hasStroke = span.strokeColor !== undefined
+              || span.strokeThickness !== undefined
+              || span.strokeTransparency !== undefined;
             spanEl.textContent = span.text;
             Object.assign(spanEl.style, {
               // Prioritas bobot: weight eksplisit/warisan >
@@ -2972,18 +3005,14 @@ export class DomHud {
               // Stroke RichText per-span (slice31); default
               // hitam/1px/opaque, paint-order supaya isi
               // glyph tidak tertutup stroke tebal.
-              webkitTextStroke: span.strokeColor !== undefined
-                || span.strokeThickness !== undefined
-                || span.strokeTransparency !== undefined
+              webkitTextStroke: hasStroke
                 ? `${span.strokeThickness ?? 1}px `
                   + (strokeColorCss(
                     span.strokeColor ?? '#000000',
                     1 - (span.strokeTransparency ?? 0),
                   ) ?? '')
                 : '',
-              paintOrder: span.strokeColor !== undefined
-                || span.strokeThickness !== undefined
-                ? 'stroke fill' : '',
+              paintOrder: hasStroke ? 'stroke fill' : '',
               whiteSpace: 'pre-wrap',
             });
             el.appendChild(spanEl);

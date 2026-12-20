@@ -1781,6 +1781,72 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
     expect(kids[2]!.style.webkitTextStroke).toBe('');
   });
 
+  it('RichText P3 PR98 stroke tr + italic face, <comment> (slice32)', () => {
+    // Italic tersirat ikut face efektif: nested face polos
+    // menimpa, sesudahnya pulih; <i> eksplisit terpisah dan
+    // tetap menang atas face polos.
+    expect(parseRichText(
+      '<font face="SourceSansItalic">a'
+      + '<font face="SourceSans">b</font>c</font>',
+    )).toEqual([
+      { text: 'a', face: 'SourceSansItalic', italic: true },
+      { text: 'b', face: 'SourceSans' },
+      { text: 'c', face: 'SourceSansItalic', italic: true },
+    ]);
+    expect(parseRichText(
+      '<i><font face="SourceSans">a</font></i>'
+      + '<font face="SourceSansItalic"><i>b</i>c</font>d',
+    )).toEqual([
+      { text: 'a', face: 'SourceSans', italic: true },
+      { text: 'b', face: 'SourceSansItalic', italic: true },
+      { text: 'c', face: 'SourceSansItalic', italic: true },
+      { text: 'd' },
+    ]);
+    // <comment>: isi + tag di dalamnya tidak dirender,
+    // bersarang, belum tertutup menyembunyikan sisa,
+    // near-prefix literal, gaya luar selamat sesudahnya.
+    expect(parseRichText(
+      'a<comment>hidden <b>x</b></comment>b',
+    )).toEqual([{ text: 'a' }, { text: 'b' }]);
+    expect(parseRichText(
+      'a<comment>x<comment>y</comment>z</comment>b',
+    )).toEqual([{ text: 'a' }, { text: 'b' }]);
+    expect(parseRichText('a<comment>hidden'))
+      .toEqual([{ text: 'a' }]);
+    expect(parseRichText('<b>a<comment>x</comment>b</b>c'))
+      .toEqual([
+        { text: 'a', bold: true },
+        { text: 'b', bold: true },
+        { text: 'c' },
+      ]);
+    const nearPrefix = parseRichText('<comment-x>bc</comment-x>');
+    expect(nearPrefix.map((sp) => sp.text).join(''))
+      .toBe('<comment-x>bc</comment-x>');
+    // Render: stroke tr saja -> webkitTextStroke default
+    // hitam/1px + paintOrder (satu kondisi); comment hilang.
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    hud.update({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('lbl', 'TextLabel', 'Lbl', {
+          Size: udim2(0, 200, 0, 40), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+          Text: 'a<stroke tr="0.25">bc</stroke>'
+            + '<comment>hidden</comment>d',
+          RichText: true, TextSize: 16,
+        }),
+      ])],
+      world: [],
+    }, { width: 800, height: 600 });
+    const kids = el(hud, 'lbl').children;
+    expect(kids.map((c) => c.textContent)).toEqual(['a', 'bc', 'd']);
+    expect(kids[1]!.style.webkitTextStroke)
+      .toBe('1px rgba(0,0,0,0.75)');
+    expect(kids[1]!.style.paintOrder).toBe('stroke fill');
+    expect(kids[0]!.style.paintOrder).toBe('');
+    expect(kids[2]!.style.webkitTextStroke).toBe('');
+  });
+
   it('UIGradient Enabled=false dan tanpa gradient: backgroundImage bersih', () => {
     const container = installFakeDom();
     const hud = makeHud(container);
