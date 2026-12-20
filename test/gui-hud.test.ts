@@ -1503,6 +1503,38 @@ describe('T11 DomHud UIGradient/CanvasGroup/UIScale/Font', () => {
       .toEqual(['ab', 'cd', 'ef']);
   });
 
+  it('MaxVisibleGraphemes rich: grapheme melintasi markup utuh', () => {
+    const container = installFakeDom();
+    const hud = makeHud(container);
+    const snap = (text: string, max: number): GuiSnapshot => ({
+      screen: [node('gui', 'ScreenGui', 'Hud', { Enabled: true }, [
+        node('lbl', 'TextLabel', 'Lbl', {
+          Size: udim2(0, 200, 0, 40), Visible: true,
+          BackgroundTransparency: 1, BorderSizePixel: 0,
+          Text: text, RichText: true, MaxVisibleGraphemes: max,
+          TextSize: 16,
+        }),
+      ])],
+      world: [],
+    });
+    const kids = () => el(hud, 'lbl').children
+      .map((c) => c.textContent);
+    // e + combining acute di span bold = 1 grapheme gabungan;
+    // max 1 harus menampilkan kedua potongannya, bukan 'e' saja.
+    hud.update(snap('e<b>\u0301x</b>', 1), { width: 800, height: 600 });
+    expect(kids()).toEqual(['e', '\u0301']);
+    // Emoji ZWJ melintasi markup: 👨 + ZWJ👩 = 1 grapheme.
+    hud.update(snap('👨<b>\u200d👩z</b>', 1),
+      { width: 800, height: 600 });
+    expect(kids()).toEqual(['👨', '\u200d👩']);
+    // Bendera: pasangan regional-indicator terbelah markup.
+    hud.update(snap('🇮<b>🇩z</b>', 1), { width: 800, height: 600 });
+    expect(kids()).toEqual(['🇮', '🇩']);
+    // Grapheme lintas di tengah: a + é(lintas) = 2, x terpotong.
+    hud.update(snap('ae<b>\u0301x</b>', 2), { width: 800, height: 600 });
+    expect(kids()).toEqual(['ae', '\u0301']);
+  });
+
   it('UIGradient Enabled=false dan tanpa gradient: backgroundImage bersih', () => {
     const container = installFakeDom();
     const hud = makeHud(container);

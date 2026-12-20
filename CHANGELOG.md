@@ -16,6 +16,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tidak dipotong, TextScaled tetap ukur teks penuh.
   Fixture assetUrl lokal ter-resolve: base/hover/
   pressed swap + tint + reset putih terbukti.
+  Fix P2 Dot PR94: RichText disegmentasi sekali atas
+  teks terlihat gabungan lalu boundary UTF-16
+  dipetakan ke span, jadi grapheme melintasi markup
+  (combining accent/ZWJ/bendera) utuh.
 
 - ImageColor3 tint eksak (slice26) + tes P3 Dot PR92:
   `ImageColor3` ImageLabel/ImageButton kini multiply
