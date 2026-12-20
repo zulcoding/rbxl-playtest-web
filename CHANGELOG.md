@@ -7,6 +7,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- RichText `<sc>` small caps (slice28) + P3 Dot PR94:
+  tag `<sc>` kini dirender `font-variant-caps:
+  small-caps` (sebelumnya dibuang parser; bukan `<s>`
+  strikethrough), menumpuk dengan `<b>` bersarang dan
+  gaya anak yang ter-clip MaxVisibleGraphemes utuh.
+  P3: tes gaya anak bold ter-clip (700) vs tetangga
+  plain (tanpa bold) di gui-hud.
+
 - MaxVisibleGraphemes typewriter (slice27) + fixture
   P3 Dot PR93: `MaxVisibleGraphemes` TextLabel/
   TextButton kini memotong tampilan ke N grapheme

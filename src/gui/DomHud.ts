@@ -365,20 +365,21 @@ export interface RichTextSpan {
   italic?: boolean;
   underline?: boolean;
   strike?: boolean;
+  smallCaps?: boolean;
   color?: string;
   size?: number;
 }
 
 /**
  * Parser RichText Roblox subset aman (V9): <b> <i> <u> <s>
- * <font color="#rrggbb" size="n"> <br/>. Tag lain dibuang,
+ * <sc> <font color="#rrggbb" size="n"> <br/>. Tag lain dibuang,
  * teks selalu masuk DOM lewat textContent span — tidak pernah
  * innerHTML, jadi markup script game tidak bisa menyuntik HTML.
  */
 export function parseRichText(input: string): RichTextSpan[] {
   const spans: RichTextSpan[] = [];
   const stack: Array<Omit<RichTextSpan, 'text'>> = [{}];
-  const token = /<(\/?)(b|i|u|s|font|br)\b([^>]*)>|([^<]+)|</gi;
+  const token = /<(\/?)(b|i|u|s|sc|font|br)\b([^>]*)>|([^<]+)|</gi;
   let match: RegExpExecArray | null;
   const decode = (text: string): string => text
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
@@ -411,6 +412,7 @@ export function parseRichText(input: string): RichTextSpan[] {
     if (tag === 'i') next.italic = true;
     if (tag === 'u') next.underline = true;
     if (tag === 's') next.strike = true;
+    if (tag === 'sc') next.smallCaps = true;
     if (tag === 'font') {
       const color = /color\s*=\s*"?(#[0-9a-fA-F]{3,8})/.exec(attrs ?? '');
       if (color?.[1]) next.color = color[1];
@@ -2797,6 +2799,7 @@ export class DomHud {
             Object.assign(spanEl.style, {
               fontWeight: span.bold ? '700' : '',
               fontStyle: span.italic ? 'italic' : '',
+              fontVariantCaps: span.smallCaps ? 'small-caps' : '',
               textDecoration: [
                 span.underline ? 'underline' : '',
                 span.strike ? 'line-through' : '',
