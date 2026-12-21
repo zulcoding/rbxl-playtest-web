@@ -18,6 +18,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice65 GuiObject TouchRotate: dua sentuhan yang
+  ownership-nya (gate Active saat down) milik
+  GuiObject yang sama dan sama-sama bergerak >12px
+  dengan sudut berubah >0,1 rad memancarkan
+  `TouchRotate({Vector2, Vector2}, rotation,
+  velocity, Begin/Change/End/Cancel)` di elemen itu
+  (argumen resmi tanpa gameProcessed, posisi urutan
+  down), tepat sekali per fase, Change hanya bila
+  rotation berubah, urutan lokal UIS dulu lalu
+  GuiObject, flag emitted terminal + Destroy purge
+  fase GuiObject (cermin slice64). Satu jari elemen
+  lain/idle = UIS saja; peserta LongPress Begin
+  memblokir; pinch ortogonal boleh Begin pasangan
+  sama; peserta rotate tidak TouchTap/TouchSwipe
+  GuiObject. Rotate jangkar/>2 jari belum.
 - Slice64 GuiObject TouchPinch: dua sentuhan yang
   ownership-nya (gate Active saat down) milik
   GuiObject yang sama dan sama-sama bergerak >12px
@@ -35,8 +50,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ortogonal boleh Begin pasangan yang sama, dan
   peserta rotate juga tidak TouchSwipe/TouchTap
   GuiObject (marker owner, Dot PR137 P2)
-  (GuiObject TouchRotate tetap belum connectable,
-  UIS saja slice62). Move sentuh GUI kini menjalankan
+  (GuiObject TouchRotate menyusul slice65). Move sentuh GUI kini menjalankan
   klasifikasi pinch/rotate pasangan (down tertelan
   DomHud tidak dispatch UIS InputChanged), tombol
   sentuh ContextActionService ikut kandidat +

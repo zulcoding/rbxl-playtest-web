@@ -1471,6 +1471,14 @@ describe('slice17 Luau GUI advanced', () => {
             math.floor(vel * 1000 + 0.5) / 1000,
             state.Name, select("#", ...))
         end)
+        obj.TouchRotate:Connect(function(pos, rotation,
+            vel, state, ...)
+          record(name, "rotate", #pos, pos[1].X, pos[1].Y,
+            pos[2].X, pos[2].Y,
+            math.floor(rotation * 1000 + 0.5) / 1000,
+            math.floor(vel * 1000 + 0.5) / 1000,
+            state.Name, select("#", ...))
+        end)
         obj.TouchSwipe:Connect(function(dir, n)
           record(name, "swipe", dir.Name, n)
         end)
@@ -1752,6 +1760,27 @@ describe('slice17 Luau GUI advanced', () => {
     await fire(button.id, 'up', 175, 1243, 33);
     await fire(button.id, 'swipe', 125, 1157, 32);
     await fire(button.id, 'swipe', 175, 1243, 33);
+    // Slice65: satu jari di Idle (Active false) =
+    // UIS saja, Btn/Idle diam.
+    await fire(button.id, 'down', 100, 1300, 40);
+    await fire(idle.id, 'down', 200, 1300, 41);
+    await fire(button.id, 'move', 102, 1287, 40);
+    await fire(idle.id, 'move', 198, 1313, 41);
+    await fire(button.id, 'move', 107, 1275, 40);
+    await fire(idle.id, 'move', 193, 1325, 41);
+    await fire(button.id, 'up', 107, 1275, 40);
+    await fire(idle.id, 'up', 193, 1325, 41);
+    // Slice65: cancel peserta rotate = Cancel UIS +
+    // GuiObject tepat sekali, peserta tersisa diam.
+    await fire(button.id, 'down', 100, 1500, 42);
+    await fire(button.id, 'down', 200, 1500, 43);
+    await fire(button.id, 'move', 102, 1487, 42);
+    await fire(button.id, 'move', 198, 1513, 43);
+    await fire(button.id, 'move', 107, 1475, 42);
+    await fire(button.id, 'move', 193, 1525, 43);
+    await fire(button.id, 'cancel', 107, 1475, 42);
+    await fire(button.id, 'up', 193, 1525, 43);
+    await fire(button.id, 'tapEnd', 193, 1525, 43);
     expect(records).toEqual([
       ['uis', 'pinch', 1.8, 0, 'Begin', true],
       ['Btn', 'pinch', 2, 60, 100, 240, 100, 1.8, 0,
@@ -1809,10 +1838,14 @@ describe('slice17 Luau GUI advanced', () => {
       ['Btn', 'pinch', 2, 60, 760, 240, 840, 1.97, 0,
         'Begin', 0],
       ['uis', 'rotate', 0.418, 'Begin', true],
+      ['Btn', 'rotate', 2, 60, 760, 240, 840, 0.418, 0,
+        'Begin', 0],
       ['uis', 'pinch', 1.97, 0, 'End', true],
       ['Btn', 'pinch', 2, 60, 760, 240, 840, 1.97, 0,
         'End', 0],
       ['uis', 'rotate', 0.418, 'End', true],
+      ['Btn', 'rotate', 2, 60, 760, 240, 840, 0.418, 0,
+        'End', 0],
       // Jari diam + swipe: TouchSwipe + TouchTap.
       ['uis', 'swipe', 'Right', 1, true],
       ['Btn', 'swipe', 'Right', 1],
@@ -1825,16 +1858,51 @@ describe('slice17 Luau GUI advanced', () => {
       ['uis', 'pinch', 2, 0, 'Cancel', true],
       ['Btn', 'pinch', 2, 50, 1100, 250, 1100, 2, 0,
         'Cancel', 0],
-      // Rotate GUI tanpa pinch: UIS saja, tanpa
-      // TouchSwipe GuiObject dari fase swipe host.
+      // Rotate GUI tanpa pinch (slice65): UIS lalu
+      // GuiObject tiap fase, tanpa TouchSwipe
+      // GuiObject dari fase swipe host (Dot PR137).
+      ['uis', 'rotate', 0.264, 'Begin', true],
+      ['Btn', 'rotate', 2, 102, 1187, 198, 1213, 0.264,
+        0, 'Begin', 0],
+      ['uis', 'rotate', 0.396, 'Change', true],
+      ['Btn', 'rotate', 2, 107, 1175, 198, 1213, 0.396,
+        0, 'Change', 0],
+      ['uis', 'rotate', 0.527, 'Change', true],
+      ['Btn', 'rotate', 2, 107, 1175, 193, 1225, 0.527,
+        0, 'Change', 0],
+      ['uis', 'rotate', 0.656, 'Change', true],
+      ['Btn', 'rotate', 2, 115, 1165, 193, 1225, 0.656,
+        0, 'Change', 0],
+      ['uis', 'rotate', 0.785, 'Change', true],
+      ['Btn', 'rotate', 2, 115, 1165, 185, 1235, 0.785,
+        0, 'Change', 0],
+      ['uis', 'rotate', 0.915, 'Change', true],
+      ['Btn', 'rotate', 2, 125, 1157, 185, 1235, 0.915,
+        0, 'Change', 0],
+      ['uis', 'rotate', 1.044, 'Change', true],
+      ['Btn', 'rotate', 2, 125, 1157, 175, 1243, 1.044,
+        0, 'Change', 0],
+      ['uis', 'rotate', 1.044, 'End', true],
+      ['Btn', 'rotate', 2, 125, 1157, 175, 1243, 1.044,
+        0, 'End', 0],
+      // Satu jari elemen lain (Idle): UIS saja.
       ['uis', 'rotate', 0.264, 'Begin', true],
       ['uis', 'rotate', 0.396, 'Change', true],
       ['uis', 'rotate', 0.527, 'Change', true],
-      ['uis', 'rotate', 0.656, 'Change', true],
-      ['uis', 'rotate', 0.785, 'Change', true],
-      ['uis', 'rotate', 0.915, 'Change', true],
-      ['uis', 'rotate', 1.044, 'Change', true],
-      ['uis', 'rotate', 1.044, 'End', true],
+      ['uis', 'rotate', 0.527, 'End', true],
+      // Cancel peserta rotate GuiObject tepat sekali.
+      ['uis', 'rotate', 0.264, 'Begin', true],
+      ['Btn', 'rotate', 2, 102, 1487, 198, 1513, 0.264,
+        0, 'Begin', 0],
+      ['uis', 'rotate', 0.396, 'Change', true],
+      ['Btn', 'rotate', 2, 107, 1475, 198, 1513, 0.396,
+        0, 'Change', 0],
+      ['uis', 'rotate', 0.527, 'Change', true],
+      ['Btn', 'rotate', 2, 107, 1475, 193, 1525, 0.527,
+        0, 'Change', 0],
+      ['uis', 'rotate', 0.527, 'Cancel', true],
+      ['Btn', 'rotate', 2, 107, 1475, 193, 1525, 0.527,
+        0, 'Cancel', 0],
     ]);
   });
 
