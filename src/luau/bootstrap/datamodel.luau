@@ -7491,7 +7491,32 @@ end
 -- PlayerGui, bounds beririsan area >0 dengan viewport
 -- HUD root + semua clip ancestor. Return px,py,pw,ph
 -- atau nil.
+-- slice72: registry AddSelectionParent; kosong =
+-- tanpa batas, terisi = kandidat wajib turunan
+-- (atau dirinya) salah satu parent terdaftar hidup.
+pathApi.selectionParents = {}
+pathApi.selectionParentAllows = function(candidate)
+	local restricted = false
+	for name, parent in pathApi.selectionParents do
+		if parent.destroyed then
+			pathApi.selectionParents[name] = nil
+		else
+			restricted = true
+			local node = candidate
+			while node ~= nil do
+				if node == parent then
+					return true
+				end
+				node = node.parent
+			end
+		end
+	end
+	return not restricted
+end
 pathApi.selectionCandidate = function(candidate, current)
+	if not pathApi.selectionParentAllows(candidate) then
+		return nil
+	end
 	if candidate == current or candidate.destroyed
 		or not isAClass(candidate.className, "GuiObject")
 		or getPropertyValue(candidate, "Selectable")
@@ -12820,6 +12845,34 @@ local SERVICE_METHODS = {
 		end,
 	},
 	GuiService = {
+		-- slice72: batasi kandidat seleksi navigasi
+		-- (auto-select/geometris/NextSelection) ke
+		-- turunan parent terdaftar; assign eksplisit
+		-- SelectedObject tidak digate. Nama sama
+		-- menggantikan parent sebelumnya.
+		AddSelectionParent = function(self, name, parent)
+			assertRecord(self, "GuiService:AddSelectionParent")
+			if type(name) ~= "string" or name == "" then
+				error("AddSelectionParent nama harus string "
+					.. "tidak kosong")
+			end
+			local record = parent ~= nil
+				and proxyToRecord[parent] or nil
+			if record == nil or record.destroyed then
+				error("AddSelectionParent parent harus "
+					.. "Instance hidup")
+			end
+			pathApi.selectionParents[name] = record
+		end,
+		RemoveSelectionParent = function(self, name)
+			assertRecord(self,
+				"GuiService:RemoveSelectionParent")
+			if type(name) ~= "string" or name == "" then
+				error("RemoveSelectionParent nama harus "
+					.. "string tidak kosong")
+			end
+			pathApi.selectionParents[name] = nil
+		end,
 		GetGuiInset = function(self)
 			assertRecord(self, "GuiService:GetGuiInset")
 			return makeTyped("Vector2", { x = 0, y = 0 }), makeTyped("Vector2", { x = 0, y = 0 })
@@ -15785,6 +15838,7 @@ do
 							current, direction)
 					end
 					if target ~= nil
+						and pathApi.selectionParentAllows(target)
 						and target ~= current
 						and not target.destroyed
 						and isAClass(target.className,

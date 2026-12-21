@@ -1977,6 +1977,13 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       place("Below", 0, 200)
       record("default", GS.AutoSelectGuiEnabled,
         GS.SelectedObject)
+      -- P3 PR144: CAS Sink saat SelectedObject nil
+      -- tidak boleh auto-select (processed).
+      local CAS = game:GetService("ContextActionService")
+      CAS:BindAction("SinkDown", function(_, state)
+        record("sink", state.Name)
+        return Enum.ContextActionResult.Sink
+      end, false, Enum.KeyCode.Down)
     `, 'input');
     const press = async (key: string, type = 'Keyboard') => {
       await ctx.client.fireUserInput({
@@ -1986,6 +1993,13 @@ describe('slice18 Luau ContextAction/UserInput', () => {
         phase: 'InputEnded', key, type,
       });
     };
+    await press('Down'); // CAS Sink + nil: tetap nil
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-sink-nil", GS.SelectedObject)
+      game:GetService("ContextActionService")
+        :UnbindAction("SinkDown")
+    `, 'input');
     await press('DPadDown', 'Gamepad1'); // nil -> First saja
     await ctx.client.run(`
       local GS = game:GetService("GuiService")
@@ -2013,6 +2027,9 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     `, 'input');
     expect(records).toEqual([
       ['default', true, null],
+      ['sink', 'Begin'],
+      ['sink', 'End'],
+      ['sel-sink-nil', null],
       ['gained', 'First'],
       ['sel', 'First'],
       ['lost', 'First'],
@@ -2020,6 +2037,77 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       ['sel-gate-off', null],
       ['gained', 'First'],
       ['sel-again', 'First'],
+    ]);
+  });
+
+  it('AddSelectionParent membatasi kandidat (slice72)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local playerGui = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = playerGui
+      local panel = Instance.new("Frame")
+      panel.Name = "Panel"
+      panel.Position = UDim2.new(0, 0, 0, 300)
+      panel.Size = UDim2.new(0, 200, 0, 200)
+      panel.Parent = gui
+      local function place(name, x, y, parent)
+        local obj = Instance.new("TextButton")
+        obj.Name = name
+        obj.Position = UDim2.new(0, x, 0, y)
+        obj.Size = UDim2.new(0, 50, 0, 50)
+        obj.Parent = parent or gui
+        return obj
+      end
+      local outside = place("Outside", 0, 0)
+      local inside = place("Inside", 0, 0, panel)
+      local inside2 = place("Inside2", 0, 100, panel)
+      outside.NextSelectionDown = inside2
+      inside.NextSelectionDown = outside
+      GS:AddSelectionParent("panel", panel)
+      record("registered")
+    `, 'input');
+    const press = async (key: string) => {
+      await ctx.client.fireUserInput({
+        phase: 'InputBegan', key, type: 'Keyboard',
+      });
+      await ctx.client.fireUserInput({
+        phase: 'InputEnded', key, type: 'Keyboard',
+      });
+    };
+    await press('Down'); // auto-select hanya Inside
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel", GS.SelectedObject.Name)
+    `, 'input');
+    await press('Down'); // eksplisit Outside ditolak gate
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-explicit-out", GS.SelectedObject.Name)
+      GS:RemoveSelectionParent("panel")
+      GS.SelectedObject = nil
+    `, 'input');
+    await press('Down'); // tanpa batas: Outside lagi
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-removed", GS.SelectedObject.Name)
+      local okName = pcall(function()
+        GS:AddSelectionParent("", GS)
+      end)
+      local okParent = pcall(function()
+        GS:AddSelectionParent("x", nil)
+      end)
+      record("invalid", okName, okParent)
+    `, 'input');
+    expect(records).toEqual([
+      ['registered'],
+      ['sel', 'Inside'],
+      ['sel-explicit-out', 'Inside'],
+      ['sel-removed', 'Outside'],
+      ['invalid', false, false],
     ]);
   });
 
