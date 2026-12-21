@@ -2599,7 +2599,9 @@ describe('slice18 Luau ContextAction/UserInput', () => {
         record("pg-changed", prop) end)
       SG.ShowDevelopmentGui = false
       PG.TopbarTransparency = 0.5
+      record("runtime-half", PG.TopbarTransparency)
       PG.TopbarTransparency = 1
+      record("runtime-full", PG.TopbarTransparency)
       PG.TopbarTransparency = 0
       local okBool = pcall(function()
         SG.ShowDevelopmentGui = "false" end)
@@ -2621,7 +2623,11 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       ['default', true, 0],
       ['changed', 'ShowDevelopmentGui'],
       ['pg-changed', 'TopbarTransparency'],
+      // P3 Dot PR151: nilai runtime sesudah assignment
+      // 0.5/1 dibaca langsung, bukan hanya sinyal.
+      ['runtime-half', 0.5],
       ['pg-changed', 'TopbarTransparency'],
+      ['runtime-full', 1],
       ['pg-changed', 'TopbarTransparency'],
       ['invalid', false, false, false, false, false,
         false, false, 0],
@@ -2644,6 +2650,118 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       `, 'input');
       expect(authored).toEqual([['authored', expected]]);
     }
+    // P3 Dot PR150: nilai baca PlayerGui authored
+    // valid dipertahankan, invalid jatuh ke default 0.
+    for (const [value, expected] of [
+      [0.5, 0.5], [1, 1], [1.5, 0], [-0.1, 0],
+      ['0.5', 0],
+    ] as const) {
+      const authored: unknown[][] = [];
+      const ctx2 = await contexts(authored, [
+        ...root,
+        {
+          id: 'game/playergui-authored',
+          className: 'PlayerGui',
+          name: 'PlayerGuiAuthored',
+          parentId: 'game',
+          properties: { TopbarTransparency: value },
+        },
+      ]);
+      await ctx2.client.run(`
+        local authored = game:FindFirstChild(
+          "PlayerGuiAuthored")
+        record("authored-pg", authored.TopbarTransparency)
+      `, 'input');
+      expect(authored).toEqual([['authored-pg', expected]]);
+    }
+  });
+
+  it('PlayerGui GetGuiObjectsAtPosition (slice78)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local PG = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = PG
+      local function place(name, x, y, w, h, z, parent)
+        local obj = Instance.new("Frame")
+        obj.Name = name
+        obj.Position = UDim2.new(0, x, 0, y)
+        obj.Size = UDim2.new(0, w, 0, h)
+        obj.ZIndex = z
+        obj.Parent = parent or gui
+        return obj
+      end
+      local back = place("Back", 0, 0, 200, 200, 1)
+      place("Child", 10, 10, 50, 50, 1, back)
+      place("Front", 20, 20, 50, 50, 5)
+      local inv = place("Inv", 0, 0, 200, 200, 9)
+      inv.Visible = false
+      local clip = place("Clip", 300, 0, 50, 50, 1)
+      clip.ClipsDescendants = true
+      place("Clipped", 20, 0, 100, 50, 2, clip)
+      local off = Instance.new("ScreenGui")
+      off.Enabled = false
+      off.Parent = PG
+      place("DisabledGui", 0, 0, 200, 200, 8, off)
+      -- Dot PR151 R1 P2: container UIPageLayout
+      -- mengklip implisit meski ClipsDescendants=false
+      -- (cermin overflow DomHud); halaman kedua di
+      -- kanan frame 100x100 tidak boleh ter-query.
+      local pager = place("Pager", 500, 0, 100, 100, 1)
+      local pageLayout = Instance.new(
+        "UIPageLayout", pager)
+      local pageA = place("PageA", 0, 0, 100, 100, 1,
+        pager)
+      pageA.LayoutOrder = 1
+      local pageB = place("PageB", 0, 0, 100, 100, 1,
+        pager)
+      pageB.LayoutOrder = 2
+      local function names(x, y)
+        local out = {}
+        for _, obj in PG:GetGuiObjectsAtPosition(x, y) do
+          table.insert(out, obj.Name)
+        end
+        return table.concat(out, ",")
+      end
+      record("hit", names(30, 30))
+      record("edge-in", names(0, 0))
+      record("edge-out", names(200, 30))
+      record("clip-in", names(340, 25))
+      record("clip-out", names(380, 25))
+      record("miss", names(900, 600))
+      record("page-active", names(550, 50))
+      record("page-hidden", names(650, 50))
+      pageLayout:Next()
+      record("page-next-active", names(550, 50))
+      record("page-prev-hidden", names(450, 50))
+      local okStr = pcall(function()
+        return PG:GetGuiObjectsAtPosition("30", 30) end)
+      local okNan = pcall(function()
+        return PG:GetGuiObjectsAtPosition(0/0, 30) end)
+      record("invalid", okStr, okNan)
+    `, 'input');
+    expect(records).toEqual([
+      // ZIndex menurun; Child (dalam Back, z sama)
+      // di atas Back karena lebih dalam; Inv tak
+      // terlihat + DisabledGui Enabled=false absen.
+      ['hit', 'Front,Child,Back'],
+      ['edge-in', 'Back'],
+      ['edge-out', ''],
+      ['clip-in', 'Clipped,Clip'],
+      ['clip-out', ''],
+      ['miss', ''],
+      // Halaman aktif di dalam pager; halaman kedua
+      // tersembunyi di kanan frame terklip implisit.
+      ['page-active', 'PageA,Pager'],
+      ['page-hidden', ''],
+      // Sesudah Next halaman B aktif di pager dan
+      // halaman A tersembunyi di kiri frame.
+      ['page-next-active', 'PageB,Pager'],
+      ['page-prev-hidden', ''],
+      ['invalid', false, false],
+    ]);
   });
 
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {

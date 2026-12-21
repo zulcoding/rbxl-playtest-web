@@ -7883,6 +7883,112 @@ pathApi.autoSelectGui = function()
 	end
 	return best
 end
+-- slice78: PlayerGui:GetGuiObjectsAtPosition(x, y) --
+-- turunan GuiObject PlayerGui ini yang kotak
+-- Absolute-nya memuat titik (tepi kiri/atas inklusif,
+-- kanan/bawah eksklusif), rantai Visible + Layer
+-- Collector Enabled, titik juga di dalam region clip
+-- ancestor (pola selectionCandidate slice70, termasuk
+-- clip implisit container UIPageLayout meski
+-- ClipsDescendants=false, cermin overflow DomHud).
+-- Urutan lokal: ZIndex menurun, lalu kedalaman
+-- menurun (anak di atas parent), tie-break id.
+pathApi.guiObjectsAtPosition = function(root, x, y)
+	local hits = {}
+	local function visit(node, depth)
+		for _, child in node.children do
+			if not child.destroyed then
+				if isAClass(child.className, "GuiObject")
+					and child.properties.Visible ~= false then
+					local px, py =
+						guiAbsolute.position(child)
+					local pw, ph = guiAbsolute.size(child)
+					if pw > 0 and ph > 0
+						and x >= px and x < px + pw
+						and y >= py and y < py + ph then
+						local clipped = false
+						local ancestor = child.parent
+						while ancestor ~= nil
+							and ancestor ~= root do
+							local clips =
+								ancestor.className
+									== "ScrollingFrame"
+								or ancestor.className
+									== "ViewportFrame"
+								or (isAClass(
+										ancestor.className,
+										"GuiObject")
+									and getPropertyValue(
+											ancestor,
+											"ClipsDescendants")
+										== true)
+							if not clips
+								and isAClass(
+									ancestor.className,
+									"GuiObject") then
+								for _, sib in
+									ancestor.children do
+									if sib.className
+											== "UIPageLayout"
+										and not sib.destroyed
+										then
+										clips = true
+										break
+									end
+								end
+							end
+							if clips then
+								local ax, ay =
+									guiAbsolute.position(
+										ancestor)
+								local aw, ah =
+									guiAbsolute.size(
+										ancestor)
+								if x < ax or x >= ax + aw
+									or y < ay
+									or y >= ay + ah then
+									clipped = true
+									break
+								end
+							end
+							ancestor = ancestor.parent
+						end
+						if not clipped then
+							table.insert(hits, {
+								record = child,
+								depth = depth,
+								z = guiLayout.num(
+									child, "ZIndex", 1),
+							})
+						end
+					end
+				end
+				if not (isAClass(child.className,
+						"GuiObject")
+					and child.properties.Visible == false)
+					and not (isAClass(child.className,
+						"LayerCollector")
+					and child.properties.Enabled
+						== false) then
+					visit(child, depth + 1)
+				end
+			end
+		end
+	end
+	visit(root, 0)
+	table.sort(hits, function(a, b)
+		if a.z ~= b.z then return a.z > b.z end
+		if a.depth ~= b.depth then
+			return a.depth > b.depth
+		end
+		return a.record.id < b.record.id
+	end)
+	local out = {}
+	for _, hit in hits do
+		table.insert(out, hit.record.proxy)
+	end
+	return out
+end
 -- Properti terhitung GUI advanced (ADR-0054), read-only.
 guiAbsolute.computed = function(record, key)
 	if key == "AbsoluteContentSize"
@@ -13321,6 +13427,25 @@ local SERVICE_METHODS = {
 				"state Tier 2 lokal, core GUI Roblox "
 					.. "tidak dirender host")
 			return pathApi.coreGet(name)
+		end,
+	},
+	PlayerGui = {
+		-- slice78: GuiObject di titik (x, y) viewport
+		-- GUI; urutan/klip pilihan lokal (lihat
+		-- pathApi.guiObjectsAtPosition), argumen
+		-- harus number finite.
+		GetGuiObjectsAtPosition = function(self, x, y)
+			local record = assertRecord(self,
+				"PlayerGui:GetGuiObjectsAtPosition")
+			if type(x) ~= "number" or x ~= x
+				or x == math.huge or x == -math.huge
+				or type(y) ~= "number" or y ~= y
+				or y == math.huge or y == -math.huge then
+				error("PlayerGui:GetGuiObjectsAtPosition "
+					.. "x/y harus number finite", 2)
+			end
+			return pathApi.guiObjectsAtPosition(
+				record, x, y)
 		end,
 	},
 }
