@@ -14534,8 +14534,13 @@ do
 				return
 			end
 			local dt = virtualTime - rotate.lastTime
+			-- Delta antar-sampel dinormalisasi juga:
+			-- rotation melompat pi -> -pi saat melewati
+			-- batas, selisih mentah memberi velocity
+			-- semu -+2pi/dt berlawanan arah putar.
 			local velocity = dt > 0
-				and (rotation - rotate.lastRotation) / dt
+				and rotateDelta(rotation,
+					rotate.lastRotation) / dt
 				or 0
 			rotate.lastRotation, rotate.lastTime =
 				rotation, virtualTime
@@ -14592,7 +14597,8 @@ do
 			rotateAngle(a, b), rotate.startAngle)
 		local dt = virtualTime - rotate.lastTime
 		local velocity = dt > 0
-			and (rotation - rotate.lastRotation) / dt
+			and rotateDelta(rotation,
+				rotate.lastRotation) / dt
 			or 0
 		fireRotate(rotate, a, b, rotation, velocity,
 			phase == "InputEnded" and "End" or "Cancel")

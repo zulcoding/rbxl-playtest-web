@@ -835,6 +835,58 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('TouchRotate velocity wrap -pi/pi dua arah', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      UIS.TouchRotate:Connect(function(pos, rotation,
+          vel, state)
+        record("rotate",
+          math.floor(rotation * 1000 + 0.5) / 1000,
+          math.floor(vel * 1000 + 0.5) / 1000,
+          state.Name)
+      end)
+    `, 'input');
+    const touch = (
+      phase: 'InputBegan' | 'InputChanged' | 'InputEnded',
+      x: number, y: number, touchId: number,
+    ) => ctx.client.fireUserInput({
+      phase, key: '', type: 'Touch', x, y, touchId,
+    });
+    // Putar positif melewati batas pi: rotation
+    // 2,899 -> -3,051, velocity tetap positif
+    // ternormalisasi (bukan -59,5 mentah); terminal
+    // End sesudah step memakai dt yang sama.
+    await touch('InputBegan', 100, 100, 1);
+    await touch('InputBegan', 200, 100, 2);
+    await touch('InputChanged', 198.5, 88, 1);
+    await touch('InputChanged', 101.5, 112, 2);
+    await ctx.step(0.1);
+    await touch('InputChanged', 190, 120, 1);
+    await ctx.step(0.1);
+    await touch('InputEnded', 103.2, 82.5, 2);
+    await touch('InputEnded', 190, 120, 1);
+    // Cermin negatif melewati -pi.
+    await touch('InputBegan', 100, 100, 3);
+    await touch('InputBegan', 200, 100, 4);
+    await touch('InputChanged', 198.5, 112, 3);
+    await touch('InputChanged', 101.5, 88, 4);
+    await ctx.step(0.1);
+    await touch('InputChanged', 190, 80, 3);
+    await ctx.step(0.1);
+    await touch('InputEnded', 103.2, 117.5, 4);
+    await touch('InputEnded', 190, 80, 3);
+    expect(records).toEqual([
+      ['rotate', 2.899, 0, 'Begin'],
+      ['rotate', -3.051, 3.327, 'Change'],
+      ['rotate', -2.734, 3.177, 'End'],
+      ['rotate', -2.899, 0, 'Begin'],
+      ['rotate', 3.051, -3.327, 'Change'],
+      ['rotate', 2.734, -3.177, 'End'],
+    ]);
+  });
+
   it('gamepad state/stick/connect-disconnect cancel', async () => {
     const records: unknown[][] = [];
     const ctx = await contexts(records);

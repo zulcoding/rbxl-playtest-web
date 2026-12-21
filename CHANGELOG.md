@@ -5,6 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- TouchRotate velocity dinormalisasi antar-sampel
+  (Dot PR134 R1): melewati batas -pi/pi tidak lagi
+  memberi velocity semu -+2pi/dt berlawanan arah,
+  di Change maupun terminal End/Cancel.
+
 ### Added
 
 - Slice62 UserInputService TouchRotate: dua sentuhan
