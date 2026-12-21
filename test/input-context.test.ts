@@ -2401,6 +2401,51 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('SendNotification diagnostik bounded eviction (Dot PR148 R1)', async () => {
+    // Lifecycle deterministik: cap 32 proyeksi skema;
+    // entri ke-33 mengeviksi tertua (teramati telemetry
+    // sekali, anti-flood), kiriman berikutnya tidak
+    // menambah retensi/log eviksi baru. Callback +
+    // field asing tidak ikut tersimpan (proyeksi).
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    const evictions = () => ctx.telemetry().filter(
+      (entry) => entry.detail.includes('evicted tertua'));
+    await ctx.client.run(`
+      local SG = game:GetService("StarterGui")
+      local captured = { marker = true }
+      for i = 1, 32 do
+        SG:SetCore("SendNotification", {
+          Title = "N" .. i, Text = string.rep("x", 300),
+          Duration = 5, Callback = function()
+            return captured end,
+          Asing = captured })
+      end
+      record("at-cap", SG:GetCore("SendNotification"))
+    `, 'input');
+    expect(evictions()).toEqual([]);
+    await ctx.client.run(`
+      local SG = game:GetService("StarterGui")
+      SG:SetCore("SendNotification",
+        { Title = "N33", Text = "Isi" })
+      for i = 34, 133 do
+        SG:SetCore("SendNotification",
+          { Title = "N" .. i, Text = "Isi" })
+      end
+      record("after", SG:GetCore("SendNotification"))
+    `, 'input');
+    expect(records).toEqual([
+      ['at-cap', null],
+      ['after', null],
+    ]);
+    const entries = evictions();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.api).toBe('StarterGui:SetCore');
+    expect(entries[0]!.detail).toContain('cap 32');
+    expect(entries[0]!.detail).toContain('retained 32');
+    expect(entries[0]!.detail).toContain('evicted tertua N1');
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock

@@ -7545,7 +7545,12 @@ end
 -- (host tidak merender CoreGui/notifikasi Roblox).
 -- Kunci boolean dikenal default true; callback
 -- reset default nil; SendNotification adalah aksi
--- antre lokal (salinan tabel), bukan nilai GetCore.
+-- diagnostik lokal terbatas, bukan nilai GetCore:
+-- hanya proyeksi skema dikenal (string dipotong,
+-- Callback/field asing dibuang supaya objek
+-- tertangkap tidak ter-root) dalam ring cap
+-- tetap, entri tertua dieviksi FIFO (Dot PR148
+-- R1: retensi sesi tak terbatas tanpa konsumen).
 -- Kunci tak dikenal ditolak sebelum mutasi
 -- (pilihan lokal, belum terverifikasi Studio).
 pathApi.coreBoolKeys = {
@@ -7559,6 +7564,8 @@ for name in pathApi.coreBoolKeys do
 	pathApi.coreValues[name] = true
 end
 pathApi.coreNotifications = {}
+pathApi.coreNotificationCap = 32
+pathApi.coreNotificationTextCap = 256
 pathApi.coreSet = function(name, value)
 	if type(name) ~= "string" or name == "" then
 		error("StarterGui:SetCore name harus string", 3)
@@ -7617,11 +7624,35 @@ pathApi.coreSet = function(name, value)
 				.. "harus tabel Title/Text string "
 				.. "(Icon/Button string, Duration >= 0)", 3)
 		end
-		local copy = {}
-		for key, item in value do
-			copy[key] = item
+		local cap = pathApi.coreNotificationTextCap
+		local function projected(text)
+			if text == nil then
+				return nil
+			end
+			return string.sub(text, 1, cap)
 		end
-		table.insert(pathApi.coreNotifications, copy)
+		local entry = {
+			Title = projected(value.Title),
+			Text = projected(value.Text),
+			Icon = projected(value.Icon),
+			Duration = value.Duration,
+			Button1 = projected(value.Button1),
+			Button2 = projected(value.Button2),
+			hasCallback = value.Callback ~= nil,
+		}
+		table.insert(pathApi.coreNotifications, entry)
+		while #pathApi.coreNotifications
+			> pathApi.coreNotificationCap do
+			local evicted = table.remove(
+				pathApi.coreNotifications, 1)
+			logTier2Once(
+				"StarterGui:SetCore:SendNotificationEvict",
+				"StarterGui:SetCore",
+				"SendNotification diagnostik cap "
+					.. `{pathApi.coreNotificationCap} `
+					.. `retained {#pathApi.coreNotifications} `
+					.. `evicted tertua {evicted.Title}`)
+		end
 		return
 	end
 	error(`StarterGui:SetCore {name} `
