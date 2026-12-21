@@ -25,6 +25,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice72 GuiService:AddSelectionParent/
+  RemoveSelectionParent: registry nama->Instance
+  membatasi kandidat navigasi seleksi (auto-select
+  slice71, geometris slice70, target NextSelection
+  eksplisit) ke turunan parent terdaftar hidup;
+  registry kosong tanpa batas, nama sama mengganti,
+  parent Destroy diabaikan, assign SelectedObject
+  eksplisit tidak digate. Tes CAS Sink saat
+  SelectedObject nil tidak auto-select (P3 Dot
+  PR144).
+
 - Slice71 GuiService.AutoSelectGuiEnabled (default
   true): navigasi DPad/panah pertama tanpa
   SelectedObject memilih kandidat eligible pertama
