@@ -7,6 +7,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice62 UserInputService TouchRotate: dua sentuhan
+  yang sama-sama bergerak >12px dari titik down dan
+  sudut garis antar keduanya berubah >0,1 rad dari
+  sudut awal pasangan memulai `TouchRotate({Vector2,
+  Vector2}, rotation, velocity, Begin/Change/End/
+  Cancel, gameProcessedEvent)` tepat sekali per fase
+  terminal (ambang lokal; rotation = delta sudut
+  ternormalisasi (-pi, pi] radian, velocity =
+  perubahan rotation per detik virtual, posisi urutan
+  down). Pinch dan rotate boleh Begin untuk pasangan
+  yang sama (gesture ortogonal, kandidat terpisah);
+  jari diam + jari lain swipe tetap TouchSwipe
+  slice60; peserta LongPress Begin tidak
+  diklasifikasikan ulang sebagai rotate (kontrak Dot
+  PR133 P2); peserta rotate tidak TouchTap/
+  TouchSwipe. Rotate satu jari jangkar dan >2 jari
+  belum didukung; GuiObject TouchRotate belum
+  connectable (UIS saja, pola slice59/61).
 - Slice61 UserInputService TouchPinch: dua sentuhan
   yang sama-sama bergerak >12px dari titik down dan
   jarak antar keduanya berubah >12px dari jarak awal
