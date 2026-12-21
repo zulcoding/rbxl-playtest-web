@@ -2599,7 +2599,9 @@ describe('slice18 Luau ContextAction/UserInput', () => {
         record("pg-changed", prop) end)
       SG.ShowDevelopmentGui = false
       PG.TopbarTransparency = 0.5
+      record("runtime-half", PG.TopbarTransparency)
       PG.TopbarTransparency = 1
+      record("runtime-full", PG.TopbarTransparency)
       PG.TopbarTransparency = 0
       local okBool = pcall(function()
         SG.ShowDevelopmentGui = "false" end)
@@ -2621,7 +2623,11 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       ['default', true, 0],
       ['changed', 'ShowDevelopmentGui'],
       ['pg-changed', 'TopbarTransparency'],
+      // P3 Dot PR151: nilai runtime sesudah assignment
+      // 0.5/1 dibaca langsung, bukan hanya sinyal.
+      ['runtime-half', 0.5],
       ['pg-changed', 'TopbarTransparency'],
+      ['runtime-full', 1],
       ['pg-changed', 'TopbarTransparency'],
       ['invalid', false, false, false, false, false,
         false, false, 0],
@@ -2699,6 +2705,19 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       off.Enabled = false
       off.Parent = PG
       place("DisabledGui", 0, 0, 200, 200, 8, off)
+      -- Dot PR151 R1 P2: container UIPageLayout
+      -- mengklip implisit meski ClipsDescendants=false
+      -- (cermin overflow DomHud); halaman kedua di
+      -- kanan frame 100x100 tidak boleh ter-query.
+      local pager = place("Pager", 500, 0, 100, 100, 1)
+      local pageLayout = Instance.new(
+        "UIPageLayout", pager)
+      local pageA = place("PageA", 0, 0, 100, 100, 1,
+        pager)
+      pageA.LayoutOrder = 1
+      local pageB = place("PageB", 0, 0, 100, 100, 1,
+        pager)
+      pageB.LayoutOrder = 2
       local function names(x, y)
         local out = {}
         for _, obj in PG:GetGuiObjectsAtPosition(x, y) do
@@ -2712,6 +2731,11 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       record("clip-in", names(340, 25))
       record("clip-out", names(380, 25))
       record("miss", names(900, 600))
+      record("page-active", names(550, 50))
+      record("page-hidden", names(650, 50))
+      pageLayout:Next()
+      record("page-next-active", names(550, 50))
+      record("page-prev-hidden", names(450, 50))
       local okStr = pcall(function()
         return PG:GetGuiObjectsAtPosition("30", 30) end)
       local okNan = pcall(function()
@@ -2728,6 +2752,14 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       ['clip-in', 'Clipped,Clip'],
       ['clip-out', ''],
       ['miss', ''],
+      // Halaman aktif di dalam pager; halaman kedua
+      // tersembunyi di kanan frame terklip implisit.
+      ['page-active', 'PageA,Pager'],
+      ['page-hidden', ''],
+      // Sesudah Next halaman B aktif di pager dan
+      // halaman A tersembunyi di kiri frame.
+      ['page-next-active', 'PageB,Pager'],
+      ['page-prev-hidden', ''],
       ['invalid', false, false],
     ]);
   });

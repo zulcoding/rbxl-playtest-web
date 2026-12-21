@@ -29,12 +29,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   turunan GuiObject yang kotak Absolute-nya memuat
   titik (kiri/atas inklusif, kanan/bawah
   eksklusif), rantai Visible + LayerCollector
-  Enabled, titik di dalam region clip ancestor;
+  Enabled, titik di dalam region clip ancestor
+  termasuk clip implisit container UIPageLayout
+  meski ClipsDescendants=false (halaman tersembunyi
+  tidak ter-query, Dot PR151 R1);
   urutan lokal ZIndex menurun lalu kedalaman
   menurun tie-break id; argumen number finite.
   Pin P3 Dot PR150: nilai baca PlayerGui authored
   TopbarTransparency valid dipertahankan, invalid
-  jatuh ke default 0.
+  jatuh ke default 0; nilai runtime sesudah
+  assignment 0.5/1 dibaca langsung (Dot PR151).
 - Slice77 StarterGui.ShowDevelopmentGui (default
   true) + PlayerGui.TopbarTransparency (default
   0, number finite 0..1 ditolak sebelum mutasi

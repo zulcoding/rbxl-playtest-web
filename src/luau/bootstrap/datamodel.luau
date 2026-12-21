@@ -7888,7 +7888,9 @@ end
 -- Absolute-nya memuat titik (tepi kiri/atas inklusif,
 -- kanan/bawah eksklusif), rantai Visible + Layer
 -- Collector Enabled, titik juga di dalam region clip
--- ancestor (pola selectionCandidate slice70).
+-- ancestor (pola selectionCandidate slice70, termasuk
+-- clip implisit container UIPageLayout meski
+-- ClipsDescendants=false, cermin overflow DomHud).
 -- Urutan lokal: ZIndex menurun, lalu kedalaman
 -- menurun (anak di atas parent), tie-break id.
 pathApi.guiObjectsAtPosition = function(root, x, y)
@@ -7920,6 +7922,21 @@ pathApi.guiObjectsAtPosition = function(root, x, y)
 											ancestor,
 											"ClipsDescendants")
 										== true)
+							if not clips
+								and isAClass(
+									ancestor.className,
+									"GuiObject") then
+								for _, sib in
+									ancestor.children do
+									if sib.className
+											== "UIPageLayout"
+										and not sib.destroyed
+										then
+										clips = true
+										break
+									end
+								end
+							end
 							if clips then
 								local ax, ay =
 									guiAbsolute.position(
