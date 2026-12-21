@@ -1798,6 +1798,58 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     await ctx.client.run(`
       local GS = game:GetService("GuiService")
       record("sel-final", GS.SelectedObject.Name)
+      -- Dot PR143 R1 P2: kandidat nearer fully
+      -- clipped (ClipsDescendants / scrolled-out
+      -- ScrollingFrame) dilewati walau Visible +
+      -- Enabled; farther visible menang. Sebagian
+      -- terlihat tetap eligible.
+      local playerGui = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      GS.SelectedObject.Parent.Enabled = false
+      local gui3 = Instance.new("ScreenGui")
+      gui3.Parent = playerGui
+      local function place3(name, x, y, parent, className)
+        local obj = Instance.new(className or "TextButton")
+        obj.Name = name
+        obj.Position = UDim2.new(0, x, 0, y)
+        obj.Size = UDim2.new(0, 50, 0, 50)
+        obj.Parent = parent or gui3
+        obj.SelectionGained:Connect(function()
+          record("gained", name)
+        end)
+        obj.SelectionLost:Connect(function()
+          record("lost", name)
+        end)
+        return obj
+      end
+      local a2 = place3("A2", 0, 0)
+      local clip = place3("Clip", 0, 60, gui3, "Frame")
+      clip.ClipsDescendants = true
+      -- Abs 0,160..210, clip 60..110: fully clipped,
+      -- nearer Down dari A2 daripada B2.
+      place3("Clipped", 0, 100, clip)
+      place3("B2", 0, 240)
+      local sf = place3("SF", 200, 60, gui3,
+        "ScrollingFrame")
+      -- Abs 200,160..210, viewport 60..110:
+      -- scrolled-out, nearer Right dari B2 dari C2.
+      place3("Scrolled", 0, 100, sf)
+      place3("C2", 400, 240)
+      local clip2 = place3("Clip2", 400, 300, gui3,
+        "Frame")
+      clip2.Size = UDim2.new(0, 50, 0, 30)
+      clip2.ClipsDescendants = true
+      -- Abs 400,320..370, clip 300..330: sebagian
+      -- terlihat, eligible Down dari C2.
+      place3("Partial", 0, 20, clip2)
+      GS.SelectedObject = a2
+    `, 'input');
+    await press('Down'); // A2 -> B2 (Clipped dilewati)
+    await press('Right'); // B2 -> C2 (Scrolled dilewati)
+    await press('Down'); // C2 -> Partial (sebagian terlihat)
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-clip", GS.SelectedObject.Name)
     `, 'input');
     expect(records).toEqual([
       ['gained', 'A'],
@@ -1808,6 +1860,11 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       ['sel', 'A'],
       ['lost', 'A'], ['gained', 'D'],
       ['sel-final', 'D'],
+      ['lost', 'D'], ['gained', 'A2'],
+      ['lost', 'A2'], ['gained', 'B2'],
+      ['lost', 'B2'], ['gained', 'C2'],
+      ['lost', 'C2'], ['gained', 'Partial'],
+      ['sel-clip', 'Partial'],
     ]);
   });
 

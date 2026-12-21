@@ -7464,6 +7464,14 @@ end
 -- Enabled), di ScreenGui di PlayerGui (pola
 -- modalEnabledNow slice66), bukan objek terpilih.
 -- Pusat dari AbsolutePosition+AbsoluteSize/2;
+-- bounds kandidat harus beririsan area >0 dengan
+-- semua region clip ancestor (ClipsDescendants,
+-- ScrollingFrame/CanvasGroup default true,
+-- ViewportFrame, container UIPageLayout — cermin
+-- overflow DomHud): kandidat fully clipped /
+-- scrolled-out tidak terlihat walau Visible +
+-- Enabled (Dot PR143 R1 P2). Sebagian terlihat
+-- tetap eligible.
 -- sumbu utama harus >0 searah; skor lokal
 -- utama + 2*|tegak lurus|, tie-break utama,
 -- tegak lurus, lalu id (deterministik).
@@ -7514,6 +7522,53 @@ pathApi.geometricSelection = function(current, direction)
 				local px, py =
 					guiAbsolute.position(candidate)
 				local pw, ph = guiAbsolute.size(candidate)
+				-- Irisan bounds dengan clip ancestor:
+				-- kosong (fully clipped) = tidak
+				-- terlihat, lewati kandidat.
+				local ix1, iy1, ix2, iy2 =
+					px, py, px + pw, py + ph
+				local ancestor = candidate.parent
+				while ancestor ~= nil
+					and ix2 > ix1 and iy2 > iy1 do
+					local clips =
+						ancestor.className
+							== "ScrollingFrame"
+						or ancestor.className
+							== "ViewportFrame"
+						or (isAClass(
+								ancestor.className,
+								"GuiObject")
+							and getPropertyValue(
+								ancestor,
+								"ClipsDescendants")
+								== true)
+					if not clips
+						and isAClass(ancestor.className,
+							"GuiObject") then
+						for _, child in
+							ancestor.children do
+							if child.className
+								== "UIPageLayout"
+								and not child.destroyed
+							then
+								clips = true
+								break
+							end
+						end
+					end
+					if clips then
+						local ax, ay =
+							guiAbsolute.position(
+								ancestor)
+						local aw, ah =
+							guiAbsolute.size(ancestor)
+						ix1 = math.max(ix1, ax)
+						iy1 = math.max(iy1, ay)
+						ix2 = math.min(ix2, ax + aw)
+						iy2 = math.min(iy2, ay + ah)
+					end
+					ancestor = ancestor.parent
+				end
 				local dx = px + pw / 2 - cx
 				local dy = py + ph / 2 - cy
 				local primary, perp
@@ -7526,7 +7581,8 @@ pathApi.geometricSelection = function(current, direction)
 				else
 					primary, perp = -dx, math.abs(dy)
 				end
-				if primary > 0 then
+				if primary > 0 and ix2 > ix1
+					and iy2 > iy1 then
 					local score = primary + 2 * perp
 					if best == nil or score < bestScore
 						or (score == bestScore
