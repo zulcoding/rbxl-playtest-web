@@ -1130,6 +1130,327 @@ describe('slice17 Luau GUI advanced', () => {
       ]);
     });
 
+  it('GuiObject TouchLongPress host (slice63)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "Gui"
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local function make(className, name, active)
+        local obj = Instance.new(className)
+        obj.Name = name
+        if active ~= nil then obj.Active = active end
+        obj.Parent = gui
+        obj.TouchLongPress:Connect(function(positions, state, ...)
+          record(name, "long", #positions, positions[1].X,
+            positions[1].Y, state.Name, select("#", ...))
+        end)
+        return obj
+      end
+      local button = make("TextButton", "Btn")
+      make("Frame", "Drag", true)
+      make("Frame", "Idle")
+      make("TextButton", "Other")
+      button.InputEnded:Connect(function()
+        record("Btn", "ended")
+      end)
+      button.Activated:Connect(function()
+        record("Btn", "activated")
+      end)
+      button.TouchTap:Connect(function()
+        record("Btn", "tap")
+      end)
+      game:GetService("UserInputService").TouchLongPress
+        :Connect(function(positions, state, processed)
+          record("uis", "long", state.Name, processed)
+        end)
+    `, 'gui-advanced');
+    const snapshot = await ctx.client.guiSnapshot();
+    const button = findNode(snapshot.screen, 'Btn')!;
+    const drag = findNode(snapshot.screen, 'Drag')!;
+    const idle = findNode(snapshot.screen, 'Idle')!;
+    const other = findNode(snapshot.screen, 'Other')!;
+    const fire = (
+      id: string,
+      phase: 'down' | 'move' | 'up' | 'click' | 'cancel'
+        | 'tap' | 'tapEnd',
+      x: number, y: number, pid: number,
+    ) => ctx.client.fireGuiPointer(id, phase, 'Touch', x, y, pid);
+    // Tombol: gerak kecil memperbarui posisi Begin,
+    // Begin tepat sekali (step berikut diam), lepas =
+    // End sesudah InputEnded, tanpa TouchTap; argumen
+    // GuiObject tanpa gameProcessed (extra = 0).
+    await fire(button.id, 'down', 10, 10, 1);
+    await fire(button.id, 'move', 14, 12, 1);
+    await ctx.step(0.6);
+    await ctx.step(0.5);
+    await fire(button.id, 'up', 15, 13, 1);
+    await fire(button.id, 'click', 15, 13, 1);
+    await fire(button.id, 'tapEnd', 15, 13, 1);
+    await fire(button.id, 'tap', 15, 13, 1);
+    // Frame Active tepat 0,5 dtk: Begin; cancel host =
+    // Cancel tepat sekali, fase tap sesudahnya diam.
+    await fire(drag.id, 'down', 20, 20, 2);
+    await ctx.step(0.5);
+    await fire(drag.id, 'cancel', 20, 20, 2);
+    await fire(drag.id, 'tap', 20, 20, 2);
+    // Frame idle (Active false): UIS saja, GuiObject
+    // diam walau connectable.
+    await fire(idle.id, 'down', 5, 5, 3);
+    await ctx.step(0.6);
+    await fire(idle.id, 'up', 5, 5, 3);
+    // Seret >12px sebelum ambang: tidak Begin sama
+    // sekali (move GUI memperbarui moved held).
+    await fire(button.id, 'down', 10, 10, 4);
+    await fire(button.id, 'move', 30, 10, 4);
+    await ctx.step(0.6);
+    await fire(button.id, 'up', 30, 10, 4);
+    await fire(button.id, 'tapEnd', 30, 10, 4);
+    // Seret >12px sesudah Begin: Cancel UIS + GuiObject
+    // tepat sekali; move/up berikutnya tanpa End.
+    await fire(button.id, 'down', 10, 10, 5);
+    await ctx.step(0.6);
+    await fire(button.id, 'move', 40, 10, 5);
+    await fire(button.id, 'move', 50, 10, 5);
+    await fire(button.id, 'up', 50, 10, 5);
+    await fire(button.id, 'tapEnd', 50, 10, 5);
+    // Multi-touch dua tombol: Begin/End tiap elemen
+    // mengikuti pointer-nya, urutan down.
+    await fire(button.id, 'down', 10, 10, 6);
+    await fire(other.id, 'down', 60, 10, 7);
+    await ctx.step(0.6);
+    await fire(button.id, 'up', 10, 10, 6);
+    await fire(other.id, 'up', 60, 10, 7);
+    // Destroy sesudah Begin: ownership ter-purge,
+    // terminal UIS Cancel tetap, GuiObject diam.
+    await fire(other.id, 'down', 60, 10, 8);
+    await ctx.step(0.6);
+    await ctx.client.run(
+      'game:GetService("Players").LocalPlayer.PlayerGui'
+      + '.Gui.Other:Destroy()', 'gui-advanced');
+    await ctx.client.fireUserInput({
+      phase: 'InputCancelled', key: '', type: 'Touch',
+      x: 60, y: 10, touchId: `gui:${other.id}:8`,
+    });
+    // GUI disembunyikan di tengah tahan: move pemilik
+    // tetap masuk, seret membatalkan Begin.
+    await fire(button.id, 'down', 10, 10, 10);
+    await ctx.step(0.6);
+    await ctx.client.run(
+      'game:GetService("Players").LocalPlayer.PlayerGui'
+      + '.Gui.Enabled = false', 'gui-advanced');
+    expect(await fire(button.id, 'move', 40, 10, 10))
+      .toBe(true);
+    await ctx.client.run(
+      'game:GetService("Players").LocalPlayer.PlayerGui'
+      + '.Gui.Enabled = true', 'gui-advanced');
+    await fire(button.id, 'up', 40, 10, 10);
+    await fire(button.id, 'tapEnd', 40, 10, 10);
+    // Active mati sesudah down: ownership down tetap
+    // pemilik Begin/End.
+    await fire(button.id, 'down', 10, 10, 11);
+    await ctx.client.run(
+      'game:GetService("Players").LocalPlayer.PlayerGui'
+      + '.Gui.Btn.Active = false', 'gui-advanced');
+    await ctx.step(0.6);
+    await fire(button.id, 'up', 10, 10, 11);
+    await ctx.client.run(
+      'game:GetService("Players").LocalPlayer.PlayerGui'
+      + '.Gui.Btn.Active = true', 'gui-advanced');
+    // Destroy sebelum Begin: UIS Begin/Cancel saja.
+    await fire(drag.id, 'down', 20, 20, 9);
+    await ctx.client.run(
+      'game:GetService("Players").LocalPlayer.PlayerGui'
+      + '.Gui.Drag:Destroy()', 'gui-advanced');
+    await ctx.step(0.6);
+    await ctx.client.fireUserInput({
+      phase: 'InputCancelled', key: '', type: 'Touch',
+      x: 20, y: 20, touchId: `gui:${drag.id}:9`,
+    });
+    // Tombol sentuh ContextActionService: Begin/End
+    // UIS + GuiObject berpasangan (processed=true),
+    // unbind di tengah tahan = Cancel berpasangan.
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      CAS:BindAction("JumpBtn", function(_, state)
+        record("cas-action", state.Name)
+        return Enum.ContextActionResult.Sink
+      end, true, Enum.KeyCode.Space)
+      local function find(obj)
+        if obj.Name == "JumpBtn" then return obj end
+        for _, child in obj:GetChildren() do
+          local found = find(child)
+          if found then return found end
+        end
+        return nil
+      end
+      local btn = find(game:GetService("Players")
+        .LocalPlayer.PlayerGui)
+      btn.TouchLongPress:Connect(function(positions, state)
+        record("cas", "long", state.Name)
+      end)
+    `, 'gui-advanced');
+    const snapshot2 = await ctx.client.guiSnapshot();
+    const casButton = findNode(snapshot2.screen, 'JumpBtn')!;
+    await fire(casButton.id, 'down', 80, 80, 20);
+    await ctx.step(0.6);
+    await fire(casButton.id, 'up', 80, 80, 20);
+    await fire(casButton.id, 'tapEnd', 80, 80, 20);
+    await fire(casButton.id, 'down', 80, 80, 21);
+    await ctx.step(0.6);
+    await ctx.client.run(
+      'game:GetService("ContextActionService")'
+      + ':UnbindAction("JumpBtn")', 'gui-advanced');
+    expect(await fire(casButton.id, 'up', 80, 80, 21))
+      .toBe(false);
+    // Regresi Dot PR136 P2: callback UIS Begin
+    // meng-unbind tombol CAS sebelum Begin GuiObject
+    // terbit (urutan UIS dulu) — terminal Cancel
+    // GuiObject tidak boleh fire tanpa Begin-nya;
+    // UIS tetap Begin+Cancel berpasangan. Gesture
+    // berikutnya normal lagi (flag tidak basi).
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local function bind()
+        CAS:BindAction("JumpBtn", function(_, state)
+          record("cas-action", state.Name)
+          return Enum.ContextActionResult.Sink
+        end, true, Enum.KeyCode.Space)
+      end
+      bind()
+      local function findBtn(obj)
+        if obj.Name == "JumpBtn" then return obj end
+        for _, child in obj:GetChildren() do
+          local found = findBtn(child)
+          if found then return found end
+        end
+        return nil
+      end
+      findBtn(game:GetService("Players").LocalPlayer
+        .PlayerGui).TouchLongPress:Connect(
+        function(positions, state)
+          record("cas", "long", state.Name)
+        end)
+      local unbindOnce = true
+      game:GetService("UserInputService").TouchLongPress
+        :Connect(function(_, state)
+          if unbindOnce and state.Name == "Begin" then
+            unbindOnce = false
+            CAS:UnbindAction("JumpBtn")
+          end
+        end)
+    `, 'gui-advanced');
+    const casButton2 = findNode(
+      (await ctx.client.guiSnapshot()).screen, 'JumpBtn')!;
+    await fire(casButton2.id, 'down', 80, 80, 22);
+    await ctx.step(0.6);
+    await fire(casButton2.id, 'tapEnd', 80, 80, 22);
+    await ctx.client.run(`
+      game:GetService("ContextActionService")
+        :BindAction("JumpBtn", function(_, state)
+          record("cas-action", state.Name)
+          return Enum.ContextActionResult.Sink
+        end, true, Enum.KeyCode.Space)
+      local function findBtn(obj)
+        if obj.Name == "JumpBtn" then return obj end
+        for _, child in obj:GetChildren() do
+          local found = findBtn(child)
+          if found then return found end
+        end
+        return nil
+      end
+      findBtn(game:GetService("Players").LocalPlayer
+        .PlayerGui).TouchLongPress:Connect(
+        function(positions, state)
+          record("cas", "long", state.Name)
+        end)
+    `, 'gui-advanced');
+    const casButton3 = findNode(
+      (await ctx.client.guiSnapshot()).screen, 'JumpBtn')!;
+    await fire(casButton3.id, 'down', 80, 80, 23);
+    await ctx.step(0.6);
+    await fire(casButton3.id, 'up', 80, 80, 23);
+    await fire(casButton3.id, 'tapEnd', 80, 80, 23);
+    expect(records).toEqual([
+      ['uis', 'long', 'Begin', true],
+      ['Btn', 'long', 1, 14, 12, 'Begin', 0],
+      ['Btn', 'ended'],
+      ['uis', 'long', 'End', true],
+      ['Btn', 'long', 1, 15, 13, 'End', 0],
+      ['Btn', 'activated'],
+      ['uis', 'long', 'Begin', true],
+      ['Drag', 'long', 1, 20, 20, 'Begin', 0],
+      ['uis', 'long', 'Cancel', true],
+      ['Drag', 'long', 1, 20, 20, 'Cancel', 0],
+      // Idle: UIS saja.
+      ['uis', 'long', 'Begin', true],
+      ['uis', 'long', 'End', true],
+      // Seret sebelum ambang: hanya InputEnded up.
+      ['Btn', 'ended'],
+      ['uis', 'long', 'Begin', true],
+      ['Btn', 'long', 1, 10, 10, 'Begin', 0],
+      ['uis', 'long', 'Cancel', true],
+      ['Btn', 'long', 1, 40, 10, 'Cancel', 0],
+      ['Btn', 'ended'],
+      // Multi-touch urutan down.
+      ['uis', 'long', 'Begin', true],
+      ['Btn', 'long', 1, 10, 10, 'Begin', 0],
+      ['uis', 'long', 'Begin', true],
+      ['Other', 'long', 1, 60, 10, 'Begin', 0],
+      ['Btn', 'ended'],
+      ['uis', 'long', 'End', true],
+      ['Btn', 'long', 1, 10, 10, 'End', 0],
+      ['uis', 'long', 'End', true],
+      ['Other', 'long', 1, 60, 10, 'End', 0],
+      // Destroy sesudah Begin: GuiObject terminal diam.
+      ['uis', 'long', 'Begin', true],
+      ['Other', 'long', 1, 60, 10, 'Begin', 0],
+      ['uis', 'long', 'Cancel', true],
+      // Sembunyi di tengah tahan + seret: Cancel dua-duanya.
+      ['uis', 'long', 'Begin', true],
+      ['Btn', 'long', 1, 10, 10, 'Begin', 0],
+      ['uis', 'long', 'Cancel', true],
+      ['Btn', 'long', 1, 40, 10, 'Cancel', 0],
+      ['Btn', 'ended'],
+      // Active mati sesudah down: tetap Begin/End.
+      ['uis', 'long', 'Begin', true],
+      ['Btn', 'long', 1, 10, 10, 'Begin', 0],
+      ['Btn', 'ended'],
+      ['uis', 'long', 'End', true],
+      ['Btn', 'long', 1, 10, 10, 'End', 0],
+      // Destroy sebelum Begin: UIS saja.
+      ['uis', 'long', 'Begin', true],
+      ['uis', 'long', 'Cancel', true],
+      // Tombol CAS: Begin/End + unbind Cancel berpasangan.
+      ['cas-action', 'Begin'],
+      ['uis', 'long', 'Begin', true],
+      ['cas', 'long', 'Begin'],
+      ['cas-action', 'End'],
+      ['uis', 'long', 'End', true],
+      ['cas', 'long', 'End'],
+      ['cas-action', 'Begin'],
+      ['uis', 'long', 'Begin', true],
+      ['cas', 'long', 'Begin'],
+      ['cas-action', 'Cancel'],
+      ['uis', 'long', 'Cancel', true],
+      ['cas', 'long', 'Cancel'],
+      // Unbind di callback UIS Begin: tanpa fase
+      // GuiObject sama sekali (Begin belum terbit).
+      ['cas-action', 'Begin'],
+      ['uis', 'long', 'Begin', true],
+      ['cas-action', 'Cancel'],
+      ['uis', 'long', 'Cancel', true],
+      // Gesture berikut normal: Begin/End berpasangan.
+      ['cas-action', 'Begin'],
+      ['uis', 'long', 'Begin', true],
+      ['cas', 'long', 'Begin'],
+      ['cas-action', 'End'],
+      ['uis', 'long', 'End', true],
+      ['cas', 'long', 'End'],
+    ]);
+  });
+
   it('ViewportFrame snapshot: WorldModel/kamera fallback/dirty/cap', async () => {
     const records: unknown[][] = [];
     const ctx = await contexts(records);

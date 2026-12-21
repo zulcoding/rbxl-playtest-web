@@ -2544,7 +2544,7 @@ local EVENT_NAMES = {
 	-- TouchTap juga GuiObject sejak slice58.
 	TouchStarted = true, TouchMoved = true, TouchEnded = true,
 	TouchTap = true, TouchTapInWorld = true,
-	TouchLongPress = true, -- slice59 UIS saja
+	TouchLongPress = true, -- slice59 UIS, slice63 GuiObject
 	TouchSwipe = true, -- slice60 UIS + GuiObject
 	TouchPinch = true, -- slice61 UIS saja
 	TouchRotate = true, -- slice62 UIS saja
@@ -2608,9 +2608,11 @@ local function eventAllowed(record, key)
 		return record.className == "UserInputService"
 			or isAClass(record.className, "GuiObject")
 	end
-	-- Slice58: TouchTap GuiObject + UserInputService
-	-- (TouchTapInWorld tetap UIS saja).
-	if key == "TouchTap" or key == "TouchSwipe" then
+	-- Slice58/60/63: TouchTap/TouchSwipe/TouchLongPress
+	-- GuiObject + UserInputService (TouchTapInWorld,
+	-- TouchPinch, TouchRotate tetap UIS saja).
+	if key == "TouchTap" or key == "TouchSwipe"
+		or key == "TouchLongPress" then
 		return record.className == "UserInputService"
 			or isAClass(record.className, "GuiObject")
 	end
@@ -11817,21 +11819,29 @@ SchedulerLib.onRaw("__tweenStep", function(dt)
 				-- Sibling GuiObject TouchTap: tandai record
 				-- ownership sentuhan GUI ini supaya fase tap
 				-- DomHud di batas 0,5 tidak fire juga.
-				local guiId, guiPid = string.match(held.key,
-					"^Touch:gui:(.+):(%d+)$")
-				if guiId ~= nil then
-					local tapOwner = inputState
-						.guiTouchTapOwners[guiId .. ":Touch:"
-							.. guiPid]
-					if tapOwner ~= nil then
-						tapOwner.longPress = true
-					end
+				-- Snapshot owner sebelum callback UIS untuk
+				-- TouchLongPress GuiObject slice63.
+				local guiId, tapOwner = inputApi
+					.guiLongPressOwner(held)
+				if tapOwner ~= nil then
+					tapOwner.longPress = true
 				end
 				fireSignal(uis, "TouchLongPress",
 					{ makeTyped("Vector2",
 						{ x = held.x, y = held.y }) },
 					enumItem("UserInputState", "Begin"),
 					held.longPressProcessed == true)
+				-- Callback UIS boleh mengakhiri sentuhan
+				-- ini (terminal End/Cancel sudah fire
+				-- GuiObject-nya): Begin GuiObject hanya
+				-- bila long-press ini masih aktif.
+				if held.longPress
+					and inputState.heldByKey[held.key]
+						== held then
+					inputApi.fireGuiLongPress(held,
+						held.x, held.y, "Begin",
+						guiId, tapOwner)
+				end
 			end
 		end
 	end
@@ -13905,6 +13915,29 @@ do
 					held.x, held.y, held.z, 0, 0, 0)
 				callAction(action, "Cancel", obj)
 				if isButton then
+					-- Terminal TouchLongPress tombol CAS
+					-- (slice63) sebelum InputEnded:
+					-- unbind/rebind di tengah tahan tidak
+					-- meninggalkan Begin tanpa Cancel.
+					if held.typeName == "Touch"
+						and held.longPress then
+						held.longPress = false
+						local guiId, owner = inputApi
+							.guiLongPressOwner(held)
+						fireSignal(
+							serviceRecords
+								.UserInputService,
+							"TouchLongPress",
+							{ makeTyped("Vector2",
+								{ x = held.x,
+									y = held.y }) },
+							enumItem("UserInputState",
+								"Cancel"),
+							true)
+						inputApi.fireGuiLongPress(held,
+							held.x, held.y, "Cancel",
+							guiId, owner)
+					end
 					-- Pasangkan UIS InputBegan tombol
 					-- yang sudah ter-fire saat down.
 					fireSignal(
@@ -14370,6 +14403,68 @@ do
 	end
 
 
+	-- TouchLongPress GuiObject slice63: cermin fase UIS
+	-- slice59 untuk sentuhan GUI yang ownership-nya
+	-- tercatat saat down gate Active (record yang sama
+	-- dengan TouchTap slice58). Argumen resmi GuiObject:
+	-- ({Vector2}, UserInputState) tanpa gameProcessed.
+	-- owner = snapshot record ownership sebelum callback
+	-- UIS fase ini: Destroy di callback UIS mem-purge
+	-- record (Gui diam), dan gesture baru pointer sama
+	-- yang mulai di callback itu tidak menerima fase
+	-- gesture lama (identitas record harus sama).
+	-- Urutan lokal: UIS dulu, lalu GuiObject.
+	function inputApi.guiLongPressOwner(held)
+		if held == nil then return nil, nil end
+		-- Tombol sentuh ContextActionService: held
+		-- berkunci ContextButton, identitas GUI-nya
+		-- disimpan eksplisit saat down (slice63).
+		if held.guiId ~= nil then
+			return held.guiId, inputState
+				.guiTouchTapOwners[held.guiId
+					.. ":Touch:"
+					.. tostring(held.guiPointerId or 0)]
+		end
+		local guiId, guiPid = string.match(held.key,
+			"^Touch:gui:(.+):(%d+)$")
+		if guiId == nil then return nil, nil end
+		return guiId, inputState.guiTouchTapOwners[
+			guiId .. ":Touch:" .. guiPid]
+	end
+	function inputApi.fireGuiLongPress(held, x, y,
+		stateName, guiId, owner)
+		if guiId == nil or owner == nil then return end
+		local guiPid = held.guiId ~= nil
+			and tostring(held.guiPointerId or 0)
+			or string.match(held.key,
+				"^Touch:gui:.+:(%d+)$")
+		if guiPid == nil
+			or inputState.guiTouchTapOwners[
+				guiId .. ":Touch:" .. guiPid] ~= owner then
+			return
+		end
+		local record = recordsById[guiId]
+		if record == nil or record.destroyed then return end
+		-- Begin GuiObject terbit sesudah callback UIS
+		-- (urutan lokal UIS dulu): callback UIS yang
+		-- mengakhiri sentuhan (mis. unbind tombol CAS)
+		-- memicu terminal sebelum Begin GuiObject
+		-- sempat terbit. Flag emitted di record
+		-- ownership menjaga pasangan fase: terminal
+		-- GuiObject hanya bila Begin-nya benar-benar
+		-- terbit, dan tepat sekali (Dot PR136 P2).
+		if stateName == "Begin" then
+			if owner.guiLongPressBegan then return end
+			owner.guiLongPressBegan = true
+		else
+			if not owner.guiLongPressBegan then return end
+			owner.guiLongPressBegan = false
+		end
+		fireSignal(record, "TouchLongPress",
+			{ makeTyped("Vector2", { x = x, y = y }) },
+			enumItem("UserInputState", stateName))
+	end
+
 	-- TouchPinch UIS slice61: dua sentuhan yang sama-sama
 	-- bergerak >12px dari titik down-nya dan jarak antar
 	-- keduanya berubah >12px dari jarak awal pasangan
@@ -14791,6 +14886,8 @@ do
 				-- terulang untuk sentuhan ini.
 				if not wasMoved and held.longPress then
 					held.longPress = false
+					local guiId, tapOwner = inputApi
+						.guiLongPressOwner(held)
 					local uis = serviceRecords.UserInputService
 					if uis ~= nil then
 						fireSignal(uis, "TouchLongPress",
@@ -14799,6 +14896,8 @@ do
 							enumItem("UserInputState", "Cancel"),
 							held.longPressProcessed == true)
 					end
+					inputApi.fireGuiLongPress(held, x, y,
+						"Cancel", guiId, tapOwner)
 				end
 			end
 		elseif phase == "InputEnded"
@@ -14876,13 +14975,18 @@ do
 				-- Begin bukan TouchTap (durasi >0,5).
 				if held ~= nil and held.longPress then
 					held.longPress = false
+					local guiId, tapOwner = inputApi
+						.guiLongPressOwner(held)
+					local longState = phase == "InputEnded"
+						and "End" or "Cancel"
 					fireSignal(service, "TouchLongPress",
 						{ makeTyped("Vector2",
 							{ x = x, y = y }) },
 						enumItem("UserInputState",
-							phase == "InputEnded"
-								and "End" or "Cancel"),
+							longState),
 						held.longPressProcessed == true)
+					inputApi.fireGuiLongPress(held, x, y,
+						longState, guiId, tapOwner)
 				end
 				pinchTerminal(held, x, y, phase)
 				local cand = inputState.pinchCandidate
@@ -15146,6 +15250,13 @@ do
 				pointerId = pointerId or 0,
 				processed = true, startedAt = virtualTime,
 				startX = x or 0, startY = y or 0, moved = false,
+				-- TouchLongPress slice63: tombol CAS ikut
+				-- gesture yang sama; processed mengikuti
+				-- Begin GUI, identitas GUI untuk fase
+				-- GuiObject + terminal tepat sekali.
+				longPress = false, longPressProcessed = true,
+				guiId = record.id,
+				guiPointerId = pointerId or 0,
 			}
 			inputState.heldByKey[heldKey] = held
 			table.insert(inputState.held, held)
@@ -15174,6 +15285,24 @@ do
 				0, 0, 0, 0)
 			for _, heldAction in table.clone(held.actions) do
 				callAction(heldAction, stateName, obj)
+			end
+			-- Terminal TouchLongPress tombol CAS
+			-- (slice63) sebelum InputEnded, cermin
+			-- jalur dispatch: Begin tanpa End/Cancel
+			-- tidak boleh tertinggal.
+			if held.typeName == "Touch" and held.longPress then
+				held.longPress = false
+				local guiId, owner = inputApi
+					.guiLongPressOwner(held)
+				local tx, ty = x or held.x, y or held.y
+				fireSignal(serviceRecords.UserInputService,
+					"TouchLongPress",
+					{ makeTyped("Vector2",
+						{ x = tx, y = ty }) },
+					enumItem("UserInputState", stateName),
+					true)
+				inputApi.fireGuiLongPress(held, tx, ty,
+					stateName, guiId, owner)
 			end
 			fireSignal(serviceRecords.UserInputService,
 				"InputEnded", obj, true)
@@ -18701,10 +18830,20 @@ return function(action, ...)
 			-- tapEnd sama (Dot PR131 P3): callback
 			-- Activated menyembunyikan panel sebelum
 			-- cleanup, record tetap harus dibersihkan.
+			-- Move sentuh pemilik ownership (slice63)
+			-- juga mengikuti down: GUI disembunyikan di
+			-- tengah tahan tidak boleh membutakan
+			-- pembatalan TouchLongPress karena gerak.
+			local ownedTouchMove = phase == "move"
+				and inputTypeName == "Touch"
+				and inputState.guiTouchTapOwners[
+					record.id .. ":Touch:"
+						.. tostring(pointerId or 0)] ~= nil
 			if not eligible and phase ~= "leave"
 				and phase ~= "cancel" and phase ~= "up"
 				and phase ~= "tap" and phase ~= "tapEnd"
 				and phase ~= "swipe"
+				and not ownedTouchMove
 				then return false end
 		end
 		if type(px) == "number" then inputState.mouse.x = px end
@@ -18797,6 +18936,62 @@ return function(action, ...)
 					tapOwner.maxDist = dist
 				end
 			end
+			-- Move sentuh GUI tidak dispatch UIS
+			-- InputChanged (down tertelan DomHud), jadi
+			-- posisi/moved held diperbarui di sini
+			-- (slice63): tanpa ini tahan-lalu-seret
+			-- >12px tetap TouchLongPress Begin UIS +
+			-- GuiObject, dan posisi Begin basi. Bergerak
+			-- sesudah Begin = Cancel tepat sekali,
+			-- cermin jalur dispatch InputChanged.
+			if pointerType == "Touch" then
+				local held = inputState.heldByKey[
+					"Touch:gui:" .. record.id .. ":"
+						.. tostring(pointerId or 0)]
+				if held == nil
+					and record._contextActionName ~= nil then
+					-- Tombol sentuh CAS: held berkunci
+					-- ContextButton (slice63).
+					held = inputState.heldByKey[
+						"ContextButton:"
+							.. record._contextActionName
+							.. ":"
+							.. tostring(pointerId or 0)]
+				end
+				if held ~= nil then
+					held.x, held.y = inputState.mouse.x,
+						inputState.mouse.y
+					if math.abs(held.x - held.startX) > 12
+						or math.abs(held.y - held.startY)
+							> 12 then
+						local wasMoved = held.moved
+						held.moved = true
+						if not wasMoved
+							and held.longPress then
+							held.longPress = false
+							local guiId, owner = inputApi
+								.guiLongPressOwner(held)
+							local uis = serviceRecords
+								.UserInputService
+							if uis ~= nil then
+								fireSignal(uis,
+									"TouchLongPress",
+									{ makeTyped("Vector2",
+										{ x = held.x,
+											y = held.y }) },
+									enumItem(
+										"UserInputState",
+										"Cancel"),
+									held.longPressProcessed
+										== true)
+							end
+							inputApi.fireGuiLongPress(
+								held, held.x, held.y,
+								"Cancel", guiId, owner)
+						end
+					end
+				end
+			end
 			getSignal(record, "MouseMoved"):Fire(
 				inputState.mouse.x, inputState.mouse.y)
 			if guiActive or guiOwnedAny then
@@ -18815,7 +19010,12 @@ return function(action, ...)
 		elseif phase == "cancel" then
 			-- Cancel membatalkan TouchTap gesture ini
 			-- (slice58), fase tap sesudahnya diam.
-			inputState.guiTouchTapOwners[touchTapKey] = nil
+			-- Ownership dibersihkan SESUDAH terminal
+			-- dispatch/buttonPress (slice63): fase
+			-- Cancel TouchLongPress GuiObject membaca
+			-- record ownership yang sama.
+			local cancelOwner = inputState
+				.guiTouchTapOwners[touchTapKey]
 			if guiOwned then
 				inputState.guiInputOwners[ownerKey] = nil
 				getSignal(record, "InputEnded"):Fire(
@@ -18833,6 +19033,11 @@ return function(action, ...)
 					touchId = "gui:" .. record.id .. ":"
 						.. tostring(pointerId or 0),
 				})
+			end
+			if inputState.guiTouchTapOwners[touchTapKey]
+				== cancelOwner then
+				inputState.guiTouchTapOwners[touchTapKey]
+					= nil
 			end
 		elseif phase == "down" then
 			-- Down baru pointer ini membuang ownership
