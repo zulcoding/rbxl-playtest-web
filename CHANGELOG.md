@@ -25,6 +25,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice75 StarterGui:SetCore/GetCore registry lokal
+  nyata: kunci boolean dikenal (TopbarEnabled,
+  Badges/PointsNotificationsActive,
+  AvatarContextMenuEnabled) default true,
+  ResetButtonCallback function/BindableEvent
+  hidup/false/nil, SendNotification tabel
+  Title/Text tervalidasi diagnostik lokal
+  terbatas (proyeksi skema cap 32 entri/string
+  256, Callback/field asing dibuang, eviksi FIFO
+  tertua + telemetry sekali; GetCore nil, tanpa
+  render/callback host, Dot PR148 R1);
+  Set hanya client, kunci tak dikenal/nilai
+  invalid ditolak sebelum mutasi (pilihan lokal,
+  belum terverifikasi Studio).
+
 - Slice74 StarterGui:SetCoreGuiEnabled/
   GetCoreGuiEnabled state lokal nyata per
   CoreGuiType (default true, All menulis tiap tipe

@@ -7541,6 +7541,137 @@ pathApi.coreGuiName = function(value, api)
 	end
 	return data.name
 end
+-- slice75: registry SetCore/GetCore lokal nyata
+-- (host tidak merender CoreGui/notifikasi Roblox).
+-- Kunci boolean dikenal default true; callback
+-- reset default nil; SendNotification adalah aksi
+-- diagnostik lokal terbatas, bukan nilai GetCore:
+-- hanya proyeksi skema dikenal (string dipotong,
+-- Callback/field asing dibuang supaya objek
+-- tertangkap tidak ter-root) dalam ring cap
+-- tetap, entri tertua dieviksi FIFO (Dot PR148
+-- R1: retensi sesi tak terbatas tanpa konsumen).
+-- Kunci tak dikenal ditolak sebelum mutasi
+-- (pilihan lokal, belum terverifikasi Studio).
+pathApi.coreBoolKeys = {
+	TopbarEnabled = true,
+	BadgesNotificationsActive = true,
+	PointsNotificationsActive = true,
+	AvatarContextMenuEnabled = true,
+}
+pathApi.coreValues = {}
+for name in pathApi.coreBoolKeys do
+	pathApi.coreValues[name] = true
+end
+pathApi.coreNotifications = {}
+pathApi.coreNotificationCap = 32
+pathApi.coreNotificationTextCap = 256
+pathApi.coreSet = function(name, value)
+	if type(name) ~= "string" or name == "" then
+		error("StarterGui:SetCore name harus string", 3)
+	end
+	if pathApi.coreBoolKeys[name] then
+		if type(value) ~= "boolean" then
+			error(`StarterGui:SetCore {name} `
+				.. "harus boolean", 3)
+		end
+		pathApi.coreValues[name] = value
+		return
+	end
+	if name == "ResetButtonCallback" then
+		local record = type(value) == "table"
+			and proxyToRecord[value] or nil
+		if value ~= nil and value ~= false
+			and type(value) ~= "function"
+			and not (record ~= nil
+				and record.className
+					== "BindableEvent"
+				and not record.destroyed) then
+			error("StarterGui:SetCore "
+				.. "ResetButtonCallback harus function, "
+				.. "BindableEvent hidup, false, atau nil", 3)
+		end
+		pathApi.coreValues[name] = value
+		return
+	end
+	if name == "SendNotification" then
+		if type(value) ~= "table"
+			or proxyToRecord[value] ~= nil
+			or typedData[value] ~= nil
+			or type(value.Title) ~= "string"
+			or type(value.Text) ~= "string"
+			or (value.Icon ~= nil
+				and type(value.Icon) ~= "string")
+			or (value.Duration ~= nil
+				and (type(value.Duration) ~= "number"
+					or value.Duration ~= value.Duration
+					or value.Duration == math.huge
+					or value.Duration < 0))
+			or (value.Button1 ~= nil
+				and type(value.Button1) ~= "string")
+			or (value.Button2 ~= nil
+				and type(value.Button2) ~= "string")
+			or (value.Callback ~= nil
+				and type(value.Callback) ~= "function"
+				and not (type(value.Callback) == "table"
+					and proxyToRecord[value.Callback]
+						~= nil
+					and proxyToRecord[value.Callback]
+						.className == "BindableFunction"
+					and not proxyToRecord[value.Callback]
+						.destroyed)) then
+			error("StarterGui:SetCore SendNotification "
+				.. "harus tabel Title/Text string "
+				.. "(Icon/Button string, Duration >= 0)", 3)
+		end
+		local cap = pathApi.coreNotificationTextCap
+		local function projected(text)
+			if text == nil then
+				return nil
+			end
+			return string.sub(text, 1, cap)
+		end
+		local entry = {
+			Title = projected(value.Title),
+			Text = projected(value.Text),
+			Icon = projected(value.Icon),
+			Duration = value.Duration,
+			Button1 = projected(value.Button1),
+			Button2 = projected(value.Button2),
+			hasCallback = value.Callback ~= nil,
+		}
+		table.insert(pathApi.coreNotifications, entry)
+		while #pathApi.coreNotifications
+			> pathApi.coreNotificationCap do
+			local evicted = table.remove(
+				pathApi.coreNotifications, 1)
+			logTier2Once(
+				"StarterGui:SetCore:SendNotificationEvict",
+				"StarterGui:SetCore",
+				"SendNotification diagnostik cap "
+					.. `{pathApi.coreNotificationCap} `
+					.. `retained {#pathApi.coreNotifications} `
+					.. `evicted tertua {evicted.Title}`)
+		end
+		return
+	end
+	error(`StarterGui:SetCore {name} `
+		.. "bukan kunci core dikenal", 3)
+end
+pathApi.coreGet = function(name)
+	if type(name) ~= "string" or name == "" then
+		error("StarterGui:GetCore name harus string", 3)
+	end
+	if pathApi.coreBoolKeys[name]
+		or name == "ResetButtonCallback" then
+		return pathApi.coreValues[name]
+	end
+	if name == "SendNotification" then
+		return nil
+	end
+	error(`StarterGui:GetCore {name} `
+		.. "bukan kunci core dikenal", 3)
+end
 pathApi.selectionParents = {}
 pathApi.selectionParentAllows = function(candidate)
 	local restricted = false
@@ -13114,16 +13245,28 @@ local SERVICE_METHODS = {
 			end
 			return true
 		end,
-		SetCore = function(self, _name, _value)
+		-- slice75: registry lokal nyata; Set hanya
+		-- client, validasi sebelum mutasi, notifikasi
+		-- antre lokal tanpa render/callback host.
+		SetCore = function(self, name, value)
 			assertRecord(self, "StarterGui:SetCore")
-			logTier2Once("StarterGui:SetCore", "StarterGui:SetCore",
-				"stub Tier 2, core GUI Roblox tidak dirender")
+			if CONTEXT_NAME ~= "client" then
+				error("StarterGui:SetCore "
+					.. "must be called from a local script", 2)
+			end
+			logTier2Once("StarterGui:SetCore",
+				"StarterGui:SetCore",
+				"state Tier 2 lokal, core GUI Roblox "
+					.. "tidak dirender host")
+			pathApi.coreSet(name, value)
 		end,
-		GetCore = function(self, _name)
+		GetCore = function(self, name)
 			assertRecord(self, "StarterGui:GetCore")
-			logTier2Once("StarterGui:GetCore", "StarterGui:GetCore",
-				"stub Tier 2, core GUI Roblox tidak dirender")
-			return nil
+			logTier2Once("StarterGui:GetCore",
+				"StarterGui:GetCore",
+				"state Tier 2 lokal, core GUI Roblox "
+					.. "tidak dirender host")
+			return pathApi.coreGet(name)
 		end,
 	},
 }
