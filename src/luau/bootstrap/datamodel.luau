@@ -2598,6 +2598,8 @@ local EVENT_NAMES = {
 	Focused = true, FocusLost = true,
 	-- Event UIPageLayout (slice41).
 	PageEnter = true, PageLeave = true,
+	-- slice74: StarterGui CoreGui state lokal.
+	CoreGuiChangedSignal = true,
 }
 local EVENT_CLASS = {
 	Died = "Humanoid", CharacterAdded = "Player",
@@ -2637,6 +2639,7 @@ local EVENT_CLASS = {
 	PageEnter = "UIPageLayout", PageLeave = "UIPageLayout",
 	SelectionGained = "GuiObject",
 	SelectionLost = "GuiObject",
+	CoreGuiChangedSignal = "StarterGui",
 }
 local function eventAllowed(record, key)
 	if not EVENT_NAMES[key] then return false end
@@ -7507,6 +7510,31 @@ end
 -- slice72: registry AddSelectionParent; kosong =
 -- tanpa batas, terisi = kandidat wajib turunan
 -- (atau dirinya) salah satu parent terdaftar hidup.
+-- slice74: state StarterGui CoreGui lokal per
+-- konteks (host tidak merender CoreGui Roblox).
+-- Default semua tipe individual true; All bukan
+-- state tersimpan: Set(All) menulis tiap tipe,
+-- Get(All) = AND tipe individual (pilihan lokal,
+-- belum terverifikasi Studio). Urutan sinyal =
+-- urutan enum di bawah.
+pathApi.coreGuiOrder = { "PlayerList", "Health",
+	"Backpack", "Chat", "EmotesMenu" }
+pathApi.coreGuiEnabled = {}
+for _, name in pathApi.coreGuiOrder do
+	pathApi.coreGuiEnabled[name] = true
+end
+pathApi.coreGuiName = function(value, api)
+	local data = type(value) == "table"
+		and typedData[value] or nil
+	if data == nil or data.kind ~= "EnumItem"
+		or data.enumName ~= "CoreGuiType"
+		or (data.name ~= "All"
+			and pathApi.coreGuiEnabled[data.name]
+				== nil) then
+		error(`{api} harus Enum.CoreGuiType`, 3)
+	end
+	return data.name
+end
 pathApi.selectionParents = {}
 pathApi.selectionParentAllows = function(candidate)
 	local restricted = false
@@ -13010,14 +13038,65 @@ local SERVICE_METHODS = {
 		end,
 	},
 	StarterGui = {
-		SetCoreGuiEnabled = function(self, _coreGuiType, _enabled)
-			assertRecord(self, "StarterGui:SetCoreGuiEnabled")
+		-- slice74: state lokal nyata (bukan stub
+		-- selalu true); CoreGui Roblox tetap tidak
+		-- dirender host. Set hanya konteks client
+		-- (Roblox: LocalScript), validasi sebelum
+		-- mutasi/sinyal, nilai sama tanpa sinyal,
+		-- CoreGuiChangedSignal sekali per tipe
+		-- individual yang berubah.
+		SetCoreGuiEnabled = function(self, coreGuiType, enabled)
+			local record = assertRecord(self,
+				"StarterGui:SetCoreGuiEnabled")
+			if CONTEXT_NAME ~= "client" then
+				error("StarterGui:SetCoreGuiEnabled "
+					.. "must be called from a local script", 2)
+			end
+			local name = pathApi.coreGuiName(coreGuiType,
+				"StarterGui:SetCoreGuiEnabled")
+			if type(enabled) ~= "boolean" then
+				error("StarterGui:SetCoreGuiEnabled "
+					.. "enabled harus boolean", 2)
+			end
 			logTier2Once("StarterGui:SetCoreGuiEnabled",
 				"StarterGui:SetCoreGuiEnabled",
-				"stub Tier 2, core GUI Roblox tidak dirender")
+				"state Tier 2 lokal, core GUI Roblox "
+					.. "tidak dirender host")
+			local changed = {}
+			for _, item in pathApi.coreGuiOrder do
+				if (name == "All" or name == item)
+					and pathApi.coreGuiEnabled[item]
+						~= enabled then
+					pathApi.coreGuiEnabled[item] = enabled
+					table.insert(changed, item)
+				end
+			end
+			for _, item in changed do
+				-- Callback sinyal bisa menulis balik
+				-- tipe ini; notifikasi basi dilewati
+				-- (tulis balik sudah fire sendiri).
+				if pathApi.coreGuiEnabled[item]
+					== enabled then
+					fireSignal(record,
+						"CoreGuiChangedSignal",
+						enumItem("CoreGuiType", item),
+						enabled)
+				end
+			end
 		end,
-		GetCoreGuiEnabled = function(self, _coreGuiType)
-			assertRecord(self, "StarterGui:GetCoreGuiEnabled")
+		GetCoreGuiEnabled = function(self, coreGuiType)
+			assertRecord(self,
+				"StarterGui:GetCoreGuiEnabled")
+			local name = pathApi.coreGuiName(coreGuiType,
+				"StarterGui:GetCoreGuiEnabled")
+			if name ~= "All" then
+				return pathApi.coreGuiEnabled[name]
+			end
+			for _, item in pathApi.coreGuiOrder do
+				if not pathApi.coreGuiEnabled[item] then
+					return false
+				end
+			end
 			return true
 		end,
 		SetCore = function(self, _name, _value)
