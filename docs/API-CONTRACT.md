@@ -61,7 +61,7 @@ fail-loud Tier 3 berlabel.
 | `Lighting` lanjutan | Sky/Atmosphere aproksimasi (ADR-0043); PostEffect ColorCorrection/Bloom/Blur/DepthOfField/SunRays + ExposureCompensation bertier low off/standard color+FXAA/desktop bloom+DOF+SunRays (ADR-0044); efek di luar Lighting/duplikat = warning report |
 | `DataStoreService` | In-memory per sesi playtest, hilang saat reset; tercatat log keras (bukan persistence) |
 | `ContentProvider` | `PreloadAsync` callback Success + log tier2; aset cloud tidak di-fetch |
-| `StarterGui` core | `SetCoreGuiEnabled`/`GetCoreGuiEnabled` state lokal slice74 (per CoreGuiType default true, All menulis tiap tipe, Get(All) = AND pilihan lokal belum terverifikasi Studio, Set hanya client, `CoreGuiChangedSignal` per tipe berubah versi per tipe anti-notifikasi-basi callback flip dua kali; CoreGui tidak dirender host) + log tier2; `SetCore`/`GetCore` netral + log tier2 |
+| `StarterGui` core | `SetCoreGuiEnabled`/`GetCoreGuiEnabled` state lokal slice74 (per CoreGuiType default true, All menulis tiap tipe, Get(All) = AND pilihan lokal belum terverifikasi Studio, Set hanya client, `CoreGuiChangedSignal` per tipe berubah versi per tipe anti-notifikasi-basi callback flip dua kali; CoreGui tidak dirender host) + log tier2; `SetCore`/`GetCore` registry lokal slice75 (boolean dikenal default true, ResetButtonCallback function/BindableEvent hidup/false/nil, SendNotification tabel Title/Text antre lokal GetCore nil tanpa render/callback host, Set hanya client, kunci tak dikenal ditolak pilihan lokal) + log tier2 |
 | `MarketplaceService`, `BadgeService`, `TeleportService` | Nilai netral + log; tidak ada transaksi/teleport nyata |
 | `HttpService` request | `GetAsync`/`PostAsync` Tier 3; JSON Tier 1 (di atas) |
 

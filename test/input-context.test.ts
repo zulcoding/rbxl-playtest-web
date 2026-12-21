@@ -2335,6 +2335,72 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('StarterGui SetCore/GetCore registry lokal (slice75)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local SG = game:GetService("StarterGui")
+      record("default", SG:GetCore("TopbarEnabled"),
+        SG:GetCore("BadgesNotificationsActive"),
+        SG:GetCore("ResetButtonCallback"),
+        SG:GetCore("SendNotification"))
+      SG:SetCore("TopbarEnabled", false)
+      SG:SetCore("BadgesNotificationsActive", false)
+      local cb = function() end
+      SG:SetCore("ResetButtonCallback", cb)
+      record("set", SG:GetCore("TopbarEnabled"),
+        SG:GetCore("BadgesNotificationsActive"),
+        SG:GetCore("PointsNotificationsActive"),
+        SG:GetCore("ResetButtonCallback") == cb)
+      local bindable = Instance.new("BindableEvent")
+      SG:SetCore("ResetButtonCallback", bindable)
+      record("bindable",
+        SG:GetCore("ResetButtonCallback") == bindable)
+      SG:SetCore("ResetButtonCallback", false)
+      record("reset-off", SG:GetCore("ResetButtonCallback"))
+      SG:SetCore("SendNotification",
+        { Title = "Halo", Text = "Isi", Duration = 5,
+          Button1 = "OK" })
+      record("notif", SG:GetCore("SendNotification"))
+      local okBool = pcall(function()
+        SG:SetCore("TopbarEnabled", "false") end)
+      local okUnknown = pcall(function()
+        SG:SetCore("TidakAda", true) end)
+      local okGetUnknown = pcall(function()
+        return SG:GetCore("TidakAda") end)
+      local okNotif = pcall(function()
+        SG:SetCore("SendNotification", { Title = "X" }) end)
+      local okDuration = pcall(function()
+        SG:SetCore("SendNotification",
+          { Title = "X", Text = "Y", Duration = -1 }) end)
+      local okCb = pcall(function()
+        SG:SetCore("ResetButtonCallback", "cb") end)
+      local okName = pcall(function()
+        SG:SetCore(5, true) end)
+      record("invalid", okBool, okUnknown, okGetUnknown,
+        okNotif, okDuration, okCb, okName,
+        SG:GetCore("TopbarEnabled"),
+        SG:GetCore("ResetButtonCallback"))
+    `, 'input');
+    await ctx.server.run(`
+      local SG = game:GetService("StarterGui")
+      local okServer = pcall(function()
+        SG:SetCore("TopbarEnabled", false) end)
+      record("server-set", okServer,
+        SG:GetCore("TopbarEnabled"))
+    `, 'input');
+    expect(records).toEqual([
+      ['default', true, true, null, null],
+      ['set', false, false, true, true],
+      ['bindable', true],
+      ['reset-off', false],
+      ['notif', null],
+      ['invalid', false, false, false, false, false,
+        false, false, false, false],
+      ['server-set', false, true],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock
