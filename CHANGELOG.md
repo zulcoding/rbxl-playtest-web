@@ -25,6 +25,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice74 StarterGui:SetCoreGuiEnabled/
+  GetCoreGuiEnabled state lokal nyata per
+  CoreGuiType (default true, All menulis tiap tipe
+  individual, Get(All) = AND pilihan lokal, Set
+  hanya client, validasi enum/boolean sebelum
+  mutasi) + CoreGuiChangedSignal sekali per tipe
+  berubah (versi per tipe: callback flip dua kali
+  tipe belum diumumkan tidak menghidupkan
+  notifikasi batch basi); CoreGui Roblox tetap
+  tidak dirender
+  host. Pin P3 Dot PR146: registry replacement
+  saat parent lama masih hidup, Changed/
+  property-signal reset SelectionImageObject
+  tepat sekali, assignment GuiObject destroyed
+  ditolak nilai lama utuh.
+
 - Slice73 GuiService.SelectionImageObject (nil/GuiObject
   hidup, Destroy clear, tanpa render host) + pin P3
   PR145 registry Destroy/rename/replacement.

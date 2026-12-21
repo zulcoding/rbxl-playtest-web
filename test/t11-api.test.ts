@@ -176,7 +176,9 @@ describe('T11 service audit Desa', () => {
       ['preload-cb', true, 'Enum.AssetFetchStatus.Success'],
       ['preload', 1],
       [
-        'core', true, 'Enum.CoreGuiType.PlayerList',
+        // slice74: Get(All) = AND tipe individual;
+        // PlayerList false di atas -> All false.
+        'core', false, 'Enum.CoreGuiType.PlayerList',
         'Enum.Font.FredokaOne', 'Enum.UserInputType.Touch',
         'Enum.RaycastFilterType.Exclude',
       ],

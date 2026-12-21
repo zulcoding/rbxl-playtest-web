@@ -2138,17 +2138,41 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       GS:AddSelectionParent("panel", panel)
       panel.Name = "Renamed"
       record("image-default", GS.SelectionImageObject)
+      -- P3 Dot PR146: amati Changed + property
+      -- signal; reset Destroy tepat satu notifikasi,
+      -- assignment destroyed ditolak nilai lama utuh.
+      local changedCount, propCount = 0, 0
+      GS.Changed:Connect(function(prop)
+        if prop == "SelectionImageObject" then
+          changedCount += 1
+        end
+      end)
+      GS:GetPropertyChangedSignal("SelectionImageObject")
+        :Connect(function() propCount += 1 end)
       local img = Instance.new("ImageLabel")
       img.Parent = gui
       GS.SelectionImageObject = img
-      record("image-set", GS.SelectionImageObject == img)
+      record("image-set", GS.SelectionImageObject == img,
+        changedCount, propCount)
       local okPart = pcall(function()
         GS.SelectionImageObject = Instance.new("Part")
       end)
       record("image-invalid", okPart,
-        GS.SelectionImageObject == img)
+        GS.SelectionImageObject == img, changedCount)
       img:Destroy()
-      record("image-destroyed", GS.SelectionImageObject)
+      record("image-destroyed", GS.SelectionImageObject,
+        changedCount, propCount)
+      local imgB = Instance.new("ImageLabel")
+      imgB.Parent = gui
+      GS.SelectionImageObject = imgB
+      local dead = Instance.new("ImageLabel")
+      dead.Parent = gui
+      dead:Destroy()
+      local okDead = pcall(function()
+        GS.SelectionImageObject = dead
+      end)
+      record("image-dead-assign", okDead,
+        GS.SelectionImageObject == imgB, changedCount)
       _G._outside = outside
       _G._panel = panel
     `, 'input');
@@ -2186,21 +2210,128 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       inside2.Size = UDim2.new(0, 50, 0, 50)
       inside2.Parent = panel2
       GS:AddSelectionParent("panel", panel2)
+      -- P3 Dot PR146: replacement saat panel2 masih
+      -- hidup; hanya kandidat panel3 eligible,
+      -- implementasi tolak-overwrite-aktif gagal.
+      local panel3 = Instance.new("Frame")
+      panel3.Name = "Panel3"
+      panel3.Position = UDim2.new(0, 0, 0, 300)
+      panel3.Size = UDim2.new(0, 200, 0, 200)
+      panel3.Parent = gui
+      local inside3 = Instance.new("TextButton")
+      inside3.Name = "Inside3"
+      inside3.Size = UDim2.new(0, 50, 0, 50)
+      inside3.Parent = panel3
+      GS:AddSelectionParent("panel", panel3)
       GS.SelectedObject = nil
     `, 'input');
-    await press('Down'); // replacement nama sama
+    await press('Down'); // replacement live nama sama
     await ctx.client.run(`
       local GS = game:GetService("GuiService")
       record("sel-replacement", GS.SelectedObject.Name)
     `, 'input');
     expect(records).toEqual([
       ['image-default', null],
-      ['image-set', true],
-      ['image-invalid', false, true],
-      ['image-destroyed', null],
+      ['image-set', true, 1, 1],
+      ['image-invalid', false, true, 1],
+      ['image-destroyed', null, 2, 2],
+      ['image-dead-assign', false, true, 3],
       ['sel-renamed', 'Inside'],
       ['sel-destroyed-parent', 'Outside'],
-      ['sel-replacement', 'Inside2'],
+      ['sel-replacement', 'Inside3'],
+    ]);
+  });
+
+  it('StarterGui CoreGui state + signal (slice74)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local SG = game:GetService("StarterGui")
+      local T = Enum.CoreGuiType
+      record("default", SG:GetCoreGuiEnabled(T.All),
+        SG:GetCoreGuiEnabled(T.PlayerList),
+        SG:GetCoreGuiEnabled(T.EmotesMenu))
+      SG.CoreGuiChangedSignal:Connect(
+        function(coreType, enabled)
+          record("changed", tostring(coreType), enabled)
+        end)
+      SG:SetCoreGuiEnabled(T.PlayerList, false)
+      SG:SetCoreGuiEnabled(T.PlayerList, false)
+      record("one-off", SG:GetCoreGuiEnabled(T.All),
+        SG:GetCoreGuiEnabled(T.PlayerList),
+        SG:GetCoreGuiEnabled(T.Chat))
+      SG:SetCoreGuiEnabled(T.All, false)
+      record("all-off", SG:GetCoreGuiEnabled(T.All),
+        SG:GetCoreGuiEnabled(T.Health))
+      SG:SetCoreGuiEnabled(T.Chat, true)
+      record("chat-on", SG:GetCoreGuiEnabled(T.All),
+        SG:GetCoreGuiEnabled(T.Chat))
+      SG:SetCoreGuiEnabled(T.All, true)
+      record("all-on", SG:GetCoreGuiEnabled(T.All))
+      local okEnum = pcall(function()
+        SG:SetCoreGuiEnabled(Enum.Font.Legacy, false)
+      end)
+      local okBool = pcall(function()
+        SG:SetCoreGuiEnabled(T.Chat, "false")
+      end)
+      local okGet = pcall(function()
+        return SG:GetCoreGuiEnabled("Chat")
+      end)
+      record("invalid", okEnum, okBool, okGet,
+        SG:GetCoreGuiEnabled(T.All),
+        SG:GetCoreGuiEnabled(T.Chat))
+      -- Dot PR147 R1: callback PlayerList membalik
+      -- Health (belum diumumkan) true lalu false;
+      -- notifikasi Health=false batch luar basi
+      -- tidak boleh terkirim ulang.
+      local flipped = false
+      SG.CoreGuiChangedSignal:Connect(
+        function(coreType, enabled)
+          if not flipped and not enabled
+            and tostring(coreType)
+              == "Enum.CoreGuiType.PlayerList" then
+            flipped = true
+            SG:SetCoreGuiEnabled(T.Health, true)
+            SG:SetCoreGuiEnabled(T.Health, false)
+          end
+        end)
+      SG:SetCoreGuiEnabled(T.All, false)
+      record("flip-twice", SG:GetCoreGuiEnabled(T.All),
+        SG:GetCoreGuiEnabled(T.Health))
+    `, 'input');
+    await ctx.server.run(`
+      local SG = game:GetService("StarterGui")
+      local okServer = pcall(function()
+        SG:SetCoreGuiEnabled(Enum.CoreGuiType.All, false)
+      end)
+      record("server-set", okServer,
+        SG:GetCoreGuiEnabled(Enum.CoreGuiType.All))
+    `, 'input');
+    expect(records).toEqual([
+      ['default', true, true, true],
+      ['changed', 'Enum.CoreGuiType.PlayerList', false],
+      ['one-off', false, false, true],
+      ['changed', 'Enum.CoreGuiType.Health', false],
+      ['changed', 'Enum.CoreGuiType.Backpack', false],
+      ['changed', 'Enum.CoreGuiType.Chat', false],
+      ['changed', 'Enum.CoreGuiType.EmotesMenu', false],
+      ['all-off', false, false],
+      ['changed', 'Enum.CoreGuiType.Chat', true],
+      ['chat-on', false, true],
+      ['changed', 'Enum.CoreGuiType.PlayerList', true],
+      ['changed', 'Enum.CoreGuiType.Health', true],
+      ['changed', 'Enum.CoreGuiType.Backpack', true],
+      ['changed', 'Enum.CoreGuiType.EmotesMenu', true],
+      ['all-on', true],
+      ['invalid', false, false, false, true, true],
+      ['changed', 'Enum.CoreGuiType.PlayerList', false],
+      ['changed', 'Enum.CoreGuiType.Health', true],
+      ['changed', 'Enum.CoreGuiType.Health', false],
+      ['changed', 'Enum.CoreGuiType.Backpack', false],
+      ['changed', 'Enum.CoreGuiType.Chat', false],
+      ['changed', 'Enum.CoreGuiType.EmotesMenu', false],
+      ['flip-twice', false, false],
+      ['server-set', false, true],
     ]);
   });
 
