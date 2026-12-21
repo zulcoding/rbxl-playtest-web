@@ -1408,6 +1408,98 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('SelectedObject reentrant Changed/Lost/Gained koheren (Dot PR140 R1)', async () => {
+    // P2 Dot: Changed fire sebelum pasangan Lost/
+    // Gained; callback Changed A->B yang memilih C
+    // dulu fire Lost(B) tanpa Gained(B) dan Lost(A)
+    // tertelan guard revisi. Nilai intermediate yang
+    // tidak pernah gained focus tidak dapat pasangan
+    // event; transisi committed tetap Lost->Gained.
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local btns = {}
+      for _, name in { "A", "B", "C" } do
+        local btn = Instance.new("TextButton")
+        btn.Name = name btn.Parent = gui
+        btns[name] = btn
+        btn.SelectionGained:Connect(function()
+          record("gained", name)
+        end)
+        btn.SelectionLost:Connect(function()
+          record("lost", name)
+        end)
+      end
+      local a, b, c = btns.A, btns.B, btns.C
+      GS.SelectedObject = a
+      -- Changed reentrant: A->B lalu callback pilih C.
+      local armChanged = true
+      GS:GetPropertyChangedSignal("SelectedObject")
+        :Connect(function()
+          if armChanged
+            and GS.SelectedObject == b then
+            armChanged = false
+            GS.SelectedObject = c
+          end
+        end)
+      GS.SelectedObject = b
+      record("after-changed", GS.SelectedObject.Name)
+      -- Lost reentrant: C->B, callback Lost(C) pilih A;
+      -- B intermediate tanpa event.
+      local armLost = true
+      c.SelectionLost:Connect(function()
+        if armLost then
+          armLost = false
+          GS.SelectedObject = a
+        end
+      end)
+      GS.SelectedObject = b
+      record("after-lost", GS.SelectedObject.Name)
+      -- Gained reentrant: A->B, callback Gained(B)
+      -- pilih C; B benar-benar gained lalu lost.
+      local armGained = true
+      b.SelectionGained:Connect(function()
+        if armGained then
+          armGained = false
+          GS.SelectedObject = c
+        end
+      end)
+      GS.SelectedObject = b
+      record("after-gained", GS.SelectedObject.Name)
+      -- Changed kembali ke nilai announced: C->B lalu
+      -- callback pilih C lagi, tanpa event sama sekali.
+      local armBack = true
+      GS:GetPropertyChangedSignal("SelectedObject")
+        :Connect(function()
+          if armBack and GS.SelectedObject == b then
+            armBack = false
+            GS.SelectedObject = c
+          end
+        end)
+      GS.SelectedObject = b
+      record("after-back", GS.SelectedObject.Name)
+    `, 'input');
+    expect(records).toEqual([
+      ['gained', 'A'],
+      ['lost', 'A'],
+      ['gained', 'C'],
+      ['after-changed', 'C'],
+      ['lost', 'C'],
+      ['gained', 'A'],
+      ['after-lost', 'A'],
+      ['lost', 'A'],
+      ['gained', 'B'],
+      ['lost', 'B'],
+      ['gained', 'C'],
+      ['after-gained', 'C'],
+      ['after-back', 'C'],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock

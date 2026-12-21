@@ -2683,6 +2683,53 @@ local function fireSignal(record, name, ...)
 	end
 end
 
+-- slice67/Dot PR140 R1 P2: pasangan SelectionLost/
+-- Gained diturunkan dari seleksi yang benar-benar
+-- terumumkan (_selectionAnnounced: terakhir Gained
+-- belum Lost), bukan pasangan lama/baru per write.
+-- Changed fire sebelum fase seleksi, jadi callback
+-- reentrant bisa mengganti nilai lagi (A->B lalu C):
+-- B hanya nilai intermediate, tidak pernah gained
+-- focus, maka tanpa Gained/Lost; transisi committed
+-- A->C fire Lost(A) lalu Gained(C) tepat sekali.
+-- Drain loop: callback Lost/Gained yang memilih
+-- objek lain tidak fire bersarang (flag announcing),
+-- loop luar menilai ulang nilai terkini sampai
+-- announced == SelectedObject, jadi urutan selalu
+-- Lost sebelum Gained berikutnya dan tidak ada
+-- Lost tanpa Gained pasangan.
+-- (tanpa local chunk baru: limit register bootstrap)
+pathApi.announceSelection = function(guiService)
+	if guiService._selectionAnnouncing then
+		return
+	end
+	guiService._selectionAnnouncing = true
+	local ok, err = pcall(function()
+		while true do
+			local currentValue = guiService.properties
+				.SelectedObject
+			local current = currentValue ~= nil
+				and proxyToRecord[currentValue] or nil
+			local announced = guiService
+				._selectionAnnounced
+			if announced == current then
+				break
+			end
+			if announced ~= nil then
+				guiService._selectionAnnounced = nil
+				fireSignal(announced, "SelectionLost")
+			else
+				guiService._selectionAnnounced = current
+				fireSignal(current, "SelectionGained")
+			end
+		end
+	end)
+	guiService._selectionAnnouncing = false
+	if not ok then
+		error(err, 0)
+	end
+end
+
 local function clearSignal(signal)
 	local waiters = signal._waiters
 	signal._waiters = {}
@@ -3575,13 +3622,13 @@ local function setPropertyValue(record, key, value)
 	end
 	-- slice67 GuiService.SelectedObject: hanya nil
 	-- atau GuiObject hidup Selectable=true; nilai lain
-	-- ditolak sebelum mutasi/dirty/sinyal. Pasangan
-	-- lama/baru + revisi ditangkap untuk fire
-	-- SelectionLost/Gained sesudah commit+Changed;
-	-- revisi menjaga callback reentrant yang mengganti
-	-- seleksi tidak diikuti fase basi write luar.
+	-- ditolak sebelum mutasi/dirty/sinyal. Perubahan
+	-- nilai ditandai untuk announceSelection sesudah
+	-- commit+Changed (Dot PR140 R1 P2: transisi
+	-- committed koheren walau callback Changed/Lost/
+	-- Gained reentrant mengganti seleksi lagi).
 	local selectionOld, selectionNew = nil, nil
-	local selectionRevision = nil
+	local selectionChanged = false
 	if record.className == "GuiService"
 		and key == "SelectedObject" then
 		local newRecord = value ~= nil
@@ -3602,12 +3649,9 @@ local function setPropertyValue(record, key, value)
 		selectionOld = oldValue ~= nil
 			and proxyToRecord[oldValue] or nil
 		selectionNew = newRecord
-		-- Same-value no-op generik: jangan naikkan
-		-- revisi (bisa menelan fase write luar).
+		-- Same-value no-op generik: tanpa announce.
 		if selectionOld ~= selectionNew then
-			record._selectionRevision =
-				(record._selectionRevision or 0) + 1
-			selectionRevision = record._selectionRevision
+			selectionChanged = true
 		end
 	end
 	-- Selectable=false pada objek terpilih (slice67):
@@ -4100,22 +4144,14 @@ local function setPropertyValue(record, key, value)
 		or record._fontRevisions[key] == fontTailRevision then
 		firePropertyChanged(record, key, value)
 	end
-	-- slice67: SelectionLost lama lalu SelectionGained
-	-- baru (urutan lokal), tepat sekali; callback yang
-	-- mengganti seleksi menaikkan revisi sehingga fase
-	-- write luar yang basi tidak fire. Same-value sudah
-	-- return di jalur generik sebelum commit.
-	if selectionRevision ~= nil
-		and record._selectionRevision == selectionRevision then
-		if selectionOld ~= nil
-			and selectionOld ~= selectionNew then
-			fireSignal(selectionOld, "SelectionLost")
-		end
-		if record._selectionRevision == selectionRevision
-			and selectionNew ~= nil
-			and selectionNew ~= selectionOld then
-			fireSignal(selectionNew, "SelectionGained")
-		end
+	-- slice67/Dot PR140 R1 P2: umumkan transisi
+	-- committed dari announced-state (lihat
+	-- announceSelection); nilai intermediate yang
+	-- diganti callback Changed tidak dapat pasangan
+	-- Gained/Lost. Same-value sudah return di jalur
+	-- generik sebelum commit.
+	if selectionChanged then
+		pathApi.announceSelection(record)
 	end
 	if selectionClear ~= nil then
 		local current = selectionClear.properties
@@ -4123,12 +4159,10 @@ local function setPropertyValue(record, key, value)
 		if current ~= nil
 			and proxyToRecord[current] == record then
 			selectionClear.properties.SelectedObject = nil
-			selectionClear._selectionRevision =
-				(selectionClear._selectionRevision or 0) + 1
 			markDirty(selectionClear, "SelectedObject")
 			firePropertyChanged(selectionClear,
 				"SelectedObject", nil)
-			fireSignal(record, "SelectionLost")
+			pathApi.announceSelection(selectionClear)
 		end
 	end
 	-- Page-controlled ScrollingFrame: geometri halaman
@@ -15736,12 +15770,10 @@ do
 			if current ~= nil
 				and proxyToRecord[current] == record then
 				guiService.properties.SelectedObject = nil
-				guiService._selectionRevision =
-					(guiService._selectionRevision or 0) + 1
 				markDirty(guiService, "SelectedObject")
 				firePropertyChanged(guiService,
 					"SelectedObject", nil)
-				fireSignal(record, "SelectionLost")
+				pathApi.announceSelection(guiService)
 			end
 		end
 	end
