@@ -1732,6 +1732,26 @@ describe('slice17 Luau GUI advanced', () => {
     await fire(button.id, 'cancel', 50, 1100, 30);
     await fire(button.id, 'up', 250, 1100, 31);
     await fire(button.id, 'tapEnd', 250, 1100, 31);
+    // Regresi Dot PR137 P2: rotate dua jari di GUI
+    // tanpa pinch (sampel kecil bergantian, jarak
+    // ~100px tetap, putar ~60 derajat, perpindahan
+    // akhir tiap jari ~50px) — UIS TouchRotate saja,
+    // fase swipe host sesudahnya tidak fire
+    // TouchSwipe GuiObject (marker rotate di owner).
+    await fire(button.id, 'down', 100, 1200, 32);
+    await fire(button.id, 'down', 200, 1200, 33);
+    await fire(button.id, 'move', 102, 1187, 32);
+    await fire(button.id, 'move', 198, 1213, 33);
+    await fire(button.id, 'move', 107, 1175, 32);
+    await fire(button.id, 'move', 193, 1225, 33);
+    await fire(button.id, 'move', 115, 1165, 32);
+    await fire(button.id, 'move', 185, 1235, 33);
+    await fire(button.id, 'move', 125, 1157, 32);
+    await fire(button.id, 'move', 175, 1243, 33);
+    await fire(button.id, 'up', 125, 1157, 32);
+    await fire(button.id, 'up', 175, 1243, 33);
+    await fire(button.id, 'swipe', 125, 1157, 32);
+    await fire(button.id, 'swipe', 175, 1243, 33);
     expect(records).toEqual([
       ['uis', 'pinch', 1.8, 0, 'Begin', true],
       ['Btn', 'pinch', 2, 60, 100, 240, 100, 1.8, 0,
@@ -1805,6 +1825,16 @@ describe('slice17 Luau GUI advanced', () => {
       ['uis', 'pinch', 2, 0, 'Cancel', true],
       ['Btn', 'pinch', 2, 50, 1100, 250, 1100, 2, 0,
         'Cancel', 0],
+      // Rotate GUI tanpa pinch: UIS saja, tanpa
+      // TouchSwipe GuiObject dari fase swipe host.
+      ['uis', 'rotate', 0.264, 'Begin', true],
+      ['uis', 'rotate', 0.396, 'Change', true],
+      ['uis', 'rotate', 0.527, 'Change', true],
+      ['uis', 'rotate', 0.656, 'Change', true],
+      ['uis', 'rotate', 0.785, 'Change', true],
+      ['uis', 'rotate', 0.915, 'Change', true],
+      ['uis', 'rotate', 1.044, 'Change', true],
+      ['uis', 'rotate', 1.044, 'End', true],
     ]);
   });
 

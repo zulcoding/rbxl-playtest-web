@@ -32,7 +32,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   peserta LongPress Begin tidak diklasifikasikan
   pinch (Dot PR133); peserta pinch tidak
   TouchTap/TouchSwipe GuiObject; TouchRotate
-  ortogonal boleh Begin pasangan yang sama
+  ortogonal boleh Begin pasangan yang sama, dan
+  peserta rotate juga tidak TouchSwipe/TouchTap
+  GuiObject (marker owner, Dot PR137 P2)
   (GuiObject TouchRotate tetap belum connectable,
   UIS saja slice62). Move sentuh GUI kini menjalankan
   klasifikasi pinch/rotate pasangan (down tertelan

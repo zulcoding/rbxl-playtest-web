@@ -14776,6 +14776,21 @@ do
 			rotateAngle(a, b), cand.startAngle)
 		if math.abs(rotation) <= 0.1 then return end
 		a.rotateBegan, b.rotateBegan = true, true
+		-- Marker eksklusi rotate di record ownership
+		-- GuiObject kedua peserta (Dot PR137 P2,
+		-- cermin marker pinch slice64): gerak dua
+		-- jari GUI kini mengklasifikasi rotate lewat
+		-- jalur move GUI, jadi fase swipe/tap host
+		-- sesudahnya tidak boleh fire TouchSwipe/
+		-- TouchTap GuiObject untuk jari yang sama
+		-- (UIS Swipe/Tap sudah menolak rotateBegan).
+		-- Jari diam + jari swipe tidak Begin rotate
+		-- (syarat kedua jari bergerak), jadi kontrak
+		-- still+swipe slice60 tetap utuh.
+		local _, ownerA = inputApi.guiLongPressOwner(a)
+		local _, ownerB = inputApi.guiLongPressOwner(b)
+		if ownerA ~= nil then ownerA.rotate = true end
+		if ownerB ~= nil then ownerB.rotate = true end
 		local rotateState = {
 			a = a.key, b = b.key,
 			startAngle = cand.startAngle,
@@ -19312,13 +19327,15 @@ return function(action, ...)
 			-- sekali per pointer. Urutan lokal: sesudah
 			-- InputEnded dan sesudah MouseButton1Click/
 			-- Activated. Posisi = {Vector2 posisi up}.
-			-- Peserta TouchPinch slice64 tidak TouchTap.
+			-- Peserta TouchPinch slice64 / TouchRotate
+			-- (Dot PR137 P2) tidak TouchTap.
 			local tapOwner =
 				inputState.guiTouchTapOwners[ownerKey]
 			inputState.guiTouchTapOwners[ownerKey] = nil
 			if tapOwner ~= nil and tapOwner.ended
 				and not tapOwner.longPress
 				and not tapOwner.pinch
+				and not tapOwner.rotate
 				and tapOwner.maxDist <= 10 then
 				getSignal(record, "TouchTap"):Fire({
 					makeTyped("Vector2", {
@@ -19337,13 +19354,15 @@ return function(action, ...)
 			-- dominan, tepat sekali per pointer.
 			-- Argumen sama UIS: (SwipeDirection,
 			-- numberOfTouches=1 gesture elemen ini).
-			-- Peserta TouchPinch slice64 tidak TouchSwipe.
+			-- Peserta TouchPinch slice64 / TouchRotate
+			-- (Dot PR137 P2) tidak TouchSwipe.
 			local tapOwner =
 				inputState.guiTouchTapOwners[ownerKey]
 			inputState.guiTouchTapOwners[ownerKey] = nil
 			if tapOwner ~= nil and tapOwner.ended
 				and not tapOwner.longPress
-				and not tapOwner.pinch then
+				and not tapOwner.pinch
+				and not tapOwner.rotate then
 				local dx = inputState.mouse.x - tapOwner.x
 				local dy = inputState.mouse.y - tapOwner.y
 				if math.sqrt(dx * dx + dy * dy) >= 48 then
