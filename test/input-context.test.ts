@@ -2424,6 +2424,20 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       record("at-cap", SG:GetCore("SendNotification"))
     `, 'input');
     expect(evictions()).toEqual([]);
+    // Pin privat (Dot PR148 R2 P3): count/order/field
+    // terproyeksi apa adanya, tanpa Callback/Asing.
+    const atCap = await ctx.client.coreNotifications();
+    expect(atCap).toHaveLength(32);
+    expect(atCap.map((e) => e.Title)).toEqual(
+      Array.from({ length: 32 }, (_, i) => `N${i + 1}`));
+    expect(atCap[0]).toEqual({
+      Title: 'N1', Text: 'x'.repeat(256),
+      Duration: 5, hasCallback: true,
+    });
+    expect(atCap[31]).toEqual({
+      Title: 'N32', Text: 'x'.repeat(256),
+      Duration: 5, hasCallback: true,
+    });
     await ctx.client.run(`
       local SG = game:GetService("StarterGui")
       SG:SetCore("SendNotification",
@@ -2444,6 +2458,131 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     expect(entries[0]!.detail).toContain('cap 32');
     expect(entries[0]!.detail).toContain('retained 32');
     expect(entries[0]!.detail).toContain('evicted tertua N1');
+    // Eviksi berlanjut tiap overflow (bukan hanya
+    // pertama): 133 kiriman -> tertahan N102..N133.
+    const retained = await ctx.client.coreNotifications();
+    expect(retained).toHaveLength(32);
+    expect(retained.map((e) => e.Title)).toEqual(
+      Array.from({ length: 32 }, (_, i) => `N${102 + i}`));
+    expect(retained[0]).toEqual({
+      Title: 'N102', Text: 'Isi', hasCallback: false,
+    });
+    expect(retained[31]).toEqual({
+      Title: 'N133', Text: 'Isi', hasCallback: false,
+    });
+  });
+
+  it('StarterGui ResetPlayerGuiOnSpawn + ScreenOrientation (slice76)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local SG = game:GetService("StarterGui")
+      local PG = game:GetService("Players").LocalPlayer.PlayerGui
+      record("default", SG.ResetPlayerGuiOnSpawn,
+        tostring(SG.ScreenOrientation),
+        tostring(PG.ScreenOrientation))
+      SG.Changed:Connect(function(prop)
+        record("changed", prop) end)
+      SG.ResetPlayerGuiOnSpawn = false
+      SG.ScreenOrientation = Enum.ScreenOrientation.Portrait
+      PG.ScreenOrientation = Enum.ScreenOrientation.Sensor
+      record("set", SG.ResetPlayerGuiOnSpawn,
+        tostring(SG.ScreenOrientation),
+        tostring(PG.ScreenOrientation),
+        Enum.ScreenOrientation.LandscapeLeft.Value,
+        Enum.ScreenOrientation.LandscapeSensor.Value,
+        Enum.ScreenOrientation.Sensor.Value)
+      local okEnum = pcall(function()
+        SG.ScreenOrientation = Enum.CoreGuiType.All end)
+      local okType = pcall(function()
+        PG.ScreenOrientation = "Portrait" end)
+      local okBool = pcall(function()
+        SG.ResetPlayerGuiOnSpawn = "false" end)
+      record("invalid", okEnum, okType, okBool,
+        SG.ResetPlayerGuiOnSpawn,
+        tostring(SG.ScreenOrientation),
+        tostring(PG.ScreenOrientation))
+    `, 'input');
+    expect(records).toEqual([
+      ['default', true,
+        'Enum.ScreenOrientation.LandscapeSensor',
+        'Enum.ScreenOrientation.LandscapeSensor'],
+      ['changed', 'ResetPlayerGuiOnSpawn'],
+      ['changed', 'ScreenOrientation'],
+      ['set', false,
+        'Enum.ScreenOrientation.Portrait',
+        'Enum.ScreenOrientation.Sensor', 0, 2, 4],
+      ['invalid', false, false, false, false,
+        'Enum.ScreenOrientation.Portrait',
+        'Enum.ScreenOrientation.Sensor'],
+    ]);
+    // Authored bundle: PlayerGui awal menyalin
+    // StarterGui.ScreenOrientation.
+    const authored: unknown[][] = [];
+    const ctx2 = await contexts(authored, [
+      root[0]!, root[1]!,
+      {
+        ...root[2]!,
+        properties: {
+          ResetPlayerGuiOnSpawn: false,
+          ScreenOrientation: {
+            $type: 'Enum',
+            value: { enum: 'ScreenOrientation', name: 'Portrait' },
+          },
+        },
+      },
+    ]);
+    await ctx2.client.run(`
+      local SG = game:GetService("StarterGui")
+      local PG = game:GetService("Players").LocalPlayer.PlayerGui
+      record("authored", SG.ResetPlayerGuiOnSpawn,
+        tostring(SG.ScreenOrientation),
+        tostring(PG.ScreenOrientation))
+    `, 'input');
+    expect(authored).toEqual([
+      ['authored', false,
+        'Enum.ScreenOrientation.Portrait',
+        'Enum.ScreenOrientation.Portrait'],
+    ]);
+    // Authored invalid (Dot PR149 R1 P2): hidrasi
+    // memvalidasi — Reset non-boolean dan
+    // ScreenOrientation enum salah jenis/nama tak
+    // dikenal jatuh ke default, bukan lolos apa
+    // adanya lalu tersalin ke PlayerGui.
+    for (const bad of [
+      {
+        ResetPlayerGuiOnSpawn: 'false',
+        ScreenOrientation: {
+          $type: 'Enum',
+          value: { enum: 'CoreGuiType', name: 'All' },
+        },
+      },
+      {
+        ResetPlayerGuiOnSpawn: 0,
+        ScreenOrientation: {
+          $type: 'Enum',
+          value: { enum: 'ScreenOrientation', name: 'Bogus' },
+        },
+      },
+    ]) {
+      const invalid: unknown[][] = [];
+      const ctx3 = await contexts(invalid, [
+        root[0]!, root[1]!,
+        { ...root[2]!, properties: bad },
+      ]);
+      await ctx3.client.run(`
+        local SG = game:GetService("StarterGui")
+        local PG = game:GetService("Players").LocalPlayer.PlayerGui
+        record("invalid-authored", SG.ResetPlayerGuiOnSpawn,
+          tostring(SG.ScreenOrientation),
+          tostring(PG.ScreenOrientation))
+      `, 'input');
+      expect(invalid).toEqual([
+        ['invalid-authored', true,
+          'Enum.ScreenOrientation.LandscapeSensor',
+          'Enum.ScreenOrientation.LandscapeSensor'],
+      ]);
+    }
   });
 
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {

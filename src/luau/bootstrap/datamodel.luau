@@ -426,6 +426,10 @@ local ENUM_SUBSET = {
 		ForceHide = 2 },
 	CoreGuiType = { PlayerList = 0, Health = 1, Backpack = 2,
 		Chat = 3, All = 4, EmotesMenu = 5 },
+	-- slice76: nilai resmi Enum.ScreenOrientation.
+	ScreenOrientation = { LandscapeLeft = 0,
+		LandscapeRight = 1, LandscapeSensor = 2,
+		Portrait = 3, Sensor = 4 },
 	RaycastFilterType = { Include = 0, Exclude = 1 },
 	AssetFetchStatus = { Success = 0, Failure = 1, Loading = 2,
 		TimedOut = 3, None = 4 },
@@ -2403,6 +2407,25 @@ local PROPERTY_SCHEMA = {
 		ModalEnabled = P("boolean", false),
 	},
 	ContextActionService = {},
+	-- slice76: properti StarterGui nyata.
+	-- ResetPlayerGuiOnSpawn=false menahan re-clone
+	-- PlayerGui saat respawn (mengalahkan
+	-- ScreenGui.ResetOnSpawn); ScreenOrientation
+	-- state lokal (host tidak memutar layar),
+	-- default LandscapeSensor.
+	StarterGui = {
+		ResetPlayerGuiOnSpawn = P("boolean", true),
+		ScreenOrientation = P("Enum", TV("Enum",
+			{ enum = "ScreenOrientation",
+				name = "LandscapeSensor" })),
+	},
+	-- slice76: orientasi runtime PlayerGui, awal
+	-- disalin dari StarterGui saat bootstrap.
+	PlayerGui = {
+		ScreenOrientation = P("Enum", TV("Enum",
+			{ enum = "ScreenOrientation",
+				name = "LandscapeSensor" })),
+	},
 	-- slice67: objek GUI terpilih (gamepad/selection);
 	-- tulis divalidasi + SelectionGained/Lost di
 	-- setPropertyValue, Destroy/Selectable=false
@@ -3779,6 +3802,18 @@ local function setPropertyValue(record, key, value)
 	-- menerima EnumItem apa pun; enum salah jenis harus
 	-- ditolak SEBELUM mutasi/dirty/replikasi/sinyal supaya
 	-- pasangan IgnoreGuiInset/ScreenInsets tidak berubah.
+	-- slice76 ScreenOrientation: hanya
+	-- Enum.ScreenOrientation, tolak sebelum mutasi.
+	if (record.className == "StarterGui"
+			or record.className == "PlayerGui")
+		and key == "ScreenOrientation" then
+		local data = type(value) == "table" and typedData[value] or nil
+		if data == nil or data.kind ~= "EnumItem"
+			or data.enumName ~= "ScreenOrientation" then
+			error(`{record.className}.ScreenOrientation `
+				.. "harus Enum.ScreenOrientation", 3)
+		end
+	end
 	if record.className == "ScreenGui" and key == "ScreenInsets" then
 		local data = type(value) == "table" and typedData[value] or nil
 		if data == nil or data.kind ~= "EnumItem"
@@ -14230,6 +14265,37 @@ for _, instance in BUNDLE.instances do
 	end
 end
 
+-- StarterGui/PlayerGui slice76 (Dot PR149 R1 P2):
+-- hidrasi memvalidasi seperti tulis script —
+-- ResetPlayerGuiOnSpawn non-boolean dan
+-- ScreenOrientation enum salah jenis/nama tak
+-- dikenal dibuang ke default skema (true /
+-- LandscapeSensor), bukan lolos apa adanya lalu
+-- tersalin ke PlayerGui. Tanpa sinyal (hidrasi).
+for _, instance in BUNDLE.instances do
+	local record = bundleRecords[instance.id]
+	if record.className == "StarterGui" then
+		local reset = record.properties.ResetPlayerGuiOnSpawn
+		if reset ~= nil and type(reset) ~= "boolean" then
+			record.properties.ResetPlayerGuiOnSpawn = nil
+		end
+	end
+	if record.className == "StarterGui"
+			or record.className == "PlayerGui" then
+		local orientation = record.properties.ScreenOrientation
+		if orientation ~= nil then
+			local data = type(orientation) == "table"
+				and typedData[orientation] or nil
+			if data == nil or data.kind ~= "EnumItem"
+					or data.enumName ~= "ScreenOrientation"
+					or ENUM_SUBSET.ScreenOrientation[data.name]
+						== nil then
+				record.properties.ScreenOrientation = nil
+			end
+		end
+	end
+end
+
 -- Service dasar selalu ada (dibuat bila bundle tidak membawanya).
 -- Id sintetis bebas tabrakan (Dot PR73 loop3 P2): kandidat
 -- `service:{serviceName}`, lalu `service:{serviceName}#synthetic-1`,
@@ -14429,6 +14495,13 @@ do
 end
 
 local playerGuiRecord = newRecord("player:local/playergui", "PlayerGui", "PlayerGui")
+-- slice76: PlayerGui.ScreenOrientation awal dari
+-- StarterGui authored (bundle), tanpa sinyal.
+if serviceRecords.StarterGui.properties.ScreenOrientation
+		~= nil then
+	playerGuiRecord.properties.ScreenOrientation =
+		serviceRecords.StarterGui.properties.ScreenOrientation
+end
 playerGuiRecord.parent = playerRecord
 table.insert(playerRecord.children, playerGuiRecord)
 
@@ -14457,6 +14530,12 @@ end
 
 resetGuiOnSpawn = function()
 	if CONTEXT_NAME ~= "client" then
+		return
+	end
+	-- slice76: ResetPlayerGuiOnSpawn=false menahan
+	-- seluruh re-clone PlayerGui saat respawn.
+	if getPropertyValue(serviceRecords.StarterGui,
+			"ResetPlayerGuiOnSpawn") == false then
 		return
 	end
 	for _, entry in starterGuiClones do
@@ -20357,6 +20436,29 @@ return function(action, ...)
 			guiAbsolute.flexStats.remeasure = 0
 		end
 		return string.format("%d,%d", measure, remeasure)
+	elseif action == "coreNotificationsSnapshot" then
+		-- Harness-only (Dot PR148 R2 P3): salinan
+		-- entri diagnostik SendNotification apa
+		-- adanya (count/order/field terproyeksi);
+		-- nilai non-primitif ditandai "<tipe>"
+		-- supaya field Callback/asing yang bocor
+		-- terlihat tes. Tidak terlihat script,
+		-- bukan API publik Luau.
+		local items = {}
+		for _, entry in pathApi.coreNotifications do
+			local copy = {}
+			for key, value in entry do
+				local t = type(value)
+				if t == "string" or t == "number"
+					or t == "boolean" then
+					copy[key] = value
+				else
+					copy[key] = `<{t}>`
+				end
+			end
+			table.insert(items, copy)
+		end
+		return jsonEncodePlain(jsonArray(items))
 	elseif action == "getPropertyText" then
 		local instanceId, property = ...
 		local record = recordsById[instanceId]
