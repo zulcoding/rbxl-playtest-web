@@ -25,6 +25,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice73 GuiService.SelectionImageObject (nil/GuiObject
+  hidup, Destroy clear, tanpa render host) + pin P3
+  PR145 registry Destroy/rename/replacement.
+
 - Slice72 GuiService:AddSelectionParent/
   RemoveSelectionParent: registry nama->Instance
   membatasi kandidat navigasi seleksi (auto-select
