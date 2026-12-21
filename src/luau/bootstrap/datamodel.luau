@@ -2417,6 +2417,9 @@ local PROPERTY_SCHEMA = {
 		-- navigasi DPad/panah dimulai tanpa
 		-- SelectedObject; false = tetap nil.
 		AutoSelectGuiEnabled = P("boolean", true),
+		-- slice73: gambar seleksi kustom; nil/GuiObject
+		-- hidup, Destroy membersihkan (tanpa render host).
+		SelectionImageObject = P("Ref", nil),
 	},
 }
 
@@ -3740,6 +3743,16 @@ local function setPropertyValue(record, key, value)
 			or not isAClass(target.className,
 				"GuiObject")) then
 			error(`{record.className}.{key} harus nil `
+				.. "atau GuiObject hidup", 3)
+		end
+	end
+	-- slice73 SelectionImageObject: nil/GuiObject hidup.
+	if record.className == "GuiService"
+		and key == "SelectionImageObject" then
+		local img = value ~= nil and proxyToRecord[value] or nil
+		if value ~= nil and (img == nil or img.destroyed
+			or not isAClass(img.className, "GuiObject")) then
+			error("GuiService.SelectionImageObject harus nil "
 				.. "atau GuiObject hidup", 3)
 		end
 	end
@@ -16169,6 +16182,14 @@ do
 				firePropertyChanged(guiService,
 					"SelectedObject", nil)
 				pathApi.announceSelection(guiService)
+			end
+			local img = guiService.properties
+				.SelectionImageObject
+			if img ~= nil and proxyToRecord[img] == record then
+				guiService.properties.SelectionImageObject = nil
+				markDirty(guiService, "SelectionImageObject")
+				firePropertyChanged(guiService,
+					"SelectionImageObject", nil)
 			end
 		end
 	end

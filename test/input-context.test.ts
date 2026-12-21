@@ -2111,6 +2111,99 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('SelectionImageObject + registry Destroy/rename (slice73/P3 PR145)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local playerGui = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = playerGui
+      local function place(name, x, y, parent)
+        local o = Instance.new("TextButton")
+        o.Name = name
+        o.Position = UDim2.new(0, x, 0, y)
+        o.Size = UDim2.new(0, 50, 0, 50)
+        o.Parent = parent or gui
+        return o
+      end
+      local panel = Instance.new("Frame")
+      panel.Name = "Panel"
+      panel.Position = UDim2.new(0, 0, 0, 300)
+      panel.Size = UDim2.new(0, 200, 0, 200)
+      panel.Parent = gui
+      local outside = place("Outside", 0, 0)
+      local inside = place("Inside", 0, 0, panel)
+      GS:AddSelectionParent("panel", panel)
+      panel.Name = "Renamed"
+      record("image-default", GS.SelectionImageObject)
+      local img = Instance.new("ImageLabel")
+      img.Parent = gui
+      GS.SelectionImageObject = img
+      record("image-set", GS.SelectionImageObject == img)
+      local okPart = pcall(function()
+        GS.SelectionImageObject = Instance.new("Part")
+      end)
+      record("image-invalid", okPart,
+        GS.SelectionImageObject == img)
+      img:Destroy()
+      record("image-destroyed", GS.SelectionImageObject)
+      _G._outside = outside
+      _G._panel = panel
+    `, 'input');
+    const press = async (key: string) => {
+      await ctx.client.fireUserInput({
+        phase: 'InputBegan', key, type: 'Keyboard',
+      });
+      await ctx.client.fireUserInput({
+        phase: 'InputEnded', key, type: 'Keyboard',
+      });
+    };
+    await press('Down'); // rename: registry tetap Inside
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-renamed", GS.SelectedObject.Name)
+      local pg = game:GetService("Players").LocalPlayer.PlayerGui
+      pg:FindFirstChildOfClass("ScreenGui")
+        :FindFirstChild("Renamed"):Destroy()
+      GS.SelectedObject = nil
+    `, 'input');
+    await press('Down'); // parent Destroy: tanpa batas
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-destroyed-parent", GS.SelectedObject.Name)
+      local gui = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+        :FindFirstChildOfClass("ScreenGui")
+      local panel2 = Instance.new("Frame")
+      panel2.Name = "Panel2"
+      panel2.Position = UDim2.new(0, 0, 0, 300)
+      panel2.Size = UDim2.new(0, 200, 0, 200)
+      panel2.Parent = gui
+      local inside2 = Instance.new("TextButton")
+      inside2.Name = "Inside2"
+      inside2.Size = UDim2.new(0, 50, 0, 50)
+      inside2.Parent = panel2
+      GS:AddSelectionParent("panel", panel2)
+      GS.SelectedObject = nil
+    `, 'input');
+    await press('Down'); // replacement nama sama
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-replacement", GS.SelectedObject.Name)
+    `, 'input');
+    expect(records).toEqual([
+      ['image-default', null],
+      ['image-set', true],
+      ['image-invalid', false, true],
+      ['image-destroyed', null],
+      ['sel-renamed', 'Inside'],
+      ['sel-destroyed-parent', 'Outside'],
+      ['sel-replacement', 'Inside2'],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock
