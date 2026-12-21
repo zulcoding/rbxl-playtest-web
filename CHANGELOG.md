@@ -25,6 +25,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice77 StarterGui.ShowDevelopmentGui (default
+  true) + PlayerGui.TopbarTransparency (default
+  0, number finite 0..1 ditolak sebelum mutasi
+  bila di luar rentang/non-finite, pilihan lokal);
+  state lokal, dev GUI/topbar Roblox tidak
+  dirender host; hidrasi authored memvalidasi
+  keduanya (non-boolean / di luar rentang jatuh
+  ke default).
 - Slice76 StarterGui.ResetPlayerGuiOnSpawn (default
   true; false menahan re-clone PlayerGui saat
   respawn, mengalahkan ScreenGui.ResetOnSpawn) +

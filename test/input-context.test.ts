@@ -2585,6 +2585,67 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     }
   });
 
+  it('StarterGui ShowDevelopmentGui + PlayerGui TopbarTransparency (slice77)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local SG = game:GetService("StarterGui")
+      local PG = game:GetService("Players").LocalPlayer.PlayerGui
+      record("default", SG.ShowDevelopmentGui,
+        PG.TopbarTransparency)
+      SG.Changed:Connect(function(prop)
+        record("changed", prop) end)
+      PG.Changed:Connect(function(prop)
+        record("pg-changed", prop) end)
+      SG.ShowDevelopmentGui = false
+      PG.TopbarTransparency = 0.5
+      PG.TopbarTransparency = 1
+      PG.TopbarTransparency = 0
+      local okBool = pcall(function()
+        SG.ShowDevelopmentGui = "false" end)
+      local okOver = pcall(function()
+        PG.TopbarTransparency = 1.5 end)
+      local okUnder = pcall(function()
+        PG.TopbarTransparency = -0.1 end)
+      local okNan = pcall(function()
+        PG.TopbarTransparency = 0/0 end)
+      local okInf = pcall(function()
+        PG.TopbarTransparency = math.huge end)
+      local okStr = pcall(function()
+        PG.TopbarTransparency = "0.5" end)
+      record("invalid", okBool, okOver, okUnder,
+        okNan, okInf, okStr, SG.ShowDevelopmentGui,
+        PG.TopbarTransparency)
+    `, 'input');
+    expect(records).toEqual([
+      ['default', true, 0],
+      ['changed', 'ShowDevelopmentGui'],
+      ['pg-changed', 'TopbarTransparency'],
+      ['pg-changed', 'TopbarTransparency'],
+      ['pg-changed', 'TopbarTransparency'],
+      ['invalid', false, false, false, false, false,
+        false, false, 0],
+    ]);
+    // Authored valid dipertahankan; authored invalid
+    // jatuh ke default (pola slice76).
+    for (const [props, expected] of [
+      [{ ShowDevelopmentGui: false }, false],
+      [{ ShowDevelopmentGui: 'false' }, true],
+      [{ ShowDevelopmentGui: 0 }, true],
+    ] as const) {
+      const authored: unknown[][] = [];
+      const ctx2 = await contexts(authored, [
+        root[0]!, root[1]!,
+        { ...root[2]!, properties: props },
+      ]);
+      await ctx2.client.run(`
+        local SG = game:GetService("StarterGui")
+        record("authored", SG.ShowDevelopmentGui)
+      `, 'input');
+      expect(authored).toEqual([['authored', expected]]);
+    }
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock

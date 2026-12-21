@@ -2418,6 +2418,9 @@ local PROPERTY_SCHEMA = {
 		ScreenOrientation = P("Enum", TV("Enum",
 			{ enum = "ScreenOrientation",
 				name = "LandscapeSensor" })),
+		-- slice77: GUI pengembangan Studio; state
+		-- lokal (host tidak merender dev GUI).
+		ShowDevelopmentGui = P("boolean", true),
 	},
 	-- slice76: orientasi runtime PlayerGui, awal
 	-- disalin dari StarterGui saat bootstrap.
@@ -2425,6 +2428,9 @@ local PROPERTY_SCHEMA = {
 		ScreenOrientation = P("Enum", TV("Enum",
 			{ enum = "ScreenOrientation",
 				name = "LandscapeSensor" })),
+		-- slice77: transparansi topbar 0..1; state
+		-- lokal (topbar Roblox tidak dirender host).
+		TopbarTransparency = P("number", 0),
 	},
 	-- slice67: objek GUI terpilih (gamepad/selection);
 	-- tulis divalidasi + SelectionGained/Lost di
@@ -3812,6 +3818,19 @@ local function setPropertyValue(record, key, value)
 			or data.enumName ~= "ScreenOrientation" then
 			error(`{record.className}.ScreenOrientation `
 				.. "harus Enum.ScreenOrientation", 3)
+		end
+	end
+	-- slice77 TopbarTransparency: hanya number
+	-- finite 0..1, tolak sebelum mutasi (pilihan
+	-- lokal; nilai lama utuh, tanpa sinyal).
+	if record.className == "PlayerGui"
+			and key == "TopbarTransparency" then
+		if type(value) ~= "number" or value ~= value
+				or value == math.huge
+				or value == -math.huge
+				or value < 0 or value > 1 then
+			error("PlayerGui.TopbarTransparency harus "
+				.. "number finite 0..1", 3)
 		end
 	end
 	if record.className == "ScreenGui" and key == "ScreenInsets" then
@@ -14278,6 +14297,23 @@ for _, instance in BUNDLE.instances do
 		local reset = record.properties.ResetPlayerGuiOnSpawn
 		if reset ~= nil and type(reset) ~= "boolean" then
 			record.properties.ResetPlayerGuiOnSpawn = nil
+		end
+		-- slice77: ShowDevelopmentGui non-boolean
+		-- authored jatuh ke default true.
+		local dev = record.properties.ShowDevelopmentGui
+		if dev ~= nil and type(dev) ~= "boolean" then
+			record.properties.ShowDevelopmentGui = nil
+		end
+	end
+	-- slice77: TopbarTransparency authored tidak
+	-- finite/di luar 0..1 jatuh ke default 0.
+	if record.className == "PlayerGui" then
+		local top = record.properties.TopbarTransparency
+		if top ~= nil and (type(top) ~= "number"
+				or top ~= top or top == math.huge
+				or top == -math.huge
+				or top < 0 or top > 1) then
+			record.properties.TopbarTransparency = nil
 		end
 	end
 	if record.className == "StarterGui"
