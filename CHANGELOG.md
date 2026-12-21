@@ -25,6 +25,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice69 GuiService.GuiNavigationEnabled (default
+  true): gate navigasi DPad/panah slice68 — false =
+  arah tidak memindahkan SelectedObject (assign
+  eksplisit tetap jalan). Pin P3 Dot PR141: arah
+  processed (CAS Sink) dengan tetangga valid tidak
+  memindahkan seleksi.
 - Slice68 GuiObject NextSelectionUp/Down/Left/
   Right: properti Ref (default nil) target navigasi
   seleksi; tulis hanya nil/GuiObject hidup (lainnya
