@@ -439,12 +439,18 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       UIS.TouchTap:Connect(function()
         record("tap")
       end)
-      -- TouchLongPress UIS saja, bukan GuiObject.
+      -- TouchLongPress UIS + GuiObject (slice63);
+      -- Part tidak connectable.
       local frameOk = pcall(function()
         Instance.new("Frame").TouchLongPress:Connect(
           function() end)
       end)
       record("frameLong", frameOk)
+      local partOk = pcall(function()
+        Instance.new("Part").TouchLongPress:Connect(
+          function() end)
+      end)
+      record("partLong", partOk)
     `, 'input');
     const touch = (
       phase: 'InputBegan' | 'InputChanged' | 'InputEnded'
@@ -511,7 +517,8 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     await touch('InputEnded', 100, 100, 6);
     await touch('InputCancelled', 200, 100, 7);
     expect(records).toEqual([
-      ['frameLong', false],
+      ['frameLong', true],
+      ['partLong', false],
       ['long', 1, 10, 20, 'Begin', false],
       ['long', 1, 11, 21, 'End', false],
       ['long', 1, 50, 50, 'Begin', false],

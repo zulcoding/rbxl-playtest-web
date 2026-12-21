@@ -18,6 +18,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice63 GuiObject TouchLongPress: sentuhan GUI gate
+  Active saat down yang ditahan >=0,5 dtk virtual
+  tanpa bergerak >12px per sumbu memancarkan
+  `TouchLongPress({Vector2}, Begin/End/Cancel)` di
+  GuiObject pemilik ownership (argumen resmi tanpa
+  gameProcessed), tepat sekali per fase, urutan lokal
+  UIS dulu lalu GuiObject; Frame Active=false diam,
+  Destroy sebelum/sesudah Begin mem-purge fase
+  GuiObject (terminal UIS tetap). Move sentuh GUI
+  kini memperbarui posisi/moved held (down tertelan
+  DomHud tidak dispatch UIS InputChanged): seret
+  >12px sebelum ambang membatalkan Begin, sesudah
+  Begin = Cancel UIS + GuiObject tepat sekali,
+  termasuk GUI disembunyikan di tengah tahan (move
+  pemilik mengikuti ownership down). Tombol sentuh
+  ContextActionService ikut berpasangan: Begin
+  processed=true dan End/Cancel (lepas/unbind)
+  tepat sekali di UIS + GuiObject tombolnya.
+  TouchPinch/TouchRotate GuiObject belum connectable
+  (UIS saja, slice61/62).
 - Slice62 UserInputService TouchRotate: dua sentuhan
   yang sama-sama bergerak >12px dari titik down dan
   sudut garis antar keduanya berubah >0,1 rad dari
