@@ -7456,6 +7456,163 @@ guiAbsolute.position = function(record)
 	end
 	return px + parentScale * left, py + parentScale * top
 end
+-- slice70: navigasi geometris otomatis bila
+-- NextSelection<arah> nil (eksplisit tetap menang,
+-- termasuk eksplisit invalid: tanpa fallback).
+-- Kandidat: GuiObject hidup Selectable=true,
+-- terlihat (rantai Visible + LayerCollector
+-- Enabled), di ScreenGui di PlayerGui (pola
+-- modalEnabledNow slice66), bukan objek terpilih.
+-- Pusat dari AbsolutePosition+AbsoluteSize/2;
+-- bounds kandidat harus beririsan area >0 dengan
+-- viewport HUD root (GUI_VIEWPORT, cermin root
+-- DomHud inset 0 overflow hidden — Dot PR143 R2
+-- P2: slide-out fully off-viewport tanpa clip
+-- ancestor tidak terlihat) dan semua region clip
+-- ancestor (ClipsDescendants,
+-- ScrollingFrame/CanvasGroup default true,
+-- ViewportFrame, container UIPageLayout — cermin
+-- overflow DomHud): kandidat fully clipped /
+-- scrolled-out tidak terlihat walau Visible +
+-- Enabled (Dot PR143 R1 P2). Sebagian terlihat
+-- (termasuk sebagian di tepi viewport) tetap
+-- eligible.
+-- sumbu utama harus >0 searah; skor lokal
+-- utama + 2*|tegak lurus|, tie-break utama,
+-- tegak lurus, lalu id (deterministik).
+-- (pathApi: tanpa local chunk baru, limit register)
+pathApi.geometricSelection = function(current, direction)
+	local cx, cy = guiAbsolute.position(current)
+	local cw, ch = guiAbsolute.size(current)
+	cx += cw / 2
+	cy += ch / 2
+	local best = nil
+	local bestScore, bestPrimary, bestPerp = nil, nil, nil
+	for _, candidate in recordsById do
+		if candidate ~= current
+			and not candidate.destroyed
+			and isAClass(candidate.className, "GuiObject")
+			and getPropertyValue(candidate,
+				"Selectable") == true then
+			local node = candidate
+			local inScreenGui = false
+			local visible = true
+			while node ~= nil do
+				if node.destroyed then
+					visible = false
+					break
+				end
+				if isAClass(node.className, "GuiObject")
+					and node.properties.Visible == false then
+					visible = false
+					break
+				end
+				if isAClass(node.className,
+						"LayerCollector")
+					and node.properties.Enabled == false then
+					visible = false
+					break
+				end
+				if node.className == "ScreenGui" then
+					inScreenGui = true
+				end
+				if node.className == "PlayerGui" then
+					break
+				end
+				node = node.parent
+			end
+			if visible and inScreenGui
+				and node ~= nil
+				and node.className == "PlayerGui" then
+				local px, py =
+					guiAbsolute.position(candidate)
+				local pw, ph = guiAbsolute.size(candidate)
+				-- Irisan bounds dengan viewport HUD
+				-- root lalu clip ancestor: kosong
+				-- (fully off-viewport/clipped) =
+				-- tidak terlihat, lewati kandidat.
+				local ix1 = math.max(px, 0)
+				local iy1 = math.max(py, 0)
+				local ix2 = math.min(px + pw,
+					GUI_VIEWPORT.x)
+				local iy2 = math.min(py + ph,
+					GUI_VIEWPORT.y)
+				local ancestor = candidate.parent
+				while ancestor ~= nil
+					and ix2 > ix1 and iy2 > iy1 do
+					local clips =
+						ancestor.className
+							== "ScrollingFrame"
+						or ancestor.className
+							== "ViewportFrame"
+						or (isAClass(
+								ancestor.className,
+								"GuiObject")
+							and getPropertyValue(
+								ancestor,
+								"ClipsDescendants")
+								== true)
+					if not clips
+						and isAClass(ancestor.className,
+							"GuiObject") then
+						for _, child in
+							ancestor.children do
+							if child.className
+								== "UIPageLayout"
+								and not child.destroyed
+							then
+								clips = true
+								break
+							end
+						end
+					end
+					if clips then
+						local ax, ay =
+							guiAbsolute.position(
+								ancestor)
+						local aw, ah =
+							guiAbsolute.size(ancestor)
+						ix1 = math.max(ix1, ax)
+						iy1 = math.max(iy1, ay)
+						ix2 = math.min(ix2, ax + aw)
+						iy2 = math.min(iy2, ay + ah)
+					end
+					ancestor = ancestor.parent
+				end
+				local dx = px + pw / 2 - cx
+				local dy = py + ph / 2 - cy
+				local primary, perp
+				if direction == "NextSelectionDown" then
+					primary, perp = dy, math.abs(dx)
+				elseif direction == "NextSelectionUp" then
+					primary, perp = -dy, math.abs(dx)
+				elseif direction == "NextSelectionRight" then
+					primary, perp = dx, math.abs(dy)
+				else
+					primary, perp = -dx, math.abs(dy)
+				end
+				if primary > 0 and ix2 > ix1
+					and iy2 > iy1 then
+					local score = primary + 2 * perp
+					if best == nil or score < bestScore
+						or (score == bestScore
+							and (primary < bestPrimary
+								or (primary == bestPrimary
+									and (perp < bestPerp
+										or (perp == bestPerp
+											and candidate.id
+												< best.id))))) then
+						best = candidate
+						bestScore = score
+						bestPrimary = primary
+						bestPerp = perp
+					end
+				end
+			end
+		end
+	end
+	return best
+end
 -- Properti terhitung GUI advanced (ADR-0054), read-only.
 guiAbsolute.computed = function(record, key)
 	if key == "AbsoluteContentSize"
@@ -15594,6 +15751,14 @@ do
 					local target = targetValue ~= nil
 						and proxyToRecord[targetValue]
 						or nil
+					-- slice70: NextSelection nil saja yang
+					-- fallback geometris; eksplisit invalid
+					-- (non-selectable/Destroy/self) tetap
+					-- seleksi tetap seperti slice68.
+					if targetValue == nil then
+						target = pathApi.geometricSelection(
+							current, direction)
+					end
 					if target ~= nil
 						and target ~= current
 						and not target.destroyed

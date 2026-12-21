@@ -1734,6 +1734,216 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('navigasi geometris NextSelection nil (slice70)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local playerGui = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = playerGui
+      local gui2 = Instance.new("ScreenGui")
+      gui2.Enabled = false
+      gui2.Parent = playerGui
+      local function place(name, x, y, parent, className)
+        local obj = Instance.new(className or "TextButton")
+        obj.Name = name
+        obj.Position = UDim2.new(0, x, 0, y)
+        obj.Size = UDim2.new(0, 50, 0, 50)
+        obj.Parent = parent or gui
+        obj.SelectionGained:Connect(function()
+          record("gained", name)
+        end)
+        obj.SelectionLost:Connect(function()
+          record("lost", name)
+        end)
+        return obj
+      end
+      local a = place("A", 0, 0)
+      local inv = place("I", 0, 60)
+      inv.Visible = false
+      place("B", 0, 120)
+      place("C", 120, 120)
+      place("D", 120, 0)
+      -- Kandidat terdekat Right dari B, tapi ScreenGui
+      -- Enabled=false: harus dilewati.
+      place("E", 60, 120, gui2)
+      place("F", 240, 0, gui, "Frame")
+      GS.SelectedObject = a
+    `, 'input');
+    const press = async (key: string, type = 'Keyboard') => {
+      await ctx.client.fireUserInput({
+        phase: 'InputBegan', key, type,
+      });
+      await ctx.client.fireUserInput({
+        phase: 'InputEnded', key, type,
+      });
+    };
+    await press('Down'); // A -> B (I invisible dilewati)
+    await press('DPadRight', 'Gamepad1'); // B -> C (E disabled)
+    await press('Up'); // C -> D (lurus, bukan diagonal A)
+    await press('Left'); // D -> A
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local gui = GS.SelectedObject.Parent
+      record("sel", GS.SelectedObject.Name)
+      -- Eksplisit menang atas geometris terdekat B.
+      gui.A.NextSelectionDown = gui.D
+      -- Eksplisit invalid: tanpa fallback geometris.
+      gui.D.NextSelectionDown = gui.F
+    `, 'input');
+    await press('Down'); // A -> D eksplisit
+    await press('Down'); // D -> F non-selectable: tetap D
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-final", GS.SelectedObject.Name)
+      -- Dot PR143 R1 P2: kandidat nearer fully
+      -- clipped (ClipsDescendants / scrolled-out
+      -- ScrollingFrame) dilewati walau Visible +
+      -- Enabled; farther visible menang. Sebagian
+      -- terlihat tetap eligible.
+      local playerGui = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      GS.SelectedObject.Parent.Enabled = false
+      local gui3 = Instance.new("ScreenGui")
+      gui3.Parent = playerGui
+      local function place3(name, x, y, parent, className)
+        local obj = Instance.new(className or "TextButton")
+        obj.Name = name
+        obj.Position = UDim2.new(0, x, 0, y)
+        obj.Size = UDim2.new(0, 50, 0, 50)
+        obj.Parent = parent or gui3
+        obj.SelectionGained:Connect(function()
+          record("gained", name)
+        end)
+        obj.SelectionLost:Connect(function()
+          record("lost", name)
+        end)
+        return obj
+      end
+      local a2 = place3("A2", 0, 0)
+      local clip = place3("Clip", 0, 60, gui3, "Frame")
+      clip.ClipsDescendants = true
+      -- Abs 0,160..210, clip 60..110: fully clipped,
+      -- nearer Down dari A2 daripada B2.
+      place3("Clipped", 0, 100, clip)
+      place3("B2", 0, 240)
+      local sf = place3("SF", 200, 60, gui3,
+        "ScrollingFrame")
+      -- Abs 200,160..210, viewport 60..110:
+      -- scrolled-out, nearer Right dari B2 dari C2.
+      place3("Scrolled", 0, 100, sf)
+      place3("C2", 400, 240)
+      local clip2 = place3("Clip2", 400, 300, gui3,
+        "Frame")
+      clip2.Size = UDim2.new(0, 50, 0, 30)
+      clip2.ClipsDescendants = true
+      -- Abs 400,320..370, clip 300..330: sebagian
+      -- terlihat, eligible Down dari C2.
+      place3("Partial", 0, 20, clip2)
+      GS.SelectedObject = a2
+    `, 'input');
+    await press('Down'); // A2 -> B2 (Clipped dilewati)
+    await press('Right'); // B2 -> C2 (Scrolled dilewati)
+    await press('Down'); // C2 -> Partial (sebagian terlihat)
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-clip", GS.SelectedObject.Name)
+      -- Dot PR143 R2 P2: viewport HUD root (tes
+      -- 960x640) meng-clip walau tanpa clip
+      -- ancestor: slide-out fully off-viewport
+      -- nearer dilewati, farther visible menang;
+      -- sebagian di tepi viewport tetap eligible.
+      local playerGui = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      GS.SelectedObject.Parent.Parent.Enabled = false
+      local gui4 = Instance.new("ScreenGui")
+      gui4.Parent = playerGui
+      local function place4(name, x, y)
+        local obj = Instance.new("TextButton")
+        obj.Name = name
+        obj.Position = UDim2.new(0, x, 0, y)
+        obj.Size = UDim2.new(0, 50, 0, 50)
+        obj.Parent = gui4
+        obj.SelectionGained:Connect(function()
+          record("gained", name)
+        end)
+        obj.SelectionLost:Connect(function()
+          record("lost", name)
+        end)
+        return obj
+      end
+      local a3 = place4("A3", 0, 0)
+      -- Center (25,725): Down score 700 dari A3,
+      -- fully di bawah viewport 640.
+      place4("OffBottom", 0, 700)
+      -- Center (325,145): score 120+2*300=720,
+      -- farther tapi terlihat.
+      place4("B3", 300, 120)
+      -- 620..670: sebagian di tepi bawah 640.
+      place4("Edge", 300, 620)
+      GS.SelectedObject = a3
+    `, 'input');
+    await press('Down'); // A3 -> B3 (OffBottom dilewati)
+    await press('Down'); // B3 -> Edge (sebagian terlihat)
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local playerGui = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      GS.SelectedObject.Parent.Enabled = false
+      local gui5 = Instance.new("ScreenGui")
+      gui5.Parent = playerGui
+      local function place5(name, x, y)
+        local obj = Instance.new("TextButton")
+        obj.Name = name
+        obj.Position = UDim2.new(0, x, 0, y)
+        obj.Size = UDim2.new(0, 50, 0, 50)
+        obj.Parent = gui5
+        obj.SelectionGained:Connect(function()
+          record("gained", name)
+        end)
+        obj.SelectionLost:Connect(function()
+          record("lost", name)
+        end)
+        return obj
+      end
+      local a4 = place5("A4", 400, 300)
+      -- Center (-175,325): Left score 600 dari
+      -- A4, fully di kiri viewport.
+      place5("OffLeft", -200, 300)
+      -- Center (25,445): score 400+2*120=640.
+      place5("VisibleLeft", 0, 420)
+      GS.SelectedObject = a4
+    `, 'input');
+    await press('Left'); // A4 -> VisibleLeft (OffLeft dilewati)
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-viewport", GS.SelectedObject.Name)
+    `, 'input');
+    expect(records).toEqual([
+      ['gained', 'A'],
+      ['lost', 'A'], ['gained', 'B'],
+      ['lost', 'B'], ['gained', 'C'],
+      ['lost', 'C'], ['gained', 'D'],
+      ['lost', 'D'], ['gained', 'A'],
+      ['sel', 'A'],
+      ['lost', 'A'], ['gained', 'D'],
+      ['sel-final', 'D'],
+      ['lost', 'D'], ['gained', 'A2'],
+      ['lost', 'A2'], ['gained', 'B2'],
+      ['lost', 'B2'], ['gained', 'C2'],
+      ['lost', 'C2'], ['gained', 'Partial'],
+      ['sel-clip', 'Partial'],
+      ['lost', 'Partial'], ['gained', 'A3'],
+      ['lost', 'A3'], ['gained', 'B3'],
+      ['lost', 'B3'], ['gained', 'Edge'],
+      ['lost', 'Edge'], ['gained', 'A4'],
+      ['lost', 'A4'], ['gained', 'VisibleLeft'],
+      ['sel-viewport', 'VisibleLeft'],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock

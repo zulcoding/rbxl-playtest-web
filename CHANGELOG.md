@@ -25,6 +25,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice70 navigasi geometris otomatis: bila
+  NextSelection<arah> nil, DPad/panah memilih
+  GuiObject Selectable terlihat terdekat searah
+  (ScreenGui Enabled di PlayerGui, pusat
+  AbsolutePosition/Size, skor lokal utama +
+  2*|tegak lurus|, tie-break deterministik).
+  Eksplisit menang, eksplisit invalid tanpa
+  fallback; gate GuiNavigationEnabled/processed
+  slice68-69 tetap. Kandidat fully clipped /
+  scrolled-out / fully off-viewport HUD root
+  (irisan bounds dengan viewport GUI_VIEWPORT +
+  clip ancestor ClipsDescendants/ScrollingFrame/
+  CanvasGroup/ViewportFrame/UIPageLayout kosong)
+  dilewati walau Visible+Enabled; sebagian
+  terlihat (termasuk tepi viewport) tetap
+  eligible (Dot PR143 R1+R2 P2).
 - Slice69 GuiService.GuiNavigationEnabled (default
   true): gate navigasi DPad/panah slice68 — false =
   arah tidak memindahkan SelectedObject (assign
