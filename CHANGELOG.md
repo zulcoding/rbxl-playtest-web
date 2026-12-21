@@ -34,7 +34,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Sensor4, default LandscapeSensor, PlayerGui
   awal dari StarterGui authored; state lokal,
   host tidak memutar layar; enum salah jenis
-  ditolak sebelum mutasi). Pin P3 Dot PR148 R2:
+  ditolak sebelum mutasi; hidrasi authored
+  memvalidasi keduanya — Reset non-boolean dan
+  ScreenOrientation enum salah jenis/nama tak
+  dikenal jatuh ke default). Pin P3 Dot PR148 R2:
   snapshot diagnostik SendNotification privat
   harness (count/order/field terproyeksi, tanpa
   API publik Luau) membuktikan eviksi berlanjut

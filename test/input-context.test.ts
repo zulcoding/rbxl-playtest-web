@@ -2544,6 +2544,45 @@ describe('slice18 Luau ContextAction/UserInput', () => {
         'Enum.ScreenOrientation.Portrait',
         'Enum.ScreenOrientation.Portrait'],
     ]);
+    // Authored invalid (Dot PR149 R1 P2): hidrasi
+    // memvalidasi — Reset non-boolean dan
+    // ScreenOrientation enum salah jenis/nama tak
+    // dikenal jatuh ke default, bukan lolos apa
+    // adanya lalu tersalin ke PlayerGui.
+    for (const bad of [
+      {
+        ResetPlayerGuiOnSpawn: 'false',
+        ScreenOrientation: {
+          $type: 'Enum',
+          value: { enum: 'CoreGuiType', name: 'All' },
+        },
+      },
+      {
+        ResetPlayerGuiOnSpawn: 0,
+        ScreenOrientation: {
+          $type: 'Enum',
+          value: { enum: 'ScreenOrientation', name: 'Bogus' },
+        },
+      },
+    ]) {
+      const invalid: unknown[][] = [];
+      const ctx3 = await contexts(invalid, [
+        root[0]!, root[1]!,
+        { ...root[2]!, properties: bad },
+      ]);
+      await ctx3.client.run(`
+        local SG = game:GetService("StarterGui")
+        local PG = game:GetService("Players").LocalPlayer.PlayerGui
+        record("invalid-authored", SG.ResetPlayerGuiOnSpawn,
+          tostring(SG.ScreenOrientation),
+          tostring(PG.ScreenOrientation))
+      `, 'input');
+      expect(invalid).toEqual([
+        ['invalid-authored', true,
+          'Enum.ScreenOrientation.LandscapeSensor',
+          'Enum.ScreenOrientation.LandscapeSensor'],
+      ]);
+    }
   });
 
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {

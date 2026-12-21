@@ -14265,6 +14265,37 @@ for _, instance in BUNDLE.instances do
 	end
 end
 
+-- StarterGui/PlayerGui slice76 (Dot PR149 R1 P2):
+-- hidrasi memvalidasi seperti tulis script —
+-- ResetPlayerGuiOnSpawn non-boolean dan
+-- ScreenOrientation enum salah jenis/nama tak
+-- dikenal dibuang ke default skema (true /
+-- LandscapeSensor), bukan lolos apa adanya lalu
+-- tersalin ke PlayerGui. Tanpa sinyal (hidrasi).
+for _, instance in BUNDLE.instances do
+	local record = bundleRecords[instance.id]
+	if record.className == "StarterGui" then
+		local reset = record.properties.ResetPlayerGuiOnSpawn
+		if reset ~= nil and type(reset) ~= "boolean" then
+			record.properties.ResetPlayerGuiOnSpawn = nil
+		end
+	end
+	if record.className == "StarterGui"
+			or record.className == "PlayerGui" then
+		local orientation = record.properties.ScreenOrientation
+		if orientation ~= nil then
+			local data = type(orientation) == "table"
+				and typedData[orientation] or nil
+			if data == nil or data.kind ~= "EnumItem"
+					or data.enumName ~= "ScreenOrientation"
+					or ENUM_SUBSET.ScreenOrientation[data.name]
+						== nil then
+				record.properties.ScreenOrientation = nil
+			end
+		end
+	end
+end
+
 -- Service dasar selalu ada (dibuat bila bundle tidak membawanya).
 -- Id sintetis bebas tabrakan (Dot PR73 loop3 P2): kandidat
 -- `service:{serviceName}`, lalu `service:{serviceName}#synthetic-1`,
