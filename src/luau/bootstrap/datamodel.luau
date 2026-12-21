@@ -7893,7 +7893,11 @@ end
 -- ClipsDescendants=false, cermin overflow DomHud).
 -- Urutan lokal: ZIndex menurun, lalu kedalaman
 -- menurun (anak di atas parent), tie-break id.
-pathApi.guiObjectsAtPosition = function(root, x, y)
+-- Region efektif = kotak Absolute diiris semua
+-- region clip ancestor; rectTest menerima region
+-- itu (bukan kotak mentah) supaya irisan query
+-- dengan bagian terlihat saja yang dihitung.
+pathApi.guiObjectsQuery = function(root, rectTest)
 	local hits = {}
 	local function visit(node, depth)
 		for _, child in node.children do
@@ -7903,10 +7907,9 @@ pathApi.guiObjectsAtPosition = function(root, x, y)
 					local px, py =
 						guiAbsolute.position(child)
 					local pw, ph = guiAbsolute.size(child)
-					if pw > 0 and ph > 0
-						and x >= px and x < px + pw
-						and y >= py and y < py + ph then
-						local clipped = false
+					if pw > 0 and ph > 0 then
+						local rx, ry = px, py
+						local rw, rh = pw, ph
 						local ancestor = child.parent
 						while ancestor ~= nil
 							and ancestor ~= root do
@@ -7944,16 +7947,22 @@ pathApi.guiObjectsAtPosition = function(root, x, y)
 								local aw, ah =
 									guiAbsolute.size(
 										ancestor)
-								if x < ax or x >= ax + aw
-									or y < ay
-									or y >= ay + ah then
-									clipped = true
+								local nx = math.max(rx, ax)
+								local ny = math.max(ry, ay)
+								rw = math.min(rx + rw, ax + aw)
+									- nx
+								rh = math.min(ry + rh, ay + ah)
+									- ny
+								rx, ry = nx, ny
+								if rw <= 0 or rh <= 0 then
 									break
 								end
 							end
 							ancestor = ancestor.parent
 						end
-						if not clipped then
+						if rw > 0 and rh > 0
+							and rectTest(rx, ry, rw, rh)
+							then
 							table.insert(hits, {
 								record = child,
 								depth = depth,
@@ -7988,6 +7997,32 @@ pathApi.guiObjectsAtPosition = function(root, x, y)
 		table.insert(out, hit.record.proxy)
 	end
 	return out
+end
+pathApi.guiObjectsAtPosition = function(root, x, y)
+	local function inside(px, py, pw, ph)
+		return x >= px and x < px + pw
+			and y >= py and y < py + ph
+	end
+	return pathApi.guiObjectsQuery(root, inside)
+end
+-- slice79: PlayerGui:GetGuiObjectsInCircle(x, y,
+-- radius) -- sibling slice78: region efektif
+-- (kotak Absolute diiris clip ancestor termasuk
+-- implisit UIPageLayout) beririsan lingkaran, titik
+-- terdekat region ke pusat berjarak <= radius
+-- (tepi inklusif pilihan lokal); rantai
+-- Visible/Enabled, urutan sama slice78.
+pathApi.guiObjectsInCircle = function(root, x, y,
+		radius)
+	local function overlaps(px, py, pw, ph)
+		local cx = math.max(px,
+			math.min(x, px + pw))
+		local cy = math.max(py,
+			math.min(y, py + ph))
+		local dx, dy = x - cx, y - cy
+		return dx * dx + dy * dy <= radius * radius
+	end
+	return pathApi.guiObjectsQuery(root, overlaps)
 end
 -- Properti terhitung GUI advanced (ADR-0054), read-only.
 guiAbsolute.computed = function(record, key)
@@ -13446,6 +13481,26 @@ local SERVICE_METHODS = {
 			end
 			return pathApi.guiObjectsAtPosition(
 				record, x, y)
+		end,
+		-- slice79: GuiObject beririsan lingkaran
+		-- (x, y, radius); radius number finite >= 0.
+		GetGuiObjectsInCircle = function(self, x, y,
+				radius)
+			local record = assertRecord(self,
+				"PlayerGui:GetGuiObjectsInCircle")
+			if type(x) ~= "number" or x ~= x
+				or x == math.huge or x == -math.huge
+				or type(y) ~= "number" or y ~= y
+				or y == math.huge or y == -math.huge
+				or type(radius) ~= "number"
+				or radius ~= radius or radius < 0
+				or radius == math.huge then
+				error("PlayerGui:GetGuiObjectsInCircle "
+					.. "x/y/radius harus number finite "
+					.. "radius >= 0", 2)
+			end
+			return pathApi.guiObjectsInCircle(
+				record, x, y, radius)
 		end,
 	},
 }

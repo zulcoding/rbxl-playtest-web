@@ -25,6 +25,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice79 PlayerGui:GetGuiObjectsInCircle(x, y,
+  radius): region efektif GuiObject (kotak Absolute
+  diiris clip ancestor termasuk implisit
+  UIPageLayout) beririsan lingkaran, tepi inklusif,
+  rantai Visible/Enabled, urutan sama slice78;
+  radius number finite >= 0. Query slice78
+  direfaktor ke region efektif yang sama.
 - Slice78 PlayerGui:GetGuiObjectsAtPosition(x, y):
   turunan GuiObject yang kotak Absolute-nya memuat
   titik (kiri/atas inklusif, kanan/bawah

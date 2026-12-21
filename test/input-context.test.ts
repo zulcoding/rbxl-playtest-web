@@ -2764,6 +2764,80 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('PlayerGui GetGuiObjectsInCircle (slice79)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local PG = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = PG
+      local function place(name, x, y, w, h, z, parent)
+        local obj = Instance.new("Frame")
+        obj.Name = name
+        obj.Position = UDim2.new(0, x, 0, y)
+        obj.Size = UDim2.new(0, w, 0, h)
+        obj.ZIndex = z
+        obj.Parent = parent or gui
+        return obj
+      end
+      place("Back", 0, 0, 100, 100, 1)
+      place("Front", 120, 40, 40, 20, 5)
+      local inv = place("Inv", 0, 0, 300, 300, 9)
+      inv.Visible = false
+      local clip = place("Clip", 300, 0, 50, 50, 1)
+      clip.ClipsDescendants = true
+      place("Clipped", 20, 0, 100, 50, 2, clip)
+      local pager = place("Pager", 500, 0, 100, 100, 1)
+      Instance.new("UIPageLayout", pager)
+      local pageA = place("PageA", 0, 0, 100, 100, 1,
+        pager)
+      pageA.LayoutOrder = 1
+      local pageB = place("PageB", 0, 0, 100, 100, 1,
+        pager)
+      pageB.LayoutOrder = 2
+      local function names(x, y, r)
+        local out = {}
+        for _, obj in PG:GetGuiObjectsInCircle(x, y, r)
+          do table.insert(out, obj.Name) end
+        return table.concat(out, ",")
+      end
+      record("touch", names(100, 50, 20))
+      record("near-miss", names(100, 50, 19))
+      record("zero-inside", names(50, 50, 0))
+      record("zero-outside", names(400, 400, 0))
+      record("clip-partial", names(345, 25, 10))
+      record("clip-full", names(380, 25, 10))
+      record("page-hidden", names(650, 50, 20))
+      record("page-active", names(590, 50, 20))
+      local okNeg = pcall(function()
+        return PG:GetGuiObjectsInCircle(0, 0, -1) end)
+      local okNan = pcall(function()
+        return PG:GetGuiObjectsInCircle(0, 0, 0/0) end)
+      local okStr = pcall(function()
+        return PG:GetGuiObjectsInCircle(0, 0, "5") end)
+      record("invalid", okNeg, okNan, okStr)
+    `, 'input');
+    expect(records).toEqual([
+      // Radius tepat menyentuh tepi Front inklusif.
+      ['touch', 'Front,Back'],
+      ['near-miss', 'Back'],
+      ['zero-inside', 'Back'],
+      ['zero-outside', ''],
+      // Lingkaran memotong region clip: sebagian
+      // terlihat ter-query; hanya menyentuh bagian
+      // terklip absen walau kotak beririsan.
+      ['clip-partial', 'Clipped,Clip'],
+      ['clip-full', ''],
+      // Halaman tersembunyi absen (clip implisit
+      // UIPageLayout); lingkaran memotong pager
+      // mengembalikan halaman aktif saja.
+      ['page-hidden', ''],
+      ['page-active', 'PageA,Pager'],
+      ['invalid', false, false, false],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock
