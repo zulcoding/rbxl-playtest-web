@@ -2547,7 +2547,7 @@ local EVENT_NAMES = {
 	TouchLongPress = true, -- slice59 UIS, slice63 GuiObject
 	TouchSwipe = true, -- slice60 UIS + GuiObject
 	TouchPinch = true, -- slice61 UIS, slice64 GuiObject
-	TouchRotate = true, -- slice62 UIS saja
+	TouchRotate = true, -- slice62 UIS, slice65 GuiObject
 	LastInputTypeChanged = true, GamepadConnected = true,
 	GamepadDisconnected = true, WindowFocused = true,
 	WindowFocusReleased = true, TextBoxFocused = true,
@@ -2608,13 +2608,14 @@ local function eventAllowed(record, key)
 		return record.className == "UserInputService"
 			or isAClass(record.className, "GuiObject")
 	end
-	-- Slice58/60/63/64: TouchTap/TouchSwipe/
-	-- TouchLongPress/TouchPinch GuiObject +
-	-- UserInputService (TouchTapInWorld dan
-	-- TouchRotate tetap UIS saja).
+	-- Slice58/60/63/64/65: TouchTap/TouchSwipe/
+	-- TouchLongPress/TouchPinch/TouchRotate
+	-- GuiObject + UserInputService
+	-- (TouchTapInWorld tetap UIS saja).
 	if key == "TouchTap" or key == "TouchSwipe"
 		or key == "TouchLongPress"
-		or key == "TouchPinch" then
+		or key == "TouchPinch"
+		or key == "TouchRotate" then
 		return record.className == "UserInputService"
 			or isAClass(record.className, "GuiObject")
 	end
@@ -14700,7 +14701,8 @@ do
 	end
 
 
-	-- TouchRotate UIS slice62: pasangan yang sama
+	-- TouchRotate UIS slice62 + GuiObject slice65:
+	-- pasangan yang sama
 	-- dengan kandidat pinch; Begin bila kedua jari
 	-- bergerak >12px dan sudut garis antar jari
 	-- berubah >0,1 rad dari sudut awal pasangan
@@ -14725,16 +14727,60 @@ do
 		end
 		return delta
 	end
-	local function fireRotate(rotate, a, b, rotation,
+	-- Fase GuiObject slice65: cermin fireGuiPinch
+	-- slice64 (snapshot ownership kedua peserta saat
+	-- Begin, flag emitted guiBegan, identitas record
+	-- harus sama — Destroy mem-purge fase GuiObject,
+	-- terminal UIS tetap; callback UIS yang
+	-- mengakhiri sentuhan sebelum Begin GuiObject
+	-- terbit tidak diikuti terminal GuiObject).
+	local function fireGuiRotate(rotate, a, b, rotation,
 		velocity, stateName)
-		local service = serviceRecords.UserInputService
-		if service == nil then return end
-		fireSignal(service, "TouchRotate", {
+		if rotate.guiId == nil then return end
+		if stateName == "Begin" then
+			if rotate.guiBegan
+				or inputState.rotate ~= rotate then
+				return
+			end
+		elseif stateName == "Change" then
+			if not rotate.guiBegan
+				or inputState.rotate ~= rotate then
+				return
+			end
+		else
+			if not rotate.guiBegan then return end
+			rotate.guiBegan = false
+		end
+		if inputState.guiTouchTapOwners[
+				rotate.guiOwnerKeyA] ~= rotate.guiOwnerA
+			or inputState.guiTouchTapOwners[
+				rotate.guiOwnerKeyB] ~= rotate.guiOwnerB then
+			return
+		end
+		local record = recordsById[rotate.guiId]
+		if record == nil or record.destroyed then return end
+		if stateName == "Begin" then
+			rotate.guiBegan = true
+		end
+		fireSignal(record, "TouchRotate", {
 			makeTyped("Vector2", { x = a.x, y = a.y }),
 			makeTyped("Vector2", { x = b.x, y = b.y }),
 		}, rotation, velocity,
-			enumItem("UserInputState", stateName),
-			rotate.processed == true)
+			enumItem("UserInputState", stateName))
+	end
+	local function fireRotate(rotate, a, b, rotation,
+		velocity, stateName)
+		local service = serviceRecords.UserInputService
+		if service ~= nil then
+			fireSignal(service, "TouchRotate", {
+				makeTyped("Vector2", { x = a.x, y = a.y }),
+				makeTyped("Vector2", { x = b.x, y = b.y }),
+			}, rotation, velocity,
+				enumItem("UserInputState", stateName),
+				rotate.processed == true)
+		end
+		fireGuiRotate(rotate, a, b, rotation,
+			velocity, stateName)
 	end
 	local function rotateMoved()
 		local rotate = inputState.rotate
@@ -14787,10 +14833,18 @@ do
 		-- Jari diam + jari swipe tidak Begin rotate
 		-- (syarat kedua jari bergerak), jadi kontrak
 		-- still+swipe slice60 tetap utuh.
-		local _, ownerA = inputApi.guiLongPressOwner(a)
-		local _, ownerB = inputApi.guiLongPressOwner(b)
+		local guiIdA, ownerA, ownerKeyA = inputApi
+			.guiLongPressOwner(a)
+		local guiIdB, ownerB, ownerKeyB = inputApi
+			.guiLongPressOwner(b)
 		if ownerA ~= nil then ownerA.rotate = true end
 		if ownerB ~= nil then ownerB.rotate = true end
+		-- Fase GuiObject slice65 hanya bila kedua
+		-- peserta ownership gate Active elemen sama
+		-- (cermin slice64); argumen tanpa processed.
+		local sameGui = guiIdA ~= nil
+			and guiIdA == guiIdB
+			and ownerA ~= nil and ownerB ~= nil
 		local rotateState = {
 			a = a.key, b = b.key,
 			startAngle = cand.startAngle,
@@ -14798,6 +14852,12 @@ do
 			lastTime = virtualTime,
 			processed = a.longPressProcessed == true
 				or b.longPressProcessed == true,
+			guiId = sameGui and guiIdA or nil,
+			guiOwnerA = sameGui and ownerA or nil,
+			guiOwnerKeyA = sameGui and ownerKeyA or nil,
+			guiOwnerB = sameGui and ownerB or nil,
+			guiOwnerKeyB = sameGui and ownerKeyB or nil,
+			guiBegan = false,
 		}
 		inputState.rotate = rotateState
 		inputState.rotateCandidate = nil

@@ -764,7 +764,7 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       UIS.TouchLongPress:Connect(function(pos, state)
         record("long", pos[1].X, state.Name)
       end)
-      -- TouchRotate UIS saja slice62; Frame tidak.
+      -- TouchRotate UIS slice62 + GuiObject slice65.
       local frameOk = pcall(function()
         Instance.new("Frame").TouchRotate:Connect(
           function() end)
@@ -824,7 +824,7 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     await touch('InputEnded', 100, 680, 10);
     await touch('InputEnded', 200, 720, 11);
     expect(records).toEqual([
-      ['frameRotate', false],
+      ['frameRotate', true],
       ['rotate', 2, 100, 200, 0.381, 0, 'Begin', false],
       // Move Change juga melewati ambang jarak pinch:
       // pinch Begin ortogonal sebelum rotate Change.
