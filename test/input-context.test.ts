@@ -729,6 +729,164 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('TouchRotate UIS slice62 dua jari bergerak', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      UIS.TouchRotate:Connect(function(pos, rotation,
+          vel, state, processed)
+        record("rotate", #pos, pos[1].X, pos[2].X,
+          math.floor(rotation * 1000 + 0.5) / 1000,
+          math.floor(vel * 1000 + 0.5) / 1000,
+          state.Name, processed)
+      end)
+      UIS.TouchPinch:Connect(function(pos, scale, vel,
+          state)
+        record("pinch", math.floor(scale * 1000 + 0.5) / 1000, state.Name)
+      end)
+      UIS.TouchSwipe:Connect(function() record("swipe") end)
+      UIS.TouchTap:Connect(function() record("tap") end)
+      UIS.TouchLongPress:Connect(function(pos, state)
+        record("long", pos[1].X, state.Name)
+      end)
+      -- TouchRotate UIS saja slice62; Frame tidak.
+      local frameOk = pcall(function()
+        Instance.new("Frame").TouchRotate:Connect(
+          function() end)
+      end)
+      record("frameRotate", frameOk)
+    `, 'input');
+    const touch = (
+      phase: 'InputBegan' | 'InputChanged' | 'InputEnded'
+        | 'InputCancelled',
+      x: number, y: number, touchId: number,
+    ) => ctx.client.fireUserInput({
+      phase, key: '', type: 'Touch', x, y, touchId,
+    });
+    // Dua jari berputar tanpa pinch (jarak berubah
+    // <=12): Begin rotation 0,381, Change 0,54
+    // velocity 1,599/dtk sesudah step 0,1, End
+    // peserta pertama tepat sekali.
+    await touch('InputBegan', 100, 100, 1);
+    await touch('InputBegan', 200, 100, 2);
+    await touch('InputChanged', 100, 80, 1);
+    await touch('InputChanged', 200, 120, 2);
+    await ctx.step(0.1);
+    await touch('InputChanged', 200, 140, 2);
+    await touch('InputEnded', 100, 80, 1);
+    await touch('InputEnded', 200, 140, 2);
+    // Jari diam + jari swipe: bukan rotate, swipe
+    // slice60 tetap, jari diam tap.
+    await touch('InputBegan', 200, 200, 3);
+    await touch('InputBegan', 0, 0, 4);
+    await touch('InputChanged', 48, 0, 4);
+    await touch('InputEnded', 48, 0, 4);
+    await touch('InputEnded', 200, 200, 3);
+    // Cancel peserta: Cancel tepat sekali.
+    await touch('InputBegan', 100, 300, 5);
+    await touch('InputBegan', 200, 300, 6);
+    await touch('InputChanged', 100, 280, 5);
+    await touch('InputChanged', 200, 320, 6);
+    await touch('InputCancelled', 200, 320, 6);
+    await touch('InputEnded', 100, 280, 5);
+    // Pinch + rotate pasangan yang sama: keduanya
+    // Begin (gesture ortogonal), terminal masing-
+    // masing tepat sekali.
+    await touch('InputBegan', 100, 900, 7);
+    await touch('InputBegan', 200, 900, 8);
+    await touch('InputChanged', 80, 880, 7);
+    await touch('InputChanged', 220, 920, 8);
+    await touch('InputEnded', 80, 880, 7);
+    await touch('InputEnded', 220, 920, 8);
+    // LongPress Begin kedua jari lalu berputar:
+    // terminal LongPress tepat sekali per jari,
+    // tanpa TouchRotate (kontrak Dot PR133 P2).
+    await touch('InputBegan', 100, 700, 10);
+    await touch('InputBegan', 200, 700, 11);
+    await ctx.step(0.5);
+    await touch('InputChanged', 100, 680, 10);
+    await touch('InputChanged', 200, 720, 11);
+    await touch('InputEnded', 100, 680, 10);
+    await touch('InputEnded', 200, 720, 11);
+    expect(records).toEqual([
+      ['frameRotate', false],
+      ['rotate', 2, 100, 200, 0.381, 0, 'Begin', false],
+      // Move Change juga melewati ambang jarak pinch:
+      // pinch Begin ortogonal sebelum rotate Change.
+      ['pinch', 1.166, 'Begin'],
+      ['rotate', 2, 100, 200, 0.54, 1.599, 'Change',
+        false],
+      ['pinch', 1.166, 'End'],
+      ['rotate', 2, 100, 200, 0.54, 0, 'End', false],
+      ['swipe'],
+      ['tap'],
+      ['rotate', 2, 100, 200, 0.381, 0, 'Begin', false],
+      ['rotate', 2, 100, 200, 0.381, 0, 'Cancel',
+        false],
+      ['pinch', 1.456, 'Begin'],
+      ['rotate', 2, 80, 220, 0.278, 0, 'Begin', false],
+      ['pinch', 1.456, 'End'],
+      ['rotate', 2, 80, 220, 0.278, 0, 'End', false],
+      ['long', 100, 'Begin'],
+      ['long', 200, 'Begin'],
+      ['long', 100, 'Cancel'],
+      ['long', 200, 'Cancel'],
+    ]);
+  });
+
+  it('TouchRotate velocity wrap -pi/pi dua arah', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      UIS.TouchRotate:Connect(function(pos, rotation,
+          vel, state)
+        record("rotate",
+          math.floor(rotation * 1000 + 0.5) / 1000,
+          math.floor(vel * 1000 + 0.5) / 1000,
+          state.Name)
+      end)
+    `, 'input');
+    const touch = (
+      phase: 'InputBegan' | 'InputChanged' | 'InputEnded',
+      x: number, y: number, touchId: number,
+    ) => ctx.client.fireUserInput({
+      phase, key: '', type: 'Touch', x, y, touchId,
+    });
+    // Putar positif melewati batas pi: rotation
+    // 2,899 -> -3,051, velocity tetap positif
+    // ternormalisasi (bukan -59,5 mentah); terminal
+    // End sesudah step memakai dt yang sama.
+    await touch('InputBegan', 100, 100, 1);
+    await touch('InputBegan', 200, 100, 2);
+    await touch('InputChanged', 198.5, 88, 1);
+    await touch('InputChanged', 101.5, 112, 2);
+    await ctx.step(0.1);
+    await touch('InputChanged', 190, 120, 1);
+    await ctx.step(0.1);
+    await touch('InputEnded', 103.2, 82.5, 2);
+    await touch('InputEnded', 190, 120, 1);
+    // Cermin negatif melewati -pi.
+    await touch('InputBegan', 100, 100, 3);
+    await touch('InputBegan', 200, 100, 4);
+    await touch('InputChanged', 198.5, 112, 3);
+    await touch('InputChanged', 101.5, 88, 4);
+    await ctx.step(0.1);
+    await touch('InputChanged', 190, 80, 3);
+    await ctx.step(0.1);
+    await touch('InputEnded', 103.2, 117.5, 4);
+    await touch('InputEnded', 190, 80, 3);
+    expect(records).toEqual([
+      ['rotate', 2.899, 0, 'Begin'],
+      ['rotate', -3.051, 3.327, 'Change'],
+      ['rotate', -2.734, 3.177, 'End'],
+      ['rotate', -2.899, 0, 'Begin'],
+      ['rotate', 3.051, -3.327, 'Change'],
+      ['rotate', 2.734, -3.177, 'End'],
+    ]);
+  });
+
   it('gamepad state/stick/connect-disconnect cancel', async () => {
     const records: unknown[][] = [];
     const ctx = await contexts(records);

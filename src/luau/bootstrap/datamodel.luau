@@ -2547,6 +2547,7 @@ local EVENT_NAMES = {
 	TouchLongPress = true, -- slice59 UIS saja
 	TouchSwipe = true, -- slice60 UIS + GuiObject
 	TouchPinch = true, -- slice61 UIS saja
+	TouchRotate = true, -- slice62 UIS saja
 	LastInputTypeChanged = true, GamepadConnected = true,
 	GamepadDisconnected = true, WindowFocused = true,
 	WindowFocusReleased = true, TextBoxFocused = true,
@@ -2589,6 +2590,7 @@ local EVENT_CLASS = {
 	TouchLongPress = "UserInputService",
 	TouchSwipe = "UserInputService",
 	TouchPinch = "UserInputService",
+	TouchRotate = "UserInputService",
 	LastInputTypeChanged = "UserInputService",
 	GamepadConnected = "UserInputService",
 	GamepadDisconnected = "UserInputService",
@@ -2749,6 +2751,10 @@ local inputState = {
 	-- {a, b, startDist, lastScale, lastTime, processed}
 	-- atau nil; Begin/Change/End/Cancel tepat sekali.
 	pinch = nil,
+	-- TouchRotate UIS slice62: pasangan sentuhan
+	-- aktif {a, b, startAngle, lastRotation,
+	-- lastTime, processed} atau nil.
+	rotate = nil,
 }
 local inputApi = {}
 local dirtyOrder = {}
@@ -14479,6 +14485,125 @@ do
 			phase == "InputEnded" and "End" or "Cancel")
 	end
 
+
+	-- TouchRotate UIS slice62: pasangan yang sama
+	-- dengan kandidat pinch; Begin bila kedua jari
+	-- bergerak >12px dan sudut garis antar jari
+	-- berubah >0,1 rad dari sudut awal pasangan
+	-- (ambang lokal). rotation = delta sudut
+	-- ternormalisasi (-pi, pi] radian dari awal,
+	-- velocity = perubahan rotation per detik
+	-- virtual. Pinch dan rotate boleh Begin untuk
+	-- pasangan yang sama (gesture ortogonal);
+	-- peserta LongPress Begin tidak diklasifikasi
+	-- ulang (kontrak Dot PR133 P2). Rotate satu
+	-- jari jangkar dan >2 jari belum didukung.
+	local function rotateAngle(a, b)
+		return math.atan2(b.y - a.y, b.x - a.x)
+	end
+	local function rotateDelta(angle, startAngle)
+		local delta = angle - startAngle
+		while delta > math.pi do
+			delta -= 2 * math.pi
+		end
+		while delta <= -math.pi do
+			delta += 2 * math.pi
+		end
+		return delta
+	end
+	local function fireRotate(rotate, a, b, rotation,
+		velocity, stateName)
+		local service = serviceRecords.UserInputService
+		if service == nil then return end
+		fireSignal(service, "TouchRotate", {
+			makeTyped("Vector2", { x = a.x, y = a.y }),
+			makeTyped("Vector2", { x = b.x, y = b.y }),
+		}, rotation, velocity,
+			enumItem("UserInputState", stateName),
+			rotate.processed == true)
+	end
+	local function rotateMoved()
+		local rotate = inputState.rotate
+		if rotate ~= nil then
+			local a = inputState.heldByKey[rotate.a]
+			local b = inputState.heldByKey[rotate.b]
+			if a == nil or b == nil then return end
+			local rotation = rotateDelta(
+				rotateAngle(a, b), rotate.startAngle)
+			if rotation == rotate.lastRotation then
+				return
+			end
+			local dt = virtualTime - rotate.lastTime
+			-- Delta antar-sampel dinormalisasi juga:
+			-- rotation melompat pi -> -pi saat melewati
+			-- batas, selisih mentah memberi velocity
+			-- semu -+2pi/dt berlawanan arah putar.
+			local velocity = dt > 0
+				and rotateDelta(rotation,
+					rotate.lastRotation) / dt
+				or 0
+			rotate.lastRotation, rotate.lastTime =
+				rotation, virtualTime
+			fireRotate(rotate, a, b, rotation, velocity,
+				"Change")
+			return
+		end
+		local touches = pinchTouchHeld()
+		if #touches ~= 2 then return end
+		local a, b = touches[1], touches[2]
+		if not a.moved or not b.moved then return end
+		if a.longPressBegan or b.longPressBegan then
+			return
+		end
+		local cand = inputState.rotateCandidate
+		if cand == nil or cand.a ~= a.key
+			or cand.b ~= b.key then return end
+		local rotation = rotateDelta(
+			rotateAngle(a, b), cand.startAngle)
+		if math.abs(rotation) <= 0.1 then return end
+		a.rotateBegan, b.rotateBegan = true, true
+		local rotateState = {
+			a = a.key, b = b.key,
+			startAngle = cand.startAngle,
+			lastRotation = rotation,
+			lastTime = virtualTime,
+			processed = a.longPressProcessed == true
+				or b.longPressProcessed == true,
+		}
+		inputState.rotate = rotateState
+		inputState.rotateCandidate = nil
+		fireRotate(rotateState, a, b, rotation, 0,
+			"Begin")
+	end
+	-- Terminal peserta rotate sebelum TouchEnded
+	-- peserta itu (pola pinch): End/Cancel tepat
+	-- sekali dengan rotation akhir.
+	local function rotateTerminal(held, x, y, phase)
+		local rotate = inputState.rotate
+		if rotate == nil or held == nil then return end
+		if held.key ~= rotate.a
+			and held.key ~= rotate.b then return end
+		local otherKey = held.key == rotate.a
+			and rotate.b or rotate.a
+		local other = inputState.heldByKey[otherKey]
+		inputState.rotate = nil
+		if other == nil then return end
+		local ending = { x = x, y = y }
+		local a = held.key == rotate.a and ending
+			or other
+		local b = held.key == rotate.a and other
+			or ending
+		local rotation = rotateDelta(
+			rotateAngle(a, b), rotate.startAngle)
+		local dt = virtualTime - rotate.lastTime
+		local velocity = dt > 0
+			and rotateDelta(rotation,
+				rotate.lastRotation) / dt
+			or 0
+		fireRotate(rotate, a, b, rotation, velocity,
+			phase == "InputEnded" and "End" or "Cancel")
+	end
+
 	-- Dispatch satu input fisik host. Return sunk, processed.
 	function inputApi.dispatch(payload)
 		local phase, keyName, typeName =
@@ -14721,10 +14846,29 @@ do
 						inputState.pinchCandidate = nil
 					end
 				end
+				-- Kandidat rotate slice62 terpisah:
+				-- pinch Begin tidak menghapus sudut
+				-- awal pasangan (dan sebaliknya).
+				if inputState.rotate == nil then
+					local touches = pinchTouchHeld()
+					if #touches == 2
+						and pinchDist(touches[1],
+							touches[2]) > 0 then
+						inputState.rotateCandidate = {
+							a = touches[1].key,
+							b = touches[2].key,
+							startAngle = rotateAngle(
+								touches[1], touches[2]),
+						}
+					else
+						inputState.rotateCandidate = nil
+					end
+				end
 			elseif phase == "InputChanged" then
 				fireSignal(service, "TouchMoved", obj,
 					gameProcessed)
 				pinchMoved()
+				rotateMoved()
 			elseif phase == "InputEnded"
 				or phase == "InputCancelled" then
 				-- Terminal TouchLongPress slice59 sebelum
@@ -14747,6 +14891,13 @@ do
 						or held.key == cand.b) then
 					inputState.pinchCandidate = nil
 				end
+				rotateTerminal(held, x, y, phase)
+				local rcand = inputState.rotateCandidate
+				if rcand ~= nil and held ~= nil
+					and (held.key == rcand.a
+						or held.key == rcand.b) then
+					inputState.rotateCandidate = nil
+				end
 				fireSignal(service, "TouchEnded", obj,
 					gameProcessed)
 				if phase == "InputEnded" and held ~= nil
@@ -14758,6 +14909,7 @@ do
 					and math.abs(y - held.startY) <= 12
 					and not held.longPressBegan
 					and not held.pinchBegan
+					and not held.rotateBegan
 					and virtualTime - held.startedAt <= 0.5 then
 					local positions = { makeTyped("Vector2",
 						{ x = x, y = y }) }
@@ -14779,6 +14931,7 @@ do
 				if phase == "InputEnded" and held ~= nil
 					and not held.longPressBegan
 					and not held.pinchBegan
+					and not held.rotateBegan
 					and virtualTime - held.startedAt <= 0.5 then
 					local dx = x - held.startX
 					local dy = y - held.startY
