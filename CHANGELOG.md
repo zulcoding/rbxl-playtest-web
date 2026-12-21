@@ -25,6 +25,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice68 GuiObject NextSelectionUp/Down/Left/
+  Right: properti Ref (default nil) target navigasi
+  seleksi; tulis hanya nil/GuiObject hidup (lainnya
+  error sebelum mutasi, Selectable target tidak wajib
+  saat assign). DPad gamepad + panah keyboard pada
+  InputBegan tidak processed memindahkan
+  GuiService.SelectedObject ke target arah itu bila
+  GuiObject hidup Selectable=true dan bukan dirinya
+  (Lost/Gained slice67); target nil/non-selectable/
+  Destroy/self = seleksi tetap. Urutan sesudah UIS
+  InputBegan pilihan lokal; navigasi geometris
+  otomatis tanpa NextSelection* belum.
 - Slice67 GuiService.SelectedObject +
   GuiObject SelectionGained/SelectionLost:
   `Selectable` default GuiButton=true (GuiObject lain
@@ -38,8 +50,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   yang tidak pernah gained focus tanpa pasangan
   event, Dot PR140 R1); Destroy objek
   terpilih atau Selectable=false membersihkan
-  seleksi + SelectionLost sekali. Navigasi gamepad
-  antar-objek (NextSelection*) belum.
+  seleksi + SelectionLost sekali. Navigasi
+  NextSelection* slice68.
 - Slice66 GuiButton.Modal: `Modal` + `AutoButtonColor`
   kini milik GuiButton (TextButton + ImageButton;
   sebelumnya `ImageButton.Modal` error).

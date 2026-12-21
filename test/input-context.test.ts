@@ -1568,6 +1568,96 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('NextSelection* navigasi DPad/panah (slice68)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local btns = {}
+      for _, name in { "A", "B", "C" } do
+        local btn = Instance.new("TextButton")
+        btn.Name = name btn.Parent = gui
+        btns[name] = btn
+        btn.SelectionGained:Connect(function()
+          record("gained", name)
+        end)
+        btn.SelectionLost:Connect(function()
+          record("lost", name)
+        end)
+      end
+      local a, b, c = btns.A, btns.B, btns.C
+      record("defaults", a.NextSelectionDown,
+        a.NextSelectionUp)
+      a.NextSelectionDown = b
+      b.NextSelectionUp = a
+      b.NextSelectionRight = c
+      c.NextSelectionLeft = c
+      local frame = Instance.new("Frame")
+      frame.Name = "F" frame.Parent = gui
+      a.NextSelectionRight = frame
+      local okPart = pcall(function()
+        a.NextSelectionLeft = Instance.new("Part")
+      end)
+      record("rejected", okPart, a.NextSelectionLeft,
+        a.NextSelectionDown.Name)
+      GS.SelectedObject = a
+    `, 'input');
+    const press = async (key: string, type = 'Keyboard') => {
+      await ctx.client.fireUserInput({
+        phase: 'InputBegan', key, type,
+      });
+      await ctx.client.fireUserInput({
+        phase: 'InputEnded', key, type,
+      });
+    };
+    await press('Down'); // A -> B
+    await press('DPadRight', 'Gamepad1'); // B -> C
+    await press('Left'); // C -> C (self, no-op)
+    await press('Up'); // C tanpa NextSelectionUp: tetap
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel", GS.SelectedObject.Name)
+      GS.SelectedObject = GS.SelectedObject.Parent.A
+    `, 'input');
+    await press('Right'); // A -> Frame non-selectable: tetap
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local gui = GS.SelectedObject.Parent
+      gui.F.Selectable = true
+      record("sel2", GS.SelectedObject.Name)
+    `, 'input');
+    await press('Right'); // A -> F sesudah Selectable=true
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel3", GS.SelectedObject.Name)
+      local gui = GS.SelectedObject.Parent
+      gui.A.NextSelectionDown:Destroy()
+      GS.SelectedObject = gui.A
+    `, 'input');
+    await press('Down'); // target Destroy: tetap A
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel4", GS.SelectedObject.Name)
+    `, 'input');
+    expect(records).toEqual([
+      ['defaults', null, null],
+      ['rejected', false, null, 'B'],
+      ['gained', 'A'],
+      ['lost', 'A'], ['gained', 'B'],
+      ['lost', 'B'], ['gained', 'C'],
+      ['sel', 'C'],
+      ['lost', 'C'], ['gained', 'A'],
+      ['sel2', 'A'],
+      ['lost', 'A'],
+      ['sel3', 'F'],
+      ['gained', 'A'],
+      ['sel4', 'A'],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock
