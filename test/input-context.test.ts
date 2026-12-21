@@ -1337,6 +1337,77 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     }).pointerLock).toBe(true);
   });
 
+  it('GuiService SelectedObject + SelectionGained/Lost (slice67)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local a = Instance.new("TextButton")
+      a.Name = "A" a.Parent = gui
+      local b = Instance.new("Frame")
+      b.Name = "B" b.Parent = gui
+      local c = Instance.new("ImageButton")
+      c.Name = "C" c.Parent = gui
+      record("defaults", a.Selectable, b.Selectable,
+        c.Selectable, GS.SelectedObject)
+      for _, obj in { a, b, c } do
+        obj.SelectionGained:Connect(function()
+          record("gained", obj.Name)
+        end)
+        obj.SelectionLost:Connect(function()
+          record("lost", obj.Name)
+        end)
+      end
+      GS.SelectedObject = a
+      record("sel-a", GS.SelectedObject.Name)
+      GS.SelectedObject = a
+      local okFrame = pcall(function()
+        GS.SelectedObject = b
+      end)
+      local okPart = pcall(function()
+        GS.SelectedObject = Instance.new("Part")
+      end)
+      record("rejected", okFrame, okPart,
+        GS.SelectedObject.Name)
+      b.Selectable = true
+      GS.SelectedObject = b
+      GS.SelectedObject = nil
+      GS.SelectedObject = c
+      c.Selectable = false
+      record("after-selectable-off", GS.SelectedObject)
+      GS.SelectedObject = a
+      a:Destroy()
+      record("after-destroy", GS.SelectedObject)
+      local d = Instance.new("TextButton")
+      d.Name = "D" d.Parent = gui
+      d.SelectionGained:Connect(function()
+        record("gained", "D")
+      end)
+      GS.SelectedObject = d
+      record("sel-d", GS.SelectedObject.Name)
+    `, 'input');
+    expect(records).toEqual([
+      ['defaults', true, false, true, null],
+      ['gained', 'A'],
+      ['sel-a', 'A'],
+      ['rejected', false, false, 'A'],
+      ['lost', 'A'],
+      ['gained', 'B'],
+      ['lost', 'B'],
+      ['gained', 'C'],
+      ['lost', 'C'],
+      ['after-selectable-off', null],
+      ['gained', 'A'],
+      ['lost', 'A'],
+      ['after-destroy', null],
+      ['gained', 'D'],
+      ['sel-d', 'D'],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock

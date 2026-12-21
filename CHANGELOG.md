@@ -25,6 +25,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice67 GuiService.SelectedObject +
+  GuiObject SelectionGained/SelectionLost:
+  `Selectable` default GuiButton=true (GuiObject lain
+  false); tulis SelectedObject hanya nil/GuiObject
+  hidup Selectable=true (lainnya error sebelum
+  mutasi), Lost lama lalu Gained baru tepat sekali
+  (urutan lokal, same-value no-op, callback
+  reentrant tidak diikuti fase basi); Destroy objek
+  terpilih atau Selectable=false membersihkan
+  seleksi + SelectionLost sekali. Navigasi gamepad
+  antar-objek (NextSelection*) belum.
 - Slice66 GuiButton.Modal: `Modal` + `AutoButtonColor`
   kini milik GuiButton (TextButton + ImageButton;
   sebelumnya `ImageButton.Modal` error).

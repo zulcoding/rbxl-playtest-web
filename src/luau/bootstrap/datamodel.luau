@@ -1509,6 +1509,10 @@ local PROPERTY_SCHEMA = {
 	},
 	GuiButton = {
 		Active = P("boolean", true),
+		-- slice67: tombol bisa dipilih gamepad/
+		-- SelectedObject secara default (pola Active);
+		-- GuiObject lain Selectable=false.
+		Selectable = P("boolean", true),
 		-- slice66: AutoButtonColor + Modal milik
 		-- GuiButton (TextButton + ImageButton);
 		-- sebelumnya Modal hanya di TextButton
@@ -2392,6 +2396,13 @@ local PROPERTY_SCHEMA = {
 		ModalEnabled = P("boolean", false),
 	},
 	ContextActionService = {},
+	-- slice67: objek GUI terpilih (gamepad/selection);
+	-- tulis divalidasi + SelectionGained/Lost di
+	-- setPropertyValue, Destroy/Selectable=false
+	-- membersihkan seleksi.
+	GuiService = {
+		SelectedObject = P("Ref", nil),
+	},
 }
 
 local schemaCache = {}
@@ -2562,6 +2573,9 @@ local EVENT_NAMES = {
 	KeyframeReached = true, AnimationPlayed = true,
 	AnimationStopped = true,
 	MouseEnter = true, MouseLeave = true, MouseMoved = true,
+	-- slice67: seleksi GuiObject (GuiService.
+	-- SelectedObject).
+	SelectionGained = true, SelectionLost = true,
 	-- TextBox editable (ADR-0054).
 	Focused = true, FocusLost = true,
 	-- Event UIPageLayout (slice41).
@@ -2603,6 +2617,8 @@ local EVENT_CLASS = {
 	TextBoxFocusReleased = "UserInputService",
 	JumpRequest = "UserInputService",
 	PageEnter = "UIPageLayout", PageLeave = "UIPageLayout",
+	SelectionGained = "GuiObject",
+	SelectionLost = "GuiObject",
 }
 local function eventAllowed(record, key)
 	if not EVENT_NAMES[key] then return false end
@@ -3557,6 +3573,59 @@ local function setPropertyValue(record, key, value)
 			inputState.dirtySeq += 1
 		end
 	end
+	-- slice67 GuiService.SelectedObject: hanya nil
+	-- atau GuiObject hidup Selectable=true; nilai lain
+	-- ditolak sebelum mutasi/dirty/sinyal. Pasangan
+	-- lama/baru + revisi ditangkap untuk fire
+	-- SelectionLost/Gained sesudah commit+Changed;
+	-- revisi menjaga callback reentrant yang mengganti
+	-- seleksi tidak diikuti fase basi write luar.
+	local selectionOld, selectionNew = nil, nil
+	local selectionRevision = nil
+	if record.className == "GuiService"
+		and key == "SelectedObject" then
+		local newRecord = value ~= nil
+			and proxyToRecord[value] or nil
+		if value ~= nil and (newRecord == nil
+			or newRecord.destroyed
+			or not isAClass(newRecord.className,
+				"GuiObject")) then
+			error("GuiService.SelectedObject harus nil "
+				.. "atau GuiObject hidup", 3)
+		end
+		if newRecord ~= nil
+			and getPropertyValue(newRecord, "Selectable") ~= true then
+			error("GuiService.SelectedObject harus "
+				.. "Selectable=true", 3)
+		end
+		local oldValue = record.properties.SelectedObject
+		selectionOld = oldValue ~= nil
+			and proxyToRecord[oldValue] or nil
+		selectionNew = newRecord
+		-- Same-value no-op generik: jangan naikkan
+		-- revisi (bisa menelan fase write luar).
+		if selectionOld ~= selectionNew then
+			record._selectionRevision =
+				(record._selectionRevision or 0) + 1
+			selectionRevision = record._selectionRevision
+		end
+	end
+	-- Selectable=false pada objek terpilih (slice67):
+	-- seleksi dibersihkan sesudah commit di bawah,
+	-- SelectionLost tepat sekali (jalur sama Destroy).
+	local selectionClear = nil
+	if key == "Selectable" and value == false
+		and isAClass(record.className, "GuiObject") then
+		local guiService = serviceRecords.GuiService
+		if guiService ~= nil then
+			local current = guiService.properties
+				.SelectedObject
+			if current ~= nil
+				and proxyToRecord[current] == record then
+				selectionClear = guiService
+			end
+		end
+	end
 	-- ScreenInsets (Dot PR90 turn1 P2): skema Enum generik
 	-- menerima EnumItem apa pun; enum salah jenis harus
 	-- ditolak SEBELUM mutasi/dirty/replikasi/sinyal supaya
@@ -4030,6 +4099,37 @@ local function setPropertyValue(record, key, value)
 	if fontTailRevision == nil
 		or record._fontRevisions[key] == fontTailRevision then
 		firePropertyChanged(record, key, value)
+	end
+	-- slice67: SelectionLost lama lalu SelectionGained
+	-- baru (urutan lokal), tepat sekali; callback yang
+	-- mengganti seleksi menaikkan revisi sehingga fase
+	-- write luar yang basi tidak fire. Same-value sudah
+	-- return di jalur generik sebelum commit.
+	if selectionRevision ~= nil
+		and record._selectionRevision == selectionRevision then
+		if selectionOld ~= nil
+			and selectionOld ~= selectionNew then
+			fireSignal(selectionOld, "SelectionLost")
+		end
+		if record._selectionRevision == selectionRevision
+			and selectionNew ~= nil
+			and selectionNew ~= selectionOld then
+			fireSignal(selectionNew, "SelectionGained")
+		end
+	end
+	if selectionClear ~= nil then
+		local current = selectionClear.properties
+			.SelectedObject
+		if current ~= nil
+			and proxyToRecord[current] == record then
+			selectionClear.properties.SelectedObject = nil
+			selectionClear._selectionRevision =
+				(selectionClear._selectionRevision or 0) + 1
+			markDirty(selectionClear, "SelectedObject")
+			firePropertyChanged(selectionClear,
+				"SelectedObject", nil)
+			fireSignal(record, "SelectionLost")
+		end
 	end
 	-- Page-controlled ScrollingFrame: geometri halaman
 	-- berubah -> CanvasPosition ikut halaman efektif.
@@ -15624,6 +15724,25 @@ do
 			inputState.focusedTextBox = nil
 			fireSignal(serviceRecords.UserInputService,
 				"TextBoxFocusReleased", record.proxy)
+		end
+		-- slice67: objek terpilih yang di-Destroy
+		-- membersihkan GuiService.SelectedObject +
+		-- SelectionLost tepat sekali; elemen recreate
+		-- tidak mewarisi seleksi lama.
+		local guiService = serviceRecords.GuiService
+		if guiService ~= nil then
+			local current = guiService.properties
+				.SelectedObject
+			if current ~= nil
+				and proxyToRecord[current] == record then
+				guiService.properties.SelectedObject = nil
+				guiService._selectionRevision =
+					(guiService._selectionRevision or 0) + 1
+				markDirty(guiService, "SelectedObject")
+				firePropertyChanged(guiService,
+					"SelectedObject", nil)
+				fireSignal(record, "SelectionLost")
+			end
 		end
 	end
 	function inputApi.snapshotJson()
