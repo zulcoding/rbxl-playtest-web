@@ -25,6 +25,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice76 StarterGui.ResetPlayerGuiOnSpawn (default
+  true; false menahan re-clone PlayerGui saat
+  respawn, mengalahkan ScreenGui.ResetOnSpawn) +
+  StarterGui/PlayerGui.ScreenOrientation
+  Enum.ScreenOrientation (LandscapeLeft0
+  LandscapeRight1 LandscapeSensor2 Portrait3
+  Sensor4, default LandscapeSensor, PlayerGui
+  awal dari StarterGui authored; state lokal,
+  host tidak memutar layar; enum salah jenis
+  ditolak sebelum mutasi). Pin P3 Dot PR148 R2:
+  snapshot diagnostik SendNotification privat
+  harness (count/order/field terproyeksi, tanpa
+  API publik Luau) membuktikan eviksi berlanjut
+  tiap overflow dan Callback/field asing absen.
+
 - Slice75 StarterGui:SetCore/GetCore registry lokal
   nyata: kunci boolean dikenal (TopbarEnabled,
   Badges/PointsNotificationsActive,

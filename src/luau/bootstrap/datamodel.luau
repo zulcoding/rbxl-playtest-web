@@ -426,6 +426,10 @@ local ENUM_SUBSET = {
 		ForceHide = 2 },
 	CoreGuiType = { PlayerList = 0, Health = 1, Backpack = 2,
 		Chat = 3, All = 4, EmotesMenu = 5 },
+	-- slice76: nilai resmi Enum.ScreenOrientation.
+	ScreenOrientation = { LandscapeLeft = 0,
+		LandscapeRight = 1, LandscapeSensor = 2,
+		Portrait = 3, Sensor = 4 },
 	RaycastFilterType = { Include = 0, Exclude = 1 },
 	AssetFetchStatus = { Success = 0, Failure = 1, Loading = 2,
 		TimedOut = 3, None = 4 },
@@ -2403,6 +2407,25 @@ local PROPERTY_SCHEMA = {
 		ModalEnabled = P("boolean", false),
 	},
 	ContextActionService = {},
+	-- slice76: properti StarterGui nyata.
+	-- ResetPlayerGuiOnSpawn=false menahan re-clone
+	-- PlayerGui saat respawn (mengalahkan
+	-- ScreenGui.ResetOnSpawn); ScreenOrientation
+	-- state lokal (host tidak memutar layar),
+	-- default LandscapeSensor.
+	StarterGui = {
+		ResetPlayerGuiOnSpawn = P("boolean", true),
+		ScreenOrientation = P("Enum", TV("Enum",
+			{ enum = "ScreenOrientation",
+				name = "LandscapeSensor" })),
+	},
+	-- slice76: orientasi runtime PlayerGui, awal
+	-- disalin dari StarterGui saat bootstrap.
+	PlayerGui = {
+		ScreenOrientation = P("Enum", TV("Enum",
+			{ enum = "ScreenOrientation",
+				name = "LandscapeSensor" })),
+	},
 	-- slice67: objek GUI terpilih (gamepad/selection);
 	-- tulis divalidasi + SelectionGained/Lost di
 	-- setPropertyValue, Destroy/Selectable=false
@@ -3779,6 +3802,18 @@ local function setPropertyValue(record, key, value)
 	-- menerima EnumItem apa pun; enum salah jenis harus
 	-- ditolak SEBELUM mutasi/dirty/replikasi/sinyal supaya
 	-- pasangan IgnoreGuiInset/ScreenInsets tidak berubah.
+	-- slice76 ScreenOrientation: hanya
+	-- Enum.ScreenOrientation, tolak sebelum mutasi.
+	if (record.className == "StarterGui"
+			or record.className == "PlayerGui")
+		and key == "ScreenOrientation" then
+		local data = type(value) == "table" and typedData[value] or nil
+		if data == nil or data.kind ~= "EnumItem"
+			or data.enumName ~= "ScreenOrientation" then
+			error(`{record.className}.ScreenOrientation `
+				.. "harus Enum.ScreenOrientation", 3)
+		end
+	end
 	if record.className == "ScreenGui" and key == "ScreenInsets" then
 		local data = type(value) == "table" and typedData[value] or nil
 		if data == nil or data.kind ~= "EnumItem"
@@ -14429,6 +14464,13 @@ do
 end
 
 local playerGuiRecord = newRecord("player:local/playergui", "PlayerGui", "PlayerGui")
+-- slice76: PlayerGui.ScreenOrientation awal dari
+-- StarterGui authored (bundle), tanpa sinyal.
+if serviceRecords.StarterGui.properties.ScreenOrientation
+		~= nil then
+	playerGuiRecord.properties.ScreenOrientation =
+		serviceRecords.StarterGui.properties.ScreenOrientation
+end
 playerGuiRecord.parent = playerRecord
 table.insert(playerRecord.children, playerGuiRecord)
 
@@ -14457,6 +14499,12 @@ end
 
 resetGuiOnSpawn = function()
 	if CONTEXT_NAME ~= "client" then
+		return
+	end
+	-- slice76: ResetPlayerGuiOnSpawn=false menahan
+	-- seluruh re-clone PlayerGui saat respawn.
+	if getPropertyValue(serviceRecords.StarterGui,
+			"ResetPlayerGuiOnSpawn") == false then
 		return
 	end
 	for _, entry in starterGuiClones do
@@ -20357,6 +20405,29 @@ return function(action, ...)
 			guiAbsolute.flexStats.remeasure = 0
 		end
 		return string.format("%d,%d", measure, remeasure)
+	elseif action == "coreNotificationsSnapshot" then
+		-- Harness-only (Dot PR148 R2 P3): salinan
+		-- entri diagnostik SendNotification apa
+		-- adanya (count/order/field terproyeksi);
+		-- nilai non-primitif ditandai "<tipe>"
+		-- supaya field Callback/asing yang bocor
+		-- terlihat tes. Tidak terlihat script,
+		-- bukan API publik Luau.
+		local items = {}
+		for _, entry in pathApi.coreNotifications do
+			local copy = {}
+			for key, value in entry do
+				local t = type(value)
+				if t == "string" or t == "number"
+					or t == "boolean" then
+					copy[key] = value
+				else
+					copy[key] = `<{t}>`
+				end
+			end
+			table.insert(items, copy)
+		end
+		return jsonEncodePlain(jsonArray(items))
 	elseif action == "getPropertyText" then
 		local instanceId, property = ...
 		local record = recordsById[instanceId]

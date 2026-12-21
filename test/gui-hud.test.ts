@@ -1770,6 +1770,40 @@ describe('T09 Luau GUI + DomHud E2E', () => {
     expect(findNode(snapshot.screen, 'KeepGui')).toBeUndefined();
   });
 
+  it('ResetPlayerGuiOnSpawn=false menahan re-clone respawn (slice76)', async () => {
+    const typed = (type: string, value: unknown) => ({ $type: type, value });
+    const ctx = await contexts([
+      ...root,
+      {
+        id: 'game/startergui/resetgui', className: 'ScreenGui', name: 'ResetGui',
+        parentId: 'game/startergui',
+        properties: { ResetOnSpawn: true },
+      },
+      {
+        id: 'game/startergui/resetgui/label', className: 'TextLabel', name: 'ResetLabel',
+        parentId: 'game/startergui/resetgui',
+        properties: { Text: 'reset', Size: typed('UDim2', [0, 100, 0, 40]) },
+      },
+    ]);
+    let snapshot = await ctx.client.guiSnapshot();
+    const before = findNode(snapshot.screen, 'ResetGui')!;
+    await ctx.client.run(`
+      game:GetService("StarterGui").ResetPlayerGuiOnSpawn = false
+    `, 'slice76-gate-off');
+    await ctx.client.respawnCharacter(0, 5, 0);
+    await ctx.step(1 / 60);
+    snapshot = await ctx.client.guiSnapshot();
+    // Gate mati: clone ResetOnSpawn=true tetap bertahan.
+    expect(findNode(snapshot.screen, 'ResetGui')!.id).toBe(before.id);
+    await ctx.client.run(`
+      game:GetService("StarterGui").ResetPlayerGuiOnSpawn = true
+    `, 'slice76-gate-on');
+    await ctx.client.respawnCharacter(0, 5, 0);
+    await ctx.step(1 / 60);
+    snapshot = await ctx.client.guiSnapshot();
+    expect(findNode(snapshot.screen, 'ResetGui')!.id).not.toBe(before.id);
+  });
+
   it('BillboardGui bundle/client masuk snapshot world dengan adornee', async () => {
     const ctx = await contexts();
     await ctx.client.run(`

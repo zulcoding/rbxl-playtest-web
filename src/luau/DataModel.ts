@@ -40,6 +40,20 @@ import { Scheduler, type SchedulerStats } from './Scheduler';
 
 export type ContextName = 'server' | 'client';
 
+/** Entri diagnostik SendNotification terproyeksi
+ *  (slice75): hanya field skema dikenal; nilai
+ *  non-primitif yang bocor ditandai "<tipe>". */
+export interface CoreNotificationEntry {
+  Title?: string;
+  Text?: string;
+  Icon?: string;
+  Duration?: number;
+  Button1?: string;
+  Button2?: string;
+  hasCallback?: boolean;
+  [key: string]: string | number | boolean | undefined;
+}
+
 export interface TelemetryEntry {
   context: ContextName;
   tier: 2 | 3;
@@ -1295,6 +1309,15 @@ export class DataModelContext {
     const [csv] = await this.#dispatch('getFlexStats', reset ? 1 : 0);
     const [measure, remeasure] = String(csv).split(',').map(Number);
     return { measure: measure ?? 0, remeasure: remeasure ?? 0 };
+  }
+
+  /** Snapshot diagnostik SendNotification privat
+   *  harness (Dot PR148 R2 P3): count/order/field
+   *  terproyeksi apa adanya; bukan API publik Luau,
+   *  tidak terlihat script (GetCore tetap nil). */
+  async coreNotifications(): Promise<CoreNotificationEntry[]> {
+    const [json] = await this.#dispatch('coreNotificationsSnapshot');
+    return JSON.parse(String(json)) as CoreNotificationEntry[];
   }
 
   /** Atribut primitif Player konteks ini (proof HUD/prompt):
