@@ -100,6 +100,25 @@ export class PointerTracker {
     return (this.#active.get(pointerId)?.size ?? 0) > 0;
   }
 
+  /** Tombol kanan mouse fisik sedang ditahan, siapa pun
+   * pemiliknya (host/GUI external/mask chord terakhir):
+   * state yang sama dinilai saat meminta pointer lock
+   * dan saat rekonsiliasi snapshot modal (Dot PR139
+   * R1 P2). Lepas/cancel/blur (cancelAll) membersihkan
+   * mask, jadi tidak ada RMB basi yang menahan lock. */
+  get rightMouseDown(): boolean {
+    for (const mask of this.#mask.values()) {
+      if (mask & 2) return true;
+    }
+    for (const buttons of this.#active.values()) {
+      if (buttons.has('MouseButton2')) return true;
+    }
+    for (const external of this.#external.values()) {
+      if (external.has('MouseButton2')) return true;
+    }
+    return false;
+  }
+
   /** Token penekanan aktif pointer ini (null bila tidak down). */
   pressId(pointerId: number): number | null {
     const buttons = this.#active.get(pointerId);
@@ -283,7 +302,12 @@ export class PointerTracker {
     cancelled?: boolean; processed?: boolean;
     button?: number; buttons?: number;
   }): UserInputPayload[] {
-    if (input.buttons !== undefined) {
+    if (input.cancelled) {
+      // Cancel mengakhiri pointer ini apa pun mask yang
+      // dilaporkan event: RMB tidak boleh basi sesudahnya.
+      this.#mask.delete(input.pointerId);
+      this.#external.delete(input.pointerId);
+    } else if (input.buttons !== undefined) {
       this.#mask.set(input.pointerId, input.buttons & 3);
     }
     const buttons = this.#active.get(input.pointerId);
@@ -1140,8 +1164,9 @@ export function cursorDecision(snapshot: {
     || (!forceShow && !snapshot.mouseIconEnabled);
   // slice66 GuiButton.Modal terlihat: mouse tidak
   // dikunci kecuali tombol kanan ditahan (semantik
-  // Roblox); pengecualian dinilai pada gesture
-  // permintaan lock, snapshot tanpa RMB melepas lock.
+  // Roblox); state RMB host yang sama dinilai pada
+  // gesture permintaan lock dan rekonsiliasi snapshot
+  // (Dot PR139 R1 P2), lepas/blur melepas lock.
   const lock = (snapshot.mouseBehavior === 'LockCenter'
     || snapshot.mouseBehavior === 'LockCurrentPosition')
     && !(snapshot.modalEnabled && !rightMouseDown);

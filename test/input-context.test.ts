@@ -11,6 +11,9 @@ import {
   type GamepadMovement,
 } from '../src/input/hostInput';
 import {
+  createGuiPointerWiring, reconcileCursorLock,
+} from '../src/input/guiPointerWiring';
+import {
   CharacterController, IDLE_INPUT, type CharacterInput,
 } from '../src/character/controller';
 import { ProxyRenderer } from '../src/render/ProxyRenderer';
@@ -1331,6 +1334,101 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     expect(cursorDecision({
       ...lockBase, modalEnabled: false,
     }).pointerLock).toBe(true);
+  });
+
+  it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
+    // Regresi host wiring persis skenario Dot: modal
+    // terlihat + LockCenter, RMB ditahan sampai lock
+    // diperoleh, snapshot berubah (MouseIconEnabled)
+    // selagi RMB masih ditahan tidak boleh melepas
+    // lock; lepas RMB melepasnya tanpa snapshot baru.
+    const listeners = new Map<string,
+      Array<(event: unknown) => void>>();
+    const view = {
+      addEventListener: (
+        type: string, fn: (event: unknown) => void,
+      ) => {
+        listeners.set(type,
+          [...(listeners.get(type) ?? []), fn]);
+      },
+    } as unknown as HTMLElement;
+    const dispatch = (type: string, event: object) => {
+      for (const fn of listeners.get(type) ?? []) fn(event);
+    };
+    let locked = false;
+    let exits = 0;
+    let cursor = '';
+    const host = {
+      setCursor: (c: string) => { cursor = c; },
+      isPointerLocked: () => locked,
+      exitPointerLock: () => { exits += 1; locked = false; },
+    };
+    const modalLock = {
+      mouseBehavior: 'LockCenter', mouseIcon: '',
+      mouseIconEnabled: true,
+      overrideMouseIconBehavior: 'None',
+      modalEnabled: true,
+    };
+    let cached = modalLock;
+    const wiring = createGuiPointerWiring({
+      dispatchAllowed: true,
+      fireGuiPointer: () => {},
+      fireUserInput: async () => (
+        { sunk: false, gameProcessed: false }),
+      onRightMouseChange: () => {
+        reconcileCursorLock(
+          cached, wiring.pointerTracker, host);
+      },
+    });
+    wiring.attachHostPointer(view);
+    const rmb = {
+      pointerId: 1, pointerType: 'mouse', button: 2,
+      buttons: 2, clientX: 10, clientY: 10,
+    };
+    dispatch('pointerdown', rmb);
+    expect(wiring.pointerTracker.rightMouseDown).toBe(true);
+    // Gesture lock sah selagi modal + RMB ditahan.
+    expect(cursorDecision(
+      cached, wiring.pointerTracker.rightMouseDown,
+    ).pointerLock).toBe(true);
+    locked = true;
+    // Snapshot berubah selagi RMB ditahan: lock tahan.
+    cached = { ...modalLock, mouseIconEnabled: false };
+    expect(reconcileCursorLock(
+      cached, wiring.pointerTracker, host,
+    ).pointerLock).toBe(true);
+    expect(locked).toBe(true);
+    expect(exits).toBe(0);
+    // Lepas RMB: rekonsiliasi transisi melepas lock.
+    dispatch('pointerup', { ...rmb, buttons: 0 });
+    expect(wiring.pointerTracker.rightMouseDown).toBe(false);
+    expect(locked).toBe(false);
+    expect(exits).toBe(1);
+    expect(cursor).toBe('none');
+    // RMB milik GUI (external) juga menahan, up GUI
+    // melepas lewat transisi yang sama.
+    cached = modalLock;
+    wiring.onGuiPointer(
+      'btn', 'down', 'MouseButton2', 10, 10, 1);
+    expect(wiring.pointerTracker.rightMouseDown).toBe(true);
+    locked = true;
+    reconcileCursorLock(cached, wiring.pointerTracker, host);
+    expect(exits).toBe(1);
+    wiring.onGuiPointer(
+      'btn', 'up', 'MouseButton2', 10, 10, 1);
+    expect(wiring.pointerTracker.rightMouseDown).toBe(false);
+    expect(locked).toBe(false);
+    expect(exits).toBe(2);
+    expect(cursor).toBe('default');
+    // Blur/konsol: cancelAll membersihkan RMB lalu
+    // rekonsiliasi snapshot terakhir melepas lock.
+    dispatch('pointerdown', rmb);
+    locked = true;
+    wiring.pointerTracker.cancelAll();
+    expect(wiring.pointerTracker.rightMouseDown).toBe(false);
+    reconcileCursorLock(cached, wiring.pointerTracker, host);
+    expect(locked).toBe(false);
+    expect(exits).toBe(3);
   });
 
   it('fixture bundle: script bind + snapshot + dispatch E sink', async () => {

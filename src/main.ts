@@ -21,7 +21,9 @@ import {
   initialCapabilities, keyCodeName,
   wheelPayload, type GamepadSnapshot,
 } from './input/hostInput';
-import { createGuiPointerWiring } from './input/guiPointerWiring';
+import {
+  createGuiPointerWiring, reconcileCursorLock,
+} from './input/guiPointerWiring';
 import type { InputSnapshot } from './luau/DataModel';
 import { bundleFingerprint } from './diagnostics/diagnostics';
 import type { PromptEntry } from './luau/DataModel';
@@ -396,6 +398,24 @@ try {
   const bridge = new WorldBridge(contexts, renderer, controller);
   const dispatchAllowed = !captureMode
     && canDispatchGameplay(studioOn, studioMode);
+  // Batas cursor/pointer-lock host untuk rekonsiliasi
+  // snapshot modal (slice66, Dot PR139 R1 P2).
+  const cursorLockHost = {
+    setCursor: (cursor: string) => {
+      viewEl.style.cursor = cursor;
+    },
+    isPointerLocked: () => !!document.pointerLockElement,
+    exitPointerLock: () => document.exitPointerLock(),
+  };
+  // Rekonsiliasi dari snapshot terakhir dengan state
+  // RMB tracker kini: lepas RMB/blur melepas lock modal
+  // tanpa menunggu snapshot Luau berubah.
+  const reconcileCachedCursorLock = (): void => {
+    if (inputSnapshotCache) {
+      reconcileCursorLock(
+        inputSnapshotCache, pointerTracker, cursorLockHost);
+    }
+  };
   // Wiring pointer GUI+host satu jalur (slice58): helper
   // yang sama dipakai fixture proof gui-terminal, jadi
   // terminal host/GUI chord terbukti atas kode aplikasi.
@@ -408,14 +428,16 @@ try {
     },
     fireUserInput: (payload) =>
       contexts.client.fireUserInput(payload),
-    onHostPointerDown: (event) => {
+    onHostPointerDown: () => {
       // Capture MouseBehavior LockCenter/LockCurrentPosition:
       // gesture ini satu-satunya kesempatan meminta pointer
       // lock. Modal terlihat memblokir lock kecuali
-      // tombol kanan ditahan (slice66).
+      // tombol kanan ditahan (slice66); state RMB tracker
+      // yang sama dinilai rekonsiliasi snapshot.
       if (inputSnapshotCache
         && cursorDecision(inputSnapshotCache,
-          (event.buttons & 2) !== 0).pointerLock
+          guiPointerWiring.pointerTracker.rightMouseDown)
+          .pointerLock
         && !document.pointerLockElement) {
         try {
           void viewEl.requestPointerLock();
@@ -429,6 +451,7 @@ try {
       refreshInputSoon();
     },
     isPointerLocked: (el) => document.pointerLockElement === el,
+    onRightMouseChange: () => reconcileCachedCursorLock(),
   });
   const pointerTracker = guiPointerWiring.pointerTracker;
   const hud = new DomHud(viewEl, {
@@ -530,8 +553,10 @@ try {
     inputSnapshotCache = snapshot;
     if (snapshot.seq === inputSeqApplied) return;
     inputSeqApplied = snapshot.seq;
-    const decision = cursorDecision(snapshot);
-    viewEl.style.cursor = decision.cursor;
+    // State RMB tracker kini, bukan default false:
+    // snapshot berubah selagi RMB ditahan tidak
+    // melepas lock modal sah (Dot PR139 R1 P2).
+    reconcileCursorLock(snapshot, pointerTracker, cursorLockHost);
     document.body.dataset.inputSeq = String(snapshot.seq);
     document.body.dataset.mouseBehavior = snapshot.mouseBehavior;
     document.body.dataset.modalEnabled =
@@ -540,9 +565,6 @@ try {
     document.body.dataset.lastInputType = snapshot.lastInputType;
     document.body.dataset.inputActions = snapshot.actions
       .map((a) => a.name).join(',');
-    if (!decision.pointerLock && document.pointerLockElement) {
-      document.exitPointerLock();
-    }
   };
   const refreshInputSoon = () => {
     void applyInputSnapshot().catch(() => {});
@@ -574,6 +596,9 @@ try {
     for (const payload of pointerTracker.cancelAll()) {
       void contexts.client.fireUserInput(payload);
     }
+    // RMB bersih sesudah cancelAll: lock modal lepas
+    // sekarang, bukan menunggu snapshot berubah.
+    reconcileCachedCursorLock();
     // Held gamepad + tombol CAS hanya diketahui Luau:
     // Cancel otoritatif di sana (sumbu thumbstick ke nol
     // juga), bukan hanya reset tracker host — tanpa ini

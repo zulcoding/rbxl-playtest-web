@@ -35,9 +35,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   GetPropertyChangedSignal + dirty snapshot host
   disinkron saat snapshot input. Host tidak mengunci
   pointer (MouseBehavior Lock*) selama modal terlihat
-  kecuali tombol kanan ditahan pada gesture lock;
-  snapshot tanpa RMB melepas lock yang ada.
-  Billboard/SurfaceGui modal belum.
+  kecuali tombol kanan ditahan; state RMB host yang
+  sama dinilai saat meminta lock dan rekonsiliasi
+  snapshot berubah, lepas RMB/blur melepas lock
+  (Dot PR139 R1). Billboard/SurfaceGui modal belum.
 - Slice65 GuiObject TouchRotate: dua sentuhan yang
   ownership-nya (gate Active saat down) milik
   GuiObject yang sama dan sama-sama bergerak >12px
