@@ -7456,6 +7456,97 @@ guiAbsolute.position = function(record)
 	end
 	return px + parentScale * left, py + parentScale * top
 end
+-- slice70: navigasi geometris otomatis bila
+-- NextSelection<arah> nil (eksplisit tetap menang,
+-- termasuk eksplisit invalid: tanpa fallback).
+-- Kandidat: GuiObject hidup Selectable=true,
+-- terlihat (rantai Visible + LayerCollector
+-- Enabled), di ScreenGui di PlayerGui (pola
+-- modalEnabledNow slice66), bukan objek terpilih.
+-- Pusat dari AbsolutePosition+AbsoluteSize/2;
+-- sumbu utama harus >0 searah; skor lokal
+-- utama + 2*|tegak lurus|, tie-break utama,
+-- tegak lurus, lalu id (deterministik).
+-- (pathApi: tanpa local chunk baru, limit register)
+pathApi.geometricSelection = function(current, direction)
+	local cx, cy = guiAbsolute.position(current)
+	local cw, ch = guiAbsolute.size(current)
+	cx += cw / 2
+	cy += ch / 2
+	local best = nil
+	local bestScore, bestPrimary, bestPerp = nil, nil, nil
+	for _, candidate in recordsById do
+		if candidate ~= current
+			and not candidate.destroyed
+			and isAClass(candidate.className, "GuiObject")
+			and getPropertyValue(candidate,
+				"Selectable") == true then
+			local node = candidate
+			local inScreenGui = false
+			local visible = true
+			while node ~= nil do
+				if node.destroyed then
+					visible = false
+					break
+				end
+				if isAClass(node.className, "GuiObject")
+					and node.properties.Visible == false then
+					visible = false
+					break
+				end
+				if isAClass(node.className,
+						"LayerCollector")
+					and node.properties.Enabled == false then
+					visible = false
+					break
+				end
+				if node.className == "ScreenGui" then
+					inScreenGui = true
+				end
+				if node.className == "PlayerGui" then
+					break
+				end
+				node = node.parent
+			end
+			if visible and inScreenGui
+				and node ~= nil
+				and node.className == "PlayerGui" then
+				local px, py =
+					guiAbsolute.position(candidate)
+				local pw, ph = guiAbsolute.size(candidate)
+				local dx = px + pw / 2 - cx
+				local dy = py + ph / 2 - cy
+				local primary, perp
+				if direction == "NextSelectionDown" then
+					primary, perp = dy, math.abs(dx)
+				elseif direction == "NextSelectionUp" then
+					primary, perp = -dy, math.abs(dx)
+				elseif direction == "NextSelectionRight" then
+					primary, perp = dx, math.abs(dy)
+				else
+					primary, perp = -dx, math.abs(dy)
+				end
+				if primary > 0 then
+					local score = primary + 2 * perp
+					if best == nil or score < bestScore
+						or (score == bestScore
+							and (primary < bestPrimary
+								or (primary == bestPrimary
+									and (perp < bestPerp
+										or (perp == bestPerp
+											and candidate.id
+												< best.id))))) then
+						best = candidate
+						bestScore = score
+						bestPrimary = primary
+						bestPerp = perp
+					end
+				end
+			end
+		end
+	end
+	return best
+end
 -- Properti terhitung GUI advanced (ADR-0054), read-only.
 guiAbsolute.computed = function(record, key)
 	if key == "AbsoluteContentSize"
@@ -15594,6 +15685,14 @@ do
 					local target = targetValue ~= nil
 						and proxyToRecord[targetValue]
 						or nil
+					-- slice70: NextSelection nil saja yang
+					-- fallback geometris; eksplisit invalid
+					-- (non-selectable/Destroy/self) tetap
+					-- seleksi tetap seperti slice68.
+					if targetValue == nil then
+						target = pathApi.geometricSelection(
+							current, direction)
+					end
 					if target ~= nil
 						and target ~= current
 						and not target.destroyed

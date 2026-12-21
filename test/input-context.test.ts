@@ -1734,6 +1734,83 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('navigasi geometris NextSelection nil (slice70)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local playerGui = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = playerGui
+      local gui2 = Instance.new("ScreenGui")
+      gui2.Enabled = false
+      gui2.Parent = playerGui
+      local function place(name, x, y, parent, className)
+        local obj = Instance.new(className or "TextButton")
+        obj.Name = name
+        obj.Position = UDim2.new(0, x, 0, y)
+        obj.Size = UDim2.new(0, 50, 0, 50)
+        obj.Parent = parent or gui
+        obj.SelectionGained:Connect(function()
+          record("gained", name)
+        end)
+        obj.SelectionLost:Connect(function()
+          record("lost", name)
+        end)
+        return obj
+      end
+      local a = place("A", 0, 0)
+      local inv = place("I", 0, 60)
+      inv.Visible = false
+      place("B", 0, 120)
+      place("C", 120, 120)
+      place("D", 120, 0)
+      -- Kandidat terdekat Right dari B, tapi ScreenGui
+      -- Enabled=false: harus dilewati.
+      place("E", 60, 120, gui2)
+      place("F", 240, 0, gui, "Frame")
+      GS.SelectedObject = a
+    `, 'input');
+    const press = async (key: string, type = 'Keyboard') => {
+      await ctx.client.fireUserInput({
+        phase: 'InputBegan', key, type,
+      });
+      await ctx.client.fireUserInput({
+        phase: 'InputEnded', key, type,
+      });
+    };
+    await press('Down'); // A -> B (I invisible dilewati)
+    await press('DPadRight', 'Gamepad1'); // B -> C (E disabled)
+    await press('Up'); // C -> D (lurus, bukan diagonal A)
+    await press('Left'); // D -> A
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local gui = GS.SelectedObject.Parent
+      record("sel", GS.SelectedObject.Name)
+      -- Eksplisit menang atas geometris terdekat B.
+      gui.A.NextSelectionDown = gui.D
+      -- Eksplisit invalid: tanpa fallback geometris.
+      gui.D.NextSelectionDown = gui.F
+    `, 'input');
+    await press('Down'); // A -> D eksplisit
+    await press('Down'); // D -> F non-selectable: tetap D
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-final", GS.SelectedObject.Name)
+    `, 'input');
+    expect(records).toEqual([
+      ['gained', 'A'],
+      ['lost', 'A'], ['gained', 'B'],
+      ['lost', 'B'], ['gained', 'C'],
+      ['lost', 'C'], ['gained', 'D'],
+      ['lost', 'D'], ['gained', 'A'],
+      ['sel', 'A'],
+      ['lost', 'A'], ['gained', 'D'],
+      ['sel-final', 'D'],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock
