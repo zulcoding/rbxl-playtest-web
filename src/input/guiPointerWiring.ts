@@ -100,6 +100,39 @@ export function reconcileCursorLock(
   return decision;
 }
 
+/** Target event akuisisi pointer lock (document). */
+export interface PointerLockChangeTarget {
+  addEventListener: (
+    type: 'pointerlockchange', fn: () => void,
+  ) => void;
+}
+
+/**
+ * Rekonsiliasi akuisisi pointer lock (Dot PR139 R2 P2):
+ * requestPointerLock async — grant browser bisa tiba
+ * sesudah RMB lepas (klik kanan cepat selagi modal),
+ * saat release tidak melihat lock apa pun untuk
+ * dilepas. Setiap pointerlockchange dinilai ulang
+ * dengan snapshot + state RMB tracker TERKINI, jadi
+ * grant terlambat yang sudah tidak sah dilepas tepat
+ * sekali di sini; grant selagi RMB masih ditahan /
+ * modal sudah hilang tetap dipertahankan. Host
+ * isPointerLocked harus berarti lock milik aplikasi
+ * (pointerLockElement === view), bukan lock asing.
+ */
+export function attachPointerLockReconcile(
+  target: PointerLockChangeTarget,
+  getSnapshot: () => Parameters<typeof cursorDecision>[0]
+    | null,
+  tracker: PointerTracker,
+  host: CursorLockHost,
+): void {
+  target.addEventListener('pointerlockchange', () => {
+    const snapshot = getSnapshot();
+    if (snapshot) reconcileCursorLock(snapshot, tracker, host);
+  });
+}
+
 export interface GuiPointerWiring {
   pointerTracker: PointerTracker;
   /** Callback DomHudOptions.onGuiPointer. */

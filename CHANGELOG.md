@@ -38,7 +38,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   kecuali tombol kanan ditahan; state RMB host yang
   sama dinilai saat meminta lock dan rekonsiliasi
   snapshot berubah, lepas RMB/blur melepas lock
-  (Dot PR139 R1). Billboard/SurfaceGui modal belum.
+  (Dot PR139 R1); grant pointer lock async yang tiba
+  sesudah RMB lepas dinilai ulang pada
+  pointerlockchange (snapshot + tracker terkini,
+  hanya lock milik view) dan dilepas tepat sekali
+  (Dot PR139 R2). Billboard/SurfaceGui modal belum.
 - Slice65 GuiObject TouchRotate: dua sentuhan yang
   ownership-nya (gate Active saat down) milik
   GuiObject yang sama dan sama-sama bergerak >12px

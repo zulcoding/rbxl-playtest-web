@@ -22,7 +22,8 @@ import {
   wheelPayload, type GamepadSnapshot,
 } from './input/hostInput';
 import {
-  createGuiPointerWiring, reconcileCursorLock,
+  attachPointerLockReconcile, createGuiPointerWiring,
+  reconcileCursorLock,
 } from './input/guiPointerWiring';
 import type { InputSnapshot } from './luau/DataModel';
 import { bundleFingerprint } from './diagnostics/diagnostics';
@@ -404,7 +405,10 @@ try {
     setCursor: (cursor: string) => {
       viewEl.style.cursor = cursor;
     },
-    isPointerLocked: () => !!document.pointerLockElement,
+    // Hanya lock milik aplikasi (elemen view): lock
+    // asing tidak pernah dilepas rekonsiliasi ini.
+    isPointerLocked: () =>
+      document.pointerLockElement === viewEl,
     exitPointerLock: () => document.exitPointerLock(),
   };
   // Rekonsiliasi dari snapshot terakhir dengan state
@@ -454,6 +458,13 @@ try {
     onRightMouseChange: () => reconcileCachedCursorLock(),
   });
   const pointerTracker = guiPointerWiring.pointerTracker;
+  // Grant pointer lock async bisa tiba sesudah RMB
+  // lepas: nilai ulang akuisisi dengan snapshot +
+  // tracker terkini, hanya lock milik view (Dot
+  // PR139 R2 P2).
+  attachPointerLockReconcile(
+    document, () => inputSnapshotCache,
+    pointerTracker, cursorLockHost);
   const hud = new DomHud(viewEl, {
     onButtonClick: (id) => {
       if (!dispatchAllowed) return;

@@ -11,7 +11,8 @@ import {
   type GamepadMovement,
 } from '../src/input/hostInput';
 import {
-  createGuiPointerWiring, reconcileCursorLock,
+  attachPointerLockReconcile, createGuiPointerWiring,
+  reconcileCursorLock,
 } from '../src/input/guiPointerWiring';
 import {
   CharacterController, IDLE_INPUT, type CharacterInput,
@@ -1429,6 +1430,118 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     reconcileCursorLock(cached, wiring.pointerTracker, host);
     expect(locked).toBe(false);
     expect(exits).toBe(3);
+  });
+
+  it('modal grant terlambat sesudah RMB lepas: exit sekali (Dot PR139 R2)', () => {
+    // Regresi akuisisi async persis skenario Dot:
+    // request saat RMB ditahan + modal, RMB lepas
+    // sebelum grant browser tiba (release tidak
+    // melihat lock), grant terlambat harus dilepas
+    // tepat sekali oleh pointerlockchange dengan
+    // snapshot + tracker terkini; hanya lock milik
+    // aplikasi (view), lock asing tidak disentuh.
+    const viewListeners = new Map<string,
+      Array<(event: unknown) => void>>();
+    const view = {
+      addEventListener: (
+        type: string, fn: (event: unknown) => void,
+      ) => {
+        viewListeners.set(type,
+          [...(viewListeners.get(type) ?? []), fn]);
+      },
+    } as unknown as HTMLElement;
+    const dispatchView = (type: string, event: object) => {
+      for (const fn of viewListeners.get(type) ?? []) {
+        fn(event);
+      }
+    };
+    const docListeners: Array<() => void> = [];
+    const doc = {
+      addEventListener: (
+        _type: 'pointerlockchange', fn: () => void,
+      ) => { docListeners.push(fn); },
+    };
+    const fireLockChange = () => {
+      for (const fn of docListeners) fn();
+    };
+    // Elemen pemilik lock: 'view' = aplikasi.
+    let lockOwner: string | null = null;
+    let exits = 0;
+    const host = {
+      setCursor: () => {},
+      isPointerLocked: () => lockOwner === 'view',
+      exitPointerLock: () => {
+        exits += 1; lockOwner = null;
+      },
+    };
+    const modalLock = {
+      mouseBehavior: 'LockCenter', mouseIcon: '',
+      mouseIconEnabled: true,
+      overrideMouseIconBehavior: 'None',
+      modalEnabled: true,
+    };
+    let cached = modalLock;
+    const wiring = createGuiPointerWiring({
+      dispatchAllowed: true,
+      fireGuiPointer: () => {},
+      fireUserInput: async () => (
+        { sunk: false, gameProcessed: false }),
+      onRightMouseChange: () => {
+        reconcileCursorLock(
+          cached, wiring.pointerTracker, host);
+      },
+    });
+    wiring.attachHostPointer(view);
+    attachPointerLockReconcile(
+      doc, () => cached, wiring.pointerTracker, host);
+    const rmb = {
+      pointerId: 1, pointerType: 'mouse', button: 2,
+      buttons: 2, clientX: 10, clientY: 10,
+    };
+    // RMB cepat: down (request sah) lalu lepas sebelum
+    // grant tiba; release tidak exit apa pun.
+    dispatchView('pointerdown', rmb);
+    expect(cursorDecision(
+      cached, wiring.pointerTracker.rightMouseDown,
+    ).pointerLock).toBe(true);
+    dispatchView('pointerup', { ...rmb, buttons: 0 });
+    expect(wiring.pointerTracker.rightMouseDown)
+      .toBe(false);
+    expect(exits).toBe(0);
+    // Grant terlambat tiba: exit tepat sekali.
+    lockOwner = 'view';
+    fireLockChange();
+    expect(lockOwner).toBeNull();
+    expect(exits).toBe(1);
+    // pointerlockchange dari exit itu sendiri: diam.
+    fireLockChange();
+    expect(exits).toBe(1);
+    // Grant selagi RMB masih ditahan: dipertahankan.
+    dispatchView('pointerdown', rmb);
+    lockOwner = 'view';
+    fireLockChange();
+    expect(lockOwner).toBe('view');
+    expect(exits).toBe(1);
+    dispatchView('pointerup', { ...rmb, buttons: 0 });
+    expect(lockOwner).toBeNull();
+    expect(exits).toBe(2);
+    // Snapshot terkini menang atas basi: modal hilang
+    // sebelum grant tiba, LockCenter tanpa RMB sah.
+    dispatchView('pointerdown', rmb);
+    dispatchView('pointerup', { ...rmb, buttons: 0 });
+    cached = { ...modalLock, modalEnabled: false };
+    lockOwner = 'view';
+    fireLockChange();
+    expect(lockOwner).toBe('view');
+    expect(exits).toBe(2);
+    lockOwner = null;
+    // Lock asing bukan milik aplikasi: tidak dilepas
+    // walau snapshot modal + RMB lepas.
+    cached = modalLock;
+    lockOwner = 'other';
+    fireLockChange();
+    expect(lockOwner).toBe('other');
+    expect(exits).toBe(2);
   });
 
   it('fixture bundle: script bind + snapshot + dispatch E sink', async () => {
