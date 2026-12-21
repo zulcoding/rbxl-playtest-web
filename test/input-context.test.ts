@@ -645,12 +645,18 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       UIS.TouchLongPress:Connect(function(pos, state)
         record("long", pos[1].X, state.Name)
       end)
-      -- TouchPinch UIS saja slice61; Frame/Part tidak.
+      -- TouchPinch UIS slice61 + GuiObject slice64;
+      -- Frame bisa, Part tidak.
       local frameOk = pcall(function()
         Instance.new("Frame").TouchPinch:Connect(
           function() end)
       end)
       record("framePinch", frameOk)
+      local partOk = pcall(function()
+        Instance.new("Part").TouchPinch:Connect(
+          function() end)
+      end)
+      record("partPinch", partOk)
     `, 'input');
     const touch = (
       phase: 'InputBegan' | 'InputChanged' | 'InputEnded'
@@ -717,7 +723,8 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     await touch('InputEnded', 80, 800, 12);
     await touch('InputEnded', 220, 800, 13);
     expect(records).toEqual([
-      ['framePinch', false],
+      ['framePinch', true],
+      ['partPinch', false],
       ['pinch', 2, 80, 220, 1.4, 0, 'Begin', false],
       ['pinch', 2, 80, 240, 1.6, 2, 'Change', false],
       ['pinch', 2, 80, 240, 1.6, 0, 'End', false],

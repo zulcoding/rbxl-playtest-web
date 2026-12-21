@@ -2546,7 +2546,7 @@ local EVENT_NAMES = {
 	TouchTap = true, TouchTapInWorld = true,
 	TouchLongPress = true, -- slice59 UIS, slice63 GuiObject
 	TouchSwipe = true, -- slice60 UIS + GuiObject
-	TouchPinch = true, -- slice61 UIS saja
+	TouchPinch = true, -- slice61 UIS, slice64 GuiObject
 	TouchRotate = true, -- slice62 UIS saja
 	LastInputTypeChanged = true, GamepadConnected = true,
 	GamepadDisconnected = true, WindowFocused = true,
@@ -2608,11 +2608,13 @@ local function eventAllowed(record, key)
 		return record.className == "UserInputService"
 			or isAClass(record.className, "GuiObject")
 	end
-	-- Slice58/60/63: TouchTap/TouchSwipe/TouchLongPress
-	-- GuiObject + UserInputService (TouchTapInWorld,
-	-- TouchPinch, TouchRotate tetap UIS saja).
+	-- Slice58/60/63/64: TouchTap/TouchSwipe/
+	-- TouchLongPress/TouchPinch GuiObject +
+	-- UserInputService (TouchTapInWorld dan
+	-- TouchRotate tetap UIS saja).
 	if key == "TouchTap" or key == "TouchSwipe"
-		or key == "TouchLongPress" then
+		or key == "TouchLongPress"
+		or key == "TouchPinch" then
 		return record.className == "UserInputService"
 			or isAClass(record.className, "GuiObject")
 	end
@@ -2749,9 +2751,11 @@ local inputState = {
 	-- saat up, dikonsumsi fase tap DomHud (kualifikasi
 	-- durasi/jarak gesture di host). Cancel menghapus.
 	guiTouchTapOwners = {},
-	-- TouchPinch UIS slice61: pasangan sentuhan aktif
-	-- {a, b, startDist, lastScale, lastTime, processed}
-	-- atau nil; Begin/Change/End/Cancel tepat sekali.
+	-- TouchPinch UIS slice61 + GuiObject slice64:
+	-- pasangan sentuhan aktif {a, b, startDist,
+	-- lastScale, lastTime, processed, guiId,
+	-- guiOwnerA/B + kuncinya, guiBegan} atau nil;
+	-- Begin/Change/End/Cancel tepat sekali.
 	pinch = nil,
 	-- TouchRotate UIS slice62: pasangan sentuhan
 	-- aktif {a, b, startAngle, lastRotation,
@@ -13938,6 +13942,21 @@ do
 							held.x, held.y, "Cancel",
 							guiId, owner)
 					end
+					-- Terminal TouchPinch/TouchRotate
+					-- tombol CAS (slice64) helper yang
+					-- sama dengan dispatch: unbind di
+					-- callback UIS Begin pinch memicu
+					-- Cancel UIS di sini, fase GuiObject
+					-- dijaga flag emitted (Begin GuiObject
+					-- belum terbit = diam).
+					if held.typeName == "Touch" then
+						inputApi.pinchTerminal(held,
+							held.x, held.y,
+							"InputCancelled")
+						inputApi.rotateTerminal(held,
+							held.x, held.y,
+							"InputCancelled")
+					end
 					-- Pasangkan UIS InputBegan tombol
 					-- yang sudah ter-fire saat down.
 					fireSignal(
@@ -14413,23 +14432,26 @@ do
 	-- record (Gui diam), dan gesture baru pointer sama
 	-- yang mulai di callback itu tidak menerima fase
 	-- gesture lama (identitas record harus sama).
-	-- Urutan lokal: UIS dulu, lalu GuiObject.
+	-- Urutan lokal: UIS dulu, lalu GuiObject. Return
+	-- ketiga kunci ownership (slice64 TouchPinch
+	-- memverifikasi identitas dua record peserta).
 	function inputApi.guiLongPressOwner(held)
-		if held == nil then return nil, nil end
+		if held == nil then return nil, nil, nil end
 		-- Tombol sentuh ContextActionService: held
 		-- berkunci ContextButton, identitas GUI-nya
 		-- disimpan eksplisit saat down (slice63).
 		if held.guiId ~= nil then
+			local ownerKey = held.guiId .. ":Touch:"
+				.. tostring(held.guiPointerId or 0)
 			return held.guiId, inputState
-				.guiTouchTapOwners[held.guiId
-					.. ":Touch:"
-					.. tostring(held.guiPointerId or 0)]
+				.guiTouchTapOwners[ownerKey], ownerKey
 		end
 		local guiId, guiPid = string.match(held.key,
 			"^Touch:gui:(.+):(%d+)$")
-		if guiId == nil then return nil, nil end
-		return guiId, inputState.guiTouchTapOwners[
-			guiId .. ":Touch:" .. guiPid]
+		if guiId == nil then return nil, nil, nil end
+		local ownerKey = guiId .. ":Touch:" .. guiPid
+		return guiId, inputState
+			.guiTouchTapOwners[ownerKey], ownerKey
 	end
 	function inputApi.fireGuiLongPress(held, x, y,
 		stateName, guiId, owner)
@@ -14465,17 +14487,26 @@ do
 			enumItem("UserInputState", stateName))
 	end
 
-	-- TouchPinch UIS slice61: dua sentuhan yang sama-sama
-	-- bergerak >12px dari titik down-nya dan jarak antar
-	-- keduanya berubah >12px dari jarak awal pasangan
-	-- memulai pinch (ambang lokal). Syarat kedua jari
-	-- bergerak menjaga kontrak slice60: jari diam
-	-- (joystick/tombol) + jari lain swipe tetap
-	-- TouchSwipe, bukan pinch; pinch satu jari jangkar
-	-- belum didukung. scale = jarak kini / jarak awal
-	-- pasangan (saat sentuhan kedua turun), velocity =
-	-- perubahan scale per detik virtual. Posisi =
-	-- {Vector2, Vector2} urutan down pasangan.
+	-- TouchPinch UIS slice61 + GuiObject slice64: dua
+	-- sentuhan yang sama-sama bergerak >12px dari titik
+	-- down-nya dan jarak antar keduanya berubah >12px
+	-- dari jarak awal pasangan memulai pinch (ambang
+	-- lokal). Syarat kedua jari bergerak menjaga
+	-- kontrak slice60: jari diam (joystick/tombol) +
+	-- jari lain swipe tetap TouchSwipe, bukan pinch;
+	-- pinch satu jari jangkar belum didukung. scale =
+	-- jarak kini / jarak awal pasangan (saat sentuhan
+	-- kedua turun), velocity = perubahan scale per
+	-- detik virtual. Posisi = {Vector2, Vector2}
+	-- urutan down pasangan. GuiObject hanya bila KEDUA
+	-- peserta ownership-nya (gate Active saat down,
+	-- record guiTouchTapOwners slice58) milik elemen
+	-- yang sama; argumen resmi GuiObject tanpa
+	-- gameProcessed, urutan lokal UIS lalu GuiObject,
+	-- tepat sekali per fase (Change hanya bila scale
+	-- berubah). Active mati sesudah down tidak
+	-- mencabut ownership; Destroy elemen mem-purge
+	-- fase GuiObject (terminal UIS tetap).
 	local function pinchTouchHeld()
 		local touches = {}
 		for _, entry in inputState.held do
@@ -14489,16 +14520,74 @@ do
 		local dx, dy = a.x - b.x, a.y - b.y
 		return math.sqrt(dx * dx + dy * dy)
 	end
-	local function firePinch(pinch, a, b, scale, velocity,
-		stateName)
-		local service = serviceRecords.UserInputService
-		if service == nil then return end
-		fireSignal(service, "TouchPinch", {
+	-- Fase GuiObject slice64 dari snapshot ownership
+	-- kedua peserta saat Begin diklasifikasikan.
+	-- Flag emitted guiBegan (pelajaran Dot PR136 P2):
+	-- Begin GuiObject terbit sesudah callback UIS,
+	-- jadi callback UIS yang mengakhiri sentuhan
+	-- (mis. unbind tombol CAS) memicu terminal
+	-- sebelum Begin GuiObject sempat terbit —
+	-- terminal GuiObject hanya bila Begin-nya
+	-- benar-benar terbit, flag dibersihkan lebih dulu
+	-- supaya tepat sekali di semua jalur terminal
+	-- (dispatch, tombol CAS, unbind/cancelAll lewat
+	-- helper pinchTerminal yang sama). Begin/Change
+	-- GuiObject juga hanya bila pinch ini masih aktif
+	-- sesudah callback UIS (terminal bersarang tidak
+	-- diikuti fase GuiObject basi). Identitas record
+	-- ownership harus sama: Destroy mem-purge record
+	-- (GuiObject diam), gesture baru pointer sama
+	-- tidak menerima fase gesture lama.
+	local function fireGuiPinch(pinch, a, b, scale,
+		velocity, stateName)
+		if pinch.guiId == nil then return end
+		if stateName == "Begin" then
+			if pinch.guiBegan
+				or inputState.pinch ~= pinch then
+				return
+			end
+		elseif stateName == "Change" then
+			if not pinch.guiBegan
+				or inputState.pinch ~= pinch then
+				return
+			end
+		else
+			if not pinch.guiBegan then return end
+			pinch.guiBegan = false
+		end
+		if inputState.guiTouchTapOwners[
+				pinch.guiOwnerKeyA] ~= pinch.guiOwnerA
+			or inputState.guiTouchTapOwners[
+				pinch.guiOwnerKeyB] ~= pinch.guiOwnerB then
+			return
+		end
+		local record = recordsById[pinch.guiId]
+		if record == nil or record.destroyed then return end
+		if stateName == "Begin" then
+			-- Tandai sebelum Fire: callback Begin
+			-- GuiObject yang mengakhiri sentuhan
+			-- menerima terminal berpasangan.
+			pinch.guiBegan = true
+		end
+		fireSignal(record, "TouchPinch", {
 			makeTyped("Vector2", { x = a.x, y = a.y }),
 			makeTyped("Vector2", { x = b.x, y = b.y }),
 		}, scale, velocity,
-			enumItem("UserInputState", stateName),
-			pinch.processed == true)
+			enumItem("UserInputState", stateName))
+	end
+	local function firePinch(pinch, a, b, scale, velocity,
+		stateName)
+		local service = serviceRecords.UserInputService
+		if service ~= nil then
+			fireSignal(service, "TouchPinch", {
+				makeTyped("Vector2", { x = a.x, y = a.y }),
+				makeTyped("Vector2", { x = b.x, y = b.y }),
+			}, scale, velocity,
+				enumItem("UserInputState", stateName),
+				pinch.processed == true)
+		end
+		fireGuiPinch(pinch, a, b, scale, velocity,
+			stateName)
 	end
 	-- Dipanggil sesudah TouchMoved sentuhan peserta
 	-- potensial: mulai pinch bila syarat terpenuhi,
@@ -14541,6 +14630,21 @@ do
 		if math.abs(pinchDist(a, b) - cand.startDist)
 			<= 12 then return end
 		a.pinchBegan, b.pinchBegan = true, true
+		-- Snapshot ownership GuiObject kedua peserta
+		-- (slice64) sebelum callback UIS Begin:
+		-- peserta pinch tidak TouchTap/TouchSwipe
+		-- GuiObject (marker pinch di record ownership,
+		-- cermin marker longPress), dan fase GuiObject
+		-- hanya bila kedua record milik elemen sama.
+		local guiIdA, ownerA, ownerKeyA = inputApi
+			.guiLongPressOwner(a)
+		local guiIdB, ownerB, ownerKeyB = inputApi
+			.guiLongPressOwner(b)
+		if ownerA ~= nil then ownerA.pinch = true end
+		if ownerB ~= nil then ownerB.pinch = true end
+		local sameGui = guiIdA ~= nil
+			and guiIdA == guiIdB
+			and ownerA ~= nil and ownerB ~= nil
 		local scale = pinchDist(a, b) / cand.startDist
 		local pinchState = {
 			a = a.key, b = b.key,
@@ -14548,6 +14652,12 @@ do
 			lastScale = scale, lastTime = virtualTime,
 			processed = a.longPressProcessed == true
 				or b.longPressProcessed == true,
+			guiId = sameGui and guiIdA or nil,
+			guiOwnerA = sameGui and ownerA or nil,
+			guiOwnerKeyA = sameGui and ownerKeyA or nil,
+			guiOwnerB = sameGui and ownerB or nil,
+			guiOwnerKeyB = sameGui and ownerKeyB or nil,
+			guiBegan = false,
 		}
 		inputState.pinch = pinchState
 		inputState.pinchCandidate = nil
@@ -14558,8 +14668,17 @@ do
 	-- sekali dengan scale akhir; sentuhan tersisa tidak
 	-- memulai pinch baru sampai pasangan baru turun.
 	local function pinchTerminal(held, x, y, phase)
+		if held == nil then return end
+		-- Kandidat pasangan peserta ini ikut bersih di
+		-- semua jalur terminal (slice64): dispatch,
+		-- tombol CAS up/cancel, unbind/cancelAll.
+		local cand = inputState.pinchCandidate
+		if cand ~= nil and (held.key == cand.a
+			or held.key == cand.b) then
+			inputState.pinchCandidate = nil
+		end
 		local pinch = inputState.pinch
-		if pinch == nil or held == nil then return end
+		if pinch == nil then return end
 		if held.key ~= pinch.a and held.key ~= pinch.b then
 			return
 		end
@@ -14657,6 +14776,21 @@ do
 			rotateAngle(a, b), cand.startAngle)
 		if math.abs(rotation) <= 0.1 then return end
 		a.rotateBegan, b.rotateBegan = true, true
+		-- Marker eksklusi rotate di record ownership
+		-- GuiObject kedua peserta (Dot PR137 P2,
+		-- cermin marker pinch slice64): gerak dua
+		-- jari GUI kini mengklasifikasi rotate lewat
+		-- jalur move GUI, jadi fase swipe/tap host
+		-- sesudahnya tidak boleh fire TouchSwipe/
+		-- TouchTap GuiObject untuk jari yang sama
+		-- (UIS Swipe/Tap sudah menolak rotateBegan).
+		-- Jari diam + jari swipe tidak Begin rotate
+		-- (syarat kedua jari bergerak), jadi kontrak
+		-- still+swipe slice60 tetap utuh.
+		local _, ownerA = inputApi.guiLongPressOwner(a)
+		local _, ownerB = inputApi.guiLongPressOwner(b)
+		if ownerA ~= nil then ownerA.rotate = true end
+		if ownerB ~= nil then ownerB.rotate = true end
 		local rotateState = {
 			a = a.key, b = b.key,
 			startAngle = cand.startAngle,
@@ -14674,8 +14808,14 @@ do
 	-- peserta itu (pola pinch): End/Cancel tepat
 	-- sekali dengan rotation akhir.
 	local function rotateTerminal(held, x, y, phase)
+		if held == nil then return end
+		local cand = inputState.rotateCandidate
+		if cand ~= nil and (held.key == cand.a
+			or held.key == cand.b) then
+			inputState.rotateCandidate = nil
+		end
 		local rotate = inputState.rotate
-		if rotate == nil or held == nil then return end
+		if rotate == nil then return end
 		if held.key ~= rotate.a
 			and held.key ~= rotate.b then return end
 		local otherKey = held.key == rotate.a
@@ -14698,6 +14838,56 @@ do
 		fireRotate(rotate, a, b, rotation, velocity,
 			phase == "InputEnded" and "End" or "Cancel")
 	end
+	-- Kandidat pinch/rotate sesudah satu sentuhan turun
+	-- terdaftar (slice64): tepat dua sentuhan; sentuhan
+	-- ketiga membatalkan pasangan (>2 jari belum).
+	-- Kandidat terpisah: pinch Begin tidak menghapus
+	-- sudut awal pasangan (dan sebaliknya), jadi rotate
+	-- ortogonal boleh Begin untuk pasangan yang sama.
+	-- Dipakai dispatch InputBegan dan tombol CAS down
+	-- (held ContextButton ikut pasangan yang sama).
+	local function pinchRotateCandidates()
+		if inputState.pinch == nil then
+			local touches = pinchTouchHeld()
+			if #touches == 2 then
+				local dist = pinchDist(
+					touches[1], touches[2])
+				inputState.pinchCandidate =
+					dist > 0 and {
+						a = touches[1].key,
+						b = touches[2].key,
+						startDist = dist,
+					} or nil
+			else
+				inputState.pinchCandidate = nil
+			end
+		end
+		if inputState.rotate == nil then
+			local touches = pinchTouchHeld()
+			if #touches == 2
+				and pinchDist(touches[1],
+					touches[2]) > 0 then
+				inputState.rotateCandidate = {
+					a = touches[1].key,
+					b = touches[2].key,
+					startAngle = rotateAngle(
+						touches[1], touches[2]),
+				}
+			else
+				inputState.rotateCandidate = nil
+			end
+		end
+	end
+	-- Jalur di luar blok ini (move GuiObject host,
+	-- terminal tombol CAS/unbind yang didefinisikan
+	-- sebelum helper lokal ini) memanggil lewat
+	-- inputApi; semua jalur terminal pinch/rotate
+	-- memakai helper yang sama (slice64).
+	inputApi.pinchMoved = pinchMoved
+	inputApi.rotateMoved = rotateMoved
+	inputApi.pinchTerminal = pinchTerminal
+	inputApi.rotateTerminal = rotateTerminal
+	inputApi.pinchRotateCandidates = pinchRotateCandidates
 
 	-- Dispatch satu input fisik host. Return sunk, processed.
 	function inputApi.dispatch(payload)
@@ -14927,42 +15117,7 @@ do
 			if phase == "InputBegan" then
 				fireSignal(service, "TouchStarted", obj,
 					gameProcessed)
-				-- Kandidat pinch slice61: tepat dua
-				-- sentuhan; sentuhan ketiga membatalkan
-				-- pasangan (pinch >2 jari belum).
-				if inputState.pinch == nil then
-					local touches = pinchTouchHeld()
-					if #touches == 2 then
-						local dist = pinchDist(
-							touches[1], touches[2])
-						inputState.pinchCandidate =
-							dist > 0 and {
-								a = touches[1].key,
-								b = touches[2].key,
-								startDist = dist,
-							} or nil
-					else
-						inputState.pinchCandidate = nil
-					end
-				end
-				-- Kandidat rotate slice62 terpisah:
-				-- pinch Begin tidak menghapus sudut
-				-- awal pasangan (dan sebaliknya).
-				if inputState.rotate == nil then
-					local touches = pinchTouchHeld()
-					if #touches == 2
-						and pinchDist(touches[1],
-							touches[2]) > 0 then
-						inputState.rotateCandidate = {
-							a = touches[1].key,
-							b = touches[2].key,
-							startAngle = rotateAngle(
-								touches[1], touches[2]),
-						}
-					else
-						inputState.rotateCandidate = nil
-					end
-				end
+				pinchRotateCandidates()
 			elseif phase == "InputChanged" then
 				fireSignal(service, "TouchMoved", obj,
 					gameProcessed)
@@ -14989,19 +15144,7 @@ do
 						longState, guiId, tapOwner)
 				end
 				pinchTerminal(held, x, y, phase)
-				local cand = inputState.pinchCandidate
-				if cand ~= nil and held ~= nil
-					and (held.key == cand.a
-						or held.key == cand.b) then
-					inputState.pinchCandidate = nil
-				end
 				rotateTerminal(held, x, y, phase)
-				local rcand = inputState.rotateCandidate
-				if rcand ~= nil and held ~= nil
-					and (held.key == rcand.a
-						or held.key == rcand.b) then
-					inputState.rotateCandidate = nil
-				end
 				fireSignal(service, "TouchEnded", obj,
 					gameProcessed)
 				if phase == "InputEnded" and held ~= nil
@@ -15260,6 +15403,13 @@ do
 			}
 			inputState.heldByKey[heldKey] = held
 			table.insert(inputState.held, held)
+			-- Kandidat pinch/rotate slice64: sentuhan
+			-- tombol CAS ikut pasangan yang sama dengan
+			-- sentuhan GUI/dunia (sentuhan ketiga
+			-- membatalkan kandidat).
+			if held.typeName == "Touch" then
+				inputApi.pinchRotateCandidates()
+			end
 			fireSignal(serviceRecords.UserInputService,
 				"InputBegan", obj, true)
 		elseif phase == "up" or phase == "cancel" then
@@ -15303,6 +15453,18 @@ do
 					true)
 				inputApi.fireGuiLongPress(held, tx, ty,
 					stateName, guiId, owner)
+			end
+			-- Terminal TouchPinch/TouchRotate tombol
+			-- CAS (slice64) sebelum InputEnded, helper
+			-- yang sama dengan dispatch/unbind.
+			if held.typeName == "Touch" then
+				local tx, ty = x or held.x, y or held.y
+				local termPhase = phase == "up"
+					and "InputEnded" or "InputCancelled"
+				inputApi.pinchTerminal(held, tx, ty,
+					termPhase)
+				inputApi.rotateTerminal(held, tx, ty,
+					termPhase)
 			end
 			fireSignal(serviceRecords.UserInputService,
 				"InputEnded", obj, true)
@@ -18999,6 +19161,20 @@ return function(action, ...)
 					"Change", pointerType == "Touch" and "Touch"
 						or "MouseMovement"))
 			end
+			-- Move sentuh GUI tidak dispatch UIS
+			-- InputChanged (down tertelan DomHud), jadi
+			-- klasifikasi pinch/rotate pasangan jalan
+			-- di sini sesudah posisi/moved held
+			-- diperbarui (slice64, cermin dispatch
+			-- TouchMoved -> pinchMoved/rotateMoved):
+			-- tanpa ini dua jari di GuiObject tidak
+			-- pernah Begin TouchPinch UIS/GuiObject.
+			-- Change hanya bila scale/rotation berubah,
+			-- jadi move ganda host tidak dobel fase.
+			if pointerType == "Touch" then
+				inputApi.pinchMoved()
+				inputApi.rotateMoved()
+			end
 		elseif phase == "enter" then
 			getSignal(record, "MouseEnter"):Fire(
 				inputState.mouse.x, inputState.mouse.y)
@@ -19151,11 +19327,15 @@ return function(action, ...)
 			-- sekali per pointer. Urutan lokal: sesudah
 			-- InputEnded dan sesudah MouseButton1Click/
 			-- Activated. Posisi = {Vector2 posisi up}.
+			-- Peserta TouchPinch slice64 / TouchRotate
+			-- (Dot PR137 P2) tidak TouchTap.
 			local tapOwner =
 				inputState.guiTouchTapOwners[ownerKey]
 			inputState.guiTouchTapOwners[ownerKey] = nil
 			if tapOwner ~= nil and tapOwner.ended
 				and not tapOwner.longPress
+				and not tapOwner.pinch
+				and not tapOwner.rotate
 				and tapOwner.maxDist <= 10 then
 				getSignal(record, "TouchTap"):Fire({
 					makeTyped("Vector2", {
@@ -19174,11 +19354,15 @@ return function(action, ...)
 			-- dominan, tepat sekali per pointer.
 			-- Argumen sama UIS: (SwipeDirection,
 			-- numberOfTouches=1 gesture elemen ini).
+			-- Peserta TouchPinch slice64 / TouchRotate
+			-- (Dot PR137 P2) tidak TouchSwipe.
 			local tapOwner =
 				inputState.guiTouchTapOwners[ownerKey]
 			inputState.guiTouchTapOwners[ownerKey] = nil
 			if tapOwner ~= nil and tapOwner.ended
-				and not tapOwner.longPress then
+				and not tapOwner.longPress
+				and not tapOwner.pinch
+				and not tapOwner.rotate then
 				local dx = inputState.mouse.x - tapOwner.x
 				local dy = inputState.mouse.y - tapOwner.y
 				if math.sqrt(dx * dx + dy * dy) >= 48 then

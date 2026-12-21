@@ -1451,6 +1451,393 @@ describe('slice17 Luau GUI advanced', () => {
     ]);
   });
 
+  it('GuiObject TouchPinch host (slice64)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "Gui"
+      gui.Parent = game:GetService("Players").LocalPlayer.PlayerGui
+      local function make(className, name, active)
+        local obj = Instance.new(className)
+        obj.Name = name
+        if active ~= nil then obj.Active = active end
+        obj.Parent = gui
+        obj.TouchPinch:Connect(function(pos, scale, vel,
+            state, ...)
+          record(name, "pinch", #pos, pos[1].X, pos[1].Y,
+            pos[2].X, pos[2].Y,
+            math.floor(scale * 1000 + 0.5) / 1000,
+            math.floor(vel * 1000 + 0.5) / 1000,
+            state.Name, select("#", ...))
+        end)
+        obj.TouchSwipe:Connect(function(dir, n)
+          record(name, "swipe", dir.Name, n)
+        end)
+        obj.TouchTap:Connect(function()
+          record(name, "tap")
+        end)
+        obj.TouchLongPress:Connect(function(pos, state)
+          record(name, "long", state.Name)
+        end)
+        return obj
+      end
+      make("TextButton", "Btn")
+      make("Frame", "Drag", true)
+      make("Frame", "Idle")
+      make("TextButton", "Other")
+      local UIS = game:GetService("UserInputService")
+      UIS.TouchPinch:Connect(function(pos, scale, vel,
+          state, processed)
+        record("uis", "pinch",
+          math.floor(scale * 1000 + 0.5) / 1000,
+          math.floor(vel * 1000 + 0.5) / 1000,
+          state.Name, processed)
+        if state.Name == "Begin"
+          and UIS:GetAttribute("PinchUnbindOnce") then
+          UIS:SetAttribute("PinchUnbindOnce", false)
+          game:GetService("ContextActionService")
+            :UnbindAction("JumpBtn")
+        end
+      end)
+      UIS.TouchRotate:Connect(function(pos, rotation,
+          vel, state, processed)
+        record("uis", "rotate",
+          math.floor(rotation * 1000 + 0.5) / 1000,
+          state.Name, processed)
+      end)
+      UIS.TouchSwipe:Connect(function(dir, n, processed)
+        record("uis", "swipe", dir.Name, n, processed)
+      end)
+      UIS.TouchTap:Connect(function(pos, processed)
+        record("uis", "tap", processed)
+      end)
+      UIS.TouchLongPress:Connect(function(pos, state,
+          processed)
+        record("uis", "long", state.Name, processed)
+      end)
+    `, 'gui-advanced');
+    const snapshot = await ctx.client.guiSnapshot();
+    const button = findNode(snapshot.screen, 'Btn')!;
+    const drag = findNode(snapshot.screen, 'Drag')!;
+    const idle = findNode(snapshot.screen, 'Idle')!;
+    const other = findNode(snapshot.screen, 'Other')!;
+    const fire = (
+      id: string,
+      phase: 'down' | 'move' | 'up' | 'cancel'
+        | 'tap' | 'tapEnd' | 'swipe',
+      x: number, y: number, pid: number,
+    ) => ctx.client.fireGuiPointer(id, phase, 'Touch', x, y, pid);
+    // Dua jari di elemen sama: Begin saat keduanya
+    // bergerak >12px dan jarak berubah >12px (jarak
+    // awal 100 -> 180, scale 1,8), urutan UIS lalu
+    // GuiObject, argumen GuiObject tanpa processed
+    // (extra = 0), posisi urutan down. Active mati
+    // sesudah down: ownership tetap, Change scale 2
+    // velocity 2/dtk; move scale sama diam. End tepat
+    // sekali; peserta tidak TouchTap/TouchSwipe
+    // GuiObject walau fase swipe/tap host dikirim.
+    await fire(button.id, 'down', 100, 100, 1);
+    await fire(button.id, 'down', 200, 100, 2);
+    await fire(button.id, 'move', 60, 100, 1);
+    await fire(button.id, 'move', 240, 100, 2);
+    await ctx.client.run(
+      'game:GetService("Players").LocalPlayer.PlayerGui'
+      + '.Gui.Btn.Active = false', 'gui-advanced');
+    await ctx.step(0.1);
+    await fire(button.id, 'move', 260, 100, 2);
+    await fire(button.id, 'move', 260, 100, 2);
+    await ctx.client.run(
+      'game:GetService("Players").LocalPlayer.PlayerGui'
+      + '.Gui.Btn.Active = true', 'gui-advanced');
+    await fire(button.id, 'up', 60, 100, 1);
+    await fire(button.id, 'up', 260, 100, 2);
+    await fire(button.id, 'swipe', 260, 100, 2);
+    await fire(button.id, 'tap', 60, 100, 1);
+    // Satu jari di elemen lain: UIS saja, kedua elemen
+    // diam; peserta tetap tidak TouchSwipe GuiObject.
+    await fire(button.id, 'down', 100, 200, 3);
+    await fire(other.id, 'down', 200, 200, 4);
+    await fire(button.id, 'move', 50, 200, 3);
+    await fire(other.id, 'move', 250, 200, 4);
+    await fire(button.id, 'up', 50, 200, 3);
+    await fire(other.id, 'up', 250, 200, 4);
+    await fire(button.id, 'swipe', 50, 200, 3);
+    await fire(other.id, 'swipe', 250, 200, 4);
+    // Frame idle (Active false) kedua jari: UIS saja.
+    await fire(idle.id, 'down', 100, 300, 5);
+    await fire(idle.id, 'down', 200, 300, 6);
+    await fire(idle.id, 'move', 50, 300, 5);
+    await fire(idle.id, 'move', 250, 300, 6);
+    await fire(idle.id, 'up', 50, 300, 5);
+    await fire(idle.id, 'up', 250, 300, 6);
+    // Frame Active kedua jari: Begin/End GuiObject.
+    await fire(drag.id, 'down', 100, 400, 7);
+    await fire(drag.id, 'down', 200, 400, 8);
+    await fire(drag.id, 'move', 50, 400, 7);
+    await fire(drag.id, 'move', 250, 400, 8);
+    await fire(drag.id, 'up', 50, 400, 7);
+    await fire(drag.id, 'up', 250, 400, 8);
+    await fire(drag.id, 'tapEnd', 50, 400, 7);
+    await fire(drag.id, 'tapEnd', 250, 400, 8);
+    // Satu peserta sudah Begin TouchLongPress:
+    // pasangan tidak diklasifikasikan pinch (kontrak
+    // Dot PR133), terminal LongPress tepat sekali.
+    await fire(button.id, 'down', 100, 500, 9);
+    await ctx.step(0.5);
+    await fire(button.id, 'down', 200, 500, 10);
+    await fire(button.id, 'move', 50, 500, 9);
+    await fire(button.id, 'move', 250, 500, 10);
+    await ctx.step(0.6);
+    await fire(button.id, 'up', 50, 500, 9);
+    await fire(button.id, 'up', 250, 500, 10);
+    await fire(button.id, 'tapEnd', 50, 500, 9);
+    await fire(button.id, 'tapEnd', 250, 500, 10);
+    // Destroy sesudah Begin: fase GuiObject ter-purge,
+    // terminal UIS End tetap tepat sekali.
+    await fire(other.id, 'down', 100, 600, 11);
+    await fire(other.id, 'down', 200, 600, 12);
+    await fire(other.id, 'move', 50, 600, 11);
+    await fire(other.id, 'move', 250, 600, 12);
+    await ctx.client.run(
+      'game:GetService("Players").LocalPlayer.PlayerGui'
+      + '.Gui.Other:Destroy()', 'gui-advanced');
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: '', type: 'Touch',
+      x: 50, y: 600, touchId: `gui:${other.id}:11`,
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: '', type: 'Touch',
+      x: 250, y: 600, touchId: `gui:${other.id}:12`,
+    });
+    // Destroy sebelum Begin: UIS Begin/End saja.
+    await fire(drag.id, 'down', 100, 650, 13);
+    await fire(drag.id, 'down', 200, 650, 14);
+    await ctx.client.run(
+      'game:GetService("Players").LocalPlayer.PlayerGui'
+      + '.Gui.Drag:Destroy()', 'gui-advanced');
+    await ctx.client.fireUserInput({
+      phase: 'InputChanged', key: '', type: 'Touch',
+      x: 50, y: 650, touchId: `gui:${drag.id}:13`,
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputChanged', key: '', type: 'Touch',
+      x: 250, y: 650, touchId: `gui:${drag.id}:14`,
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: '', type: 'Touch',
+      x: 50, y: 650, touchId: `gui:${drag.id}:13`,
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: '', type: 'Touch',
+      x: 250, y: 650, touchId: `gui:${drag.id}:14`,
+    });
+    // Regresi flag emitted (Dot PR136 P2): callback
+    // UIS Begin meng-unbind tombol CAS kedua peserta
+    // sebelum Begin GuiObject terbit — terminal
+    // Cancel UIS tepat sekali, tanpa fase GuiObject
+    // sama sekali. Gesture CAS berikutnya normal lagi
+    // (flag tidak basi): Begin/End berpasangan.
+    const bindCas = async (unbindOnce: boolean) => {
+      await ctx.client.run(`
+        local CAS = game:GetService("ContextActionService")
+        CAS:BindAction("JumpBtn", function(_, state)
+          record("cas-action", state.Name)
+          return Enum.ContextActionResult.Sink
+        end, true, Enum.KeyCode.Space)
+        local function findBtn(obj)
+          if obj.Name == "JumpBtn" then return obj end
+          for _, child in obj:GetChildren() do
+            local found = findBtn(child)
+            if found then return found end
+          end
+          return nil
+        end
+        findBtn(game:GetService("Players").LocalPlayer
+          .PlayerGui).TouchPinch:Connect(
+          function(pos, scale, vel, state, ...)
+            record("cas", "pinch", #pos, pos[1].X,
+              pos[2].X, scale, state.Name,
+              select("#", ...))
+          end)
+        game:GetService("UserInputService")
+          :SetAttribute("PinchUnbindOnce",
+            ${unbindOnce ? 'true' : 'false'})
+      `, 'gui-advanced');
+      return findNode(
+        (await ctx.client.guiSnapshot()).screen, 'JumpBtn')!;
+    };
+    const casButton = await bindCas(true);
+    await fire(casButton.id, 'down', 100, 700, 20);
+    await fire(casButton.id, 'down', 200, 700, 21);
+    await fire(casButton.id, 'move', 50, 700, 20);
+    await fire(casButton.id, 'move', 250, 700, 21);
+    const casButton2 = await bindCas(false);
+    await fire(casButton2.id, 'down', 100, 700, 22);
+    await fire(casButton2.id, 'down', 200, 700, 23);
+    await fire(casButton2.id, 'move', 50, 700, 22);
+    await fire(casButton2.id, 'move', 250, 700, 23);
+    await fire(casButton2.id, 'up', 50, 700, 22);
+    await fire(casButton2.id, 'up', 250, 700, 23);
+    await fire(casButton2.id, 'tapEnd', 50, 700, 22);
+    await fire(casButton2.id, 'tapEnd', 250, 700, 23);
+    // TouchRotate ortogonal pasangan yang sama tetap
+    // Begin UIS; pinch GuiObject berpasangan.
+    await fire(button.id, 'down', 100, 800, 24);
+    await fire(button.id, 'down', 200, 800, 25);
+    await fire(button.id, 'move', 60, 760, 24);
+    await fire(button.id, 'move', 240, 840, 25);
+    await fire(button.id, 'up', 60, 760, 24);
+    await fire(button.id, 'up', 240, 840, 25);
+    await fire(button.id, 'tapEnd', 60, 760, 24);
+    await fire(button.id, 'tapEnd', 240, 840, 25);
+    // Sentuhan ketiga membatalkan kandidat pasangan:
+    // renggang sesudahnya tanpa pinch UIS/GuiObject.
+    await fire(button.id, 'down', 100, 900, 26);
+    await fire(button.id, 'down', 200, 900, 27);
+    await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: '', type: 'Touch',
+      x: 300, y: 900, touchId: 99,
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputChanged', key: '', type: 'Touch',
+      x: 320, y: 900, touchId: 99,
+    });
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: '', type: 'Touch',
+      x: 320, y: 900, touchId: 99,
+    });
+    await fire(button.id, 'move', 50, 900, 26);
+    await fire(button.id, 'move', 250, 900, 27);
+    await ctx.step(0.6);
+    await fire(button.id, 'up', 50, 900, 26);
+    await fire(button.id, 'up', 250, 900, 27);
+    await fire(button.id, 'tapEnd', 50, 900, 26);
+    await fire(button.id, 'tapEnd', 250, 900, 27);
+    // Jari diam + jari swipe tetap TouchSwipe (bukan
+    // pinch), jari diam TouchTap UIS + GuiObject.
+    await fire(button.id, 'down', 100, 1000, 28);
+    await fire(button.id, 'down', 200, 1000, 29);
+    await fire(button.id, 'move', 260, 1000, 29);
+    await fire(button.id, 'up', 260, 1000, 29);
+    await fire(button.id, 'swipe', 260, 1000, 29);
+    await fire(button.id, 'up', 100, 1000, 28);
+    await fire(button.id, 'tap', 100, 1000, 28);
+    // Cancel peserta: Cancel UIS + GuiObject tepat
+    // sekali, peserta tersisa lepas diam.
+    await fire(button.id, 'down', 100, 1100, 30);
+    await fire(button.id, 'down', 200, 1100, 31);
+    await fire(button.id, 'move', 50, 1100, 30);
+    await fire(button.id, 'move', 250, 1100, 31);
+    await fire(button.id, 'cancel', 50, 1100, 30);
+    await fire(button.id, 'up', 250, 1100, 31);
+    await fire(button.id, 'tapEnd', 250, 1100, 31);
+    // Regresi Dot PR137 P2: rotate dua jari di GUI
+    // tanpa pinch (sampel kecil bergantian, jarak
+    // ~100px tetap, putar ~60 derajat, perpindahan
+    // akhir tiap jari ~50px) — UIS TouchRotate saja,
+    // fase swipe host sesudahnya tidak fire
+    // TouchSwipe GuiObject (marker rotate di owner).
+    await fire(button.id, 'down', 100, 1200, 32);
+    await fire(button.id, 'down', 200, 1200, 33);
+    await fire(button.id, 'move', 102, 1187, 32);
+    await fire(button.id, 'move', 198, 1213, 33);
+    await fire(button.id, 'move', 107, 1175, 32);
+    await fire(button.id, 'move', 193, 1225, 33);
+    await fire(button.id, 'move', 115, 1165, 32);
+    await fire(button.id, 'move', 185, 1235, 33);
+    await fire(button.id, 'move', 125, 1157, 32);
+    await fire(button.id, 'move', 175, 1243, 33);
+    await fire(button.id, 'up', 125, 1157, 32);
+    await fire(button.id, 'up', 175, 1243, 33);
+    await fire(button.id, 'swipe', 125, 1157, 32);
+    await fire(button.id, 'swipe', 175, 1243, 33);
+    expect(records).toEqual([
+      ['uis', 'pinch', 1.8, 0, 'Begin', true],
+      ['Btn', 'pinch', 2, 60, 100, 240, 100, 1.8, 0,
+        'Begin', 0],
+      ['uis', 'pinch', 2, 2, 'Change', true],
+      ['Btn', 'pinch', 2, 60, 100, 260, 100, 2, 2,
+        'Change', 0],
+      ['uis', 'pinch', 2, 0, 'End', true],
+      ['Btn', 'pinch', 2, 60, 100, 260, 100, 2, 0,
+        'End', 0],
+      // Satu jari elemen lain + idle: UIS saja.
+      ['uis', 'pinch', 2, 0, 'Begin', true],
+      ['uis', 'pinch', 2, 0, 'End', true],
+      ['uis', 'pinch', 2, 0, 'Begin', true],
+      ['uis', 'pinch', 2, 0, 'End', true],
+      // Frame Active: GuiObject berpasangan.
+      ['uis', 'pinch', 2, 0, 'Begin', true],
+      ['Drag', 'pinch', 2, 50, 400, 250, 400, 2, 0,
+        'Begin', 0],
+      ['uis', 'pinch', 2, 0, 'End', true],
+      ['Drag', 'pinch', 2, 50, 400, 250, 400, 2, 0,
+        'End', 0],
+      // Peserta LongPress Begin memblokir pinch.
+      ['uis', 'long', 'Begin', true],
+      ['Btn', 'long', 'Begin'],
+      ['uis', 'long', 'Cancel', true],
+      ['Btn', 'long', 'Cancel'],
+      // Destroy sesudah Begin: terminal GuiObject diam.
+      ['uis', 'pinch', 2, 0, 'Begin', true],
+      ['Other', 'pinch', 2, 50, 600, 250, 600, 2, 0,
+        'Begin', 0],
+      ['uis', 'pinch', 2, 0, 'End', true],
+      // Destroy sebelum Begin: UIS saja.
+      ['uis', 'pinch', 2, 0, 'Begin', true],
+      ['uis', 'pinch', 2, 0, 'End', true],
+      // Unbind CAS di callback UIS Begin: tanpa fase
+      // GuiObject (Begin belum terbit).
+      ['cas-action', 'Begin'],
+      ['cas-action', 'Begin'],
+      ['uis', 'pinch', 2, 0, 'Begin', true],
+      ['cas-action', 'Cancel'],
+      ['uis', 'pinch', 2, 0, 'Cancel', true],
+      ['cas-action', 'Cancel'],
+      // Gesture CAS berikut normal: Begin/End pasangan.
+      ['cas-action', 'Begin'],
+      ['cas-action', 'Begin'],
+      ['uis', 'pinch', 2, 0, 'Begin', true],
+      ['cas', 'pinch', 2, 50, 250, 2, 'Begin', 0],
+      ['cas-action', 'End'],
+      ['uis', 'pinch', 2, 0, 'End', true],
+      ['cas', 'pinch', 2, 50, 250, 2, 'End', 0],
+      ['cas-action', 'End'],
+      // Rotate ortogonal Begin pasangan yang sama.
+      ['uis', 'pinch', 1.97, 0, 'Begin', true],
+      ['Btn', 'pinch', 2, 60, 760, 240, 840, 1.97, 0,
+        'Begin', 0],
+      ['uis', 'rotate', 0.418, 'Begin', true],
+      ['uis', 'pinch', 1.97, 0, 'End', true],
+      ['Btn', 'pinch', 2, 60, 760, 240, 840, 1.97, 0,
+        'End', 0],
+      ['uis', 'rotate', 0.418, 'End', true],
+      // Jari diam + swipe: TouchSwipe + TouchTap.
+      ['uis', 'swipe', 'Right', 1, true],
+      ['Btn', 'swipe', 'Right', 1],
+      ['uis', 'tap', true],
+      ['Btn', 'tap'],
+      // Cancel peserta tepat sekali.
+      ['uis', 'pinch', 2, 0, 'Begin', true],
+      ['Btn', 'pinch', 2, 50, 1100, 250, 1100, 2, 0,
+        'Begin', 0],
+      ['uis', 'pinch', 2, 0, 'Cancel', true],
+      ['Btn', 'pinch', 2, 50, 1100, 250, 1100, 2, 0,
+        'Cancel', 0],
+      // Rotate GUI tanpa pinch: UIS saja, tanpa
+      // TouchSwipe GuiObject dari fase swipe host.
+      ['uis', 'rotate', 0.264, 'Begin', true],
+      ['uis', 'rotate', 0.396, 'Change', true],
+      ['uis', 'rotate', 0.527, 'Change', true],
+      ['uis', 'rotate', 0.656, 'Change', true],
+      ['uis', 'rotate', 0.785, 'Change', true],
+      ['uis', 'rotate', 0.915, 'Change', true],
+      ['uis', 'rotate', 1.044, 'Change', true],
+      ['uis', 'rotate', 1.044, 'End', true],
+    ]);
+  });
+
   it('ViewportFrame snapshot: WorldModel/kamera fallback/dirty/cap', async () => {
     const records: unknown[][] = [];
     const ctx = await contexts(records);
