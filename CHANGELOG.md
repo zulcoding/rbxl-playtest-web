@@ -25,6 +25,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice71 GuiService.AutoSelectGuiEnabled (default
+  true): navigasi DPad/panah pertama tanpa
+  SelectedObject memilih kandidat eligible pertama
+  urutan baca lokal (AbsolutePosition y lalu x,
+  tie-break id; eligibility sama slice70: Selectable
+  terlihat ScreenGui Enabled/PlayerGui, irisan
+  viewport HUD + clip ancestor), arah pemicu tidak
+  memindahkan lebih jauh; false atau
+  GuiNavigationEnabled=false tetap nil.
+
 - Slice70 navigasi geometris otomatis: bila
   NextSelection<arah> nil, DPad/panah memilih
   GuiObject Selectable terlihat terdekat searah

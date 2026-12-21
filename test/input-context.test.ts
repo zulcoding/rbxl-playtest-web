@@ -1944,6 +1944,85 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('AutoSelectGuiEnabled auto-select pertama (slice71)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local playerGui = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = playerGui
+      local function place(name, x, y, parent)
+        local obj = Instance.new("TextButton")
+        obj.Name = name
+        obj.Position = UDim2.new(0, x, 0, y)
+        obj.Size = UDim2.new(0, 50, 0, 50)
+        obj.Parent = parent or gui
+        obj.SelectionGained:Connect(function()
+          record("gained", name)
+        end)
+        obj.SelectionLost:Connect(function()
+          record("lost", name)
+        end)
+        return obj
+      end
+      -- Urutan baca: y lalu x. Invisible/off-viewport
+      -- di atas tidak eligible.
+      local inv = place("Inv", 0, 0)
+      inv.Visible = false
+      place("Off", 0, -100)
+      place("Right", 200, 100)
+      place("First", 0, 100)
+      place("Below", 0, 200)
+      record("default", GS.AutoSelectGuiEnabled,
+        GS.SelectedObject)
+    `, 'input');
+    const press = async (key: string, type = 'Keyboard') => {
+      await ctx.client.fireUserInput({
+        phase: 'InputBegan', key, type,
+      });
+      await ctx.client.fireUserInput({
+        phase: 'InputEnded', key, type,
+      });
+    };
+    await press('DPadDown', 'Gamepad1'); // nil -> First saja
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel", GS.SelectedObject.Name)
+      GS.SelectedObject = nil
+      GS.AutoSelectGuiEnabled = false
+    `, 'input');
+    await press('Down'); // AutoSelect off: tetap nil
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-off", GS.SelectedObject)
+      GS.AutoSelectGuiEnabled = true
+      GS.GuiNavigationEnabled = false
+    `, 'input');
+    await press('Down'); // gate navigasi off: tetap nil
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-gate-off", GS.SelectedObject)
+      GS.GuiNavigationEnabled = true
+    `, 'input');
+    await press('Up'); // nil -> First lagi
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-again", GS.SelectedObject.Name)
+    `, 'input');
+    expect(records).toEqual([
+      ['default', true, null],
+      ['gained', 'First'],
+      ['sel', 'First'],
+      ['lost', 'First'],
+      ['sel-off', null],
+      ['sel-gate-off', null],
+      ['gained', 'First'],
+      ['sel-again', 'First'],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock
