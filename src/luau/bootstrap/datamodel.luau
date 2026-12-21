@@ -7465,13 +7465,18 @@ end
 -- modalEnabledNow slice66), bukan objek terpilih.
 -- Pusat dari AbsolutePosition+AbsoluteSize/2;
 -- bounds kandidat harus beririsan area >0 dengan
--- semua region clip ancestor (ClipsDescendants,
+-- viewport HUD root (GUI_VIEWPORT, cermin root
+-- DomHud inset 0 overflow hidden — Dot PR143 R2
+-- P2: slide-out fully off-viewport tanpa clip
+-- ancestor tidak terlihat) dan semua region clip
+-- ancestor (ClipsDescendants,
 -- ScrollingFrame/CanvasGroup default true,
 -- ViewportFrame, container UIPageLayout — cermin
 -- overflow DomHud): kandidat fully clipped /
 -- scrolled-out tidak terlihat walau Visible +
 -- Enabled (Dot PR143 R1 P2). Sebagian terlihat
--- tetap eligible.
+-- (termasuk sebagian di tepi viewport) tetap
+-- eligible.
 -- sumbu utama harus >0 searah; skor lokal
 -- utama + 2*|tegak lurus|, tie-break utama,
 -- tegak lurus, lalu id (deterministik).
@@ -7522,11 +7527,16 @@ pathApi.geometricSelection = function(current, direction)
 				local px, py =
 					guiAbsolute.position(candidate)
 				local pw, ph = guiAbsolute.size(candidate)
-				-- Irisan bounds dengan clip ancestor:
-				-- kosong (fully clipped) = tidak
-				-- terlihat, lewati kandidat.
-				local ix1, iy1, ix2, iy2 =
-					px, py, px + pw, py + ph
+				-- Irisan bounds dengan viewport HUD
+				-- root lalu clip ancestor: kosong
+				-- (fully off-viewport/clipped) =
+				-- tidak terlihat, lewati kandidat.
+				local ix1 = math.max(px, 0)
+				local iy1 = math.max(py, 0)
+				local ix2 = math.min(px + pw,
+					GUI_VIEWPORT.x)
+				local iy2 = math.min(py + ph,
+					GUI_VIEWPORT.y)
 				local ancestor = candidate.parent
 				while ancestor ~= nil
 					and ix2 > ix1 and iy2 > iy1 do

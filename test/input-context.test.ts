@@ -1850,6 +1850,76 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     await ctx.client.run(`
       local GS = game:GetService("GuiService")
       record("sel-clip", GS.SelectedObject.Name)
+      -- Dot PR143 R2 P2: viewport HUD root (tes
+      -- 960x640) meng-clip walau tanpa clip
+      -- ancestor: slide-out fully off-viewport
+      -- nearer dilewati, farther visible menang;
+      -- sebagian di tepi viewport tetap eligible.
+      local playerGui = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      GS.SelectedObject.Parent.Parent.Enabled = false
+      local gui4 = Instance.new("ScreenGui")
+      gui4.Parent = playerGui
+      local function place4(name, x, y)
+        local obj = Instance.new("TextButton")
+        obj.Name = name
+        obj.Position = UDim2.new(0, x, 0, y)
+        obj.Size = UDim2.new(0, 50, 0, 50)
+        obj.Parent = gui4
+        obj.SelectionGained:Connect(function()
+          record("gained", name)
+        end)
+        obj.SelectionLost:Connect(function()
+          record("lost", name)
+        end)
+        return obj
+      end
+      local a3 = place4("A3", 0, 0)
+      -- Center (25,725): Down score 700 dari A3,
+      -- fully di bawah viewport 640.
+      place4("OffBottom", 0, 700)
+      -- Center (325,145): score 120+2*300=720,
+      -- farther tapi terlihat.
+      place4("B3", 300, 120)
+      -- 620..670: sebagian di tepi bawah 640.
+      place4("Edge", 300, 620)
+      GS.SelectedObject = a3
+    `, 'input');
+    await press('Down'); // A3 -> B3 (OffBottom dilewati)
+    await press('Down'); // B3 -> Edge (sebagian terlihat)
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local playerGui = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      GS.SelectedObject.Parent.Enabled = false
+      local gui5 = Instance.new("ScreenGui")
+      gui5.Parent = playerGui
+      local function place5(name, x, y)
+        local obj = Instance.new("TextButton")
+        obj.Name = name
+        obj.Position = UDim2.new(0, x, 0, y)
+        obj.Size = UDim2.new(0, 50, 0, 50)
+        obj.Parent = gui5
+        obj.SelectionGained:Connect(function()
+          record("gained", name)
+        end)
+        obj.SelectionLost:Connect(function()
+          record("lost", name)
+        end)
+        return obj
+      end
+      local a4 = place5("A4", 400, 300)
+      -- Center (-175,325): Left score 600 dari
+      -- A4, fully di kiri viewport.
+      place5("OffLeft", -200, 300)
+      -- Center (25,445): score 400+2*120=640.
+      place5("VisibleLeft", 0, 420)
+      GS.SelectedObject = a4
+    `, 'input');
+    await press('Left'); // A4 -> VisibleLeft (OffLeft dilewati)
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-viewport", GS.SelectedObject.Name)
     `, 'input');
     expect(records).toEqual([
       ['gained', 'A'],
@@ -1865,6 +1935,12 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       ['lost', 'B2'], ['gained', 'C2'],
       ['lost', 'C2'], ['gained', 'Partial'],
       ['sel-clip', 'Partial'],
+      ['lost', 'Partial'], ['gained', 'A3'],
+      ['lost', 'A3'], ['gained', 'B3'],
+      ['lost', 'B3'], ['gained', 'Edge'],
+      ['lost', 'Edge'], ['gained', 'A4'],
+      ['lost', 'A4'], ['gained', 'VisibleLeft'],
+      ['sel-viewport', 'VisibleLeft'],
     ]);
   });
 
