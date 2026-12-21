@@ -7520,8 +7520,14 @@ end
 pathApi.coreGuiOrder = { "PlayerList", "Health",
 	"Backpack", "Chat", "EmotesMenu" }
 pathApi.coreGuiEnabled = {}
+-- Versi per tipe naik tiap perubahan nyata;
+-- notifikasi batch hanya terkirim bila versinya
+-- masih aktif (callback flip dua kali membuat
+-- notifikasi luar basi walau boolean sama lagi).
+pathApi.coreGuiVersion = {}
 for _, name in pathApi.coreGuiOrder do
 	pathApi.coreGuiEnabled[name] = true
+	pathApi.coreGuiVersion[name] = 0
 end
 pathApi.coreGuiName = function(value, api)
 	local data = type(value) == "table"
@@ -13068,18 +13074,27 @@ local SERVICE_METHODS = {
 					and pathApi.coreGuiEnabled[item]
 						~= enabled then
 					pathApi.coreGuiEnabled[item] = enabled
-					table.insert(changed, item)
+					pathApi.coreGuiVersion[item] += 1
+					table.insert(changed, {
+						name = item,
+						version =
+							pathApi.coreGuiVersion[item],
+					})
 				end
 			end
-			for _, item in changed do
+			for _, entry in changed do
 				-- Callback sinyal bisa menulis balik
-				-- tipe ini; notifikasi basi dilewati
-				-- (tulis balik sudah fire sendiri).
-				if pathApi.coreGuiEnabled[item]
-					== enabled then
+				-- tipe yang belum diumumkan, termasuk
+				-- flip dua kali kembali ke boolean
+				-- batch; versi membedakan notifikasi
+				-- basi dari yang masih aktif (tulis
+				-- balik sudah fire sendiri).
+				if pathApi.coreGuiVersion[entry.name]
+					== entry.version then
 					fireSignal(record,
 						"CoreGuiChangedSignal",
-						enumItem("CoreGuiType", item),
+						enumItem("CoreGuiType",
+							entry.name),
 						enabled)
 				end
 			end

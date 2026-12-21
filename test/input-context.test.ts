@@ -2280,6 +2280,24 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       record("invalid", okEnum, okBool, okGet,
         SG:GetCoreGuiEnabled(T.All),
         SG:GetCoreGuiEnabled(T.Chat))
+      -- Dot PR147 R1: callback PlayerList membalik
+      -- Health (belum diumumkan) true lalu false;
+      -- notifikasi Health=false batch luar basi
+      -- tidak boleh terkirim ulang.
+      local flipped = false
+      SG.CoreGuiChangedSignal:Connect(
+        function(coreType, enabled)
+          if not flipped and not enabled
+            and tostring(coreType)
+              == "Enum.CoreGuiType.PlayerList" then
+            flipped = true
+            SG:SetCoreGuiEnabled(T.Health, true)
+            SG:SetCoreGuiEnabled(T.Health, false)
+          end
+        end)
+      SG:SetCoreGuiEnabled(T.All, false)
+      record("flip-twice", SG:GetCoreGuiEnabled(T.All),
+        SG:GetCoreGuiEnabled(T.Health))
     `, 'input');
     await ctx.server.run(`
       local SG = game:GetService("StarterGui")
@@ -2306,6 +2324,13 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       ['changed', 'Enum.CoreGuiType.EmotesMenu', true],
       ['all-on', true],
       ['invalid', false, false, false, true, true],
+      ['changed', 'Enum.CoreGuiType.PlayerList', false],
+      ['changed', 'Enum.CoreGuiType.Health', true],
+      ['changed', 'Enum.CoreGuiType.Health', false],
+      ['changed', 'Enum.CoreGuiType.Backpack', false],
+      ['changed', 'Enum.CoreGuiType.Chat', false],
+      ['changed', 'Enum.CoreGuiType.EmotesMenu', false],
+      ['flip-twice', false, false],
       ['server-set', false, true],
     ]);
   });

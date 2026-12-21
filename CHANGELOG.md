@@ -31,7 +31,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   individual, Get(All) = AND pilihan lokal, Set
   hanya client, validasi enum/boolean sebelum
   mutasi) + CoreGuiChangedSignal sekali per tipe
-  berubah; CoreGui Roblox tetap tidak dirender
+  berubah (versi per tipe: callback flip dua kali
+  tipe belum diumumkan tidak menghidupkan
+  notifikasi batch basi); CoreGui Roblox tetap
+  tidak dirender
   host. Pin P3 Dot PR146: registry replacement
   saat parent lama masih hidup, Changed/
   property-signal reset SelectionImageObject
