@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Tes TouchRotate crossing batas -pi/pi pertama tepat
+  pada terminal End/Cancel dua arah (P3 Dot PR134):
+  velocity terminal ternormalisasi dan fase terminal
+  tepat sekali terpin fixture.
 - TouchRotate velocity dinormalisasi antar-sampel
   (Dot PR134 R1): melewati batas -pi/pi tidak lagi
   memberi velocity semu -+2pi/dt berlawanan arah,
