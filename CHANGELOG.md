@@ -18,6 +18,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice64 GuiObject TouchPinch: dua sentuhan yang
+  ownership-nya (gate Active saat down) milik
+  GuiObject yang sama dan sama-sama bergerak >12px
+  dengan jarak berubah >12px memancarkan
+  `TouchPinch({Vector2, Vector2}, scale, velocity,
+  Begin/Change/End/Cancel)` di elemen itu (argumen
+  resmi tanpa gameProcessed, posisi urutan down),
+  tepat sekali per fase, Change hanya bila scale
+  berubah, urutan lokal UIS dulu lalu GuiObject.
+  Satu jari di elemen lain/idle (Active=false) =
+  UIS saja; jari diam + swipe tetap TouchSwipe;
+  peserta LongPress Begin tidak diklasifikasikan
+  pinch (Dot PR133); peserta pinch tidak
+  TouchTap/TouchSwipe GuiObject; TouchRotate
+  ortogonal boleh Begin pasangan yang sama
+  (GuiObject TouchRotate tetap belum connectable,
+  UIS saja slice62). Move sentuh GUI kini menjalankan
+  klasifikasi pinch/rotate pasangan (down tertelan
+  DomHud tidak dispatch UIS InputChanged), tombol
+  sentuh ContextActionService ikut kandidat +
+  terminal pinch/rotate helper yang sama dengan
+  dispatch/unbind/cancelAll. Flag emitted menjaga
+  pasangan fase (Dot PR136 P2): callback UIS Begin
+  yang mengakhiri sentuhan (unbind CAS) = Cancel
+  UIS tepat sekali tanpa fase GuiObject; Destroy
+  elemen mem-purge fase GuiObject (terminal UIS
+  tetap), Active mati sesudah down tidak mencabut
+  ownership, sentuhan ketiga membatalkan kandidat.
 - Slice63 GuiObject TouchLongPress: sentuhan GUI gate
   Active saat down yang ditahan >=0,5 dtk virtual
   tanpa bergerak >12px per sumbu memancarkan
