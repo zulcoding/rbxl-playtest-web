@@ -1500,6 +1500,13 @@ local PROPERTY_SCHEMA = {
 		ClipsDescendants = P("boolean", false),
 		Active = P("boolean", false),
 		Selectable = P("boolean", false),
+		-- slice68: target navigasi seleksi gamepad/
+		-- panah (GuiService.SelectedObject slice67);
+		-- tulis divalidasi di setPropertyValue.
+		NextSelectionUp = P("Ref", nil),
+		NextSelectionDown = P("Ref", nil),
+		NextSelectionLeft = P("Ref", nil),
+		NextSelectionRight = P("Ref", nil),
 		Rotation = P("number", 0),
 		AutomaticSize = P("Enum", TV("Enum", { enum = "AutomaticSize", name = "None" })),
 		SizeConstraint = P("Enum", TV("Enum", { enum = "SizeConstraint", name = "RelativeXY" })),
@@ -3706,6 +3713,26 @@ local function setPropertyValue(record, key, value)
 		-- Same-value no-op generik: tanpa announce.
 		if selectionOld ~= selectionNew then
 			selectionChanged = true
+		end
+	end
+	-- slice68 NextSelection*: hanya nil atau
+	-- GuiObject hidup; nilai lain ditolak sebelum
+	-- mutasi/dirty/sinyal. Selectable target tidak
+	-- wajib saat assign (bisa diaktifkan kemudian);
+	-- navigasi menolak target non-selectable.
+	if isAClass(record.className, "GuiObject")
+		and (key == "NextSelectionUp"
+			or key == "NextSelectionDown"
+			or key == "NextSelectionLeft"
+			or key == "NextSelectionRight") then
+		local target = value ~= nil
+			and proxyToRecord[value] or nil
+		if value ~= nil and (target == nil
+			or target.destroyed
+			or not isAClass(target.className,
+				"GuiObject")) then
+			error(`{record.className}.{key} harus nil `
+				.. "atau GuiObject hidup", 3)
 		end
 	end
 	-- Selectable=false pada objek terpilih (slice67):
@@ -15524,6 +15551,55 @@ do
 		if phase == "InputBegan" and not gameProcessed
 			and (keyName == "Space" or keyName == "ButtonA") then
 			fireSignal(service, "JumpRequest")
+		end
+		-- slice68: navigasi seleksi DPad/panah sesudah
+		-- UIS InputBegan (urutan lokal); input processed
+		-- (CAS Sink/TextBox fokus/host) tidak menavigasi.
+		-- Target NextSelection<arah> objek terpilih:
+		-- hanya GuiObject hidup Selectable=true dan
+		-- bukan dirinya; selain itu seleksi tetap.
+		-- Perpindahan lewat setPropertyValue supaya
+		-- announce Lost/Gained slice67 yang berlaku.
+		if phase == "InputBegan" and not gameProcessed then
+			local direction = nil
+			if keyName == "DPadUp" or keyName == "Up" then
+				direction = "NextSelectionUp"
+			elseif keyName == "DPadDown"
+				or keyName == "Down" then
+				direction = "NextSelectionDown"
+			elseif keyName == "DPadLeft"
+				or keyName == "Left" then
+				direction = "NextSelectionLeft"
+			elseif keyName == "DPadRight"
+				or keyName == "Right" then
+				direction = "NextSelectionRight"
+			end
+			local guiService = serviceRecords.GuiService
+			if direction ~= nil and guiService ~= nil then
+				local currentValue = guiService.properties
+					.SelectedObject
+				local current = currentValue ~= nil
+					and proxyToRecord[currentValue]
+					or nil
+				if current ~= nil
+					and not current.destroyed then
+					local targetValue = getPropertyValue(
+						current, direction)
+					local target = targetValue ~= nil
+						and proxyToRecord[targetValue]
+						or nil
+					if target ~= nil
+						and target ~= current
+						and not target.destroyed
+						and isAClass(target.className,
+							"GuiObject")
+						and getPropertyValue(target,
+							"Selectable") == true then
+						setPropertyValue(guiService,
+							"SelectedObject", target.proxy)
+					end
+				end
+			end
 		end
 		return sunk, gameProcessed
 	end
