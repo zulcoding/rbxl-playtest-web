@@ -1658,6 +1658,82 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('GuiNavigationEnabled gate + processed pin (slice69, P3 PR141)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local CAS = game:GetService("ContextActionService")
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local a = Instance.new("TextButton")
+      a.Name = "A" a.Parent = gui
+      local b = Instance.new("TextButton")
+      b.Name = "B" b.Parent = gui
+      a.NextSelectionDown = b
+      b.NextSelectionUp = a
+      for _, btn in { a, b } do
+        local name = btn.Name
+        btn.SelectionGained:Connect(function()
+          record("gained", name)
+        end)
+        btn.SelectionLost:Connect(function()
+          record("lost", name)
+        end)
+      end
+      record("default", GS.GuiNavigationEnabled)
+      GS.SelectedObject = a
+      -- P3 PR141: arah processed (CAS Sink) dengan
+      -- tetangga valid tidak memindahkan seleksi.
+      CAS:BindAction("SinkDown", function()
+        return Enum.ContextActionResult.Sink
+      end, false, Enum.KeyCode.Down)
+    `, 'input');
+    const press = async (key: string, type = 'Keyboard') => {
+      await ctx.client.fireUserInput({
+        phase: 'InputBegan', key, type,
+      });
+      await ctx.client.fireUserInput({
+        phase: 'InputEnded', key, type,
+      });
+    };
+    await press('Down'); // processed: tetap A
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local CAS = game:GetService("ContextActionService")
+      record("sel-processed", GS.SelectedObject.Name)
+      CAS:UnbindAction("SinkDown")
+      GS.GuiNavigationEnabled = false
+    `, 'input');
+    await press('Down'); // gate off: tetap A
+    await press('DPadDown', 'Gamepad1'); // tetap A
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-gated", GS.SelectedObject.Name)
+      -- Assign eksplisit tetap jalan saat gate off.
+      GS.SelectedObject = GS.SelectedObject.Parent.B
+      record("sel-explicit", GS.SelectedObject.Name)
+      GS.GuiNavigationEnabled = true
+    `, 'input');
+    await press('Up'); // gate on lagi: B -> A
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("sel-final", GS.SelectedObject.Name,
+        GS.GuiNavigationEnabled)
+    `, 'input');
+    expect(records).toEqual([
+      ['default', true],
+      ['gained', 'A'],
+      ['sel-processed', 'A'],
+      ['sel-gated', 'A'],
+      ['lost', 'A'], ['gained', 'B'],
+      ['sel-explicit', 'B'],
+      ['lost', 'B'], ['gained', 'A'],
+      ['sel-final', 'A', true],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock

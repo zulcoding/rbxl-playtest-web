@@ -2409,6 +2409,10 @@ local PROPERTY_SCHEMA = {
 	-- membersihkan seleksi.
 	GuiService = {
 		SelectedObject = P("Ref", nil),
+		-- slice69: gate navigasi DPad/panah slice68;
+		-- false = arah tidak memindahkan seleksi
+		-- (assign SelectedObject eksplisit tetap).
+		GuiNavigationEnabled = P("boolean", true),
 	},
 }
 
@@ -15575,7 +15579,9 @@ do
 				direction = "NextSelectionRight"
 			end
 			local guiService = serviceRecords.GuiService
-			if direction ~= nil and guiService ~= nil then
+			if direction ~= nil and guiService ~= nil
+				and getPropertyValue(guiService,
+					"GuiNavigationEnabled") == true then
 				local currentValue = guiService.properties
 					.SelectedObject
 				local current = currentValue ~= nil
