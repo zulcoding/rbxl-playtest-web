@@ -2796,6 +2796,7 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       local pageB = place("PageB", 0, 0, 100, 100, 1,
         pager)
       pageB.LayoutOrder = 2
+      place("Diag", 200, 200, 40, 40, 1)
       local function names(x, y, r)
         local out = {}
         for _, obj in PG:GetGuiObjectsInCircle(x, y, r)
@@ -2810,6 +2811,15 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       record("clip-full", names(380, 25, 10))
       record("page-hidden", names(650, 50, 20))
       record("page-active", names(590, 50, 20))
+      -- Oracle diagonal (P3 Dot PR152): titik
+      -- terdekat Diag adalah sudut (200,200);
+      -- pusat (197,196) berjarak 3-4-5 tepat.
+      record("diag-touch", names(197, 196, 5))
+      record("diag-near", names(197, 196, 4.9))
+      -- dx=dy=4 masing-masing <= radius 5 tapi
+      -- jarak Euclidean sqrt(32) > 5: absen
+      -- (mutant Chebyshev/manhattan akan bocor).
+      record("diag-axis-miss", names(196, 196, 5))
       local okNeg = pcall(function()
         return PG:GetGuiObjectsInCircle(0, 0, -1) end)
       local okNan = pcall(function()
@@ -2834,7 +2844,79 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       // mengembalikan halaman aktif saja.
       ['page-hidden', ''],
       ['page-active', 'PageA,Pager'],
+      ['diag-touch', 'Diag'],
+      ['diag-near', ''],
+      ['diag-axis-miss', ''],
       ['invalid', false, false, false],
+    ]);
+  });
+
+  it('StarterGui RegisterSetCore/RegisterGetCore (slice80)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local SG = game:GetService("StarterGui")
+      local okBefore = pcall(function()
+        SG:SetCore("CustomVolume", 7) end)
+      local stored = nil
+      SG:RegisterSetCore("CustomVolume", function(v)
+        stored = v end)
+      SG:RegisterGetCore("CustomVolume", function()
+        return stored end)
+      SG:SetCore("CustomVolume", 7)
+      record("custom", okBefore,
+        SG:GetCore("CustomVolume"))
+      SG:RegisterSetCore("CustomVolume", function(v)
+        stored = v * 10 end)
+      SG:SetCore("CustomVolume", 3)
+      record("replaced", SG:GetCore("CustomVolume"))
+      local seen = nil
+      SG:RegisterSetCore("TopbarEnabled", function(v)
+        seen = v end)
+      SG:SetCore("TopbarEnabled", false)
+      record("override", seen,
+        SG:GetCore("TopbarEnabled"))
+      SG:RegisterSetCore("TopbarEnabled", nil)
+      record("override-off",
+        SG:GetCore("TopbarEnabled"))
+      SG:RegisterSetCore("CustomVolume", function()
+        error("boom") end)
+      local okErr = pcall(function()
+        SG:SetCore("CustomVolume", 1) end)
+      record("handler-error", okErr,
+        SG:GetCore("CustomVolume"))
+      SG:RegisterSetCore("CustomVolume", nil)
+      SG:RegisterGetCore("CustomVolume", nil)
+      local okAfter = pcall(function()
+        SG:SetCore("CustomVolume", 1) end)
+      local okGetAfter = pcall(function()
+        return SG:GetCore("CustomVolume") end)
+      record("unregistered", okAfter, okGetAfter)
+      local okName = pcall(function()
+        SG:RegisterSetCore("", function() end) end)
+      local okCb = pcall(function()
+        SG:RegisterGetCore("X", "bukan") end)
+      record("invalid", okName, okCb)
+      for i = 1, 32 do
+        SG:RegisterSetCore("Cap" .. i, function() end)
+      end
+      local okCap = pcall(function()
+        SG:RegisterSetCore("Cap33", function() end)
+      end)
+      local okReplaceAtCap = pcall(function()
+        SG:RegisterSetCore("Cap1", function() end)
+      end)
+      record("cap", okCap, okReplaceAtCap)
+    `, 'input');
+    expect(records).toEqual([
+      ['custom', false, 7],
+      ['replaced', 30],
+      ['override', false, true],
+      ['override-off', true],
+      ['handler-error', false, 30],
+      ['unregistered', false, false],
+      ['invalid', false, false],
+      ['cap', false, true],
     ]);
   });
 
