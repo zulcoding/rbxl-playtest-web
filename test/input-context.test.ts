@@ -1500,6 +1500,74 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('SelectedObject self-Destroy di Gained tetap Lost sekali (Dot PR140 R2)', async () => {
+    // P2 Dot: B self-Destroy di SelectionGained;
+    // onDestroy membersihkan SelectedObject tetapi
+    // announce bersarang kembali (announcing), lalu
+    // cleanup sinyal Destroy memutus SelectionLost
+    // sebelum drain luar sempat fire -> Lost hilang.
+    // Terminal Lost wajib terkirim tepat sekali dan
+    // drain lanjut ke seleksi berikutnya dari Lost.
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local btns = {}
+      for _, name in { "A", "B", "C" } do
+        local btn = Instance.new("TextButton")
+        btn.Name = name btn.Parent = gui
+        btns[name] = btn
+        btn.SelectionGained:Connect(function()
+          record("gained", name)
+        end)
+        btn.SelectionLost:Connect(function()
+          record("lost", name)
+        end)
+      end
+      local a, b, c = btns.A, btns.B, btns.C
+      GS.SelectedObject = a
+      b.SelectionGained:Connect(function()
+        b:Destroy()
+      end)
+      b.SelectionLost:Connect(function()
+        GS.SelectedObject = c
+      end)
+      GS.SelectedObject = b
+      record("after", GS.SelectedObject.Name)
+      -- Sibling: ancestor Destroy di Gained (kaskade
+      -- ke announced) juga terminal Lost tepat sekali.
+      local gui2 = Instance.new("ScreenGui")
+      gui2.Parent = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local d = Instance.new("TextButton")
+      d.Name = "D" d.Parent = gui2
+      d.SelectionGained:Connect(function()
+        record("gained", "D")
+        gui2:Destroy()
+      end)
+      d.SelectionLost:Connect(function()
+        record("lost", "D")
+      end)
+      GS.SelectedObject = d
+      record("after-ancestor", GS.SelectedObject)
+    `, 'input');
+    expect(records).toEqual([
+      ['gained', 'A'],
+      ['lost', 'A'],
+      ['gained', 'B'],
+      ['lost', 'B'],
+      ['gained', 'C'],
+      ['after', 'C'],
+      ['lost', 'C'],
+      ['gained', 'D'],
+      ['lost', 'D'],
+      ['after-ancestor', null],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock

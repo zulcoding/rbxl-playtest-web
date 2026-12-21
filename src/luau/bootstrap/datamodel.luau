@@ -2717,7 +2717,38 @@ pathApi.announceSelection = function(guiService)
 			end
 			if announced ~= nil then
 				guiService._selectionAnnounced = nil
-				fireSignal(announced, "SelectionLost")
+				-- Dot PR140 R2 P2: announced self-Destroy
+				-- di callback Gained; cleanup Destroy
+				-- menunda clear SelectionLost (sinyal
+				-- disimpan di GuiService) supaya terminal
+				-- Lost ini tetap terkirim tepat sekali
+				-- sesudah Destroy selesai, baru diputus.
+				local deferred = guiService
+					._selectionDeferredLostSignal
+				if deferred ~= nil and guiService
+					._selectionDeferredLostRecord
+					== announced then
+					deferred:Fire()
+					-- clearSignal lokal dideklarasikan
+					-- sesudah blok ini; putus inline.
+					local waiters = deferred._waiters
+					deferred._waiters = {}
+					for _, connection in
+						deferred._connections do
+						connection.Connected = false
+					end
+					deferred._connections = {}
+					for _, co in waiters do
+						SchedulerLib._resume(co, nil)
+					end
+					guiService
+						._selectionDeferredLostSignal = nil
+					guiService
+						._selectionDeferredLostRecord = nil
+				else
+					fireSignal(announced,
+						"SelectionLost")
+				end
 			else
 				guiService._selectionAnnounced = current
 				fireSignal(current, "SelectionGained")
@@ -2726,6 +2757,29 @@ pathApi.announceSelection = function(guiService)
 	end)
 	guiService._selectionAnnouncing = false
 	if not ok then
+		-- Callback Gained/Lost error sesudah Destroy
+		-- menunda clear: jangan tinggalkan sinyal/
+		-- announced basi untuk drain berikutnya.
+		local deferred = guiService
+			._selectionDeferredLostSignal
+		if deferred ~= nil then
+			if guiService._selectionAnnounced
+				== guiService
+					._selectionDeferredLostRecord then
+				guiService._selectionAnnounced = nil
+			end
+			local waiters = deferred._waiters
+			deferred._waiters = {}
+			for _, connection in deferred._connections do
+				connection.Connected = false
+			end
+			deferred._connections = {}
+			for _, co in waiters do
+				SchedulerLib._resume(co, nil)
+			end
+			guiService._selectionDeferredLostSignal = nil
+			guiService._selectionDeferredLostRecord = nil
+		end
 		error(err, 0)
 	end
 end
@@ -5056,8 +5110,23 @@ destroyRecord = function(record, replicaRemoved)
 	recordsById[record.id] = nil
 	liveCount -= 1
 	-- Semua sinyal diputus; thread Signal:Wait resume nil.
-	for _, signal in record.signals do
-		clearSignal(signal)
+	-- Pengecualian Dot PR140 R2: record announced yang
+	-- self-Destroy di callback SelectionGained (drain
+	-- masih jalan) — SelectionLost ditunda clear-nya
+	-- sampai drain luar mengirim terminal Lost sekali.
+	for signalName, signal in record.signals do
+		local guiService = serviceRecords.GuiService
+		if signalName == "SelectionLost"
+			and guiService ~= nil
+			and guiService._selectionAnnouncing
+			and guiService._selectionAnnounced == record
+			and guiService._selectionDeferredLostSignal
+				== nil then
+			guiService._selectionDeferredLostSignal = signal
+			guiService._selectionDeferredLostRecord = record
+		else
+			clearSignal(signal)
+		end
 	end
 	for _, signal in record.attrSignals do
 		clearSignal(signal)
