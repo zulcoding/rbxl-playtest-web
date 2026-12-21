@@ -14422,6 +14422,15 @@ do
 		if #touches ~= 2 then return end
 		local a, b = touches[1], touches[2]
 		if not a.moved or not b.moved then return end
+		-- Klasifikasi eksklusif (Dot PR133 P2): peserta
+		-- yang sudah Begin TouchLongPress tidak
+		-- diklasifikasikan ulang sebagai pinch untuk
+		-- sentuhan yang sama; marker longPressBegan
+		-- bertahan sesudah Cancel long-press saat
+		-- bergerak. Gesture yang Begin duluan menang.
+		if a.longPressBegan or b.longPressBegan then
+			return
+		end
 		-- Jarak awal pasangan dicatat saat sentuhan
 		-- kedua turun (pinchCandidate), bukan saat
 		-- Begin, supaya scale mencakup seluruh gerak.

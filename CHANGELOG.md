@@ -20,7 +20,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   TouchSwipe slice60, bukan pinch; pinch satu jari
   jangkar dan >2 jari belum didukung; peserta pinch
   tidak TouchTap/TouchSwipe. GuiObject TouchPinch
-  belum connectable (UIS saja, pola slice59).
+  belum connectable (UIS saja, pola slice59). Peserta
+  yang sudah Begin TouchLongPress tidak
+  diklasifikasikan ulang sebagai pinch (Dot PR133
+  P2): tekan-tahan lalu renggang = terminal
+  LongPress tepat sekali per jari, tanpa TouchPinch.
 - Slice60 TouchSwipe UIS + GuiObject + purge ownership
   saat Destroy (Dot PR131 P3): lepas sentuh dengan
   perpindahan akhir >=48px dalam <=0,5 dtk (ambang

@@ -635,6 +635,9 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       end)
       UIS.TouchSwipe:Connect(function() record("swipe") end)
       UIS.TouchTap:Connect(function() record("tap") end)
+      UIS.TouchLongPress:Connect(function(pos, state)
+        record("long", pos[1].X, state.Name)
+      end)
       -- TouchPinch UIS saja slice61; Frame/Part tidak.
       local frameOk = pcall(function()
         Instance.new("Frame").TouchPinch:Connect(
@@ -685,6 +688,27 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     await touch('InputEnded', 80, 500, 7);
     await touch('InputEnded', 220, 500, 8);
     await touch('InputEnded', 300, 500, 9);
+    // Dot PR133 P2: dua jari ditahan diam sampai
+    // TouchLongPress Begin keduanya, lalu direnggangkan
+    // melewati ambang pinch: terminal LongPress tepat
+    // sekali per jari (Cancel saat bergerak), tanpa
+    // TouchPinch untuk sentuhan yang sama.
+    await touch('InputBegan', 100, 700, 10);
+    await touch('InputBegan', 200, 700, 11);
+    await ctx.step(0.5);
+    await touch('InputChanged', 80, 700, 10);
+    await touch('InputChanged', 220, 700, 11);
+    await touch('InputEnded', 80, 700, 10);
+    await touch('InputEnded', 220, 700, 11);
+    // Satu peserta saja yang sudah LongPress Begin juga
+    // memblokir pinch pasangan.
+    await touch('InputBegan', 100, 800, 12);
+    await ctx.step(0.5);
+    await touch('InputBegan', 200, 800, 13);
+    await touch('InputChanged', 80, 800, 12);
+    await touch('InputChanged', 220, 800, 13);
+    await touch('InputEnded', 80, 800, 12);
+    await touch('InputEnded', 220, 800, 13);
     expect(records).toEqual([
       ['framePinch', false],
       ['pinch', 2, 80, 220, 1.4, 0, 'Begin', false],
@@ -696,6 +720,12 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       ['pinch', 2, 80, 220, 1.4, 0, 'Cancel', false],
       // Jari ketiga diam lepas = TouchTap biasa.
       ['tap'],
+      ['long', 100, 'Begin'],
+      ['long', 200, 'Begin'],
+      ['long', 80, 'Cancel'],
+      ['long', 220, 'Cancel'],
+      ['long', 100, 'Begin'],
+      ['long', 80, 'Cancel'],
     ]);
   });
 
