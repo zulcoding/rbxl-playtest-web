@@ -887,6 +887,78 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('TouchRotate crossing pertama tepat di terminal', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      UIS.TouchRotate:Connect(function(pos, rotation,
+          vel, state)
+        record("rotate", pos[1].X, pos[1].Y,
+          pos[2].X, pos[2].Y,
+          math.floor(rotation * 1000 + 0.5) / 1000,
+          math.floor(vel * 1000 + 0.5) / 1000,
+          state.Name)
+      end)
+    `, 'input');
+    const touch = (
+      phase: 'InputBegan' | 'InputChanged' | 'InputEnded'
+        | 'InputCancelled',
+      x: number, y: number, touchId: number,
+    ) => ctx.client.fireUserInput({
+      phase, key: '', type: 'Touch', x, y, touchId,
+    });
+    // P3 Dot PR134: crossing batas -pi/pi PERTAMA
+    // terjadi tepat pada posisi terminal (bukan
+    // Change sebelumnya), End dan Cancel, dua arah.
+    // Begin 2,899 lalu peserta kedua End di posisi
+    // yang sudutnya -3,051: velocity terminal tetap
+    // positif ternormalisasi, End tepat sekali dan
+    // peserta pertama lepas sesudahnya tanpa event.
+    await touch('InputBegan', 100, 100, 1);
+    await touch('InputBegan', 200, 100, 2);
+    await touch('InputChanged', 198.5, 88, 1);
+    await touch('InputChanged', 101.5, 112, 2);
+    await ctx.step(0.1);
+    await touch('InputEnded', 110, 80, 2);
+    await touch('InputEnded', 198.5, 88, 1);
+    // Cermin negatif pada End.
+    await touch('InputBegan', 100, 100, 3);
+    await touch('InputBegan', 200, 100, 4);
+    await touch('InputChanged', 198.5, 112, 3);
+    await touch('InputChanged', 101.5, 88, 4);
+    await ctx.step(0.1);
+    await touch('InputEnded', 110, 120, 4);
+    await touch('InputEnded', 198.5, 112, 3);
+    // Positif pada Cancel.
+    await touch('InputBegan', 100, 100, 5);
+    await touch('InputBegan', 200, 100, 6);
+    await touch('InputChanged', 198.5, 88, 5);
+    await touch('InputChanged', 101.5, 112, 6);
+    await ctx.step(0.1);
+    await touch('InputCancelled', 110, 80, 6);
+    await touch('InputEnded', 198.5, 88, 5);
+    // Negatif pada Cancel.
+    await touch('InputBegan', 100, 100, 7);
+    await touch('InputBegan', 200, 100, 8);
+    await touch('InputChanged', 198.5, 112, 7);
+    await touch('InputChanged', 101.5, 88, 8);
+    await ctx.step(0.1);
+    await touch('InputCancelled', 110, 120, 8);
+    await touch('InputEnded', 198.5, 112, 7);
+    expect(records).toEqual([
+      ['rotate', 198.5, 88, 101.5, 112, 2.899, 0, 'Begin'],
+      ['rotate', 198.5, 88, 110, 80, -3.051, 3.327, 'End'],
+      ['rotate', 198.5, 112, 101.5, 88, -2.899, 0, 'Begin'],
+      ['rotate', 198.5, 112, 110, 120, 3.051, -3.327, 'End'],
+      ['rotate', 198.5, 88, 101.5, 112, 2.899, 0, 'Begin'],
+      ['rotate', 198.5, 88, 110, 80, -3.051, 3.327, 'Cancel'],
+      ['rotate', 198.5, 112, 101.5, 88, -2.899, 0, 'Begin'],
+      ['rotate', 198.5, 112, 110, 120, 3.051, -3.327,
+        'Cancel'],
+    ]);
+  });
+
   it('gamepad state/stick/connect-disconnect cancel', async () => {
     const records: unknown[][] = [];
     const ctx = await contexts(records);
