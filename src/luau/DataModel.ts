@@ -100,6 +100,7 @@ export interface InputSnapshot {
   mouseIconEnabled: boolean;
   overrideMouseIconBehavior: string;
   mouseDeltaSensitivity: number;
+  modalEnabled: boolean;
   preferredInput: string;
   lastInputType: string;
   actions: Array<{

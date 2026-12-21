@@ -1249,6 +1249,90 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     expect(records).toEqual([['caps', true, true]]);
   });
 
+  it('GuiButton Modal + UIS ModalEnabled derive (slice66)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local UIS = game:GetService("UserInputService")
+      local gui = Instance.new("ScreenGui")
+      gui.Name = "ModalGui"
+      gui.Parent = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local frame = Instance.new("Frame")
+      frame.Name = "Panel"
+      frame.Visible = false
+      frame.Parent = gui
+      local img = Instance.new("ImageButton")
+      img.Name = "Img"
+      img.Parent = frame
+      local txt = Instance.new("TextButton")
+      txt.Name = "Txt"
+      txt.Parent = gui
+      record("defaults", img.Modal, txt.Modal,
+        img.AutoButtonColor, UIS.ModalEnabled)
+      img.Modal = true
+      record("hidden-ancestor", UIS.ModalEnabled)
+      frame.Visible = true
+      record("visible", UIS.ModalEnabled)
+      gui.Enabled = false
+      record("gui-disabled", UIS.ModalEnabled)
+      gui.Enabled = true
+      img.Visible = false
+      record("button-hidden", UIS.ModalEnabled)
+      img.Visible = true
+      record("visible-again", UIS.ModalEnabled)
+      local ok = pcall(function()
+        UIS.ModalEnabled = false
+      end)
+      record("readonly", ok, UIS.ModalEnabled)
+      UIS:GetPropertyChangedSignal("ModalEnabled")
+        :Connect(function()
+          record("modal-signal", UIS.ModalEnabled)
+        end)
+    `, 'input');
+    const before = await ctx.client.inputSnapshot();
+    expect(before.modalEnabled).toBe(true);
+    await ctx.client.run(`
+      game:GetService("Players").LocalPlayer.PlayerGui
+        .ModalGui.Panel.Img.Modal = false
+    `, 'input');
+    const after = await ctx.client.inputSnapshot();
+    expect(after.modalEnabled).toBe(false);
+    expect(after.seq).toBeGreaterThan(before.seq);
+    expect(records).toEqual([
+      ['defaults', false, false, true, false],
+      ['hidden-ancestor', false],
+      ['visible', true],
+      ['gui-disabled', false],
+      ['button-hidden', false],
+      ['visible-again', true],
+      ['readonly', false, true],
+      // Sync snapshot pertama fire true, lalu
+      // toggle Modal=false fire false.
+      ['modal-signal', true],
+      ['modal-signal', false],
+    ]);
+    // Host: modal terlihat memblokir pointer lock
+    // kecuali tombol kanan ditahan (slice66).
+    const lockBase = {
+      mouseBehavior: 'LockCenter', mouseIcon: '',
+      mouseIconEnabled: true,
+      overrideMouseIconBehavior: 'None',
+      modalEnabled: true,
+    };
+    expect(cursorDecision(lockBase)).toEqual({
+      cursor: 'default', pointerLock: false,
+      iconRejected: false,
+    });
+    expect(cursorDecision(lockBase, true)).toEqual({
+      cursor: 'none', pointerLock: true,
+      iconRejected: false,
+    });
+    expect(cursorDecision({
+      ...lockBase, modalEnabled: false,
+    }).pointerLock).toBe(true);
+  });
+
   it('fixture bundle: script bind + snapshot + dispatch E sink', async () => {
     const records: unknown[][] = [];
     const ctx = await contexts(

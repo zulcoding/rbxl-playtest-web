@@ -408,12 +408,14 @@ try {
     },
     fireUserInput: (payload) =>
       contexts.client.fireUserInput(payload),
-    onHostPointerDown: () => {
+    onHostPointerDown: (event) => {
       // Capture MouseBehavior LockCenter/LockCurrentPosition:
       // gesture ini satu-satunya kesempatan meminta pointer
-      // lock.
+      // lock. Modal terlihat memblokir lock kecuali
+      // tombol kanan ditahan (slice66).
       if (inputSnapshotCache
-        && cursorDecision(inputSnapshotCache).pointerLock
+        && cursorDecision(inputSnapshotCache,
+          (event.buttons & 2) !== 0).pointerLock
         && !document.pointerLockElement) {
         try {
           void viewEl.requestPointerLock();
@@ -532,6 +534,8 @@ try {
     viewEl.style.cursor = decision.cursor;
     document.body.dataset.inputSeq = String(snapshot.seq);
     document.body.dataset.mouseBehavior = snapshot.mouseBehavior;
+    document.body.dataset.modalEnabled =
+      String(snapshot.modalEnabled);
     document.body.dataset.preferredInput = snapshot.preferredInput;
     document.body.dataset.lastInputType = snapshot.lastInputType;
     document.body.dataset.inputActions = snapshot.actions

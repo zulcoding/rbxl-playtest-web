@@ -792,7 +792,8 @@ const CLASS_DEFAULTS = {
     SliceCenter: { $type: 'Rect', value: { min: [0, 0], max: [0, 0] } },
     ImageRectOffset: dV2(0, 0), ImageRectSize: dV2(0, 0),
     ResampleMode: dEnum('ResamplerMode', 'Default'),
-    AutoButtonColor: true, Style: dEnum('ButtonStyle', 'Custom'),
+    AutoButtonColor: true, Modal: false,
+    Style: dEnum('ButtonStyle', 'Custom'),
   },
   UICorner: { CornerRadius: dUDim(0, 8) },
   UIStroke: {

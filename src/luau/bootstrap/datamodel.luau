@@ -1509,6 +1509,12 @@ local PROPERTY_SCHEMA = {
 	},
 	GuiButton = {
 		Active = P("boolean", true),
+		-- slice66: AutoButtonColor + Modal milik
+		-- GuiButton (TextButton + ImageButton);
+		-- sebelumnya Modal hanya di TextButton
+		-- sehingga ImageButton.Modal error.
+		AutoButtonColor = P("boolean", true),
+		Modal = P("boolean", false),
 	},
 	TextLabel = {
 		Text = P("string", "Label"),
@@ -1545,8 +1551,6 @@ local PROPERTY_SCHEMA = {
 		TextScaled = P("boolean", false),
 		TextWrapped = P("boolean", false),
 		TextTruncate = P("Enum", TV("Enum", { enum = "TextTruncate", name = "None" })),
-		AutoButtonColor = P("boolean", true),
-		Modal = P("boolean", false),
 		TextXAlignment = P("Enum", TV("Enum", { enum = "TextXAlignment", name = "Center" })),
 		TextYAlignment = P("Enum", TV("Enum", { enum = "TextYAlignment", name = "Center" })),
 		TextDirection = P("Enum", TV("Enum", { enum = "TextDirection", name = "Auto" })),
@@ -1624,7 +1628,6 @@ local PROPERTY_SCHEMA = {
 		ImageRectSize = P("Vector2", TV("Vector2", { 0, 0 })),
 		ResampleMode = P("Enum", TV("Enum",
 			{ enum = "ResamplerMode", name = "Default" })),
-		AutoButtonColor = P("boolean", true),
 	},
 	LayerCollector = {
 		ZIndexBehavior = P("Enum", TV("Enum", { enum = "ZIndexBehavior", name = "Global" })),
@@ -2740,6 +2743,7 @@ local inputState = {
 	mouse = { x = 0, y = 0 }, delta = { x = 0, y = 0 },
 	lastType = "None", preferred = "KeyboardAndMouse",
 	actions = {}, actionSeq = 0, dirtySeq = 0, bindingGen = 0,
+	lastModalEnabled = false, -- slice66 sync snapshot
 	held = {}, heldByKey = {}, touches = {},
 	gamepads = {}, focusedTextBox = nil, windowFocused = true,
 	-- Ownership InputBegan GUI per instance+pointer
@@ -3190,7 +3194,59 @@ local function markDirty(record, key)
 	end
 end
 
+-- slice66 GuiButton.Modal -> UIS.ModalEnabled:
+-- true bila ada GuiButton Modal=true yang terlihat
+-- di ScreenGui Enabled di PlayerGui (rantai Visible
+-- GuiObject + Enabled LayerCollector utuh).
+-- Derive saat READ (pola CanvasPosition page-owned)
+-- supaya Parent/Visible/Enabled/Destroy/clone/
+-- respawn tidak pernah meninggalkan nilai basi;
+-- sinyal + dirty host disinkron snapshotJson.
+function pathApi.modalEnabledNow()
+	for _, candidate in recordsById do
+		if not candidate.destroyed
+			and candidate.properties.Modal == true
+			and isAClass(candidate.className, "GuiButton") then
+			local node = candidate
+			local inScreenGui = false
+			local visible = true
+			while node ~= nil do
+				if node.destroyed then
+					visible = false
+					break
+				end
+				if isAClass(node.className, "GuiObject")
+					and node.properties.Visible == false then
+					visible = false
+					break
+				end
+				if isAClass(node.className,
+						"LayerCollector")
+					and node.properties.Enabled == false then
+					visible = false
+					break
+				end
+				if node.className == "ScreenGui" then
+					inScreenGui = true
+				end
+				if node.className == "PlayerGui" then
+					if visible and inScreenGui then
+						return true
+					end
+					break
+				end
+				node = node.parent
+			end
+		end
+	end
+	return false
+end
+
 local function getPropertyValue(record, key)
+	if key == "ModalEnabled"
+		and record.className == "UserInputService" then
+		return pathApi.modalEnabledNow()
+	end
 	-- CanvasPosition page-owned derive saat READ
 	-- (fresh brief PR108): ScrollingFrame ber-
 	-- UIPageLayout, offset halaman efektif selalu
@@ -3474,6 +3530,7 @@ local function setPropertyValue(record, key, value)
 			or key == "AccelerometerEnabled"
 			or key == "GyroscopeEnabled" or key == "VREnabled"
 			or key == "PreferredInput"
+			or key == "ModalEnabled"
 			or key == "OnScreenKeyboardVisible") then
 			error(`UserInputService.{key} is read-only`, 3)
 		end
@@ -15597,6 +15654,18 @@ do
 					and action.button.id or nil,
 			})
 		end
+		-- slice66: perubahan ModalEnabled terderive
+		-- disinkron di sini: sinyal Changed/
+		-- GetPropertyChangedSignal fire + dirtySeq
+		-- naik supaya host melepas pointer lock
+		-- walau tidak ada tulis UIS/CAS.
+		local modal = pathApi.modalEnabledNow()
+		if inputState.lastModalEnabled ~= modal then
+			inputState.lastModalEnabled = modal
+			inputState.dirtySeq += 1
+			firePropertyChanged(service,
+				"ModalEnabled", modal)
+		end
 		local held = {}
 		for _, entry in inputState.held do
 			table.insert(held, entry.key)
@@ -15617,6 +15686,7 @@ do
 					"OverrideMouseIconBehavior")].name,
 			mouseDeltaSensitivity = getPropertyValue(service,
 				"MouseDeltaSensitivity"),
+			modalEnabled = modal,
 			preferredInput = inputState.preferred,
 			lastInputType = inputState.lastType,
 			actions = jsonArray(actions),

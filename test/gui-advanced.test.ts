@@ -1513,6 +1513,12 @@ describe('slice17 Luau GUI advanced', () => {
         record("uis", "rotate",
           math.floor(rotation * 1000 + 0.5) / 1000,
           state.Name, processed)
+        if state.Name == "Begin"
+          and UIS:GetAttribute("RotateUnbindOnce") then
+          UIS:SetAttribute("RotateUnbindOnce", false)
+          game:GetService("ContextActionService")
+            :UnbindAction("JumpBtn")
+        end
       end)
       UIS.TouchSwipe:Connect(function(dir, n, processed)
         record("uis", "swipe", dir.Name, n, processed)
@@ -1646,7 +1652,8 @@ describe('slice17 Luau GUI advanced', () => {
     // Cancel UIS tepat sekali, tanpa fase GuiObject
     // sama sekali. Gesture CAS berikutnya normal lagi
     // (flag tidak basi): Begin/End berpasangan.
-    const bindCas = async (unbindOnce: boolean) => {
+    const bindCas = async (unbindOnce: boolean,
+      rotateUnbindOnce = false) => {
       await ctx.client.run(`
         local CAS = game:GetService("ContextActionService")
         CAS:BindAction("JumpBtn", function(_, state)
@@ -1661,16 +1668,27 @@ describe('slice17 Luau GUI advanced', () => {
           end
           return nil
         end
-        findBtn(game:GetService("Players").LocalPlayer
-          .PlayerGui).TouchPinch:Connect(
+        local casBtn = findBtn(
+          game:GetService("Players").LocalPlayer.PlayerGui)
+        casBtn.TouchPinch:Connect(
           function(pos, scale, vel, state, ...)
             record("cas", "pinch", #pos, pos[1].X,
               pos[2].X, scale, state.Name,
               select("#", ...))
           end)
+        casBtn.TouchRotate:Connect(
+          function(pos, rotation, vel, state, ...)
+            record("cas", "rotate", #pos, pos[1].X,
+              pos[1].Y, pos[2].X, pos[2].Y,
+              math.floor(rotation * 1000 + 0.5) / 1000,
+              state.Name, select("#", ...))
+          end)
         game:GetService("UserInputService")
           :SetAttribute("PinchUnbindOnce",
             ${unbindOnce ? 'true' : 'false'})
+        game:GetService("UserInputService")
+          :SetAttribute("RotateUnbindOnce",
+            ${rotateUnbindOnce ? 'true' : 'false'})
       `, 'gui-advanced');
       return findNode(
         (await ctx.client.guiSnapshot()).screen, 'JumpBtn')!;
@@ -1781,6 +1799,30 @@ describe('slice17 Luau GUI advanced', () => {
     await fire(button.id, 'cancel', 107, 1475, 42);
     await fire(button.id, 'up', 193, 1525, 43);
     await fire(button.id, 'tapEnd', 193, 1525, 43);
+    // Regresi P3 Dot PR138: callback UIS TouchRotate
+    // Begin meng-unbind tombol CAS kedua peserta
+    // sebelum Begin GuiObject terbit — flag emitted
+    // Rotate terpisah dari Pinch, jadi terminal
+    // Cancel UIS tepat sekali tanpa fase GuiObject
+    // Rotate sama sekali (Cancel tanpa Begin tidak
+    // terbit). Gesture Rotate CAS berikutnya normal
+    // lagi: Begin/Change/End UIS+GuiObject pasangan.
+    const casRotate = await bindCas(false, true);
+    await fire(casRotate.id, 'down', 100, 1600, 50);
+    await fire(casRotate.id, 'down', 200, 1600, 51);
+    await fire(casRotate.id, 'move', 102, 1587, 50);
+    await fire(casRotate.id, 'move', 198, 1613, 51);
+    const casRotate2 = await bindCas(false);
+    await fire(casRotate2.id, 'down', 100, 1700, 52);
+    await fire(casRotate2.id, 'down', 200, 1700, 53);
+    await fire(casRotate2.id, 'move', 102, 1687, 52);
+    await fire(casRotate2.id, 'move', 198, 1713, 53);
+    await fire(casRotate2.id, 'move', 107, 1675, 52);
+    await fire(casRotate2.id, 'move', 193, 1725, 53);
+    await fire(casRotate2.id, 'up', 107, 1675, 52);
+    await fire(casRotate2.id, 'up', 193, 1725, 53);
+    await fire(casRotate2.id, 'tapEnd', 107, 1675, 52);
+    await fire(casRotate2.id, 'tapEnd', 193, 1725, 53);
     expect(records).toEqual([
       ['uis', 'pinch', 1.8, 0, 'Begin', true],
       ['Btn', 'pinch', 2, 60, 100, 240, 100, 1.8, 0,
@@ -1903,6 +1945,31 @@ describe('slice17 Luau GUI advanced', () => {
       ['uis', 'rotate', 0.527, 'Cancel', true],
       ['Btn', 'rotate', 2, 107, 1475, 193, 1525, 0.527,
         0, 'Cancel', 0],
+      // Unbind CAS di callback UIS TouchRotate Begin
+      // (P3 Dot PR138): tanpa fase GuiObject Rotate.
+      ['cas-action', 'Begin'],
+      ['cas-action', 'Begin'],
+      ['uis', 'rotate', 0.264, 'Begin', true],
+      ['cas-action', 'Cancel'],
+      ['uis', 'rotate', 0.264, 'Cancel', true],
+      ['cas-action', 'Cancel'],
+      // Gesture Rotate CAS berikut normal berpasangan.
+      ['cas-action', 'Begin'],
+      ['cas-action', 'Begin'],
+      ['uis', 'rotate', 0.264, 'Begin', true],
+      ['cas', 'rotate', 2, 102, 1687, 198, 1713, 0.264,
+        'Begin', 0],
+      ['uis', 'rotate', 0.396, 'Change', true],
+      ['cas', 'rotate', 2, 107, 1675, 198, 1713, 0.396,
+        'Change', 0],
+      ['uis', 'rotate', 0.527, 'Change', true],
+      ['cas', 'rotate', 2, 107, 1675, 193, 1725, 0.527,
+        'Change', 0],
+      ['cas-action', 'End'],
+      ['uis', 'rotate', 0.527, 'End', true],
+      ['cas', 'rotate', 2, 107, 1675, 193, 1725, 0.527,
+        'End', 0],
+      ['cas-action', 'End'],
     ]);
   });
 

@@ -1128,7 +1128,8 @@ export function cursorDecision(snapshot: {
   mouseIcon: string;
   mouseIconEnabled: boolean;
   overrideMouseIconBehavior: string;
-}): {
+  modalEnabled?: boolean;
+}, rightMouseDown = false): {
   cursor: string;
   pointerLock: boolean;
   iconRejected: boolean;
@@ -1137,8 +1138,13 @@ export function cursorDecision(snapshot: {
   const forceShow = snapshot.overrideMouseIconBehavior === 'ForceShow';
   const hidden = forceHide
     || (!forceShow && !snapshot.mouseIconEnabled);
-  const lock = snapshot.mouseBehavior === 'LockCenter'
-    || snapshot.mouseBehavior === 'LockCurrentPosition';
+  // slice66 GuiButton.Modal terlihat: mouse tidak
+  // dikunci kecuali tombol kanan ditahan (semantik
+  // Roblox); pengecualian dinilai pada gesture
+  // permintaan lock, snapshot tanpa RMB melepas lock.
+  const lock = (snapshot.mouseBehavior === 'LockCenter'
+    || snapshot.mouseBehavior === 'LockCurrentPosition')
+    && !(snapshot.modalEnabled && !rightMouseDown);
   if (hidden || lock) {
     return { cursor: 'none', pointerLock: lock, iconRejected: false };
   }
