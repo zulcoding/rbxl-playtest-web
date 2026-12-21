@@ -2413,6 +2413,10 @@ local PROPERTY_SCHEMA = {
 		-- false = arah tidak memindahkan seleksi
 		-- (assign SelectedObject eksplisit tetap).
 		GuiNavigationEnabled = P("boolean", true),
+		-- slice71: auto-select kandidat pertama saat
+		-- navigasi DPad/panah dimulai tanpa
+		-- SelectedObject; false = tetap nil.
+		AutoSelectGuiEnabled = P("boolean", true),
 	},
 }
 
@@ -7481,6 +7485,83 @@ end
 -- utama + 2*|tegak lurus|, tie-break utama,
 -- tegak lurus, lalu id (deterministik).
 -- (pathApi: tanpa local chunk baru, limit register)
+-- Eligibility kandidat seleksi bersama slice70/71:
+-- GuiObject hidup Selectable=true, terlihat (rantai
+-- Visible + LayerCollector Enabled), di ScreenGui di
+-- PlayerGui, bounds beririsan area >0 dengan viewport
+-- HUD root + semua clip ancestor. Return px,py,pw,ph
+-- atau nil.
+pathApi.selectionCandidate = function(candidate, current)
+	if candidate == current or candidate.destroyed
+		or not isAClass(candidate.className, "GuiObject")
+		or getPropertyValue(candidate, "Selectable")
+			~= true then
+		return nil
+	end
+	local node = candidate
+	local inScreenGui = false
+	while node ~= nil do
+		if node.destroyed then
+			return nil
+		end
+		if isAClass(node.className, "GuiObject")
+			and node.properties.Visible == false then
+			return nil
+		end
+		if isAClass(node.className, "LayerCollector")
+			and node.properties.Enabled == false then
+			return nil
+		end
+		if node.className == "ScreenGui" then
+			inScreenGui = true
+		end
+		if node.className == "PlayerGui" then
+			break
+		end
+		node = node.parent
+	end
+	if not inScreenGui or node == nil
+		or node.className ~= "PlayerGui" then
+		return nil
+	end
+	local px, py = guiAbsolute.position(candidate)
+	local pw, ph = guiAbsolute.size(candidate)
+	local ix1 = math.max(px, 0)
+	local iy1 = math.max(py, 0)
+	local ix2 = math.min(px + pw, GUI_VIEWPORT.x)
+	local iy2 = math.min(py + ph, GUI_VIEWPORT.y)
+	local ancestor = candidate.parent
+	while ancestor ~= nil and ix2 > ix1 and iy2 > iy1 do
+		local clips = ancestor.className == "ScrollingFrame"
+			or ancestor.className == "ViewportFrame"
+			or (isAClass(ancestor.className, "GuiObject")
+				and getPropertyValue(ancestor,
+					"ClipsDescendants") == true)
+		if not clips
+			and isAClass(ancestor.className, "GuiObject") then
+			for _, child in ancestor.children do
+				if child.className == "UIPageLayout"
+					and not child.destroyed then
+					clips = true
+					break
+				end
+			end
+		end
+		if clips then
+			local ax, ay = guiAbsolute.position(ancestor)
+			local aw, ah = guiAbsolute.size(ancestor)
+			ix1 = math.max(ix1, ax)
+			iy1 = math.max(iy1, ay)
+			ix2 = math.min(ix2, ax + aw)
+			iy2 = math.min(iy2, ay + ah)
+		end
+		ancestor = ancestor.parent
+	end
+	if ix2 <= ix1 or iy2 <= iy1 then
+		return nil
+	end
+	return px, py, pw, ph
+end
 pathApi.geometricSelection = function(current, direction)
 	local cx, cy = guiAbsolute.position(current)
 	local cw, ch = guiAbsolute.size(current)
@@ -7489,125 +7570,57 @@ pathApi.geometricSelection = function(current, direction)
 	local best = nil
 	local bestScore, bestPrimary, bestPerp = nil, nil, nil
 	for _, candidate in recordsById do
-		if candidate ~= current
-			and not candidate.destroyed
-			and isAClass(candidate.className, "GuiObject")
-			and getPropertyValue(candidate,
-				"Selectable") == true then
-			local node = candidate
-			local inScreenGui = false
-			local visible = true
-			while node ~= nil do
-				if node.destroyed then
-					visible = false
-					break
-				end
-				if isAClass(node.className, "GuiObject")
-					and node.properties.Visible == false then
-					visible = false
-					break
-				end
-				if isAClass(node.className,
-						"LayerCollector")
-					and node.properties.Enabled == false then
-					visible = false
-					break
-				end
-				if node.className == "ScreenGui" then
-					inScreenGui = true
-				end
-				if node.className == "PlayerGui" then
-					break
-				end
-				node = node.parent
+		local px, py, pw, ph =
+			pathApi.selectionCandidate(candidate, current)
+		if px ~= nil then
+			local dx = px + pw / 2 - cx
+			local dy = py + ph / 2 - cy
+			local primary, perp
+			if direction == "NextSelectionDown" then
+				primary, perp = dy, math.abs(dx)
+			elseif direction == "NextSelectionUp" then
+				primary, perp = -dy, math.abs(dx)
+			elseif direction == "NextSelectionRight" then
+				primary, perp = dx, math.abs(dy)
+			else
+				primary, perp = -dx, math.abs(dy)
 			end
-			if visible and inScreenGui
-				and node ~= nil
-				and node.className == "PlayerGui" then
-				local px, py =
-					guiAbsolute.position(candidate)
-				local pw, ph = guiAbsolute.size(candidate)
-				-- Irisan bounds dengan viewport HUD
-				-- root lalu clip ancestor: kosong
-				-- (fully off-viewport/clipped) =
-				-- tidak terlihat, lewati kandidat.
-				local ix1 = math.max(px, 0)
-				local iy1 = math.max(py, 0)
-				local ix2 = math.min(px + pw,
-					GUI_VIEWPORT.x)
-				local iy2 = math.min(py + ph,
-					GUI_VIEWPORT.y)
-				local ancestor = candidate.parent
-				while ancestor ~= nil
-					and ix2 > ix1 and iy2 > iy1 do
-					local clips =
-						ancestor.className
-							== "ScrollingFrame"
-						or ancestor.className
-							== "ViewportFrame"
-						or (isAClass(
-								ancestor.className,
-								"GuiObject")
-							and getPropertyValue(
-								ancestor,
-								"ClipsDescendants")
-								== true)
-					if not clips
-						and isAClass(ancestor.className,
-							"GuiObject") then
-						for _, child in
-							ancestor.children do
-							if child.className
-								== "UIPageLayout"
-								and not child.destroyed
-							then
-								clips = true
-								break
-							end
-						end
-					end
-					if clips then
-						local ax, ay =
-							guiAbsolute.position(
-								ancestor)
-						local aw, ah =
-							guiAbsolute.size(ancestor)
-						ix1 = math.max(ix1, ax)
-						iy1 = math.max(iy1, ay)
-						ix2 = math.min(ix2, ax + aw)
-						iy2 = math.min(iy2, ay + ah)
-					end
-					ancestor = ancestor.parent
+			if primary > 0 then
+				local score = primary + 2 * perp
+				if best == nil or score < bestScore
+					or (score == bestScore
+						and (primary < bestPrimary
+							or (primary == bestPrimary
+								and (perp < bestPerp
+									or (perp == bestPerp
+										and candidate.id
+											< best.id))))) then
+					best = candidate
+					bestScore = score
+					bestPrimary = primary
+					bestPerp = perp
 				end
-				local dx = px + pw / 2 - cx
-				local dy = py + ph / 2 - cy
-				local primary, perp
-				if direction == "NextSelectionDown" then
-					primary, perp = dy, math.abs(dx)
-				elseif direction == "NextSelectionUp" then
-					primary, perp = -dy, math.abs(dx)
-				elseif direction == "NextSelectionRight" then
-					primary, perp = dx, math.abs(dy)
-				else
-					primary, perp = -dx, math.abs(dy)
-				end
-				if primary > 0 and ix2 > ix1
-					and iy2 > iy1 then
-					local score = primary + 2 * perp
-					if best == nil or score < bestScore
-						or (score == bestScore
-							and (primary < bestPrimary
-								or (primary == bestPrimary
-									and (perp < bestPerp
-										or (perp == bestPerp
-											and candidate.id
-												< best.id))))) then
-						best = candidate
-						bestScore = score
-						bestPrimary = primary
-						bestPerp = perp
-					end
-				end
+			end
+		end
+	end
+	return best
+end
+-- slice71: kandidat auto-select pertama, urutan baca
+-- lokal atas-ke-bawah lalu kiri-ke-kanan (Absolute
+-- Position y, x), tie-break id deterministik.
+pathApi.autoSelectGui = function()
+	local best = nil
+	local bestX, bestY = nil, nil
+	for _, candidate in recordsById do
+		local px, py = pathApi.selectionCandidate(
+			candidate, nil)
+		if px ~= nil then
+			if best == nil or py < bestY
+				or (py == bestY and (px < bestX
+					or (px == bestX
+						and candidate.id < best.id))) then
+				best = candidate
+				bestX, bestY = px, py
 			end
 		end
 	end
@@ -15744,7 +15757,19 @@ do
 				local current = currentValue ~= nil
 					and proxyToRecord[currentValue]
 					or nil
-				if current ~= nil
+				if current == nil
+					and getPropertyValue(guiService,
+						"AutoSelectGuiEnabled") == true then
+					-- slice71: navigasi dimulai tanpa
+					-- seleksi: pilih kandidat pertama
+					-- eligible; arah pemicu tidak
+					-- memindahkan lebih jauh.
+					local first = pathApi.autoSelectGui()
+					if first ~= nil then
+						setPropertyValue(guiService,
+							"SelectedObject", first.proxy)
+					end
+				elseif current ~= nil
 					and not current.destroyed then
 					local targetValue = getPropertyValue(
 						current, direction)
