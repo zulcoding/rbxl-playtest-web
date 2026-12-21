@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Regresi CAS TouchRotate (P3 Dot PR138): fixture
+  unbind tombol CAS dari callback UIS TouchRotate
+  Begin membuktikan guard terminal Rotate terpisah
+  dari Pinch — Cancel UIS tepat sekali tanpa fase
+  GuiObject Rotate (Cancel tanpa Begin tidak
+  terbit), gesture Rotate CAS berikutnya normal.
+
 - Tes TouchRotate crossing batas -pi/pi pertama tepat
   pada terminal End/Cancel dua arah (P3 Dot PR134):
   velocity terminal ternormalisasi dan fase terminal
@@ -18,6 +25,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice66 GuiButton.Modal: `Modal` + `AutoButtonColor`
+  kini milik GuiButton (TextButton + ImageButton;
+  sebelumnya `ImageButton.Modal` error).
+  `UserInputService.ModalEnabled` read-only terderive
+  saat baca: true bila ada GuiButton Modal terlihat
+  di ScreenGui Enabled di PlayerGui (rantai Visible/
+  Enabled utuh); sinyal Changed/
+  GetPropertyChangedSignal + dirty snapshot host
+  disinkron saat snapshot input. Host tidak mengunci
+  pointer (MouseBehavior Lock*) selama modal terlihat
+  kecuali tombol kanan ditahan; state RMB host yang
+  sama dinilai saat meminta lock dan rekonsiliasi
+  snapshot berubah, lepas RMB/blur melepas lock
+  (Dot PR139 R1); grant pointer lock async yang tiba
+  sesudah RMB lepas dinilai ulang pada
+  pointerlockchange (snapshot + tracker terkini,
+  hanya lock milik view) dan dilepas tepat sekali
+  (Dot PR139 R2). Billboard/SurfaceGui modal belum.
 - Slice65 GuiObject TouchRotate: dua sentuhan yang
   ownership-nya (gate Active saat down) milik
   GuiObject yang sama dan sama-sama bergerak >12px

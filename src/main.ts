@@ -21,7 +21,10 @@ import {
   initialCapabilities, keyCodeName,
   wheelPayload, type GamepadSnapshot,
 } from './input/hostInput';
-import { createGuiPointerWiring } from './input/guiPointerWiring';
+import {
+  attachPointerLockReconcile, createGuiPointerWiring,
+  reconcileCursorLock,
+} from './input/guiPointerWiring';
 import type { InputSnapshot } from './luau/DataModel';
 import { bundleFingerprint } from './diagnostics/diagnostics';
 import type { PromptEntry } from './luau/DataModel';
@@ -396,6 +399,27 @@ try {
   const bridge = new WorldBridge(contexts, renderer, controller);
   const dispatchAllowed = !captureMode
     && canDispatchGameplay(studioOn, studioMode);
+  // Batas cursor/pointer-lock host untuk rekonsiliasi
+  // snapshot modal (slice66, Dot PR139 R1 P2).
+  const cursorLockHost = {
+    setCursor: (cursor: string) => {
+      viewEl.style.cursor = cursor;
+    },
+    // Hanya lock milik aplikasi (elemen view): lock
+    // asing tidak pernah dilepas rekonsiliasi ini.
+    isPointerLocked: () =>
+      document.pointerLockElement === viewEl,
+    exitPointerLock: () => document.exitPointerLock(),
+  };
+  // Rekonsiliasi dari snapshot terakhir dengan state
+  // RMB tracker kini: lepas RMB/blur melepas lock modal
+  // tanpa menunggu snapshot Luau berubah.
+  const reconcileCachedCursorLock = (): void => {
+    if (inputSnapshotCache) {
+      reconcileCursorLock(
+        inputSnapshotCache, pointerTracker, cursorLockHost);
+    }
+  };
   // Wiring pointer GUI+host satu jalur (slice58): helper
   // yang sama dipakai fixture proof gui-terminal, jadi
   // terminal host/GUI chord terbukti atas kode aplikasi.
@@ -411,9 +435,13 @@ try {
     onHostPointerDown: () => {
       // Capture MouseBehavior LockCenter/LockCurrentPosition:
       // gesture ini satu-satunya kesempatan meminta pointer
-      // lock.
+      // lock. Modal terlihat memblokir lock kecuali
+      // tombol kanan ditahan (slice66); state RMB tracker
+      // yang sama dinilai rekonsiliasi snapshot.
       if (inputSnapshotCache
-        && cursorDecision(inputSnapshotCache).pointerLock
+        && cursorDecision(inputSnapshotCache,
+          guiPointerWiring.pointerTracker.rightMouseDown)
+          .pointerLock
         && !document.pointerLockElement) {
         try {
           void viewEl.requestPointerLock();
@@ -427,8 +455,16 @@ try {
       refreshInputSoon();
     },
     isPointerLocked: (el) => document.pointerLockElement === el,
+    onRightMouseChange: () => reconcileCachedCursorLock(),
   });
   const pointerTracker = guiPointerWiring.pointerTracker;
+  // Grant pointer lock async bisa tiba sesudah RMB
+  // lepas: nilai ulang akuisisi dengan snapshot +
+  // tracker terkini, hanya lock milik view (Dot
+  // PR139 R2 P2).
+  attachPointerLockReconcile(
+    document, () => inputSnapshotCache,
+    pointerTracker, cursorLockHost);
   const hud = new DomHud(viewEl, {
     onButtonClick: (id) => {
       if (!dispatchAllowed) return;
@@ -528,17 +564,18 @@ try {
     inputSnapshotCache = snapshot;
     if (snapshot.seq === inputSeqApplied) return;
     inputSeqApplied = snapshot.seq;
-    const decision = cursorDecision(snapshot);
-    viewEl.style.cursor = decision.cursor;
+    // State RMB tracker kini, bukan default false:
+    // snapshot berubah selagi RMB ditahan tidak
+    // melepas lock modal sah (Dot PR139 R1 P2).
+    reconcileCursorLock(snapshot, pointerTracker, cursorLockHost);
     document.body.dataset.inputSeq = String(snapshot.seq);
     document.body.dataset.mouseBehavior = snapshot.mouseBehavior;
+    document.body.dataset.modalEnabled =
+      String(snapshot.modalEnabled);
     document.body.dataset.preferredInput = snapshot.preferredInput;
     document.body.dataset.lastInputType = snapshot.lastInputType;
     document.body.dataset.inputActions = snapshot.actions
       .map((a) => a.name).join(',');
-    if (!decision.pointerLock && document.pointerLockElement) {
-      document.exitPointerLock();
-    }
   };
   const refreshInputSoon = () => {
     void applyInputSnapshot().catch(() => {});
@@ -570,6 +607,9 @@ try {
     for (const payload of pointerTracker.cancelAll()) {
       void contexts.client.fireUserInput(payload);
     }
+    // RMB bersih sesudah cancelAll: lock modal lepas
+    // sekarang, bukan menunggu snapshot berubah.
+    reconcileCachedCursorLock();
     // Held gamepad + tombol CAS hanya diketahui Luau:
     // Cancel otoritatif di sana (sumbu thumbstick ke nol
     // juga), bukan hanya reset tracker host — tanpa ini

@@ -1,7 +1,7 @@
 import type {
   UserInputPayload, UserInputResult,
 } from '../luau/DataModel';
-import { PointerTracker } from './hostInput';
+import { cursorDecision, PointerTracker } from './hostInput';
 
 /**
  * Wiring pointer aplikasi (slice58, P3 Dot PR129 R2):
@@ -61,6 +61,76 @@ export interface GuiPointerWiringOptions {
   /** Pointer lock aktif di elemen view (posisi virtual
    * dari movementX/Y, clientX/Y diam). */
   isPointerLocked?: (viewEl: HTMLElement) => boolean;
+  /** Transisi tombol kanan mouse fisik (down/up/cancel/
+   * edge chord/GUI external): host merekonsiliasi
+   * pointer lock modal dari snapshot terakhir, jadi
+   * lepas RMB melepas lock tanpa menunggu snapshot
+   * berubah (Dot PR139 R1 P2). */
+  onRightMouseChange?: (down: boolean) => void;
+}
+
+/** Batas host untuk rekonsiliasi cursor/pointer-lock. */
+export interface CursorLockHost {
+  setCursor: (cursor: string) => void;
+  isPointerLocked: () => boolean;
+  exitPointerLock: () => void;
+}
+
+/**
+ * Rekonsiliasi snapshot input -> cursor/pointer-lock
+ * host (slice66, Dot PR139 R1 P2): keputusan selalu
+ * dinilai dengan state RMB tracker saat ini, bukan
+ * default false — snapshot berubah (mis.
+ * MouseIconEnabled) selagi RMB ditahan tidak melepas
+ * lock modal yang diperoleh sah, dan jalur yang sama
+ * dipakai saat RMB lepas/blur untuk melepasnya.
+ * Tidak pernah meminta lock (itu gesture pointerdown).
+ */
+export function reconcileCursorLock(
+  snapshot: Parameters<typeof cursorDecision>[0],
+  tracker: PointerTracker,
+  host: CursorLockHost,
+): ReturnType<typeof cursorDecision> {
+  const decision = cursorDecision(
+    snapshot, tracker.rightMouseDown);
+  host.setCursor(decision.cursor);
+  if (!decision.pointerLock && host.isPointerLocked()) {
+    host.exitPointerLock();
+  }
+  return decision;
+}
+
+/** Target event akuisisi pointer lock (document). */
+export interface PointerLockChangeTarget {
+  addEventListener: (
+    type: 'pointerlockchange', fn: () => void,
+  ) => void;
+}
+
+/**
+ * Rekonsiliasi akuisisi pointer lock (Dot PR139 R2 P2):
+ * requestPointerLock async — grant browser bisa tiba
+ * sesudah RMB lepas (klik kanan cepat selagi modal),
+ * saat release tidak melihat lock apa pun untuk
+ * dilepas. Setiap pointerlockchange dinilai ulang
+ * dengan snapshot + state RMB tracker TERKINI, jadi
+ * grant terlambat yang sudah tidak sah dilepas tepat
+ * sekali di sini; grant selagi RMB masih ditahan /
+ * modal sudah hilang tetap dipertahankan. Host
+ * isPointerLocked harus berarti lock milik aplikasi
+ * (pointerLockElement === view), bukan lock asing.
+ */
+export function attachPointerLockReconcile(
+  target: PointerLockChangeTarget,
+  getSnapshot: () => Parameters<typeof cursorDecision>[0]
+    | null,
+  tracker: PointerTracker,
+  host: CursorLockHost,
+): void {
+  target.addEventListener('pointerlockchange', () => {
+    const snapshot = getSnapshot();
+    if (snapshot) reconcileCursorLock(snapshot, tracker, host);
+  });
 }
 
 export interface GuiPointerWiring {
@@ -87,6 +157,13 @@ export function createGuiPointerWiring(
 ): GuiPointerWiring {
   const pointerTracker = new PointerTracker();
   const { dispatchAllowed } = options;
+  // Laporkan hanya transisi RMB fisik; state sebelum
+  // mutasi tracker dibandingkan sesudahnya di tiap
+  // jalur down/up/cancel/edge chord/GUI external.
+  const notifyRightMouse = (before: boolean): void => {
+    const down = pointerTracker.rightMouseDown;
+    if (down !== before) options.onRightMouseChange?.(down);
+  };
 
   const onGuiPointer: GuiPointerWiring['onGuiPointer'] = (
     id, phase, inputTypeName, x, y, pointerId, dx, dy,
@@ -96,8 +173,10 @@ export function createGuiPointerWiring(
     // edge chord mask tidak di-emit dobel (Dot PR129 R1).
     if (phase === 'down' || phase === 'up'
       || phase === 'cancel') {
+      const before = pointerTracker.rightMouseDown;
       pointerTracker.noteExternal(
         pointerId ?? 0, inputTypeName ?? '', phase === 'down');
+      notifyRightMouse(before);
     }
     if (!dispatchAllowed) return;
     options.fireGuiPointer(
@@ -107,11 +186,13 @@ export function createGuiPointerWiring(
   const attachHostPointer = (viewEl: HTMLElement): void => {
     viewEl.addEventListener('pointerdown', (event) => {
       if (!dispatchAllowed) return;
+      const before = pointerTracker.rightMouseDown;
       const payload = pointerTracker.down({
         pointerId: event.pointerId,
         pointerType: event.pointerType,
         button: event.button, x: event.clientX, y: event.clientY,
       });
+      notifyRightMouse(before);
       if (!payload) return;
       // Identitas penekanan ini: Sink terlambat penekanan
       // lama tidak boleh membatalkan drag penekanan baru
@@ -135,6 +216,7 @@ export function createGuiPointerWiring(
       // menghasilkan pointerdown/up, hanya mask buttons
       // berubah pada move ini. Tombol GUI sudah dicatat
       // external lewat onGuiPointer sebelum bubble ke sini.
+      const before = pointerTracker.rightMouseDown;
       for (const payload of pointerTracker.syncButtons({
         pointerId: event.pointerId,
         pointerType: event.pointerType, buttons: event.buttons,
@@ -142,6 +224,7 @@ export function createGuiPointerWiring(
       })) {
         void options.fireUserInput(payload);
       }
+      notifyRightMouse(before);
       // Pointer lock nyata: clientX/Y diam, delta dari
       // movementX/Y diakumulasi ke posisi virtual tracker.
       const locked = options.isPointerLocked?.(viewEl) ?? false;
@@ -185,6 +268,7 @@ export function createGuiPointerWiring(
       event: PointerEvent, cancelled: boolean,
     ) => {
       if (!dispatchAllowed) return;
+      const before = pointerTracker.rightMouseDown;
       for (const payload of pointerTracker.up({
         pointerId: event.pointerId, x: event.clientX,
         y: event.clientY, cancelled,
@@ -192,6 +276,7 @@ export function createGuiPointerWiring(
       })) {
         void options.fireUserInput(payload);
       }
+      notifyRightMouse(before);
     };
     viewEl.addEventListener('pointerup', (event) => {
       pointerRelease(event, false);
