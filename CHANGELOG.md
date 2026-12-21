@@ -7,6 +7,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice61 UserInputService TouchPinch: dua sentuhan
+  yang sama-sama bergerak >12px dari titik down dan
+  jarak antar keduanya berubah >12px dari jarak awal
+  pasangan memulai `TouchPinch({Vector2, Vector2},
+  scale, velocity, Begin/Change/End/Cancel,
+  gameProcessedEvent)` tepat sekali per fase terminal
+  (ambang lokal; scale = jarak kini/jarak awal
+  pasangan, velocity = perubahan scale per detik
+  virtual, posisi urutan down). Jari diam
+  (joystick/tombol) + jari lain swipe tetap
+  TouchSwipe slice60, bukan pinch; pinch satu jari
+  jangkar dan >2 jari belum didukung; peserta pinch
+  tidak TouchTap/TouchSwipe. GuiObject TouchPinch
+  belum connectable (UIS saja, pola slice59). Peserta
+  yang sudah Begin TouchLongPress tidak
+  diklasifikasikan ulang sebagai pinch (Dot PR133
+  P2): tekan-tahan lalu renggang = terminal
+  LongPress tepat sekali per jari, tanpa TouchPinch.
 - Slice60 TouchSwipe UIS + GuiObject + purge ownership
   saat Destroy (Dot PR131 P3): lepas sentuh dengan
   perpindahan akhir >=48px dalam <=0,5 dtk (ambang
