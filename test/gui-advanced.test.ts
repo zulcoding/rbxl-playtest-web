@@ -1304,6 +1304,74 @@ describe('slice17 Luau GUI advanced', () => {
       + ':UnbindAction("JumpBtn")', 'gui-advanced');
     expect(await fire(casButton.id, 'up', 80, 80, 21))
       .toBe(false);
+    // Regresi Dot PR136 P2: callback UIS Begin
+    // meng-unbind tombol CAS sebelum Begin GuiObject
+    // terbit (urutan UIS dulu) — terminal Cancel
+    // GuiObject tidak boleh fire tanpa Begin-nya;
+    // UIS tetap Begin+Cancel berpasangan. Gesture
+    // berikutnya normal lagi (flag tidak basi).
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local function bind()
+        CAS:BindAction("JumpBtn", function(_, state)
+          record("cas-action", state.Name)
+          return Enum.ContextActionResult.Sink
+        end, true, Enum.KeyCode.Space)
+      end
+      bind()
+      local function findBtn(obj)
+        if obj.Name == "JumpBtn" then return obj end
+        for _, child in obj:GetChildren() do
+          local found = findBtn(child)
+          if found then return found end
+        end
+        return nil
+      end
+      findBtn(game:GetService("Players").LocalPlayer
+        .PlayerGui).TouchLongPress:Connect(
+        function(positions, state)
+          record("cas", "long", state.Name)
+        end)
+      local unbindOnce = true
+      game:GetService("UserInputService").TouchLongPress
+        :Connect(function(_, state)
+          if unbindOnce and state.Name == "Begin" then
+            unbindOnce = false
+            CAS:UnbindAction("JumpBtn")
+          end
+        end)
+    `, 'gui-advanced');
+    const casButton2 = findNode(
+      (await ctx.client.guiSnapshot()).screen, 'JumpBtn')!;
+    await fire(casButton2.id, 'down', 80, 80, 22);
+    await ctx.step(0.6);
+    await fire(casButton2.id, 'tapEnd', 80, 80, 22);
+    await ctx.client.run(`
+      game:GetService("ContextActionService")
+        :BindAction("JumpBtn", function(_, state)
+          record("cas-action", state.Name)
+          return Enum.ContextActionResult.Sink
+        end, true, Enum.KeyCode.Space)
+      local function findBtn(obj)
+        if obj.Name == "JumpBtn" then return obj end
+        for _, child in obj:GetChildren() do
+          local found = findBtn(child)
+          if found then return found end
+        end
+        return nil
+      end
+      findBtn(game:GetService("Players").LocalPlayer
+        .PlayerGui).TouchLongPress:Connect(
+        function(positions, state)
+          record("cas", "long", state.Name)
+        end)
+    `, 'gui-advanced');
+    const casButton3 = findNode(
+      (await ctx.client.guiSnapshot()).screen, 'JumpBtn')!;
+    await fire(casButton3.id, 'down', 80, 80, 23);
+    await ctx.step(0.6);
+    await fire(casButton3.id, 'up', 80, 80, 23);
+    await fire(casButton3.id, 'tapEnd', 80, 80, 23);
     expect(records).toEqual([
       ['uis', 'long', 'Begin', true],
       ['Btn', 'long', 1, 14, 12, 'Begin', 0],
@@ -1367,6 +1435,19 @@ describe('slice17 Luau GUI advanced', () => {
       ['cas-action', 'Cancel'],
       ['uis', 'long', 'Cancel', true],
       ['cas', 'long', 'Cancel'],
+      // Unbind di callback UIS Begin: tanpa fase
+      // GuiObject sama sekali (Begin belum terbit).
+      ['cas-action', 'Begin'],
+      ['uis', 'long', 'Begin', true],
+      ['cas-action', 'Cancel'],
+      ['uis', 'long', 'Cancel', true],
+      // Gesture berikut normal: Begin/End berpasangan.
+      ['cas-action', 'Begin'],
+      ['uis', 'long', 'Begin', true],
+      ['cas', 'long', 'Begin'],
+      ['cas-action', 'End'],
+      ['uis', 'long', 'End', true],
+      ['cas', 'long', 'End'],
     ]);
   });
 

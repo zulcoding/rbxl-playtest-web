@@ -14445,6 +14445,21 @@ do
 		end
 		local record = recordsById[guiId]
 		if record == nil or record.destroyed then return end
+		-- Begin GuiObject terbit sesudah callback UIS
+		-- (urutan lokal UIS dulu): callback UIS yang
+		-- mengakhiri sentuhan (mis. unbind tombol CAS)
+		-- memicu terminal sebelum Begin GuiObject
+		-- sempat terbit. Flag emitted di record
+		-- ownership menjaga pasangan fase: terminal
+		-- GuiObject hanya bila Begin-nya benar-benar
+		-- terbit, dan tepat sekali (Dot PR136 P2).
+		if stateName == "Begin" then
+			if owner.guiLongPressBegan then return end
+			owner.guiLongPressBegan = true
+		else
+			if not owner.guiLongPressBegan then return end
+			owner.guiLongPressBegan = false
+		end
 		fireSignal(record, "TouchLongPress",
 			{ makeTyped("Vector2", { x = x, y = y }) },
 			enumItem("UserInputState", stateName))
