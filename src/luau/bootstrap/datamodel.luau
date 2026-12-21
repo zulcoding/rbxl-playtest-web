@@ -7620,9 +7620,55 @@ end
 pathApi.coreNotifications = {}
 pathApi.coreNotificationCap = 32
 pathApi.coreNotificationTextCap = 256
+-- slice80: RegisterSetCore/RegisterGetCore --
+-- handler kustom per nama (implementasi core GUI
+-- sendiri); handler terdaftar menang atas kunci
+-- bawaan slice75 dan error handler merambat tanpa
+-- mutasi state bawaan. Callback nil melepas
+-- registrasi (pilihan lokal), registrasi ulang
+-- menggantikan. Registry dibatasi cap per arah
+-- supaya closure tertangkap tidak ter-root tanpa
+-- batas (pola cap notifikasi Dot PR148 R1);
+-- nama baru di atas cap ditolak sebelum mutasi,
+-- mengganti/melepas nama lama tetap boleh.
+pathApi.coreSetHandlers = {}
+pathApi.coreGetHandlers = {}
+pathApi.coreHandlerCap = 32
+pathApi.coreRegister = function(kind, name, callback)
+	local label = kind == "set"
+		and "StarterGui:RegisterSetCore"
+		or "StarterGui:RegisterGetCore"
+	if type(name) ~= "string" or name == "" then
+		error(`{label} name harus string`, 3)
+	end
+	if callback ~= nil
+		and type(callback) ~= "function" then
+		error(`{label} callback harus function `
+			.. "atau nil", 3)
+	end
+	local handlers = kind == "set"
+		and pathApi.coreSetHandlers
+		or pathApi.coreGetHandlers
+	if callback ~= nil and handlers[name] == nil then
+		local count = 0
+		for _ in handlers do
+			count += 1
+		end
+		if count >= pathApi.coreHandlerCap then
+			error(`{label} registry penuh `
+				.. `(cap {pathApi.coreHandlerCap})`, 3)
+		end
+	end
+	handlers[name] = callback
+end
 pathApi.coreSet = function(name, value)
 	if type(name) ~= "string" or name == "" then
 		error("StarterGui:SetCore name harus string", 3)
+	end
+	local handler = pathApi.coreSetHandlers[name]
+	if handler ~= nil then
+		handler(value)
+		return
 	end
 	if pathApi.coreBoolKeys[name] then
 		if type(value) ~= "boolean" then
@@ -7715,6 +7761,10 @@ end
 pathApi.coreGet = function(name)
 	if type(name) ~= "string" or name == "" then
 		error("StarterGui:GetCore name harus string", 3)
+	end
+	local handler = pathApi.coreGetHandlers[name]
+	if handler ~= nil then
+		return handler()
 	end
 	if pathApi.coreBoolKeys[name]
 		or name == "ResetButtonCallback" then
@@ -13462,6 +13512,27 @@ local SERVICE_METHODS = {
 				"state Tier 2 lokal, core GUI Roblox "
 					.. "tidak dirender host")
 			return pathApi.coreGet(name)
+		end,
+		-- slice80: handler SetCore/GetCore kustom;
+		-- hanya client seperti SetCore, validasi +
+		-- cap sebelum mutasi (pathApi.coreRegister).
+		RegisterSetCore = function(self, name, callback)
+			assertRecord(self,
+				"StarterGui:RegisterSetCore")
+			if CONTEXT_NAME ~= "client" then
+				error("StarterGui:RegisterSetCore "
+					.. "must be called from a local script", 2)
+			end
+			pathApi.coreRegister("set", name, callback)
+		end,
+		RegisterGetCore = function(self, name, callback)
+			assertRecord(self,
+				"StarterGui:RegisterGetCore")
+			if CONTEXT_NAME ~= "client" then
+				error("StarterGui:RegisterGetCore "
+					.. "must be called from a local script", 2)
+			end
+			pathApi.coreRegister("get", name, callback)
 		end,
 	},
 	PlayerGui = {

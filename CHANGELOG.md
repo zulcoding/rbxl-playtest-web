@@ -25,6 +25,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice80 StarterGui:RegisterSetCore/
+  RegisterGetCore(name, callback): handler kustom
+  per nama menang atas kunci bawaan slice75,
+  error handler merambat tanpa mutasi state
+  bawaan, callback nil melepas registrasi,
+  registrasi ulang menggantikan, registry cap 32
+  per arah. Pin oracle diagonal lingkaran slice79
+  (P3 Dot PR152): sudut 3-4-5 tepat inklusif,
+  dx=dy=4 radius 5 absen Euclidean.
 - Slice79 PlayerGui:GetGuiObjectsInCircle(x, y,
   radius): region efektif GuiObject (kotak Absolute
   diiris clip ancestor termasuk implisit
