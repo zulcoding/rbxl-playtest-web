@@ -1509,6 +1509,10 @@ local PROPERTY_SCHEMA = {
 	},
 	GuiButton = {
 		Active = P("boolean", true),
+		-- slice67: tombol bisa dipilih gamepad/
+		-- SelectedObject secara default (pola Active);
+		-- GuiObject lain Selectable=false.
+		Selectable = P("boolean", true),
 		-- slice66: AutoButtonColor + Modal milik
 		-- GuiButton (TextButton + ImageButton);
 		-- sebelumnya Modal hanya di TextButton
@@ -2392,6 +2396,13 @@ local PROPERTY_SCHEMA = {
 		ModalEnabled = P("boolean", false),
 	},
 	ContextActionService = {},
+	-- slice67: objek GUI terpilih (gamepad/selection);
+	-- tulis divalidasi + SelectionGained/Lost di
+	-- setPropertyValue, Destroy/Selectable=false
+	-- membersihkan seleksi.
+	GuiService = {
+		SelectedObject = P("Ref", nil),
+	},
 }
 
 local schemaCache = {}
@@ -2562,6 +2573,9 @@ local EVENT_NAMES = {
 	KeyframeReached = true, AnimationPlayed = true,
 	AnimationStopped = true,
 	MouseEnter = true, MouseLeave = true, MouseMoved = true,
+	-- slice67: seleksi GuiObject (GuiService.
+	-- SelectedObject).
+	SelectionGained = true, SelectionLost = true,
 	-- TextBox editable (ADR-0054).
 	Focused = true, FocusLost = true,
 	-- Event UIPageLayout (slice41).
@@ -2603,6 +2617,8 @@ local EVENT_CLASS = {
 	TextBoxFocusReleased = "UserInputService",
 	JumpRequest = "UserInputService",
 	PageEnter = "UIPageLayout", PageLeave = "UIPageLayout",
+	SelectionGained = "GuiObject",
+	SelectionLost = "GuiObject",
 }
 local function eventAllowed(record, key)
 	if not EVENT_NAMES[key] then return false end
@@ -2664,6 +2680,107 @@ local function fireSignal(record, name, ...)
 	local signal = record.signals[name]
 	if signal ~= nil then
 		signal:Fire(...)
+	end
+end
+
+-- slice67/Dot PR140 R1 P2: pasangan SelectionLost/
+-- Gained diturunkan dari seleksi yang benar-benar
+-- terumumkan (_selectionAnnounced: terakhir Gained
+-- belum Lost), bukan pasangan lama/baru per write.
+-- Changed fire sebelum fase seleksi, jadi callback
+-- reentrant bisa mengganti nilai lagi (A->B lalu C):
+-- B hanya nilai intermediate, tidak pernah gained
+-- focus, maka tanpa Gained/Lost; transisi committed
+-- A->C fire Lost(A) lalu Gained(C) tepat sekali.
+-- Drain loop: callback Lost/Gained yang memilih
+-- objek lain tidak fire bersarang (flag announcing),
+-- loop luar menilai ulang nilai terkini sampai
+-- announced == SelectedObject, jadi urutan selalu
+-- Lost sebelum Gained berikutnya dan tidak ada
+-- Lost tanpa Gained pasangan.
+-- (tanpa local chunk baru: limit register bootstrap)
+pathApi.announceSelection = function(guiService)
+	if guiService._selectionAnnouncing then
+		return
+	end
+	guiService._selectionAnnouncing = true
+	local ok, err = pcall(function()
+		while true do
+			local currentValue = guiService.properties
+				.SelectedObject
+			local current = currentValue ~= nil
+				and proxyToRecord[currentValue] or nil
+			local announced = guiService
+				._selectionAnnounced
+			if announced == current then
+				break
+			end
+			if announced ~= nil then
+				guiService._selectionAnnounced = nil
+				-- Dot PR140 R2 P2: announced self-Destroy
+				-- di callback Gained; cleanup Destroy
+				-- menunda clear SelectionLost (sinyal
+				-- disimpan di GuiService) supaya terminal
+				-- Lost ini tetap terkirim tepat sekali
+				-- sesudah Destroy selesai, baru diputus.
+				local deferred = guiService
+					._selectionDeferredLostSignal
+				if deferred ~= nil and guiService
+					._selectionDeferredLostRecord
+					== announced then
+					deferred:Fire()
+					-- clearSignal lokal dideklarasikan
+					-- sesudah blok ini; putus inline.
+					local waiters = deferred._waiters
+					deferred._waiters = {}
+					for _, connection in
+						deferred._connections do
+						connection.Connected = false
+					end
+					deferred._connections = {}
+					for _, co in waiters do
+						SchedulerLib._resume(co, nil)
+					end
+					guiService
+						._selectionDeferredLostSignal = nil
+					guiService
+						._selectionDeferredLostRecord = nil
+				else
+					fireSignal(announced,
+						"SelectionLost")
+				end
+			else
+				guiService._selectionAnnounced = current
+				fireSignal(current, "SelectionGained")
+			end
+		end
+	end)
+	guiService._selectionAnnouncing = false
+	if not ok then
+		-- Callback Gained/Lost error sesudah Destroy
+		-- menunda clear: jangan tinggalkan sinyal/
+		-- announced basi untuk drain berikutnya.
+		local deferred = guiService
+			._selectionDeferredLostSignal
+		if deferred ~= nil then
+			if guiService._selectionAnnounced
+				== guiService
+					._selectionDeferredLostRecord then
+				guiService._selectionAnnounced = nil
+			end
+			local waiters = deferred._waiters
+			deferred._waiters = {}
+			for _, connection in deferred._connections do
+				connection.Connected = false
+			end
+			deferred._connections = {}
+			for _, co in waiters do
+				SchedulerLib._resume(co, nil)
+			end
+			guiService._selectionDeferredLostSignal = nil
+			guiService._selectionDeferredLostRecord = nil
+		end
+		error(err, 0)
 	end
 end
 
@@ -3557,6 +3674,56 @@ local function setPropertyValue(record, key, value)
 			inputState.dirtySeq += 1
 		end
 	end
+	-- slice67 GuiService.SelectedObject: hanya nil
+	-- atau GuiObject hidup Selectable=true; nilai lain
+	-- ditolak sebelum mutasi/dirty/sinyal. Perubahan
+	-- nilai ditandai untuk announceSelection sesudah
+	-- commit+Changed (Dot PR140 R1 P2: transisi
+	-- committed koheren walau callback Changed/Lost/
+	-- Gained reentrant mengganti seleksi lagi).
+	local selectionOld, selectionNew = nil, nil
+	local selectionChanged = false
+	if record.className == "GuiService"
+		and key == "SelectedObject" then
+		local newRecord = value ~= nil
+			and proxyToRecord[value] or nil
+		if value ~= nil and (newRecord == nil
+			or newRecord.destroyed
+			or not isAClass(newRecord.className,
+				"GuiObject")) then
+			error("GuiService.SelectedObject harus nil "
+				.. "atau GuiObject hidup", 3)
+		end
+		if newRecord ~= nil
+			and getPropertyValue(newRecord, "Selectable") ~= true then
+			error("GuiService.SelectedObject harus "
+				.. "Selectable=true", 3)
+		end
+		local oldValue = record.properties.SelectedObject
+		selectionOld = oldValue ~= nil
+			and proxyToRecord[oldValue] or nil
+		selectionNew = newRecord
+		-- Same-value no-op generik: tanpa announce.
+		if selectionOld ~= selectionNew then
+			selectionChanged = true
+		end
+	end
+	-- Selectable=false pada objek terpilih (slice67):
+	-- seleksi dibersihkan sesudah commit di bawah,
+	-- SelectionLost tepat sekali (jalur sama Destroy).
+	local selectionClear = nil
+	if key == "Selectable" and value == false
+		and isAClass(record.className, "GuiObject") then
+		local guiService = serviceRecords.GuiService
+		if guiService ~= nil then
+			local current = guiService.properties
+				.SelectedObject
+			if current ~= nil
+				and proxyToRecord[current] == record then
+				selectionClear = guiService
+			end
+		end
+	end
 	-- ScreenInsets (Dot PR90 turn1 P2): skema Enum generik
 	-- menerima EnumItem apa pun; enum salah jenis harus
 	-- ditolak SEBELUM mutasi/dirty/replikasi/sinyal supaya
@@ -4030,6 +4197,27 @@ local function setPropertyValue(record, key, value)
 	if fontTailRevision == nil
 		or record._fontRevisions[key] == fontTailRevision then
 		firePropertyChanged(record, key, value)
+	end
+	-- slice67/Dot PR140 R1 P2: umumkan transisi
+	-- committed dari announced-state (lihat
+	-- announceSelection); nilai intermediate yang
+	-- diganti callback Changed tidak dapat pasangan
+	-- Gained/Lost. Same-value sudah return di jalur
+	-- generik sebelum commit.
+	if selectionChanged then
+		pathApi.announceSelection(record)
+	end
+	if selectionClear ~= nil then
+		local current = selectionClear.properties
+			.SelectedObject
+		if current ~= nil
+			and proxyToRecord[current] == record then
+			selectionClear.properties.SelectedObject = nil
+			markDirty(selectionClear, "SelectedObject")
+			firePropertyChanged(selectionClear,
+				"SelectedObject", nil)
+			pathApi.announceSelection(selectionClear)
+		end
 	end
 	-- Page-controlled ScrollingFrame: geometri halaman
 	-- berubah -> CanvasPosition ikut halaman efektif.
@@ -4922,8 +5110,23 @@ destroyRecord = function(record, replicaRemoved)
 	recordsById[record.id] = nil
 	liveCount -= 1
 	-- Semua sinyal diputus; thread Signal:Wait resume nil.
-	for _, signal in record.signals do
-		clearSignal(signal)
+	-- Pengecualian Dot PR140 R2: record announced yang
+	-- self-Destroy di callback SelectionGained (drain
+	-- masih jalan) — SelectionLost ditunda clear-nya
+	-- sampai drain luar mengirim terminal Lost sekali.
+	for signalName, signal in record.signals do
+		local guiService = serviceRecords.GuiService
+		if signalName == "SelectionLost"
+			and guiService ~= nil
+			and guiService._selectionAnnouncing
+			and guiService._selectionAnnounced == record
+			and guiService._selectionDeferredLostSignal
+				== nil then
+			guiService._selectionDeferredLostSignal = signal
+			guiService._selectionDeferredLostRecord = record
+		else
+			clearSignal(signal)
+		end
 	end
 	for _, signal in record.attrSignals do
 		clearSignal(signal)
@@ -15624,6 +15827,23 @@ do
 			inputState.focusedTextBox = nil
 			fireSignal(serviceRecords.UserInputService,
 				"TextBoxFocusReleased", record.proxy)
+		end
+		-- slice67: objek terpilih yang di-Destroy
+		-- membersihkan GuiService.SelectedObject +
+		-- SelectionLost tepat sekali; elemen recreate
+		-- tidak mewarisi seleksi lama.
+		local guiService = serviceRecords.GuiService
+		if guiService ~= nil then
+			local current = guiService.properties
+				.SelectedObject
+			if current ~= nil
+				and proxyToRecord[current] == record then
+				guiService.properties.SelectedObject = nil
+				markDirty(guiService, "SelectedObject")
+				firePropertyChanged(guiService,
+					"SelectedObject", nil)
+				pathApi.announceSelection(guiService)
+			end
 		end
 	end
 	function inputApi.snapshotJson()

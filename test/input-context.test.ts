@@ -1337,6 +1337,237 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     }).pointerLock).toBe(true);
   });
 
+  it('GuiService SelectedObject + SelectionGained/Lost (slice67)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local a = Instance.new("TextButton")
+      a.Name = "A" a.Parent = gui
+      local b = Instance.new("Frame")
+      b.Name = "B" b.Parent = gui
+      local c = Instance.new("ImageButton")
+      c.Name = "C" c.Parent = gui
+      record("defaults", a.Selectable, b.Selectable,
+        c.Selectable, GS.SelectedObject)
+      for _, obj in { a, b, c } do
+        obj.SelectionGained:Connect(function()
+          record("gained", obj.Name)
+        end)
+        obj.SelectionLost:Connect(function()
+          record("lost", obj.Name)
+        end)
+      end
+      GS.SelectedObject = a
+      record("sel-a", GS.SelectedObject.Name)
+      GS.SelectedObject = a
+      local okFrame = pcall(function()
+        GS.SelectedObject = b
+      end)
+      local okPart = pcall(function()
+        GS.SelectedObject = Instance.new("Part")
+      end)
+      record("rejected", okFrame, okPart,
+        GS.SelectedObject.Name)
+      b.Selectable = true
+      GS.SelectedObject = b
+      GS.SelectedObject = nil
+      GS.SelectedObject = c
+      c.Selectable = false
+      record("after-selectable-off", GS.SelectedObject)
+      GS.SelectedObject = a
+      a:Destroy()
+      record("after-destroy", GS.SelectedObject)
+      local d = Instance.new("TextButton")
+      d.Name = "D" d.Parent = gui
+      d.SelectionGained:Connect(function()
+        record("gained", "D")
+      end)
+      GS.SelectedObject = d
+      record("sel-d", GS.SelectedObject.Name)
+    `, 'input');
+    expect(records).toEqual([
+      ['defaults', true, false, true, null],
+      ['gained', 'A'],
+      ['sel-a', 'A'],
+      ['rejected', false, false, 'A'],
+      ['lost', 'A'],
+      ['gained', 'B'],
+      ['lost', 'B'],
+      ['gained', 'C'],
+      ['lost', 'C'],
+      ['after-selectable-off', null],
+      ['gained', 'A'],
+      ['lost', 'A'],
+      ['after-destroy', null],
+      ['gained', 'D'],
+      ['sel-d', 'D'],
+    ]);
+  });
+
+  it('SelectedObject reentrant Changed/Lost/Gained koheren (Dot PR140 R1)', async () => {
+    // P2 Dot: Changed fire sebelum pasangan Lost/
+    // Gained; callback Changed A->B yang memilih C
+    // dulu fire Lost(B) tanpa Gained(B) dan Lost(A)
+    // tertelan guard revisi. Nilai intermediate yang
+    // tidak pernah gained focus tidak dapat pasangan
+    // event; transisi committed tetap Lost->Gained.
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local btns = {}
+      for _, name in { "A", "B", "C" } do
+        local btn = Instance.new("TextButton")
+        btn.Name = name btn.Parent = gui
+        btns[name] = btn
+        btn.SelectionGained:Connect(function()
+          record("gained", name)
+        end)
+        btn.SelectionLost:Connect(function()
+          record("lost", name)
+        end)
+      end
+      local a, b, c = btns.A, btns.B, btns.C
+      GS.SelectedObject = a
+      -- Changed reentrant: A->B lalu callback pilih C.
+      local armChanged = true
+      GS:GetPropertyChangedSignal("SelectedObject")
+        :Connect(function()
+          if armChanged
+            and GS.SelectedObject == b then
+            armChanged = false
+            GS.SelectedObject = c
+          end
+        end)
+      GS.SelectedObject = b
+      record("after-changed", GS.SelectedObject.Name)
+      -- Lost reentrant: C->B, callback Lost(C) pilih A;
+      -- B intermediate tanpa event.
+      local armLost = true
+      c.SelectionLost:Connect(function()
+        if armLost then
+          armLost = false
+          GS.SelectedObject = a
+        end
+      end)
+      GS.SelectedObject = b
+      record("after-lost", GS.SelectedObject.Name)
+      -- Gained reentrant: A->B, callback Gained(B)
+      -- pilih C; B benar-benar gained lalu lost.
+      local armGained = true
+      b.SelectionGained:Connect(function()
+        if armGained then
+          armGained = false
+          GS.SelectedObject = c
+        end
+      end)
+      GS.SelectedObject = b
+      record("after-gained", GS.SelectedObject.Name)
+      -- Changed kembali ke nilai announced: C->B lalu
+      -- callback pilih C lagi, tanpa event sama sekali.
+      local armBack = true
+      GS:GetPropertyChangedSignal("SelectedObject")
+        :Connect(function()
+          if armBack and GS.SelectedObject == b then
+            armBack = false
+            GS.SelectedObject = c
+          end
+        end)
+      GS.SelectedObject = b
+      record("after-back", GS.SelectedObject.Name)
+    `, 'input');
+    expect(records).toEqual([
+      ['gained', 'A'],
+      ['lost', 'A'],
+      ['gained', 'C'],
+      ['after-changed', 'C'],
+      ['lost', 'C'],
+      ['gained', 'A'],
+      ['after-lost', 'A'],
+      ['lost', 'A'],
+      ['gained', 'B'],
+      ['lost', 'B'],
+      ['gained', 'C'],
+      ['after-gained', 'C'],
+      ['after-back', 'C'],
+    ]);
+  });
+
+  it('SelectedObject self-Destroy di Gained tetap Lost sekali (Dot PR140 R2)', async () => {
+    // P2 Dot: B self-Destroy di SelectionGained;
+    // onDestroy membersihkan SelectedObject tetapi
+    // announce bersarang kembali (announcing), lalu
+    // cleanup sinyal Destroy memutus SelectionLost
+    // sebelum drain luar sempat fire -> Lost hilang.
+    // Terminal Lost wajib terkirim tepat sekali dan
+    // drain lanjut ke seleksi berikutnya dari Lost.
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local gui = Instance.new("ScreenGui")
+      gui.Parent = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local btns = {}
+      for _, name in { "A", "B", "C" } do
+        local btn = Instance.new("TextButton")
+        btn.Name = name btn.Parent = gui
+        btns[name] = btn
+        btn.SelectionGained:Connect(function()
+          record("gained", name)
+        end)
+        btn.SelectionLost:Connect(function()
+          record("lost", name)
+        end)
+      end
+      local a, b, c = btns.A, btns.B, btns.C
+      GS.SelectedObject = a
+      b.SelectionGained:Connect(function()
+        b:Destroy()
+      end)
+      b.SelectionLost:Connect(function()
+        GS.SelectedObject = c
+      end)
+      GS.SelectedObject = b
+      record("after", GS.SelectedObject.Name)
+      -- Sibling: ancestor Destroy di Gained (kaskade
+      -- ke announced) juga terminal Lost tepat sekali.
+      local gui2 = Instance.new("ScreenGui")
+      gui2.Parent = game:GetService("Players")
+        .LocalPlayer.PlayerGui
+      local d = Instance.new("TextButton")
+      d.Name = "D" d.Parent = gui2
+      d.SelectionGained:Connect(function()
+        record("gained", "D")
+        gui2:Destroy()
+      end)
+      d.SelectionLost:Connect(function()
+        record("lost", "D")
+      end)
+      GS.SelectedObject = d
+      record("after-ancestor", GS.SelectedObject)
+    `, 'input');
+    expect(records).toEqual([
+      ['gained', 'A'],
+      ['lost', 'A'],
+      ['gained', 'B'],
+      ['lost', 'B'],
+      ['gained', 'C'],
+      ['after', 'C'],
+      ['lost', 'C'],
+      ['gained', 'D'],
+      ['lost', 'D'],
+      ['after-ancestor', null],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock
