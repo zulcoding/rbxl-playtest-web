@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Slice97: tes regresi Infinity/-Infinity pada dxz
+  walk dan peak/baseY jump checkpoint (P3 Astra
+  slice96) — telemetry tak hingga fail-closed,
+  bukan bukti displacement/lompatan.
+
 - Slice96: telemetry checkpoint rusak kini fail
   eksplisit — `checkpointPass` tidak lagi throw pada
   kanal null/hilang dan tidak lolos via koersi string
