@@ -25,6 +25,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice81 GuiService:IsTenFootInterface():
+  selalu false lokal (host web bukan konsol/TV).
+  Pin cap RegisterGetCore (P3 Dot PR153):
+  saturasi 32, nama ke-33 ditolak, ganti di cap
+  boleh, lepas satu slot lalu nama baru memakai
+  slot bebas, penuh lagi sesudahnya.
 - Slice80 StarterGui:RegisterSetCore/
   RegisterGetCore(name, callback): handler kustom
   per nama menang atas kunci bawaan slice75,

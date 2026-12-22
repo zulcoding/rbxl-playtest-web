@@ -2920,6 +2920,47 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('GuiService IsTenFootInterface false + pin cap Get slot-reuse (slice81, P3 Dot PR153)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("tenfoot", GS:IsTenFootInterface())
+      local SG = game:GetService("StarterGui")
+      for i = 1, 32 do
+        SG:RegisterGetCore("GetCap" .. i,
+          function() return i end)
+      end
+      local okCap = pcall(function()
+        SG:RegisterGetCore("GetCap33",
+          function() return 33 end) end)
+      local okReplaceAtCap = pcall(function()
+        SG:RegisterGetCore("GetCap1",
+          function() return 100 end) end)
+      record("get-cap", okCap, okReplaceAtCap,
+        SG:GetCore("GetCap1"))
+      SG:RegisterGetCore("GetCap2", nil)
+      local okReuse = pcall(function()
+        SG:RegisterGetCore("GetCap33",
+          function() return 33 end) end)
+      local okFullAgain = pcall(function()
+        SG:RegisterGetCore("GetCap34",
+          function() return 34 end) end)
+      record("get-reuse", okReuse,
+        SG:GetCore("GetCap33"), okFullAgain)
+    `, 'input');
+    await ctx.server.run(`
+      local GS = game:GetService("GuiService")
+      record("tenfoot-server", GS:IsTenFootInterface())
+    `, 'input');
+    expect(records).toEqual([
+      ['tenfoot', false],
+      ['get-cap', false, true, 100],
+      ['get-reuse', true, 33, false],
+      ['tenfoot-server', false],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock
