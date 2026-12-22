@@ -13,8 +13,13 @@ export function promptVerdict({
   lastDispatchedPromptId, dispatchesBefore, dispatchesAfter,
   sawVisible = false,
 }) {
-  if (!census || typeof census.total !== 'number'
-    || typeof census.enabled !== 'number') return 'failed';
+  // Sensus wajib konsisten (slice96): NaN/negatif/
+  // enabled>total adalah telemetry rusak, bukan bukti
+  // none-visible. typeof NaN === 'number' saja tidak cukup.
+  if (!census || !Number.isFinite(census.total)
+    || !Number.isFinite(census.enabled)
+    || census.total < 0 || census.enabled < 0
+    || census.enabled > census.total) return 'failed';
   if (visibleCount > 0) {
     // Identitas terikat: counter naik saja tidak cukup,
     // dispatch terakhir harus prompt target yang ditekan.

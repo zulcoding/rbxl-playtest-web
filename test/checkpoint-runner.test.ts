@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error runner .mjs tanpa deklarasi tipe
 import { attemptPrompt, checkpointPass, createPromptTracker, runWalkJumpStep, runWalkStep, waitForState } from '../tools/checkpoint-runner.mjs';
+// @ts-expect-error judge .mjs tanpa deklarasi tipe
+import { promptVerdict } from '../tools/checkpoint-judge.mjs';
 
 /**
  * Regresi orchestration runner checkpoint (P3 slice92):
@@ -325,5 +327,57 @@ describe('checkpoint runner orchestration (slice93)', () => {
     expect(checkpointPass({
       ...base, prompt: { verdict: 'ok', scriptErrorsAfter: 0 },
     })).toBe(false);
+  });
+
+  it('slice96: telemetry rusak = fail, bukan throw/pass koersi', () => {
+    const ok = {
+      ready: { spawn: { fallback: false }, scriptErrors: 0 },
+      walk: { dxz: 3 }, air: true, peak: 7, baseY: 5,
+      landed: { grounded: true, scriptErrors: 0 },
+      prompt: { verdict: 'triggered', scriptErrorsAfter: 0 },
+    };
+    expect(checkpointPass(ok)).toBe(true);
+    // Kanal hilang/null tidak melempar.
+    expect(checkpointPass(null)).toBe(false);
+    expect(checkpointPass({ ...ok, walk: null })).toBe(false);
+    expect(checkpointPass({ ...ok, landed: undefined })).toBe(false);
+    expect(checkpointPass({ ...ok, prompt: null })).toBe(false);
+    expect(checkpointPass({ ...ok, ready: null })).toBe(false);
+    // String terkoersi / NaN / truthy non-boolean bukan bukti.
+    expect(checkpointPass({ ...ok, walk: { dxz: '3' } })).toBe(false);
+    expect(checkpointPass({ ...ok, walk: { dxz: NaN } })).toBe(false);
+    expect(checkpointPass({ ...ok, peak: '7' })).toBe(false);
+    expect(checkpointPass({ ...ok, peak: NaN })).toBe(false);
+    expect(checkpointPass({ ...ok, baseY: NaN })).toBe(false);
+    expect(checkpointPass({ ...ok, air: 'yes' })).toBe(false);
+    expect(checkpointPass({
+      ...ok, landed: { grounded: 1, scriptErrors: 0 },
+    })).toBe(false);
+  });
+
+  it('slice96: sensus NaN/negatif/enabled>total bukan none-visible', () => {
+    const base = {
+      visibleCount: 0, afterVisibleCount: 0, targetId: null,
+      lastDispatchedPromptId: null,
+      dispatchesBefore: 0, dispatchesAfter: 0,
+    };
+    expect(promptVerdict({
+      ...base, census: { total: 0, enabled: 0 },
+    })).toBe('none-visible');
+    expect(promptVerdict({
+      ...base, census: { total: NaN, enabled: 0 },
+    })).toBe('failed');
+    expect(promptVerdict({
+      ...base, census: { total: 1, enabled: NaN },
+    })).toBe('failed');
+    expect(promptVerdict({
+      ...base, census: { total: -1, enabled: 0 },
+    })).toBe('failed');
+    expect(promptVerdict({
+      ...base, census: { total: 1, enabled: 2 },
+    })).toBe('failed');
+    expect(promptVerdict({
+      ...base, census: { total: Infinity, enabled: 0 },
+    })).toBe('failed');
   });
 });

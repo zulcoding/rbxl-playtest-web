@@ -143,18 +143,23 @@ export async function runWalkStep({
 
 /** Judge akhir checkpoint: semua kanal wajib bersih,
  *  termasuk scriptErrorsAfter percobaan prompt terakhir. */
-export function checkpointPass({
-  ready, walk, air, peak, baseY, landed, prompt,
-}) {
-  return ready.spawn?.fallback === false
+export function checkpointPass(input) {
+  // Telemetry rusak (slice96): kanal hilang/null, angka
+  // NaN, atau string yang terkoersi ('3' > 2) adalah
+  // fail eksplisit — bukan throw, bukan pass.
+  const { ready, walk, air, peak, baseY, landed, prompt } =
+    input ?? {};
+  return ready?.spawn?.fallback === false
     && ready.scriptErrors === 0
-    && walk.dxz > 2
-    && air && peak > baseY + 1
-    && landed.grounded && landed.scriptErrors === 0
+    && Number.isFinite(walk?.dxz) && walk.dxz > 2
+    && air === true
+    && Number.isFinite(peak) && Number.isFinite(baseY)
+    && peak > baseY + 1
+    && landed?.grounded === true && landed.scriptErrors === 0
     // Whitelist (slice95): verdict hilang/asing dari
     // telemetry rusak tidak boleh lolos sebagai pass.
-    && (prompt.verdict === 'triggered'
-      || prompt.verdict === 'none-visible')
+    && (prompt?.verdict === 'triggered'
+      || prompt?.verdict === 'none-visible')
     && prompt.scriptErrorsAfter === 0;
 }
 

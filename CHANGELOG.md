@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Slice96: telemetry checkpoint rusak kini fail
+  eksplisit — `checkpointPass` tidak lagi throw pada
+  kanal null/hilang dan tidak lolos via koersi string
+  (`dxz:'3'`), NaN, atau truthy non-boolean
+  (`air:'yes'`, `grounded:1`); sensus prompt
+  NaN/negatif/`enabled>total`/Infinity adalah
+  `failed`, bukan `none-visible`.
 - Slice95: gap checkpoint runner — keyUp kini wajib
   terkirim (`pressKey` try/finally) untuk prompt,
   walk KeyW, dan jump Space walau sleep/polling di
