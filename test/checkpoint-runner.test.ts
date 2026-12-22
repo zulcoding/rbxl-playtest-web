@@ -437,4 +437,37 @@ describe('checkpoint runner orchestration (slice93)', () => {
       ...triggered, visibleCount: undefined,
     })).toBe('failed');
   });
+
+  it('slice99: tiap kanal rusak sendirian failed; identitas kosong bukan triggered', () => {
+    const triggered = {
+      census: { total: 1, enabled: 1 }, visibleCount: 1,
+      afterVisibleCount: 0, targetId: 'p1',
+      lastDispatchedPromptId: 'p1',
+      dispatchesBefore: 0, dispatchesAfter: 1,
+    };
+    expect(promptVerdict(triggered)).toBe('triggered');
+    // Isolasi (P3 Astra slice98): satu kanal rusak,
+    // sisanya valid — bukan pasangan NaN/pecahan.
+    for (const bad of [NaN, 0.5, -1, Infinity, '1', undefined]) {
+      expect(promptVerdict({ ...triggered, visibleCount: bad })).toBe('failed');
+      expect(promptVerdict({ ...triggered, afterVisibleCount: bad })).toBe('failed');
+      expect(promptVerdict({ ...triggered, dispatchesBefore: bad })).toBe('failed');
+      expect(promptVerdict({ ...triggered, dispatchesAfter: bad })).toBe('failed');
+      expect(promptVerdict({
+        ...triggered, census: { total: bad, enabled: 1 },
+      })).toBe('failed');
+      expect(promptVerdict({
+        ...triggered, census: { total: 1, enabled: bad },
+      })).toBe('failed');
+    }
+    // Identitas wajib string non-kosong yang cocok.
+    for (const badId of ['', 0, true, null, undefined]) {
+      expect(promptVerdict({
+        ...triggered, targetId: badId, lastDispatchedPromptId: badId,
+      })).toBe('failed');
+    }
+    expect(promptVerdict({
+      ...triggered, lastDispatchedPromptId: 'lain',
+    })).toBe('failed');
+  });
 });
