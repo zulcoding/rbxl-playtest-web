@@ -988,20 +988,11 @@ export function buildDataModelBootstrap(
 ): string {
   const width = Math.max(1, Math.round(guiViewport.width) || 1280);
   const height = Math.max(1, Math.round(guiViewport.height) || 720);
-  const bundleLiteral = luauLiteral({
-    // Pathfinding lokal (ADR-0058): heightfield terrain ikut
-    // bootstrap supaya nav grid Luau membaca permukaan yang
-    // sama dengan collision host (ADR-0047).
-    terrainProxy: bundle.terrainProxy ?? null,
-    instances: bundle.instances,
-    scripts: bundle.scripts.map(({ instanceId, runContext }) => ({
-      instanceId,
-      runContext,
-    })),
-  });
+  // Bundle tidak lagi disematkan ke chunk (slice90): host
+  // menyerahkannya per potongan lewat __hostBundleJsonChunk.
+  void bundle;
   return datamodelTemplate
     .replace('__RBXL_CONTEXT_NAME__', context)
-    .replace('__RBXL_BUNDLE_LITERAL__', bundleLiteral)
     .replace('__RBXL_GUI_VIEWPORT_W__', String(width))
     .replace('__RBXL_GUI_VIEWPORT_H__', String(height));
 }
@@ -1065,6 +1056,31 @@ export class DataModelContext {
           if (ctx?.remoteTransport) ctx.remoteTransport(message);
           else ctx?.remoteOutbox.push(message);
         },
+        __hostBundleJsonChunk: (() => {
+          const json = JSON.stringify({
+            // Pathfinding lokal (ADR-0058): heightfield terrain
+            // ikut bootstrap supaya nav grid Luau membaca
+            // permukaan yang sama dengan collision host.
+            terrainProxy: bundle.terrainProxy ?? null,
+            instances: bundle.instances,
+            scripts: bundle.scripts.map(({ instanceId, runContext }) => ({
+              instanceId,
+              runContext,
+            })),
+          });
+          const chunks: string[] = [];
+          for (let start = 0; start < json.length;) {
+            let end = Math.min(start + 100_000, json.length);
+            // Jangan belah pasangan surrogate di batas potongan.
+            const code = json.charCodeAt(end - 1);
+            if (end < json.length && code >= 0xd800 && code <= 0xdbff) {
+              end -= 1;
+            }
+            chunks.push(json.slice(start, end));
+            start = end;
+          }
+          return (index: number) => chunks[index] ?? '';
+        })(),
         __dirtyNotify: () => {
           const ctx = remoteBox.ctx;
           if (ctx) ctx.dirtyPending = true;
@@ -1183,8 +1199,15 @@ export class DataModelContext {
   /** Drain dirty queue mutasi Luau (coalesce per instance). */
   async drainDirty(): Promise<DirtyEntry[]> {
     this.dirtyPending = false;
-    const [json] = await this.#dispatch('drainDirty');
-    const entries = JSON.parse(String(json)) as DirtyEntry[];
+    // Chunk 200 entry per dispatch: JSON return >256KB
+    // merusak stack interop WASM luau-web.
+    const entries: DirtyEntry[] = [];
+    for (;;) {
+      const [json] = await this.#dispatch('drainDirty', 200);
+      const chunk = JSON.parse(String(json)) as DirtyEntry[];
+      entries.push(...chunk);
+      if (chunk.length < 200) break;
+    }
     // JSON Luau menghilangkan field nil: instance unparented
     // datang tanpa parentId. Kontrak DirtyEntry adalah
     // string | null, jadi normalisasi di batas ini (konsumen
@@ -1209,15 +1232,42 @@ export class DataModelContext {
 
   /** Drain entry replikasi server->client (V9, konteks server). */
   async drainReplication(): Promise<string> {
-    const [json] = await this.#dispatch('drainReplication');
-    return String(json);
+    // Chunk 200 record per dispatch: JSON return >256KB
+    // merusak stack interop WASM luau-web.
+    const entries: unknown[] = [];
+    for (;;) {
+      const [json, remaining] = await this.#dispatch(
+        'drainReplication', 200);
+      entries.push(...(JSON.parse(String(json)) as unknown[]));
+      if (!remaining) break;
+    }
+    return JSON.stringify(entries);
   }
 
-  /** Terapkan entry replikasi dari server (V9, konteks client). */
+  /** Terapkan entry replikasi dari server (V9, konteks client).
+   * Dipecah per 200 entry: string argumen dispatch >256KB
+   * merusak stack interop WASM luau-web (VM tidak bisa
+   * dipakai lagi); replikasi awal bundle asli >1MB. */
   async applyReplication(json: string): Promise<number> {
     if (json === '[]') return 0;
-    const [applied] = await this.#dispatch('applyReplication', json);
-    return applied as number;
+    let entries: unknown[];
+    try {
+      entries = JSON.parse(json) as unknown[];
+    } catch {
+      const [applied] = await this.#dispatch('applyReplication', json);
+      return applied as number;
+    }
+    if (!Array.isArray(entries)) {
+      const [applied] = await this.#dispatch('applyReplication', json);
+      return applied as number;
+    }
+    let total = 0;
+    for (let i = 0; i < entries.length; i += 200) {
+      const chunk = JSON.stringify(entries.slice(i, i + 200));
+      const [applied] = await this.#dispatch('applyReplication', chunk);
+      total += applied as number;
+    }
+    return total;
   }
 
   /** Antar pesan Remote dari konteks lain ke konteks ini. */
@@ -1521,10 +1571,37 @@ export class DataModelContext {
 
   /** State fisika host -> Luau (ADR-0053): CFrame/velocity/massa
    * body dinamis + Current* constraint, tanpa dirty echo.
-   * Payload JSON satu dispatch per frame. */
+   * Payload dipecah per 200 body/constraint: string argumen
+   * dispatch >256KB merusak stack interop WASM luau-web
+   * ("memory access out of bounds", VM tidak bisa dipakai
+   * lagi) dan bundle asli mengirim ribuan body per frame. */
   async setPhysicsState(payloadJson: string): Promise<boolean> {
-    const [ok] = await this.#dispatch('setPhysicsState', payloadJson);
-    return ok as boolean;
+    let payload: { bodies?: unknown[]; constraints?: unknown[] };
+    try {
+      payload = JSON.parse(payloadJson) as typeof payload;
+    } catch {
+      const [ok] = await this.#dispatch('setPhysicsState', payloadJson);
+      return ok as boolean;
+    }
+    const bodies = Array.isArray(payload.bodies) ? payload.bodies : [];
+    const constraints = Array.isArray(payload.constraints)
+      ? payload.constraints : [];
+    let allOk = true;
+    const batch = 200;
+    const rounds = Math.max(
+      Math.ceil(bodies.length / batch),
+      Math.ceil(constraints.length / batch),
+      1,
+    );
+    for (let i = 0; i < rounds; i++) {
+      const chunk = JSON.stringify({
+        bodies: bodies.slice(i * batch, (i + 1) * batch),
+        constraints: constraints.slice(i * batch, (i + 1) * batch),
+      });
+      const [ok] = await this.#dispatch('setPhysicsState', chunk);
+      allOk = allOk && ok === true;
+    }
+    return allOk;
   }
 
   async getPropertyText(instanceId: string, property: string): Promise<string> {

@@ -24,6 +24,21 @@ function asTuple(result: unknown): unknown[] {
 export class LuauWebEngine implements ILuauEngine {
   readonly #state: LuauState;
   readonly #onOutput: OutputSink;
+  // Satu VM Luau tidak dimasuki bersamaan dari host: frame
+  // bridge (step+drainDirty), refresh HUD/prompt, dan input
+  // dispatch berjalan sebagai task async terpisah di main.ts.
+  // Semua entry host ke VM ini antre satu-satu; urutan
+  // panggilan yang sudah ter-await pemanggil tidak berubah.
+  #queue: Promise<void> = Promise.resolve();
+
+  #enqueue<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.#queue.then(run, run);
+    this.#queue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
 
   private constructor(state: LuauState, onOutput: OutputSink) {
     this.#state = state;
@@ -48,6 +63,10 @@ export class LuauWebEngine implements ILuauEngine {
   }
 
   async runChunk(source: string, chunkName: string): Promise<unknown[]> {
+    return this.#enqueue(() => this.#runChunk(source, chunkName));
+  }
+
+  async #runChunk(source: string, chunkName: string): Promise<unknown[]> {
     try {
       const fn = this.#state.loadstring(source, chunkName, true);
       return asTuple(await fn());
@@ -58,6 +77,10 @@ export class LuauWebEngine implements ILuauEngine {
   }
 
   async captureCallback(source: string, chunkName: string): Promise<LuauCallback> {
+    return this.#enqueue(() => this.#captureCallback(source, chunkName));
+  }
+
+  async #captureCallback(source: string, chunkName: string): Promise<LuauCallback> {
     let result: unknown[];
     try {
       const fn = this.#state.loadstring(source, chunkName, true);
@@ -80,17 +103,25 @@ export class LuauWebEngine implements ILuauEngine {
       throw new TypeError(message);
     }
     const fn = callback as (...args: unknown[]) => unknown;
-    return async (...args: unknown[]): Promise<unknown[]> => {
-      try {
-        return asTuple(await fn(...args));
-      } catch (err) {
-        this.#onOutput({ level: 'error', message: errorMessage(err), chunkName });
-        return [];
-      }
-    };
+    return (...args: unknown[]): Promise<unknown[]> =>
+      this.#enqueue(async () => {
+        try {
+          return asTuple(await fn(...args));
+        } catch (err) {
+          this.#onOutput({ level: 'error', message: errorMessage(err), chunkName });
+          return [];
+        }
+      });
   }
 
   async compileFunction(
+    source: string,
+    chunkName: string,
+  ): Promise<LuauFunction> {
+    return this.#enqueue(() => this.#compileFunction(source, chunkName));
+  }
+
+  async #compileFunction(
     source: string,
     chunkName: string,
   ): Promise<LuauFunction> {

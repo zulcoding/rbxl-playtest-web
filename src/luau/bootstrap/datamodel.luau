@@ -25,7 +25,13 @@
 -- "table" (luau-web tidak bisa override typeof; dicatat ADR-0007).
 
 local CONTEXT_NAME = "__RBXL_CONTEXT_NAME__"
-local BUNDLE = __RBXL_BUNDLE_LITERAL__
+-- Bundle tidak disematkan sebagai literal tabel di chunk ini:
+-- literal multi-MB bundle asli membuat compile bootstrap
+-- kehabisan memori WASM di browser (dispatch sesudahnya
+-- "memory access out of bounds", controller tidak step).
+-- Host menyerahkan JSON lewat __hostBundleJson, di-decode
+-- sesudah jsonDecode terdefinisi di bawah.
+local BUNDLE = nil
 -- V9: ukuran viewport GUI host sebenarnya (px CSS view player),
 -- disematkan TS saat bootstrap dan diperbarui dispatch
 -- setGuiViewport saat resize. AbsoluteSize/AbsolutePosition dan
@@ -5455,12 +5461,24 @@ local function jsonDecode(str)
 	local pos = 1
 	local parseValue
 	local function skipWs()
-		while pos <= #str and string.match(string.sub(str, pos, pos), "%s") do
+		while pos <= #str do
+			local byte = string.byte(str, pos)
+			if byte ~= 32 and byte ~= 9 and byte ~= 10 and byte ~= 13 then
+				break
+			end
 			pos += 1
 		end
 	end
 	local function parseString()
 		pos += 1 -- quote pembuka
+		-- Jalur cepat bundle JSON multi-MB: string tanpa escape
+		-- diambil sekali potong, bukan per byte.
+		local stop = string.find(str, '["\\]', pos)
+		if stop ~= nil and string.byte(str, stop) == 34 then
+			local segment = string.sub(str, pos, stop - 1)
+			pos = stop + 1
+			return segment
+		end
 		local out = {}
 		while pos <= #str do
 			local ch = string.sub(str, pos, pos)
@@ -5484,12 +5502,12 @@ local function jsonDecode(str)
 	end
 	parseValue = function()
 		skipWs()
-		local ch = string.sub(str, pos, pos)
-		if ch == "{" then
+		local byte = string.byte(str, pos)
+		if byte == 123 then -- {
 			pos += 1
 			local obj = {}
 			skipWs()
-			if string.sub(str, pos, pos) == "}" then pos += 1; return obj end
+			if string.byte(str, pos) == 125 then pos += 1; return obj end
 			while true do
 				skipWs()
 				local key = parseString()
@@ -5497,36 +5515,36 @@ local function jsonDecode(str)
 				pos += 1 -- :
 				obj[key] = parseValue()
 				skipWs()
-				local sep = string.sub(str, pos, pos)
+				local sep = string.byte(str, pos)
 				pos += 1
-				if sep == "}" then break end
+				if sep == 125 then break end
 			end
 			return obj
-		elseif ch == "[" then
+		elseif byte == 91 then -- [
 			pos += 1
 			local arr = { __jsonArray = 0 }
 			skipWs()
-			if string.sub(str, pos, pos) == "]" then pos += 1; return arr end
+			if string.byte(str, pos) == 93 then pos += 1; return arr end
 			while true do
 				local value = parseValue()
 				arr.__jsonArray += 1
 				arr[arr.__jsonArray] = value
 				skipWs()
-				local sep = string.sub(str, pos, pos)
+				local sep = string.byte(str, pos)
 				pos += 1
-				if sep == "]" then break end
+				if sep == 93 then break end
 			end
 			return arr
-		elseif ch == '"' then
+		elseif byte == 34 then -- "
 			return parseString()
-		elseif string.sub(str, pos, pos + 3) == "true" then
+		elseif byte == 116 then -- true
 			pos += 4; return true
-		elseif string.sub(str, pos, pos + 4) == "false" then
+		elseif byte == 102 then -- false
 			pos += 5; return false
-		elseif string.sub(str, pos, pos + 3) == "null" then
+		elseif byte == 110 then -- null
 			pos += 4; return nil
 		else
-			local numStr = string.match(string.sub(str, pos), "^%-?%d+%.?%d*[eE]?[%-+]?%d*")
+			local numStr = string.match(string.sub(str, pos, pos + 40), "^%-?%d+%.?%d*[eE]?[%-+]?%d*")
 			if numStr == nil or numStr == "" then
 				error(`JSON decode: token tidak dikenal di {pos}`, 2)
 			end
@@ -5536,6 +5554,34 @@ local function jsonDecode(str)
 	end
 	local result = parseValue()
 	return result
+end
+
+do
+	local function stripJsonArrayMarkers(value)
+		if type(value) ~= "table" then return value end
+		local stack = { value }
+		while #stack > 0 do
+			local current = table.remove(stack)
+			current.__jsonArray = nil
+			for _, item in current do
+				if type(item) == "table" then
+					table.insert(stack, item)
+				end
+			end
+		end
+		return value
+	end
+	-- String host >256KB merusak stack interop WASM; ambil
+	-- JSON bundle per potongan 100k char lalu gabung di Luau.
+	local parts = {}
+	local chunkIndex = 0
+	while true do
+		local chunk = __hostBundleJsonChunk(chunkIndex)
+		if chunk == "" then break end
+		table.insert(parts, chunk)
+		chunkIndex += 1
+	end
+	BUNDLE = stripJsonArrayMarkers(jsonDecode(table.concat(parts)))
 end
 
 local function encodePayloadValue(value, seen)
@@ -17436,17 +17482,32 @@ end
 -- untuk instance yang pernah tereplikasi (termasuk bundle sejak
 -- hidrasi) lalu destroy / keluar root tereplikasi. Ancestry
 -- descendant yang tetap di dalam root tidak menghasilkan entry.
-function replicationState.drain()
+function replicationState.drain(limit)
 	if CONTEXT_NAME ~= "server" then
-		return "[]"
+		return "[]", 0
 	end
-	local records = replicationState.order
-	local deltas = replicationState.deltas
-	replicationState.set, replicationState.order = {}, {}
-	replicationState.deltas = {}
-	table.sort(records, function(a, b)
+	local allRecords = replicationState.order
+	table.sort(allRecords, function(a, b)
 		return replicationDepth(a) < replicationDepth(b)
 	end)
+	-- Chunk 200 record: JSON return >256KB merusak stack
+	-- interop WASM; sisa antrean diambil drain berikutnya.
+	local records = {}
+	local remaining = {}
+	for i, record in allRecords do
+		if limit == nil or i <= limit then
+			table.insert(records, record)
+		else
+			table.insert(remaining, record)
+		end
+	end
+	local deltas = replicationState.deltas
+	replicationState.set, replicationState.order = {}, remaining
+	replicationState.deltas = {}
+	for _, record in remaining do
+		replicationState.set[record] = true
+		replicationState.deltas[record] = deltas[record]
+	end
 	local entries = {}
 	for _, record in records do
 		local delta = deltas[record]
@@ -17569,7 +17630,7 @@ function replicationState.drain()
 			table.insert(entries, { id = record.id, remove = true })
 		end
 	end
-	return jsonEncodePlain(jsonArray(entries))
+	return jsonEncodePlain(jsonArray(entries)), #remaining
 end
 
 -- Terapkan entry replikasi di client berfase (fix loop1 Dot
@@ -18078,7 +18139,7 @@ local function isInWorkspace(record)
 	return false
 end
 
-local function drainDirtyJson()
+local function drainDirtyJson(limit)
 	-- Spesifikasi efek datar untuk dirty host (ADR-0049).
 	-- Di dalam drain: main chunk bootstrap di batas 200 local
 	-- Luau, local top-level baru membuat chunk gagal compile.
@@ -18380,7 +18441,12 @@ local function drainDirtyJson()
 		return out
 	end
 	local entries = {}
+	local processed = {}
 	for _, record in dirtyOrder do
+		-- Chunk 200 entry: JSON return >256KB merusak stack
+		-- interop WASM; sisa dirty diambil drain berikutnya.
+		if limit ~= nil and #entries >= limit then break end
+		table.insert(processed, record)
 		local props = {}
 		if not record.destroyed then
 			if isAClass(record.className, "BasePart") then
@@ -18684,7 +18750,16 @@ local function drainDirtyJson()
 			props = props,
 		})
 	end
-	dirtySet, dirtyOrder = {}, {}
+	if limit ~= nil and #processed < #dirtyOrder then
+		local remaining = {}
+		for i = #processed + 1, #dirtyOrder do
+			table.insert(remaining, dirtyOrder[i])
+		end
+		for _, record in processed do dirtySet[record] = nil end
+		dirtyOrder = remaining
+	else
+		dirtySet, dirtyOrder = {}, {}
+	end
 	return jsonEncodePlain(jsonArray(entries))
 end
 
@@ -19828,7 +19903,7 @@ return function(action, ...)
 		suppressDirty -= 1
 		return okAll
 	elseif action == "drainDirty" then
-		return drainDirtyJson()
+		return drainDirtyJson(...)
 	elseif action == "setGuiViewport" then
 		-- V9: host resize -> AbsoluteSize/Position + ViewportSize
 		-- sinyal fire supaya layout responsif script jalan lagi.
@@ -19870,7 +19945,7 @@ return function(action, ...)
 		end
 		return true
 	elseif action == "drainReplication" then
-		return replicationState.drain()
+		return replicationState.drain(...)
 	elseif action == "applyReplication" then
 		local json = ...
 		return replicationState.apply(json)
