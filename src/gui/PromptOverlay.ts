@@ -73,6 +73,27 @@ export interface VisiblePrompt {
   distance: number;
 }
 
+/** Sensus prompt frame terakhir untuk telemetry checkpoint:
+ *  membedakan "tidak ada prompt / tidak ada yang dekat"
+ *  dari "sistem prompt rusak" saat visibleIds kosong
+ *  (slice92; bundle asli slice90 visible []). nearest =
+ *  prompt Enabled terdekat tanpa syarat jarak/LOS/kamera,
+ *  null bila tidak ada yang Enabled. */
+export interface PromptCensus {
+  total: number;
+  enabled: number;
+  overlayEnabled: boolean;
+  nearest: {
+    id: string;
+    instancePath: string | null;
+    name: string;
+    keyboardKeyCode: string;
+    distance: number;
+    maxActivationDistance: number;
+    holdDuration: number;
+  } | null;
+}
+
 /** Keadaan prompt terkini untuk revalidasi replay ack:
  *  snapshot segar host sesudah dispatch CAS, bukan frame
  *  render terakhir (callback CAS bisa mengubah prompt
@@ -238,6 +259,9 @@ export class PromptOverlay {
   /** Tombol yang sudah memicu dan belum dilepas (anti repeat). */
   private readonly consumedCodes = new Set<string>();
   readonly stats = { triggers: 0, holdsStarted: 0, holdsReset: 0 };
+  private lastCensus: PromptCensus = {
+    total: 0, enabled: 0, overlayEnabled: true, nearest: null,
+  };
 
   constructor(
     container: HTMLElement,
@@ -280,6 +304,14 @@ export class PromptOverlay {
     }));
   }
 
+  get census(): PromptCensus {
+    return {
+      ...this.lastCensus,
+      nearest: this.lastCensus.nearest
+        ? { ...this.lastCensus.nearest } : null,
+    };
+  }
+
   get holdProgress(): number {
     if (!this.hold || this.hold.accepted.holdDuration <= 0) return 0;
     return Math.min(
@@ -318,6 +350,34 @@ export class PromptOverlay {
     this.visible = selectVisiblePrompts(
       this.enabled ? entries : [], avatar, colliders, camera, viewport,
     );
+    let nearest: PromptCensus['nearest'] = null;
+    let enabledCount = 0;
+    for (const entry of entries) {
+      if (!entry.enabled) continue;
+      enabledCount++;
+      const distance = Math.hypot(
+        entry.position[0] - avatar.x,
+        entry.position[1] - avatar.y,
+        entry.position[2] - avatar.z,
+      );
+      if (!nearest || distance < nearest.distance
+        || (distance === nearest.distance && entry.id < nearest.id)) {
+        nearest = {
+          id: entry.id,
+          instancePath: entry.instancePath ?? null,
+          name: entry.name,
+          keyboardKeyCode: entry.keyboardKeyCode,
+          distance,
+          maxActivationDistance: entry.maxActivationDistance > 0
+            ? entry.maxActivationDistance : 10,
+          holdDuration: entry.holdDuration,
+        };
+      }
+    }
+    this.lastCensus = {
+      total: entries.length, enabled: enabledCount,
+      overlayEnabled: this.enabled, nearest,
+    };
     const seen = new Set<string>();
     const wanted: LabelBox[] = [];
     for (const { entry } of this.visible) {

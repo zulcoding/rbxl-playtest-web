@@ -8,6 +8,8 @@ import {
 } from '../src/luau/DataModel';
 // @ts-expect-error judge .mjs tanpa deklarasi tipe
 import { judgeHudPromptProof } from '../tools/hud-prompt-proof/judge.mjs';
+// @ts-expect-error judge .mjs tanpa deklarasi tipe
+import { holdMsFor, keyEventFor, promptVerdict } from '../tools/checkpoint-judge.mjs';
 import spikegame from './fixtures/spikegame-bundle.json';
 import type { PlaytestBundle } from '../src/bundle/validateBundle';
 
@@ -358,5 +360,103 @@ describe('judgeHudPromptProof', () => {
     const swapped = evidence({ baseline: snap({ hud: baseHud }) });
     expect(judgeHudPromptProof(scenario, swapped))
       .toContain('hud-counter-identity');
+  });
+});
+
+describe('PromptOverlay.census + checkpoint judge (slice92)', () => {
+  const entry = (over: Partial<PromptEntry>): PromptEntry => ({
+    id: 'p1', name: 'StampPrompt', owner: 'server', parentId: 'post',
+    position: [0, 3, 0], enabled: true, actionText: 'Cap',
+    objectText: 'Pintu', holdDuration: 0, maxActivationDistance: 12,
+    requiresLineOfSight: false, keyboardKeyCode: 'E',
+    clickablePrompt: true, exclusivity: 'OnePerButton',
+    uiOffset: [0, 0], ...over,
+  });
+  const cam = () => {
+    const c = new THREE.PerspectiveCamera(70, 800 / 450, 0.1, 1000);
+    c.position.set(0, 4, 14); c.lookAt(0, 3, 0); c.updateMatrixWorld();
+    return c;
+  };
+
+  it('visible kosong tapi sensus membuktikan prompt jauh/disabled', () => {
+    const overlay = new PromptOverlay(fakeDom(), { onTrigger: () => {} });
+    overlay.update([
+      entry({ id: 'far', position: [0, 3, -100] }),
+      entry({ id: 'off', enabled: false, position: [0, 3, 4] }),
+      entry({ id: 'nearer', position: [0, 3, -40], keyboardKeyCode: 'F' }),
+    ], vec3(0, 3, 5), cam(), { width: 800, height: 450 }, [], 0);
+    expect(overlay.visibleIds).toEqual([]);
+    expect(overlay.census).toEqual({
+      total: 3, enabled: 2, overlayEnabled: true,
+      nearest: {
+        id: 'nearer', instancePath: null, name: 'StampPrompt',
+        keyboardKeyCode: 'F', distance: 45,
+        maxActivationDistance: 12, holdDuration: 0,
+      },
+    });
+    // Salinan: mutasi hasil tidak mengubah sensus internal.
+    overlay.census.nearest!.distance = 0;
+    expect(overlay.census.nearest!.distance).toBe(45);
+  });
+
+  it('tanpa prompt Enabled: nearest null; overlay mati tercatat', () => {
+    const overlay = new PromptOverlay(fakeDom(), { onTrigger: () => {} });
+    overlay.setVisible(false);
+    overlay.update([entry({ enabled: false })], vec3(0, 3, 5),
+      cam(), { width: 800, height: 450 }, [], 0);
+    expect(overlay.census).toEqual({
+      total: 1, enabled: 0, overlayEnabled: false, nearest: null,
+    });
+  });
+
+  it('tie jarak: id terkecil menang deterministik', () => {
+    const overlay = new PromptOverlay(fakeDom(), { onTrigger: () => {} });
+    overlay.update([
+      entry({ id: 'b', position: [3, 3, 5] }),
+      entry({ id: 'a', position: [-3, 3, 5] }),
+    ], vec3(0, 3, 5), cam(), { width: 800, height: 450 }, [], 0);
+    expect(overlay.census.nearest!.id).toBe('a');
+    expect(overlay.census.nearest!.distance).toBe(3);
+  });
+});
+
+describe('checkpoint promptVerdict/keyEventFor', () => {
+  const census = { total: 3, enabled: 2, overlayEnabled: true,
+    nearest: { id: 'p1', distance: 45 } };
+  it('verdict tiga keadaan, sensus hilang = failed', () => {
+    expect(promptVerdict({ census, visibleCount: 1, afterVisibleCount: 1, targetId: 'p1', lastDispatchedPromptId: 'p1', dispatchesBefore: 0, dispatchesAfter: 1 })).toBe('triggered');
+    expect(promptVerdict({ census, visibleCount: 1, afterVisibleCount: 1, targetId: 'p1', lastDispatchedPromptId: 'p1', dispatchesBefore: 1, dispatchesAfter: 1 })).toBe('failed');
+    expect(promptVerdict({ census, visibleCount: 0, afterVisibleCount: 0, dispatchesBefore: 0, dispatchesAfter: 0 })).toBe('none-visible');
+    expect(promptVerdict({ census: null, visibleCount: 0, afterVisibleCount: 0, dispatchesBefore: 0, dispatchesAfter: 0 })).toBe('failed');
+    expect(promptVerdict({ census: { total: '3' }, visibleCount: 0, afterVisibleCount: 0, dispatchesBefore: 0, dispatchesAfter: 0 })).toBe('failed');
+  });
+  it('dispatch prompt lain / snapshot tak konsisten = failed', () => {
+    // Counter naik tapi yang ter-dispatch prompt B, bukan target A.
+    expect(promptVerdict({ census, visibleCount: 1, afterVisibleCount: 1, targetId: 'a', lastDispatchedPromptId: 'b', dispatchesBefore: 0, dispatchesAfter: 1 })).toBe('failed');
+    expect(promptVerdict({ census, visibleCount: 1, afterVisibleCount: 1, targetId: 'a', lastDispatchedPromptId: null, dispatchesBefore: 0, dispatchesAfter: 1 })).toBe('failed');
+    // Kosong sebelum, terlihat sesudah: bukan none-visible.
+    expect(promptVerdict({ census, visibleCount: 0, afterVisibleCount: 1, dispatchesBefore: 0, dispatchesAfter: 0 })).toBe('failed');
+    // Pernah terlihat lalu hilang: retry kosong bukan none-visible.
+    expect(promptVerdict({ census, visibleCount: 0, afterVisibleCount: 0, sawVisible: true, dispatchesBefore: 0, dispatchesAfter: 0 })).toBe('failed');
+    expect(promptVerdict({ census, visibleCount: 0, afterVisibleCount: 0, sawVisible: false, dispatchesBefore: 0, dispatchesAfter: 0 })).toBe('none-visible');
+  });
+  it('holdMsFor menghormati HoldDuration panjang', () => {
+    expect(holdMsFor(0)).toBe(600);
+    expect(holdMsFor(12)).toBe(12_600);
+    expect(holdMsFor(undefined)).toBe(600);
+    expect(holdMsFor(-1)).toBe(600);
+  });
+  it('peta tombol CDP selaras keyCodeToCode', () => {
+    expect(keyEventFor('E')).toEqual({ code: 'KeyE', key: 'e', vk: 69 });
+    expect(keyEventFor('F')).toEqual({ code: 'KeyF', key: 'f', vk: 70 });
+    expect(keyEventFor('Space')).toEqual({ code: 'Space', key: ' ', vk: 32 });
+    expect(keyEventFor('One')).toEqual({ code: 'Digit1', key: '1', vk: 49 });
+    expect(keyEventFor('F5')).toEqual({ code: 'F5', key: 'F5', vk: 116 });
+    expect(keyEventFor('Unknown')).toEqual({ code: 'KeyE', key: 'e', vk: 69 });
+    // Selaras penuh keyCodeToCode PromptOverlay (Dot R1 P2-1).
+    expect(keyEventFor('Backspace')).toEqual({ code: 'Backspace', key: 'Backspace', vk: 8 });
+    expect(keyEventFor('LeftControl')).toEqual({ code: 'ControlLeft', key: 'Control', vk: 17 });
+    expect(keyEventFor('RightAlt')).toEqual({ code: 'AltRight', key: 'Alt', vk: 18 });
+    expect(keyEventFor('Return')).toEqual({ code: 'Enter', key: 'Enter', vk: 13 });
   });
 });
