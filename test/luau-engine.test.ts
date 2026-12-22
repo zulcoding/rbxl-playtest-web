@@ -85,6 +85,35 @@ describe('T01 gate (c): host function + callback dua arah', () => {
   });
 });
 
+describe('slice90: entry host ke satu VM terserialisasi', () => {
+  it('runChunk + callback bersamaan tidak tumpang tindih di VM', async () => {
+    const order: string[] = [];
+    const { engine } = await makeEngine({
+      hostMark: async (label: string) => {
+        order.push(`start:${label}`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        order.push(`end:${label}`);
+        return label;
+      },
+    });
+    const callback = await engine.captureCallback(
+      'return function(label) return hostMark(label) end',
+      'serial-callback',
+    );
+    const results = await Promise.all([
+      engine.runChunk('return hostMark("a")', 'serial-a'),
+      callback('b'),
+      engine.runChunk('return hostMark("c")', 'serial-c'),
+    ]);
+    expect(results).toEqual([['a'], ['b'], ['c']]);
+    // Tanpa antrean, start b/c masuk sebelum end a (VM dimasuki
+    // bersamaan); di bundle asli itu merusak stack WASM.
+    expect(order).toEqual([
+      'start:a', 'end:a', 'start:b', 'end:b', 'start:c', 'end:c',
+    ]);
+  });
+});
+
 describe('T01 gate (d): isolasi error ke Output', () => {
   it('error runtime masuk Output, chunk berikutnya tetap jalan', async () => {
     const { engine, output } = await makeEngine();

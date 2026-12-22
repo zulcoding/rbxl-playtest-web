@@ -988,20 +988,11 @@ export function buildDataModelBootstrap(
 ): string {
   const width = Math.max(1, Math.round(guiViewport.width) || 1280);
   const height = Math.max(1, Math.round(guiViewport.height) || 720);
-  const bundleLiteral = luauLiteral({
-    // Pathfinding lokal (ADR-0058): heightfield terrain ikut
-    // bootstrap supaya nav grid Luau membaca permukaan yang
-    // sama dengan collision host (ADR-0047).
-    terrainProxy: bundle.terrainProxy ?? null,
-    instances: bundle.instances,
-    scripts: bundle.scripts.map(({ instanceId, runContext }) => ({
-      instanceId,
-      runContext,
-    })),
-  });
+  // Bundle tidak lagi disematkan ke chunk (slice90): host
+  // menyerahkannya per potongan lewat __hostBundleJsonChunk.
+  void bundle;
   return datamodelTemplate
     .replace('__RBXL_CONTEXT_NAME__', context)
-    .replace('__RBXL_BUNDLE_LITERAL__', bundleLiteral)
     .replace('__RBXL_GUI_VIEWPORT_W__', String(width))
     .replace('__RBXL_GUI_VIEWPORT_H__', String(height));
 }
@@ -1010,6 +1001,10 @@ export class DataModelContext {
   readonly context: ContextName;
   readonly scheduler: Scheduler;
   readonly #dispatch: LuauCallback;
+  /** Serialisasi operasi staged: buffer stage di VM dipakai
+   * bersama, urutan stage/collect tidak boleh interleaved
+   * antar operasi konkuren pada konteks yang sama. */
+  #stagedQueue: Promise<void> = Promise.resolve();
   readonly #telemetry: TelemetryEntry[] = [];
   readonly #scriptErrors: ScriptError[] = [];
   /** Transport Remote dipasang PlaytestContexts; konteks tunggal
@@ -1065,6 +1060,31 @@ export class DataModelContext {
           if (ctx?.remoteTransport) ctx.remoteTransport(message);
           else ctx?.remoteOutbox.push(message);
         },
+        __hostBundleJsonChunk: (() => {
+          const json = JSON.stringify({
+            // Pathfinding lokal (ADR-0058): heightfield terrain
+            // ikut bootstrap supaya nav grid Luau membaca
+            // permukaan yang sama dengan collision host.
+            terrainProxy: bundle.terrainProxy ?? null,
+            instances: bundle.instances,
+            scripts: bundle.scripts.map(({ instanceId, runContext }) => ({
+              instanceId,
+              runContext,
+            })),
+          });
+          const chunks: string[] = [];
+          for (let start = 0; start < json.length;) {
+            let end = Math.min(start + 50_000, json.length);
+            // Jangan belah pasangan surrogate di batas potongan.
+            const code = json.charCodeAt(end - 1);
+            if (end < json.length && code >= 0xd800 && code <= 0xdbff) {
+              end -= 1;
+            }
+            chunks.push(json.slice(start, end));
+            start = end;
+          }
+          return (index: number) => chunks[index] ?? '';
+        })(),
         __dirtyNotify: () => {
           const ctx = remoteBox.ctx;
           if (ctx) ctx.dirtyPending = true;
@@ -1180,17 +1200,57 @@ export class DataModelContext {
     return this.scheduler.step(dt);
   }
 
+  /** Transport string besar byte-bounded (slice90): string
+   * dispatch >~256KB merusak stack interop WASM luau-web
+   * permanen. Segmen 50k code unit <=200KB UTF-8 terburuk
+   * (CJK 3B/unit, pasangan surrogate 4B/2 unit), dirakit di
+   * VM penerima sebelum decode; batch logis tetap utuh. */
+  #withStaged<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.#stagedQueue.then(run, run);
+    this.#stagedQueue = result.then(
+      () => undefined, () => undefined);
+    return result;
+  }
+
+  async #stageJson(json: string): Promise<void> {
+    // Buang sisa stage parsial operasi sebelumnya yang gagal.
+    await this.#dispatch('stageReset');
+    for (let start = 0; start < json.length;) {
+      let end = Math.min(start + 50_000, json.length);
+      const code = json.charCodeAt(end - 1);
+      if (end < json.length && code >= 0xd800 && code <= 0xdbff) {
+        end -= 1;
+      }
+      await this.#dispatch('stageChunk', json.slice(start, end));
+      start = end;
+    }
+    if (json.length === 0) await this.#dispatch('stageChunk', '');
+  }
+
+  async #collectStaged(): Promise<string> {
+    const parts: string[] = [];
+    for (;;) {
+      const [segment, remaining] = await this.#dispatch('stagedChunk');
+      parts.push(String(segment));
+      if (!remaining) break;
+    }
+    return parts.join('');
+  }
+
   /** Drain dirty queue mutasi Luau (coalesce per instance). */
   async drainDirty(): Promise<DirtyEntry[]> {
+    return this.#withStaged(async () => {
     this.dirtyPending = false;
-    const [json] = await this.#dispatch('drainDirty');
-    const entries = JSON.parse(String(json)) as DirtyEntry[];
+    await this.#dispatch('drainDirty');
+    const entries = JSON.parse(
+      await this.#collectStaged()) as DirtyEntry[];
     // JSON Luau menghilangkan field nil: instance unparented
     // datang tanpa parentId. Kontrak DirtyEntry adalah
     // string | null, jadi normalisasi di batas ini (konsumen
     // registry tidak boleh membedakan undefined vs null).
     for (const entry of entries) entry.parentId ??= null;
     return entries;
+    });
   }
 
   /**
@@ -1209,15 +1269,23 @@ export class DataModelContext {
 
   /** Drain entry replikasi server->client (V9, konteks server). */
   async drainReplication(): Promise<string> {
-    const [json] = await this.#dispatch('drainReplication');
-    return String(json);
+    return this.#withStaged(async () => {
+      await this.#dispatch('drainReplication');
+      return this.#collectStaged();
+    });
   }
 
-  /** Terapkan entry replikasi dari server (V9, konteks client). */
+  /** Terapkan entry replikasi dari server (V9, konteks client).
+   * Transport staged byte-bounded; apply lima fase tetap atas
+   * batch logis utuh (reparent-sebelum-remove tidak terpecah). */
   async applyReplication(json: string): Promise<number> {
     if (json === '[]') return 0;
-    const [applied] = await this.#dispatch('applyReplication', json);
-    return applied as number;
+    return this.#withStaged(async () => {
+      await this.#stageJson(json);
+      const [applied] = await this.#dispatch(
+        'applyReplication', '__staged__');
+      return applied as number;
+    });
   }
 
   /** Antar pesan Remote dari konteks lain ke konteks ini. */
@@ -1521,10 +1589,13 @@ export class DataModelContext {
 
   /** State fisika host -> Luau (ADR-0053): CFrame/velocity/massa
    * body dinamis + Current* constraint, tanpa dirty echo.
-   * Payload JSON satu dispatch per frame. */
+   * Transport staged byte-bounded (payload ribuan body). */
   async setPhysicsState(payloadJson: string): Promise<boolean> {
-    const [ok] = await this.#dispatch('setPhysicsState', payloadJson);
-    return ok as boolean;
+    return this.#withStaged(async () => {
+      await this.#stageJson(payloadJson);
+      const [ok] = await this.#dispatch('setPhysicsState', '__staged__');
+      return ok as boolean;
+    });
   }
 
   async getPropertyText(instanceId: string, property: string): Promise<string> {
