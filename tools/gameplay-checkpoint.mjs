@@ -130,11 +130,20 @@ try {
   // 'triggered' bila dispatch naik, 'none-visible' + sensus
   // bila tidak pernah terlihat, 'failed' bila terlihat tapi
   // dispatch tidak naik / sensus hilang.
-  let sawVisiblePrompt = (ready.prompts?.visibleIds?.length ?? 0) > 0;
+  let sawVisiblePrompt = false;
+  // Satu pencatat observasi untuk semua snapshot yang
+  // sudah diambil checkpoint (ready/attempt/walk/landed).
+  const noteVisible = (s) => {
+    if ((s?.prompts?.visibleIds?.length ?? 0) > 0
+      || (s?.prompts?.visibleDetails?.length ?? 0) > 0) {
+      sawVisiblePrompt = true;
+    }
+    return s;
+  };
+  noteVisible(ready);
   const attemptPrompt = async () => {
-    const before = await state();
+    const before = noteVisible(await state());
     const visible = before?.prompts?.visibleDetails ?? [];
-    if (visible.length > 0) sawVisiblePrompt = true;
     const dispatchesBefore = before?.prompts?.dispatches ?? 0;
     let pressed = null;
     if (visible.length > 0) {
@@ -147,10 +156,7 @@ try {
       await key('keyUp', ev.code, ev.key, ev.vk);
       await sleep(1_000);
     }
-    const after = await state();
-    if ((after?.prompts?.visibleIds?.length ?? 0) > 0) {
-      sawVisiblePrompt = true;
-    }
+    const after = noteVisible(await state());
     return {
       census: after?.prompts?.census ?? null,
       visibleIds: after?.prompts?.visibleIds ?? [],
@@ -185,11 +191,11 @@ try {
     && result.prompt.visibleIds.length > 0) {
     result.prompt = { ...(await attemptPrompt()), phase: 'spawn-retry' };
   }
-  const walkStart = (await state())?.position ?? ready.position;
+  const walkStart = noteVisible(await state())?.position ?? ready.position;
   await key('keyDown', 'KeyW', 'w', 87);
   await sleep(4_000);
   await key('keyUp', 'KeyW', 'w', 87);
-  const walked = await waitFor('walk stop', (s) => s.grounded, 60_000);
+  const walked = noteVisible(await waitFor('walk stop', (s) => s.grounded, 60_000));
   result.walk = {
     from: walkStart, to: walked.position,
     dxz: Math.hypot(walked.position.x - walkStart.x,
@@ -211,15 +217,12 @@ try {
     await sleep(200);
   }
   await key('keyUp', 'Space', ' ', 32);
-  const landed = await waitFor('landed', (s) => s.grounded, 60_000);
+  const landed = noteVisible(await waitFor('landed', (s) => s.grounded, 60_000));
   result.jump = {
     baseY, peak, air, landedY: landed.position.y,
     grounded: landed.grounded, scriptErrors: landed.scriptErrors,
     visiblePrompts: landed.prompts?.visibleIds,
   };
-  if ((landed.prompts?.visibleIds?.length ?? 0) > 0) {
-    sawVisiblePrompt = true;
-  }
   if (result.prompt.verdict === 'none-visible') {
     result.prompt = { ...(await attemptPrompt()), phase: 'landed' };
     if (result.prompt.verdict === 'failed' && !result.prompt.pressed
