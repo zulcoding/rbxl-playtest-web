@@ -7,6 +7,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Slice100: tes regresi identitas strict
+  `promptVerdict` — lastDispatched beda tipe yang
+  longgar-sama (`1`/`0`/`true`/`new String('p1')`
+  vs target string) wajib `failed`, mengunci mutasi
+  `===` -> `==` (catatan Astra slice99). Test-only,
+  bukan bukti Studio/GPU/publish (HOLD).
 - Slice99: `promptVerdict` identitas prompt wajib
   string non-kosong yang cocok — targetId `''`/0/true
   dengan lastDispatched sama tidak lagi `triggered`;
