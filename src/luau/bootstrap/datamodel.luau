@@ -13300,6 +13300,15 @@ local SERVICE_METHODS = {
 			assertRecord(self, "GuiService:GetGuiInset")
 			return makeTyped("Vector2", { x = 0, y = 0 }), makeTyped("Vector2", { x = 0, y = 0 })
 		end,
+		-- slice81: host web bukan konsol/TV sepuluh
+		-- kaki; selalu false lokal (paritas Studio
+		-- belum terverifikasi, tidak ada sinyal
+		-- platform konsol di host ini).
+		IsTenFootInterface = function(self)
+			assertRecord(self,
+				"GuiService:IsTenFootInterface")
+			return false
+		end,
 	},
 	UserInputService = {
 		-- Slice18 (ADR-0055): implementasi di inputApi (diisi
