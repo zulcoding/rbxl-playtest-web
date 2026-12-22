@@ -1,0 +1,180 @@
+import { describe, expect, it } from 'vitest';
+// @ts-expect-error runner .mjs tanpa deklarasi tipe
+import { attemptPrompt, checkpointPass, createPromptTracker, runWalkJumpStep, runWalkStep, waitForState } from '../tools/checkpoint-runner.mjs';
+
+/**
+ * Regresi orchestration runner checkpoint (P3 slice92):
+ * observasi prompt intermediate waitFor, scriptErrorsAfter
+ * snapshot sesudah percobaan, baseline walk sesudah
+ * interaksi prompt. State/key/sleep terinjeksi — tanpa
+ * Chromium, urutan snapshot deterministik.
+ */
+
+type Snap = Record<string, unknown>;
+const census = { total: 1, enabled: 1, overlayEnabled: true, nearest: null };
+const snap = (over: Snap = {}): Snap => ({
+  playableReady: true, grounded: true, scriptErrors: 0,
+  position: { x: 0, y: 5, z: 0 }, stepCount: 10,
+  prompts: {
+    visibleIds: [], visibleDetails: [], dispatches: 0,
+    triggers: 0, lastDispatchedPromptId: null, census,
+  },
+  ...over,
+});
+const visibleSnap = (over: Snap = {}): Snap => snap({
+  prompts: {
+    visibleIds: ['p1'],
+    visibleDetails: [{ id: 'p1', keyboardKeyCode: 'E', holdDuration: 0 }],
+    dispatches: 0, triggers: 0, lastDispatchedPromptId: null, census,
+  },
+  ...over,
+});
+/** state() yang memutar antrean snapshot; habis = terakhir. */
+const queueState = (snaps: Snap[]) => {
+  let i = 0;
+  return async () => snaps[Math.min(i++, snaps.length - 1)];
+};
+const noSleep = async () => {};
+const keys: string[] = [];
+const recordKey = async (type: string, code: string) => {
+  keys.push(`${type}:${code}`);
+};
+
+describe('checkpoint runner orchestration (slice93)', () => {
+  it('waitFor intermediate terlihat lalu kosong: attempt none-visible jadi failed', async () => {
+    const tracker = createPromptTracker();
+    let t = 0;
+    const ready = await waitForState({
+      // Snapshot intermediate polling: prompt terlihat,
+      // predicate belum; snapshot akhir: kosong + grounded.
+      state: queueState([
+        visibleSnap({ grounded: false }),
+        snap(),
+      ]),
+      tracker, sleep: noSleep, now: () => (t += 100),
+      label: 'playableReady',
+      predicate: (s: Snap) => s.playableReady && s.grounded,
+      timeoutMs: 10_000,
+    });
+    expect(ready.grounded).toBe(true);
+    expect(tracker.sawVisiblePrompt).toBe(true);
+    const attempt = await attemptPrompt({
+      state: queueState([snap(), snap()]),
+      key: recordKey, sleep: noSleep, tracker,
+    });
+    // Pernah terlihat di intermediate tidak boleh
+    // berakhir none-visible.
+    expect(attempt.verdict).toBe('failed');
+    expect(attempt.sawVisiblePrompt).toBe(true);
+    expect(attempt.pressed).toBeNull();
+  });
+
+  it('tidak pernah terlihat: none-visible + sensus, bukan failed', async () => {
+    const tracker = createPromptTracker();
+    const attempt = await attemptPrompt({
+      state: queueState([snap(), snap()]),
+      key: recordKey, sleep: noSleep, tracker,
+    });
+    expect(attempt.verdict).toBe('none-visible');
+    expect(attempt.census).toEqual(census);
+    expect(attempt.scriptErrorsAfter).toBe(0);
+  });
+
+  it('scriptErrorsAfter dari snapshot sesudah: triggered tapi pass gugur', async () => {
+    keys.length = 0;
+    const tracker = createPromptTracker();
+    const after = snap({
+      scriptErrors: 2,
+      prompts: {
+        visibleIds: [], visibleDetails: [], dispatches: 1,
+        triggers: 1, lastDispatchedPromptId: 'p1', census,
+      },
+    });
+    const attempt = await attemptPrompt({
+      state: queueState([visibleSnap(), after]),
+      key: recordKey, sleep: noSleep, tracker,
+    });
+    expect(keys).toEqual(['keyDown:KeyE', 'keyUp:KeyE']);
+    expect(attempt.verdict).toBe('triggered');
+    // Bukan nilai before (0): error muncul sesudah tekan.
+    expect(attempt.scriptErrorsAfter).toBe(2);
+    const base = {
+      ready: { spawn: { fallback: false }, scriptErrors: 0 },
+      walk: { dxz: 3 }, air: true, peak: 7, baseY: 5,
+      landed: { grounded: true, scriptErrors: 0 },
+    };
+    expect(checkpointPass({ ...base, prompt: attempt })).toBe(false);
+    expect(checkpointPass({
+      ...base, prompt: { ...attempt, scriptErrorsAfter: 0 },
+    })).toBe(true);
+    expect(checkpointPass({
+      ...base,
+      prompt: { verdict: 'failed', scriptErrorsAfter: 0 },
+    })).toBe(false);
+  });
+
+  it('baseline walk sesudah prompt: teleport tidak terhitung WASD', async () => {
+    keys.length = 0;
+    const tracker = createPromptTracker();
+    // Posisi saat baseline sudah ter-teleport prompt ke
+    // x=100; walk asli hanya 100 -> 103.
+    const walk = await runWalkStep({
+      state: queueState([snap({ position: { x: 100, y: 5, z: 0 } })]),
+      key: recordKey, sleep: noSleep, tracker,
+      waitFor: async () => snap({
+        position: { x: 103, y: 5, z: 0 }, stepCount: 42,
+      }),
+      fallbackPosition: { x: 0, y: 5, z: 0 },
+    });
+    expect(keys).toEqual(['keyDown:KeyW', 'keyUp:KeyW']);
+    expect(walk.from).toEqual({ x: 100, y: 5, z: 0 });
+    expect(walk.dxz).toBe(3);
+    expect(walk.stepCount).toBe(42);
+  });
+
+  it('transisi walk->jump: baseY dari posisi akhir walk (Astra R1 P1)', async () => {
+    keys.length = 0;
+    const tracker = createPromptTracker();
+    const events: string[] = [];
+    const state = queueState([
+      snap({ position: { x: 100, y: 5, z: 0 } }),
+      snap({ position: { x: 103, y: 10, z: 0 }, grounded: false }),
+      snap({ position: { x: 103, y: 8, z: 0 } }),
+    ]);
+    const { walk, jump, landed } = await runWalkJumpStep({
+      state: async () => { const v = await state(); events.push('state'); return v; },
+      key: async (type: string, code: string) => {
+        events.push(`${type}:${code}`); await recordKey(type, code);
+      },
+      sleep: noSleep, tracker,
+      waitFor: async (label: string) => label === 'walk stop'
+        ? snap({ position: { x: 103, y: 8, z: 0 }, stepCount: 42 })
+        : snap({ position: { x: 103, y: 8, z: 0 } }),
+      fallbackPosition: { x: 0, y: 5, z: 0 },
+    });
+    expect(walk.to).toEqual({ x: 103, y: 8, z: 0 });
+    // Bukan y baseline 5, bukan crash .position.y.
+    expect(jump.baseY).toBe(8);
+    expect(jump.peak).toBe(10);
+    expect(jump.air).toBe(true);
+    expect(jump.landedY).toBe(8);
+    expect(landed.grounded).toBe(true);
+    expect(keys).toEqual([
+      'keyDown:KeyW', 'keyUp:KeyW', 'keyDown:Space', 'keyUp:Space',
+    ]);
+    // Baseline state diambil sebelum keyDown WASD.
+    expect(events[0]).toBe('state');
+    expect(events.indexOf('keyDown:KeyW')).toBeGreaterThan(0);
+  });
+
+  it('waitFor timeout membawa snapshot terakhir', async () => {
+    const tracker = createPromptTracker();
+    let t = 0;
+    await expect(waitForState({
+      state: queueState([snap({ grounded: false })]),
+      tracker, sleep: noSleep, now: () => (t += 600),
+      label: 'landed', predicate: (s: Snap) => s.grounded,
+      timeoutMs: 1_000,
+    })).rejects.toThrow(/timeout landed:.*"grounded":false/);
+  });
+});
