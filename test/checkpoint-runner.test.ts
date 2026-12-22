@@ -578,4 +578,28 @@ describe('checkpoint runner orchestration (slice93)', () => {
       ...base, afterVisibleCount: 3,
     })).toBe('failed');
   });
+
+  it('slice104: afterVisible vs enabled sesudah, bukan visible sebelum', () => {
+    // Audit mutasi batch slice104: mutasi
+    // `afterVisibleCount > census.enabled` menjadi
+    // `> visibleCount` SURVIVED suite lama — visibleCount
+    // snapshot sebelum, census snapshot sesudah, keduanya
+    // independen. Arah 1: prompt baru muncul sesudah tekan
+    // (visible 1 -> after 2, enabled 2) sah triggered;
+    // mutan menolaknya failed.
+    const base = {
+      targetId: 'p1', lastDispatchedPromptId: 'p1',
+      dispatchesBefore: 0, dispatchesAfter: 1,
+    };
+    expect(promptVerdict({
+      ...base, census: { total: 3, enabled: 2 },
+      visibleCount: 1, afterVisibleCount: 2,
+    })).toBe('triggered');
+    // Arah 2: visible sebelum besar tidak membenarkan
+    // after melebihi enabled sesudah; mutan meloloskannya.
+    expect(promptVerdict({
+      ...base, census: { total: 3, enabled: 1 },
+      visibleCount: 3, afterVisibleCount: 2,
+    })).toBe('failed');
+  });
 });
