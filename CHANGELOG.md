@@ -7,6 +7,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Slice103: tes regresi batas `afterVisibleCount`
+  `promptVerdict` — fixture total=3/enabled=1,
+  after=1 `triggered`, after=2/3 `failed`, mengunci
+  mutasi `> census.enabled` menjadi `> census.total`
+  (P3 Dot+Astra slice102). Test-only, bukan bukti
+  Studio/GPU/publish (HOLD).
 - Slice102: `promptVerdict` konsistensi antar-kanal
   fail-closed — `afterVisibleCount > census.enabled`
   (snapshot sesudah yang sama), counter dispatch turun

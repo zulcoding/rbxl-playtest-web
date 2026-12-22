@@ -556,4 +556,26 @@ describe('checkpoint runner orchestration (slice93)', () => {
       ...triggered, sawVisible: true,
     })).toBe('triggered');
   });
+
+  it('slice103: afterVisible dibatasi enabled, bukan total', () => {
+    // Fixture slice102 total == enabled, jadi mutasi
+    // `afterVisibleCount > census.enabled` menjadi
+    // `> census.total` lolos (P3 Dot+Astra slice102).
+    // Di sini total=3 enabled=1: after=1 sah (== enabled),
+    // after=2 rusak walau masih <= total.
+    const base = {
+      census: { total: 3, enabled: 1 }, visibleCount: 1,
+      targetId: 'p1', lastDispatchedPromptId: 'p1',
+      dispatchesBefore: 0, dispatchesAfter: 1,
+    };
+    expect(promptVerdict({
+      ...base, afterVisibleCount: 1,
+    })).toBe('triggered');
+    expect(promptVerdict({
+      ...base, afterVisibleCount: 2,
+    })).toBe('failed');
+    expect(promptVerdict({
+      ...base, afterVisibleCount: 3,
+    })).toBe('failed');
+  });
 });
