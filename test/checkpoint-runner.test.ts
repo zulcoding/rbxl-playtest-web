@@ -261,6 +261,52 @@ describe('checkpoint runner orchestration (slice93)', () => {
     ]);
   });
 
+  it('slice95: hold+keyUp sama-sama gagal -> AggregateError', async () => {
+    const tracker = createPromptTracker();
+    const err = await attemptPrompt({
+      state: queueState([visibleSnap()]),
+      key: async (type: string) => {
+        if (type === 'keyUp') throw new Error('keyUp boom');
+      },
+      sleep: async () => { throw new Error('hold boom'); },
+      tracker,
+    }).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(AggregateError);
+    expect((err as AggregateError).errors.map(
+      (e: Error) => e.message)).toEqual(['hold boom', 'keyUp boom']);
+  });
+
+  it('slice95: deadline jump mulai sesudah keyDown', async () => {
+    keys.length = 0;
+    const tracker = createPromptTracker();
+    let t = 0;
+    const { jump } = await runWalkJumpStep({
+      state: queueState([
+        snap(),
+        snap(),
+        snap({ grounded: false, position: { x: 3, y: 9, z: 0 } }),
+        snap({ position: { x: 3, y: 5, z: 0 } }),
+      ]),
+      key: async (type: string, code: string) => {
+        // Latensi keyDown Space 250ms tidak boleh memakan
+        // jendela jump 300ms.
+        if (type === 'keyDown' && code === 'Space') t += 250;
+        await recordKey(type, code);
+      },
+      sleep: async (ms: number) => { t += ms; },
+      tracker,
+      waitFor: async () => snap({
+        position: { x: 3, y: 5, z: 0 }, stepCount: 42,
+      }),
+      fallbackPosition: { x: 0, y: 5, z: 0 },
+      walkMs: 0,
+      now: () => t,
+      jumpTimeoutMs: 300,
+    });
+    expect(jump.air).toBe(true);
+    expect(jump.peak).toBe(9);
+  });
+
   it('slice95: verdict prompt asing/hilang bukan pass', () => {
     const base = {
       ready: { spawn: { fallback: false }, scriptErrors: 0 },

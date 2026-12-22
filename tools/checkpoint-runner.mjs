@@ -49,11 +49,23 @@ export async function waitForState({
  *  checkpoint berikutnya. Error asli tetap merambat. */
 async function pressKey({ key, code, k, vk, hold }) {
   await key('keyDown', code, k, vk);
+  let holdError;
   try {
     await hold();
-  } finally {
-    await key('keyUp', code, k, vk);
+  } catch (e) {
+    holdError = e;
   }
+  try {
+    await key('keyUp', code, k, vk);
+  } catch (upError) {
+    // Dua kegagalan: jangan timpa error asli (Astra P3).
+    if (holdError) {
+      throw new AggregateError(
+        [holdError, upError], 'hold dan keyUp sama-sama gagal');
+    }
+    throw upError;
+  }
+  if (holdError) throw holdError;
 }
 
 /** Satu percobaan prompt: tekan tombol prompt terlihat
@@ -160,10 +172,13 @@ export async function runWalkJumpStep({
   const baseY = walk.to.y;
   let peak = baseY;
   let air = false;
-  const jumpDeadline = now() + jumpTimeoutMs;
   await pressKey({
     key, code: 'Space', k: ' ', vk: 32,
     hold: async () => {
+      // Deadline mulai sesudah keyDown terkirim, bukan
+      // sebelum (Astra P3): latensi keyDown tidak
+      // memakan jendela deteksi airborne.
+      const jumpDeadline = now() + jumpTimeoutMs;
       while (now() < jumpDeadline) {
         const s = tracker.note(await state().catch(() => null));
         if (s) {
