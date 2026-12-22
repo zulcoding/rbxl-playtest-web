@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Slice102: `promptVerdict` konsistensi antar-kanal
+  fail-closed — `afterVisibleCount > census.enabled`
+  (snapshot sesudah yang sama), counter dispatch turun
+  (reset/rusak bukan bukti none-visible), dan
+  `sawVisible` non-boolean kini `failed`.
+  `visibleCount` snapshot-sebelum sengaja tidak dibatasi
+  census sesudah. Bukan bukti Studio/GPU/publish (HOLD).
 - Slice101: tes regresi delta dispatch baseline
   nonzero `promptVerdict` — 7->7 dan 7->6 wajib
   `failed`, 7->8 `triggered`, mengunci mutasi
