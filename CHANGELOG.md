@@ -7,6 +7,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Slice101: tes regresi delta dispatch baseline
+  nonzero `promptVerdict` — 7->7 dan 7->6 wajib
+  `failed`, 7->8 `triggered`, mengunci mutasi
+  `after > before` menjadi `after > 0`/`>=`/`!==`
+  (catatan Astra slice100). Test-only, bukan bukti
+  Studio/GPU/publish (HOLD).
 - Slice100: tes regresi identitas strict
   `promptVerdict` — lastDispatched beda tipe yang
   longgar-sama (`1`/`0`/`true`/`new String('p1')`
