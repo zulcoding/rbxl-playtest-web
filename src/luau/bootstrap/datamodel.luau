@@ -430,6 +430,9 @@ local ENUM_SUBSET = {
 	ScreenOrientation = { LandscapeLeft = 0,
 		LandscapeRight = 1, LandscapeSensor = 2,
 		Portrait = 3, Sensor = 4 },
+	-- slice85: nilai resmi Enum.PreferredTextSize.
+	PreferredTextSize = { Medium = 1, Large = 2,
+		Larger = 3, Largest = 4 },
 	RaycastFilterType = { Include = 0, Exclude = 1 },
 	AssetFetchStatus = { Success = 0, Failure = 1, Loading = 2,
 		TimedOut = 3, None = 4 },
@@ -2465,6 +2468,13 @@ local PROPERTY_SCHEMA = {
 		-- selalu false read-only lokal (tulis
 		-- ditolak, authored dibuang saat hidrasi).
 		ReduceMotionEnabled = P("boolean", false),
+		-- slice85: preferensi ukuran teks pengguna
+		-- tidak tersedia di host web ini, jadi
+		-- selalu Medium read-only lokal (tulis
+		-- ditolak, authored dibuang saat hidrasi).
+		PreferredTextSize = P("Enum", TV("Enum",
+			{ enum = "PreferredTextSize",
+				name = "Medium" })),
 	},
 }
 
@@ -3849,14 +3859,16 @@ local function setPropertyValue(record, key, value)
 				.. "number finite 0..1", 3)
 		end
 	end
-	-- slice82/83/84 TopbarInset/MenuIsOpen/
-	-- ReduceMotionEnabled read-only:
+	-- slice82/83/84/85 TopbarInset/MenuIsOpen/
+	-- ReduceMotionEnabled/PreferredTextSize
+	-- read-only:
 	-- tolak sebelum mutasi, nilai host utuh tanpa
 	-- sinyal.
 	if record.className == "GuiService"
 			and (key == "TopbarInset"
 				or key == "MenuIsOpen"
-				or key == "ReduceMotionEnabled") then
+				or key == "ReduceMotionEnabled"
+				or key == "PreferredTextSize") then
 		error("GuiService." .. key .. " read-only", 3)
 	end
 	if record.className == "ScreenGui" and key == "ScreenInsets" then
@@ -14602,14 +14614,15 @@ for _, instance in BUNDLE.instances do
 			record.properties.TopbarTransparency = nil
 		end
 	end
-	-- slice82/83/84: TopbarInset/MenuIsOpen/
-	-- ReduceMotionEnabled authored apa pun
-	-- dibuang; nilai host selalu Rect nol dan
-	-- false.
+	-- slice82/83/84/85: TopbarInset/MenuIsOpen/
+	-- ReduceMotionEnabled/PreferredTextSize
+	-- authored apa pun dibuang; nilai host
+	-- selalu Rect nol, false, dan Medium.
 	if record.className == "GuiService" then
 		record.properties.TopbarInset = nil
 		record.properties.MenuIsOpen = nil
 		record.properties.ReduceMotionEnabled = nil
+		record.properties.PreferredTextSize = nil
 	end
 	if record.className == "StarterGui"
 			or record.className == "PlayerGui" then
