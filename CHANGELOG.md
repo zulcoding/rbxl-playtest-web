@@ -25,6 +25,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice84 GuiService.ReduceMotionEnabled: selalu
+  false read-only lokal (preferensi reduce-motion
+  pengguna tidak tersedia di host web); tulis
+  ditolak sebelum mutasi tanpa sinyal, nilai
+  authored dibuang saat hidrasi.
 - Slice83 GuiService.MenuIsOpen: selalu false
   read-only lokal (menu Roblox tidak dirender
   host); tulis ditolak sebelum mutasi tanpa
