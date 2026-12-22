@@ -1,0 +1,278 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "gameName": "FirstActionFixture",
+    "exportedAt": "1970-01-01T00:00:00Z",
+    "exporterVersion": "fixture-generator-1",
+    "sourceRbxl": "synthetic (tools/fixtures/make-first-action-fixture.mjs)"
+  },
+  "instances": [
+    {
+      "id": "game",
+      "className": "DataModel",
+      "name": "DataModel",
+      "parentId": null
+    },
+    {
+      "id": "game/workspace",
+      "className": "Workspace",
+      "name": "Workspace",
+      "parentId": "game",
+      "properties": {
+        "Gravity": 196.2
+      }
+    },
+    {
+      "id": "game/lighting",
+      "className": "Lighting",
+      "name": "Lighting",
+      "parentId": "game",
+      "properties": {
+        "ClockTime": 12,
+        "Brightness": 2
+      }
+    },
+    {
+      "id": "game/startergui",
+      "className": "StarterGui",
+      "name": "StarterGui",
+      "parentId": "game"
+    },
+    {
+      "id": "game/workspace/baseplate",
+      "className": "Part",
+      "name": "Baseplate",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              -0.4,
+              0
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            40,
+            0.8,
+            24
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.6274509803921569,
+            0.39215686274509803
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/workspace/spawn",
+      "className": "SpawnLocation",
+      "name": "SpawnLocation",
+      "parentId": "game/workspace",
+      "properties": {
+        "Anchored": true,
+        "CFrame": {
+          "$type": "CFrame",
+          "value": {
+            "position": [
+              0,
+              0.5,
+              6
+            ],
+            "rotation": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "Size": {
+          "$type": "Vector3",
+          "value": [
+            6,
+            1,
+            6
+          ]
+        },
+        "Color": {
+          "$type": "Color3",
+          "value": [
+            0.35294117647058826,
+            0.35294117647058826,
+            0.39215686274509803
+          ]
+        },
+        "Material": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Material",
+            "name": "SmoothPlastic"
+          }
+        }
+      }
+    },
+    {
+      "id": "game/startergui/gui",
+      "className": "ScreenGui",
+      "name": "FirstActionGui",
+      "parentId": "game/startergui",
+      "properties": {
+        "ResetOnSpawn": false,
+        "DisplayOrder": 1
+      }
+    },
+    {
+      "id": "game/startergui/gui/counter",
+      "className": "TextLabel",
+      "name": "Counter",
+      "parentId": "game/startergui/gui",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0.5,
+            -110,
+            0,
+            24
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            220,
+            0,
+            56
+          ]
+        },
+        "Text": "BOOT",
+        "TextSize": 28,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.1568627450980392,
+            0.1568627450980392,
+            0.18823529411764706
+          ]
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "BorderSizePixel": 0
+      }
+    },
+    {
+      "id": "game/startergui/gui/action",
+      "className": "TextButton",
+      "name": "ActionButton",
+      "parentId": "game/startergui/gui",
+      "properties": {
+        "Position": {
+          "$type": "UDim2",
+          "value": [
+            0.5,
+            -110,
+            0,
+            96
+          ]
+        },
+        "Size": {
+          "$type": "UDim2",
+          "value": [
+            0,
+            220,
+            0,
+            64
+          ]
+        },
+        "Text": "TAP",
+        "TextSize": 28,
+        "Font": {
+          "$type": "Enum",
+          "value": {
+            "enum": "Font",
+            "name": "GothamBold"
+          }
+        },
+        "BackgroundColor3": {
+          "$type": "Color3",
+          "value": [
+            0.11764705882352941,
+            0.43137254901960786,
+            0.8627450980392157
+          ]
+        },
+        "TextColor3": {
+          "$type": "Color3",
+          "value": [
+            1,
+            1,
+            1
+          ]
+        },
+        "BorderSizePixel": 0,
+        "AutoButtonColor": true
+      }
+    },
+    {
+      "id": "game/startergui/gui/client",
+      "className": "LocalScript",
+      "name": "FirstActionClient",
+      "parentId": "game/startergui/gui"
+    }
+  ],
+  "scripts": [
+    {
+      "instanceId": "game/startergui/gui/client",
+      "runContext": "client",
+      "source": "\nlocal gui = script.Parent\nlocal counter = gui:WaitForChild(\"Counter\")\nlocal button = gui:WaitForChild(\"ActionButton\")\nlocal count = 0\nlocal function render()\n  counter.Text = \"READY \" .. count\n  if count == 0 then\n    counter.BackgroundColor3 = Color3.fromRGB(40, 40, 48)\n  elseif count == 1 then\n    counter.BackgroundColor3 = Color3.fromRGB(30, 160, 80)\n  else\n    counter.BackgroundColor3 = Color3.fromRGB(220, 140, 30)\n  end\nend\nrender()\nbutton.Activated:Connect(function()\n  count += 1\n  render()\nend)\nprint(\"first-action-ready\")\n"
+    }
+  ],
+  "assets": [],
+  "warnings": []
+}
