@@ -470,4 +470,27 @@ describe('checkpoint runner orchestration (slice93)', () => {
       ...triggered, lastDispatchedPromptId: 'lain',
     })).toBe('failed');
   });
+
+  it('slice100: identitas strict, koersi longgar bukan triggered', () => {
+    const triggered = {
+      census: { total: 1, enabled: 1 }, visibleCount: 1,
+      afterVisibleCount: 0, targetId: '1',
+      lastDispatchedPromptId: '1',
+      dispatchesBefore: 0, dispatchesAfter: 1,
+    };
+    // Positive control: string identik persis lolos.
+    expect(promptVerdict(triggered)).toBe('triggered');
+    // Mutasi === -> == akan meloloskan semua ini:
+    // 1 == '1', 0 == '0', true == '1',
+    // new String('p1') == 'p1'. Identitas telemetry
+    // rusak/beda tipe wajib failed, bukan triggered.
+    for (const [targetId, lastDispatchedPromptId] of [
+      ['1', 1], ['0', 0], ['1', true],
+      ['p1', new String('p1')],
+    ]) {
+      expect(promptVerdict({
+        ...triggered, targetId, lastDispatchedPromptId,
+      })).toBe('failed');
+    }
+  });
 });
