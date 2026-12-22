@@ -173,14 +173,15 @@ try {
     && result.prompt.visibleIds.length > 0) {
     result.prompt = { ...(await attemptPrompt()), phase: 'spawn-retry' };
   }
+  const walkStart = (await state())?.position ?? ready.position;
   await key('keyDown', 'KeyW', 'w', 87);
   await sleep(4_000);
   await key('keyUp', 'KeyW', 'w', 87);
   const walked = await waitFor('walk stop', (s) => s.grounded, 60_000);
   result.walk = {
-    from: ready.position, to: walked.position,
-    dxz: Math.hypot(walked.position.x - ready.position.x,
-      walked.position.z - ready.position.z),
+    from: walkStart, to: walked.position,
+    dxz: Math.hypot(walked.position.x - walkStart.x,
+      walked.position.z - walkStart.z),
     stepCount: walked.stepCount,
   };
   const baseY = walked.position.y;

@@ -450,5 +450,10 @@ describe('checkpoint promptVerdict/keyEventFor', () => {
     expect(keyEventFor('One')).toEqual({ code: 'Digit1', key: '1', vk: 49 });
     expect(keyEventFor('F5')).toEqual({ code: 'F5', key: 'F5', vk: 116 });
     expect(keyEventFor('Unknown')).toEqual({ code: 'KeyE', key: 'e', vk: 69 });
+    // Selaras penuh keyCodeToCode PromptOverlay (Dot R1 P2-1).
+    expect(keyEventFor('Backspace')).toEqual({ code: 'Backspace', key: 'Backspace', vk: 8 });
+    expect(keyEventFor('LeftControl')).toEqual({ code: 'ControlLeft', key: 'Control', vk: 17 });
+    expect(keyEventFor('RightAlt')).toEqual({ code: 'AltRight', key: 'Alt', vk: 18 });
+    expect(keyEventFor('Return')).toEqual({ code: 'Enter', key: 'Enter', vk: 13 });
   });
 });

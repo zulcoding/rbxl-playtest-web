@@ -51,7 +51,12 @@ export function keyEventFor(keyCodeName) {
     Escape: { code: 'Escape', key: 'Escape', vk: 27 },
     LeftShift: { code: 'ShiftLeft', key: 'Shift', vk: 16 },
     RightShift: { code: 'ShiftRight', key: 'Shift', vk: 16 },
+    LeftControl: { code: 'ControlLeft', key: 'Control', vk: 17 },
+    RightControl: { code: 'ControlRight', key: 'Control', vk: 17 },
+    LeftAlt: { code: 'AltLeft', key: 'Alt', vk: 18 },
+    RightAlt: { code: 'AltRight', key: 'Alt', vk: 18 },
     Tab: { code: 'Tab', key: 'Tab', vk: 9 },
+    Backspace: { code: 'Backspace', key: 'Backspace', vk: 8 },
   };
   if (map[keyCodeName]) return map[keyCodeName];
   const words = { One: '1', Two: '2', Three: '3', Four: '4', Five: '5', Six: '6', Seven: '7', Eight: '8', Nine: '9', Zero: '0' };
