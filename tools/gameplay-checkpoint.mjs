@@ -93,11 +93,23 @@ try {
   await cdp.send('Runtime.enable');
   const state = () => cdp.evaluate(
     'window.__ROPLAY_GAMEPLAY__?.getState() ?? null');
+  // Riwayat observasi prompt: setiap snapshot yang diambil
+  // checkpoint dicatat, termasuk intermediate polling
+  // waitFor (Astra R4 P2) — prompt pernah terlihat tidak
+  // boleh berakhir none-visible.
+  let sawVisiblePrompt = false;
+  const noteVisible = (s) => {
+    if ((s?.prompts?.visibleIds?.length ?? 0) > 0
+      || (s?.prompts?.visibleDetails?.length ?? 0) > 0) {
+      sawVisiblePrompt = true;
+    }
+    return s;
+  };
   const waitFor = async (label, predicate, timeoutMs) => {
     const deadline = Date.now() + timeoutMs;
     let last = null;
     while (Date.now() < deadline) {
-      last = await state().catch(() => null);
+      last = noteVisible(await state().catch(() => null));
       if (last && predicate(last)) return last;
       await sleep(500);
     }
@@ -130,17 +142,6 @@ try {
   // 'triggered' bila dispatch naik, 'none-visible' + sensus
   // bila tidak pernah terlihat, 'failed' bila terlihat tapi
   // dispatch tidak naik / sensus hilang.
-  let sawVisiblePrompt = false;
-  // Satu pencatat observasi untuk semua snapshot yang
-  // sudah diambil checkpoint (ready/attempt/walk/landed).
-  const noteVisible = (s) => {
-    if ((s?.prompts?.visibleIds?.length ?? 0) > 0
-      || (s?.prompts?.visibleDetails?.length ?? 0) > 0) {
-      sawVisiblePrompt = true;
-    }
-    return s;
-  };
-  noteVisible(ready);
   const attemptPrompt = async () => {
     const before = noteVisible(await state());
     const visible = before?.prompts?.visibleDetails ?? [];
