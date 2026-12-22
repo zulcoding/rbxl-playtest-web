@@ -139,7 +139,13 @@ describe('checkpoint runner orchestration (slice93)', () => {
     const state = queueState([
       snap({ position: { x: 100, y: 5, z: 0 } }),
       snap({ position: { x: 103, y: 10, z: 0 }, grounded: false }),
-      snap({ position: { x: 103, y: 8, z: 0 } }),
+      // Polling jump terakhir (break): y=9, scriptErrors=3.
+      // Snapshot landed dari waitFor di bawah berbeda
+      // (y=8, scriptErrors=0) — P3 Astra R2 slice93:
+      // keduanya tidak boleh tertukar.
+      snap({
+        position: { x: 103, y: 9, z: 0 }, scriptErrors: 3,
+      }),
     ]);
     const { walk, jump, landed } = await runWalkJumpStep({
       state: async () => { const v = await state(); events.push('state'); return v; },
@@ -158,6 +164,11 @@ describe('checkpoint runner orchestration (slice93)', () => {
     expect(jump.peak).toBe(10);
     expect(jump.air).toBe(true);
     expect(jump.landedY).toBe(8);
+    // Dari snapshot landed waitFor, bukan polling jump
+    // terakhir (scriptErrors=3, y=9).
+    expect(jump.scriptErrors).toBe(0);
+    expect(landed.scriptErrors).toBe(0);
+    expect(landed.position).toEqual({ x: 103, y: 8, z: 0 });
     expect(landed.grounded).toBe(true);
     expect(keys).toEqual([
       'keyDown:KeyW', 'keyUp:KeyW', 'keyDown:Space', 'keyUp:Space',
@@ -176,5 +187,26 @@ describe('checkpoint runner orchestration (slice93)', () => {
       label: 'landed', predicate: (s: Snap) => s.grounded,
       timeoutMs: 1_000,
     })).rejects.toThrow(/timeout landed:.*"grounded":false/);
+  });
+
+  it('waitFor timeout multi-snapshot: error = snapshot paling akhir', async () => {
+    // P3 Astra R2 slice93: fixture satu snapshot tidak
+    // membedakan snapshot terakhir dari yang pertama.
+    const tracker = createPromptTracker();
+    let t = 0;
+    const err = await waitForState({
+      state: queueState([
+        snap({ grounded: false, stepCount: 111 }),
+        snap({ grounded: false, stepCount: 222 }),
+        snap({ grounded: false, stepCount: 333 }),
+      ]),
+      tracker, sleep: noSleep, now: () => (t += 300),
+      label: 'landed', predicate: (s: Snap) => s.grounded,
+      timeoutMs: 1_000,
+    }).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain('"stepCount":333');
+    expect((err as Error).message).not.toContain('"stepCount":111');
+    expect((err as Error).message).not.toContain('"stepCount":222');
   });
 });
