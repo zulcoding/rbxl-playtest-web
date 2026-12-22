@@ -9,7 +9,7 @@ import {
 // @ts-expect-error judge .mjs tanpa deklarasi tipe
 import { judgeHudPromptProof } from '../tools/hud-prompt-proof/judge.mjs';
 // @ts-expect-error judge .mjs tanpa deklarasi tipe
-import { keyEventFor, promptVerdict } from '../tools/checkpoint-judge.mjs';
+import { holdMsFor, keyEventFor, promptVerdict } from '../tools/checkpoint-judge.mjs';
 import spikegame from './fixtures/spikegame-bundle.json';
 import type { PlaytestBundle } from '../src/bundle/validateBundle';
 
@@ -421,13 +421,27 @@ describe('PromptOverlay.census + checkpoint judge (slice92)', () => {
 });
 
 describe('checkpoint promptVerdict/keyEventFor', () => {
-  const census = { total: 3, enabled: 2, overlayEnabled: true, nearest: null };
+  const census = { total: 3, enabled: 2, overlayEnabled: true,
+    nearest: { id: 'p1', distance: 45 } };
   it('verdict tiga keadaan, sensus hilang = failed', () => {
-    expect(promptVerdict({ census, visibleCount: 1, dispatchesBefore: 0, dispatchesAfter: 1 })).toBe('triggered');
-    expect(promptVerdict({ census, visibleCount: 1, dispatchesBefore: 1, dispatchesAfter: 1 })).toBe('failed');
-    expect(promptVerdict({ census, visibleCount: 0, dispatchesBefore: 0, dispatchesAfter: 0 })).toBe('none-visible');
-    expect(promptVerdict({ census: null, visibleCount: 0, dispatchesBefore: 0, dispatchesAfter: 0 })).toBe('failed');
-    expect(promptVerdict({ census: { total: '3' }, visibleCount: 0, dispatchesBefore: 0, dispatchesAfter: 0 })).toBe('failed');
+    expect(promptVerdict({ census, visibleCount: 1, afterVisibleCount: 1, targetId: 'p1', lastDispatchedPromptId: 'p1', dispatchesBefore: 0, dispatchesAfter: 1 })).toBe('triggered');
+    expect(promptVerdict({ census, visibleCount: 1, afterVisibleCount: 1, targetId: 'p1', lastDispatchedPromptId: 'p1', dispatchesBefore: 1, dispatchesAfter: 1 })).toBe('failed');
+    expect(promptVerdict({ census, visibleCount: 0, afterVisibleCount: 0, dispatchesBefore: 0, dispatchesAfter: 0 })).toBe('none-visible');
+    expect(promptVerdict({ census: null, visibleCount: 0, afterVisibleCount: 0, dispatchesBefore: 0, dispatchesAfter: 0 })).toBe('failed');
+    expect(promptVerdict({ census: { total: '3' }, visibleCount: 0, afterVisibleCount: 0, dispatchesBefore: 0, dispatchesAfter: 0 })).toBe('failed');
+  });
+  it('dispatch prompt lain / snapshot tak konsisten = failed', () => {
+    // Counter naik tapi yang ter-dispatch prompt B, bukan target A.
+    expect(promptVerdict({ census, visibleCount: 1, afterVisibleCount: 1, targetId: 'a', lastDispatchedPromptId: 'b', dispatchesBefore: 0, dispatchesAfter: 1 })).toBe('failed');
+    expect(promptVerdict({ census, visibleCount: 1, afterVisibleCount: 1, targetId: 'a', lastDispatchedPromptId: null, dispatchesBefore: 0, dispatchesAfter: 1 })).toBe('failed');
+    // Kosong sebelum, terlihat sesudah: bukan none-visible.
+    expect(promptVerdict({ census, visibleCount: 0, afterVisibleCount: 1, dispatchesBefore: 0, dispatchesAfter: 0 })).toBe('failed');
+  });
+  it('holdMsFor menghormati HoldDuration panjang', () => {
+    expect(holdMsFor(0)).toBe(600);
+    expect(holdMsFor(12)).toBe(12_600);
+    expect(holdMsFor(undefined)).toBe(600);
+    expect(holdMsFor(-1)).toBe(600);
   });
   it('peta tombol CDP selaras keyCodeToCode', () => {
     expect(keyEventFor('E')).toEqual({ code: 'KeyE', key: 'e', vk: 69 });

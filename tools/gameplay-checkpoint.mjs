@@ -24,7 +24,7 @@ import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
-import { keyEventFor, promptVerdict } from './checkpoint-judge.mjs';
+import { holdMsFor, keyEventFor, promptVerdict } from './checkpoint-judge.mjs';
 
 const bundlePath = process.argv[2];
 if (!bundlePath) {
@@ -141,8 +141,7 @@ try {
       pressed = { id: target.id, keyCode: target.keyboardKeyCode,
         code: ev.code, holdDuration: target.holdDuration };
       await key('keyDown', ev.code, ev.key, ev.vk);
-      await sleep(Math.min(10_000,
-        Math.max(300, (target.holdDuration ?? 0) * 1000 + 600)));
+      await sleep(holdMsFor(target.holdDuration));
       await key('keyUp', ev.code, ev.key, ev.vk);
       await sleep(1_000);
     }
@@ -151,18 +150,29 @@ try {
       census: after?.prompts?.census ?? null,
       visibleIds: after?.prompts?.visibleIds ?? [],
       pressed,
+      lastDispatchedPromptId:
+        after?.prompts?.lastDispatchedPromptId ?? null,
+      scriptErrorsAfter: after?.scriptErrors ?? null,
       dispatchesBefore,
       dispatchesAfter: after?.prompts?.dispatches ?? 0,
       triggers: after?.prompts?.triggers ?? null,
       verdict: promptVerdict({
         census: after?.prompts?.census,
         visibleCount: visible.length,
+        afterVisibleCount: after?.prompts?.visibleIds?.length ?? 0,
+        targetId: pressed?.id ?? null,
+        lastDispatchedPromptId:
+          after?.prompts?.lastDispatchedPromptId ?? null,
         dispatchesBefore,
         dispatchesAfter: after?.prompts?.dispatches ?? 0,
       }),
     };
   };
   result.prompt = { ...(await attemptPrompt()), phase: 'spawn' };
+  if (result.prompt.verdict === 'failed' && !result.prompt.pressed
+    && result.prompt.visibleIds.length > 0) {
+    result.prompt = { ...(await attemptPrompt()), phase: 'spawn-retry' };
+  }
   await key('keyDown', 'KeyW', 'w', 87);
   await sleep(4_000);
   await key('keyUp', 'KeyW', 'w', 87);
@@ -196,13 +206,18 @@ try {
   };
   if (result.prompt.verdict === 'none-visible') {
     result.prompt = { ...(await attemptPrompt()), phase: 'landed' };
+    if (result.prompt.verdict === 'failed' && !result.prompt.pressed
+      && result.prompt.visibleIds.length > 0) {
+      result.prompt = { ...(await attemptPrompt()), phase: 'landed-retry' };
+    }
   }
   result.pass = ready.spawn?.fallback === false
     && ready.scriptErrors === 0
     && result.walk.dxz > 2
     && air && peak > baseY + 1
     && landed.grounded && landed.scriptErrors === 0
-    && result.prompt.verdict !== 'failed';
+    && result.prompt.verdict !== 'failed'
+    && result.prompt.scriptErrorsAfter === 0;
   console.log(JSON.stringify(result, null, 2));
   if (!result.pass) process.exitCode = 1;
 } finally {

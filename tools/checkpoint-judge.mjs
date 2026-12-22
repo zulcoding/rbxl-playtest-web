@@ -8,13 +8,32 @@
  * - 'failed': prompt terlihat tapi dispatch tidak naik,
  *   atau sensus hilang (build lama / telemetry rusak).
  */
-export function promptVerdict({ census, visibleCount, dispatchesBefore, dispatchesAfter }) {
+export function promptVerdict({
+  census, visibleCount, afterVisibleCount, targetId,
+  lastDispatchedPromptId, dispatchesBefore, dispatchesAfter,
+}) {
   if (!census || typeof census.total !== 'number'
     || typeof census.enabled !== 'number') return 'failed';
   if (visibleCount > 0) {
-    return dispatchesAfter > dispatchesBefore ? 'triggered' : 'failed';
+    // Identitas terikat: counter naik saja tidak cukup,
+    // dispatch terakhir harus prompt target yang ditekan.
+    return dispatchesAfter > dispatchesBefore
+      && targetId != null
+      && lastDispatchedPromptId === targetId
+      ? 'triggered' : 'failed';
   }
+  // Snapshot konsisten: bukti sesudah tidak boleh
+  // menunjukkan prompt terlihat saat verdict none-visible.
+  if (afterVisibleCount > 0) return 'failed';
   return 'none-visible';
+}
+
+/** Lama tahan tombol checkpoint: HoldDuration aktual +
+ *  margin, tanpa pemotongan diam-diam (slice92-fix). */
+export function holdMsFor(holdDuration) {
+  const seconds = Number.isFinite(holdDuration) && holdDuration > 0
+    ? holdDuration : 0;
+  return Math.max(300, seconds * 1000 + 600);
 }
 
 /** Enum.KeyCode name -> CDP key event fields (subset umum,
