@@ -10,8 +10,9 @@ Tanpa aset, tanpa API Roblox baru.
 atau perangkat sentuh, dan BUKAN bukti jalur browser utuh.**
 Test memakai `FakeElement` (tanpa jsdom/browser): tidak ada
 layout, hit-test pointer, atau dispatch event browser asli.
-Browser hit-test/dispatch dan reload browser tetap
-**UNVERIFIED** sampai checklist manual di bawah dijalankan.
+Browser hit-test/dispatch dan reload browser dibuktikan
+slice89: `npm run proof:first-action` (Chromium asli, klik
+mouse CDP) — lihat hasil di bawah.
 
 ## Isi
 
@@ -42,6 +43,11 @@ Browser hit-test/dispatch dan reload browser tetap
 6. Tidak ada error runtime, tidak ada aset/network eksternal.
 
 Otomatis: `npx vitest run test/first-action.test.ts`.
+Browser asli: `npm run proof:first-action` (slice89) —
+klik mouse CDP pada tombol -> `READY 1`, klik counter
+(luar tombol) diam, klik kedua -> `READY 2`, reload
+halaman -> `READY 0`, tanpa error fixture tertangkap
+(bukan klaim semua error runtime browser).
 
 ## Checklist replay manual (browser vs Studio)
 
@@ -51,16 +57,17 @@ atas, dan divergensi pertama yang terlihat.
 
 | Checkpoint | Browser (RoPlay) | Studio |
 | --- | --- | --- |
-| Bundle/place termuat | UNVERIFIED | UNVERIFIED |
-| `READY 0` tampil | UNVERIFIED | UNVERIFIED |
-| Klik pointer asli (hit-test+dispatch browser) 1 -> `READY 1` + warna | UNVERIFIED | UNVERIFIED |
-| Klik pointer asli di luar tombol -> diam | UNVERIFIED | UNVERIFIED |
-| Klik pointer asli 2 -> `READY 2` + warna | UNVERIFIED | UNVERIFIED |
-| Reload browser -> `READY 0` | UNVERIFIED | UNVERIFIED |
-| Error runtime | UNVERIFIED | UNVERIFIED |
+| Bundle/place termuat | PASS (proof slice89) | UNVERIFIED |
+| `READY 0` tampil | PASS (proof slice89) | UNVERIFIED |
+| Klik pointer asli (hit-test+dispatch browser) 1 -> `READY 1` + warna | PASS (proof slice89) | UNVERIFIED |
+| Klik pointer asli di luar tombol -> diam | PASS (proof slice89) | UNVERIFIED |
+| Klik pointer asli 2 -> `READY 2` + warna | PASS (proof slice89) | UNVERIFIED |
+| Reload browser -> `READY 0` | PASS (proof slice89) | UNVERIFIED |
+| Error fixture tertangkap | PASS tidak ada (proof slice89) | UNVERIFIED |
 
-- Dua run cold-start: viewport desktop dan viewport sempit.
-  Viewport sempit bukan validasi perangkat sentuh.
+- Checklist manual: dua run cold-start viewport desktop dan
+  sempit. Proof slice89 hanya viewport desktop 1300x760;
+  viewport sempit UNVERIFIED dan bukan validasi sentuh.
 - Kolom Studio tetap `UNVERIFIED` sampai perbandingan
   benar-benar dilakukan di Studio; jangan diisi dari tebakan.
 - Terapkan checklist yang sama secara privat ke export game
