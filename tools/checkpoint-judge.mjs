@@ -31,7 +31,7 @@ export function promptVerdict({
     // Identitas terikat: counter naik saja tidak cukup,
     // dispatch terakhir harus prompt target yang ditekan.
     return dispatchesAfter > dispatchesBefore
-      && targetId != null
+      && typeof targetId === 'string' && targetId !== ''
       && lastDispatchedPromptId === targetId
       ? 'triggered' : 'failed';
   }

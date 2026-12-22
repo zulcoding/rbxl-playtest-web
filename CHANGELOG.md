@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Slice99: `promptVerdict` identitas prompt wajib
+  string non-kosong yang cocok — targetId `''`/0/true
+  dengan lastDispatched sama tidak lagi `triggered`;
+  tes isolasi tiap kanal hitungan rusak sendirian
+  (NaN/pecahan/negatif/Infinity/string/undefined,
+  P3 Astra slice98). Bukan bukti Studio/GPU/publish
+  (HOLD).
 - Slice98: `promptVerdict` kini memvalidasi semua
   kanal hitungan (sensus, visibleCount,
   afterVisibleCount, dispatchesBefore/After) sebagai
