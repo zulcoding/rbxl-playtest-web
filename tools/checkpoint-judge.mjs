@@ -27,6 +27,22 @@ export function promptVerdict({
     || !count(dispatchesBefore) || !count(dispatchesAfter)) {
     return 'failed';
   }
+  // Slice102: konsistensi antar-kanal. afterVisibleCount
+  // dan census berasal dari snapshot sesudah yang sama:
+  // prompt terlihat adalah subset prompt enabled, jadi
+  // afterVisible > enabled = telemetry rusak walau jalur
+  // triggered tampak sah. Counter dispatch monoton —
+  // after < before berarti counter reset/rusak, bukan
+  // bukti none-visible. sawVisible wajib boolean persis
+  // (string 'false' truthy tidak boleh diam-diam
+  // mengubah verdict). visibleCount TIDAK dibatasi
+  // census: ia dari snapshot sebelum, prompt bisa
+  // hilang/destroy di antara snapshot.
+  if (afterVisibleCount > census.enabled
+    || dispatchesAfter < dispatchesBefore
+    || typeof sawVisible !== 'boolean') {
+    return 'failed';
+  }
   if (visibleCount > 0) {
     // Identitas terikat: counter naik saja tidak cukup,
     // dispatch terakhir harus prompt target yang ditekan.

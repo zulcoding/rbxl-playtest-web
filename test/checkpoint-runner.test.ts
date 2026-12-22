@@ -516,4 +516,44 @@ describe('checkpoint runner orchestration (slice93)', () => {
       ...base, dispatchesAfter: 6,
     })).toBe('failed');
   });
+
+  it('slice102: konsistensi antar-kanal verdict fail-closed', () => {
+    const triggered = {
+      census: { total: 1, enabled: 1 }, visibleCount: 1,
+      afterVisibleCount: 0, targetId: 'p1',
+      lastDispatchedPromptId: 'p1',
+      dispatchesBefore: 0, dispatchesAfter: 1,
+    };
+    // Positive controls: afterVisible == enabled sah,
+    // visibleCount snapshot-sebelum boleh melebihi
+    // census sesudah (prompt hilang di antaranya).
+    expect(promptVerdict({
+      ...triggered, afterVisibleCount: 1,
+    })).toBe('triggered');
+    expect(promptVerdict({
+      ...triggered, visibleCount: 3,
+    })).toBe('triggered');
+    // afterVisible > enabled (snapshot sama) = rusak,
+    // walau identitas + delta dispatch tampak sah.
+    expect(promptVerdict({
+      ...triggered, afterVisibleCount: 2,
+    })).toBe('failed');
+    // Counter dispatch turun = reset/rusak: jalur
+    // none-visible tidak boleh lolos karenanya.
+    expect(promptVerdict({
+      census: { total: 0, enabled: 0 }, visibleCount: 0,
+      afterVisibleCount: 0, targetId: null,
+      lastDispatchedPromptId: null,
+      dispatchesBefore: 5, dispatchesAfter: 0,
+    })).toBe('failed');
+    // sawVisible wajib boolean persis.
+    for (const bad of ['false', 0, 1, null]) {
+      expect(promptVerdict({
+        ...triggered, sawVisible: bad,
+      })).toBe('failed');
+    }
+    expect(promptVerdict({
+      ...triggered, sawVisible: true,
+    })).toBe('triggered');
+  });
 });
