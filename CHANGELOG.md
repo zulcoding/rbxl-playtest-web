@@ -5,6 +5,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Slice95: gap checkpoint runner — keyUp kini wajib
+  terkirim (`pressKey` try/finally) untuk prompt,
+  walk KeyW, dan jump Space walau sleep/polling di
+  tengah hold melempar; sebelumnya tombol nyangkut
+  menekan terus dan mengontaminasi langkah berikut.
+  `checkpointPass` whitelist verdict prompt
+  (`triggered`/`none-visible` saja; verdict
+  hilang/asing dari telemetry rusak bukan pass).
+  Regresi injeksi di `test/checkpoint-runner.test.ts`.
+  Bukan bukti Studio/GPU/publish (HOLD).
+
 ### Added
 
 - Slice94: tutup 2 P3 Astra R2 slice93/#166

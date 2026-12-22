@@ -43,6 +43,19 @@ export async function waitForState({
   throw new Error(`timeout ${label}: ${JSON.stringify(last)}`);
 }
 
+/** Tahan tombol selama `hold` berjalan; keyUp wajib
+ *  terkirim walau hold melempar (slice95) — tombol yang
+ *  nyangkut menekan terus dan mengontaminasi langkah
+ *  checkpoint berikutnya. Error asli tetap merambat. */
+async function pressKey({ key, code, k, vk, hold }) {
+  await key('keyDown', code, k, vk);
+  try {
+    await hold();
+  } finally {
+    await key('keyUp', code, k, vk);
+  }
+}
+
 /** Satu percobaan prompt: tekan tombol prompt terlihat
  *  pertama (tahan sesuai HoldDuration), verdict dari
  *  snapshot sesudahnya. */
@@ -56,9 +69,10 @@ export async function attemptPrompt({ state, key, sleep, tracker }) {
     const ev = keyEventFor(target.keyboardKeyCode);
     pressed = { id: target.id, keyCode: target.keyboardKeyCode,
       code: ev.code, holdDuration: target.holdDuration };
-    await key('keyDown', ev.code, ev.key, ev.vk);
-    await sleep(holdMsFor(target.holdDuration));
-    await key('keyUp', ev.code, ev.key, ev.vk);
+    await pressKey({
+      key, code: ev.code, k: ev.key, vk: ev.vk,
+      hold: () => sleep(holdMsFor(target.holdDuration)),
+    });
     await sleep(1_000);
   }
   const after = tracker.note(await state());
@@ -101,9 +115,10 @@ export async function runWalkStep({
 }) {
   const walkStart = tracker.note(await state())?.position
     ?? fallbackPosition;
-  await key('keyDown', 'KeyW', 'w', 87);
-  await sleep(walkMs);
-  await key('keyUp', 'KeyW', 'w', 87);
+  await pressKey({
+    key, code: 'KeyW', k: 'w', vk: 87,
+    hold: () => sleep(walkMs),
+  });
   const walked = tracker.note(
     await waitFor('walk stop', (s) => s.grounded, 60_000));
   return {
@@ -124,7 +139,10 @@ export function checkpointPass({
     && walk.dxz > 2
     && air && peak > baseY + 1
     && landed.grounded && landed.scriptErrors === 0
-    && prompt.verdict !== 'failed'
+    // Whitelist (slice95): verdict hilang/asing dari
+    // telemetry rusak tidak boleh lolos sebagai pass.
+    && (prompt.verdict === 'triggered'
+      || prompt.verdict === 'none-visible')
     && prompt.scriptErrorsAfter === 0;
 }
 
@@ -140,20 +158,23 @@ export async function runWalkJumpStep({
     state, key, sleep, tracker, waitFor, fallbackPosition, walkMs,
   });
   const baseY = walk.to.y;
-  await key('keyDown', 'Space', ' ', 32);
   let peak = baseY;
   let air = false;
   const jumpDeadline = now() + jumpTimeoutMs;
-  while (now() < jumpDeadline) {
-    const s = tracker.note(await state().catch(() => null));
-    if (s) {
-      peak = Math.max(peak, s.position.y);
-      if (!s.grounded) air = true;
-      if (air && s.grounded) break;
-    }
-    await sleep(200);
-  }
-  await key('keyUp', 'Space', ' ', 32);
+  await pressKey({
+    key, code: 'Space', k: ' ', vk: 32,
+    hold: async () => {
+      while (now() < jumpDeadline) {
+        const s = tracker.note(await state().catch(() => null));
+        if (s) {
+          peak = Math.max(peak, s.position.y);
+          if (!s.grounded) air = true;
+          if (air && s.grounded) break;
+        }
+        await sleep(200);
+      }
+    },
+  });
   const landed = tracker.note(
     await waitFor('landed', (s) => s.grounded, 60_000));
   return {
