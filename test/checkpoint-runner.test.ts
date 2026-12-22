@@ -493,4 +493,27 @@ describe('checkpoint runner orchestration (slice93)', () => {
       })).toBe('failed');
     }
   });
+
+  it('slice101: delta dispatch baseline nonzero wajib naik', () => {
+    const base = {
+      census: { total: 1, enabled: 1 }, visibleCount: 1,
+      afterVisibleCount: 0, targetId: 'p1',
+      lastDispatchedPromptId: 'p1',
+      dispatchesBefore: 7,
+    };
+    // Positive control: naik dari baseline nonzero.
+    expect(promptVerdict({
+      ...base, dispatchesAfter: 8,
+    })).toBe('triggered');
+    // Tetap/turun bukan triggered walau after > 0 —
+    // mengunci mutasi `after > before` menjadi
+    // `after > 0`, `after >= before`, `after !== before`
+    // (catatan Astra slice100). Tes lama hanya baseline 0.
+    expect(promptVerdict({
+      ...base, dispatchesAfter: 7,
+    })).toBe('failed');
+    expect(promptVerdict({
+      ...base, dispatchesAfter: 6,
+    })).toBe('failed');
+  });
 });
