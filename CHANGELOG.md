@@ -7,6 +7,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice94: tutup 2 P3 Astra R2 slice93/#166
+  (test-only, `test/checkpoint-runner.test.ts`):
+  fixture walk->jump kini membedakan snapshot landed
+  waitFor (y=8, scriptErrors=0) dari polling jump
+  terakhir (y=9, scriptErrors=3), dan timeout
+  waitFor multi-snapshot meng-assert error membawa
+  snapshot paling akhir, bukan yang pertama. Bukan
+  bukti Studio/GPU/publish (HOLD).
+
 - Slice93: tutup P3 orchestration slice92/#165 —
   logika runner checkpoint (tracker observasi prompt,
   waitFor, attemptPrompt, baseline walk, judge akhir)
