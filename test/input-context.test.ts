@@ -3039,6 +3039,41 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('GuiService ReduceMotionEnabled false read-only (slice84)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records, [
+      ...root,
+      {
+        id: 'game/guiservice', className: 'GuiService',
+        name: 'GuiService', parentId: 'game',
+        properties: { ReduceMotionEnabled: true },
+      },
+    ]);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("reduce-authored-discarded",
+        GS.ReduceMotionEnabled)
+      local fired = 0
+      GS:GetPropertyChangedSignal("ReduceMotionEnabled")
+        :Connect(function() fired += 1 end)
+      local okWrite = pcall(function()
+        GS.ReduceMotionEnabled = true end)
+      local okWriteFalse = pcall(function()
+        GS.ReduceMotionEnabled = false end)
+      record("reduce-readonly", okWrite, okWriteFalse,
+        fired, GS.ReduceMotionEnabled)
+    `, 'input');
+    await ctx.server.run(`
+      local GS = game:GetService("GuiService")
+      record("reduce-server", GS.ReduceMotionEnabled)
+    `, 'input');
+    expect(records).toEqual([
+      ['reduce-authored-discarded', false],
+      ['reduce-readonly', false, false, 0, false],
+      ['reduce-server', false],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock

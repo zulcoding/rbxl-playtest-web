@@ -2460,6 +2460,11 @@ local PROPERTY_SCHEMA = {
 		-- jadi selalu false read-only lokal (tulis
 		-- ditolak, authored dibuang saat hidrasi).
 		MenuIsOpen = P("boolean", false),
+		-- slice84: preferensi reduce-motion pengguna
+		-- tidak tersedia di host web ini, jadi
+		-- selalu false read-only lokal (tulis
+		-- ditolak, authored dibuang saat hidrasi).
+		ReduceMotionEnabled = P("boolean", false),
 	},
 }
 
@@ -3844,12 +3849,14 @@ local function setPropertyValue(record, key, value)
 				.. "number finite 0..1", 3)
 		end
 	end
-	-- slice82/83 TopbarInset/MenuIsOpen read-only:
+	-- slice82/83/84 TopbarInset/MenuIsOpen/
+	-- ReduceMotionEnabled read-only:
 	-- tolak sebelum mutasi, nilai host utuh tanpa
 	-- sinyal.
 	if record.className == "GuiService"
 			and (key == "TopbarInset"
-				or key == "MenuIsOpen") then
+				or key == "MenuIsOpen"
+				or key == "ReduceMotionEnabled") then
 		error("GuiService." .. key .. " read-only", 3)
 	end
 	if record.className == "ScreenGui" and key == "ScreenInsets" then
@@ -14595,12 +14602,14 @@ for _, instance in BUNDLE.instances do
 			record.properties.TopbarTransparency = nil
 		end
 	end
-	-- slice82/83: TopbarInset/MenuIsOpen authored
-	-- apa pun dibuang; nilai host selalu Rect nol
-	-- dan false.
+	-- slice82/83/84: TopbarInset/MenuIsOpen/
+	-- ReduceMotionEnabled authored apa pun
+	-- dibuang; nilai host selalu Rect nol dan
+	-- false.
 	if record.className == "GuiService" then
 		record.properties.TopbarInset = nil
 		record.properties.MenuIsOpen = nil
+		record.properties.ReduceMotionEnabled = nil
 	end
 	if record.className == "StarterGui"
 			or record.className == "PlayerGui" then
