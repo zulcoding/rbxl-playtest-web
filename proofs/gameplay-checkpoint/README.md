@@ -29,10 +29,12 @@ Pemicu di jalur bundle asli: literal bundle multi-MB di
 chunk bootstrap, replikasi awal >1MB, payload physics
 ribuan body, dan drain dirty/replikasi besar.
 
-Fix slice90: semua transfer besar dipecah chunk kecil
-(bundle JSON per 100k char lewat host function, replikasi/
-dirty/physics per 100 entry), entry host ke satu VM
-diserialisasi, dan `jsonDecode` diberi jalur cepat string
+Fix slice90: transport staged byte-bounded dua arah
+(bundle JSON per 50k code unit lewat host function,
+replikasi/dirty/physics segmen 50k code unit masuk VM /
+100k byte keluar VM, dirakit di penerima sebelum decode;
+batch logis replikasi tetap utuh), operasi staged per
+konteks diserialisasi, dan `jsonDecode` diberi jalur cepat string
 tanpa escape supaya decode bundle multi-MB tidak per-byte.
 Regresi otomatis: `test/large-bundle-transfer.test.ts`
 (bundle sintetis 5002 instance, replikasi + physics

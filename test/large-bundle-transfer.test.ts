@@ -160,16 +160,23 @@ describe('slice90 transfer besar chunked', () => {
       );
       const replication = await ctx.server.drainReplication();
       expect(JSON.parse(replication).length).toBeGreaterThan(200);
+      await ctx.client.run(
+        'local rs = game:GetService("ReplicatedStorage") '
+        + 'local ref = Instance.new("ObjectValue", rs) '
+        + 'ref.Name = "EscapeeRef" ref.Value = rs.OldParent.Escapee',
+        'slice90-escape-ref',
+      );
       await ctx.client.applyReplication(replication);
       await ctx.client.run(
         'local rs = game:GetService("ReplicatedStorage") '
         + 'print("escapee", rs:FindFirstChild("Escapee") ~= nil, '
         + 'rs:FindFirstChild("OldParent") == nil, '
-        + 'rs:FindFirstChild("Renamed250") ~= nil)',
+        + 'rs:FindFirstChild("Renamed250") ~= nil, '
+        + 'rs.Escapee == rs.EscapeeRef.Value)',
         'slice90-escape-check',
       );
       expect(output.join('\n'))
-        .toContain('escapee\ttrue\ttrue\ttrue');
+        .toContain('escapee\ttrue\ttrue\ttrue\ttrue');
     } finally {
       ctx.destroy();
     }
