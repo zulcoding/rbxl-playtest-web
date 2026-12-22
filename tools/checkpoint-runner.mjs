@@ -1,0 +1,129 @@
+/**
+ * Orchestration checkpoint gameplay (slice93): logika
+ * runner yang sebelumnya inline di gameplay-checkpoint.mjs
+ * diekstrak dengan dependensi terinjeksi (state/key/sleep/
+ * now) supaya regresi P3 slice92 terkunci tes injeksi:
+ * observasi prompt intermediate waitFor, scriptErrorsAfter
+ * dari snapshot sesudah percobaan, dan baseline walk
+ * sesudah interaksi prompt (teleport tidak dihitung WASD).
+ * Perilaku identik slice92; judge murni tetap di
+ * checkpoint-judge.mjs.
+ */
+import { holdMsFor, keyEventFor, promptVerdict } from './checkpoint-judge.mjs';
+
+/** Riwayat observasi prompt: setiap snapshot yang diambil
+ *  checkpoint dicatat, termasuk intermediate polling
+ *  waitFor — prompt pernah terlihat tidak boleh berakhir
+ *  none-visible. */
+export function createPromptTracker() {
+  let sawVisiblePrompt = false;
+  return {
+    get sawVisiblePrompt() { return sawVisiblePrompt; },
+    note(s) {
+      if ((s?.prompts?.visibleIds?.length ?? 0) > 0
+        || (s?.prompts?.visibleDetails?.length ?? 0) > 0) {
+        sawVisiblePrompt = true;
+      }
+      return s;
+    },
+  };
+}
+
+export async function waitForState({
+  state, tracker, sleep, now = Date.now,
+  label, predicate, timeoutMs, intervalMs = 500,
+}) {
+  const deadline = now() + timeoutMs;
+  let last = null;
+  while (now() < deadline) {
+    last = tracker.note(await state().catch(() => null));
+    if (last && predicate(last)) return last;
+    await sleep(intervalMs);
+  }
+  throw new Error(`timeout ${label}: ${JSON.stringify(last)}`);
+}
+
+/** Satu percobaan prompt: tekan tombol prompt terlihat
+ *  pertama (tahan sesuai HoldDuration), verdict dari
+ *  snapshot sesudahnya. */
+export async function attemptPrompt({ state, key, sleep, tracker }) {
+  const before = tracker.note(await state());
+  const visible = before?.prompts?.visibleDetails ?? [];
+  const dispatchesBefore = before?.prompts?.dispatches ?? 0;
+  let pressed = null;
+  if (visible.length > 0) {
+    const target = visible[0];
+    const ev = keyEventFor(target.keyboardKeyCode);
+    pressed = { id: target.id, keyCode: target.keyboardKeyCode,
+      code: ev.code, holdDuration: target.holdDuration };
+    await key('keyDown', ev.code, ev.key, ev.vk);
+    await sleep(holdMsFor(target.holdDuration));
+    await key('keyUp', ev.code, ev.key, ev.vk);
+    await sleep(1_000);
+  }
+  const after = tracker.note(await state());
+  return {
+    census: after?.prompts?.census ?? null,
+    visibleIds: after?.prompts?.visibleIds ?? [],
+    pressed,
+    lastDispatchedPromptId:
+      after?.prompts?.lastDispatchedPromptId ?? null,
+    scriptErrorsAfter: after?.scriptErrors ?? null,
+    dispatchesBefore,
+    dispatchesAfter: after?.prompts?.dispatches ?? 0,
+    triggers: after?.prompts?.triggers ?? null,
+    verdict: promptVerdict({
+      census: after?.prompts?.census,
+      visibleCount: visible.length,
+      afterVisibleCount: after?.prompts?.visibleIds?.length ?? 0,
+      targetId: pressed?.id ?? null,
+      lastDispatchedPromptId:
+        after?.prompts?.lastDispatchedPromptId ?? null,
+      dispatchesBefore,
+      dispatchesAfter: after?.prompts?.dispatches ?? 0,
+      // Riwayat sebelum percobaan ini: observasi positif
+      // percobaan ini sendiri ditangani visibleCount/
+      // afterVisibleCount; sawVisible menangkap yang lama.
+      sawVisible: tracker.sawVisiblePrompt
+        && visible.length === 0
+        && (after?.prompts?.visibleIds?.length ?? 0) === 0,
+    }),
+    sawVisiblePrompt: tracker.sawVisiblePrompt,
+  };
+}
+
+/** Langkah walk WASD: baseline diambil tepat sebelum
+ *  keyDown (sesudah interaksi prompt spawn), jadi
+ *  teleport akibat prompt tidak terhitung displacement. */
+export async function runWalkStep({
+  state, key, sleep, tracker, waitFor, fallbackPosition,
+  walkMs = 4_000,
+}) {
+  const walkStart = tracker.note(await state())?.position
+    ?? fallbackPosition;
+  await key('keyDown', 'KeyW', 'w', 87);
+  await sleep(walkMs);
+  await key('keyUp', 'KeyW', 'w', 87);
+  const walked = tracker.note(
+    await waitFor('walk stop', (s) => s.grounded, 60_000));
+  return {
+    from: walkStart, to: walked.position,
+    dxz: Math.hypot(walked.position.x - walkStart.x,
+      walked.position.z - walkStart.z),
+    stepCount: walked.stepCount,
+  };
+}
+
+/** Judge akhir checkpoint: semua kanal wajib bersih,
+ *  termasuk scriptErrorsAfter percobaan prompt terakhir. */
+export function checkpointPass({
+  ready, walk, air, peak, baseY, landed, prompt,
+}) {
+  return ready.spawn?.fallback === false
+    && ready.scriptErrors === 0
+    && walk.dxz > 2
+    && air && peak > baseY + 1
+    && landed.grounded && landed.scriptErrors === 0
+    && prompt.verdict !== 'failed'
+    && prompt.scriptErrorsAfter === 0;
+}

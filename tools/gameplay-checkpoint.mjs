@@ -24,7 +24,10 @@ import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
-import { holdMsFor, keyEventFor, promptVerdict } from './checkpoint-judge.mjs';
+import {
+  attemptPrompt as attemptPromptStep, checkpointPass,
+  createPromptTracker, runWalkStep, waitForState,
+} from './checkpoint-runner.mjs';
 
 const bundlePath = process.argv[2];
 if (!bundlePath) {
@@ -93,28 +96,11 @@ try {
   await cdp.send('Runtime.enable');
   const state = () => cdp.evaluate(
     'window.__ROPLAY_GAMEPLAY__?.getState() ?? null');
-  // Riwayat observasi prompt: setiap snapshot yang diambil
-  // checkpoint dicatat, termasuk intermediate polling
-  // waitFor (Astra R4 P2) — prompt pernah terlihat tidak
-  // boleh berakhir none-visible.
-  let sawVisiblePrompt = false;
-  const noteVisible = (s) => {
-    if ((s?.prompts?.visibleIds?.length ?? 0) > 0
-      || (s?.prompts?.visibleDetails?.length ?? 0) > 0) {
-      sawVisiblePrompt = true;
-    }
-    return s;
-  };
-  const waitFor = async (label, predicate, timeoutMs) => {
-    const deadline = Date.now() + timeoutMs;
-    let last = null;
-    while (Date.now() < deadline) {
-      last = noteVisible(await state().catch(() => null));
-      if (last && predicate(last)) return last;
-      await sleep(500);
-    }
-    throw new Error(`timeout ${label}: ${JSON.stringify(last)}`);
-  };
+  const tracker = createPromptTracker();
+  const noteVisible = (s) => tracker.note(s);
+  const waitFor = (label, predicate, timeoutMs) => waitForState({
+    state, tracker, sleep, label, predicate, timeoutMs,
+  });
   const key = (type, code, k, vk) => cdp.send('Input.dispatchKeyEvent', {
     type, code, key: k, windowsVirtualKeyCode: vk,
     nativeVirtualKeyCode: vk,
@@ -142,67 +128,19 @@ try {
   // 'triggered' bila dispatch naik, 'none-visible' + sensus
   // bila tidak pernah terlihat, 'failed' bila terlihat tapi
   // dispatch tidak naik / sensus hilang.
-  const attemptPrompt = async () => {
-    const before = noteVisible(await state());
-    const visible = before?.prompts?.visibleDetails ?? [];
-    const dispatchesBefore = before?.prompts?.dispatches ?? 0;
-    let pressed = null;
-    if (visible.length > 0) {
-      const target = visible[0];
-      const ev = keyEventFor(target.keyboardKeyCode);
-      pressed = { id: target.id, keyCode: target.keyboardKeyCode,
-        code: ev.code, holdDuration: target.holdDuration };
-      await key('keyDown', ev.code, ev.key, ev.vk);
-      await sleep(holdMsFor(target.holdDuration));
-      await key('keyUp', ev.code, ev.key, ev.vk);
-      await sleep(1_000);
-    }
-    const after = noteVisible(await state());
-    return {
-      census: after?.prompts?.census ?? null,
-      visibleIds: after?.prompts?.visibleIds ?? [],
-      pressed,
-      lastDispatchedPromptId:
-        after?.prompts?.lastDispatchedPromptId ?? null,
-      scriptErrorsAfter: after?.scriptErrors ?? null,
-      dispatchesBefore,
-      dispatchesAfter: after?.prompts?.dispatches ?? 0,
-      triggers: after?.prompts?.triggers ?? null,
-      verdict: promptVerdict({
-        census: after?.prompts?.census,
-        visibleCount: visible.length,
-        afterVisibleCount: after?.prompts?.visibleIds?.length ?? 0,
-        targetId: pressed?.id ?? null,
-        lastDispatchedPromptId:
-          after?.prompts?.lastDispatchedPromptId ?? null,
-        dispatchesBefore,
-        dispatchesAfter: after?.prompts?.dispatches ?? 0,
-        // Riwayat sebelum percobaan ini: observasi positif
-        // percobaan ini sendiri ditangani visibleCount/
-        // afterVisibleCount; sawVisible menangkap yang lama.
-        sawVisible: sawVisiblePrompt
-          && visible.length === 0
-          && (after?.prompts?.visibleIds?.length ?? 0) === 0,
-      }),
-      sawVisiblePrompt,
-    };
-  };
+  const attemptPrompt = () => attemptPromptStep({
+    state, key, sleep, tracker,
+  });
   result.prompt = { ...(await attemptPrompt()), phase: 'spawn' };
   if (result.prompt.verdict === 'failed' && !result.prompt.pressed
     && result.prompt.visibleIds.length > 0) {
     result.prompt = { ...(await attemptPrompt()), phase: 'spawn-retry' };
   }
-  const walkStart = noteVisible(await state())?.position ?? ready.position;
-  await key('keyDown', 'KeyW', 'w', 87);
-  await sleep(4_000);
-  await key('keyUp', 'KeyW', 'w', 87);
-  const walked = noteVisible(await waitFor('walk stop', (s) => s.grounded, 60_000));
-  result.walk = {
-    from: walkStart, to: walked.position,
-    dxz: Math.hypot(walked.position.x - walkStart.x,
-      walked.position.z - walkStart.z),
-    stepCount: walked.stepCount,
-  };
+  const walked = await runWalkStep({
+    state, key, sleep, tracker, waitFor,
+    fallbackPosition: ready.position,
+  });
+  result.walk = walked;
   const baseY = walked.position.y;
   await key('keyDown', 'Space', ' ', 32);
   let peak = baseY;
@@ -231,13 +169,10 @@ try {
       result.prompt = { ...(await attemptPrompt()), phase: 'landed-retry' };
     }
   }
-  result.pass = ready.spawn?.fallback === false
-    && ready.scriptErrors === 0
-    && result.walk.dxz > 2
-    && air && peak > baseY + 1
-    && landed.grounded && landed.scriptErrors === 0
-    && result.prompt.verdict !== 'failed'
-    && result.prompt.scriptErrorsAfter === 0;
+  result.pass = checkpointPass({
+    ready, walk: result.walk, air, peak, baseY, landed,
+    prompt: result.prompt,
+  });
   console.log(JSON.stringify(result, null, 2));
   if (!result.pass) process.exitCode = 1;
 } finally {

@@ -7,6 +7,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice93: tutup P3 orchestration slice92/#165 —
+  logika runner checkpoint (tracker observasi prompt,
+  waitFor, attemptPrompt, baseline walk, judge akhir)
+  diekstrak ke `tools/checkpoint-runner.mjs` dengan
+  dependensi terinjeksi, perilaku identik;
+  `test/checkpoint-runner.test.ts` mengunci observasi
+  intermediate waitFor (pernah terlihat tidak berakhir
+  none-visible), scriptErrorsAfter dari snapshot
+  sesudah percobaan, dan teleport prompt tidak
+  terhitung displacement WASD. Bukan bukti
+  Studio/GPU/publish (HOLD).
+
 - Slice91: tutup 2 P3 proof-gap slice90/#163 di
   `test/large-bundle-transfer.test.ts` (test-only):
   payload unicode oversize kini pola bervariasi per
