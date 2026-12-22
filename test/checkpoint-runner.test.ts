@@ -355,6 +355,23 @@ describe('checkpoint runner orchestration (slice93)', () => {
     })).toBe(false);
   });
 
+  it('slice97: Infinity walk/jump bukan bukti (P3 Astra slice96)', () => {
+    const ok = {
+      ready: { spawn: { fallback: false }, scriptErrors: 0 },
+      walk: { dxz: 3 }, air: true, peak: 7, baseY: 5,
+      landed: { grounded: true, scriptErrors: 0 },
+      prompt: { verdict: 'triggered', scriptErrorsAfter: 0 },
+    };
+    expect(checkpointPass(ok)).toBe(true);
+    // Infinity > ambang walk/jump: tanpa isFinite lolos.
+    expect(checkpointPass({ ...ok, walk: { dxz: Infinity } })).toBe(false);
+    expect(checkpointPass({ ...ok, walk: { dxz: -Infinity } })).toBe(false);
+    expect(checkpointPass({ ...ok, peak: Infinity })).toBe(false);
+    expect(checkpointPass({ ...ok, peak: -Infinity })).toBe(false);
+    expect(checkpointPass({ ...ok, baseY: Infinity })).toBe(false);
+    expect(checkpointPass({ ...ok, baseY: -Infinity })).toBe(false);
+  });
+
   it('slice96: sensus NaN/negatif/enabled>total bukan none-visible', () => {
     const base = {
       visibleCount: 0, afterVisibleCount: 0, targetId: null,
