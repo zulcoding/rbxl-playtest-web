@@ -1768,6 +1768,7 @@ try {
           position: { ...controller.spawn.position } },
         camera, prompts: { ...promptOverlay.stats, visibleIds: [...promptOverlay.visibleIds],
           visibleDetails: promptOverlay.visibleDetails,
+          census: promptOverlay.census,
           elementCount: promptOverlay.elementCount, lastTriggeredPromptId,
           lastDispatchedPromptId, dispatches: promptDispatches },
         hud: (() => { const v = hud.visibleScreenTexts(); return {

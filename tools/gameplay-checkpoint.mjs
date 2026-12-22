@@ -2,9 +2,16 @@
 /**
  * Checkpoint gameplay bundle asli (slice90): muat bundle lokal
  * (tidak pernah di-commit) di Chromium headless SwiftShader,
- * tunggu playableReady+grounded, jalan WASD asli via CDP,
- * lompat Space, mendarat. Judge: spawn bukan fallback,
- * scriptErrors 0, displacement XZ > 2, airborne lalu grounded.
+ * tunggu playableReady+grounded, langkah prompt (slice92:
+ * di spawn, diulang sesudah mendarat bila belum terlihat),
+ * jalan WASD asli via CDP, lompat Space, mendarat. Bila
+ * prompt terlihat, tekan tombolnya (tahan sesuai
+ * HoldDuration) dan wajibkan dispatch naik; bila tidak ada
+ * yang terlihat, verdict 'none-visible' + sensus prompt
+ * (total/enabled/terdekat) sebagai bukti — bukan klaim
+ * interaksi. Judge: spawn bukan fallback, scriptErrors 0,
+ * displacement XZ > 2, airborne lalu grounded, verdict
+ * prompt bukan 'failed'.
  * Bukan bukti paritas Studio/GPU/sentuh/publish.
  * Pakai: npm run build && node tools/gameplay-checkpoint.mjs <bundle.json>
  */
@@ -17,6 +24,7 @@ import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
+import { keyEventFor, promptVerdict } from './checkpoint-judge.mjs';
 
 const bundlePath = process.argv[2];
 if (!bundlePath) {
@@ -113,7 +121,48 @@ try {
     criteria: ready.criteria,
     hudTexts: ready.hudTexts?.map((h) => h.text),
     visiblePrompts: ready.prompts?.visibleIds,
+    promptCensus: ready.prompts?.census ?? null,
   };
+  // Langkah prompt (slice92): coba saat prompt terlihat —
+  // pertama di spawn (sebelum jalan menjauh), lalu sekali
+  // lagi sesudah mendarat bila di spawn tidak ada yang
+  // terlihat. Verdict dari percobaan terakhir yang relevan:
+  // 'triggered' bila dispatch naik, 'none-visible' + sensus
+  // bila tidak pernah terlihat, 'failed' bila terlihat tapi
+  // dispatch tidak naik / sensus hilang.
+  const attemptPrompt = async () => {
+    const before = await state();
+    const visible = before?.prompts?.visibleDetails ?? [];
+    const dispatchesBefore = before?.prompts?.dispatches ?? 0;
+    let pressed = null;
+    if (visible.length > 0) {
+      const target = visible[0];
+      const ev = keyEventFor(target.keyboardKeyCode);
+      pressed = { id: target.id, keyCode: target.keyboardKeyCode,
+        code: ev.code, holdDuration: target.holdDuration };
+      await key('keyDown', ev.code, ev.key, ev.vk);
+      await sleep(Math.min(10_000,
+        Math.max(300, (target.holdDuration ?? 0) * 1000 + 600)));
+      await key('keyUp', ev.code, ev.key, ev.vk);
+      await sleep(1_000);
+    }
+    const after = await state();
+    return {
+      census: after?.prompts?.census ?? null,
+      visibleIds: after?.prompts?.visibleIds ?? [],
+      pressed,
+      dispatchesBefore,
+      dispatchesAfter: after?.prompts?.dispatches ?? 0,
+      triggers: after?.prompts?.triggers ?? null,
+      verdict: promptVerdict({
+        census: after?.prompts?.census,
+        visibleCount: visible.length,
+        dispatchesBefore,
+        dispatchesAfter: after?.prompts?.dispatches ?? 0,
+      }),
+    };
+  };
+  result.prompt = { ...(await attemptPrompt()), phase: 'spawn' };
   await key('keyDown', 'KeyW', 'w', 87);
   await sleep(4_000);
   await key('keyUp', 'KeyW', 'w', 87);
@@ -145,11 +194,15 @@ try {
     grounded: landed.grounded, scriptErrors: landed.scriptErrors,
     visiblePrompts: landed.prompts?.visibleIds,
   };
+  if (result.prompt.verdict === 'none-visible') {
+    result.prompt = { ...(await attemptPrompt()), phase: 'landed' };
+  }
   result.pass = ready.spawn?.fallback === false
     && ready.scriptErrors === 0
     && result.walk.dxz > 2
     && air && peak > baseY + 1
-    && landed.grounded && landed.scriptErrors === 0;
+    && landed.grounded && landed.scriptErrors === 0
+    && result.prompt.verdict !== 'failed';
   console.log(JSON.stringify(result, null, 2));
   if (!result.pass) process.exitCode = 1;
 } finally {
