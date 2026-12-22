@@ -46,7 +46,8 @@ Otomatis: `npx vitest run test/first-action.test.ts`.
 Browser asli: `npm run proof:first-action` (slice89) —
 klik mouse CDP pada tombol -> `READY 1`, klik counter
 (luar tombol) diam, klik kedua -> `READY 2`, reload
-halaman -> `READY 0`, tanpa error runtime.
+halaman -> `READY 0`, tanpa error fixture tertangkap
+(bukan klaim semua error runtime browser).
 
 ## Checklist replay manual (browser vs Studio)
 
@@ -62,10 +63,11 @@ atas, dan divergensi pertama yang terlihat.
 | Klik pointer asli di luar tombol -> diam | PASS (proof slice89) | UNVERIFIED |
 | Klik pointer asli 2 -> `READY 2` + warna | PASS (proof slice89) | UNVERIFIED |
 | Reload browser -> `READY 0` | PASS (proof slice89) | UNVERIFIED |
-| Error runtime | PASS tidak ada (proof slice89) | UNVERIFIED |
+| Error fixture tertangkap | PASS tidak ada (proof slice89) | UNVERIFIED |
 
-- Dua run cold-start: viewport desktop dan viewport sempit.
-  Viewport sempit bukan validasi perangkat sentuh.
+- Checklist manual: dua run cold-start viewport desktop dan
+  sempit. Proof slice89 hanya viewport desktop 1300x760;
+  viewport sempit UNVERIFIED dan bukan validasi sentuh.
 - Kolom Studio tetap `UNVERIFIED` sampai perbandingan
   benar-benar dilakukan di Studio; jangan diisi dari tebakan.
 - Terapkan checklist yang sama secara privat ke export game

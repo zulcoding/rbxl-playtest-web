@@ -26,6 +26,7 @@ if (!chromium) {
 }
 
 const outDir = await mkdtemp(join(tmpdir(), 'roplay-first-action-'));
+const profileDir = await mkdtemp(join(tmpdir(), 'roplay-profile-'));
 let child;
 let cdp;
 let server;
@@ -74,6 +75,7 @@ try {
     '--remote-debugging-address=127.0.0.1',
     '--remote-debugging-port=0', '--no-first-run',
     '--disable-dev-shm-usage', '--window-size=1300,760',
+    `--user-data-dir=${profileDir}`,
     pageUrl,
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
   const port = await new Promise((resolvePort, reject) => {
@@ -145,17 +147,27 @@ try {
     twice.text === 'READY 2' && twice.bg !== once.bg);
   check('reload browser -> READY 0',
     reloaded.text === 'READY 0');
-  check('tanpa error runtime',
+  check('tanpa error fixture tertangkap (bukan semua runtime)',
     [before, once, outside, twice, reloaded]
       .every((m) => m.errors.length === 0));
   if (failures.length > 0) {
     console.error(`GAGAL: ${failures.join('; ')}`);
-    process.exit(1);
+    process.exitCode = 1;
+  } else {
+    console.log('first-action browser proof OK');
   }
-  console.log('first-action browser proof OK');
 } finally {
   cdp?.close();
-  server?.close();
-  child?.kill();
+  if (server) await new Promise((r) => server.close(r));
+  if (child && child.exitCode === null) {
+    const exited = new Promise((r) => child.once('exit', r));
+    child.kill();
+    const done = await Promise.race([
+      exited.then(() => true),
+      new Promise((r) => setTimeout(() => r(false), 5_000)),
+    ]);
+    if (!done) { child.kill('SIGKILL'); await exited; }
+  }
   await rm(outDir, { recursive: true, force: true });
+  await rm(profileDir, { recursive: true, force: true });
 }
