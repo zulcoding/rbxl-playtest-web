@@ -5,6 +5,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Slice88: probe first-action offline
+  (`test/first-action.test.ts` + fixture generator
+  `tools/fixtures/make-first-action-fixture.mjs` +
+  checklist `proofs/first-action/README.md`): bundle
+  sintetis ScreenGui/TextButton/counter/LocalScript
+  membuktikan jalur klik DOM -> `Activated` Luau ->
+  teks+warna counter (`READY 0/1/2`, klik luar diam,
+  reload reset). Bukan bukti paritas Desa/Studio/GPU;
+  kolom Studio checklist tetap UNVERIFIED.
+
 ### Fixed
 
 - Slice87: nama resmi `GuiService.ReducedMotionEnabled`
