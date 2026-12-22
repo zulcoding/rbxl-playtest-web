@@ -2961,6 +2961,40 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('GuiService TopbarInset Rect nol read-only (slice82)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local inset = GS.TopbarInset
+      local topLeft, bottomRight = GS:GetGuiInset()
+      record("topbar-inset", inset.Min.X, inset.Min.Y,
+        inset.Max.X, inset.Max.Y, inset.Width, inset.Height,
+        topLeft.X, topLeft.Y, bottomRight.X, bottomRight.Y)
+      local fired = 0
+      GS:GetPropertyChangedSignal("TopbarInset"):Connect(
+        function() fired += 1 end)
+      local okWrite = pcall(function()
+        GS.TopbarInset = Rect.new(0, 0, 100, 36) end)
+      local okWriteZero = pcall(function()
+        GS.TopbarInset = Rect.new(0, 0, 0, 0) end)
+      local after = GS.TopbarInset
+      record("topbar-readonly", okWrite, okWriteZero, fired,
+        after.Max.X, after.Max.Y)
+    `, 'input');
+    await ctx.server.run(`
+      local GS = game:GetService("GuiService")
+      local inset = GS.TopbarInset
+      record("topbar-server", inset.Min.X, inset.Min.Y,
+        inset.Max.X, inset.Max.Y)
+    `, 'input');
+    expect(records).toEqual([
+      ['topbar-inset', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      ['topbar-readonly', false, false, 0, 0, 0],
+      ['topbar-server', 0, 0, 0, 0],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock

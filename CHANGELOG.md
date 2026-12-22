@@ -25,6 +25,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice82 GuiService.TopbarInset: Rect nol
+  read-only lokal (topbar Roblox tidak dirender
+  host, konsisten GetGuiInset nol); tulis
+  ditolak sebelum mutasi tanpa sinyal, nilai
+  authored dibuang saat hidrasi.
 - Slice81 GuiService:IsTenFootInterface():
   selalu false lokal (host web bukan konsol/TV).
   Pin cap RegisterGetCore (P3 Dot PR153):
