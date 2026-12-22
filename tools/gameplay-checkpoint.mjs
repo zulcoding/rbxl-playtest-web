@@ -208,7 +208,7 @@ try {
   let air = false;
   const jumpDeadline = Date.now() + 30_000;
   while (Date.now() < jumpDeadline) {
-    const s = await state().catch(() => null);
+    const s = noteVisible(await state().catch(() => null));
     if (s) {
       peak = Math.max(peak, s.position.y);
       if (!s.grounded) air = true;
