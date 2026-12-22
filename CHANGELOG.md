@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Slice87: nama resmi `GuiService.ReducedMotionEnabled`
+  (pakai d) diekspos; `ReduceMotionEnabled` slice84
+  dipertahankan sebagai alias legacy eksplisit
+  semantik identik (selalu false read-only lokal,
+  tulis ditolak, authored kedua nama dibuang).
+
 ### Added
 
 - Slice86: `GuiService.PreferredTransparency`

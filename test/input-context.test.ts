@@ -3157,6 +3157,51 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('GuiService ReducedMotionEnabled resmi + alias legacy (slice87)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records, [
+      ...root,
+      {
+        id: 'game/guiservice', className: 'GuiService',
+        name: 'GuiService', parentId: 'game',
+        properties: {
+          ReducedMotionEnabled: true,
+          ReduceMotionEnabled: true,
+        },
+      },
+    ]);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("reduced-authored-discarded",
+        GS.ReducedMotionEnabled, GS.ReduceMotionEnabled)
+      local fired, firedLegacy = 0, 0
+      GS:GetPropertyChangedSignal("ReducedMotionEnabled")
+        :Connect(function() fired += 1 end)
+      GS:GetPropertyChangedSignal("ReduceMotionEnabled")
+        :Connect(function() firedLegacy += 1 end)
+      local okWrite = pcall(function()
+        GS.ReducedMotionEnabled = true end)
+      local okWriteFalse = pcall(function()
+        GS.ReducedMotionEnabled = false end)
+      local okLegacy = pcall(function()
+        GS.ReduceMotionEnabled = true end)
+      record("reduced-readonly", okWrite, okWriteFalse,
+        okLegacy, fired, firedLegacy,
+        GS.ReducedMotionEnabled, GS.ReduceMotionEnabled)
+    `, 'input');
+    await ctx.server.run(`
+      local GS = game:GetService("GuiService")
+      record("reduced-server", GS.ReducedMotionEnabled,
+        GS.ReduceMotionEnabled)
+    `, 'input');
+    expect(records).toEqual([
+      ['reduced-authored-discarded', false, false],
+      ['reduced-readonly', false, false, false, 0, 0,
+        false, false],
+      ['reduced-server', false, false],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock
