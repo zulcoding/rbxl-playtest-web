@@ -28,6 +28,7 @@ if (!chromium) {
 const outDir = await mkdtemp(join(tmpdir(), 'roplay-first-action-'));
 const profileDir = await mkdtemp(join(tmpdir(), 'roplay-profile-'));
 let child;
+let childExited;
 let cdp;
 let server;
 try {
@@ -78,6 +79,11 @@ try {
     `--user-data-dir=${profileDir}`,
     pageUrl,
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  // Lacak exit sejak spawn: child signal-terminated punya
+  // exitCode null + signalCode terisi, dan event 'exit'
+  // tidak akan fired lagi untuk listener yang telat.
+  childExited = new Promise((r) => child.once(
+    'exit', (code, signal) => r({ code, signal })));
   const port = await new Promise((resolvePort, reject) => {
     let buf = '';
     const timer = setTimeout(
@@ -105,6 +111,16 @@ try {
     throw new Error('fixture tidak siap');
   };
   await waitProof();
+  // Hook uji cleanup (Dot PR162 R2): signal-terminate
+  // Chromium disposable ini di tengah proof, lalu gagal.
+  // finally wajib tetap membersihkan tmp/profile.
+  const killSignal = process.env.ROPLAY_PROOF_SIGNAL_CHILD;
+  if (killSignal) {
+    console.error(`proof dirs: ${outDir} ${profileDir}`);
+    child.kill(killSignal);
+    await childExited;
+    throw new Error(`child di-signal ${killSignal} (uji cleanup)`);
+  }
   const measure = async () => JSON.parse(await cdp.evaluate(
     'window.__proof.measure().then((m) => JSON.stringify(m))'));
   const click = async ({ x, y }) => {
@@ -159,14 +175,17 @@ try {
 } finally {
   cdp?.close();
   if (server) await new Promise((r) => server.close(r));
-  if (child && child.exitCode === null) {
-    const exited = new Promise((r) => child.once('exit', r));
-    child.kill();
-    const done = await Promise.race([
-      exited.then(() => true),
-      new Promise((r) => setTimeout(() => r(false), 5_000)),
+  if (child && child.exitCode === null
+    && child.signalCode === null) {
+    const waitBounded = (ms) => Promise.race([
+      childExited.then(() => true),
+      new Promise((r) => setTimeout(() => r(false), ms)),
     ]);
-    if (!done) { child.kill('SIGKILL'); await exited; }
+    child.kill();
+    if (!await waitBounded(5_000)) {
+      child.kill('SIGKILL');
+      await waitBounded(5_000);
+    }
   }
   await rm(outDir, { recursive: true, force: true });
   await rm(profileDir, { recursive: true, force: true });

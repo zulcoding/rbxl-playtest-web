@@ -12,7 +12,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Chromium asli, klik mouse CDP (hit-test browser
   sungguhan) -> `READY 1`, klik di luar tombol diam,
   klik kedua -> `READY 2`, reload halaman -> `READY 0`,
-  tanpa error runtime. Menutup UNVERIFIED browser
+  tanpa error fixture tertangkap (bukan semua
+  runtime). Menutup UNVERIFIED browser
   hit-test/dispatch/reload slice88 untuk fixture
   sintetis; bukan bukti paritas Studio/GPU/sentuh/
   game asli, kolom Studio tetap UNVERIFIED.
