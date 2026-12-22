@@ -1070,7 +1070,7 @@ export class DataModelContext {
           });
           const chunks: string[] = [];
           for (let start = 0; start < json.length;) {
-            let end = Math.min(start + 100_000, json.length);
+            let end = Math.min(start + 50_000, json.length);
             // Jangan belah pasangan surrogate di batas potongan.
             const code = json.charCodeAt(end - 1);
             if (end < json.length && code >= 0xd800 && code <= 0xdbff) {
@@ -1196,18 +1196,40 @@ export class DataModelContext {
     return this.scheduler.step(dt);
   }
 
+  /** Transport string besar byte-bounded (slice90): string
+   * dispatch >~256KB merusak stack interop WASM luau-web
+   * permanen. Segmen 50k code unit <=200KB UTF-8 terburuk
+   * (CJK 3B/unit, pasangan surrogate 4B/2 unit), dirakit di
+   * VM penerima sebelum decode; batch logis tetap utuh. */
+  async #stageJson(json: string): Promise<void> {
+    for (let start = 0; start < json.length;) {
+      let end = Math.min(start + 50_000, json.length);
+      const code = json.charCodeAt(end - 1);
+      if (end < json.length && code >= 0xd800 && code <= 0xdbff) {
+        end -= 1;
+      }
+      await this.#dispatch('stageChunk', json.slice(start, end));
+      start = end;
+    }
+    if (json.length === 0) await this.#dispatch('stageChunk', '');
+  }
+
+  async #collectStaged(): Promise<string> {
+    const parts: string[] = [];
+    for (;;) {
+      const [segment, remaining] = await this.#dispatch('stagedChunk');
+      parts.push(String(segment));
+      if (!remaining) break;
+    }
+    return parts.join('');
+  }
+
   /** Drain dirty queue mutasi Luau (coalesce per instance). */
   async drainDirty(): Promise<DirtyEntry[]> {
     this.dirtyPending = false;
-    // Chunk 200 entry per dispatch: JSON return >256KB
-    // merusak stack interop WASM luau-web.
-    const entries: DirtyEntry[] = [];
-    for (;;) {
-      const [json] = await this.#dispatch('drainDirty', 200);
-      const chunk = JSON.parse(String(json)) as DirtyEntry[];
-      entries.push(...chunk);
-      if (chunk.length < 200) break;
-    }
+    await this.#dispatch('drainDirty');
+    const entries = JSON.parse(
+      await this.#collectStaged()) as DirtyEntry[];
     // JSON Luau menghilangkan field nil: instance unparented
     // datang tanpa parentId. Kontrak DirtyEntry adalah
     // string | null, jadi normalisasi di batas ini (konsumen
@@ -1232,42 +1254,19 @@ export class DataModelContext {
 
   /** Drain entry replikasi server->client (V9, konteks server). */
   async drainReplication(): Promise<string> {
-    // Chunk 200 record per dispatch: JSON return >256KB
-    // merusak stack interop WASM luau-web.
-    const entries: unknown[] = [];
-    for (;;) {
-      const [json, remaining] = await this.#dispatch(
-        'drainReplication', 200);
-      entries.push(...(JSON.parse(String(json)) as unknown[]));
-      if (!remaining) break;
-    }
-    return JSON.stringify(entries);
+    await this.#dispatch('drainReplication');
+    return this.#collectStaged();
   }
 
   /** Terapkan entry replikasi dari server (V9, konteks client).
-   * Dipecah per 200 entry: string argumen dispatch >256KB
-   * merusak stack interop WASM luau-web (VM tidak bisa
-   * dipakai lagi); replikasi awal bundle asli >1MB. */
+   * Transport staged byte-bounded; apply lima fase tetap atas
+   * batch logis utuh (reparent-sebelum-remove tidak terpecah). */
   async applyReplication(json: string): Promise<number> {
     if (json === '[]') return 0;
-    let entries: unknown[];
-    try {
-      entries = JSON.parse(json) as unknown[];
-    } catch {
-      const [applied] = await this.#dispatch('applyReplication', json);
-      return applied as number;
-    }
-    if (!Array.isArray(entries)) {
-      const [applied] = await this.#dispatch('applyReplication', json);
-      return applied as number;
-    }
-    let total = 0;
-    for (let i = 0; i < entries.length; i += 200) {
-      const chunk = JSON.stringify(entries.slice(i, i + 200));
-      const [applied] = await this.#dispatch('applyReplication', chunk);
-      total += applied as number;
-    }
-    return total;
+    await this.#stageJson(json);
+    const [applied] = await this.#dispatch(
+      'applyReplication', '__staged__');
+    return applied as number;
   }
 
   /** Antar pesan Remote dari konteks lain ke konteks ini. */
@@ -1571,37 +1570,11 @@ export class DataModelContext {
 
   /** State fisika host -> Luau (ADR-0053): CFrame/velocity/massa
    * body dinamis + Current* constraint, tanpa dirty echo.
-   * Payload dipecah per 200 body/constraint: string argumen
-   * dispatch >256KB merusak stack interop WASM luau-web
-   * ("memory access out of bounds", VM tidak bisa dipakai
-   * lagi) dan bundle asli mengirim ribuan body per frame. */
+   * Transport staged byte-bounded (payload ribuan body). */
   async setPhysicsState(payloadJson: string): Promise<boolean> {
-    let payload: { bodies?: unknown[]; constraints?: unknown[] };
-    try {
-      payload = JSON.parse(payloadJson) as typeof payload;
-    } catch {
-      const [ok] = await this.#dispatch('setPhysicsState', payloadJson);
-      return ok as boolean;
-    }
-    const bodies = Array.isArray(payload.bodies) ? payload.bodies : [];
-    const constraints = Array.isArray(payload.constraints)
-      ? payload.constraints : [];
-    let allOk = true;
-    const batch = 200;
-    const rounds = Math.max(
-      Math.ceil(bodies.length / batch),
-      Math.ceil(constraints.length / batch),
-      1,
-    );
-    for (let i = 0; i < rounds; i++) {
-      const chunk = JSON.stringify({
-        bodies: bodies.slice(i * batch, (i + 1) * batch),
-        constraints: constraints.slice(i * batch, (i + 1) * batch),
-      });
-      const [ok] = await this.#dispatch('setPhysicsState', chunk);
-      allOk = allOk && ok === true;
-    }
-    return allOk;
+    await this.#stageJson(payloadJson);
+    const [ok] = await this.#dispatch('setPhysicsState', '__staged__');
+    return ok as boolean;
   }
 
   async getPropertyText(instanceId: string, property: string): Promise<string> {

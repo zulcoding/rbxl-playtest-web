@@ -17482,32 +17482,17 @@ end
 -- untuk instance yang pernah tereplikasi (termasuk bundle sejak
 -- hidrasi) lalu destroy / keluar root tereplikasi. Ancestry
 -- descendant yang tetap di dalam root tidak menghasilkan entry.
-function replicationState.drain(limit)
+function replicationState.drain()
 	if CONTEXT_NAME ~= "server" then
-		return "[]", 0
+		return "[]"
 	end
-	local allRecords = replicationState.order
-	table.sort(allRecords, function(a, b)
+	local records = replicationState.order
+	local deltas = replicationState.deltas
+	replicationState.set, replicationState.order = {}, {}
+	replicationState.deltas = {}
+	table.sort(records, function(a, b)
 		return replicationDepth(a) < replicationDepth(b)
 	end)
-	-- Chunk 200 record: JSON return >256KB merusak stack
-	-- interop WASM; sisa antrean diambil drain berikutnya.
-	local records = {}
-	local remaining = {}
-	for i, record in allRecords do
-		if limit == nil or i <= limit then
-			table.insert(records, record)
-		else
-			table.insert(remaining, record)
-		end
-	end
-	local deltas = replicationState.deltas
-	replicationState.set, replicationState.order = {}, remaining
-	replicationState.deltas = {}
-	for _, record in remaining do
-		replicationState.set[record] = true
-		replicationState.deltas[record] = deltas[record]
-	end
 	local entries = {}
 	for _, record in records do
 		local delta = deltas[record]
@@ -17630,7 +17615,7 @@ function replicationState.drain(limit)
 			table.insert(entries, { id = record.id, remove = true })
 		end
 	end
-	return jsonEncodePlain(jsonArray(entries)), #remaining
+	return jsonEncodePlain(jsonArray(entries))
 end
 
 -- Terapkan entry replikasi di client berfase (fix loop1 Dot
@@ -18139,7 +18124,7 @@ local function isInWorkspace(record)
 	return false
 end
 
-local function drainDirtyJson(limit)
+local function drainDirtyJson()
 	-- Spesifikasi efek datar untuk dirty host (ADR-0049).
 	-- Di dalam drain: main chunk bootstrap di batas 200 local
 	-- Luau, local top-level baru membuat chunk gagal compile.
@@ -18441,12 +18426,7 @@ local function drainDirtyJson(limit)
 		return out
 	end
 	local entries = {}
-	local processed = {}
 	for _, record in dirtyOrder do
-		-- Chunk 200 entry: JSON return >256KB merusak stack
-		-- interop WASM; sisa dirty diambil drain berikutnya.
-		if limit ~= nil and #entries >= limit then break end
-		table.insert(processed, record)
 		local props = {}
 		if not record.destroyed then
 			if isAClass(record.className, "BasePart") then
@@ -18750,16 +18730,7 @@ local function drainDirtyJson(limit)
 			props = props,
 		})
 	end
-	if limit ~= nil and #processed < #dirtyOrder then
-		local remaining = {}
-		for i = #processed + 1, #dirtyOrder do
-			table.insert(remaining, dirtyOrder[i])
-		end
-		for _, record in processed do dirtySet[record] = nil end
-		dirtyOrder = remaining
-	else
-		dirtySet, dirtyOrder = {}, {}
-	end
+	dirtySet, dirtyOrder = {}, {}
 	return jsonEncodePlain(jsonArray(entries))
 end
 
@@ -19822,12 +19793,46 @@ return function(action, ...)
 			return false
 		end
 		return animationApi.hostEvent(record, payload)
+	elseif action == "stageChunk" then
+		-- Transport string besar byte-bounded (slice90 R2):
+		-- host mengirim segmen <=50k code unit (<=200KB UTF-8),
+		-- dirakit di VM penerima sebelum decode. Batch logis
+		-- tetap utuh (fase apply replikasi tidak terpecah).
+		local segment = ...
+		if replicationState.stagedInParts == nil then
+			replicationState.stagedInParts = {}
+		end
+		table.insert(replicationState.stagedInParts, segment)
+		return #replicationState.stagedInParts
+	elseif action == "stagedChunk" then
+		local out = replicationState.stagedOut or ""
+		local pos = replicationState.stagedOutPos or 1
+		local stop = math.min(pos + 99999, #out)
+		-- Jangan belah UTF-8: mundur dari byte continuation.
+		while stop < #out do
+			local nextByte = string.byte(out, stop + 1)
+			if nextByte < 128 or nextByte > 191 then break end
+			stop -= 1
+		end
+		local segment = string.sub(out, pos, stop)
+		replicationState.stagedOutPos = stop + 1
+		local remaining = #out - stop
+		if remaining <= 0 then
+			replicationState.stagedOut = nil
+			replicationState.stagedOutPos = nil
+		end
+		return segment, remaining
 	elseif action == "setPhysicsState" then
 		-- Readback solver host (ADR-0053) tanpa dirty echo:
 		-- CFrame/velocity/Mass/Current* mengikuti solver;
 		-- fallen menghancurkan record (dirty destroyed menyusul
 		-- ke scene/collider lewat drain berikutnya).
 		local payloadJson = ...
+		if payloadJson == "__staged__" then
+			payloadJson = table.concat(
+				replicationState.stagedInParts or {})
+			replicationState.stagedInParts = {}
+		end
 		local payload = stripJsonMarkers(jsonDecode(payloadJson))
 		if type(payload) ~= "table" then return false end
 		suppressDirty += 1
@@ -19903,7 +19908,9 @@ return function(action, ...)
 		suppressDirty -= 1
 		return okAll
 	elseif action == "drainDirty" then
-		return drainDirtyJson(...)
+		replicationState.stagedOut = drainDirtyJson()
+		replicationState.stagedOutPos = 1
+		return #replicationState.stagedOut
 	elseif action == "setGuiViewport" then
 		-- V9: host resize -> AbsoluteSize/Position + ViewportSize
 		-- sinyal fire supaya layout responsif script jalan lagi.
@@ -19945,9 +19952,15 @@ return function(action, ...)
 		end
 		return true
 	elseif action == "drainReplication" then
-		return replicationState.drain(...)
+		replicationState.stagedOut = replicationState.drain()
+		replicationState.stagedOutPos = 1
+		return #replicationState.stagedOut
 	elseif action == "applyReplication" then
 		local json = ...
+		if json == "__staged__" then
+			json = table.concat(replicationState.stagedInParts or {})
+			replicationState.stagedInParts = {}
+		end
 		return replicationState.apply(json)
 	elseif action == "remoteDeliver" then
 		-- Event dari konteks lain (host bridge). Server menerima
