@@ -458,5 +458,10 @@ describe('checkpoint promptVerdict/keyEventFor', () => {
     expect(keyEventFor('LeftControl')).toEqual({ code: 'ControlLeft', key: 'Control', vk: 17 });
     expect(keyEventFor('RightAlt')).toEqual({ code: 'AltRight', key: 'Alt', vk: 18 });
     expect(keyEventFor('Return')).toEqual({ code: 'Enter', key: 'Enter', vk: 13 });
+    // Slice104 audit mutasi: batas F-key — F12 sah,
+    // F13/F0 bukan KeyCode fungsi, jatuh fallback E.
+    expect(keyEventFor('F12')).toEqual({ code: 'F12', key: 'F12', vk: 123 });
+    expect(keyEventFor('F13')).toEqual({ code: 'KeyE', key: 'e', vk: 69 });
+    expect(keyEventFor('F0')).toEqual({ code: 'KeyE', key: 'e', vk: 69 });
   });
 });

@@ -7,6 +7,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Slice104: batch konsolidasi audit mutasi checkpoint
+  judge (18 mutan, 2 file tes) — dua survivor nyata
+  ditutup: `afterVisibleCount > visibleCount`
+  (snapshot sebelum/sesudah tertukar; fixture dua arah
+  triggered/failed) dan batas F-key `keyEventFor`
+  (F12 sah, F13/F0 fallback E). Floor `holdMsFor`
+  terbukti ekuivalen (margin 600 > floor 300), bukan
+  gap. Test-only, bukan bukti Studio/GPU/publish
+  (HOLD).
 - Slice103: tes regresi batas `afterVisibleCount`
   `promptVerdict` — fixture total=3/enabled=1,
   after=1 `triggered`, after=2/3 `failed`, mengunci
