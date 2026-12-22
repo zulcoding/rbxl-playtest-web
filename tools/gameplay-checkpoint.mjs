@@ -26,7 +26,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
 import {
   attemptPrompt as attemptPromptStep, checkpointPass,
-  createPromptTracker, runWalkStep, waitForState,
+  createPromptTracker, runWalkJumpStep, waitForState,
 } from './checkpoint-runner.mjs';
 
 const bundlePath = process.argv[2];
@@ -136,32 +136,13 @@ try {
     && result.prompt.visibleIds.length > 0) {
     result.prompt = { ...(await attemptPrompt()), phase: 'spawn-retry' };
   }
-  const walked = await runWalkStep({
+  const { walk, jump, landed } = await runWalkJumpStep({
     state, key, sleep, tracker, waitFor,
     fallbackPosition: ready.position,
   });
-  result.walk = walked;
-  const baseY = walked.position.y;
-  await key('keyDown', 'Space', ' ', 32);
-  let peak = baseY;
-  let air = false;
-  const jumpDeadline = Date.now() + 30_000;
-  while (Date.now() < jumpDeadline) {
-    const s = noteVisible(await state().catch(() => null));
-    if (s) {
-      peak = Math.max(peak, s.position.y);
-      if (!s.grounded) air = true;
-      if (air && s.grounded) break;
-    }
-    await sleep(200);
-  }
-  await key('keyUp', 'Space', ' ', 32);
-  const landed = noteVisible(await waitFor('landed', (s) => s.grounded, 60_000));
-  result.jump = {
-    baseY, peak, air, landedY: landed.position.y,
-    grounded: landed.grounded, scriptErrors: landed.scriptErrors,
-    visiblePrompts: landed.prompts?.visibleIds,
-  };
+  result.walk = walk;
+  result.jump = jump;
+  const { air, peak, baseY } = jump;
   if (result.prompt.verdict === 'none-visible') {
     result.prompt = { ...(await attemptPrompt()), phase: 'landed' };
     if (result.prompt.verdict === 'failed' && !result.prompt.pressed

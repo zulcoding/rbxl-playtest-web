@@ -127,3 +127,42 @@ export function checkpointPass({
     && prompt.verdict !== 'failed'
     && prompt.scriptErrorsAfter === 0;
 }
+
+/** Transisi walk -> jump (Astra R1 P1 slice93): baseY
+ *  jump wajib dari posisi akhir walk (walk.to.y), bukan
+ *  snapshot lama. Satu fungsi production supaya kontrak
+ *  return-shape terkunci tes injeksi. */
+export async function runWalkJumpStep({
+  state, key, sleep, tracker, waitFor, fallbackPosition,
+  walkMs = 4_000, now = Date.now, jumpTimeoutMs = 30_000,
+}) {
+  const walk = await runWalkStep({
+    state, key, sleep, tracker, waitFor, fallbackPosition, walkMs,
+  });
+  const baseY = walk.to.y;
+  await key('keyDown', 'Space', ' ', 32);
+  let peak = baseY;
+  let air = false;
+  const jumpDeadline = now() + jumpTimeoutMs;
+  while (now() < jumpDeadline) {
+    const s = tracker.note(await state().catch(() => null));
+    if (s) {
+      peak = Math.max(peak, s.position.y);
+      if (!s.grounded) air = true;
+      if (air && s.grounded) break;
+    }
+    await sleep(200);
+  }
+  await key('keyUp', 'Space', ' ', 32);
+  const landed = tracker.note(
+    await waitFor('landed', (s) => s.grounded, 60_000));
+  return {
+    walk,
+    jump: {
+      baseY, peak, air, landedY: landed.position.y,
+      grounded: landed.grounded, scriptErrors: landed.scriptErrors,
+      visiblePrompts: landed.prompts?.visibleIds,
+    },
+    landed,
+  };
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error runner .mjs tanpa deklarasi tipe
-import { attemptPrompt, checkpointPass, createPromptTracker, runWalkStep, waitForState } from '../tools/checkpoint-runner.mjs';
+import { attemptPrompt, checkpointPass, createPromptTracker, runWalkJumpStep, runWalkStep, waitForState } from '../tools/checkpoint-runner.mjs';
 
 /**
  * Regresi orchestration runner checkpoint (P3 slice92):
@@ -132,6 +132,41 @@ describe('checkpoint runner orchestration (slice93)', () => {
     expect(walk.stepCount).toBe(42);
   });
 
+  it('transisi walk->jump: baseY dari posisi akhir walk (Astra R1 P1)', async () => {
+    keys.length = 0;
+    const tracker = createPromptTracker();
+    const events: string[] = [];
+    const state = queueState([
+      snap({ position: { x: 100, y: 5, z: 0 } }),
+      snap({ position: { x: 103, y: 10, z: 0 }, grounded: false }),
+      snap({ position: { x: 103, y: 8, z: 0 } }),
+    ]);
+    const { walk, jump, landed } = await runWalkJumpStep({
+      state: async () => { const v = await state(); events.push('state'); return v; },
+      key: async (type: string, code: string) => {
+        events.push(`${type}:${code}`); await recordKey(type, code);
+      },
+      sleep: noSleep, tracker,
+      waitFor: async (label: string) => label === 'walk stop'
+        ? snap({ position: { x: 103, y: 8, z: 0 }, stepCount: 42 })
+        : snap({ position: { x: 103, y: 8, z: 0 } }),
+      fallbackPosition: { x: 0, y: 5, z: 0 },
+    });
+    expect(walk.to).toEqual({ x: 103, y: 8, z: 0 });
+    // Bukan y baseline 5, bukan crash .position.y.
+    expect(jump.baseY).toBe(8);
+    expect(jump.peak).toBe(10);
+    expect(jump.air).toBe(true);
+    expect(jump.landedY).toBe(8);
+    expect(landed.grounded).toBe(true);
+    expect(keys).toEqual([
+      'keyDown:KeyW', 'keyUp:KeyW', 'keyDown:Space', 'keyUp:Space',
+    ]);
+    // Baseline state diambil sebelum keyDown WASD.
+    expect(events[0]).toBe('state');
+    expect(events.indexOf('keyDown:KeyW')).toBeGreaterThan(0);
+  });
+
   it('waitFor timeout membawa snapshot terakhir', async () => {
     const tracker = createPromptTracker();
     let t = 0;
@@ -140,6 +175,6 @@ describe('checkpoint runner orchestration (slice93)', () => {
       tracker, sleep: noSleep, now: () => (t += 600),
       label: 'landed', predicate: (s: Snap) => s.grounded,
       timeoutMs: 1_000,
-    })).rejects.toThrow(/timeout landed/);
+    })).rejects.toThrow(/timeout landed:.*"grounded":false/);
   });
 });
