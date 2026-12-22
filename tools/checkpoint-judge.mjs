@@ -16,10 +16,17 @@ export function promptVerdict({
   // Sensus wajib konsisten (slice96): NaN/negatif/
   // enabled>total adalah telemetry rusak, bukan bukti
   // none-visible. typeof NaN === 'number' saja tidak cukup.
-  if (!census || !Number.isFinite(census.total)
-    || !Number.isFinite(census.enabled)
-    || census.total < 0 || census.enabled < 0
-    || census.enabled > census.total) return 'failed';
+  // Slice98: semua kanal hitungan wajib integer >= 0 —
+  // dispatches string terkoersi ('1' > 0) tidak boleh
+  // jadi triggered, visibleCount NaN tidak boleh jatuh
+  // ke none-visible, sensus pecahan bukan hitungan.
+  const count = (v) => Number.isInteger(v) && v >= 0;
+  if (!census || !count(census.total) || !count(census.enabled)
+    || census.enabled > census.total
+    || !count(visibleCount) || !count(afterVisibleCount)
+    || !count(dispatchesBefore) || !count(dispatchesAfter)) {
+    return 'failed';
+  }
   if (visibleCount > 0) {
     // Identitas terikat: counter naik saja tidak cukup,
     // dispatch terakhir harus prompt target yang ditekan.

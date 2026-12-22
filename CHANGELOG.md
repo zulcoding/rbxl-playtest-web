@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Slice98: `promptVerdict` kini memvalidasi semua
+  kanal hitungan (sensus, visibleCount,
+  afterVisibleCount, dispatchesBefore/After) sebagai
+  integer >= 0 — dispatches string terkoersi tidak
+  lagi jadi `triggered`, visibleCount NaN tidak lagi
+  jatuh ke `none-visible`, sensus pecahan `failed`.
+  Bukan bukti Studio/GPU/publish (HOLD).
 - Slice97: tes regresi Infinity/-Infinity pada dxz
   walk dan peak/baseY jump checkpoint (P3 Astra
   slice96) — telemetry tak hingga fail-closed,

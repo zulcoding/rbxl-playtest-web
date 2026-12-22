@@ -397,4 +397,44 @@ describe('checkpoint runner orchestration (slice93)', () => {
       ...base, census: { total: Infinity, enabled: 0 },
     })).toBe('failed');
   });
+
+  it('slice98: kanal hitungan rusak bukan triggered/none-visible', () => {
+    const censusOk = { total: 1, enabled: 1 };
+    const triggered = {
+      census: censusOk, visibleCount: 1, afterVisibleCount: 0,
+      targetId: 'p1', lastDispatchedPromptId: 'p1',
+      dispatchesBefore: 0, dispatchesAfter: 1,
+    };
+    // Positive control: hitungan integer valid tetap lolos.
+    expect(promptVerdict(triggered)).toBe('triggered');
+    expect(promptVerdict({
+      ...triggered, visibleCount: 0, targetId: null,
+      lastDispatchedPromptId: null, dispatchesAfter: 0,
+    })).toBe('none-visible');
+    // String terkoersi / NaN / negatif / pecahan = failed.
+    expect(promptVerdict({
+      ...triggered, dispatchesAfter: '1',
+    })).toBe('failed');
+    expect(promptVerdict({
+      ...triggered, dispatchesBefore: '0',
+    })).toBe('failed');
+    expect(promptVerdict({
+      ...triggered, visibleCount: NaN, afterVisibleCount: NaN,
+    })).toBe('failed');
+    expect(promptVerdict({
+      ...triggered, visibleCount: '1',
+    })).toBe('failed');
+    expect(promptVerdict({
+      ...triggered, afterVisibleCount: -1,
+    })).toBe('failed');
+    expect(promptVerdict({
+      ...triggered, dispatchesAfter: 1.5,
+    })).toBe('failed');
+    expect(promptVerdict({
+      ...triggered, census: { total: 0.5, enabled: 0.5 },
+    })).toBe('failed');
+    expect(promptVerdict({
+      ...triggered, visibleCount: undefined,
+    })).toBe('failed');
+  });
 });
