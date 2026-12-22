@@ -3121,6 +3121,42 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('GuiService PreferredTransparency 1 read-only (slice86)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records, [
+      ...root,
+      {
+        id: 'game/guiservice', className: 'GuiService',
+        name: 'GuiService', parentId: 'game',
+        properties: { PreferredTransparency: 0 },
+      },
+    ]);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("transparency-authored-discarded",
+        GS.PreferredTransparency)
+      local fired = 0
+      GS:GetPropertyChangedSignal("PreferredTransparency")
+        :Connect(function() fired += 1 end)
+      local okWrite = pcall(function()
+        GS.PreferredTransparency = 0 end)
+      local okWriteOne = pcall(function()
+        GS.PreferredTransparency = 1 end)
+      record("transparency-readonly", okWrite, okWriteOne,
+        fired, GS.PreferredTransparency)
+    `, 'input');
+    await ctx.server.run(`
+      local GS = game:GetService("GuiService")
+      record("transparency-server",
+        GS.PreferredTransparency)
+    `, 'input');
+    expect(records).toEqual([
+      ['transparency-authored-discarded', 1],
+      ['transparency-readonly', false, false, 0, 1],
+      ['transparency-server', 1],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock

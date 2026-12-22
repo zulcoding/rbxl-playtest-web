@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Slice86: `GuiService.PreferredTransparency`
+  selalu 1 read-only lokal (preferensi
+  transparansi latar pengguna tidak tersedia
+  di host web; tulis ditolak, authored
+  dibuang saat hidrasi).
+
 ### Fixed
 
 - Regresi CAS TouchRotate (P3 Dot PR138): fixture
