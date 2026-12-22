@@ -436,6 +436,9 @@ describe('checkpoint promptVerdict/keyEventFor', () => {
     expect(promptVerdict({ census, visibleCount: 1, afterVisibleCount: 1, targetId: 'a', lastDispatchedPromptId: null, dispatchesBefore: 0, dispatchesAfter: 1 })).toBe('failed');
     // Kosong sebelum, terlihat sesudah: bukan none-visible.
     expect(promptVerdict({ census, visibleCount: 0, afterVisibleCount: 1, dispatchesBefore: 0, dispatchesAfter: 0 })).toBe('failed');
+    // Pernah terlihat lalu hilang: retry kosong bukan none-visible.
+    expect(promptVerdict({ census, visibleCount: 0, afterVisibleCount: 0, sawVisible: true, dispatchesBefore: 0, dispatchesAfter: 0 })).toBe('failed');
+    expect(promptVerdict({ census, visibleCount: 0, afterVisibleCount: 0, sawVisible: false, dispatchesBefore: 0, dispatchesAfter: 0 })).toBe('none-visible');
   });
   it('holdMsFor menghormati HoldDuration panjang', () => {
     expect(holdMsFor(0)).toBe(600);

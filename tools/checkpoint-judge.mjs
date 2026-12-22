@@ -11,6 +11,7 @@
 export function promptVerdict({
   census, visibleCount, afterVisibleCount, targetId,
   lastDispatchedPromptId, dispatchesBefore, dispatchesAfter,
+  sawVisible = false,
 }) {
   if (!census || typeof census.total !== 'number'
     || typeof census.enabled !== 'number') return 'failed';
@@ -22,9 +23,10 @@ export function promptVerdict({
       && lastDispatchedPromptId === targetId
       ? 'triggered' : 'failed';
   }
-  // Snapshot konsisten: bukti sesudah tidak boleh
-  // menunjukkan prompt terlihat saat verdict none-visible.
-  if (afterVisibleCount > 0) return 'failed';
+  // Snapshot konsisten + riwayat: prompt yang pernah
+  // terlihat di snapshot mana pun (ready/landed/retry)
+  // tidak boleh berakhir none-visible (Astra R2 P2).
+  if (afterVisibleCount > 0 || sawVisible) return 'failed';
   return 'none-visible';
 }
 

@@ -130,9 +130,11 @@ try {
   // 'triggered' bila dispatch naik, 'none-visible' + sensus
   // bila tidak pernah terlihat, 'failed' bila terlihat tapi
   // dispatch tidak naik / sensus hilang.
+  let sawVisiblePrompt = (ready.prompts?.visibleIds?.length ?? 0) > 0;
   const attemptPrompt = async () => {
     const before = await state();
     const visible = before?.prompts?.visibleDetails ?? [];
+    if (visible.length > 0) sawVisiblePrompt = true;
     const dispatchesBefore = before?.prompts?.dispatches ?? 0;
     let pressed = null;
     if (visible.length > 0) {
@@ -146,6 +148,9 @@ try {
       await sleep(1_000);
     }
     const after = await state();
+    if ((after?.prompts?.visibleIds?.length ?? 0) > 0) {
+      sawVisiblePrompt = true;
+    }
     return {
       census: after?.prompts?.census ?? null,
       visibleIds: after?.prompts?.visibleIds ?? [],
@@ -165,7 +170,14 @@ try {
           after?.prompts?.lastDispatchedPromptId ?? null,
         dispatchesBefore,
         dispatchesAfter: after?.prompts?.dispatches ?? 0,
+        // Riwayat sebelum percobaan ini: observasi positif
+        // percobaan ini sendiri ditangani visibleCount/
+        // afterVisibleCount; sawVisible menangkap yang lama.
+        sawVisible: sawVisiblePrompt
+          && visible.length === 0
+          && (after?.prompts?.visibleIds?.length ?? 0) === 0,
       }),
+      sawVisiblePrompt,
     };
   };
   result.prompt = { ...(await attemptPrompt()), phase: 'spawn' };
@@ -205,6 +217,9 @@ try {
     grounded: landed.grounded, scriptErrors: landed.scriptErrors,
     visiblePrompts: landed.prompts?.visibleIds,
   };
+  if ((landed.prompts?.visibleIds?.length ?? 0) > 0) {
+    sawVisiblePrompt = true;
+  }
   if (result.prompt.verdict === 'none-visible') {
     result.prompt = { ...(await attemptPrompt()), phase: 'landed' };
     if (result.prompt.verdict === 'failed' && !result.prompt.pressed
