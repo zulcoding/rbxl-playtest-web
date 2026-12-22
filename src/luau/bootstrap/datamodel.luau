@@ -2463,10 +2463,16 @@ local PROPERTY_SCHEMA = {
 		-- jadi selalu false read-only lokal (tulis
 		-- ditolak, authored dibuang saat hidrasi).
 		MenuIsOpen = P("boolean", false),
-		-- slice84: preferensi reduce-motion pengguna
-		-- tidak tersedia di host web ini, jadi
-		-- selalu false read-only lokal (tulis
-		-- ditolak, authored dibuang saat hidrasi).
+		-- slice84/87: nama resmi Roblox
+		-- ReducedMotionEnabled (pakai d); slice84
+		-- sempat mengekspos ReduceMotionEnabled.
+		-- Keputusan slice87: nama resmi utama,
+		-- nama lama dipertahankan sebagai alias
+		-- legacy eksplisit semantik identik.
+		-- Preferensi pengguna tidak tersedia di
+		-- host web: selalu false read-only lokal
+		-- (tulis ditolak, authored dibuang).
+		ReducedMotionEnabled = P("boolean", false),
 		ReduceMotionEnabled = P("boolean", false),
 		-- slice85: preferensi ukuran teks pengguna
 		-- tidak tersedia di host web ini, jadi
@@ -3864,8 +3870,9 @@ local function setPropertyValue(record, key, value)
 				.. "number finite 0..1", 3)
 		end
 	end
-	-- slice82/83/84/85/86 TopbarInset/MenuIsOpen/
-	-- ReduceMotionEnabled/PreferredTextSize/
+	-- slice82/83/84/85/86/87 TopbarInset/MenuIsOpen/
+	-- ReducedMotionEnabled(+alias legacy)/
+	-- PreferredTextSize/
 	-- PreferredTransparency
 	-- read-only:
 	-- tolak sebelum mutasi, nilai host utuh tanpa
@@ -3873,6 +3880,7 @@ local function setPropertyValue(record, key, value)
 	if record.className == "GuiService"
 			and (key == "TopbarInset"
 				or key == "MenuIsOpen"
+				or key == "ReducedMotionEnabled"
 				or key == "ReduceMotionEnabled"
 				or key == "PreferredTextSize"
 				or key == "PreferredTransparency") then
@@ -14621,13 +14629,15 @@ for _, instance in BUNDLE.instances do
 			record.properties.TopbarTransparency = nil
 		end
 	end
-	-- slice82/83/84/85/86: TopbarInset/MenuIsOpen/
-	-- ReduceMotionEnabled/PreferredTextSize/
+	-- slice82/83/84/85/86/87: TopbarInset/MenuIsOpen/
+	-- ReducedMotionEnabled(+alias legacy)/
+	-- PreferredTextSize/
 	-- PreferredTransparency authored dibuang;
 	-- nilai host Rect nol, false, Medium, 1.
 	if record.className == "GuiService" then
 		record.properties.TopbarInset = nil
 		record.properties.MenuIsOpen = nil
+		record.properties.ReducedMotionEnabled = nil
 		record.properties.ReduceMotionEnabled = nil
 		record.properties.PreferredTextSize = nil
 		record.properties.PreferredTransparency = nil
