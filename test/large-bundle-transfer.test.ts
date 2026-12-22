@@ -174,4 +174,48 @@ describe('slice90 transfer besar chunked', () => {
       ctx.destroy();
     }
   }, 120_000);
+
+  it('operasi staged konkuren tidak saling merusak buffer', async () => {
+    const output: string[] = [];
+    const ctx = await PlaytestContexts.create(largeBundle(10), {
+      onOutput: (entry) => output.push(entry.message),
+    });
+    try {
+      await ctx.server.run(
+        'local v = Instance.new("StringValue", '
+        + 'game:GetService("ReplicatedStorage")) '
+        + 'v.Name = "BigText" '
+        + 'v.Value = string.rep("\\u{6f22}\\u{1f389}", 50000)',
+        'slice90-concurrent-server',
+      );
+      const [replication] = await Promise.all([
+        ctx.server.drainReplication(),
+        ctx.server.drainDirty(),
+      ]);
+      const physics = JSON.stringify({
+        bodies: Array.from({ length: 3000 }, (_, i) => ({
+          id: `missing-${i}`, cframe: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+          velocity: [0, 0, 0], angularVelocity: [0, 0, 0], mass: 1,
+        })),
+        constraints: [],
+      });
+      const [applied, physicsOk] = await Promise.all([
+        ctx.client.applyReplication(replication),
+        ctx.client.setPhysicsState(physics),
+        ctx.client.drainDirty(),
+      ]);
+      expect(applied).toBeGreaterThan(0);
+      expect(physicsOk).toBe(true);
+      await ctx.client.run(
+        'local v = game:GetService("ReplicatedStorage").BigText '
+        + 'print("concurrent", #v.Value)',
+        'slice90-concurrent-client',
+      );
+      // 50000 * (3+4) byte UTF-8.
+      expect(output.join('\n')).toContain('concurrent\t350000');
+      expect(output.join('\n')).not.toContain('memory access');
+    } finally {
+      ctx.destroy();
+    }
+  }, 120_000);
 });

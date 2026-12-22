@@ -1001,6 +1001,10 @@ export class DataModelContext {
   readonly context: ContextName;
   readonly scheduler: Scheduler;
   readonly #dispatch: LuauCallback;
+  /** Serialisasi operasi staged: buffer stage di VM dipakai
+   * bersama, urutan stage/collect tidak boleh interleaved
+   * antar operasi konkuren pada konteks yang sama. */
+  #stagedQueue: Promise<void> = Promise.resolve();
   readonly #telemetry: TelemetryEntry[] = [];
   readonly #scriptErrors: ScriptError[] = [];
   /** Transport Remote dipasang PlaytestContexts; konteks tunggal
@@ -1201,7 +1205,16 @@ export class DataModelContext {
    * permanen. Segmen 50k code unit <=200KB UTF-8 terburuk
    * (CJK 3B/unit, pasangan surrogate 4B/2 unit), dirakit di
    * VM penerima sebelum decode; batch logis tetap utuh. */
+  #withStaged<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.#stagedQueue.then(run, run);
+    this.#stagedQueue = result.then(
+      () => undefined, () => undefined);
+    return result;
+  }
+
   async #stageJson(json: string): Promise<void> {
+    // Buang sisa stage parsial operasi sebelumnya yang gagal.
+    await this.#dispatch('stageReset');
     for (let start = 0; start < json.length;) {
       let end = Math.min(start + 50_000, json.length);
       const code = json.charCodeAt(end - 1);
@@ -1226,6 +1239,7 @@ export class DataModelContext {
 
   /** Drain dirty queue mutasi Luau (coalesce per instance). */
   async drainDirty(): Promise<DirtyEntry[]> {
+    return this.#withStaged(async () => {
     this.dirtyPending = false;
     await this.#dispatch('drainDirty');
     const entries = JSON.parse(
@@ -1236,6 +1250,7 @@ export class DataModelContext {
     // registry tidak boleh membedakan undefined vs null).
     for (const entry of entries) entry.parentId ??= null;
     return entries;
+    });
   }
 
   /**
@@ -1254,8 +1269,10 @@ export class DataModelContext {
 
   /** Drain entry replikasi server->client (V9, konteks server). */
   async drainReplication(): Promise<string> {
-    await this.#dispatch('drainReplication');
-    return this.#collectStaged();
+    return this.#withStaged(async () => {
+      await this.#dispatch('drainReplication');
+      return this.#collectStaged();
+    });
   }
 
   /** Terapkan entry replikasi dari server (V9, konteks client).
@@ -1263,10 +1280,12 @@ export class DataModelContext {
    * batch logis utuh (reparent-sebelum-remove tidak terpecah). */
   async applyReplication(json: string): Promise<number> {
     if (json === '[]') return 0;
-    await this.#stageJson(json);
-    const [applied] = await this.#dispatch(
-      'applyReplication', '__staged__');
-    return applied as number;
+    return this.#withStaged(async () => {
+      await this.#stageJson(json);
+      const [applied] = await this.#dispatch(
+        'applyReplication', '__staged__');
+      return applied as number;
+    });
   }
 
   /** Antar pesan Remote dari konteks lain ke konteks ini. */
@@ -1572,9 +1591,11 @@ export class DataModelContext {
    * body dinamis + Current* constraint, tanpa dirty echo.
    * Transport staged byte-bounded (payload ribuan body). */
   async setPhysicsState(payloadJson: string): Promise<boolean> {
-    await this.#stageJson(payloadJson);
-    const [ok] = await this.#dispatch('setPhysicsState', '__staged__');
-    return ok as boolean;
+    return this.#withStaged(async () => {
+      await this.#stageJson(payloadJson);
+      const [ok] = await this.#dispatch('setPhysicsState', '__staged__');
+      return ok as boolean;
+    });
   }
 
   async getPropertyText(instanceId: string, property: string): Promise<string> {

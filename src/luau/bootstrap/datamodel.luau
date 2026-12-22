@@ -19793,6 +19793,9 @@ return function(action, ...)
 			return false
 		end
 		return animationApi.hostEvent(record, payload)
+	elseif action == "stageReset" then
+		replicationState.stagedInParts = {}
+		return 0
 	elseif action == "stageChunk" then
 		-- Transport string besar byte-bounded (slice90 R2):
 		-- host mengirim segmen <=50k code unit (<=200KB UTF-8),
