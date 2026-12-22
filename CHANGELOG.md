@@ -7,6 +7,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice91: tutup 2 P3 proof-gap slice90/#163 di
+  `test/large-bundle-transfer.test.ts` (test-only):
+  payload unicode oversize kini pola bervariasi per
+  posisi dan dibandingkan identik byte-per-byte di
+  client (bukan length+first/last), dan escape-child
+  remove/reparent dipaksa straddle batas 200
+  (indeks 0 vs 201) sebelum apply. Checkpoint
+  gameplay bundle asli tetap bukti slice90; bukan
+  bukti Studio/GPU/publish (HOLD).
+
 - Slice89: bukti browser first-action
   (`npm run proof:first-action`): fixture slice88 di
   Chromium asli, klik mouse CDP (hit-test browser

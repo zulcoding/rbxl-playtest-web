@@ -40,3 +40,10 @@ Regresi otomatis: `test/large-bundle-transfer.test.ts`
 (bundle sintetis 5002 instance, replikasi + physics
 >256KB, VM tetap hidup) dan serialisasi VM di
 `test/luau-engine.test.ts`.
+
+Slice91 menutup 2 P3 proof-gap #163 (test-only):
+unicode oversize identik byte-per-byte pola
+bervariasi posisi, escape-child remove/reparent
+straddle batas 200 terpaksa (indeks 0 vs 201).
+Checkpoint bundle asli di atas tetap bukti slice90,
+bukan rerun slice91.

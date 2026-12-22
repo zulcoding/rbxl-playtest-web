@@ -110,7 +110,12 @@ describe('slice90 transfer besar chunked', () => {
         'local v = Instance.new("StringValue", '
         + 'game:GetService("ReplicatedStorage")) '
         + 'v.Name = "BigText" '
-        + 'v.Value = string.rep("\\u{6f22}\\u{5b57}\\u{1f389}", 60000)',
+        // Pola bervariasi per posisi: korupsi di tengah
+        // payload tidak bisa lolos dari cek length/first/last.
+        + 'local parts = {} '
+        + 'for i = 1, 600 do parts[i] = string.rep('
+        + '"\\u{6f22}\\u{5b57}\\u{1f389}", 100) .. i .. ";" end '
+        + 'v.Value = table.concat(parts)',
         'slice90-bigtext-server',
       );
       const replication = await ctx.server.drainReplication();
@@ -119,12 +124,20 @@ describe('slice90 transfer besar chunked', () => {
       await ctx.client.applyReplication(replication);
       await ctx.client.run(
         'local v = game:GetService("ReplicatedStorage").BigText '
+        + 'local parts = {} '
+        + 'for i = 1, 600 do parts[i] = string.rep('
+        + '"\\u{6f22}\\u{5b57}\\u{1f389}", 100) .. i .. ";" end '
         + 'print("bigtext", #v.Value, '
-        + 'string.sub(v.Value, 1, 10) == string.sub(v.Value, -10))',
+        + 'v.Value == table.concat(parts))',
         'slice90-bigtext-client',
       );
-      // 60000 * (3+3+4) byte UTF-8.
-      expect(output.join('\n')).toContain('bigtext\t600000\ttrue');
+      // 600 * (100*(3+3+4) + digit i + 1) byte UTF-8,
+      // dan seluruh payload identik byte-per-byte.
+      const expectedBytes = Array.from({ length: 600 },
+        (_, i) => 1000 + String(i + 1).length + 1)
+        .reduce((a, b) => a + b, 0);
+      expect(output.join('\n'))
+        .toContain(`bigtext\t${expectedBytes}\ttrue`);
       expect(output.join('\n')).not.toContain('memory access');
       await ctx.step(0.1);
     } finally {
@@ -159,14 +172,33 @@ describe('slice90 transfer besar chunked', () => {
         'slice90-escape-move',
       );
       const replication = await ctx.server.drainReplication();
-      expect(JSON.parse(replication).length).toBeGreaterThan(200);
+      const entries = JSON.parse(replication) as Array<
+        Record<string, unknown>>;
+      expect(entries.length).toBeGreaterThan(200);
+      // Urutan dirty dari VM hash-random, jadi straddle
+      // batas 200 dipaksa deterministik di sini: remove
+      // OldParent di indeks 0, reparent Escapee di
+      // indeks 201, rename filler mengisi antaranya.
+      // Ini membuktikan jalur apply tidak kehilangan
+      // escapee saat remove/reparent beda chunk 200.
+      const remove = entries.find((e) => e.remove === true)!;
+      const reparent = entries.find(
+        (e) => e.parentChanged === true)!;
+      const rest = entries.filter(
+        (e) => e !== remove && e !== reparent);
+      const straddled = [remove, ...rest.slice(0, 200),
+        reparent, ...rest.slice(200)];
+      expect(straddled.indexOf(remove)).toBeLessThan(200);
+      expect(straddled.indexOf(reparent))
+        .toBeGreaterThanOrEqual(200);
+      const straddledJson = JSON.stringify(straddled);
       await ctx.client.run(
         'local rs = game:GetService("ReplicatedStorage") '
         + 'local ref = Instance.new("ObjectValue", rs) '
         + 'ref.Name = "EscapeeRef" ref.Value = rs.OldParent.Escapee',
         'slice90-escape-ref',
       );
-      await ctx.client.applyReplication(replication);
+      await ctx.client.applyReplication(straddledJson);
       await ctx.client.run(
         'local rs = game:GetService("ReplicatedStorage") '
         + 'print("escapee", rs:FindFirstChild("Escapee") ~= nil, '
