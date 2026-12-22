@@ -25,6 +25,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice83 GuiService.MenuIsOpen: selalu false
+  read-only lokal (menu Roblox tidak dirender
+  host); tulis ditolak sebelum mutasi tanpa
+  sinyal. Pin fixture authored TopbarInset
+  nonzero + MenuIsOpen true dibuang saat
+  hidrasi (P3 Dot PR155).
 - Slice82 GuiService.TopbarInset: Rect nol
   read-only lokal (topbar Roblox tidak dirender
   host, konsisten GetGuiInset nol); tulis

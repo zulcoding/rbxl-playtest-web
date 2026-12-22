@@ -2456,6 +2456,10 @@ local PROPERTY_SCHEMA = {
 		-- dibuang saat hidrasi).
 		TopbarInset = P("Rect", TV("Rect",
 			{ min = { 0, 0 }, max = { 0, 0 } })),
+		-- slice83: menu Roblox tidak dirender host,
+		-- jadi selalu false read-only lokal (tulis
+		-- ditolak, authored dibuang saat hidrasi).
+		MenuIsOpen = P("boolean", false),
 	},
 }
 
@@ -3840,11 +3844,13 @@ local function setPropertyValue(record, key, value)
 				.. "number finite 0..1", 3)
 		end
 	end
-	-- slice82 TopbarInset read-only: tolak
-	-- sebelum mutasi, nilai nol utuh tanpa sinyal.
+	-- slice82/83 TopbarInset/MenuIsOpen read-only:
+	-- tolak sebelum mutasi, nilai host utuh tanpa
+	-- sinyal.
 	if record.className == "GuiService"
-			and key == "TopbarInset" then
-		error("GuiService.TopbarInset read-only", 3)
+			and (key == "TopbarInset"
+				or key == "MenuIsOpen") then
+		error("GuiService." .. key .. " read-only", 3)
 	end
 	if record.className == "ScreenGui" and key == "ScreenInsets" then
 		local data = type(value) == "table" and typedData[value] or nil
@@ -14589,10 +14595,12 @@ for _, instance in BUNDLE.instances do
 			record.properties.TopbarTransparency = nil
 		end
 	end
-	-- slice82: TopbarInset authored apa pun
-	-- dibuang; nilai host selalu Rect nol.
+	-- slice82/83: TopbarInset/MenuIsOpen authored
+	-- apa pun dibuang; nilai host selalu Rect nol
+	-- dan false.
 	if record.className == "GuiService" then
 		record.properties.TopbarInset = nil
+		record.properties.MenuIsOpen = nil
 	end
 	if record.className == "StarterGui"
 			or record.className == "PlayerGui" then

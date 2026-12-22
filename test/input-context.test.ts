@@ -2995,6 +2995,50 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('GuiService MenuIsOpen false + authored nonzero dibuang (slice83, P3 Dot PR155)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records, [
+      ...root,
+      {
+        id: 'game/guiservice', className: 'GuiService',
+        name: 'GuiService', parentId: 'game',
+        properties: {
+          TopbarInset: {
+            $type: 'Rect',
+            value: { min: [0, 0], max: [100, 36] },
+          },
+          MenuIsOpen: true,
+        },
+      },
+    ]);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      local inset = GS.TopbarInset
+      record("authored-discarded", inset.Min.X, inset.Min.Y,
+        inset.Max.X, inset.Max.Y, GS.MenuIsOpen)
+      local fired = 0
+      GS:GetPropertyChangedSignal("MenuIsOpen"):Connect(
+        function() fired += 1 end)
+      local okWrite = pcall(function()
+        GS.MenuIsOpen = true end)
+      local okWriteFalse = pcall(function()
+        GS.MenuIsOpen = false end)
+      record("menu-readonly", okWrite, okWriteFalse, fired,
+        GS.MenuIsOpen)
+    `, 'input');
+    await ctx.server.run(`
+      local GS = game:GetService("GuiService")
+      local inset = GS.TopbarInset
+      record("menu-server", inset.Max.X, inset.Max.Y,
+        GS.MenuIsOpen)
+    `, 'input');
+    expect(records).toEqual([
+      ['authored-discarded', 0, 0, 0, 0, false],
+      ['menu-readonly', false, false, 0, false],
+      ['menu-server', 0, 0, false],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock
