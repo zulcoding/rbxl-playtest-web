@@ -9,9 +9,10 @@ import fixture from './fixtures/first-action-bundle.json';
 
 /**
  * Slice88 first-action parity probe (Astra Max direction
- * 2026-12-22): bundle offline -> PlayerGui -> klik DOM tombol
+ * 2026-12-22): bundle offline -> PlayerGui -> dispatch click langsung
+ * pada FakeElement tombol (fake-DOM, tanpa browser/hit-test)
  * -> fireGuiClick (wiring sama seperti src/main.ts) ->
- * Activated Luau -> counter terlihat berubah teks+warna.
+ * Activated Luau asli -> counter berubah teks+warna.
  * Fixture sintetis ini BUKAN bukti paritas Desa/Studio/GPU;
  * checklist replay manual: proofs/first-action/README.md.
  * DOM di-fake minimal seperti gui-hud.test.ts (tanpa jsdom).
@@ -81,7 +82,7 @@ interface Probe {
   clickCounter: () => Promise<void>;
 }
 
-/** Muat fixture lewat jalur pemain normal: validasi bundle,
+/** Muat fixture jalur komponen fake-DOM: validasi bundle,
  * PlaytestContexts, runBundleScripts, snapshot -> DomHud,
  * onButtonClick -> client.fireGuiClick (src/main.ts:469). */
 async function loadProbe(): Promise<Probe> {
@@ -149,7 +150,7 @@ async function loadProbe(): Promise<Probe> {
 }
 
 describe('slice88 first-action probe', () => {
-  it('READY 0 -> klik 1 -> klik luar diam -> klik 2 -> reload 0',
+  it('READY 0 -> dispatch 1 -> dispatch luar diam -> dispatch 2 -> fresh context 0',
     async () => {
       const probe = await loadProbe();
       // Inisialisasi Luau terbukti: authored BOOT jadi READY 0.
@@ -175,10 +176,10 @@ describe('slice88 first-action probe', () => {
         .toEqual([]);
       expect(probe.ctx.telemetry()).toEqual([]);
 
-      // Reload = konteks baru dari bundle sama: state reset 0.
-      const reloaded = await loadProbe();
-      expect((await reloaded.counter()).text).toBe('READY 0');
-      expect(reloaded.output.filter((l) => l.startsWith('error')))
+      // Fresh context dari bundle sama: state reset 0 (bukan reload browser).
+      const fresh = await loadProbe();
+      expect((await fresh.counter()).text).toBe('READY 0');
+      expect(fresh.output.filter((l) => l.startsWith('error')))
         .toEqual([]);
     });
 });

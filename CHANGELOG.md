@@ -12,10 +12,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `tools/fixtures/make-first-action-fixture.mjs` +
   checklist `proofs/first-action/README.md`): bundle
   sintetis ScreenGui/TextButton/counter/LocalScript
-  membuktikan jalur klik DOM -> `Activated` Luau ->
-  teks+warna counter (`READY 0/1/2`, klik luar diam,
-  reload reset). Bukan bukti paritas Desa/Studio/GPU;
-  kolom Studio checklist tetap UNVERIFIED.
+  membuktikan jalur komponen fake-DOM (dispatch `click`
+  langsung pada `FakeElement`, tanpa browser) ->
+  `Activated` Luau asli -> teks+warna counter
+  (`READY 0/1/2`, dispatch di luar tombol diam, konteks
+  fresh reset ke `READY 0` — bukan reload browser).
+  Bukan bukti paritas Desa/Studio/GPU; browser
+  hit-test/dispatch/reload dan kolom Studio checklist
+  tetap UNVERIFIED.
 
 ### Fixed
 

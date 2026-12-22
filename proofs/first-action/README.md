@@ -1,13 +1,17 @@
 # First-action parity probe (slice 88)
 
-Probe offline terkecil untuk membuktikan satu interaksi pemain
-normal berjalan utuh: bundle dimuat -> `LocalScript` jalan ->
-klik tombol GUI -> `Activated` Luau -> hasil terlihat berubah.
-Fixture sintetis, tanpa aset, tanpa API Roblox baru.
+Probe offline terkecil untuk membuktikan jalur komponen
+fake-DOM -> Luau asli pada fixture sintetis: bundle dimuat ->
+`LocalScript` jalan -> dispatch `click` langsung pada elemen
+fake tombol -> `Activated` Luau -> teks+warna counter berubah.
+Tanpa aset, tanpa API Roblox baru.
 
 **Fixture hijau BUKAN bukti paritas game asli, Studio, GPU,
-atau perangkat sentuh.** Itu hanya membuktikan jalur
-browser -> input -> Luau -> hasil terlihat pada fixture ini.
+atau perangkat sentuh, dan BUKAN bukti jalur browser utuh.**
+Test memakai `FakeElement` (tanpa jsdom/browser): tidak ada
+layout, hit-test pointer, atau dispatch event browser asli.
+Browser hit-test/dispatch dan reload browser tetap
+**UNVERIFIED** sampai checklist manual di bawah dijalankan.
 
 ## Isi
 
@@ -16,19 +20,25 @@ browser -> input -> Luau -> hasil terlihat pada fixture ini.
 - `test/fixtures/first-action-bundle.json` — bundle offline:
   satu `ScreenGui`, `Counter` TextLabel (authored `BOOT`),
   `ActionButton` TextButton `TAP`, satu `LocalScript`.
-- `test/first-action.test.ts` — regresi integrasi otomatis
-  lewat jalur pemain normal (validasi bundle,
-  `PlaytestContexts`, snapshot -> DomHud,
-  `onButtonClick -> client.fireGuiClick` seperti `src/main.ts`).
+- `test/first-action.test.ts` — regresi komponen otomatis
+  fake-DOM (validasi bundle, `PlaytestContexts`, snapshot ->
+  DomHud di atas `FakeElement`, dispatch `click` langsung pada
+  elemen fake -> `onButtonClick -> client.fireGuiClick`
+  seperti wiring `src/main.ts` -> `Activated` Luau asli).
+  Bukan jalur pemain browser: hit-test pointer, dispatch
+  event browser, dan reload browser tidak dijalankan test ini.
 
-## Hasil yang diharapkan
+## Hasil test otomatis (fake-DOM, bukan browser)
 
 1. Bundle termuat, counter berubah `BOOT` -> `READY 0`
    (bukti `LocalScript` benar-benar jalan).
-2. Satu klik pada `TAP` -> `READY 1`, warna counter berubah.
-3. Klik di luar tombol -> tidak ada perubahan.
-4. Klik kedua -> `READY 2`, warna berubah lagi.
-5. Reload -> kembali `READY 0`.
+2. Dispatch `click` pada elemen fake `TAP` -> `READY 1`,
+   warna counter berubah.
+3. Dispatch `click` pada elemen fake counter (di luar tombol)
+   -> tidak ada perubahan. Ini bukan hit-test pointer browser.
+4. Dispatch kedua pada `TAP` -> `READY 2`, warna berubah lagi.
+5. Konteks fresh baru dari bundle sama -> `READY 0`.
+   Ini reset konteks baru, **bukan reload browser**.
 6. Tidak ada error runtime, tidak ada aset/network eksternal.
 
 Otomatis: `npx vitest run test/first-action.test.ts`.
@@ -41,13 +51,13 @@ atas, dan divergensi pertama yang terlihat.
 
 | Checkpoint | Browser (RoPlay) | Studio |
 | --- | --- | --- |
-| Bundle/place termuat |  | UNVERIFIED |
-| `READY 0` tampil |  | UNVERIFIED |
-| Klik 1 -> `READY 1` + warna |  | UNVERIFIED |
-| Klik luar -> diam |  | UNVERIFIED |
-| Klik 2 -> `READY 2` + warna |  | UNVERIFIED |
-| Reload -> `READY 0` |  | UNVERIFIED |
-| Error runtime |  | UNVERIFIED |
+| Bundle/place termuat | UNVERIFIED | UNVERIFIED |
+| `READY 0` tampil | UNVERIFIED | UNVERIFIED |
+| Klik pointer asli (hit-test+dispatch browser) 1 -> `READY 1` + warna | UNVERIFIED | UNVERIFIED |
+| Klik pointer asli di luar tombol -> diam | UNVERIFIED | UNVERIFIED |
+| Klik pointer asli 2 -> `READY 2` + warna | UNVERIFIED | UNVERIFIED |
+| Reload browser -> `READY 0` | UNVERIFIED | UNVERIFIED |
+| Error runtime | UNVERIFIED | UNVERIFIED |
 
 - Dua run cold-start: viewport desktop dan viewport sempit.
   Viewport sempit bukan validasi perangkat sentuh.
