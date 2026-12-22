@@ -2449,6 +2449,13 @@ local PROPERTY_SCHEMA = {
 		-- slice73: gambar seleksi kustom; nil/GuiObject
 		-- hidup, Destroy membersihkan (tanpa render host).
 		SelectionImageObject = P("Ref", nil),
+		-- slice82: Rect area topbar yang tidak
+		-- terhalang; topbar Roblox tidak dirender
+		-- host dan GetGuiInset nol, jadi Rect nol
+		-- read-only (tulis ditolak, authored
+		-- dibuang saat hidrasi).
+		TopbarInset = P("Rect", TV("Rect",
+			{ min = { 0, 0 }, max = { 0, 0 } })),
 	},
 }
 
@@ -3832,6 +3839,12 @@ local function setPropertyValue(record, key, value)
 			error("PlayerGui.TopbarTransparency harus "
 				.. "number finite 0..1", 3)
 		end
+	end
+	-- slice82 TopbarInset read-only: tolak
+	-- sebelum mutasi, nilai nol utuh tanpa sinyal.
+	if record.className == "GuiService"
+			and key == "TopbarInset" then
+		error("GuiService.TopbarInset read-only", 3)
 	end
 	if record.className == "ScreenGui" and key == "ScreenInsets" then
 		local data = type(value) == "table" and typedData[value] or nil
@@ -14575,6 +14588,11 @@ for _, instance in BUNDLE.instances do
 				or top < 0 or top > 1) then
 			record.properties.TopbarTransparency = nil
 		end
+	end
+	-- slice82: TopbarInset authored apa pun
+	-- dibuang; nilai host selalu Rect nol.
+	if record.className == "GuiService" then
+		record.properties.TopbarInset = nil
 	end
 	if record.className == "StarterGui"
 			or record.className == "PlayerGui" then
