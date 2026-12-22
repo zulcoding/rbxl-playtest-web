@@ -3074,6 +3074,53 @@ describe('slice18 Luau ContextAction/UserInput', () => {
     ]);
   });
 
+  it('GuiService PreferredTextSize Medium read-only (slice85)', async () => {
+    const records: unknown[][] = [];
+    const ctx = await contexts(records, [
+      ...root,
+      {
+        id: 'game/guiservice', className: 'GuiService',
+        name: 'GuiService', parentId: 'game',
+        properties: {
+          PreferredTextSize: {
+            $type: 'Enum',
+            value: { enum: 'PreferredTextSize', name: 'Largest' },
+          },
+        },
+      },
+    ]);
+    await ctx.client.run(`
+      local GS = game:GetService("GuiService")
+      record("textsize-authored-discarded",
+        tostring(GS.PreferredTextSize),
+        GS.PreferredTextSize.Value,
+        Enum.PreferredTextSize.Largest.Value)
+      local fired = 0
+      GS:GetPropertyChangedSignal("PreferredTextSize")
+        :Connect(function() fired += 1 end)
+      local okWrite = pcall(function()
+        GS.PreferredTextSize =
+          Enum.PreferredTextSize.Large end)
+      local okWriteMedium = pcall(function()
+        GS.PreferredTextSize =
+          Enum.PreferredTextSize.Medium end)
+      record("textsize-readonly", okWrite, okWriteMedium,
+        fired, tostring(GS.PreferredTextSize))
+    `, 'input');
+    await ctx.server.run(`
+      local GS = game:GetService("GuiService")
+      record("textsize-server",
+        tostring(GS.PreferredTextSize))
+    `, 'input');
+    expect(records).toEqual([
+      ['textsize-authored-discarded',
+        'Enum.PreferredTextSize.Medium', 1, 4],
+      ['textsize-readonly', false, false, 0,
+        'Enum.PreferredTextSize.Medium'],
+      ['textsize-server', 'Enum.PreferredTextSize.Medium'],
+    ]);
+  });
+
   it('modal RMB wiring: snapshot berubah tahan, lepas/blur unlock (Dot PR139 R1)', () => {
     // Regresi host wiring persis skenario Dot: modal
     // terlihat + LockCenter, RMB ditahan sampai lock
