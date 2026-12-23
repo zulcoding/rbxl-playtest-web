@@ -165,6 +165,31 @@ describe('checkpoint runner orchestration (slice93)', () => {
     });
   });
 
+  it.each([
+    { lastDispatchedPromptId: 'p1', verdict: 'triggered' },
+    { lastDispatchedPromptId: 'p2', verdict: 'failed' },
+  ])('slice106: target p1, dispatch naik untuk $lastDispatchedPromptId -> $verdict', async ({ lastDispatchedPromptId, verdict }) => {
+    const promptCensus = { total: 2, enabled: 2 };
+    const before = snap({ prompts: {
+      visibleIds: ['p1', 'p2'], dispatches: 0, census: promptCensus,
+      visibleDetails: [
+        { id: 'p1', keyboardKeyCode: 'E', holdDuration: 0 },
+        { id: 'p2', keyboardKeyCode: 'F', holdDuration: 0 },
+      ],
+    } });
+    const after = snap({ prompts: {
+      visibleIds: ['p2'], dispatches: 1, lastDispatchedPromptId, census: promptCensus,
+    } });
+    const attempt = await attemptPrompt({
+      state: queueState([before, after]), tracker: createPromptTracker(),
+      key: noSleep, sleep: noSleep,
+    });
+    expect(attempt).toMatchObject({
+      pressed: { id: 'p1' }, dispatchesBefore: 0, dispatchesAfter: 1,
+      lastDispatchedPromptId, verdict,
+    });
+  });
+
   it('slice105: prompt muncul sesudah sampel awal; retry kosong tetap failed', async () => {
     const tracker = createPromptTracker();
     const state = queueState([snap(), visibleSnap(), snap(), snap()]);
@@ -667,6 +692,17 @@ describe('checkpoint runner orchestration (slice93)', () => {
     }
   });
 
+  it('slice106: suffix ID sibling bukan dispatch untuk target', () => {
+    // Exporter memberi suffix -2 pada sibling dengan slug sama.
+    const targetId = 'game/workspace/post/stamp';
+    const base = {
+      census: { total: 2, enabled: 2 }, visibleCount: 1, afterVisibleCount: 1,
+      targetId, dispatchesBefore: 0, dispatchesAfter: 1,
+    };
+    expect(promptVerdict({ ...base, lastDispatchedPromptId: targetId })).toBe('triggered');
+    expect(promptVerdict({ ...base, lastDispatchedPromptId: `${targetId}-2` })).toBe('failed');
+  });
+
   it('slice101: delta dispatch baseline nonzero wajib naik', () => {
     const base = {
       census: { total: 1, enabled: 1 }, visibleCount: 1,
@@ -711,14 +747,20 @@ describe('checkpoint runner orchestration (slice93)', () => {
     expect(promptVerdict({
       ...triggered, afterVisibleCount: 2,
     })).toBe('failed');
-    // Counter dispatch turun = reset/rusak: jalur
-    // none-visible tidak boleh lolos karenanya.
+    // Sensus rusak juga harus gagal di jalur triggered.
     expect(promptVerdict({
+      ...triggered, census: { total: 1, enabled: 2 },
+    })).toBe('failed');
+    // Counter dispatch turun = reset/rusak, termasuk turun ke nonzero.
+    const noVisible = {
       census: { total: 0, enabled: 0 }, visibleCount: 0,
       afterVisibleCount: 0, targetId: null,
-      lastDispatchedPromptId: null,
-      dispatchesBefore: 5, dispatchesAfter: 0,
-    })).toBe('failed');
+      lastDispatchedPromptId: null, dispatchesBefore: 5,
+    };
+    expect(promptVerdict({ ...noVisible, dispatchesAfter: 5 })).toBe('none-visible');
+    for (const dispatchesAfter of [0, 3]) {
+      expect(promptVerdict({ ...noVisible, dispatchesAfter })).toBe('failed');
+    }
     // sawVisible wajib boolean persis.
     for (const bad of ['false', 0, 1, null]) {
       expect(promptVerdict({

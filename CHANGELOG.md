@@ -7,6 +7,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Slice106: regresi checkpoint runner — dispatch naik untuk `p2`
+  saat target `p1` tetap `failed`; dispatch `p1` menjadi `triggered`.
+  Audit mutasi juga mengunci ID sibling bersuffix, sensus invalid di jalur
+  `triggered`, dan rollback counter ke nonzero. Empat survivor ditutup
+  (6/6 mutan tertangkap; lihat [log](docs/slice106-mutation-log.md)).
+  Test-only, bukan bukti Studio/GPU/publish (HOLD).
 - Slice105: batch audit mutasi checkpoint runner/judge
   (61 mutan, 2 file tes) — regresi untuk batas eksklusif
   `dxz > 2` / `peak > baseY + 1`, spawn non-fallback dan
