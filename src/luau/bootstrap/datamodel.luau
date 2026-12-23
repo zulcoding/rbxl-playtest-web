@@ -5327,6 +5327,7 @@ cloneRecord = function(record, idMap)
 		destroyed = false,
 		parentLocked = false,
 		sourceFn = record.sourceFn,
+		sourceInstanceId = record.sourceInstanceId,
 	}
 	idMap[record] = copy
 	-- Proxy dibuat di makeProxy; clone dirakit sesudah definisinya
@@ -19599,7 +19600,20 @@ local function runScriptRecord(record)
 	if getPropertyValue(record, "Disabled") == true then
 		return false
 	end
+	-- pcall Luau bisa yield: entry tetap di coroutine yang sama saat
+	-- task.wait/Signal:Wait/require ditunda. Callback terpisah tetap
+	-- ditangani scheduler. ID diagnostik selalu menunjuk source bundle.
+	local sourceInstanceId = record.sourceInstanceId
 	task.spawn(
+		function(fn, ...)
+			local ok, err = pcall(fn, ...)
+			if not ok then
+				-- Error Luau bisa berupa objek dengan __tostring yang gagal.
+				local formatted, message = pcall(tostring, err)
+				__reportScriptRuntimeError(sourceInstanceId,
+					formatted and message or `error Luau ({type(err)})`)
+			end
+		end,
 		record.sourceFn,
 		record.proxy,
 		gameRecord.proxy,
@@ -19680,17 +19694,19 @@ return function(action, ...)
 	if action == "registerScriptFn" then
 		-- T11: fungsi script/module hasil compile per-script host.
 		-- Clone StarterGui yang sudah dibuat saat bootstrap ikut
-		-- diperbarui; clone respawn berikutnya menyalin sourceFn
-		-- dari record sumber yang kini sudah terisi.
+		-- diperbarui; clone respawn berikutnya menyalin fungsi
+		-- dan ID source dari record bundle.
 		local id, fn = ...
 		local record = bundleRecords[id]
 		if record == nil or type(fn) ~= "function" then
 			return false
 		end
 		record.sourceFn = fn
+		record.sourceInstanceId = id
 		local clone = starterCloneBySource[record]
 		if clone ~= nil then
 			clone.sourceFn = fn
+			clone.sourceInstanceId = id
 		end
 		return true
 	elseif action == "runBundleScripts" then

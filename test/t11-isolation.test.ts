@@ -6,15 +6,22 @@ import type {
 } from '../src/bundle/validateBundle';
 import type { OutputEntry } from '../src/luau/ILuauEngine';
 import { DataModelContext, PlaytestContexts } from '../src/luau/DataModel';
+import gate71 from './fixtures/gate71-desa-bundle.json';
+import spikegame from './fixtures/spikegame-bundle.json';
 
 /**
  * T11 gate 1 — isolasi per-script. Bundle sintetis minimal (bukan
  * bundle Desa 16MB): satu script syntax error persis pola
  * dh-awanserver (`local CENTER_X = 921.30local WRAP_X = 340.00`),
- * satu script runtime error, satu ModuleScript rusak, dan script
- * bagus di server+client. DataModel harus tetap hidup, error
- * tercatat Output + telemetry + scriptErrors(), script bagus jalan.
+ * satu ModuleScript rusak, runtime error server + clone LocalScript,
+ * dan script bagus di kedua konteks. DataModel tetap hidup, error
+ * tercatat di Output + scriptErrors(), error compile juga di telemetry.
  */
+
+const brokenScriptId = 'game/serverscriptservice/broken';
+const brokenModuleId = 'game/replicatedstorage/brokenmodule';
+const serverRuntimeId = 'game/serverscriptservice/runtime';
+const clientRuntimeId = 'game/startergui/runtimegui/runtime';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -50,13 +57,13 @@ function makeBundle(): PlaytestBundle {
       parentId: 'game/starterplayer',
     },
     {
-      id: 'game/serverscriptservice/broken',
+      id: brokenScriptId,
       className: 'Script',
       name: 'BrokenAwan',
       parentId: 'game/serverscriptservice',
     },
     {
-      id: 'game/serverscriptservice/runtime',
+      id: serverRuntimeId,
       className: 'Script',
       name: 'RuntimeBoom',
       parentId: 'game/serverscriptservice',
@@ -68,7 +75,7 @@ function makeBundle(): PlaytestBundle {
       parentId: 'game/serverscriptservice',
     },
     {
-      id: 'game/replicatedstorage/brokenmodule',
+      id: brokenModuleId,
       className: 'ModuleScript',
       name: 'BrokenModule',
       parentId: 'game/replicatedstorage',
@@ -85,6 +92,19 @@ function makeBundle(): PlaytestBundle {
       name: 'GoodClient',
       parentId: 'game/starterplayer/starterplayerscripts',
     },
+    { id: 'game/startergui', className: 'StarterGui', name: 'StarterGui', parentId: 'game' },
+    {
+      id: 'game/startergui/runtimegui',
+      className: 'ScreenGui',
+      name: 'RuntimeGui',
+      parentId: 'game/startergui',
+    },
+    {
+      id: clientRuntimeId,
+      className: 'LocalScript',
+      name: 'RuntimeClient',
+      parentId: 'game/startergui/runtimegui',
+    },
     {
       id: 'game/workspace/score',
       className: 'IntValue',
@@ -95,28 +115,31 @@ function makeBundle(): PlaytestBundle {
   ];
   const scripts: BundleScript[] = [
     {
-      instanceId: 'game/serverscriptservice/broken',
+      instanceId: brokenScriptId,
       runContext: 'server',
       // Pola syntax error dh-awanserver Desa gate26.
       source:
         'local CENTER_X = 921.30local WRAP_X = 340.00\nprint("tidak pernah jalan")',
     },
     {
-      instanceId: 'game/serverscriptservice/runtime',
+      instanceId: serverRuntimeId,
       runContext: 'server',
-      source: 'error("boom runtime disengaja")',
+      source: 'error("boom-server")',
     },
     {
       instanceId: 'game/serverscriptservice/good',
       runContext: 'server',
       source: `
         local good = require(game.ReplicatedStorage.GoodModule)
+        local ok = pcall(function() error("sudah ditangani") end)
+        assert(not ok)
+        warn("peringatan biasa")
         workspace.Score.Value = good.answer
         print("GoodServer jalan")
       `,
     },
     {
-      instanceId: 'game/replicatedstorage/brokenmodule',
+      instanceId: brokenModuleId,
       runContext: 'module',
       source: 'local x = = 1\nreturn {}',
     },
@@ -129,6 +152,13 @@ function makeBundle(): PlaytestBundle {
       instanceId: 'game/starterplayer/starterplayerscripts/goodclient',
       runContext: 'client',
       source: 'print("GoodClient jalan")',
+    },
+    {
+      instanceId: clientRuntimeId,
+      runContext: 'client',
+      source: `task.wait()
+print("RuntimeClient di", script.Parent.Parent.ClassName)
+error("boom-client")`,
     },
   ];
   return {
@@ -145,42 +175,51 @@ function makeBundle(): PlaytestBundle {
 }
 
 describe('T11 isolasi per-script', () => {
-  it('syntax error satu script tidak membunuh DataModel/script lain', async () => {
+  it('error compile dan runtime terisolasi, termasuk runtime setelah yield', async () => {
     const output: OutputEntry[] = [];
     const contexts = await PlaytestContexts.create(makeBundle(), {
       onOutput: (entry) => output.push(entry),
     });
     cleanups.push(() => contexts.destroy());
 
-    // Error compile tercatat per konteks, bukan throw dari create().
-    const serverErrors = contexts.server.scriptErrors();
-    expect(serverErrors.map((e) => e.instanceId).sort()).toEqual([
-      'game/replicatedstorage/brokenmodule',
-      'game/serverscriptservice/broken',
+    // Error compile tercatat tepat sekali per konteks.
+    expect(contexts.scriptErrors().map(({ message, ...identity }) => identity)).toEqual([
+      { phase: 'compile', context: 'server', instanceId: brokenScriptId, runContext: 'server' },
+      { phase: 'compile', context: 'server', instanceId: brokenModuleId, runContext: 'module' },
+      { phase: 'compile', context: 'client', instanceId: brokenModuleId, runContext: 'module' },
     ]);
-    expect(contexts.client.scriptErrors().map((e) => e.instanceId)).toEqual([
-      'game/replicatedstorage/brokenmodule',
+    const errorOutput = () => output.filter((e) => e.level === 'error');
+    expect(errorOutput().map((e) => e.chunkName)).toEqual([
+      brokenScriptId, brokenModuleId, brokenModuleId,
     ]);
-    // Output error + telemetry ScriptCompile untuk script rusak.
-    expect(
-      output.some(
-        (e) =>
-          e.level === 'error' &&
-          e.chunkName === 'game/serverscriptservice/broken',
-      ),
-    ).toBe(true);
-    expect(
-      contexts
-        .telemetry()
-        .some((t) => t.api === 'ScriptCompile:game/serverscriptservice/broken'),
-    ).toBe(true);
+    expect(contexts.telemetry().map(({ context, api }) => [context, api])).toEqual([
+      ['server', `ScriptCompile:${brokenScriptId}`],
+      ['server', `ScriptCompile:${brokenModuleId}`],
+      ['client', `ScriptCompile:${brokenModuleId}`],
+    ]);
 
-    const started = await contexts.runBundleScripts();
-    // Server: RuntimeBoom + GoodServer mulai (BrokenAwan dilewati).
-    expect(started.server).toBe(2);
-    expect(started.client).toBe(1);
+    const serverError = {
+      phase: 'runtime', context: 'server', instanceId: serverRuntimeId,
+      runContext: 'server', message: expect.stringMatching(/:2: boom-server$/),
+    };
+    const clientError = {
+      phase: 'runtime', context: 'client', instanceId: clientRuntimeId,
+      runContext: 'client', message: expect.stringMatching(/:4: boom-client$/),
+    };
+    const runtimeErrors = () => contexts.scriptErrors().filter((e) => e.phase === 'runtime');
+    expect(await contexts.runBundleScripts()).toEqual({ server: 2, client: 2 });
+    // task.spawn langsung menjalankan server, tetapi client masih menunggu.
+    expect(runtimeErrors()).toEqual([serverError]);
+    expect(errorOutput()).toHaveLength(4);
     await contexts.step(1 / 60);
+    expect(runtimeErrors()).toEqual([serverError, clientError]);
     await contexts.step(1 / 60);
+    expect(runtimeErrors()).toEqual([serverError, clientError]);
+    expect(contexts.scriptErrors()).toHaveLength(5);
+    expect(errorOutput()).toHaveLength(5);
+    expect(errorOutput().slice(3)).toEqual(runtimeErrors().map(({ message, instanceId }) => ({
+      level: 'error', message, chunkName: instanceId,
+    })));
 
     // Script bagus tetap jalan sampai mengubah state + require modul bagus.
     expect(
@@ -189,15 +228,68 @@ describe('T11 isolasi per-script', () => {
     const prints = output.filter((e) => e.level === 'print').map((e) => e.message);
     expect(prints).toContain('GoodServer jalan');
     expect(prints).toContain('GoodClient jalan');
+    expect(prints).toContain('RuntimeClient di\tPlayerGui');
     expect(prints).not.toContain('tidak pernah jalan');
-    // Runtime error script lain masuk Output, bukan membunuh konteks.
-    expect(
-      output.some((e) => e.level === 'error' && e.message.includes('boom runtime')),
-    ).toBe(true);
+    expect(output.filter((e) => e.level === 'warn').map((e) => e.message)).toEqual([
+      'peringatan biasa',
+    ]);
     // DataModel masih hidup sesudah semua error.
     const snapshot = await contexts.server.snapshot();
     expect(snapshot.context).toBe('server');
     expect(snapshot.liveInstances).toBeGreaterThan(0);
+  });
+
+  it('clone LocalScript setelah respawn tetap melaporkan ID source bundle', async () => {
+    const ctx = await DataModelContext.create(makeBundle(), 'client');
+    cleanups.push(() => ctx.destroy());
+    const runtimeErrors = () => ctx.scriptErrors().filter((e) => e.phase === 'runtime');
+
+    await ctx.respawnCharacter(0, 5, 0);
+    expect(runtimeErrors()).toEqual([]);
+    await ctx.step(1 / 60);
+    expect(runtimeErrors()).toEqual([{
+      phase: 'runtime', context: 'client', instanceId: clientRuntimeId,
+      runContext: 'client', message: expect.stringMatching(/:4: boom-client$/),
+    }]);
+  });
+
+  it('error callback task.spawn dan Signal tetap hanya masuk Output', async () => {
+    const bundle = makeBundle();
+    bundle.scripts = [{
+      instanceId: serverRuntimeId,
+      runContext: 'server',
+      source: `
+        task.spawn(function() error("boom-spawn") end)
+        workspace.Score.Changed:Connect(function() error("boom-signal") end)
+        workspace.Score.Value = 42
+      `,
+    }];
+    const output: OutputEntry[] = [];
+    const ctx = await DataModelContext.create(bundle, 'server', {
+      onOutput: (entry) => output.push(entry),
+    });
+    cleanups.push(() => ctx.destroy());
+    expect(await ctx.runBundleScripts()).toBe(1);
+    await ctx.step(1 / 60);
+    expect(ctx.scriptErrors()).toEqual([]);
+    expect(output.filter((e) => e.level === 'error').map((e) => e.message)).toEqual([
+      expect.stringMatching(/boom-spawn$/), expect.stringMatching(/boom-signal$/),
+    ]);
+  });
+
+  it.each([
+    { name: 'SpikeGame', fixture: spikegame, started: { server: 1, client: 1 } },
+    { name: 'Gate71', fixture: gate71, started: { server: 0, client: 4 } },
+  ])('$name normal tetap tanpa error', async ({ fixture, started }) => {
+    const output: OutputEntry[] = [];
+    const contexts = await PlaytestContexts.create(fixture as unknown as PlaytestBundle, {
+      onOutput: (entry) => output.push(entry),
+    });
+    cleanups.push(() => contexts.destroy());
+    expect(await contexts.runBundleScripts()).toEqual(started);
+    for (let frame = 0; frame < 90; frame++) await contexts.step(1 / 60);
+    expect(contexts.scriptErrors()).toEqual([]);
+    expect(output.filter((e) => e.level === 'error')).toEqual([]);
   });
 
   it('require ModuleScript rusak error jelas, modul bagus tetap bisa', async () => {

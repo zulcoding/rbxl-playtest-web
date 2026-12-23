@@ -29,8 +29,9 @@ import { Scheduler, type SchedulerStats } from './Scheduler';
  * PER-SCRIPT sebagai chunk terpisah (T11) lalu fungsi Luau-nya
  * diregistrasi ke bootstrap: syntax error satu script tercatat di
  * Output/telemetry/scriptErrors() dan tidak membunuh DataModel
- * maupun script lain. Tiap invokasi script/modul menerima local
- * script/game/workspace/require/Instance/Enum sendiri.
+ * maupun script lain. Error tak tertangani di entry script tercatat
+ * di Output/scriptErrors(). Tiap invokasi script/modul menerima
+ * local script/game/workspace/require/Instance/Enum sendiri.
  *
  * Host function __telemetry didaftarkan sekali saat engine dibuat
  * (env luau-web readonly sesudah create, ADR-0002) dan tidak bisa
@@ -75,9 +76,11 @@ export interface DataModelOptions {
   guiViewport?: { width: number; height: number };
 }
 
-/** Script bundle yang gagal compile (T11 isolasi per-script). */
+/** Kegagalan kompilasi atau error yang lolos dari entry script bundle. */
 export interface ScriptError {
+  phase: 'compile' | 'runtime';
   context: ContextName;
+  /** ID source di bundle, termasuk ketika yang berjalan adalah clone. */
   instanceId: string;
   runContext: string;
   message: string;
@@ -1039,6 +1042,7 @@ export class DataModelContext {
       );
     }
     const telemetry: TelemetryEntry[] = [];
+    const registeredRunContexts = new Map<string, string>();
     const remoteBox: { ctx: DataModelContext | null } = { ctx: null };
     const scheduler = await Scheduler.create({
       hostFunctions: {
@@ -1089,6 +1093,16 @@ export class DataModelContext {
           const ctx = remoteBox.ctx;
           if (ctx) ctx.dirtyPending = true;
         },
+        __reportScriptRuntimeError: (instanceId: string, message: string) => {
+          const ctx = remoteBox.ctx;
+          const runContext = registeredRunContexts.get(instanceId);
+          if (!ctx || runContext === undefined) return;
+          ctx.#scriptErrors.push({
+            phase: 'runtime', context, instanceId, runContext, message,
+          });
+          // Error sudah ditangkap di entry; scheduler tidak lagi mengirimnya ke Output.
+          options.onOutput?.({ level: 'error', message, chunkName: instanceId });
+        },
         __telemetry: (tier: number, api: string, detail: string) => {
           const entry: TelemetryEntry = {
             context,
@@ -1123,10 +1137,14 @@ export class DataModelContext {
             scriptChunk(script.source),
             script.instanceId,
           );
-          await dispatch('registerScriptFn', script.instanceId, fn);
+          const [registered] = await dispatch('registerScriptFn', script.instanceId, fn);
+          if (registered === true) {
+            registeredRunContexts.set(script.instanceId, script.runContext);
+          }
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           ctx.#scriptErrors.push({
+            phase: 'compile',
             context,
             instanceId: script.instanceId,
             runContext: script.runContext,
@@ -1621,7 +1639,7 @@ export class DataModelContext {
     return [...this.#telemetry];
   }
 
-  /** Script bundle yang gagal compile di konteks ini (T11). */
+  /** Error compile dan error entry script bundle di konteks ini. */
   scriptErrors(): ScriptError[] {
     return [...this.#scriptErrors];
   }
