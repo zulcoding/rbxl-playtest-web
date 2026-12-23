@@ -622,6 +622,76 @@ describe('T07 require + isolasi konteks', () => {
     ]);
   });
 
+  it.each([
+    {
+      name: 'pesan biasa',
+      failure: 'error("modul gagal")',
+      message: /modul gagal$/,
+    },
+    {
+      name: 'metamethod format gagal',
+      failure: 'error(setmetatable({}, { __tostring = function() error("gagal format") end }))',
+      message: /error Luau \(table\)$/,
+    },
+    {
+      name: 'metamethod format berhasil',
+      failure: 'error(setmetatable({}, { __tostring = function() return "modul gagal dengan pesan khusus" end }))',
+      message: /modul gagal dengan pesan khusus$/,
+    },
+  ])('require konkuren gagal ($name): owner dan waiter lanjut, retry tersimpan', async ({ failure, message }) => {
+    const moduleId = 'game/replicatedstorage/retry';
+    const { ctx, records, output } = await makeContext(bundle([
+      ...root,
+      { id: moduleId, className: 'ModuleScript', name: 'Retry', parentId: 'game/replicatedstorage' },
+    ], [{
+      instanceId: moduleId,
+      runContext: 'module',
+      source: `
+        local executions = (script:GetAttribute("Executions") or 0) + 1
+        script:SetAttribute("Executions", executions)
+        if executions == 1 then
+          task.wait()
+          ${failure}
+        end
+        return { answer = 42 }
+      `,
+    }]));
+    await ctx.run(`
+      local target = game.ReplicatedStorage.Retry
+      local function attempt(role)
+        task.spawn(function()
+          local ok, err = pcall(require, target)
+          record(role, ok, err)
+        end)
+      end
+      attempt("owner")
+      attempt("waiter")
+      record("loading", target:GetAttribute("Executions"))
+    `, 'require-failure-concurrent');
+    const loading = ['loading', 1];
+    const owner = ['owner', false, expect.stringMatching(message)];
+    expect(records).toEqual([loading]);
+    // Langkah tetap terbatas: owner menyelesaikan wait, lalu waiter di-resume lewat defer.
+    await ctx.step(0);
+    expect(records).toEqual([loading, owner]);
+    await ctx.step(0);
+    await ctx.run(`
+      task.spawn(function()
+        local target = game.ReplicatedStorage.Retry
+        local result = require(target)
+        record("retry", result.answer, require(target) == result, target:GetAttribute("Executions"))
+      end)
+    `, 'require-failure-retry');
+    expect(records).toEqual([
+      loading,
+      owner,
+      ['waiter', false, expect.stringMatching(message)],
+      ['retry', 42, true, 2],
+    ]);
+    expect(ctx.scriptErrors()).toEqual([]);
+    expect(output).toEqual([]);
+  });
+
   it('circular lintas coroutine: tidak deadlock, dua caller error, cache bisa retry', async () => {
     const { ctx, records } = await makeContext(moduleBundle);
     await ctx.run(

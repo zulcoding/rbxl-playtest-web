@@ -16,6 +16,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Slice111: `require(ModuleScript)` tidak lagi macet ketika modul yang
+  sempat yield melempar objek dengan `__tostring` yang gagal. Pemanggil
+  awal dan pemanggil yang menunggu menerima pesan fallback; pemanggilan
+  berikutnya bisa menjalankan ulang modul. Pesan error biasa tetap sama.
 - Slice110: `scriptErrors()` kini mencatat error tak tertangani dari
   entry script bundle di server dan client, termasuk setelah `task.wait()`.
   Fase `compile` dan `runtime` dibedakan; LocalScript clone tetap menunjuk
