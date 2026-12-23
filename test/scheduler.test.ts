@@ -205,6 +205,34 @@ describe('T02 gate (e): error callback terisolasi', () => {
     expect(errors).toHaveLength(2);
     expect(errors[0]?.message).toContain('boom-callback');
   });
+
+  it('error raw dengan __tostring gagal tidak memutus step scheduler', async () => {
+    const { scheduler, records, output } = await makeScheduler();
+    await scheduler.run(
+      `
+      Scheduler.onRaw("go", function()
+        error(setmetatable({}, {
+          __tostring = function() error("boom-tostring") end,
+        }))
+      end)
+      Scheduler.onRaw("go", function() record("survivor") end)
+      task.defer(function() record("defer") end)
+      task.delay(0, function() record("timer") end)
+      `,
+      'raw-error-tostring',
+    );
+    await scheduler.fireRaw('go');
+
+    const expectedRecords = [['survivor'], ['defer'], ['timer']];
+    const expectedOutput = [{ level: 'error', message: 'error Luau (table)' }];
+    const now = await scheduler.step(0);
+    expect({ now, records }).toEqual({ now: 0, records: expectedRecords });
+    expect(output).toEqual(expectedOutput);
+
+    expect(await scheduler.step(0)).toBe(0);
+    expect(records).toEqual(expectedRecords);
+    expect(output).toEqual(expectedOutput);
+  });
 });
 
 describe('T02 semantik ordering spawn/defer/wait', () => {
