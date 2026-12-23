@@ -111,6 +111,20 @@ function cleanTarget(root, file) {
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
+export function parseVitestReport(report) {
+  const { success, numPassedTests: passed, numFailedTests: failed, numTotalTests: total } = report ?? {};
+  if (![passed, failed, total].every((count) => Number.isSafeInteger(count) && count >= 0)
+    || passed + failed > total) {
+    throw new Error('jumlah tes pada laporan Vitest tidak konsisten');
+  }
+  if (success !== (failed === 0)) {
+    throw new Error('success pada laporan Vitest tidak cocok dengan jumlah tes gagal');
+  }
+  return { passed, failed, total };
+}
+
+const formatTestCounts = ({ passed, failed, total }) => `${passed} lulus, ${failed} gagal, ${total} total`;
+
 async function runTests(root, reportPath, signal) {
   signal.throwIfAborted();
   rmSync(reportPath, { force: true });
@@ -130,14 +144,13 @@ async function runTests(root, reportPath, signal) {
   // Exit 1 saja juga bisa berarti startup/collection error. Wajib ada
   // hasil tes dari kedua file sebelum mengklasifikasikan mutan.
   const report = JSON.parse(readFileSync(reportPath, 'utf8'));
+  const counts = parseVitestReport(report);
   if (!specs.every((spec) => report.testResults?.some((file) =>
     file.name === resolve(root, spec) && !file.message
     && file.assertionResults?.some(({ status }) => status === 'passed' || status === 'failed')))) {
     throw new Error('laporan Vitest tidak lengkap atau file tes gagal dimuat');
   }
-  const { success, numFailedTests: failed, numTotalTests: total } = report;
-  if (code === 0 && success === true && failed === 0) return { failed, total };
-  if (code === 1 && success === false && failed > 0) return { failed, total };
+  if (code === (counts.failed === 0 ? 0 : 1)) return counts;
   throw new Error(`exit Vitest ${code} tidak cocok dengan hasil tes`);
 }
 
@@ -188,15 +201,15 @@ async function main(args) {
     temp = mkdtempSync(join(tmpdir(), 'roplay-mutation-'));
     const run = () => runTests(root, join(temp, 'vitest.json'), controller.signal);
     const baseline = await run();
-    if (baseline.failed) throw new Error(`${baseline.failed}/${baseline.total} tes gagal tanpa mutasi`);
-    console.log(`Baseline: ${baseline.total} tes lulus`);
+    if (baseline.failed) throw new Error(`tes gagal tanpa mutasi (${formatTestCounts(baseline)})`);
+    console.log(`Baseline: ${formatTestCounts(baseline)}`);
     for (const plan of plans) {
       phase = plan.label;
       controller.signal.throwIfAborted();
-      const { failed, total } = await runMutation(root, plan, run);
-      const verdict = failed ? 'KILLED' : 'SURVIVED';
+      const result = await runMutation(root, plan, run);
+      const verdict = result.failed ? 'KILLED' : 'SURVIVED';
       counts[verdict]++;
-      console.log(`${verdict} ${plan.label} (${failed}/${total} tes gagal)`);
+      console.log(`${verdict} ${plan.label} (${formatTestCounts(result)})`);
     }
   } catch (error) {
     reportError(error);
