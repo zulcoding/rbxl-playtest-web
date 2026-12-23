@@ -14976,6 +14976,20 @@ resetGuiOnSpawn = function()
 end
 
 
+-- Dipakai dispatch input, require, dan entry script. Simpan builtin
+-- privat sebelum bundle berjalan, tanpa menambah local chunk utama.
+-- __tostring objek error bisa gagal atau bukan string.
+do
+	local protectedCall, stringify, valueType = pcall, tostring, type
+	function pathApi.formatLuauError(err)
+		local ok, message = protectedCall(stringify, err)
+		if ok and valueType(message) == "string" then
+			return message
+		end
+		return "error Luau (" .. valueType(err) .. ")"
+	end
+end
+
 -- Input slice18 (ADR-0055): UserInputService +
 -- ContextActionService. Satu blok do: local helper tidak
 -- menambah local chunk utama (batas 200). Urutan dispatch
@@ -15046,8 +15060,8 @@ do
 		local ok, result = pcall(action.fn, action.name,
 			enumItem("UserInputState", stateName), inputObject)
 		if not ok then
-			__outputError(
-				`ContextAction "{action.name}": {tostring(result)}`)
+			local message = pathApi.formatLuauError(result)
+			__outputError(`ContextAction "{action.name}": {message}`)
 			return false
 		end
 		local data = type(result) == "table"
@@ -19409,19 +19423,6 @@ pathApi.font.lib = datatypeLib("Font", {
 -- hendak menunggu A) terdeteksi dari rantai dependensi owner
 -- sebelum yield: error berisi rantai, kedua caller error, cache
 -- bersih untuk retry — bukan deadlock.
-
--- Simpan builtin privat sebelum bundle berjalan, tanpa menambah local
--- di chunk utama. __tostring objek error bisa gagal atau bukan string.
-do
-	local protectedCall, stringify, valueType = pcall, tostring, type
-	function pathApi.formatLuauError(err)
-		local ok, message = protectedCall(stringify, err)
-		if ok and valueType(message) == "string" then
-			return message
-		end
-		return "error Luau (" .. valueType(err) .. ")"
-	end
-end
 
 local moduleCache = {} -- id -> { state, value, owner, waiters, record }
 -- Stack require PER COROUTINE (Dot loop 1 P2): modul yang yield
