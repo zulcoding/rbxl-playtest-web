@@ -16,6 +16,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Slice112: error callback dengan `__tostring` yang gagal tidak lagi
+  memutus step scheduler. Handler raw berikutnya, defer, dan timer tetap
+  berjalan sesuai urutan. Error callback tetap hanya masuk Output;
+  pesan biasa tidak berubah, dan format yang gagal memakai fallback
+  seperti `error Luau (table)`.
 - Slice111: `require(ModuleScript)` tidak lagi macet ketika modul yang
   sempat yield melempar objek dengan `__tostring` yang gagal. Pemanggil
   awal dan pemanggil yang menunggu menerima pesan fallback; pemanggilan

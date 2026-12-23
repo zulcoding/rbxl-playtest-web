@@ -45,8 +45,15 @@ local function nextSeq()
 	return seq
 end
 
+-- Simpan builtin privat sebelum bundle berjalan. __tostring objek
+-- error bisa gagal atau bukan string; jangan putuskan antrean callback.
+local protectedCall, stringify, valueType = pcall, tostring, type
 local function reportError(err)
-	__outputError(tostring(err))
+	local ok, message = protectedCall(stringify, err)
+	if not ok or valueType(message) ~= "string" then
+		message = "error Luau (" .. valueType(err) .. ")"
+	end
+	__outputError(message)
 end
 
 local resumeThread -- forward declaration (rekursi lewat SignalClass/Fire)
