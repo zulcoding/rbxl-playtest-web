@@ -83,6 +83,15 @@ describe('checkpoint runner orchestration (slice93)', () => {
     expect(attempt.scriptErrorsAfter).toBe(0);
   });
 
+  it('slice107: sensus sesudah hilang, kosong bukan none-visible', async () => {
+    const after = snap({ prompts: { visibleIds: [], visibleDetails: [], dispatches: 0 } });
+    const attempt = await attemptPrompt({
+      state: queueState([snap(), after]), tracker: createPromptTracker(),
+      key: noSleep, sleep: noSleep,
+    });
+    expect(attempt).toMatchObject({ census: null, verdict: 'failed' });
+  });
+
   it('scriptErrorsAfter dari snapshot sesudah: triggered tapi pass gugur', async () => {
     keys.length = 0;
     const tracker = createPromptTracker();
@@ -99,6 +108,8 @@ describe('checkpoint runner orchestration (slice93)', () => {
     });
     expect(keys).toEqual(['keyDown:KeyE', 'keyUp:KeyE']);
     expect(attempt.verdict).toBe('triggered');
+    // Prompt hanya terlihat di snapshot sebelum input.
+    expect(attempt.sawVisiblePrompt).toBe(true);
     // Bukan nilai before (0): error muncul sesudah tekan.
     expect(attempt.scriptErrorsAfter).toBe(2);
     const base = {
@@ -397,6 +408,17 @@ describe('checkpoint runner orchestration (slice93)', () => {
     ]);
   });
 
+  it('slice107: hold berhasil tapi keyUp gagal -> error asli merambat', async () => {
+    const releaseError = new Error('keyUp boom');
+    await expect(attemptPrompt({
+      state: queueState([visibleSnap()]), tracker: createPromptTracker(),
+      key: async (type: string) => {
+        if (type === 'keyUp') throw releaseError;
+      },
+      sleep: noSleep,
+    })).rejects.toBe(releaseError);
+  });
+
   it('slice95: hold+keyUp sama-sama gagal -> AggregateError', async () => {
     const tracker = createPromptTracker();
     const err = await attemptPrompt({
@@ -692,15 +714,18 @@ describe('checkpoint runner orchestration (slice93)', () => {
     }
   });
 
-  it('slice106: suffix ID sibling bukan dispatch untuk target', () => {
+  it('slice106/107: ID sibling bukan dispatch untuk target di kedua arah', () => {
     // Exporter memberi suffix -2 pada sibling dengan slug sama.
-    const targetId = 'game/workspace/post/stamp';
+    const stampId = 'game/workspace/post/stamp';
+    const siblingId = `${stampId}-2`;
     const base = {
       census: { total: 2, enabled: 2 }, visibleCount: 1, afterVisibleCount: 1,
-      targetId, dispatchesBefore: 0, dispatchesAfter: 1,
+      dispatchesBefore: 0, dispatchesAfter: 1,
     };
-    expect(promptVerdict({ ...base, lastDispatchedPromptId: targetId })).toBe('triggered');
-    expect(promptVerdict({ ...base, lastDispatchedPromptId: `${targetId}-2` })).toBe('failed');
+    for (const [targetId, otherId] of [[stampId, siblingId], [siblingId, stampId]]) {
+      expect(promptVerdict({ ...base, targetId, lastDispatchedPromptId: targetId })).toBe('triggered');
+      expect(promptVerdict({ ...base, targetId, lastDispatchedPromptId: otherId })).toBe('failed');
+    }
   });
 
   it('slice101: delta dispatch baseline nonzero wajib naik', () => {
