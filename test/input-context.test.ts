@@ -3,6 +3,7 @@ import type {
   BundleInstance, BundleScript, PlaytestBundle,
 } from '../src/bundle/validateBundle';
 import { PlaytestContexts } from '../src/luau/DataModel';
+import type { OutputEntry } from '../src/luau/ILuauEngine';
 import {
   applyDeadzone, cursorDecision, GamepadPollState,
   GamepadTracker, handleGamepadDisconnect,
@@ -1088,6 +1089,56 @@ describe('slice18 Luau ContextAction/UserInput', () => {
       ['unbound', null, false],
     ]);
     expect(ctx.client.scriptErrors()).toEqual([]);
+  });
+
+  it.each([
+    ['melempar', 'error("gagal format")', 'error Luau (table)'],
+    ['bukan string', 'return false', 'error Luau (table)'],
+    ['berhasil', 'return "pesan aksi"', 'pesan aksi'],
+  ])('error aksi tetap Pass saat __tostring %s', async (_, stringify, message) => {
+    const records: unknown[][] = [];
+    const output: OutputEntry[] = [];
+    const ctx = await PlaytestContexts.create(bundle(), {
+      hostFunctions: { record: (...args: unknown[]) => records.push(args) },
+      onOutput: (entry) => output.push(entry),
+    });
+    cleanups.push(() => ctx.destroy());
+    await ctx.client.run(`
+      local CAS = game:GetService("ContextActionService")
+      local UIS = game:GetService("UserInputService")
+      CAS:BindAction("Boom", function(_, state)
+        if state == Enum.UserInputState.Begin then
+          record("boom", state.Name)
+          error(setmetatable({}, { __tostring = function() ${stringify} end }))
+        end
+        return Enum.ContextActionResult.Pass
+      end, false, Enum.KeyCode.F)
+      CAS:BindActionAtPriority("After", function(_, state)
+        record("after", state.Name)
+        return Enum.ContextActionResult.Sink
+      end, false, 1000, Enum.KeyCode.F)
+      UIS.InputBegan:Connect(function(input, processed)
+        record("began", input.KeyCode.Name, processed)
+      end)
+      UIS.InputEnded:Connect(function(input, processed)
+        record("ended", input.KeyCode.Name, processed)
+      end)
+    `, 'input');
+
+    expect(await ctx.client.fireUserInput({
+      phase: 'InputBegan', key: 'F', type: 'Keyboard',
+    })).toEqual({ sunk: true, gameProcessed: true });
+    expect(records).toEqual([
+      ['boom', 'Begin'], ['after', 'Begin'], ['began', 'F', true],
+    ]);
+    await ctx.client.fireUserInput({
+      phase: 'InputEnded', key: 'F', type: 'Keyboard',
+    });
+    expect(records.slice(3)).toEqual([
+      ['after', 'End'], ['ended', 'F', true],
+    ]);
+    expect(output.filter((entry) => entry.level === 'error').map((entry) => entry.message))
+      .toEqual([`ContextAction "Boom": ${message}`]);
   });
 
   it('lifecycle unbind/rebind/blur Cancel tepat sekali', async () => {
