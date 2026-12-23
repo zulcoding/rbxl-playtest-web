@@ -5,6 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Slice108: `npm run mutation:checkpoint` mengaudit satu mutan per run
+  Vitest dan memverifikasi pemulihan byte asli. Fixture prompt satu-fase
+  menutup tiga survivor pada walk baseline, walk stop, dan landed, serta
+  mengunci jump polling (7/7 mutan tertangkap). Lihat
+  [log dan workflow checkpoint bundle](docs/slice108-mutation-log.md).
+  Tanpa perubahan runtime; Studio/GPU/publish tetap HOLD.
+
 ### Fixed
 
 - Slice107: regresi checkpoint prompt — dispatch `stamp` untuk target
