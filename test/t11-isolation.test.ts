@@ -358,6 +358,50 @@ describe('T11 isolasi per-script', () => {
     expect(output.slice(1)).toEqual([{ level: 'error', chunkName: serverRuntimeId, message }]);
   });
 
+  it('require modul gagal: hanya entry waiter yang tidak menangkap error dilaporkan', async () => {
+    const bundle = makeBundle();
+    bundle.scripts = [
+      {
+        instanceId: brokenModuleId,
+        runContext: 'module',
+        source: `
+          task.wait()
+          error(setmetatable({}, { __tostring = function() error("gagal format") end }))
+        `,
+      },
+      {
+        instanceId: 'game/serverscriptservice/good',
+        runContext: 'server',
+        source: 'assert(not pcall(require, game.ReplicatedStorage.BrokenModule))',
+      },
+      {
+        instanceId: serverRuntimeId,
+        runContext: 'server',
+        source: `
+          getfenv().tostring = function() return "format global" end
+          assert(tostring("probe") == "format global")
+          require(game.ReplicatedStorage.BrokenModule)
+        `,
+      },
+    ];
+    const output: OutputEntry[] = [];
+    const ctx = await DataModelContext.create(bundle, 'server', {
+      onOutput: (entry) => output.push(entry),
+    });
+    cleanups.push(() => ctx.destroy());
+    expect(await ctx.runBundleScripts()).toBe(2);
+    await ctx.step(0);
+    expect(ctx.scriptErrors()).toEqual([]);
+    expect(output).toEqual([]);
+    await ctx.step(0);
+    const errors = ctx.scriptErrors();
+    expect(errors).toEqual([{
+      phase: 'runtime', context: 'server', instanceId: serverRuntimeId, runContext: 'server',
+      message: expect.stringMatching(/error Luau \(table\)$/),
+    }]);
+    expect(output).toEqual([{ level: 'error', chunkName: serverRuntimeId, message: errors[0]!.message }]);
+  });
+
   it('entry berikutnya tetap memakai task.spawn dan pcall dari bootstrap', async () => {
     const bundle = makeBundle();
     bundle.scripts = [

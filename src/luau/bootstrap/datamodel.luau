@@ -19410,6 +19410,19 @@ pathApi.font.lib = datatypeLib("Font", {
 -- sebelum yield: error berisi rantai, kedua caller error, cache
 -- bersih untuk retry — bukan deadlock.
 
+-- Simpan builtin privat sebelum bundle berjalan, tanpa menambah local
+-- di chunk utama. __tostring objek error bisa gagal atau bukan string.
+do
+	local protectedCall, stringify, valueType = pcall, tostring, type
+	function pathApi.formatLuauError(err)
+		local ok, message = protectedCall(stringify, err)
+		if ok and valueType(message) == "string" then
+			return message
+		end
+		return "error Luau (" .. valueType(err) .. ")"
+	end
+end
+
 local moduleCache = {} -- id -> { state, value, owner, waiters, record }
 -- Stack require PER COROUTINE (Dot loop 1 P2): modul yang yield
 -- membiarkan coroutine lain jalan; stack global mencampur nama
@@ -19561,7 +19574,7 @@ requireModule = function(target)
 	if not ok or value == nil then
 		local message = ok
 			and `require({fullName(record)}): ModuleScript must return a value`
-			or tostring(value)
+			or pathApi.formatLuauError(value)
 		moduleCache[record.id] = nil
 		-- Owner dibersihkan sebelum waiter di-resume (defer):
 		-- rantai dependensi waiter yang belum resume tidak boleh
@@ -19597,7 +19610,7 @@ end
 -- ke global. Scope bootstrap ini menangkap builtin sebelum bundle berjalan
 -- tanpa menambah local di chunk yang dekat batas.
 local runScriptRecord = (function()
-	local protectedCall, stringify, valueType, spawn = pcall, tostring, type, task.spawn
+	local protectedCall, spawn = pcall, task.spawn
 	return function(record)
 		local sourceFn = record.sourceFn
 		if sourceFn == nil or record.destroyed then
@@ -19634,12 +19647,7 @@ local runScriptRecord = (function()
 				TweenInfoLib
 			)
 			if not ok then
-				-- __tostring pada objek error bisa gagal atau bukan string.
-				local formatted, message = protectedCall(stringify, err)
-				if not formatted or valueType(message) ~= "string" then
-					message = "error Luau (" .. valueType(err) .. ")"
-				end
-				pathApi.reportScriptRuntimeError(sourceInstanceId, message)
+				pathApi.reportScriptRuntimeError(sourceInstanceId, pathApi.formatLuauError(err))
 			end
 		end)
 		return true
