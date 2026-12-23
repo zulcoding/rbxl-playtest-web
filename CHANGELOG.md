@@ -21,9 +21,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Fase `compile` dan `runtime` dibedakan; LocalScript clone tetap menunjuk
   ID source bundle dan tiap kegagalan muncul sekali di Output. Error yang
   ditangani `pcall` dan `warn()` tidak dihitung. Error pada callback terpisah
-  `task.spawn` atau Signal tetap hanya di Output. Reporter runtime tidak
-  diekspos ke script bundle, sehingga script tidak bisa memalsukan diagnostik
-  lewat reporter. Studio/GPU/touch/publish tetap HOLD.
+  `task.spawn` atau Signal tetap hanya di Output. Reporter runtime tetap
+  privat; wrapper entry hanya menjalankan fungsi source yang terikat dan
+  tidak bisa dipanggil ulang lewat frame debug. Penggantian `tostring`
+  global tidak menghilangkan diagnostik; jika format gagal, pesan fallback
+  tetap string. Studio/GPU/touch/publish tetap HOLD.
 - Slice109: log mutation batch memisahkan tes lulus, gagal, dan total,
   serta menolak laporan Vitest yang inkonsisten. Kedua fixture lulus
   [checkpoint Chromium headless](docs/slice109-bundle-workflow.md);

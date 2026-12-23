@@ -19594,45 +19594,57 @@ end
 -- Runner script bundle ---------------------------------------------------
 
 -- Reporter diikat lewat dispatch host ke tabel privat pathApi, bukan
--- ke global. Ini juga tidak menambah local di chunk yang dekat batas.
-local function runScriptRecord(record)
-	if record.sourceFn == nil or record.destroyed then
-		return false
-	end
-	if getPropertyValue(record, "Disabled") == true then
-		return false
-	end
-	-- pcall Luau bisa yield: entry tetap di coroutine yang sama saat
-	-- task.wait/Signal:Wait/require ditunda. Callback terpisah tetap
-	-- ditangani scheduler. ID diagnostik selalu menunjuk source bundle.
-	local sourceInstanceId = record.sourceInstanceId
-	task.spawn(
-		function(fn, ...)
-			local ok, err = pcall(fn, ...)
+-- ke global. Scope bootstrap ini menangkap builtin sebelum bundle berjalan
+-- tanpa menambah local di chunk yang dekat batas.
+local runScriptRecord = (function()
+	local protectedCall, stringify, valueType, spawn = pcall, tostring, type, task.spawn
+	return function(record)
+		local sourceFn = record.sourceFn
+		if sourceFn == nil or record.destroyed then
+			return false
+		end
+		-- Default Disabled adalah false; baca nilai tersimpan tanpa
+		-- decoder properti umum yang bergantung pada global VM.
+		if record.properties.Disabled == true then
+			return false
+		end
+		local sourceInstanceId, scriptProxy = record.sourceInstanceId, record.proxy
+		local entered = false
+		spawn(function()
+			-- debug.info bisa menemukan frame entry yang sedang yield.
+			-- Jangan terima argumen atau jalankan ulang entry yang sama.
+			if entered then return end
+			entered = true
+			-- pcall Luau bisa yield. Callback terpisah tetap ditangani
+			-- scheduler; ID diagnostik selalu menunjuk source bundle.
+			local ok, err = protectedCall(
+				sourceFn,
+				scriptProxy,
+				gameRecord.proxy,
+				serviceRecords.Workspace.proxy,
+				requireModule,
+				InstanceLib,
+				EnumLib,
+				Vector3Lib,
+				CFrameLib,
+				Color3Lib,
+				UDimLib,
+				UDim2Lib,
+				BrickColorLib,
+				TweenInfoLib
+			)
 			if not ok then
-				-- Error Luau bisa berupa objek dengan __tostring yang gagal.
-				local formatted, message = pcall(tostring, err)
-				pathApi.reportScriptRuntimeError(sourceInstanceId,
-					formatted and message or `error Luau ({type(err)})`)
+				-- __tostring pada objek error bisa gagal atau bukan string.
+				local formatted, message = protectedCall(stringify, err)
+				if not formatted or valueType(message) ~= "string" then
+					message = "error Luau (" .. valueType(err) .. ")"
+				end
+				pathApi.reportScriptRuntimeError(sourceInstanceId, message)
 			end
-		end,
-		record.sourceFn,
-		record.proxy,
-		gameRecord.proxy,
-		serviceRecords.Workspace.proxy,
-		requireModule,
-		InstanceLib,
-		EnumLib,
-		Vector3Lib,
-		CFrameLib,
-		Color3Lib,
-		UDimLib,
-		UDim2Lib,
-		BrickColorLib,
-		TweenInfoLib
-	)
-	return true
-end
+		end)
+		return true
+	end
+end)()
 
 runLocalScriptsIn = function(root)
 	local started = 0

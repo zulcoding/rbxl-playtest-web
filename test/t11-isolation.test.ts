@@ -269,6 +269,119 @@ describe('T11 isolasi per-script', () => {
     ]);
   });
 
+  it('entry yang terlihat lewat debug.info tidak bisa dijalankan ulang', async () => {
+    const bundle = makeBundle();
+    bundle.scripts = [
+      {
+        instanceId: serverRuntimeId,
+        runContext: 'server',
+        source: `
+          getfenv().testEntryThread = coroutine.running()
+          print("Target mulai")
+          workspace.Score.Changed:Wait()
+          print("Target selesai")
+        `,
+      },
+      {
+        instanceId: 'game/serverscriptservice/good',
+        runContext: 'server',
+        source: `
+          local thread = getfenv().testEntryThread
+          assert(coroutine.status(thread) == "suspended")
+          local level = 1
+          local source, entry = debug.info(thread, level, "sf")
+          while entry ~= nil and not string.find(source, "datamodel-bootstrap-server", 1, true) do
+            level += 1
+            source, entry = debug.info(thread, level, "sf")
+          end
+          assert(entry, "frame entry tidak ditemukan")
+          -- Periksa kontrak tanpa memberikan callback asing ke entry.
+          local argCount, variadic = debug.info(entry, "a")
+          assert(argCount == 0 and not variadic, "entry menerima argumen")
+          entry()
+          print("Percobaan selesai")
+          workspace.Score.Value = 42
+        `,
+      },
+    ];
+    const output: OutputEntry[] = [];
+    const ctx = await DataModelContext.create(bundle, 'server', {
+      onOutput: (entry) => output.push(entry),
+    });
+    cleanups.push(() => ctx.destroy());
+    expect(await ctx.runBundleScripts()).toBe(2);
+    expect(ctx.scriptErrors()).toEqual([]);
+    expect(output).toEqual([
+      { level: 'print', message: 'Target mulai' },
+      { level: 'print', message: 'Percobaan selesai' },
+      { level: 'print', message: 'Target selesai' },
+    ]);
+  });
+
+  it.each([
+    {
+      name: 'error string',
+      failure: 'error("boom-setelah-wait")',
+      message: expect.stringMatching(/boom-setelah-wait$/),
+    },
+    {
+      name: 'metamethod format gagal',
+      failure: 'error(setmetatable({}, { __tostring = function() error("gagal format") end }))',
+      message: 'error Luau (table)',
+    },
+  ])('$name setelah yield tetap dilaporkan ketika tostring diganti', async ({ failure, message }) => {
+    const bundle = makeBundle();
+    bundle.scripts = [
+      { instanceId: serverRuntimeId, runContext: 'server', source: `task.wait()\n${failure}` },
+      {
+        instanceId: 'game/serverscriptservice/good',
+        runContext: 'server',
+        source: `
+          getfenv().tostring = function() return {} end
+          assert(type(tostring("probe")) == "table")
+          print("tostring diganti")
+        `,
+      },
+    ];
+    const output: OutputEntry[] = [];
+    const ctx = await DataModelContext.create(bundle, 'server', {
+      onOutput: (entry) => output.push(entry),
+    });
+    cleanups.push(() => ctx.destroy());
+    expect(await ctx.runBundleScripts()).toBe(2);
+    expect(output).toEqual([{ level: 'print', message: 'tostring diganti' }]);
+    expect(ctx.scriptErrors()).toEqual([]);
+    await ctx.step(1 / 60);
+    expect(ctx.scriptErrors()).toEqual([{
+      phase: 'runtime', context: 'server', instanceId: serverRuntimeId, runContext: 'server', message,
+    }]);
+    expect(output.slice(1)).toEqual([{ level: 'error', chunkName: serverRuntimeId, message }]);
+  });
+
+  it('entry berikutnya tetap memakai task.spawn dan pcall dari bootstrap', async () => {
+    const bundle = makeBundle();
+    bundle.scripts = [
+      {
+        instanceId: 'game/serverscriptservice/good',
+        runContext: 'server',
+        source: `
+          local function noop() return true end
+          getfenv().pcall = noop
+          task.spawn = noop
+          assert(pcall == noop and task.spawn == noop)
+        `,
+      },
+      { instanceId: serverRuntimeId, runContext: 'server', source: 'error("boom-entry")' },
+    ];
+    const ctx = await DataModelContext.create(bundle, 'server');
+    cleanups.push(() => ctx.destroy());
+    expect(await ctx.runBundleScripts()).toBe(2);
+    expect(ctx.scriptErrors()).toEqual([{
+      phase: 'runtime', context: 'server', instanceId: serverRuntimeId, runContext: 'server',
+      message: expect.stringMatching(/boom-entry$/),
+    }]);
+  });
+
   it('clone LocalScript setelah respawn tetap melaporkan ID source bundle', async () => {
     const ctx = await DataModelContext.create(makeBundle(), 'client');
     cleanups.push(() => ctx.destroy());
