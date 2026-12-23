@@ -16,6 +16,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Slice109: log mutation batch memisahkan tes lulus, gagal, dan total,
+  serta menolak laporan Vitest yang inkonsisten. Kedua fixture lulus
+  [checkpoint Chromium headless](docs/slice109-bundle-workflow.md);
+  Studio/GPU/publish tetap HOLD.
 - Slice107: regresi checkpoint prompt — dispatch `stamp` untuk target
   `stamp-2` wajib `failed`; dispatch tepat `stamp-2` tetap `triggered`.
   Audit runner mengunci riwayat sebelum input, error `keyUp` setelah hold
