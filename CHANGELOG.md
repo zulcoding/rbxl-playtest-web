@@ -7,6 +7,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Slice105: batch audit mutasi checkpoint runner/judge
+  (61 mutan, 2 file tes) — regresi untuk batas eksklusif
+  `dxz > 2` / `peak > baseY + 1`, spawn non-fallback dan
+  kanal script error; riwayat prompt, snapshot/dispatch
+  sesudah input, polling dan transisi walk/jump; serta
+  pemetaan tombol CDP dan hold pecahan/non-finite. Whitelist
+  verdict sudah terkunci. Setelah regresi, 60/61 mutan
+  tertangkap (sebelumnya 9/61); penghapusan floor `holdMsFor`
+  ekuivalen. Test-only, bukan bukti Studio/GPU/publish (HOLD).
 - Slice104: batch konsolidasi audit mutasi checkpoint
   judge (18 mutan, 2 file tes) — dua survivor nyata
   ditutup: `afterVisibleCount > visibleCount`

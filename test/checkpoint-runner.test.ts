@@ -71,11 +71,12 @@ describe('checkpoint runner orchestration (slice93)', () => {
     expect(attempt.pressed).toBeNull();
   });
 
-  it('tidak pernah terlihat: none-visible + sensus, bukan failed', async () => {
+  it('tidak pernah terlihat: none-visible + sensus, tanpa input atau settle', async () => {
     const tracker = createPromptTracker();
     const attempt = await attemptPrompt({
-      state: queueState([snap(), snap()]),
-      key: recordKey, sleep: noSleep, tracker,
+      state: queueState([snap(), snap()]), tracker,
+      key: async () => { throw new Error('key tanpa target'); },
+      sleep: async () => { throw new Error('sleep tanpa target'); },
     });
     expect(attempt.verdict).toBe('none-visible');
     expect(attempt.census).toEqual(census);
@@ -115,6 +116,63 @@ describe('checkpoint runner orchestration (slice93)', () => {
     })).toBe(false);
   });
 
+  it.each(['visibleIds', 'visibleDetails'])('slice105: tracker membaca %s sendiri dan menyimpan riwayat', (field) => {
+    const tracker = createPromptTracker();
+    tracker.note(null);
+    expect(tracker.sawVisiblePrompt).toBe(false);
+    const entries = field === 'visibleIds' ? ['p1'] : [{ id: 'p1' }];
+    const seen = snap({ prompts: { [field]: entries } });
+    expect(tracker.note(seen)).toBe(seen);
+    tracker.note(snap());
+    expect(tracker.sawVisiblePrompt).toBe(true);
+  });
+
+  it.each([
+    { dispatches: 8, enabled: 2, verdict: 'triggered' },
+    { dispatches: 7, enabled: 2, verdict: 'failed' },
+    { dispatches: 8, enabled: 1, verdict: 'failed' },
+  ])('slice105: prompt pertama, dispatch $dispatches, enabled $enabled -> $verdict', async ({ dispatches, enabled, verdict }) => {
+    // Dispatch lama untuk p1 tetap tercatat bila input baru tidak berhasil.
+    const before = snap({ prompts: {
+      visibleIds: ['p1', 'p2'], dispatches: 7, census: { total: 3, enabled: 3 },
+      visibleDetails: [
+        { id: 'p1', keyboardKeyCode: 'F5', holdDuration: 1.25 },
+        { id: 'p2', keyboardKeyCode: 'E', holdDuration: 0 },
+      ],
+    } });
+    // Hanya sensus sesudah yang boleh memvalidasi visibleIds sesudah.
+    const afterCensus = { total: 3, enabled };
+    const after = snap({ prompts: {
+      visibleIds: ['p2', 'p3'], dispatches, triggers: 9,
+      lastDispatchedPromptId: 'p1', census: afterCensus,
+    } });
+    const events: unknown[] = [];
+    const next = queueState([before, after]);
+    const attempt = await attemptPrompt({
+      state: async () => { events.push('state'); return next(); },
+      key: async (...event: [string, string, string, number]) => { events.push(event); },
+      sleep: async (ms: number) => { events.push(ms); },
+      tracker: createPromptTracker(),
+    });
+    expect(events).toEqual([
+      'state', ['keyDown', 'F5', 'F5', 116], 1_850,
+      ['keyUp', 'F5', 'F5', 116], 1_000, 'state',
+    ]);
+    expect(attempt).toMatchObject({
+      pressed: { id: 'p1', keyCode: 'F5', code: 'F5', holdDuration: 1.25 },
+      visibleIds: ['p2', 'p3'], census: afterCensus, triggers: 9,
+      dispatchesBefore: 7, dispatchesAfter: dispatches, verdict,
+    });
+  });
+
+  it('slice105: prompt muncul sesudah sampel awal; retry kosong tetap failed', async () => {
+    const tracker = createPromptTracker();
+    const state = queueState([snap(), visibleSnap(), snap(), snap()]);
+    const step = () => attemptPrompt({ state, key: recordKey, sleep: noSleep, tracker });
+    expect(await step()).toMatchObject({ verdict: 'failed', pressed: null, visibleIds: ['p1'] });
+    expect(await step()).toMatchObject({ verdict: 'failed', pressed: null, sawVisiblePrompt: true });
+  });
+
   it('baseline walk sesudah prompt: teleport tidak terhitung WASD', async () => {
     keys.length = 0;
     const tracker = createPromptTracker();
@@ -132,6 +190,25 @@ describe('checkpoint runner orchestration (slice93)', () => {
     expect(walk.from).toEqual({ x: 100, y: 5, z: 0 });
     expect(walk.dxz).toBe(3);
     expect(walk.stepCount).toBe(42);
+  });
+
+  it('slice105: baseline walk hilang pakai fallback; jarak XZ tanpa Y', async () => {
+    const fallbackPosition = { x: 10, y: 5, z: 20 };
+    const stopped = snap({ position: { x: 13, y: 17, z: 16 }, stepCount: 42 });
+    const holds: number[] = [];
+    const walk = await runWalkStep({
+      state: async () => null, tracker: createPromptTracker(), key: async () => {},
+      sleep: async (ms: number) => { holds.push(ms); }, walkMs: 125,
+      waitFor: async (label: string, predicate: (s: Snap) => boolean) => {
+        expect(label).toBe('walk stop');
+        expect(predicate(snap({ grounded: false }))).toBe(false);
+        expect(predicate(stopped)).toBe(true);
+        return stopped;
+      },
+      fallbackPosition,
+    });
+    expect(holds).toEqual([125]);
+    expect(walk).toEqual({ from: fallbackPosition, to: stopped.position, dxz: 5, stepCount: 42 });
   });
 
   it('transisi walk->jump: baseY dari posisi akhir walk (Astra R1 P1)', async () => {
@@ -178,6 +255,35 @@ describe('checkpoint runner orchestration (slice93)', () => {
     // Baseline state diambil sebelum keyDown WASD.
     expect(events[0]).toBe('state');
     expect(events.indexOf('keyDown:KeyW')).toBeGreaterThan(0);
+  });
+
+  it.each([undefined, 125])('slice105: waitFor pulih dari state reject, interval %s', async (intervalMs) => {
+    const tracker = createPromptTracker();
+    const ready = snap();
+    let t = 0;
+    let polls = 0;
+    const sleeps: number[] = [];
+    await expect(waitForState({
+      state: async () => {
+        if (++polls === 1) throw new Error('CDP sementara gagal');
+        return ready;
+      },
+      tracker, now: () => t,
+      sleep: async (ms: number) => { sleeps.push(ms); t += ms; },
+      intervalMs, timeoutMs: 1_000, label: 'ready',
+      predicate: (s: Snap) => s.grounded,
+    })).resolves.toBe(ready);
+    expect(sleeps).toEqual([intervalMs ?? 500]);
+  });
+
+  it('slice105: waitFor tidak mulai poll baru tepat di deadline', async () => {
+    const state = queueState([snap({ grounded: false }), snap()]);
+    let t = 0;
+    await expect(waitForState({
+      state, tracker: createPromptTracker(), label: 'ready',
+      now: () => t, sleep: async (ms: number) => { t += ms; },
+      timeoutMs: 500, predicate: (s: Snap) => s.grounded,
+    })).rejects.toThrow(/timeout ready:.*"grounded":false/);
   });
 
   it('waitFor timeout membawa snapshot terakhir', async () => {
@@ -242,15 +348,18 @@ describe('checkpoint runner orchestration (slice93)', () => {
   it('slice95: polling jump melempar -> Space dilepas', async () => {
     keys.length = 0;
     const tracker = createPromptTracker();
+    let t = 0;
     await expect(runWalkJumpStep({
       state: queueState([
         snap(),
         snap({ grounded: false, position: { x: 3, y: 9, z: 0 } }),
       ]),
+      now: () => t, jumpTimeoutMs: 1_000,
       key: recordKey,
       // Walk sleep 4000 lolos; polling jump sleep 200 gagal.
       sleep: async (ms: number) => {
         if (ms === 200) throw new Error('jump boom');
+        t += ms;
       },
       tracker,
       waitFor: async () => snap({
@@ -287,11 +396,12 @@ describe('checkpoint runner orchestration (slice93)', () => {
         snap(),
         snap(),
         snap({ grounded: false, position: { x: 3, y: 9, z: 0 } }),
-        snap({ position: { x: 3, y: 5, z: 0 } }),
+        // Poll tepat di deadline: tidak boleh menaikkan peak.
+        snap({ position: { x: 3, y: 99, z: 0 } }),
       ]),
       key: async (type: string, code: string) => {
         // Latensi keyDown Space 250ms tidak boleh memakan
-        // jendela jump 300ms.
+        // jendela jump 400ms.
         if (type === 'keyDown' && code === 'Space') t += 250;
         await recordKey(type, code);
       },
@@ -303,10 +413,39 @@ describe('checkpoint runner orchestration (slice93)', () => {
       fallbackPosition: { x: 0, y: 5, z: 0 },
       walkMs: 0,
       now: () => t,
-      jumpTimeoutMs: 300,
+      jumpTimeoutMs: 400,
     });
     expect(jump.air).toBe(true);
     expect(jump.peak).toBe(9);
+  });
+
+  it('slice105: jump pulih dari reject, poll sampai grounded pertama sesudah airborne', async () => {
+    const tracker = createPromptTracker();
+    let t = 0;
+    let polls = 0;
+    const airborne = visibleSnap({ grounded: false, position: { x: 3, y: 8, z: 0 } });
+    const stopped = snap({ position: { x: 3, y: 5, z: 0 } });
+    const next = queueState([snap(), stopped, airborne, stopped]);
+    const events: string[] = [];
+    const { jump } = await runWalkJumpStep({
+      state: async () => {
+        if (++polls === 2) throw new Error('CDP sementara gagal');
+        return next();
+      },
+      tracker, now: () => t, walkMs: 0, jumpTimeoutMs: 1_000,
+      key: async (type: string, code: string) => { events.push(`${t}:${type}:${code}`); },
+      sleep: async (ms: number) => { t += ms; },
+      waitFor: async (label: string, predicate: (s: Snap) => boolean) => {
+        expect(predicate(airborne)).toBe(false);
+        expect(predicate(stopped)).toBe(true);
+        if (label === 'landed') events.push(`${t}:landed`);
+        return stopped;
+      },
+      fallbackPosition: { x: 0, y: 5, z: 0 },
+    });
+    expect(jump).toMatchObject({ air: true, peak: 8, grounded: true });
+    expect(tracker.sawVisiblePrompt).toBe(true);
+    expect(events.slice(-2)).toEqual(['600:keyUp:Space', '600:landed']);
   });
 
   it('slice95: verdict prompt asing/hilang bukan pass', () => {
@@ -370,6 +509,40 @@ describe('checkpoint runner orchestration (slice93)', () => {
     expect(checkpointPass({ ...ok, peak: -Infinity })).toBe(false);
     expect(checkpointPass({ ...ok, baseY: Infinity })).toBe(false);
     expect(checkpointPass({ ...ok, baseY: -Infinity })).toBe(false);
+  });
+
+  describe('slice105: gate checkpoint per kanal', () => {
+    const ok = {
+      ready: { spawn: { fallback: false }, scriptErrors: 0 },
+      walk: { dxz: 3 }, air: true, peak: 7, baseY: 5,
+      landed: { grounded: true, scriptErrors: 0 },
+      prompt: { verdict: 'triggered', scriptErrorsAfter: 0 },
+    };
+
+    it('walk > 2 dan peak > baseY + 1, tepat di kedua batas', () => {
+      for (const delta of [-0.125, 0, 0.125]) {
+        expect(checkpointPass({ ...ok, walk: { dxz: 2 + delta } }))
+          .toBe(delta > 0);
+        expect(checkpointPass({ ...ok, peak: ok.baseY + 1 + delta }))
+          .toBe(delta > 0);
+      }
+    });
+
+    it('fallback wajib false; tiap fase wajib punya scriptErrors numerik nol', () => {
+      expect(checkpointPass(ok)).toBe(true);
+      for (const fallback of [true, undefined, 0]) {
+        expect(checkpointPass({ ...ok, ready: { ...ok.ready, spawn: { fallback } } }))
+          .toBe(false);
+      }
+      for (const bad of [1, '0', undefined]) {
+        expect(checkpointPass({ ...ok, ready: { ...ok.ready, scriptErrors: bad } }))
+          .toBe(false);
+        expect(checkpointPass({ ...ok, landed: { ...ok.landed, scriptErrors: bad } }))
+          .toBe(false);
+        expect(checkpointPass({ ...ok, prompt: { ...ok.prompt, scriptErrorsAfter: bad } }))
+          .toBe(false);
+      }
+    });
   });
 
   it('slice96: sensus NaN/negatif/enabled>total bukan none-visible', () => {
