@@ -5327,6 +5327,7 @@ cloneRecord = function(record, idMap)
 		destroyed = false,
 		parentLocked = false,
 		sourceFn = record.sourceFn,
+		sourceInstanceId = record.sourceInstanceId,
 	}
 	idMap[record] = copy
 	-- Proxy dibuat di makeProxy; clone dirakit sesudah definisinya
@@ -19592,31 +19593,58 @@ end
 
 -- Runner script bundle ---------------------------------------------------
 
-local function runScriptRecord(record)
-	if record.sourceFn == nil or record.destroyed then
-		return false
+-- Reporter diikat lewat dispatch host ke tabel privat pathApi, bukan
+-- ke global. Scope bootstrap ini menangkap builtin sebelum bundle berjalan
+-- tanpa menambah local di chunk yang dekat batas.
+local runScriptRecord = (function()
+	local protectedCall, stringify, valueType, spawn = pcall, tostring, type, task.spawn
+	return function(record)
+		local sourceFn = record.sourceFn
+		if sourceFn == nil or record.destroyed then
+			return false
+		end
+		-- Default Disabled adalah false; baca nilai tersimpan tanpa
+		-- decoder properti umum yang bergantung pada global VM.
+		if record.properties.Disabled == true then
+			return false
+		end
+		local sourceInstanceId, scriptProxy = record.sourceInstanceId, record.proxy
+		local entered = false
+		spawn(function()
+			-- debug.info bisa menemukan frame entry yang sedang yield.
+			-- Jangan terima argumen atau jalankan ulang entry yang sama.
+			if entered then return end
+			entered = true
+			-- pcall Luau bisa yield. Callback terpisah tetap ditangani
+			-- scheduler; ID diagnostik selalu menunjuk source bundle.
+			local ok, err = protectedCall(
+				sourceFn,
+				scriptProxy,
+				gameRecord.proxy,
+				serviceRecords.Workspace.proxy,
+				requireModule,
+				InstanceLib,
+				EnumLib,
+				Vector3Lib,
+				CFrameLib,
+				Color3Lib,
+				UDimLib,
+				UDim2Lib,
+				BrickColorLib,
+				TweenInfoLib
+			)
+			if not ok then
+				-- __tostring pada objek error bisa gagal atau bukan string.
+				local formatted, message = protectedCall(stringify, err)
+				if not formatted or valueType(message) ~= "string" then
+					message = "error Luau (" .. valueType(err) .. ")"
+				end
+				pathApi.reportScriptRuntimeError(sourceInstanceId, message)
+			end
+		end)
+		return true
 	end
-	if getPropertyValue(record, "Disabled") == true then
-		return false
-	end
-	task.spawn(
-		record.sourceFn,
-		record.proxy,
-		gameRecord.proxy,
-		serviceRecords.Workspace.proxy,
-		requireModule,
-		InstanceLib,
-		EnumLib,
-		Vector3Lib,
-		CFrameLib,
-		Color3Lib,
-		UDimLib,
-		UDim2Lib,
-		BrickColorLib,
-		TweenInfoLib
-	)
-	return true
-end
+end)()
 
 runLocalScriptsIn = function(root)
 	local started = 0
@@ -19677,20 +19705,29 @@ Vector2 = Vector2Lib
 TweenInfo = TweenInfoLib
 
 return function(action, ...)
-	if action == "registerScriptFn" then
+	if action == "bindScriptRuntimeErrorReporter" then
+		local reporter = ...
+		if pathApi.reportScriptRuntimeError ~= nil or type(reporter) ~= "function" then
+			return false
+		end
+		pathApi.reportScriptRuntimeError = reporter
+		return true
+	elseif action == "registerScriptFn" then
 		-- T11: fungsi script/module hasil compile per-script host.
 		-- Clone StarterGui yang sudah dibuat saat bootstrap ikut
-		-- diperbarui; clone respawn berikutnya menyalin sourceFn
-		-- dari record sumber yang kini sudah terisi.
+		-- diperbarui; clone respawn berikutnya menyalin fungsi
+		-- dan ID source dari record bundle.
 		local id, fn = ...
 		local record = bundleRecords[id]
 		if record == nil or type(fn) ~= "function" then
 			return false
 		end
 		record.sourceFn = fn
+		record.sourceInstanceId = id
 		local clone = starterCloneBySource[record]
 		if clone ~= nil then
 			clone.sourceFn = fn
+			clone.sourceInstanceId = id
 		end
 		return true
 	elseif action == "runBundleScripts" then
