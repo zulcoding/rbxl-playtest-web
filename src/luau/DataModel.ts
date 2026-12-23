@@ -1044,6 +1044,18 @@ export class DataModelContext {
     const telemetry: TelemetryEntry[] = [];
     const registeredRunContexts = new Map<string, string>();
     const remoteBox: { ctx: DataModelContext | null } = { ctx: null };
+    // Reporter hanya diberikan lewat dispatch privat, bukan global VM.
+    const reportScriptRuntimeError = (instanceId: unknown, message: unknown) => {
+      if (typeof instanceId !== 'string' || typeof message !== 'string') return;
+      const ctx = remoteBox.ctx;
+      const runContext = registeredRunContexts.get(instanceId);
+      if (!ctx || runContext === undefined) return;
+      ctx.#scriptErrors.push({
+        phase: 'runtime', context, instanceId, runContext, message,
+      });
+      // Error sudah ditangkap di entry; scheduler tidak lagi mengirimnya ke Output.
+      options.onOutput?.({ level: 'error', message, chunkName: instanceId });
+    };
     const scheduler = await Scheduler.create({
       hostFunctions: {
         ...options.hostFunctions,
@@ -1093,16 +1105,6 @@ export class DataModelContext {
           const ctx = remoteBox.ctx;
           if (ctx) ctx.dirtyPending = true;
         },
-        __reportScriptRuntimeError: (instanceId: string, message: string) => {
-          const ctx = remoteBox.ctx;
-          const runContext = registeredRunContexts.get(instanceId);
-          if (!ctx || runContext === undefined) return;
-          ctx.#scriptErrors.push({
-            phase: 'runtime', context, instanceId, runContext, message,
-          });
-          // Error sudah ditangkap di entry; scheduler tidak lagi mengirimnya ke Output.
-          options.onOutput?.({ level: 'error', message, chunkName: instanceId });
-        },
         __telemetry: (tier: number, api: string, detail: string) => {
           const entry: TelemetryEntry = {
             context,
@@ -1121,6 +1123,12 @@ export class DataModelContext {
         buildDataModelBootstrap(bundle, context, options.guiViewport),
         `datamodel-bootstrap-${context}`,
       );
+      const [reporterBound] = await dispatch(
+        'bindScriptRuntimeErrorReporter', reportScriptRuntimeError,
+      );
+      if (reporterBound !== true) {
+        throw new Error(`failed to bind script runtime error reporter (${context})`);
+      }
       const ctx = new DataModelContext(context, scheduler, dispatch, telemetry);
       remoteBox.ctx = ctx;
       // T11 isolasi per-script: compile tiap ModuleScript + script

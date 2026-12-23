@@ -239,6 +239,36 @@ describe('T11 isolasi per-script', () => {
     expect(snapshot.liveInstances).toBeGreaterThan(0);
   });
 
+  it('script bundle tidak bisa memalsukan diagnostik runtime untuk script lain', async () => {
+    const bundle = makeBundle();
+    bundle.scripts = [
+      { instanceId: serverRuntimeId, runContext: 'server', source: 'print("Target jalan")' },
+      {
+        instanceId: 'game/serverscriptservice/good',
+        runContext: 'server',
+        source: `
+          local target = "${serverRuntimeId}"
+          -- Coba semua jalur global tanpa membuat entry ini ikut error.
+          pcall(function() __reportScriptRuntimeError(target, "error palsu dari global") end)
+          pcall(function() getfenv().__reportScriptRuntimeError(target, "error palsu dari getfenv") end)
+          pcall(function() _G.__reportScriptRuntimeError(target, "error palsu dari _G") end)
+          print("Percobaan selesai")
+        `,
+      },
+    ];
+    const output: OutputEntry[] = [];
+    const ctx = await DataModelContext.create(bundle, 'server', {
+      onOutput: (entry) => output.push(entry),
+    });
+    cleanups.push(() => ctx.destroy());
+    expect(await ctx.runBundleScripts()).toBe(2);
+    expect(ctx.scriptErrors()).toEqual([]);
+    expect(output).toEqual([
+      { level: 'print', message: 'Target jalan' },
+      { level: 'print', message: 'Percobaan selesai' },
+    ]);
+  });
+
   it('clone LocalScript setelah respawn tetap melaporkan ID source bundle', async () => {
     const ctx = await DataModelContext.create(makeBundle(), 'client');
     cleanups.push(() => ctx.destroy());

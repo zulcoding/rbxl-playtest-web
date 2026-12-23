@@ -19593,6 +19593,8 @@ end
 
 -- Runner script bundle ---------------------------------------------------
 
+-- Reporter diikat lewat dispatch host ke tabel privat pathApi, bukan
+-- ke global. Ini juga tidak menambah local di chunk yang dekat batas.
 local function runScriptRecord(record)
 	if record.sourceFn == nil or record.destroyed then
 		return false
@@ -19610,7 +19612,7 @@ local function runScriptRecord(record)
 			if not ok then
 				-- Error Luau bisa berupa objek dengan __tostring yang gagal.
 				local formatted, message = pcall(tostring, err)
-				__reportScriptRuntimeError(sourceInstanceId,
+				pathApi.reportScriptRuntimeError(sourceInstanceId,
 					formatted and message or `error Luau ({type(err)})`)
 			end
 		end,
@@ -19691,7 +19693,14 @@ Vector2 = Vector2Lib
 TweenInfo = TweenInfoLib
 
 return function(action, ...)
-	if action == "registerScriptFn" then
+	if action == "bindScriptRuntimeErrorReporter" then
+		local reporter = ...
+		if pathApi.reportScriptRuntimeError ~= nil or type(reporter) ~= "function" then
+			return false
+		end
+		pathApi.reportScriptRuntimeError = reporter
+		return true
+	elseif action == "registerScriptFn" then
 		-- T11: fungsi script/module hasil compile per-script host.
 		-- Clone StarterGui yang sudah dibuat saat bootstrap ikut
 		-- diperbarui; clone respawn berikutnya menyalin fungsi
