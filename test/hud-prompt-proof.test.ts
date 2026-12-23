@@ -446,6 +446,12 @@ describe('checkpoint promptVerdict/keyEventFor', () => {
     expect(holdMsFor(undefined)).toBe(600);
     expect(holdMsFor(-1)).toBe(600);
   });
+  it('slice105: hold pecahan dipertahankan; input non-finite/terkoersi pakai margin', () => {
+    expect(holdMsFor(0.25)).toBe(850);
+    for (const bad of [NaN, Infinity, -Infinity, '2']) {
+      expect(holdMsFor(bad)).toBe(600);
+    }
+  });
   it('peta tombol CDP selaras keyCodeToCode', () => {
     expect(keyEventFor('E')).toEqual({ code: 'KeyE', key: 'e', vk: 69 });
     expect(keyEventFor('F')).toEqual({ code: 'KeyF', key: 'f', vk: 70 });
@@ -463,5 +469,28 @@ describe('checkpoint promptVerdict/keyEventFor', () => {
     expect(keyEventFor('F12')).toEqual({ code: 'F12', key: 'F12', vk: 123 });
     expect(keyEventFor('F13')).toEqual({ code: 'KeyE', key: 'e', vk: 69 });
     expect(keyEventFor('F0')).toEqual({ code: 'KeyE', key: 'e', vk: 69 });
+  });
+  it('slice105: tombol khusus, alias angka, dan batas bawah F-key', () => {
+    const specials = [
+      ['Escape', 'Escape', 'Escape', 27],
+      ['LeftShift', 'ShiftLeft', 'Shift', 16],
+      ['RightShift', 'ShiftRight', 'Shift', 16],
+      ['RightControl', 'ControlRight', 'Control', 17],
+      ['LeftAlt', 'AltLeft', 'Alt', 18],
+      ['Tab', 'Tab', 'Tab', 9],
+      ['F1', 'F1', 'F1', 112],
+    ] as const;
+    for (const [name, code, key, vk] of specials) {
+      expect(keyEventFor(name)).toEqual({ code, key, vk });
+    }
+    ['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine']
+      .forEach((word, digit) => {
+        const expected = { code: `Digit${digit}`, key: String(digit), vk: 48 + digit };
+        expect(keyEventFor(word)).toEqual(expected);
+        expect(keyEventFor(String(digit))).toEqual(expected);
+      });
+    for (const invalid of ['10', 'KeyW']) {
+      expect(keyEventFor(invalid)).toEqual({ code: 'KeyE', key: 'e', vk: 69 });
+    }
   });
 });
