@@ -466,6 +466,32 @@ describe('checkpoint runner orchestration (slice93)', () => {
     expect(jump.peak).toBe(9);
   });
 
+  it.each(['walk baseline', 'walk stop', 'landed', 'jump polling'])(
+    'slice108: prompt hanya di %s, percobaan kosong tetap failed', async (visibleAt) => {
+      const tracker = createPromptTracker();
+      const sample = (phase: string, over?: Snap) => (phase === visibleAt ? visibleSnap : snap)(over);
+      const stopPosition = { x: 3, y: 5, z: 0 };
+      const state = queueState([
+        sample('walk baseline'),
+        sample('jump polling', { grounded: false, position: { ...stopPosition, y: 8 } }),
+        snap({ position: stopPosition }), // Poll grounded sebelum waitFor landed.
+        snap(), snap(), // Snapshot sebelum dan sesudah percobaan prompt.
+      ]);
+      let t = 0;
+      await runWalkJumpStep({
+        state, tracker, key: noSleep,
+        now: () => t, sleep: async (ms: number) => { t += ms; }, jumpTimeoutMs: 1_000,
+        // Stub hanya mengembalikan snapshot, tanpa mencatat ke tracker.
+        // waitForState asli juga mencatatnya dan akan menutupi mutasi wrapper.
+        waitFor: async (label: string) => sample(label, { position: stopPosition }),
+        fallbackPosition: { x: 0, y: 5, z: 0 },
+      });
+      expect(tracker.sawVisiblePrompt).toBe(true);
+      const attempt = await attemptPrompt({ state, tracker, key: noSleep, sleep: noSleep });
+      expect(attempt).toMatchObject({ verdict: 'failed', pressed: null, visibleIds: [] });
+    },
+  );
+
   it('slice105: jump pulih dari reject, poll sampai grounded pertama sesudah airborne', async () => {
     const tracker = createPromptTracker();
     let t = 0;
