@@ -20061,11 +20061,11 @@ return function(action, ...)
 					__remoteSend("respond", remoteId, encoded, invokeId)
 				else
 					__remoteSend("respondError", remoteId, encodePayloadArgs(
-						`RemoteFunction hasil tidak bisa dikirim: {tostring(encoded)}`), invokeId)
+						`RemoteFunction hasil tidak bisa dikirim: {pathApi.formatLuauError(encoded)}`), invokeId)
 				end
 			else
 				__remoteSend("respondError", remoteId,
-					encodePayloadArgs(tostring(results[2])), invokeId)
+					encodePayloadArgs(pathApi.formatLuauError(results[2])), invokeId)
 			end
 		end)
 		return true
