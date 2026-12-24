@@ -433,6 +433,70 @@ describe('T08 Remote loopback', () => {
     expect(records).toContainEqual(['invoke-throwing', false, true]);
   });
 
+  it('InvokeServer: error __tostring hostile tidak menggantung caller (slice114)', async () => {
+    const { contexts, records } = await makeContexts();
+    const cases = [
+      { label: 'invoke-tostring-throws', body: 'error("tostring meledak")', custom: false },
+      { label: 'invoke-tostring-false', body: 'return false', custom: false },
+      { label: 'invoke-tostring-custom', body: 'return "custom invoke error"', custom: true },
+    ];
+    for (const { label, body, custom } of cases) {
+      const start = records.length;
+      await contexts.server.run(
+        `
+        game:GetService("ReplicatedStorage").GetScore.OnServerInvoke = function()
+          error(setmetatable({}, {
+            __tostring = function()
+              ${body}
+            end,
+          }), 0)
+        end
+        `,
+        `${label}-server`,
+      );
+      await contexts.client.run(
+        `
+        local rs = game:GetService("ReplicatedStorage")
+        task.spawn(function()
+          local ok, err = pcall(function() return rs.GetScore:InvokeServer(1) end)
+          local want = ${custom} and "custom invoke error" or "error Luau (table)"
+          record("${label}", ok,
+            type(err) == "string"
+              and string.find(err, want, 1, true) ~= nil)
+        end)
+        `,
+        `${label}-client`,
+      );
+      for (let i = 0; i < 10 && records.length === start; i++) {
+        await contexts.step(1 / 60);
+      }
+      expect(records.slice(start)).toEqual([[label, false, true]]);
+    }
+    const start = records.length;
+    await contexts.server.run(
+      `
+      game:GetService("ReplicatedStorage").GetScore.OnServerInvoke = function()
+        return 42
+      end
+      `,
+      'invoke-recovery-server',
+    );
+    await contexts.client.run(
+      `
+      local rs = game:GetService("ReplicatedStorage")
+      task.spawn(function()
+        local ok, score = pcall(function() return rs.GetScore:InvokeServer(1) end)
+        record("invoke-recovery", ok, score)
+      end)
+      `,
+      'invoke-recovery-client',
+    );
+    for (let i = 0; i < 10 && records.length === start; i++) {
+      await contexts.step(1 / 60);
+    }
+    expect(records.slice(start)).toEqual([['invoke-recovery', true, 42]]);
+  });
+
   it('tidak ada shared state: mutasi server tidak terlihat client', async () => {
     const { contexts, records } = await makeContexts();
     await contexts.server.run(
