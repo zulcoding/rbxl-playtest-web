@@ -497,6 +497,119 @@ describe('T08 Remote loopback', () => {
     expect(records.slice(start)).toEqual([['invoke-recovery', true, 42]]);
   });
 
+  it('InvokeServer: respond nyasar/duplikat tidak mencuri korelasi (slice115)', async () => {
+    const { contexts, records } = await makeContexts();
+    const getScoreId = 'game/replicatedstorage/getscore';
+    const payload = (v: number) => JSON.stringify([{ t: 'number', v }]);
+    await contexts.server.run(
+      `
+      game:GetService("ReplicatedStorage").GetScore.OnServerInvoke =
+        function(player, base)
+          task.wait(0.05)
+          return base + 10
+        end
+      `,
+      'invoke-correlation-server',
+    );
+    await contexts.client.run(
+      `
+      local rs = game:GetService("ReplicatedStorage")
+      task.spawn(function()
+        record("invoke-correlation", rs.GetScore:InvokeServer(5))
+      end)
+      `,
+      'invoke-correlation-client',
+    );
+    // Antar invoke ke server; handler yield, waiter client pending
+    // dengan invokeId deterministik client:1 (invoke pertama).
+    await contexts.deliverRemote();
+    // Respond remote lain + respond searah konteks: dua-duanya
+    // nyasar, tidak boleh me-resume/menghapus waiter asli.
+    await contexts.client.deliverRemote({
+      from: 'server', kind: 'respond',
+      remoteId: 'game/replicatedstorage/scorechanged',
+      payloadJson: payload(999), invokeId: 'client:1',
+    });
+    await contexts.client.deliverRemote({
+      from: 'client', kind: 'respond', remoteId: getScoreId,
+      payloadJson: payload(888), invokeId: 'client:1',
+    });
+    expect(records).toEqual([]);
+    for (let i = 0; i < 10 && records.length === 0; i++) {
+      await contexts.step(1 / 60);
+    }
+    expect(records).toEqual([['invoke-correlation', 15]]);
+
+    // Payload respond rusak: caller error, bukan hang; respond
+    // asli yang datang sesudahnya duplikat dan diabaikan.
+    await contexts.server.run(
+      `game:GetService("ReplicatedStorage").GetScore.OnServerInvoke =
+        function() return 42 end`,
+      'invoke-correlation-malformed-server',
+    );
+    await contexts.client.run(
+      `
+      local rs = game:GetService("ReplicatedStorage")
+      task.spawn(function()
+        local ok, err = pcall(function() return rs.GetScore:InvokeServer(1) end)
+        record("invoke-malformed", ok, type(err) == "string")
+      end)
+      `,
+      'invoke-correlation-malformed-client',
+    );
+    await contexts.client.deliverRemote({
+      from: 'server', kind: 'respond', remoteId: getScoreId,
+      payloadJson: 'bukan-json', invokeId: 'client:2',
+    });
+    expect(records).toEqual([
+      ['invoke-correlation', 15],
+      ['invoke-malformed', false, true],
+    ]);
+    await contexts.step(1 / 60);
+    await contexts.step(1 / 60);
+    expect(records).toHaveLength(2);
+
+    // Recovery: invoke berikutnya tetap terkorelasi normal.
+    await contexts.client.run(
+      `
+      local rs = game:GetService("ReplicatedStorage")
+      task.spawn(function()
+        record("invoke-correlation-recovery", rs.GetScore:InvokeServer(1))
+      end)
+      `,
+      'invoke-correlation-recovery-client',
+    );
+    for (let i = 0; i < 10 && records.length < 3; i++) {
+      await contexts.step(1 / 60);
+    }
+    expect(records[2]).toEqual(['invoke-correlation-recovery', 42]);
+  });
+
+  it('InvokeServer: respond dini reentrant tidak menggantung caller (slice115)', async () => {
+    const { ctx, records } = await makeContext('client');
+    // Transport sinkron: respond diantar balik selagi invokeRemote
+    // masih di dalam remoteSend, sebelum waiter yield terdaftar.
+    ctx.remoteTransport = (message) => {
+      if (message.kind !== 'invoke') return;
+      void ctx.deliverRemote({
+        from: 'server', kind: 'respond', remoteId: message.remoteId,
+        payloadJson: JSON.stringify([{ t: 'number', v: 77 }]),
+        invokeId: message.invokeId,
+      });
+    };
+    await ctx.run(
+      `
+      local rs = game:GetService("ReplicatedStorage")
+      task.spawn(function()
+        record("invoke-early", rs.GetScore:InvokeServer(1))
+      end)
+      `,
+      'invoke-early-client',
+    );
+    await ctx.step(1 / 60);
+    expect(records).toEqual([['invoke-early', 77]]);
+  });
+
   it('tidak ada shared state: mutasi server tidak terlihat client', async () => {
     const { contexts, records } = await makeContexts();
     await contexts.server.run(
