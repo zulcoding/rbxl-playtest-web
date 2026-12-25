@@ -5732,7 +5732,10 @@ end
 
 -- RemoteEvent/RemoteFunction loopback (T08) --------------------------
 local invokeCounter = 0
-local pendingInvokes = {} -- invokeId -> coroutine waiter
+-- invokeId -> { remoteId, co?, earlyOk?, earlyArgs? }: korelasi
+-- terikat remote asal; respond dini (sebelum waiter terdaftar,
+-- transport sinkron/reentrant) di-buffer, bukan dibuang.
+local pendingInvokes = {}
 
 local function remoteSend(kind, record, payloadJson, invokeId)
 	__remoteSend(kind, record.id, payloadJson, invokeId or "")
@@ -5750,10 +5753,21 @@ local function invokeRemote(record, api, want, args)
 	invokeCounter += 1
 	local invokeId = `{CONTEXT_NAME}:{invokeCounter}`
 	local payload = encodePayloadArgs(table.unpack(args, 1, args.n))
-	pendingInvokes[invokeId] = false
-	remoteSend("invoke", record, payload, invokeId)
+	local entry = { remoteId = record.id }
+	pendingInvokes[invokeId] = entry
+	local sendOk, sendErr = pcall(remoteSend, "invoke", record, payload, invokeId)
+	if not sendOk then
+		pendingInvokes[invokeId] = nil
+		error(sendErr, 2)
+	end
+	if entry.earlyArgs ~= nil then
+		-- Respond tiba reentrant selama remoteSend, sebelum yield.
+		pendingInvokes[invokeId] = nil
+		if not entry.earlyOk then error(entry.earlyArgs[1], 2) end
+		return table.unpack(entry.earlyArgs, 1, entry.earlyArgs.n)
+	end
 	local ok, results = SchedulerLib._yield(function(co)
-		pendingInvokes[invokeId] = co
+		entry.co = co
 	end)
 	if not ok then error(results, 2) end
 	return table.unpack(results, 1, results.n)
@@ -20070,15 +20084,36 @@ return function(action, ...)
 		end)
 		return true
 	elseif action == "remoteRespond" then
-		local invokeId, ok, payloadJson = ...
-		local co = pendingInvokes[invokeId]
+		local invokeId, ok, payloadJson, remoteId, fromContext = ...
+		local entry = pendingInvokes[invokeId]
+		if entry == nil then return false end
+		-- Korelasi slice115: respond harus dari konteks lawan untuk
+		-- remote yang sama. Respond nyasar/duplikat dini ditolak
+		-- TANPA menghapus waiter, supaya balasan asli tetap sampai.
+		if entry.remoteId ~= remoteId or fromContext == CONTEXT_NAME
+			or entry.earlyArgs ~= nil then
+			return false
+		end
+		local decodeOk, args = pcall(decodePayloadArgs, payloadJson)
+		if not decodeOk then
+			-- Payload rusak: caller error, jangan hang selamanya.
+			ok = false
+			args = { n = 1,
+				`RemoteFunction hasil tidak bisa dibaca: {pathApi.formatLuauError(args)}` }
+		end
+		if entry.co == nil then
+			-- Waiter belum terdaftar (respond reentrant): buffer
+			-- hasil pertama; invokeRemote mengonsumsi sesudah send.
+			entry.earlyOk = ok
+			entry.earlyArgs = ok and args
+				or { n = 1, args[1] or "RemoteFunction error" }
+			return true
+		end
 		pendingInvokes[invokeId] = nil
-		if co == nil or co == false then return false end
-		local args = decodePayloadArgs(payloadJson)
 		if ok then
-			SchedulerLib._resume(co, true, args)
+			SchedulerLib._resume(entry.co, true, args)
 		else
-			SchedulerLib._resume(co, false, args[1] or "RemoteFunction error")
+			SchedulerLib._resume(entry.co, false, args[1] or "RemoteFunction error")
 		end
 		return true
 	elseif action == "setAvatarState" then

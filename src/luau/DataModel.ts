@@ -1326,6 +1326,7 @@ export class DataModelContext {
       await this.#dispatch(
         'remoteRespond', message.invokeId,
         message.kind === 'respond', message.payloadJson,
+        message.remoteId, message.from,
       );
     }
   }
