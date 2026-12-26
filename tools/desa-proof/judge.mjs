@@ -178,6 +178,11 @@ export async function judgeBrowserProof(route, evidence, loadArtifact = readFile
       afterE.prompts?.lastDispatchedPromptId === route.objective.promptId &&
       afterE.prompts?.dispatches - beforeE.prompts?.dispatches >= 1 &&
       afterE.prompts?.triggers - beforeE.prompts?.triggers >= 1 && afterE.ms <= destination?.ms, 'prompt');
+    // Golden-quest outcome: dispatch saja belum cukup. BerryGameHUD
+    // CarryDot harus beralih tersembunyi -> terlihat sesudah E,
+    // membuktikan Luau server+client menyelesaikan pickup.
+    check(beforeE.carryDot?.present === true && beforeE.carryDot?.visible === false &&
+      afterE.carryDot?.present === true && afterE.carryDot?.visible === true, 'quest-outcome');
     for (const [i, s] of samples.entries()) {
       check(s.respawnCount === 0 && !s.teleportCount && !s.externalMotion, 'respawn/external-motion');
       check(finitePosition(s.position) && Number.isFinite(s.ms) && Number.isInteger(s.stepCount), 'discontinuity');
