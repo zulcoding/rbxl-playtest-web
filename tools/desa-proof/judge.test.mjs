@@ -43,7 +43,7 @@ function browserFixture() {
       respawnCount: 0, bundleId: 'runtime-fingerprint', camera: { yaw: 0.55, pitch: 0.32, distance: 14, currentDistance: 12,
         position: [1, 2, 3], target: { x: 1, y: 2, z: 3 },
         avatar: { ndc: [0, 0, 0.9], behind: false, visible: true } },
-      prompts: { visibleIds: [], triggers: 0, dispatches: 0 }, startMenu: { visible: false, rect: null },
+      prompts: { visibleIds: [], triggers: 0, dispatches: 0 }, carryDot: { present: true, visible: false }, startMenu: { visible: false, rect: null },
       spawn: { instanceId: route.spawn.id, fallback: false, position: route.spawn.position } };
     const state = (stepCount, p, grounded = true) => ({ ...structuredClone(base), grounded,
       stepCount, ms: stepCount * 20, frames: stepCount + 4, position: { y: 17, ...p },
@@ -58,6 +58,7 @@ function browserFixture() {
     afterE.prompts.lastTriggeredPromptId = route.objective.promptId;
     afterE.prompts.lastDispatchedPromptId = route.objective.promptId;
     afterE.prompts.dispatches = 1;
+    afterE.carryDot.visible = true;
     const gates = { spawn, trail, jump, landing, destination };
     const samples = [state(4, route.spawn.position), spawn, trail, jump, landing, beforeE, afterE, destination];
     const keys = [['KeyA', 5, 49], ['Space', 49, 55], ['KeyW', 94, 160], ['KeyE', 161, 162]]
@@ -128,11 +129,20 @@ for (const [label, reason, mutate] of [
   ['widened radius', 'route-radius', (_e, r) => { r.objective.radiusXZ = 9; }],
   ['no trigger', 'prompt', (e) => { e.runs[0].afterE.prompts.triggers = 0; }],
   ['overlay trigger without dispatch', 'prompt', (e) => { e.runs[0].afterE.prompts.dispatches = 0; }],
+  ['dispatch without quest outcome', 'quest-outcome', (e) => { e.runs[0].afterE.carryDot.visible = false; }],
+  ['carry already visible before E', 'quest-outcome', (e) => { e.runs[0].beforeE.carryDot.visible = true; }],
   ['single run', 'repeatability', (e) => { e.runs.pop(); }],
 ]) test(`browser judge rejects ${label}`, async () => {
   const { evidence, load } = browserFixture(), modifiedRoute = structuredClone(route);
   mutate(evidence, modifiedRoute);
   assert.ok((await judgeBrowserProof(modifiedRoute, evidence, load)).errors.includes(reason));
+});
+test('browser judge rejects JSON summary/sample outcome disagreement', async () => {
+  const { evidence, load } = browserFixture();
+  const roundTripped = JSON.parse(JSON.stringify(evidence));
+  const sample = roundTripped.runs[0].samples.find((s) => s.ms === roundTripped.runs[0].afterE.ms);
+  sample.carryDot.visible = false; // summary afterE tetap true
+  assert.ok((await judgeBrowserProof(route, roundTripped, load)).errors.includes('prompt'));
 });
 test('accepts step-up and terminal fall at their physical bounds', () => {
   const terminalDrop = route.maxFallSpeed / route.hz + route.gravity / (2 * route.hz ** 2);

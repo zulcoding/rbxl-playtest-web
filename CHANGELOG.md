@@ -7,6 +7,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice117: Desa golden-quest checkpoint kini mensyaratkan outcome
+  gameplay, bukan hanya dispatch prompt: BerryGameHUD CarryDot
+  tersembunyi sebelum E dan terlihat sesudah E (judge
+  `quest-outcome`, 54 tes judge). Belum membuktikan quest
+  selesai/reward penuh, paritas Studio, atau GPU/touch.
+
 - Slice108: `npm run mutation:checkpoint` mengaudit satu mutan per run
   Vitest dan memverifikasi pemulihan byte asli. Fixture prompt satu-fase
   menutup tiga survivor pada walk baseline, walk stop, dan landed, serta
