@@ -137,6 +137,13 @@ for (const [label, reason, mutate] of [
   mutate(evidence, modifiedRoute);
   assert.ok((await judgeBrowserProof(modifiedRoute, evidence, load)).errors.includes(reason));
 });
+test('browser judge rejects JSON summary/sample outcome disagreement', async () => {
+  const { evidence, load } = browserFixture();
+  const roundTripped = JSON.parse(JSON.stringify(evidence));
+  const sample = roundTripped.runs[0].samples.find((s) => s.ms === roundTripped.runs[0].afterE.ms);
+  sample.carryDot.visible = false; // summary afterE tetap true
+  assert.ok((await judgeBrowserProof(route, roundTripped, load)).errors.includes('prompt'));
+});
 test('accepts step-up and terminal fall at their physical bounds', () => {
   const terminalDrop = route.maxFallSpeed / route.hz + route.gravity / (2 * route.hz ** 2);
   for (const dy of [route.stepUpHeight, -terminalDrop]) {
