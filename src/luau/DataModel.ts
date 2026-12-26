@@ -1317,10 +1317,13 @@ export class DataModelContext {
   /** Antar pesan Remote dari konteks lain ke konteks ini. */
   async deliverRemote(message: RemoteMessage): Promise<void> {
     if (message.kind === 'event') {
-      await this.#dispatch('remoteDeliver', message.remoteId, message.payloadJson);
+      await this.#dispatch(
+        'remoteDeliver', message.remoteId, message.payloadJson, message.from,
+      );
     } else if (message.kind === 'invoke') {
       await this.#dispatch(
         'remoteInvoke', message.remoteId, message.payloadJson, message.invokeId,
+        message.from,
       );
     } else {
       await this.#dispatch(

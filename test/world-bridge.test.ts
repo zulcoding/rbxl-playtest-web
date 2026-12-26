@@ -610,6 +610,82 @@ describe('T08 Remote loopback', () => {
     expect(records).toEqual([['invoke-early', 77]]);
   });
 
+  it('Remote masuk: payload rusak/searah tidak macet/menyamar (slice116)', async () => {
+    const { contexts, records } = await makeContexts();
+    const eventId = 'game/replicatedstorage/scorechanged';
+    const invokeId = 'game/replicatedstorage/getscore';
+    const payload = (v: number) => JSON.stringify([{ t: 'number', v }]);
+    await contexts.server.run(
+      `
+      local rs = game:GetService("ReplicatedStorage")
+      rs.ScoreChanged.OnServerEvent:Connect(function(player, v)
+        record("server-event", player.Name, v)
+      end)
+      rs.GetScore.OnServerInvoke = function(player, base)
+        record("server-invoke", base)
+        return base + 10
+      end
+      `,
+      'remote-inbound-server',
+    );
+
+    // Payload invoke rusak: handler tidak jalan, tapi respondError
+    // tetap dikirim supaya caller tidak menggantung selamanya;
+    // pengantaran tidak throw memutus antrean Remote.
+    await contexts.server.deliverRemote({
+      from: 'client', kind: 'invoke', remoteId: invokeId,
+      payloadJson: 'bukan-json', invokeId: 'client:99',
+    });
+    expect(records).toEqual([]);
+    expect(contexts.pendingRemote).toBe(1);
+    await contexts.deliverRemote();
+    expect(contexts.pendingRemote).toBe(0);
+
+    // Payload event rusak dibuang tanpa throw; event sah sesudahnya
+    // tetap sampai (antrean tidak macet oleh satu pesan rusak).
+    await contexts.server.deliverRemote({
+      from: 'client', kind: 'event', remoteId: eventId,
+      payloadJson: 'bukan-json', invokeId: '',
+    });
+    expect(records).toEqual([]);
+
+    // Pesan searah konteks (from == tujuan) adalah penyamaran:
+    // event/invoke dari server tidak boleh memicu handler server
+    // seolah-olah dari client, dan tidak menghasilkan respond.
+    await contexts.server.deliverRemote({
+      from: 'server', kind: 'event', remoteId: eventId,
+      payloadJson: payload(666), invokeId: '',
+    });
+    await contexts.server.deliverRemote({
+      from: 'server', kind: 'invoke', remoteId: invokeId,
+      payloadJson: payload(666), invokeId: 'server:99',
+    });
+    expect(records).toEqual([]);
+    expect(contexts.pendingRemote).toBe(0);
+
+    // Recovery: event + invoke sah dari client tetap normal.
+    await contexts.server.deliverRemote({
+      from: 'client', kind: 'event', remoteId: eventId,
+      payloadJson: payload(7), invokeId: '',
+    });
+    await contexts.client.run(
+      `
+      local rs = game:GetService("ReplicatedStorage")
+      task.spawn(function()
+        record("invoke-recovery", rs.GetScore:InvokeServer(5))
+      end)
+      `,
+      'remote-inbound-recovery-client',
+    );
+    for (let i = 0; i < 10 && records.length < 3; i++) {
+      await contexts.step(1 / 60);
+    }
+    expect(records[0]?.[0]).toBe('server-event');
+    expect(records[0]?.[2]).toBe(7);
+    expect(records).toContainEqual(['server-invoke', 5]);
+    expect(records).toContainEqual(['invoke-recovery', 15]);
+  });
+
   it('tidak ada shared state: mutasi server tidak terlihat client', async () => {
     const { contexts, records } = await makeContexts();
     await contexts.server.run(

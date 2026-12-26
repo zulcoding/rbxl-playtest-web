@@ -20028,10 +20028,23 @@ return function(action, ...)
 	elseif action == "remoteDeliver" then
 		-- Event dari konteks lain (host bridge). Server menerima
 		-- argumen player pertama; client hanya payload.
-		local remoteId, payloadJson = ...
+		-- slice116: pesan searah konteks = penyamaran, dibuang;
+		-- payload rusak dibuang tanpa throw supaya antrean Remote
+		-- host tidak macet oleh satu pesan rusak.
+		local remoteId, payloadJson, fromContext = ...
+		if fromContext ~= (CONTEXT_NAME == "server" and "client" or "server") then
+			return false
+		end
 		local record = recordsById[remoteId]
-		if record == nil or record.destroyed then return false end
-		local args = decodePayloadArgs(payloadJson)
+		if record == nil or record.destroyed
+			or record.className ~= "RemoteEvent" then
+			return false
+		end
+		local decodeOk, args = pcall(decodePayloadArgs, payloadJson)
+		if not decodeOk then
+			warn(`Remote: payload event "{remoteId}" tidak bisa dibaca: {pathApi.formatLuauError(args)}`)
+			return false
+		end
 		if CONTEXT_NAME == "server" then
 			getSignal(record, "OnServerEvent"):Fire(
 				playerRecord.proxy, table.unpack(args, 1, args.n))
@@ -20041,9 +20054,16 @@ return function(action, ...)
 		end
 		return true
 	elseif action == "remoteInvoke" then
-		local remoteId, payloadJson, invokeId = ...
+		local remoteId, payloadJson, invokeId, fromContext = ...
+		-- slice116: invoke searah konteks = penyamaran; jangan
+		-- jalankan handler dan jangan balas (balasan bisa mencuri
+		-- korelasi pending konteks lawan).
+		if fromContext ~= (CONTEXT_NAME == "server" and "client" or "server") then
+			return false
+		end
 		local record = recordsById[remoteId]
-		if record == nil or record.destroyed then
+		if record == nil or record.destroyed
+			or record.className ~= "RemoteFunction" then
 			__remoteSend("respondError", remoteId,
 				encodePayloadArgs(`RemoteFunction "{remoteId}" tidak ada/sudah Destroy`), invokeId)
 			return false
@@ -20056,7 +20076,15 @@ return function(action, ...)
 				encodePayloadArgs(`{name} belum di-set untuk {record.name}`), invokeId)
 			return false
 		end
-		local args = decodePayloadArgs(payloadJson)
+		local decodeOk, args = pcall(decodePayloadArgs, payloadJson)
+		if not decodeOk then
+			-- slice116: payload rusak -> respondError, caller
+			-- error; tanpa ini caller Invoke menggantung selamanya
+			-- dan handler tidak pernah jalan.
+			__remoteSend("respondError", remoteId, encodePayloadArgs(
+				`RemoteFunction argumen tidak bisa dibaca: {pathApi.formatLuauError(args)}`), invokeId)
+			return false
+		end
 		-- Handler jalan di thread sendiri: boleh task.wait tanpa
 		-- deadlock; error handler -> error di pemanggil Invoke.
 		task.spawn(function()
