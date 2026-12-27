@@ -1014,3 +1014,17 @@ describe('attemptPrompt target binding (Sol R2)', () => {
     expect(keys).toEqual([]);
   });
 });
+
+describe('attemptPrompt observe-only (Astra final)', () => {
+  it('press:false tidak menekan walau target terlihat', async () => {
+    keys.length = 0;
+    const out = await attemptPrompt({
+      state: queueState([visibleSnap()]), key: recordKey,
+      sleep: noSleep, tracker: createPromptTracker(),
+      targetId: 'p1', press: false,
+    });
+    expect(out.pressed).toBeNull();
+    expect(out.verdict).toBe('failed');
+    expect(keys).toEqual([]);
+  });
+});

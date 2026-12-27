@@ -75,14 +75,14 @@ async function pressKey({ key, code, k, vk, hold }) {
  *  pertama (tahan sesuai HoldDuration), verdict dari
  *  snapshot sesudahnya. */
 export async function attemptPrompt({ state, key, sleep, tracker,
-  targetId = null }) {
+  targetId = null, press = true }) {
   const before = tracker.note(await state());
   const allVisible = before?.prompts?.visibleDetails ?? [];
   const visible = targetId
     ? allVisible.filter((v) => v.id === targetId) : allVisible;
   const dispatchesBefore = before?.prompts?.dispatches ?? 0;
   let pressed = null;
-  if (visible.length > 0) {
+  if (press && visible.length > 0) {
     const target = visible[0];
     const ev = keyEventFor(target.keyboardKeyCode);
     pressed = { id: target.id, keyCode: target.keyboardKeyCode,

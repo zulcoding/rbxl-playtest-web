@@ -134,8 +134,16 @@ try {
   const attemptPrompt = (opts = {}) => attemptPromptStep({
     state, key, sleep, tracker, ...opts,
   });
-  result.prompt = { ...(await attemptPrompt()), phase: 'spawn' };
-  if (walkToPrompt && result.prompt.verdict === 'none-visible') {
+  // Walk-to mode: target = nearest Enabled di spawn;
+  // percobaan spawn/retry terikat target itu, prompt lain
+  // yang kebetulan terlihat tidak boleh memalsukan pass
+  // (Astra final P2).
+  const spawnTargetId = walkToPrompt
+    ? ready.prompts?.census?.nearest?.id ?? null : null;
+  result.prompt = { ...(await attemptPrompt(
+    spawnTargetId ? { targetId: spawnTargetId } : {})),
+    phase: 'spawn' };
+  if (walkToPrompt && result.prompt.verdict !== 'triggered') {
     // Slice121: jalan WASD ke prompt terdekat (tanpa
     // teleport) lalu tekan; dispatch wajib naik.
     result.walkToPrompt = await walkToPromptStep({
@@ -157,17 +165,24 @@ try {
       // Timeout/gagal jalan: interaksi sesudahnya tidak
       // dikreditkan (Sol P3); verdict tetap none-visible
       // dan requireTriggered menggagalkan pass.
-      result.prompt = { ...result.prompt,
+      // Observasi segar tanpa menekan: telemetry akhir
+      // mencerminkan riwayat tracker selama navigasi,
+      // bukan snapshot spawn basi (Astra P3), dan tidak
+      // ada kredit interaksi sesudah timeout.
+      result.prompt = { ...(await attemptPrompt({
+        targetId: result.walkToPrompt.targetId, press: false })),
         phase: 'walk-to-prompt-unreached' };
     }
   }
   // Retry spawn hanya untuk fase spawn: sesudah walk-to
   // gagal target, retry tanpa scope bisa menekan prompt
   // lain dan memalsukan pass (Sol R2 P2).
-  if (result.prompt.phase === 'spawn'
+  if (!walkToPrompt && result.prompt.phase === 'spawn'
     && result.prompt.verdict === 'failed' && !result.prompt.pressed
     && result.prompt.visibleIds.length > 0) {
-    result.prompt = { ...(await attemptPrompt()), phase: 'spawn-retry' };
+    result.prompt = { ...(await attemptPrompt(
+      spawnTargetId ? { targetId: spawnTargetId } : {})),
+      phase: 'spawn-retry' };
   }
   const { walk, jump, landed } = await runWalkJumpStep({
     state, key, sleep, tracker, waitFor,
