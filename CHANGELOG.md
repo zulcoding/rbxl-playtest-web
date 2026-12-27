@@ -7,6 +7,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice121: checkpoint `--walk-to-prompt` — jalan WASD asli
+  (steering relatif yaw kamera, lompat saat macet, strafe cari
+  LOS) menuju prompt Enabled terdekat dari census (kini membawa
+  `position`), tanpa teleport; pass mensyaratkan dispatch naik
+  (`requireTriggered`). Terbukti bundle asli: Ragunan
+  26,3 stud -> StampPost Pintu Utara dispatch 0->1, TMII
+  175,9 stud -> ShopPrompt dispatch 0->1 (SwiftShader; bukan
+  bukti paritas Studio/GPU/sentuh).
+
 - Slice120: satu deadline bersama per cold run `proof:tugas`
   (DevTools+CDP+poll fixture berbagi budget, bukan 3x timeout),
   regression test batas deadline/timeout env (Astra P3).

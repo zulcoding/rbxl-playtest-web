@@ -147,7 +147,8 @@ export function checkpointPass(input) {
   // Telemetry rusak (slice96): kanal hilang/null, angka
   // NaN, atau string yang terkoersi ('3' > 2) adalah
   // fail eksplisit — bukan throw, bukan pass.
-  const { ready, walk, air, peak, baseY, landed, prompt } =
+  const { ready, walk, air, peak, baseY, landed, prompt,
+    requireTriggered } =
     input ?? {};
   return ready?.spawn?.fallback === false
     && ready.scriptErrors === 0
@@ -159,7 +160,8 @@ export function checkpointPass(input) {
     // Whitelist (slice95): verdict hilang/asing dari
     // telemetry rusak tidak boleh lolos sebagai pass.
     && (prompt?.verdict === 'triggered'
-      || prompt?.verdict === 'none-visible')
+      || (!requireTriggered
+        && prompt?.verdict === 'none-visible'))
     && prompt.scriptErrorsAfter === 0;
 }
 
@@ -206,4 +208,140 @@ export async function runWalkJumpStep({
     },
     landed,
   };
+}
+
+/** Tombol WASD untuk bergerak dari position ke target
+ *  relatif yaw kamera (slice121): forward=(-sin,-cos),
+ *  right=(cos,-sin) sama seperti controller. Komponen
+ *  ternormalisasi di bawah ambang diabaikan supaya tidak
+ *  zigzag; minimal satu tombol selalu dipilih. */
+export function steerKeys({ position, yaw, target }) {
+  const dx = target[0] - position.x;
+  const dz = target[2] - position.z;
+  const len = Math.hypot(dx, dz);
+  if (!Number.isFinite(len) || len === 0) return [];
+  const ux = dx / len;
+  const uz = dz / len;
+  const sin = Math.sin(yaw);
+  const cos = Math.cos(yaw);
+  const f = ux * -sin + uz * -cos;
+  const r = ux * cos + uz * -sin;
+  const keys = [];
+  if (f > 0.35) keys.push('KeyW');
+  else if (f < -0.35) keys.push('KeyS');
+  if (r > 0.35) keys.push('KeyD');
+  else if (r < -0.35) keys.push('KeyA');
+  if (keys.length === 0) {
+    keys.push(Math.abs(f) >= Math.abs(r)
+      ? (f >= 0 ? 'KeyW' : 'KeyS') : (r >= 0 ? 'KeyD' : 'KeyA'));
+  }
+  return keys;
+}
+
+const KEY_EVENTS = {
+  KeyW: ['w', 87], KeyA: ['a', 65], KeyS: ['s', 83],
+  KeyD: ['d', 68], Space: [' ', 32],
+};
+
+/** Jalan WASD asli menuju prompt Enabled terdekat
+ *  (slice121) sampai prompt terlihat — tanpa teleport.
+ *  Steering dihitung ulang tiap poll dari census.nearest
+ *  .position + yaw kamera; tombol dilepas semua di akhir
+ *  apa pun hasilnya. Macet (posisi nyaris diam padahal
+ *  tombol ditekan) -> lompat Space sekali per episode.
+ *  Di dalam jarak aktivasi tapi belum terlihat (LOS/
+ *  kamera) -> strafe bergantian mencari sudut pandang.
+ *  Berhenti jujur: timeout / tidak ada nearest / posisi
+ *  target rusak, dengan jarak awal-akhir-minimum. */
+export async function walkToPromptStep({
+  state, key, sleep, tracker, now = Date.now,
+  timeoutMs = 240_000, pollMs = 400, stuckMs = 4_000,
+}) {
+  const held = new Set();
+  const setKeys = async (wanted) => {
+    for (const code of [...held]) {
+      if (!wanted.includes(code)) {
+        held.delete(code);
+        const [k, vk] = KEY_EVENTS[code];
+        await key('keyUp', code, k, vk);
+      }
+    }
+    for (const code of wanted) {
+      if (!held.has(code)) {
+        held.add(code);
+        const [k, vk] = KEY_EVENTS[code];
+        await key('keyDown', code, k, vk);
+      }
+    }
+  };
+  const deadline = now() + timeoutMs;
+  let startDistance = null;
+  let minDistance = null;
+  let endDistance = null;
+  let targetId = null;
+  let polls = 0;
+  let stuckJumps = 0;
+  let lastPos = null;
+  let lastMoveAt = now();
+  let invisibleSince = null;
+  let strafeFlip = 1;
+  try {
+    while (now() < deadline) {
+      const s = tracker.note(await state().catch(() => null));
+      polls++;
+      if (!s?.position) { await sleep(pollMs); continue; }
+      const nearest = s.prompts?.census?.nearest ?? null;
+      if (nearest && Number.isFinite(nearest.distance)) {
+        targetId = nearest.id;
+        endDistance = nearest.distance;
+        if (startDistance === null) startDistance = nearest.distance;
+        minDistance = minDistance === null
+          ? nearest.distance
+          : Math.min(minDistance, nearest.distance);
+      }
+      if ((s.prompts?.visibleIds?.length ?? 0) > 0) {
+        return { reached: true, reason: 'visible', targetId,
+          startDistance, endDistance, minDistance, polls,
+          stuckJumps };
+      }
+      if (!nearest || !Array.isArray(nearest.position)
+        || !nearest.position.every(Number.isFinite)) {
+        return { reached: false, reason: 'no-nearest-target',
+          targetId, startDistance, endDistance, minDistance,
+          polls, stuckJumps };
+      }
+      const moved = lastPos
+        ? Math.hypot(s.position.x - lastPos.x,
+          s.position.z - lastPos.z) : Infinity;
+      if (moved > 0.5) { lastPos = { ...s.position }; lastMoveAt = now(); }
+      else if (!lastPos) lastPos = { ...s.position };
+      const withinActivation = nearest.distance
+        <= (nearest.maxActivationDistance || 10);
+      if (withinActivation) {
+        if (invisibleSince === null) invisibleSince = now();
+      } else invisibleSince = null;
+      let wanted;
+      if (withinActivation && now() - invisibleSince > 6_000) {
+        // Dekat tapi tak terlihat: strafe cari LOS/kamera.
+        strafeFlip = -strafeFlip;
+        wanted = [strafeFlip > 0 ? 'KeyD' : 'KeyA'];
+        invisibleSince = now();
+      } else {
+        wanted = steerKeys({ position: s.position,
+          yaw: s.camera?.yaw ?? 0, target: nearest.position });
+      }
+      await setKeys(wanted);
+      if (now() - lastMoveAt > stuckMs && held.size > 0) {
+        stuckJumps++;
+        lastMoveAt = now();
+        await pressKey({ key, code: 'Space', k: ' ', vk: 32,
+          hold: () => sleep(250) });
+      }
+      await sleep(pollMs);
+    }
+    return { reached: false, reason: 'timeout', targetId,
+      startDistance, endDistance, minDistance, polls, stuckJumps };
+  } finally {
+    await setKeys([]).catch(() => {});
+  }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error runner .mjs tanpa deklarasi tipe
-import { attemptPrompt, checkpointPass, createPromptTracker, runWalkJumpStep, runWalkStep, waitForState } from '../tools/checkpoint-runner.mjs';
+import { attemptPrompt, checkpointPass, createPromptTracker, runWalkJumpStep, runWalkStep, steerKeys, waitForState, walkToPromptStep } from '../tools/checkpoint-runner.mjs';
 // @ts-expect-error judge .mjs tanpa deklarasi tipe
 import { promptVerdict } from '../tools/checkpoint-judge.mjs';
 
@@ -867,5 +867,66 @@ describe('checkpoint runner orchestration (slice93)', () => {
       ...base, census: { total: 3, enabled: 1 },
       visibleCount: 3, afterVisibleCount: 2,
     })).toBe('failed');
+  });
+});
+
+describe('walk-to-prompt (slice121)', () => {
+  it('steerKeys: yaw0 target -Z = W, +X = D, diagonal W+D', () => {
+    const pos = { x: 0, y: 0, z: 0 };
+    expect(steerKeys({ position: pos, yaw: 0, target: [0, 0, -26] }))
+      .toEqual(['KeyW']);
+    expect(steerKeys({ position: pos, yaw: 0, target: [26, 0, 0] }))
+      .toEqual(['KeyD']);
+    expect(steerKeys({ position: pos, yaw: 0, target: [10, 0, -10] }))
+      .toEqual(['KeyW', 'KeyD']);
+    expect(steerKeys({ position: pos, yaw: Math.PI, target: [0, 0, -26] }))
+      .toEqual(['KeyS']);
+  });
+
+  it('jalan sampai terlihat, semua tombol dilepas', async () => {
+    keys.length = 0;
+    const near = (d: number) => snap({
+      camera: { yaw: 0 },
+      prompts: { visibleIds: [], visibleDetails: [],
+        dispatches: 0, triggers: 0, lastDispatchedPromptId: null,
+        census: { total: 1, enabled: 1, overlayEnabled: true,
+          nearest: { id: 'p1', distance: d,
+            maxActivationDistance: 10, position: [0, 5, -26] } } },
+    });
+    let t = 0;
+    const out = await walkToPromptStep({
+      state: queueState([near(26), near(15), visibleSnap()]),
+      key: recordKey, sleep: noSleep,
+      tracker: createPromptTracker(), now: () => (t += 100),
+      timeoutMs: 60_000,
+    });
+    expect(out).toMatchObject({ reached: true, reason: 'visible',
+      startDistance: 26, targetId: 'p1' });
+    expect(keys).toContain('keyDown:KeyW');
+    expect(keys.at(-1)).toBe('keyUp:KeyW');
+  });
+
+  it('tanpa nearest: berhenti jujur, bukan timeout', async () => {
+    let t = 0;
+    const out = await walkToPromptStep({
+      state: queueState([snap({ camera: { yaw: 0 } })]),
+      key: recordKey, sleep: noSleep,
+      tracker: createPromptTracker(), now: () => (t += 100),
+      timeoutMs: 60_000,
+    });
+    expect(out).toMatchObject({ reached: false,
+      reason: 'no-nearest-target' });
+  });
+
+  it('requireTriggered: none-visible tidak pass', () => {
+    const base = {
+      ready: { spawn: { fallback: false }, scriptErrors: 0 },
+      walk: { dxz: 10 }, air: true, peak: 9, baseY: 5,
+      landed: { grounded: true, scriptErrors: 0 },
+      prompt: { verdict: 'none-visible', scriptErrorsAfter: 0 },
+    };
+    expect(checkpointPass(base)).toBe(true);
+    expect(checkpointPass({ ...base, requireTriggered: true }))
+      .toBe(false);
   });
 });
