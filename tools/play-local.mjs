@@ -109,6 +109,19 @@ export function validateBundle(bundle) {
         `script references missing instance '${script.instanceId}'`);
     }
   }
+  if (bundle.warnings !== undefined) {
+    if (!Array.isArray(bundle.warnings) || bundle.warnings.some(
+      (w) => !w || typeof w !== 'object'
+        || typeof w.code !== 'string' || typeof w.detail !== 'string'
+        || (w.instanceId !== null && typeof w.instanceId !== 'string'))) {
+      throw new Error('bundle.warnings harus array {code,detail,instanceId}');
+    }
+  }
+  if (bundle.terrainProxy !== undefined
+    && bundle.terrainProxy !== null
+    && typeof bundle.terrainProxy !== 'object') {
+    throw new Error('bundle.terrainProxy harus objek atau null');
+  }
   // Semantik player yang sama persis (duplicate script, ref,
   // cycle, aset) supaya --check tidak beda dari runtime.
   const semanticErrors = validateBundleSemantics(bundle);

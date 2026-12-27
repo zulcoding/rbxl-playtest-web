@@ -160,7 +160,9 @@ try {
   const HOUSES = ['Rumah Merah', 'Rumah Hijau', 'Rumah Biru',
     'Rumah Kuning', 'Rumah Ungu', 'Rumah Oranye', 'Rumah Pink',
     'Rumah Toska'];
-  const rows = (m) => m.visibleTexts
+  // Hanya label House1-House8; textContent parent scroll
+  // menggabungkan anak dan ikut match regex (Astra PR191).
+  const rows = (m) => (m.checklistRows ?? [])
     .filter((t) => /^\[[ x>]\] Rumah /.test(t));
   runs.forEach(({ initial, expanded, panelOpen, collapsed }, i) => {
     const p = `run${i + 1}`;

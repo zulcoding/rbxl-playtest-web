@@ -80,6 +80,11 @@ const boot = async () => {
       hudCardTransparency:
         byName('HudCard')?.props.BackgroundTransparency ?? null,
       visibleTexts,
+      checklistRows: nodes
+        .filter((n) => /^House[1-8]$/.test(n.name))
+        .map((n) => describe(n))
+        .filter((d) => d.visible && d.text)
+        .map((d) => d.text as string),
       errors: output.filter((l) => l.startsWith('error')),
       telemetryTier3: ctx.telemetry().filter((e) => e.tier === 3).length,
     };

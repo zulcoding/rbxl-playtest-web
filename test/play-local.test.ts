@@ -62,6 +62,11 @@ describe('play:local launcher (slice118)', () => {
       ],
       assets: [], meta: { gameName: 'Desa' },
     })).toThrow(/ditolak player/);
+    expect(() => validateBundle({
+      schemaVersion: 1, instances: [inst('a')],
+      scripts: [], assets: [], warnings: {},
+      meta: { gameName: 'Desa' },
+    })).toThrow(/warnings/);
     expect(() => validateBundle(null)).toThrow(/objek/);
     expect(() => validateBundle({ schemaVersion: 2, instances: [{ id: 'a', className: 'Part', name: 'a', parentId: null }], scripts: [], assets: [], meta: { gameName: 'x' } }))
       .toThrow(/schemaVersion/);
