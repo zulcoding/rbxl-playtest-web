@@ -48,8 +48,13 @@ supporting corroboration.
 
 Acceptance: runtime playable readiness, start-menu (MAIN) dismissed by a real CDP mouse click, and spawn identity → 1-stud trail
 corridor → airborne Space jump and grounded landing → grounded Berry7 arrival
-within 8 XZ studs after step 103 → visible Berry7 prompt, E trigger, and
-successful Luau prompt dispatch. The
+within 8 XZ studs after step 103 → visible Berry7 prompt, E trigger,
+successful Luau prompt dispatch, and the golden-quest outcome:
+BerryGameHUD `CarryDot` hidden before E and visible after E
+(slice117; dispatch alone no longer passes). Headless probe of the
+pinned bundle also showed Berry7 Transparency 0->1 and prompt
+Enabled true->false after dispatch. This proves pickup outcome,
+not full quest completion/reward, Studio parity, or GPU/touch. The
 judge checks keyboard provenance, motion continuity, five distinct PNGs per
 run, non-loading panel state, avatar in the camera frustum and camera pullback.
 Projection is not a pixel-level occlusion test. Repeats must reach the same

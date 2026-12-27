@@ -101,9 +101,14 @@ async function journey(index, url) {
             style.display !== 'none' && style.visibility !== 'hidden');
           const top = visible ? document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) : null;
           const stamp = document.querySelector('[data-proof-stamp]');
+          const carry = document.querySelector('[data-rbxl-hud] [data-name="CarryDot"]');
+          const carryStyle = carry ? getComputedStyle(carry) : null;
+          const carryVisible = Boolean(carry?.getClientRects().length &&
+            carryStyle.display !== 'none' && carryStyle.visibility !== 'hidden');
           return { ...state, ready: document.body.dataset.ready, promptRect: el?.getBoundingClientRect().toJSON(),
             proofStamp: stamp ? { text: stamp.textContent, frame: Number(stamp.dataset.frame) } : null,
             hudClicks: window.__playtest?.hud?.stats?.clicks ?? null,
+            carryDot: { present: Boolean(carry), visible: carryVisible },
             startMenu: { visible, rect: visible ? rect.toJSON() : null,
               instanceId: main?.dataset.instanceId ?? null,
               top: top ? { instanceId: top.dataset?.instanceId ?? null,
@@ -396,13 +401,13 @@ async function journey(index, url) {
     const arrived = (s) => s.grounded && s.stepCount > 103 && xz(s.position, target) <= route.objective.radiusXZ;
     const eligible = (s) => s.prompts.visibleIds.includes(route.objective.promptId);
     await steer('Berry7 eligibility', target, (s) => arrived(s) && eligible(s) && xz(s.position, target) <= 3, true);
-    run.beforeE = await wait('Berry7 before E', (s) => arrived(s) && eligible(s));
+    run.beforeE = await wait('Berry7 before E', (s) => arrived(s) && eligible(s) && s.carryDot?.present && !s.carryDot.visible);
     await key('KeyE', true);
     await setKeys([]);
     run.afterE = await wait('Berry7 trigger', (s) => s.prompts.triggers > run.beforeE.prompts.triggers &&
       s.prompts.lastTriggeredPromptId === route.objective.promptId &&
       s.prompts.lastDispatchedPromptId === route.objective.promptId &&
-      s.prompts.dispatches > run.beforeE.prompts.dispatches);
+      s.prompts.dispatches > run.beforeE.prompts.dispatches && s.carryDot?.visible === true);
     await shot('destination', arrived);
   } catch (error) {
     run.error = error.message;
