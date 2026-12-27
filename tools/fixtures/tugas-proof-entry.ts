@@ -75,6 +75,8 @@ const boot = async () => {
     return {
       pill: describe(byName('DH_G71_Pill')),
       kecilkan: describe(byName('DH_G71_Kecilkan')),
+      toggle: describe(byName('TugasToggle')),
+      panel: describe(byName('TugasPanel')),
       hudCardTransparency:
         byName('HudCard')?.props.BackgroundTransparency ?? null,
       visibleTexts,

@@ -50,6 +50,37 @@ export function validateBundle(bundle) {
   if (!Array.isArray(bundle.scripts)) {
     throw new Error('bundle.scripts harus array');
   }
+  if (!Array.isArray(bundle.assets)) {
+    throw new Error('bundle.assets harus array');
+  }
+  if (!bundle.meta || typeof bundle.meta !== 'object'
+    || typeof bundle.meta.gameName !== 'string') {
+    throw new Error('bundle.meta.gameName harus string');
+  }
+  const ids = new Set();
+  for (const inst of bundle.instances) {
+    if (!inst || typeof inst.id !== 'string'
+      || typeof inst.className !== 'string'
+      || typeof inst.name !== 'string'
+      || (inst.parentId !== null && typeof inst.parentId !== 'string')) {
+      throw new Error('instance bundle tidak valid (id/className/name/parentId)');
+    }
+    if (ids.has(inst.id)) {
+      throw new Error(`duplicate instance id '${inst.id}'`);
+    }
+    ids.add(inst.id);
+  }
+  for (const script of bundle.scripts) {
+    if (!script || typeof script.instanceId !== 'string'
+      || typeof script.source !== 'string'
+      || !['server', 'client', 'module'].includes(script.runContext)) {
+      throw new Error('script bundle tidak valid (instanceId/source/runContext)');
+    }
+    if (!ids.has(script.instanceId)) {
+      throw new Error(
+        `script references missing instance '${script.instanceId}'`);
+    }
+  }
   return {
     instances: bundle.instances.length,
     scripts: bundle.scripts.length,

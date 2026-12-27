@@ -17,16 +17,35 @@ describe('play:local launcher (slice118)', () => {
     expect(() => parseArgs(['a.json', 'b.json'])).toThrow(/berlebih/);
   });
   it('validasi bundle: schema/instances/scripts fail-closed', () => {
+    const inst = (id: string) => ({
+      id, className: 'Part', name: id, parentId: null,
+    });
     expect(validateBundle({
-      schemaVersion: 1, instances: [{}, {}], scripts: [{}],
-      meta: { gameName: 'Desa' },
+      schemaVersion: 1, instances: [inst('a'), inst('b')],
+      scripts: [{ instanceId: 'a', source: '', runContext: 'client' }],
+      assets: [], meta: { gameName: 'Desa' },
     })).toEqual({ instances: 2, scripts: 1, gameName: 'Desa' });
+    // Sol PR191 P2: bundle tanpa assets lolos --check lama tapi
+    // gagal di player; sekarang fail-closed.
+    expect(() => validateBundle({
+      schemaVersion: 1, instances: [inst('a')], scripts: [],
+      meta: { gameName: 'Desa' },
+    })).toThrow(/assets/);
+    expect(() => validateBundle({
+      schemaVersion: 1, instances: [inst('a'), inst('a')],
+      scripts: [], assets: [], meta: { gameName: 'Desa' },
+    })).toThrow(/duplicate/);
+    expect(() => validateBundle({
+      schemaVersion: 1, instances: [inst('a')],
+      scripts: [{ instanceId: 'zzz', source: '', runContext: 'client' }],
+      assets: [], meta: { gameName: 'Desa' },
+    })).toThrow(/missing instance/);
     expect(() => validateBundle(null)).toThrow(/objek/);
-    expect(() => validateBundle({ schemaVersion: 2, instances: [{}], scripts: [] }))
+    expect(() => validateBundle({ schemaVersion: 2, instances: [{ id: 'a', className: 'Part', name: 'a', parentId: null }], scripts: [], assets: [], meta: { gameName: 'x' } }))
       .toThrow(/schemaVersion/);
-    expect(() => validateBundle({ schemaVersion: 1, instances: [], scripts: [] }))
+    expect(() => validateBundle({ schemaVersion: 1, instances: [], scripts: [], assets: [], meta: { gameName: 'x' } }))
       .toThrow(/instances/);
-    expect(() => validateBundle({ schemaVersion: 1, instances: [{}] }))
+    expect(() => validateBundle({ schemaVersion: 1, instances: [{ id: 'a', className: 'Part', name: 'a', parentId: null }], assets: [], meta: { gameName: 'x' } }))
       .toThrow(/scripts/);
   });
 });

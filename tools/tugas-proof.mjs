@@ -38,7 +38,8 @@ async function coldRun(pageUrl, label) {
     '--headless=new', '--no-sandbox', '--disable-gpu',
     '--remote-debugging-address=127.0.0.1',
     '--remote-debugging-port=0', '--no-first-run',
-    '--disable-dev-shm-usage', '--window-size=1300,760',
+    '--disable-dev-shm-usage', '--disable-extensions',
+    '--disable-background-networking', '--mute-audio', '--window-size=1300,760',
     `--user-data-dir=${profileDir}`,
     pageUrl,
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -49,7 +50,7 @@ async function coldRun(pageUrl, label) {
     const port = await new Promise((resolvePort, reject) => {
       let buf = '';
       const timer = setTimeout(
-        () => reject(new Error(`DevTools port timeout: ${buf}`)), 60_000);
+        () => reject(new Error(`DevTools port timeout: ${buf}`)), 180_000);
       childExited.then(({ code, signal }) => {
         clearTimeout(timer);
         reject(new Error(
@@ -89,13 +90,17 @@ async function coldRun(pageUrl, label) {
     const initial = await measure();
     await click(initial.pill.center);
     const expanded = await measure();
-    // Debounce toggle di script game (sama seperti tes DataModel).
+    // Pill hanya expand kartu HUD; checklist dibuka toggle
+    // terpisah "Tugas: Buka" (state gate55).
     await new Promise((r) => setTimeout(r, 350));
-    await click(expanded.kecilkan.center);
+    await click(expanded.toggle.center);
+    const panelOpen = await measure();
+    await new Promise((r) => setTimeout(r, 350));
+    await click(panelOpen.kecilkan.center);
     const collapsed = await measure();
     console.log(JSON.stringify(
-      { label, initial, expanded, collapsed }, null, 2));
-    return { initial, expanded, collapsed };
+      { label, initial, expanded, panelOpen, collapsed }, null, 2));
+    return { initial, expanded, panelOpen, collapsed };
   } finally {
     cdp?.close();
     if (child.exitCode === null && child.signalCode === null) {
@@ -152,23 +157,34 @@ try {
 
   const runs = [await coldRun(pageUrl, 'run1'),
     await coldRun(pageUrl, 'run2')];
-  const houses = (m) => m.visibleTexts
-    .filter((t) => /rumah/i.test(t));
-  runs.forEach(({ initial, expanded, collapsed }, i) => {
+  const HOUSES = ['Rumah Merah', 'Rumah Hijau', 'Rumah Biru',
+    'Rumah Kuning', 'Rumah Ungu', 'Rumah Oranye', 'Rumah Pink',
+    'Rumah Toska'];
+  const rows = (m) => m.visibleTexts
+    .filter((t) => /^\[[ x>]\] Rumah /.test(t));
+  runs.forEach(({ initial, expanded, panelOpen, collapsed }, i) => {
     const p = `run${i + 1}`;
     check(`${p} awal: pill Tugas terlihat, Kecilkan sembunyi`,
       initial.pill.visible && /Tugas/.test(initial.pill.text ?? '')
       && !initial.kecilkan.visible
       && initial.hudCardTransparency === 1);
-    check(`${p} klik pill asli -> panel expand + 8 rumah`,
+    check(`${p} klik pill asli -> kartu expand, panel masih tutup`,
       expanded.kecilkan.visible && !expanded.pill.visible
       && expanded.hudCardTransparency !== 1
-      && houses(expanded).length === 8);
+      && expanded.toggle.visible
+      && /Tugas: Buka/.test(expanded.toggle.text ?? '')
+      && !expanded.panel.visible);
+    check(`${p} klik Tugas: Buka -> panel + 8 baris rumah persis`,
+      panelOpen.panel.visible
+      && /Tugas: Tutup/.test(panelOpen.toggle.text ?? '')
+      && rows(panelOpen).length === 8
+      && HOUSES.every((h) => rows(panelOpen)
+        .some((t) => t.endsWith(h))));
     check(`${p} klik Kecilkan asli -> pill kembali`,
       collapsed.pill.visible && !collapsed.kecilkan.visible
       && collapsed.hudCardTransparency === 1);
     check(`${p} tanpa error script / telemetry tier3`,
-      [initial, expanded, collapsed]
+      [initial, expanded, panelOpen, collapsed]
         .every((m) => m.errors.length === 0 && m.telemetryTier3 === 0));
   });
   const normalize = (run) => JSON.stringify(run, (k, v) =>

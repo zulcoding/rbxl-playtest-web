@@ -8,8 +8,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Slice118: regresi browser Tugas Gate71 (`npm run proof:tugas`) —
-  klik mouse CDP asli pada pill Tugas membuka panel checklist 8 rumah,
-  klik Kecilkan mengembalikan pill, 2 cold run dengan state HUD
+  klik mouse CDP asli pill Tugas expand kartu, toggle Tugas: Buka
+  membuka panel checklist 8 rumah, Kecilkan mengembalikan pill, 2 cold run dengan state HUD
   identik. Fixture 20 instance; bukan bukti bundle Gate71 penuh, MAIN,
   paritas Studio, GPU, atau sentuh. Plus launcher lokal
   `npm run play:local -- <playtest-bundle.json>` (validasi fail-closed,
