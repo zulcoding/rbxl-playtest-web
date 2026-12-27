@@ -161,7 +161,11 @@ try {
         phase: 'walk-to-prompt-unreached' };
     }
   }
-  if (result.prompt.verdict === 'failed' && !result.prompt.pressed
+  // Retry spawn hanya untuk fase spawn: sesudah walk-to
+  // gagal target, retry tanpa scope bisa menekan prompt
+  // lain dan memalsukan pass (Sol R2 P2).
+  if (result.prompt.phase === 'spawn'
+    && result.prompt.verdict === 'failed' && !result.prompt.pressed
     && result.prompt.visibleIds.length > 0) {
     result.prompt = { ...(await attemptPrompt()), phase: 'spawn-retry' };
   }

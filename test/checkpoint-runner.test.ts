@@ -993,3 +993,24 @@ describe('walk-to-prompt Sol R1 regressions', () => {
     })).rejects.toThrow(/tidak valid/);
   });
 });
+
+describe('attemptPrompt target binding (Sol R2)', () => {
+  it('target hilang, prompt lain terlihat: tidak menekan, failed', async () => {
+    keys.length = 0;
+    const onlyB = snap({
+      prompts: { visibleIds: ['p2'],
+        visibleDetails: [{ id: 'p2', keyboardKeyCode: 'E',
+          holdDuration: 0 }],
+        dispatches: 0, triggers: 0, lastDispatchedPromptId: null,
+        census },
+    });
+    const out = await attemptPrompt({
+      state: queueState([onlyB]), key: recordKey,
+      sleep: noSleep, tracker: createPromptTracker(),
+      targetId: 'p1',
+    });
+    expect(out.pressed).toBeNull();
+    expect(out.verdict).toBe('failed');
+    expect(keys).toEqual([]);
+  });
+});
