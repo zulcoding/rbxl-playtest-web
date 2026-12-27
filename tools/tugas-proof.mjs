@@ -18,7 +18,7 @@ import { build } from 'vite';
 import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
 import {
   chromiumProofArgs, chromiumProofEnv, devtoolsTimeoutMs,
-  proofDeadline, remainingMs,
+  proofDeadline, remainingMs, withDeadline,
 } from './chromium-args.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -62,14 +62,20 @@ async function coldRun(pageUrl, label) {
         if (m) { clearTimeout(timer); resolvePort(m[1]); }
       });
     });
-    const list = await (await fetch(
-      `http://127.0.0.1:${port}/json/list`)).json();
+    const list = await withDeadline((async () => {
+      const res = await fetch(`http://127.0.0.1:${port}/json/list`, {
+        signal: AbortSignal.timeout(
+          Math.max(1, remainingMs(deadline))),
+      });
+      return res.json();
+    })(), deadline, 'CDP discovery');
     const page = list.find((t) => t.type === 'page');
     if (!page) throw new Error('target page CDP tidak ada');
     cdp = new CdpClient(page.webSocketDebuggerUrl,
       { timeoutMs: Math.max(1, remainingMs(deadline)) });
-    await cdp.send('Page.enable');
-    await cdp.send('Runtime.enable');
+    await withDeadline(cdp.send('Page.enable'), deadline, 'Page.enable');
+    await withDeadline(
+      cdp.send('Runtime.enable'), deadline, 'Runtime.enable');
     const fixtureDeadline = deadline;
     for (;;) {
       const remaining = fixtureDeadline - Date.now();

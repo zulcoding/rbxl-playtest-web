@@ -45,3 +45,19 @@ export function proofDeadline(timeoutMs, now = Date.now()) {
 export function remainingMs(deadline, now = Date.now()) {
   return deadline - now;
 }
+
+/** Jalankan fase dengan sisa deadline absolut; lewat = reject. */
+export async function withDeadline(promise, deadline, label = 'fase') {
+  const remaining = remainingMs(deadline);
+  if (remaining <= 0) throw new Error(`${label} deadline lewat`);
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${label} deadline lewat`)), remaining);
+      }),
+    ]);
+  } finally { clearTimeout(timer); }
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error modul .mjs tanpa deklarasi tipe
-import { chromiumProofArgs, chromiumProofEnv, devtoolsTimeoutMs, proofDeadline, remainingMs } from '../tools/chromium-args.mjs';
+import { chromiumProofArgs, chromiumProofEnv, devtoolsTimeoutMs, proofDeadline, remainingMs, withDeadline } from '../tools/chromium-args.mjs';
 
 describe('chromium proof args slice119', () => {
   it('ringan: tanpa dbus/component-update/sync, CDP tetap', () => {
@@ -36,5 +36,15 @@ describe('chromium proof args slice119', () => {
     }
     expect(devtoolsTimeoutMs({ ROPLAY_PROOF_TIMEOUT_MS: '10000' }))
       .toBe(10_000);
+  });
+  it('slice120: fase lambat dipotong deadline absolut (Sol P2)', async () => {
+    const deadline = proofDeadline(50, Date.now());
+    await expect(withDeadline(
+      new Promise((r) => setTimeout(r, 500)), deadline, 'discovery'))
+      .rejects.toThrow('discovery deadline lewat');
+    await expect(withDeadline(Promise.resolve(1), Date.now() - 1))
+      .rejects.toThrow('deadline lewat');
+    await expect(withDeadline(
+      Promise.resolve(2), proofDeadline(10_000))).resolves.toBe(2);
   });
 });
