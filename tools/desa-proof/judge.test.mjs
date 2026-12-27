@@ -137,6 +137,15 @@ for (const [label, reason, mutate] of [
   mutate(evidence, modifiedRoute);
   assert.ok((await judgeBrowserProof(modifiedRoute, evidence, load)).errors.includes(reason));
 });
+for (const checkpoint of ['beforeE', 'afterE']) {
+  test(`browser judge returns a structured rejection when ${checkpoint} is missing`, async () => {
+    const { evidence, load } = browserFixture();
+    delete evidence.runs[0][checkpoint];
+    assert.deepEqual(await judgeBrowserProof(route, evidence, load), {
+      ok: false, errors: ['prompt', 'quest-outcome'], toleranceXZ: 3,
+    });
+  });
+}
 test('browser judge rejects JSON summary/sample outcome disagreement', async () => {
   const { evidence, load } = browserFixture();
   const roundTripped = JSON.parse(JSON.stringify(evidence));
