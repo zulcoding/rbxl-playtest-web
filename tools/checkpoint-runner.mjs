@@ -259,9 +259,10 @@ const KEY_EVENTS = {
  *  kamera) -> strafe bergantian mencari sudut pandang.
  *  Berhenti jujur: timeout / tidak ada nearest / posisi
  *  target rusak, dengan jarak awal-akhir-minimum. */
-export async function walkToPromptStep({
+async function walkStep({
   state, key, sleep, tracker, now = Date.now,
   timeoutMs = 240_000, pollMs = 400, stuckMs = 4_000,
+  resolveTarget,
 }) {
   const held = new Set();
   const setKeys = async (wanted) => {
@@ -306,7 +307,7 @@ export async function walkToPromptStep({
       const s = tracker.note(await state().catch(() => null));
       polls++;
       if (!s?.position) { await sleep(pollMs); continue; }
-      const nearest = s.prompts?.census?.nearest ?? null;
+      const nearest = resolveTarget(s, targetId);
       if (nearest && Number.isFinite(nearest.distance)) {
         targetId = nearest.id;
         endDistance = nearest.distance;
@@ -316,9 +317,8 @@ export async function walkToPromptStep({
           : Math.min(minDistance, nearest.distance);
       }
       if (now() >= deadline) break;
-      if (targetId
-        && (s.prompts?.visibleIds ?? []).includes(targetId)) {
-        return { reached: true, reason: 'visible', targetId,
+      if (nearest?.reached) {
+        return { reached: true, reason: nearest.reason ?? 'visible', targetId,
           startDistance, endDistance, minDistance, polls,
           stuckJumps };
       }
@@ -364,4 +364,171 @@ export async function walkToPromptStep({
     // nyangkut mengontaminasi walk/jump berikutnya (Sol P2).
     await setKeys([]);
   }
+}
+
+/** Jalan WASD ke prompt Enabled terdekat (slice121). */
+export function walkToPromptStep(opts) {
+  return walkStep({ ...opts, resolveTarget: (s, prevId) => {
+    const n = s.prompts?.census?.nearest ?? null;
+    if (!n) {
+      // Census bisa kosong tepat saat target terlihat.
+      return prevId && (s.prompts?.visibleIds ?? []).includes(prevId)
+        ? { id: prevId, distance: 0, position: [0, 0, 0],
+          reached: true, reason: 'visible' } : null;
+    }
+    return { ...n, reached: Boolean(n.id)
+      && (s.prompts?.visibleIds ?? []).includes(n.id),
+      reason: 'visible' };
+  } });
+}
+
+/** Jalan WASD ke posisi dunia tetap (slice122, reuse
+ *  steering/stuck/strafe walk-to-prompt): sampai bila
+ *  jarak XZ <= radius. Tanpa teleport. */
+export function walkToTargetStep({ targetPosition, radius = 2.5,
+  targetId = 'target', ...opts }) {
+  if (!Array.isArray(targetPosition)
+    || !targetPosition.every(Number.isFinite)
+    || !Number.isFinite(radius) || radius <= 0) {
+    return Promise.reject(new Error(
+      `target walk-to-target tidak valid: ${targetPosition}/${radius}`));
+  }
+  return walkStep({ ...opts, resolveTarget: (s) => {
+    const distance = Math.hypot(
+      s.position.x - targetPosition[0],
+      s.position.z - targetPosition[2]);
+    return { id: targetId, distance, position: targetPosition,
+      maxActivationDistance: radius,
+      reached: distance <= radius, reason: 'in-radius' };
+  } });
+}
+
+/** Orchestration CLI checkpoint (slice122, P3 permanen):
+ *  urutan spawn prompt -> walk-to-prompt -> retry ->
+ *  walk/jump -> landed prompt -> pass, persis perilaku
+ *  gameplay-checkpoint.mjs slice121 tapi terinjeksi dan
+ *  terkunci tes, bukan hanya manual CLI. */
+export async function runCheckpointOrchestration({
+  state, key, sleep, tracker, waitFor, ready,
+  walkToPrompt = false, walkTimeoutMs = 240_000,
+  now = Date.now,
+}) {
+  const attempt = (opts = {}) => attemptPrompt({
+    state, key, sleep, tracker, ...opts });
+  const spawnTargetId = walkToPrompt
+    ? ready.prompts?.census?.nearest?.id ?? null : null;
+  let prompt = { ...(await attempt(walkToPrompt
+    ? { targetId: spawnTargetId, press: Boolean(spawnTargetId) }
+    : {})), phase: 'spawn' };
+  let walkTo = null;
+  if (walkToPrompt && prompt.verdict !== 'triggered') {
+    walkTo = await walkToPromptStep({
+      state, key, sleep, tracker, now, timeoutMs: walkTimeoutMs });
+    if (walkTo.reached) {
+      const targetId = walkTo.targetId;
+      prompt = { ...(await attempt({ targetId })),
+        phase: 'walk-to-prompt' };
+      if (prompt.verdict === 'failed' && !prompt.pressed
+        && prompt.visibleIds.includes(targetId)) {
+        prompt = { ...(await attempt({ targetId })),
+          phase: 'walk-to-prompt-retry' };
+      }
+    } else {
+      prompt = { ...(await attempt({
+        targetId: walkTo.targetId, press: false })),
+        phase: 'walk-to-prompt-unreached' };
+    }
+  }
+  if (!walkToPrompt && prompt.phase === 'spawn'
+    && prompt.verdict === 'failed' && !prompt.pressed
+    && prompt.visibleIds.length > 0) {
+    prompt = { ...(await attempt()), phase: 'spawn-retry' };
+  }
+  const { walk, jump, landed } = await runWalkJumpStep({
+    state, key, sleep, tracker, waitFor, now,
+    fallbackPosition: ready.position });
+  if (prompt.verdict === 'none-visible' && !walkToPrompt) {
+    prompt = { ...(await attempt()), phase: 'landed' };
+    if (prompt.verdict === 'failed' && !prompt.pressed
+      && prompt.visibleIds.length > 0) {
+      prompt = { ...(await attempt()), phase: 'landed-retry' };
+    }
+  }
+  const pass = checkpointPass({
+    ready, walk, air: jump.air, peak: jump.peak,
+    baseY: jump.baseY, landed, prompt,
+    requireTriggered: walkToPrompt });
+  return { prompt, walkToPrompt: walkTo, walk, jump, pass };
+}
+
+/** Golden quest Desa penuh (slice122): spawn -> jalan
+ *  WASD ke prompt berry terdekat (objective) -> E ->
+ *  CarryDot terlihat (carrying) -> jalan WASD ke NPC
+ *  kelinci -> FeedHitbox Touched mengonsumsi berry ->
+ *  CarryDot tersembunyi (fed/reward progress). Tanpa
+ *  teleport; fail-closed tiap fase dengan alasan.
+ *  state wajib membawa carryDot {present,visible}. */
+export async function runDesaQuestStep({
+  state, key, sleep, tracker, now = Date.now,
+  rabbitPosition, rabbitRadius = 2.5,
+  walkTimeoutMs = 240_000, feedTimeoutMs = 15_000,
+  pollMs = 400,
+}) {
+  const phases = {};
+  const fail = (reason) => ({ pass: false, reason, phases });
+  const spawn = tracker.note(await state());
+  phases.spawn = { position: spawn?.position ?? null,
+    carryDot: spawn?.carryDot ?? null,
+    scriptErrors: spawn?.scriptErrors ?? null,
+    dispatches: spawn?.prompts?.dispatches ?? null };
+  if (spawn?.spawn?.fallback !== false
+    || spawn?.scriptErrors !== 0
+    || spawn?.carryDot?.present !== true
+    || spawn?.carryDot?.visible !== false) {
+    return fail('spawn-state');
+  }
+  const walkBerry = await walkToPromptStep({
+    state, key, sleep, tracker, now,
+    timeoutMs: walkTimeoutMs, pollMs });
+  phases.walkToBerry = walkBerry;
+  if (!walkBerry.reached) return fail('berry-unreached');
+  if (!String(walkBerry.targetId).includes('ambilberryprompt')) {
+    return fail('berry-target');
+  }
+  const prompt = await attemptPrompt({
+    state, key, sleep, tracker, targetId: walkBerry.targetId });
+  phases.prompt = prompt;
+  if (prompt.verdict !== 'triggered') return fail('berry-prompt');
+  const carrying = tracker.note(await state());
+  phases.carrying = { carryDot: carrying?.carryDot ?? null,
+    position: carrying?.position ?? null };
+  if (carrying?.carryDot?.visible !== true) {
+    return fail('carry-not-visible');
+  }
+  const walkRabbit = await walkToTargetStep({
+    state, key, sleep, tracker, now,
+    timeoutMs: walkTimeoutMs, pollMs,
+    targetPosition: rabbitPosition, radius: rabbitRadius,
+    targetId: 'kelinciberry' });
+  phases.walkToRabbit = walkRabbit;
+  if (!walkRabbit.reached) return fail('rabbit-unreached');
+  // FeedHitbox Touched: berry terkonsumsi -> CarryDot mati.
+  const deadline = now() + feedTimeoutMs;
+  let fed = null;
+  while (now() < deadline) {
+    const s = tracker.note(await state().catch(() => null));
+    // CarryDot saja ambigu: HUD memudar sendiri ~3 dtk
+    // sesudah pickup. Feed memicu wakeHud lagi, jadi
+    // ProgressBar terlihat + CarryDot mati = terkonsumsi.
+    if (s?.carryDot?.present === true
+      && s.carryDot.visible === false
+      && s?.progressBar?.visible === true) { fed = s; break; }
+    await sleep(pollMs);
+  }
+  phases.fed = fed ? { position: fed.position,
+    carryDot: fed.carryDot, scriptErrors: fed.scriptErrors,
+    dispatches: fed.prompts?.dispatches ?? null } : null;
+  if (!fed) return fail('feed-not-consumed');
+  if (fed.scriptErrors !== 0) return fail('script-errors');
+  return { pass: true, reason: 'quest-complete', phases };
 }

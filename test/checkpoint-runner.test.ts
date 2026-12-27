@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error runner .mjs tanpa deklarasi tipe
-import { attemptPrompt, checkpointPass, createPromptTracker, runWalkJumpStep, runWalkStep, steerKeys, waitForState, walkToPromptStep } from '../tools/checkpoint-runner.mjs';
+import { attemptPrompt, checkpointPass, createPromptTracker, runCheckpointOrchestration, runDesaQuestStep, runWalkJumpStep, runWalkStep, steerKeys, waitForState, walkToPromptStep, walkToTargetStep } from '../tools/checkpoint-runner.mjs';
 // @ts-expect-error judge .mjs tanpa deklarasi tipe
 import { promptVerdict } from '../tools/checkpoint-judge.mjs';
 
@@ -1026,5 +1026,162 @@ describe('attemptPrompt observe-only (Astra final)', () => {
     expect(out.pressed).toBeNull();
     expect(out.verdict).toBe('failed');
     expect(keys).toEqual([]);
+  });
+});
+
+describe('CLI orchestration permanen + Desa quest (slice122)', () => {
+  it('walkToTargetStep sampai radius, tombol dilepas', async () => {
+    keys.length = 0;
+    let t = 0; let i = 0;
+    const positions = [{ x: 0, y: 5, z: 0 }, { x: 0, y: 5, z: -8 },
+      { x: 0, y: 5, z: -9 }];
+    const out = await walkToTargetStep({
+      state: async () => snap({ camera: { yaw: 0 },
+        position: positions[Math.min(i++, 2)] }),
+      key: recordKey, sleep: noSleep,
+      tracker: createPromptTracker(), now: () => (t += 100),
+      timeoutMs: 60_000, targetPosition: [0, 5, -10], radius: 2.5,
+    });
+    expect(out).toMatchObject({ reached: true, reason: 'in-radius' });
+    expect(keys.at(-1)).toBe('keyUp:KeyW');
+    await expect(walkToTargetStep({
+      state: queueState([snap()]), key: recordKey, sleep: noSleep,
+      tracker: createPromptTracker(),
+      targetPosition: [Number.NaN, 0, 0],
+    })).rejects.toThrow(/tidak valid/);
+  });
+
+  const readySnap = () => snap({
+    spawn: { fallback: false, position: { x: 0, y: 5, z: 0 } },
+  });
+  const waitForStub = async (_l: string, pred: (s: Snap) => boolean) => {
+    const s = snap({ position: { x: 0, y: 5, z: -4 } });
+    if (!pred(s)) throw new Error('waitFor stub predicate');
+    return s;
+  };
+
+  it('orchestration walk-mode: unreached tidak dikreditkan interaksi', async () => {
+    keys.length = 0; let t = 0;
+    // Spawn: nearest p1 tapi tidak terlihat; walk timeout
+    // singkat; observasi unreached tanpa tekan; lalu
+    // walk/jump stub state grounded.
+    const near = snap({ camera: { yaw: 0 }, prompts: {
+      visibleIds: [], visibleDetails: [], dispatches: 0, triggers: 0,
+      lastDispatchedPromptId: null,
+      census: { total: 1, enabled: 1, overlayEnabled: true,
+        nearest: { id: 'p1', distance: 20,
+          maxActivationDistance: 5, position: [0, 5, -20] } } } });
+    const ready = { ...near,
+      spawn: { fallback: false, position: { x: 0, y: 5, z: 0 } } };
+    const out = await runCheckpointOrchestration({
+      state: queueState([near]), key: recordKey, sleep: noSleep,
+      tracker: createPromptTracker(), waitFor: waitForStub,
+      ready, walkToPrompt: true, walkTimeoutMs: 1,
+      now: () => (t += 1000),
+    });
+    expect(out.prompt.phase).toBe('walk-to-prompt-unreached');
+    expect(out.prompt.pressed).toBeNull();
+    expect(out.pass).toBe(false);
+    expect(keys).not.toContain('keyDown:KeyE');
+  });
+
+  it('orchestration non-walk: none-visible lalu landed attempt', async () => {
+    let t = 0;
+    const out = await runCheckpointOrchestration({
+      state: queueState([snap()]), key: recordKey, sleep: noSleep,
+      tracker: createPromptTracker(), waitFor: waitForStub,
+      ready: readySnap(), walkToPrompt: false,
+      now: () => (t += 1000),
+    });
+    expect(out.prompt.phase).toBe('landed');
+    expect(out.prompt.verdict).toBe('none-visible');
+  });
+
+  const questSnap = (over: Snap = {}) => snap({
+    camera: { yaw: 0 },
+    spawn: { fallback: false, position: { x: 0, y: 5, z: 0 } },
+    carryDot: { present: true, visible: false },
+    progressBar: { present: true, visible: false },
+    ...over,
+  });
+  const berryNear = (visible: boolean, dispatches = 0) => questSnap({
+    prompts: {
+      visibleIds: visible ? ['game/workspace/berrygame/berries/berry7/ball/ambilberryprompt'] : [],
+      visibleDetails: visible ? [{ id: 'game/workspace/berrygame/berries/berry7/ball/ambilberryprompt', keyboardKeyCode: 'E', holdDuration: 0 }] : [],
+      dispatches, triggers: dispatches,
+      lastDispatchedPromptId: dispatches ? 'game/workspace/berrygame/berries/berry7/ball/ambilberryprompt' : null,
+      census: { total: 1, enabled: 1, overlayEnabled: true,
+        nearest: { id: 'game/workspace/berrygame/berries/berry7/ball/ambilberryprompt',
+          distance: visible ? 4 : 26, maxActivationDistance: 10,
+          position: [0, 5, -26] } } },
+  });
+
+  it('Desa quest penuh: berry E -> carry -> kelinci -> fed', async () => {
+    keys.length = 0;
+    let t = 0;
+    const carrying = questSnap({
+      position: { x: 0, y: 5, z: -24 },
+      carryDot: { present: true, visible: true },
+      progressBar: { present: true, visible: true } });
+    const atRabbit = questSnap({
+      position: { x: 0, y: 5, z: -58 },
+      carryDot: { present: true, visible: true } });
+    const fed = questSnap({
+      position: { x: 0, y: 5, z: -58 },
+      carryDot: { present: true, visible: false },
+      progressBar: { present: true, visible: true } });
+    const out = await runDesaQuestStep({
+      state: queueState([
+        questSnap(), berryNear(false), berryNear(true),
+        berryNear(true), berryNear(false, 1), carrying,
+        atRabbit, fed,
+      ]),
+      key: recordKey, sleep: noSleep,
+      tracker: createPromptTracker(), now: () => (t += 100),
+      rabbitPosition: [0, 5, -60], walkTimeoutMs: 60_000,
+    });
+    expect(out.pass).toBe(true);
+    expect(out.reason).toBe('quest-complete');
+    expect(keys).toContain('keyDown:KeyE');
+  });
+
+  it('Desa quest: CarryDot fade tanpa ProgressBar bukan fed', async () => {
+    let t = 0;
+    const carrying = questSnap({
+      position: { x: 0, y: 5, z: -24 },
+      carryDot: { present: true, visible: true } });
+    const faded = questSnap({
+      position: { x: 0, y: 5, z: -58 },
+      carryDot: { present: true, visible: false },
+      progressBar: { present: true, visible: false } });
+    const out = await runDesaQuestStep({
+      state: queueState([
+        questSnap(), berryNear(true), berryNear(true),
+        berryNear(false, 1), carrying, faded,
+      ]),
+      key: recordKey, sleep: noSleep,
+      tracker: createPromptTracker(), now: () => (t += 1000),
+      rabbitPosition: [0, 5, -60], walkTimeoutMs: 60_000,
+      feedTimeoutMs: 2_500,
+    });
+    expect(out).toMatchObject({ pass: false,
+      reason: 'feed-not-consumed' });
+  });
+
+  it('Desa quest: target bukan berry ditolak', async () => {
+    let t = 0;
+    const other = questSnap({ prompts: {
+      visibleIds: ['p-lain'], visibleDetails: [], dispatches: 0,
+      triggers: 0, lastDispatchedPromptId: null,
+      census: { total: 1, enabled: 1, overlayEnabled: true,
+        nearest: { id: 'p-lain', distance: 4,
+          maxActivationDistance: 10, position: [0, 5, -4] } } } });
+    const out = await runDesaQuestStep({
+      state: queueState([questSnap(), other]),
+      key: recordKey, sleep: noSleep,
+      tracker: createPromptTracker(), now: () => (t += 100),
+      rabbitPosition: [0, 5, -60], walkTimeoutMs: 60_000,
+    });
+    expect(out).toMatchObject({ pass: false, reason: 'berry-target' });
   });
 });

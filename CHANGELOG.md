@@ -7,6 +7,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice122: orchestration CLI checkpoint diekstrak ke
+  `runCheckpointOrchestration` + tes injeksi permanen (P3),
+  `walkToTargetStep` reuse steering walk-to-prompt, dan
+  golden quest Desa penuh `--desa-quest`: klik MAIN, jalan
+  WASD spawn -> prompt berry -> E (CarryDot terlihat) ->
+  jalan ke NPC kelinci -> FeedHitbox mengonsumsi berry
+  (CarryDot mati + ProgressBar wake), tanpa teleport.
+  Bukan bukti befriend 15x, paritas Studio/GPU/sentuh.
+
 - Slice121: checkpoint `--walk-to-prompt` — jalan WASD asli
   (steering relatif yaw kamera, lompat saat macet, strafe cari
   LOS) menuju prompt Enabled terdekat dari census (kini membawa

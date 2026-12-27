@@ -25,12 +25,12 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
 import {
-  attemptPrompt as attemptPromptStep, checkpointPass,
-  createPromptTracker, runWalkJumpStep, waitForState,
-  walkToPromptStep,
+  createPromptTracker, runCheckpointOrchestration,
+  runDesaQuestStep, waitForState,
 } from './checkpoint-runner.mjs';
 
 const walkToPrompt = process.argv.includes('--walk-to-prompt');
+const desaQuest = process.argv.includes('--desa-quest');
 const bundlePath = process.argv.slice(2)
   .find((a) => !a.startsWith('--'));
 if (!bundlePath) {
@@ -97,8 +97,31 @@ try {
   cdp = new CdpClient(page.webSocketDebuggerUrl);
   await cdp.send('Page.enable');
   await cdp.send('Runtime.enable');
-  const state = () => cdp.evaluate(
-    'window.__ROPLAY_GAMEPLAY__?.getState() ?? null');
+  // Backing render kecil (dsf 0.25, pola desa-proof):
+  // bundle besar SwiftShader frame-nya ~10 dtk di 960x640
+  // penuh; layout HUD tetap 960x640 CSS.
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 960, height: 640, deviceScaleFactor: 0.25,
+    mobile: false });
+  const state = () => cdp.evaluate(`(() => {
+    const s = window.__ROPLAY_GAMEPLAY__?.getState() ?? null;
+    if (!s) return null;
+    const carry = document.querySelector(
+      '[data-rbxl-hud] [data-name="CarryDot"]');
+    const cs = carry ? getComputedStyle(carry) : null;
+    s.carryDot = { present: Boolean(carry),
+      visible: Boolean(carry) && cs.display !== 'none'
+        && cs.visibility !== 'hidden'
+        && Number(cs.opacity) > 0.05 };
+    const bar = document.querySelector(
+      '[data-rbxl-hud] [data-name="ProgressBar"]');
+    const bs = bar ? getComputedStyle(bar) : null;
+    s.progressBar = { present: Boolean(bar),
+      visible: Boolean(bar) && bs.display !== 'none'
+        && bs.visibility !== 'hidden'
+        && Number(bs.opacity) > 0.05 };
+    return s;
+  })()`);
   const tracker = createPromptTracker();
   const noteVisible = (s) => tracker.note(s);
   const waitFor = (label, predicate, timeoutMs) => waitForState({
@@ -114,7 +137,8 @@ try {
       + '?bundle=%2Fpinned.json&shadows=0&debug=0',
   });
   const ready = await waitFor('playableReady',
-    (s) => s.playableReady && s.grounded, 300_000);
+    (s) => s.playableReady && s.grounded,
+    Number(process.env.ROPLAY_READY_MS ?? 300_000));
   result.loadMs = Date.now() - t0;
   result.ready = {
     stepCount: ready.stepCount, position: ready.position,
@@ -124,84 +148,49 @@ try {
     visiblePrompts: ready.prompts?.visibleIds,
     promptCensus: ready.prompts?.census ?? null,
   };
-  // Langkah prompt (slice92): coba saat prompt terlihat —
-  // pertama di spawn (sebelum jalan menjauh), lalu sekali
-  // lagi sesudah mendarat bila di spawn tidak ada yang
-  // terlihat. Verdict dari percobaan terakhir yang relevan:
-  // 'triggered' bila dispatch naik, 'none-visible' + sensus
-  // bila tidak pernah terlihat, 'failed' bila terlihat tapi
-  // dispatch tidak naik / sensus hilang.
-  const attemptPrompt = (opts = {}) => attemptPromptStep({
-    state, key, sleep, tracker, ...opts,
-  });
-  // Walk-to mode: target = nearest Enabled di spawn;
-  // percobaan spawn/retry terikat target itu, prompt lain
-  // yang kebetulan terlihat tidak boleh memalsukan pass
-  // (Astra final P2).
-  const spawnTargetId = walkToPrompt
-    ? ready.prompts?.census?.nearest?.id ?? null : null;
-  result.prompt = { ...(await attemptPrompt(walkToPrompt
-    ? { targetId: spawnTargetId, press: Boolean(spawnTargetId) }
-    : {})), phase: 'spawn' };
-  if (walkToPrompt && result.prompt.verdict !== 'triggered') {
-    // Slice121: jalan WASD ke prompt terdekat (tanpa
-    // teleport) lalu tekan; dispatch wajib naik.
-    result.walkToPrompt = await walkToPromptStep({
+  // Orchestration terinjeksi + terkunci tes permanen
+  // (slice122); CLI hanya wiring CDP/server/Chromium.
+  if (desaQuest) {
+    // Menu awal MAIN: klik mouse CDP asli seperti pemain.
+    const mainRect = await cdp.evaluate(`(() => {
+      const b = [...document.querySelectorAll(
+        '[data-rbxl-hud] [data-class-name="TextButton"]')]
+        .find((x) => x.textContent.trim() === 'MAIN');
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      return r.width > 0 ? { x: r.x + r.width / 2,
+        y: r.y + r.height / 2 } : null;
+    })()`);
+    if (mainRect) {
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await cdp.send('Input.dispatchMouseEvent', {
+          type, x: mainRect.x, y: mainRect.y,
+          button: 'left', clickCount: 1 });
+      }
+      await sleep(1_000);
+    }
+    result.startMenuClicked = Boolean(mainRect);
+    // Golden quest Desa: spawn -> berry -> kelinci NPC.
+    result.quest = await runDesaQuestStep({
       state, key, sleep, tracker,
-      timeoutMs: Number(process.env.ROPLAY_WALK_TO_MS
+      rabbitPosition: [856.356, 14.991, -155.84],
+      walkTimeoutMs: Number(process.env.ROPLAY_WALK_TO_MS
         ?? 240_000),
     });
-    if (result.walkToPrompt.reached) {
-      const targetId = result.walkToPrompt.targetId;
-      result.prompt = { ...(await attemptPrompt({ targetId })),
-        phase: 'walk-to-prompt' };
-      if (result.prompt.verdict === 'failed'
-        && !result.prompt.pressed
-        && result.prompt.visibleIds.includes(targetId)) {
-        result.prompt = { ...(await attemptPrompt({ targetId })),
-          phase: 'walk-to-prompt-retry' };
-      }
-    } else {
-      // Timeout/gagal jalan: interaksi sesudahnya tidak
-      // dikreditkan (Sol P3); verdict tetap none-visible
-      // dan requireTriggered menggagalkan pass.
-      // Observasi segar tanpa menekan: telemetry akhir
-      // mencerminkan riwayat tracker selama navigasi,
-      // bukan snapshot spawn basi (Astra P3), dan tidak
-      // ada kredit interaksi sesudah timeout.
-      result.prompt = { ...(await attemptPrompt({
-        targetId: result.walkToPrompt.targetId, press: false })),
-        phase: 'walk-to-prompt-unreached' };
-    }
+    result.pass = result.quest.pass && result.startMenuClicked;
+  } else {
+    const out = await runCheckpointOrchestration({
+      state, key, sleep, tracker, waitFor, ready,
+      walkToPrompt,
+      walkTimeoutMs: Number(process.env.ROPLAY_WALK_TO_MS
+        ?? 240_000),
+    });
+    result.prompt = out.prompt;
+    if (out.walkToPrompt) result.walkToPrompt = out.walkToPrompt;
+    result.walk = out.walk;
+    result.jump = out.jump;
+    result.pass = out.pass;
   }
-  // Retry spawn hanya untuk fase spawn: sesudah walk-to
-  // gagal target, retry tanpa scope bisa menekan prompt
-  // lain dan memalsukan pass (Sol R2 P2).
-  if (!walkToPrompt && result.prompt.phase === 'spawn'
-    && result.prompt.verdict === 'failed' && !result.prompt.pressed
-    && result.prompt.visibleIds.length > 0) {
-    result.prompt = { ...(await attemptPrompt(
-      spawnTargetId ? { targetId: spawnTargetId } : {})),
-      phase: 'spawn-retry' };
-  }
-  const { walk, jump, landed } = await runWalkJumpStep({
-    state, key, sleep, tracker, waitFor,
-    fallbackPosition: ready.position,
-  });
-  result.walk = walk;
-  result.jump = jump;
-  const { air, peak, baseY } = jump;
-  if (result.prompt.verdict === 'none-visible' && !walkToPrompt) {
-    result.prompt = { ...(await attemptPrompt()), phase: 'landed' };
-    if (result.prompt.verdict === 'failed' && !result.prompt.pressed
-      && result.prompt.visibleIds.length > 0) {
-      result.prompt = { ...(await attemptPrompt()), phase: 'landed-retry' };
-    }
-  }
-  result.pass = checkpointPass({
-    ready, walk: result.walk, air, peak, baseY, landed,
-    prompt: result.prompt, requireTriggered: walkToPrompt,
-  });
   console.log(JSON.stringify(result, null, 2));
   if (!result.pass) process.exitCode = 1;
 } finally {
