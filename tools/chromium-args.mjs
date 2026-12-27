@@ -61,3 +61,8 @@ export async function withDeadline(promise, deadline, label = 'fase') {
     ]);
   } finally { clearTimeout(timer); }
 }
+
+/** Error transien proof yang boleh retry sekali. */
+export function isRetryableProofError(e) {
+  return /DevTools port timeout|CDP .*timeout|CDP websocket|fixture tidak siap|deadline lewat|fetch failed|HeadersTimeout|UND_ERR_/.test(String(e));
+}

@@ -18,7 +18,7 @@ import { build } from 'vite';
 import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
 import {
   chromiumProofArgs, chromiumProofEnv, devtoolsTimeoutMs,
-  proofDeadline, remainingMs, withDeadline,
+  isRetryableProofError, proofDeadline, remainingMs, withDeadline,
 } from './chromium-args.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -172,7 +172,7 @@ try {
 
   const coldRunRetry = async (label) => {
     try { return await coldRun(pageUrl, label); } catch (e) {
-      if (!/DevTools port timeout|CDP .*timeout|CDP websocket|fixture tidak siap/.test(String(e))) throw e;
+      if (!isRetryableProofError(e)) throw e;
       console.log(`${label} timeout/CDP putus, retry sekali`);
       return coldRun(pageUrl, label);
     }

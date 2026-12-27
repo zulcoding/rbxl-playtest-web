@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error modul .mjs tanpa deklarasi tipe
-import { chromiumProofArgs, chromiumProofEnv, devtoolsTimeoutMs, proofDeadline, remainingMs, withDeadline } from '../tools/chromium-args.mjs';
+import { chromiumProofArgs, chromiumProofEnv, devtoolsTimeoutMs, proofDeadline, isRetryableProofError, remainingMs, withDeadline } from '../tools/chromium-args.mjs';
 
 describe('chromium proof args slice119', () => {
   it('ringan: tanpa dbus/component-update/sync, CDP tetap', () => {
@@ -46,5 +46,14 @@ describe('chromium proof args slice119', () => {
       .rejects.toThrow('deadline lewat');
     await expect(withDeadline(
       Promise.resolve(2), proofDeadline(10_000))).resolves.toBe(2);
+  });
+  it('slice120: fetch headers timeout ikut retry, error lain tidak', () => {
+    expect(isRetryableProofError(
+      new TypeError('fetch failed'))).toBe(true);
+    expect(isRetryableProofError(
+      'HeadersTimeoutError: Headers Timeout Error')).toBe(true);
+    expect(isRetryableProofError('CDP discovery deadline lewat'))
+      .toBe(true);
+    expect(isRetryableProofError('fixture error: boom')).toBe(false);
   });
 });
