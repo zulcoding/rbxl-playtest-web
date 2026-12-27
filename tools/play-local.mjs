@@ -76,6 +76,26 @@ export function validateBundle(bundle) {
         `instance '${inst.id}' references missing parent '${inst.parentId}'`);
     }
   }
+  for (const asset of bundle.assets) {
+    if (!asset || typeof asset !== 'object'
+      || typeof asset.assetId !== 'string'
+      || typeof asset.placeholder !== 'boolean') {
+      throw new Error('asset bundle tidak valid (assetId/placeholder)');
+    }
+  }
+  const parentOf = new Map(
+    bundle.instances.map((i) => [i.id, i.parentId]));
+  for (const inst of bundle.instances) {
+    const seen = new Set();
+    let cur = inst.id;
+    while (cur !== null) {
+      if (seen.has(cur)) {
+        throw new Error(`parent cycle at instance '${cur}'`);
+      }
+      seen.add(cur);
+      cur = parentOf.get(cur) ?? null;
+    }
+  }
   for (const script of bundle.scripts) {
     if (!script || typeof script.instanceId !== 'string'
       || typeof script.source !== 'string'

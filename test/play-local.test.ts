@@ -45,6 +45,15 @@ describe('play:local launcher (slice118)', () => {
       instances: [{ ...inst('a'), parentId: 'zzz' }],
       scripts: [], assets: [], meta: { gameName: 'Desa' },
     })).toThrow(/missing parent/);
+    expect(() => validateBundle({
+      schemaVersion: 1,
+      instances: [{ ...inst('a'), parentId: 'a' }],
+      scripts: [], assets: [], meta: { gameName: 'Desa' },
+    })).toThrow(/cycle/);
+    expect(() => validateBundle({
+      schemaVersion: 1, instances: [inst('a')],
+      scripts: [], assets: [null], meta: { gameName: 'Desa' },
+    })).toThrow(/asset/);
     expect(() => validateBundle(null)).toThrow(/objek/);
     expect(() => validateBundle({ schemaVersion: 2, instances: [{ id: 'a', className: 'Part', name: 'a', parentId: null }], scripts: [], assets: [], meta: { gameName: 'x' } }))
       .toThrow(/schemaVersion/);
