@@ -182,7 +182,8 @@ try {
         .some((t) => t.endsWith(h))));
     check(`${p} klik Kecilkan asli -> pill kembali`,
       collapsed.pill.visible && !collapsed.kecilkan.visible
-      && collapsed.hudCardTransparency === 1);
+      && collapsed.hudCardTransparency === 1
+      && !collapsed.panel.visible && rows(collapsed).length === 0);
     check(`${p} tanpa error script / telemetry tier3`,
       [initial, expanded, panelOpen, collapsed]
         .every((m) => m.errors.length === 0 && m.telemetryTier3 === 0));

@@ -70,6 +70,12 @@ export function validateBundle(bundle) {
     }
     ids.add(inst.id);
   }
+  for (const inst of bundle.instances) {
+    if (inst.parentId !== null && !ids.has(inst.parentId)) {
+      throw new Error(
+        `instance '${inst.id}' references missing parent '${inst.parentId}'`);
+    }
+  }
   for (const script of bundle.scripts) {
     if (!script || typeof script.instanceId !== 'string'
       || typeof script.source !== 'string'
