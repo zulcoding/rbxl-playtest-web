@@ -1,0 +1,33 @@
+/**
+ * Argumen Chromium headless ringan untuk proof lokal.
+ * Slice119: di VM beban tinggi Chromium tidak pernah mencetak
+ * baris DevTools dalam 180 dtk (dbus/component-update/sync
+ * ikut antre CPU). Flag ini mematikan subsistem yang tidak
+ * dipakai proof; CDP + klik asli tetap sama.
+ */
+export function chromiumProofArgs(profileDir, pageUrl) {
+  return [
+    '--headless=new', '--no-sandbox', '--disable-gpu',
+    '--remote-debugging-address=127.0.0.1',
+    '--remote-debugging-port=0', '--no-first-run',
+    '--no-default-browser-check', '--disable-dev-shm-usage',
+    '--disable-extensions', '--disable-background-networking',
+    '--disable-component-update', '--disable-sync',
+    '--disable-default-apps', '--metrics-recording-only',
+    '--safebrowsing-disable-auto-update',
+    '--mute-audio', '--window-size=1300,760',
+    `--user-data-dir=${profileDir}`,
+    pageUrl,
+  ];
+}
+
+/** Env spawn: putus dbus sesi (sumber spam + antre startup). */
+export function chromiumProofEnv(base = process.env) {
+  return { ...base, DBUS_SESSION_BUS_ADDRESS: '/dev/null' };
+}
+
+/** Timeout DevTools bisa dinaikkan di mesin lambat. */
+export function devtoolsTimeoutMs(base = process.env) {
+  const raw = Number(base.ROPLAY_PROOF_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw >= 10_000 ? raw : 180_000;
+}
