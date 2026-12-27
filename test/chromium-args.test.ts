@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error modul .mjs tanpa deklarasi tipe
-import { chromiumProofArgs, chromiumProofEnv, devtoolsTimeoutMs } from '../tools/chromium-args.mjs';
+import { chromiumProofArgs, chromiumProofEnv, devtoolsTimeoutMs, proofDeadline, remainingMs } from '../tools/chromium-args.mjs';
 
 describe('chromium proof args slice119', () => {
   it('ringan: tanpa dbus/component-update/sync, CDP tetap', () => {
@@ -19,5 +19,22 @@ describe('chromium proof args slice119', () => {
     expect(devtoolsTimeoutMs({ ROPLAY_PROOF_TIMEOUT_MS: '5' }))
       .toBe(180_000);
     expect(devtoolsTimeoutMs({})).toBe(180_000);
+  });
+  it('slice120: satu deadline bersama, fase berikutnya tidak reset budget', () => {
+    const start = 1_000_000;
+    const deadline = proofDeadline(180_000, start);
+    expect(deadline).toBe(start + 180_000);
+    // DevTools makan 170 dtk -> CDP/fixture sisa 10 dtk, bukan 180 lagi.
+    expect(remainingMs(deadline, start + 170_000)).toBe(10_000);
+    expect(remainingMs(deadline, deadline)).toBe(0);
+    expect(remainingMs(deadline, deadline + 1)).toBe(-1);
+  });
+  it('slice120: timeout env invalid tetap deadline default 180 dtk', () => {
+    for (const v of ['abc', '9999', '-5', 'Infinity', '']) {
+      expect(devtoolsTimeoutMs({ ROPLAY_PROOF_TIMEOUT_MS: v }))
+        .toBe(180_000);
+    }
+    expect(devtoolsTimeoutMs({ ROPLAY_PROOF_TIMEOUT_MS: '10000' }))
+      .toBe(10_000);
   });
 });

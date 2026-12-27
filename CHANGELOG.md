@@ -7,6 +7,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice120: satu deadline bersama per cold run `proof:tugas`
+  (DevTools+CDP+poll fixture berbagi budget, bukan 3x timeout),
+  regression test batas deadline/timeout env (Astra P3).
 - Slice119: `proof:tugas` Chromium lebih ringan di VM beban tinggi
   (flag tanpa dbus/component-update/sync, `tools/chromium-args.mjs`),
   timeout DevTools via `ROPLAY_PROOF_TIMEOUT_MS`, retry sekali saat

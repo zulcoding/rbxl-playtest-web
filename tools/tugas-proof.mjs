@@ -18,6 +18,7 @@ import { build } from 'vite';
 import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
 import {
   chromiumProofArgs, chromiumProofEnv, devtoolsTimeoutMs,
+  proofDeadline, remainingMs,
 } from './chromium-args.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -43,11 +44,13 @@ async function coldRun(pageUrl, label) {
   const childExited = new Promise((r) => child.once(
     'exit', (code, signal) => r({ code, signal })));
   let cdp;
+  // Satu deadline bersama: DevTools + CDP + fixture (slice120).
+  const deadline = proofDeadline(devtoolsTimeoutMs());
   try {
     const port = await new Promise((resolvePort, reject) => {
       let buf = '';
       const timer = setTimeout(
-        () => reject(new Error(`DevTools port timeout: ${buf}`)), devtoolsTimeoutMs());
+        () => reject(new Error(`DevTools port timeout: ${buf}`)), Math.max(1, remainingMs(deadline)));
       childExited.then(({ code, signal }) => {
         clearTimeout(timer);
         reject(new Error(
@@ -64,10 +67,10 @@ async function coldRun(pageUrl, label) {
     const page = list.find((t) => t.type === 'page');
     if (!page) throw new Error('target page CDP tidak ada');
     cdp = new CdpClient(page.webSocketDebuggerUrl,
-      { timeoutMs: devtoolsTimeoutMs() });
+      { timeoutMs: Math.max(1, remainingMs(deadline)) });
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
-    const fixtureDeadline = Date.now() + devtoolsTimeoutMs();
+    const fixtureDeadline = deadline;
     for (;;) {
       const remaining = fixtureDeadline - Date.now();
       if (remaining <= 0) throw new Error('fixture tidak siap');

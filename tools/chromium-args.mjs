@@ -31,3 +31,17 @@ export function devtoolsTimeoutMs(base = process.env) {
   const raw = Number(base.ROPLAY_PROOF_TIMEOUT_MS);
   return Number.isFinite(raw) && raw >= 10_000 ? raw : 180_000;
 }
+
+/**
+ * Satu deadline bersama per cold run (slice120, Astra P3):
+ * fase DevTools, CDP, dan poll fixture berbagi budget yang
+ * sama, bukan masing-masing dapat timeout penuh (total 3x).
+ */
+export function proofDeadline(timeoutMs, now = Date.now()) {
+  return now + timeoutMs;
+}
+
+/** Sisa budget; <=0 berarti deadline lewat (fail-closed). */
+export function remainingMs(deadline, now = Date.now()) {
+  return deadline - now;
+}
