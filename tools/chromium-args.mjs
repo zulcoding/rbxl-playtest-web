@@ -48,6 +48,8 @@ export function remainingMs(deadline, now = Date.now()) {
 
 /** Jalankan fase dengan sisa deadline absolut; lewat = reject. */
 export async function withDeadline(promise, deadline, label = 'fase') {
+  // Rejection terlambat sesudah deadline tidak boleh unhandled.
+  promise.catch(() => {});
   const remaining = remainingMs(deadline);
   if (remaining <= 0) throw new Error(`${label} deadline lewat`);
   let timer;

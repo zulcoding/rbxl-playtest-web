@@ -56,4 +56,11 @@ describe('chromium proof args slice119', () => {
       .toBe(true);
     expect(isRetryableProofError('fixture error: boom')).toBe(false);
   });
+  it('slice120: rejection terlambat sesudah deadline tidak crash', async () => {
+    const late = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('TimeoutError')), 30));
+    await expect(withDeadline(late, Date.now() - 1, 'discovery'))
+      .rejects.toThrow('discovery deadline lewat');
+    await new Promise((r) => setTimeout(r, 60));
+  });
 });
