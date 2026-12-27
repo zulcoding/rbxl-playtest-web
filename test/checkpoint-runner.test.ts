@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error runner .mjs tanpa deklarasi tipe
-import { attemptPrompt, checkpointPass, createPromptTracker, runWalkJumpStep, runWalkStep, waitForState } from '../tools/checkpoint-runner.mjs';
+import { attemptPrompt, checkpointPass, createPromptTracker, runWalkJumpStep, runWalkStep, steerKeys, waitForState, walkToPromptStep } from '../tools/checkpoint-runner.mjs';
 // @ts-expect-error judge .mjs tanpa deklarasi tipe
 import { promptVerdict } from '../tools/checkpoint-judge.mjs';
 
@@ -327,7 +327,7 @@ describe('checkpoint runner orchestration (slice93)', () => {
     let t = 0;
     await expect(waitForState({
       state: queueState([snap({ grounded: false })]),
-      tracker, sleep: noSleep, now: () => (t += 600),
+      tracker, sleep: noSleep, now: () => (t += 400),
       label: 'landed', predicate: (s: Snap) => s.grounded,
       timeoutMs: 1_000,
     })).rejects.toThrow(/timeout landed:.*"grounded":false/);
@@ -867,5 +867,164 @@ describe('checkpoint runner orchestration (slice93)', () => {
       ...base, census: { total: 3, enabled: 1 },
       visibleCount: 3, afterVisibleCount: 2,
     })).toBe('failed');
+  });
+});
+
+describe('walk-to-prompt (slice121)', () => {
+  it('steerKeys: yaw0 target -Z = W, +X = D, diagonal W+D', () => {
+    const pos = { x: 0, y: 0, z: 0 };
+    expect(steerKeys({ position: pos, yaw: 0, target: [0, 0, -26] }))
+      .toEqual(['KeyW']);
+    expect(steerKeys({ position: pos, yaw: 0, target: [26, 0, 0] }))
+      .toEqual(['KeyD']);
+    expect(steerKeys({ position: pos, yaw: 0, target: [10, 0, -10] }))
+      .toEqual(['KeyW', 'KeyD']);
+    expect(steerKeys({ position: pos, yaw: Math.PI, target: [0, 0, -26] }))
+      .toEqual(['KeyS']);
+  });
+
+  it('jalan sampai terlihat, semua tombol dilepas', async () => {
+    keys.length = 0;
+    const near = (d: number) => snap({
+      camera: { yaw: 0 },
+      prompts: { visibleIds: [], visibleDetails: [],
+        dispatches: 0, triggers: 0, lastDispatchedPromptId: null,
+        census: { total: 1, enabled: 1, overlayEnabled: true,
+          nearest: { id: 'p1', distance: d,
+            maxActivationDistance: 10, position: [0, 5, -26] } } },
+    });
+    let t = 0;
+    const out = await walkToPromptStep({
+      state: queueState([near(26), near(15), visibleSnap()]),
+      key: recordKey, sleep: noSleep,
+      tracker: createPromptTracker(), now: () => (t += 100),
+      timeoutMs: 60_000,
+    });
+    expect(out).toMatchObject({ reached: true, reason: 'visible',
+      startDistance: 26, targetId: 'p1' });
+    expect(keys).toContain('keyDown:KeyW');
+    expect(keys.at(-1)).toBe('keyUp:KeyW');
+  });
+
+  it('tanpa nearest: berhenti jujur, bukan timeout', async () => {
+    let t = 0;
+    const out = await walkToPromptStep({
+      state: queueState([snap({ camera: { yaw: 0 } })]),
+      key: recordKey, sleep: noSleep,
+      tracker: createPromptTracker(), now: () => (t += 100),
+      timeoutMs: 60_000,
+    });
+    expect(out).toMatchObject({ reached: false,
+      reason: 'no-nearest-target' });
+  });
+
+  it('requireTriggered: none-visible tidak pass', () => {
+    const base = {
+      ready: { spawn: { fallback: false }, scriptErrors: 0 },
+      walk: { dxz: 10 }, air: true, peak: 9, baseY: 5,
+      landed: { grounded: true, scriptErrors: 0 },
+      prompt: { verdict: 'none-visible', scriptErrorsAfter: 0 },
+    };
+    expect(checkpointPass(base)).toBe(true);
+    expect(checkpointPass({ ...base, requireTriggered: true }))
+      .toBe(false);
+  });
+});
+
+describe('walk-to-prompt Sol R1 regressions', () => {
+  const nearSnap = (visibleIds: string[]) => snap({
+    camera: { yaw: 0 },
+    prompts: { visibleIds, visibleDetails: [],
+      dispatches: 0, triggers: 0, lastDispatchedPromptId: null,
+      census: { total: 2, enabled: 2, overlayEnabled: true,
+        nearest: { id: 'p1', distance: 20,
+          maxActivationDistance: 5, position: [0, 5, -20] } } },
+  });
+  it('prompt lain terlihat tidak dihitung sampai target', async () => {
+    let t = 0;
+    const out = await walkToPromptStep({
+      state: queueState([nearSnap(['p2'])]),
+      key: recordKey, sleep: noSleep,
+      tracker: createPromptTracker(), now: () => (t += 400),
+      timeoutMs: 1_000,
+    });
+    expect(out).toMatchObject({ reached: false, reason: 'timeout',
+      targetId: 'p1' });
+  });
+  it('keyUp gagal: semua dilepas dicoba, error naik', async () => {
+    const attempted: string[] = [];
+    const flakyKey = async (type: string, code: string) => {
+      attempted.push(`${type}:${code}`);
+      if (type === 'keyUp' && code === 'KeyW') {
+        throw new Error('release gagal');
+      }
+    };
+    let t = 0;
+    const diag = snap({
+      camera: { yaw: 0 },
+      prompts: { visibleIds: [], visibleDetails: [],
+        dispatches: 0, triggers: 0, lastDispatchedPromptId: null,
+        census: { total: 1, enabled: 1, overlayEnabled: true,
+          nearest: { id: 'p1', distance: 20,
+            maxActivationDistance: 5, position: [14, 5, -14] } } },
+    });
+    await expect(walkToPromptStep({
+      state: queueState([diag, visibleSnap({
+        prompts: { visibleIds: ['p1'], visibleDetails: [],
+          dispatches: 0, triggers: 0,
+          lastDispatchedPromptId: null,
+          census: { total: 1, enabled: 1, overlayEnabled: true,
+            nearest: { id: 'p1', distance: 4,
+              maxActivationDistance: 5,
+              position: [14, 5, -14] } } },
+      })]),
+      key: flakyKey, sleep: noSleep,
+      tracker: createPromptTracker(), now: () => (t += 100),
+      timeoutMs: 60_000,
+    })).rejects.toThrow();
+    expect(attempted).toContain('keyUp:KeyW');
+    expect(attempted).toContain('keyUp:KeyD');
+  });
+  it('timeoutMs tidak valid ditolak', async () => {
+    await expect(walkToPromptStep({
+      state: queueState([snap()]), key: recordKey,
+      sleep: noSleep, tracker: createPromptTracker(),
+      timeoutMs: Number.NaN,
+    })).rejects.toThrow(/tidak valid/);
+  });
+});
+
+describe('attemptPrompt target binding (Sol R2)', () => {
+  it('target hilang, prompt lain terlihat: tidak menekan, failed', async () => {
+    keys.length = 0;
+    const onlyB = snap({
+      prompts: { visibleIds: ['p2'],
+        visibleDetails: [{ id: 'p2', keyboardKeyCode: 'E',
+          holdDuration: 0 }],
+        dispatches: 0, triggers: 0, lastDispatchedPromptId: null,
+        census },
+    });
+    const out = await attemptPrompt({
+      state: queueState([onlyB]), key: recordKey,
+      sleep: noSleep, tracker: createPromptTracker(),
+      targetId: 'p1',
+    });
+    expect(out.pressed).toBeNull();
+    expect(out.verdict).toBe('failed');
+    expect(keys).toEqual([]);
+  });
+});
+
+describe('attemptPrompt observe-only (Astra final)', () => {
+  it('press:false tidak menekan walau target terlihat', async () => {
+    keys.length = 0;
+    const out = await attemptPrompt({
+      state: queueState([visibleSnap()]), key: recordKey,
+      sleep: noSleep, tracker: createPromptTracker(),
+      targetId: 'p1', press: false,
+    });
+    expect(out.pressed).toBeNull();
+    expect(out.verdict).toBe('failed');
+    expect(keys).toEqual([]);
   });
 });

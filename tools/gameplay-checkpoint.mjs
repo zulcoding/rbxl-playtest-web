@@ -27,9 +27,12 @@ import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
 import {
   attemptPrompt as attemptPromptStep, checkpointPass,
   createPromptTracker, runWalkJumpStep, waitForState,
+  walkToPromptStep,
 } from './checkpoint-runner.mjs';
 
-const bundlePath = process.argv[2];
+const walkToPrompt = process.argv.includes('--walk-to-prompt');
+const bundlePath = process.argv.slice(2)
+  .find((a) => !a.startsWith('--'));
 if (!bundlePath) {
   console.error('pakai: node tools/gameplay-checkpoint.mjs <bundle.json>');
   process.exit(2);
@@ -128,13 +131,58 @@ try {
   // 'triggered' bila dispatch naik, 'none-visible' + sensus
   // bila tidak pernah terlihat, 'failed' bila terlihat tapi
   // dispatch tidak naik / sensus hilang.
-  const attemptPrompt = () => attemptPromptStep({
-    state, key, sleep, tracker,
+  const attemptPrompt = (opts = {}) => attemptPromptStep({
+    state, key, sleep, tracker, ...opts,
   });
-  result.prompt = { ...(await attemptPrompt()), phase: 'spawn' };
-  if (result.prompt.verdict === 'failed' && !result.prompt.pressed
+  // Walk-to mode: target = nearest Enabled di spawn;
+  // percobaan spawn/retry terikat target itu, prompt lain
+  // yang kebetulan terlihat tidak boleh memalsukan pass
+  // (Astra final P2).
+  const spawnTargetId = walkToPrompt
+    ? ready.prompts?.census?.nearest?.id ?? null : null;
+  result.prompt = { ...(await attemptPrompt(walkToPrompt
+    ? { targetId: spawnTargetId, press: Boolean(spawnTargetId) }
+    : {})), phase: 'spawn' };
+  if (walkToPrompt && result.prompt.verdict !== 'triggered') {
+    // Slice121: jalan WASD ke prompt terdekat (tanpa
+    // teleport) lalu tekan; dispatch wajib naik.
+    result.walkToPrompt = await walkToPromptStep({
+      state, key, sleep, tracker,
+      timeoutMs: Number(process.env.ROPLAY_WALK_TO_MS
+        ?? 240_000),
+    });
+    if (result.walkToPrompt.reached) {
+      const targetId = result.walkToPrompt.targetId;
+      result.prompt = { ...(await attemptPrompt({ targetId })),
+        phase: 'walk-to-prompt' };
+      if (result.prompt.verdict === 'failed'
+        && !result.prompt.pressed
+        && result.prompt.visibleIds.includes(targetId)) {
+        result.prompt = { ...(await attemptPrompt({ targetId })),
+          phase: 'walk-to-prompt-retry' };
+      }
+    } else {
+      // Timeout/gagal jalan: interaksi sesudahnya tidak
+      // dikreditkan (Sol P3); verdict tetap none-visible
+      // dan requireTriggered menggagalkan pass.
+      // Observasi segar tanpa menekan: telemetry akhir
+      // mencerminkan riwayat tracker selama navigasi,
+      // bukan snapshot spawn basi (Astra P3), dan tidak
+      // ada kredit interaksi sesudah timeout.
+      result.prompt = { ...(await attemptPrompt({
+        targetId: result.walkToPrompt.targetId, press: false })),
+        phase: 'walk-to-prompt-unreached' };
+    }
+  }
+  // Retry spawn hanya untuk fase spawn: sesudah walk-to
+  // gagal target, retry tanpa scope bisa menekan prompt
+  // lain dan memalsukan pass (Sol R2 P2).
+  if (!walkToPrompt && result.prompt.phase === 'spawn'
+    && result.prompt.verdict === 'failed' && !result.prompt.pressed
     && result.prompt.visibleIds.length > 0) {
-    result.prompt = { ...(await attemptPrompt()), phase: 'spawn-retry' };
+    result.prompt = { ...(await attemptPrompt(
+      spawnTargetId ? { targetId: spawnTargetId } : {})),
+      phase: 'spawn-retry' };
   }
   const { walk, jump, landed } = await runWalkJumpStep({
     state, key, sleep, tracker, waitFor,
@@ -143,7 +191,7 @@ try {
   result.walk = walk;
   result.jump = jump;
   const { air, peak, baseY } = jump;
-  if (result.prompt.verdict === 'none-visible') {
+  if (result.prompt.verdict === 'none-visible' && !walkToPrompt) {
     result.prompt = { ...(await attemptPrompt()), phase: 'landed' };
     if (result.prompt.verdict === 'failed' && !result.prompt.pressed
       && result.prompt.visibleIds.length > 0) {
@@ -152,7 +200,7 @@ try {
   }
   result.pass = checkpointPass({
     ready, walk: result.walk, air, peak, baseY, landed,
-    prompt: result.prompt,
+    prompt: result.prompt, requireTriggered: walkToPrompt,
   });
   console.log(JSON.stringify(result, null, 2));
   if (!result.pass) process.exitCode = 1;

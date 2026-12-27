@@ -91,6 +91,10 @@ export interface PromptCensus {
     distance: number;
     maxActivationDistance: number;
     holdDuration: number;
+    /** Posisi dunia prompt (slice121): checkpoint
+     *  walk-to-prompt menavigasi WASD ke sini tanpa
+     *  teleport; telemetry saja, bukan gameplay. */
+    position: [number, number, number];
   } | null;
 }
 
@@ -308,7 +312,9 @@ export class PromptOverlay {
     return {
       ...this.lastCensus,
       nearest: this.lastCensus.nearest
-        ? { ...this.lastCensus.nearest } : null,
+        ? { ...this.lastCensus.nearest,
+          position: [...this.lastCensus.nearest.position] }
+        : null,
     };
   }
 
@@ -371,6 +377,7 @@ export class PromptOverlay {
           maxActivationDistance: entry.maxActivationDistance > 0
             ? entry.maxActivationDistance : 10,
           holdDuration: entry.holdDuration,
+          position: [...entry.position],
         };
       }
     }
