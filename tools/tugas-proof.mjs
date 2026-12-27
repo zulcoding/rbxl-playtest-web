@@ -69,12 +69,17 @@ async function coldRun(pageUrl, label) {
     await cdp.send('Runtime.enable');
     const fixtureDeadline = Date.now() + devtoolsTimeoutMs();
     for (;;) {
-      if (await cdp.evaluate('Boolean(window.__proof)')) break;
-      const err = await cdp.evaluate('window.__proofError ?? null');
-      if (err) throw new Error(`fixture error: ${err}`);
+      const remaining = fixtureDeadline - Date.now();
+      if (remaining <= 0) throw new Error('fixture tidak siap');
+      const ready = await cdp.evaluate(
+        'Boolean(window.__proof)', remaining);
       if (Date.now() > fixtureDeadline) {
         throw new Error('fixture tidak siap');
       }
+      if (ready) break;
+      const err = await cdp.evaluate('window.__proofError ?? null',
+        Math.max(1, fixtureDeadline - Date.now()));
+      if (err) throw new Error(`fixture error: ${err}`);
       await new Promise((r) => setTimeout(r, 250));
     }
     const measure = async () => JSON.parse(await cdp.evaluate(

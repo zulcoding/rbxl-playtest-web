@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error modul .mjs tanpa deklarasi tipe
-import {
-  chromiumProofArgs, chromiumProofEnv, devtoolsTimeoutMs,
-} from '../tools/chromium-args.mjs';
+import { chromiumProofArgs, chromiumProofEnv, devtoolsTimeoutMs } from '../tools/chromium-args.mjs';
 
 describe('chromium proof args slice119', () => {
   it('ringan: tanpa dbus/component-update/sync, CDP tetap', () => {
