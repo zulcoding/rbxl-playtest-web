@@ -31,3 +31,40 @@ export function devtoolsTimeoutMs(base = process.env) {
   const raw = Number(base.ROPLAY_PROOF_TIMEOUT_MS);
   return Number.isFinite(raw) && raw >= 10_000 ? raw : 180_000;
 }
+
+/**
+ * Satu deadline bersama per cold run (slice120, Astra P3):
+ * fase DevTools, CDP, dan poll fixture berbagi budget yang
+ * sama, bukan masing-masing dapat timeout penuh (total 3x).
+ */
+export function proofDeadline(timeoutMs, now = Date.now()) {
+  return now + timeoutMs;
+}
+
+/** Sisa budget; <=0 berarti deadline lewat (fail-closed). */
+export function remainingMs(deadline, now = Date.now()) {
+  return deadline - now;
+}
+
+/** Jalankan fase dengan sisa deadline absolut; lewat = reject. */
+export async function withDeadline(promise, deadline, label = 'fase') {
+  // Rejection terlambat sesudah deadline tidak boleh unhandled.
+  promise.catch(() => {});
+  const remaining = remainingMs(deadline);
+  if (remaining <= 0) throw new Error(`${label} deadline lewat`);
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${label} deadline lewat`)), remaining);
+      }),
+    ]);
+  } finally { clearTimeout(timer); }
+}
+
+/** Error transien proof yang boleh retry sekali. */
+export function isRetryableProofError(e) {
+  return /DevTools port timeout|CDP .*timeout|CDP websocket|fixture tidak siap|deadline lewat|TimeoutError|fetch failed|HeadersTimeout|UND_ERR_/.test(String(e));
+}

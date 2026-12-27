@@ -18,6 +18,7 @@ import { build } from 'vite';
 import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
 import {
   chromiumProofArgs, chromiumProofEnv, devtoolsTimeoutMs,
+  isRetryableProofError, proofDeadline, remainingMs, withDeadline,
 } from './chromium-args.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -43,11 +44,13 @@ async function coldRun(pageUrl, label) {
   const childExited = new Promise((r) => child.once(
     'exit', (code, signal) => r({ code, signal })));
   let cdp;
+  // Satu deadline bersama: DevTools + CDP + fixture (slice120).
+  const deadline = proofDeadline(devtoolsTimeoutMs());
   try {
     const port = await new Promise((resolvePort, reject) => {
       let buf = '';
       const timer = setTimeout(
-        () => reject(new Error(`DevTools port timeout: ${buf}`)), devtoolsTimeoutMs());
+        () => reject(new Error(`DevTools port timeout: ${buf}`)), Math.max(1, remainingMs(deadline)));
       childExited.then(({ code, signal }) => {
         clearTimeout(timer);
         reject(new Error(
@@ -59,15 +62,21 @@ async function coldRun(pageUrl, label) {
         if (m) { clearTimeout(timer); resolvePort(m[1]); }
       });
     });
-    const list = await (await fetch(
-      `http://127.0.0.1:${port}/json/list`)).json();
+    const list = await withDeadline((async () => {
+      const res = await fetch(`http://127.0.0.1:${port}/json/list`, {
+        signal: AbortSignal.timeout(
+          Math.max(1, remainingMs(deadline))),
+      });
+      return res.json();
+    })(), deadline, 'CDP discovery');
     const page = list.find((t) => t.type === 'page');
     if (!page) throw new Error('target page CDP tidak ada');
     cdp = new CdpClient(page.webSocketDebuggerUrl,
-      { timeoutMs: devtoolsTimeoutMs() });
-    await cdp.send('Page.enable');
-    await cdp.send('Runtime.enable');
-    const fixtureDeadline = Date.now() + devtoolsTimeoutMs();
+      { timeoutMs: Math.max(1, remainingMs(deadline)) });
+    await withDeadline(cdp.send('Page.enable'), deadline, 'Page.enable');
+    await withDeadline(
+      cdp.send('Runtime.enable'), deadline, 'Runtime.enable');
+    const fixtureDeadline = deadline;
     for (;;) {
       const remaining = fixtureDeadline - Date.now();
       if (remaining <= 0) throw new Error('fixture tidak siap');
@@ -163,7 +172,7 @@ try {
 
   const coldRunRetry = async (label) => {
     try { return await coldRun(pageUrl, label); } catch (e) {
-      if (!/DevTools port timeout|CDP .*timeout|CDP websocket|fixture tidak siap/.test(String(e))) throw e;
+      if (!isRetryableProofError(e)) throw e;
       console.log(`${label} timeout/CDP putus, retry sekali`);
       return coldRun(pageUrl, label);
     }
