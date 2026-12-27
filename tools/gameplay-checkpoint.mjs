@@ -140,9 +140,9 @@ try {
   // (Astra final P2).
   const spawnTargetId = walkToPrompt
     ? ready.prompts?.census?.nearest?.id ?? null : null;
-  result.prompt = { ...(await attemptPrompt(
-    spawnTargetId ? { targetId: spawnTargetId } : {})),
-    phase: 'spawn' };
+  result.prompt = { ...(await attemptPrompt(walkToPrompt
+    ? { targetId: spawnTargetId, press: Boolean(spawnTargetId) }
+    : {})), phase: 'spawn' };
   if (walkToPrompt && result.prompt.verdict !== 'triggered') {
     // Slice121: jalan WASD ke prompt terdekat (tanpa
     // teleport) lalu tekan; dispatch wajib naik.
