@@ -392,11 +392,14 @@ describe('PromptOverlay.census + checkpoint judge (slice92)', () => {
         id: 'nearer', instancePath: null, name: 'StampPrompt',
         keyboardKeyCode: 'F', distance: 45,
         maxActivationDistance: 12, holdDuration: 0,
+        position: [0, 3, -40],
       },
     });
     // Salinan: mutasi hasil tidak mengubah sensus internal.
     overlay.census.nearest!.distance = 0;
+    overlay.census.nearest!.position[0] = 999;
     expect(overlay.census.nearest!.distance).toBe(45);
+    expect(overlay.census.nearest!.position).toEqual([0, 3, -40]);
   });
 
   it('tanpa prompt Enabled: nearest null; overlay mati tercatat', () => {

@@ -33,6 +33,9 @@ export async function waitForState({
   state, tracker, sleep, now = Date.now,
   label, predicate, timeoutMs, intervalMs = 500,
 }) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error(`timeoutMs walk-to-prompt tidak valid: ${timeoutMs}`);
+  }
   const deadline = now() + timeoutMs;
   let last = null;
   while (now() < deadline) {
@@ -71,9 +74,12 @@ async function pressKey({ key, code, k, vk, hold }) {
 /** Satu percobaan prompt: tekan tombol prompt terlihat
  *  pertama (tahan sesuai HoldDuration), verdict dari
  *  snapshot sesudahnya. */
-export async function attemptPrompt({ state, key, sleep, tracker }) {
+export async function attemptPrompt({ state, key, sleep, tracker,
+  targetId = null }) {
   const before = tracker.note(await state());
-  const visible = before?.prompts?.visibleDetails ?? [];
+  const allVisible = before?.prompts?.visibleDetails ?? [];
+  const visible = targetId
+    ? allVisible.filter((v) => v.id === targetId) : allVisible;
   const dispatchesBefore = before?.prompts?.dispatches ?? 0;
   let pressed = null;
   if (visible.length > 0) {
@@ -259,21 +265,31 @@ export async function walkToPromptStep({
 }) {
   const held = new Set();
   const setKeys = async (wanted) => {
+    const errors = [];
     for (const code of [...held]) {
       if (!wanted.includes(code)) {
         held.delete(code);
         const [k, vk] = KEY_EVENTS[code];
-        await key('keyUp', code, k, vk);
+        try { await key('keyUp', code, k, vk); }
+        catch (e) { errors.push(e); }
       }
     }
     for (const code of wanted) {
       if (!held.has(code)) {
         held.add(code);
         const [k, vk] = KEY_EVENTS[code];
-        await key('keyDown', code, k, vk);
+        try { await key('keyDown', code, k, vk); }
+        catch (e) { held.delete(code); errors.push(e); }
       }
     }
+    if (errors.length) {
+      throw new AggregateError(errors,
+        'keyDown/keyUp walk-to-prompt gagal');
+    }
   };
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error(`timeoutMs walk-to-prompt tidak valid: ${timeoutMs}`);
+  }
   const deadline = now() + timeoutMs;
   let startDistance = null;
   let minDistance = null;
@@ -299,7 +315,9 @@ export async function walkToPromptStep({
           ? nearest.distance
           : Math.min(minDistance, nearest.distance);
       }
-      if ((s.prompts?.visibleIds?.length ?? 0) > 0) {
+      if (now() >= deadline) break;
+      if (targetId
+        && (s.prompts?.visibleIds ?? []).includes(targetId)) {
         return { reached: true, reason: 'visible', targetId,
           startDistance, endDistance, minDistance, polls,
           stuckJumps };
@@ -342,6 +360,8 @@ export async function walkToPromptStep({
     return { reached: false, reason: 'timeout', targetId,
       startDistance, endDistance, minDistance, polls, stuckJumps };
   } finally {
-    await setKeys([]).catch(() => {});
+    // Kegagalan lepas tombol tidak boleh ditelan: tombol
+    // nyangkut mengontaminasi walk/jump berikutnya (Sol P2).
+    await setKeys([]);
   }
 }

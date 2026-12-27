@@ -131,8 +131,8 @@ try {
   // 'triggered' bila dispatch naik, 'none-visible' + sensus
   // bila tidak pernah terlihat, 'failed' bila terlihat tapi
   // dispatch tidak naik / sensus hilang.
-  const attemptPrompt = () => attemptPromptStep({
-    state, key, sleep, tracker,
+  const attemptPrompt = (opts = {}) => attemptPromptStep({
+    state, key, sleep, tracker, ...opts,
   });
   result.prompt = { ...(await attemptPrompt()), phase: 'spawn' };
   if (walkToPrompt && result.prompt.verdict === 'none-visible') {
@@ -143,13 +143,22 @@ try {
       timeoutMs: Number(process.env.ROPLAY_WALK_TO_MS
         ?? 240_000),
     });
-    result.prompt = { ...(await attemptPrompt()),
-      phase: 'walk-to-prompt' };
-    if (result.prompt.verdict === 'failed'
-      && !result.prompt.pressed
-      && result.prompt.visibleIds.length > 0) {
-      result.prompt = { ...(await attemptPrompt()),
-        phase: 'walk-to-prompt-retry' };
+    if (result.walkToPrompt.reached) {
+      const targetId = result.walkToPrompt.targetId;
+      result.prompt = { ...(await attemptPrompt({ targetId })),
+        phase: 'walk-to-prompt' };
+      if (result.prompt.verdict === 'failed'
+        && !result.prompt.pressed
+        && result.prompt.visibleIds.includes(targetId)) {
+        result.prompt = { ...(await attemptPrompt({ targetId })),
+          phase: 'walk-to-prompt-retry' };
+      }
+    } else {
+      // Timeout/gagal jalan: interaksi sesudahnya tidak
+      // dikreditkan (Sol P3); verdict tetap none-visible
+      // dan requireTriggered menggagalkan pass.
+      result.prompt = { ...result.prompt,
+        phase: 'walk-to-prompt-unreached' };
     }
   }
   if (result.prompt.verdict === 'failed' && !result.prompt.pressed
