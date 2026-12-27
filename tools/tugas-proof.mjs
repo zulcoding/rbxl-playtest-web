@@ -157,9 +157,9 @@ try {
 
   const runs = [await coldRun(pageUrl, 'run1'),
     await coldRun(pageUrl, 'run2')];
-  const HOUSES = ['Rumah Merah', 'Rumah Hijau', 'Rumah Biru',
-    'Rumah Kuning', 'Rumah Ungu', 'Rumah Oranye', 'Rumah Pink',
-    'Rumah Toska'];
+  const EXPECTED_ROWS = ['[>] Rumah Merah', '[ ] Rumah Hijau',
+    '[ ] Rumah Biru', '[ ] Rumah Kuning', '[ ] Rumah Ungu',
+    '[ ] Rumah Oranye', '[ ] Rumah Pink', '[ ] Rumah Toska'];
   // Hanya label House1-House8; textContent parent scroll
   // menggabungkan anak dan ikut match regex (Astra PR191).
   const rows = (m) => (m.checklistRows ?? [])
@@ -179,9 +179,8 @@ try {
     check(`${p} klik Tugas: Buka -> panel + 8 baris rumah persis`,
       panelOpen.panel.visible
       && /Tugas: Tutup/.test(panelOpen.toggle.text ?? '')
-      && rows(panelOpen).length === 8
-      && HOUSES.every((h) => rows(panelOpen)
-        .some((t) => t.endsWith(h))));
+      && JSON.stringify(rows(panelOpen))
+        === JSON.stringify(EXPECTED_ROWS));
     check(`${p} klik Kecilkan asli -> pill kembali`,
       collapsed.pill.visible && !collapsed.kecilkan.visible
       && collapsed.hudCardTransparency === 1
