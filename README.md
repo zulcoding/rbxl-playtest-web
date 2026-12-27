@@ -9,6 +9,19 @@ Lune-exported `playtest-bundle.json` and runs the game's real Luau
 (`docs/prd-and-plan`). No player code exists yet; implementation starts
 at T01 (Luau WASM wrapper) only after the PRD is approved.
 
+## Play a local bundle
+
+```sh
+npm run play:local -- path/to/playtest-bundle.json
+```
+
+Validates the bundle, serves it read-only on 127.0.0.1, and prints a
+`?bundle=/local-bundle.json` URL. Re-exporting the file is picked up on
+reload. Add `--check` to validate only, `--port N` to change the port.
+
+Tugas HUD browser regression (Gate71 fixture, real CDP clicks, 2 cold
+runs): `npm run proof:tugas`.
+
 ## Scope (locked 2026-12-13)
 
 - Internal loop for Rizky + agents only. Simple visual proxy is fine as

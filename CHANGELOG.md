@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice118: regresi browser Tugas Gate71 (`npm run proof:tugas`) —
+  klik mouse CDP asli pill Tugas expand kartu, toggle Tugas: Buka
+  membuka panel checklist 8 rumah, Kecilkan mengembalikan pill, 2 cold run dengan state HUD
+  identik. Fixture 20 instance; bukan bukti bundle Gate71 penuh, MAIN,
+  paritas Studio, GPU, atau sentuh. Plus launcher lokal
+  `npm run play:local -- <playtest-bundle.json>` (validasi fail-closed,
+  bind 127.0.0.1 saja, `--check`/`--port`).
 - Slice117: Desa golden-quest checkpoint kini mensyaratkan outcome
   gameplay, bukan hanya dispatch prompt: BerryGameHUD CarryDot
   tersembunyi sebelum E dan terlihat sesudah E (judge
