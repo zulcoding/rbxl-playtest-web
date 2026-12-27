@@ -66,5 +66,5 @@ export async function withDeadline(promise, deadline, label = 'fase') {
 
 /** Error transien proof yang boleh retry sekali. */
 export function isRetryableProofError(e) {
-  return /DevTools port timeout|CDP .*timeout|CDP websocket|fixture tidak siap|deadline lewat|fetch failed|HeadersTimeout|UND_ERR_/.test(String(e));
+  return /DevTools port timeout|CDP .*timeout|CDP websocket|fixture tidak siap|deadline lewat|TimeoutError|fetch failed|HeadersTimeout|UND_ERR_/.test(String(e));
 }

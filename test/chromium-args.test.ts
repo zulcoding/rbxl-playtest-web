@@ -54,6 +54,7 @@ describe('chromium proof args slice119', () => {
       'HeadersTimeoutError: Headers Timeout Error')).toBe(true);
     expect(isRetryableProofError('CDP discovery deadline lewat'))
       .toBe(true);
+    expect(isRetryableProofError('TimeoutError: The operation was aborted due to timeout')).toBe(true);
     expect(isRetryableProofError('fixture error: boom')).toBe(false);
   });
   it('slice120: rejection terlambat sesudah deadline tidak crash', async () => {
