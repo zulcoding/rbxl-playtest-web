@@ -10,6 +10,8 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { validateBundleSemantics }
+  from '../src/bundle/validateBundle.ts';
 
 export function parseArgs(argv) {
   let bundlePath = null;
@@ -106,6 +108,12 @@ export function validateBundle(bundle) {
       throw new Error(
         `script references missing instance '${script.instanceId}'`);
     }
+  }
+  // Semantik player yang sama persis (duplicate script, ref,
+  // cycle, aset) supaya --check tidak beda dari runtime.
+  const semanticErrors = validateBundleSemantics(bundle);
+  if (semanticErrors.length > 0) {
+    throw new Error(`bundle ditolak player: ${semanticErrors.join('; ')}`);
   }
   return {
     instances: bundle.instances.length,
