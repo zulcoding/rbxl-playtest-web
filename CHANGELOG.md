@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice119: `proof:tugas` Chromium lebih ringan di VM beban tinggi
+  (flag tanpa dbus/component-update/sync, `tools/chromium-args.mjs`),
+  timeout DevTools via `ROPLAY_PROOF_TIMEOUT_MS`, retry sekali saat
+  DevTools timeout, poll fixture 60 dtk. Tanpa perubahan runtime.
 - Slice118: regresi browser Tugas Gate71 (`npm run proof:tugas`) —
   klik mouse CDP asli pill Tugas expand kartu, toggle Tugas: Buka
   membuka panel checklist 8 rumah, Kecilkan mengembalikan pill, 2 cold run dengan state HUD

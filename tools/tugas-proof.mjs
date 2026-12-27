@@ -16,6 +16,9 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
+import {
+  chromiumProofArgs, chromiumProofEnv, devtoolsTimeoutMs,
+} from './chromium-args.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const chromium = findChromium();
@@ -34,15 +37,9 @@ const check = (name, ok) => {
 
 async function coldRun(pageUrl, label) {
   const profileDir = await mkdtemp(join(tmpdir(), 'roplay-profile-'));
-  const child = spawn(chromium, [
-    '--headless=new', '--no-sandbox', '--disable-gpu',
-    '--remote-debugging-address=127.0.0.1',
-    '--remote-debugging-port=0', '--no-first-run',
-    '--disable-dev-shm-usage', '--disable-extensions',
-    '--disable-background-networking', '--mute-audio', '--window-size=1300,760',
-    `--user-data-dir=${profileDir}`,
-    pageUrl,
-  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(chromium,
+    chromiumProofArgs(profileDir, pageUrl),
+    { stdio: ['ignore', 'ignore', 'pipe'], env: chromiumProofEnv() });
   const childExited = new Promise((r) => child.once(
     'exit', (code, signal) => r({ code, signal })));
   let cdp;
@@ -50,7 +47,7 @@ async function coldRun(pageUrl, label) {
     const port = await new Promise((resolvePort, reject) => {
       let buf = '';
       const timer = setTimeout(
-        () => reject(new Error(`DevTools port timeout: ${buf}`)), 180_000);
+        () => reject(new Error(`DevTools port timeout: ${buf}`)), devtoolsTimeoutMs());
       childExited.then(({ code, signal }) => {
         clearTimeout(timer);
         reject(new Error(
@@ -66,15 +63,19 @@ async function coldRun(pageUrl, label) {
       `http://127.0.0.1:${port}/json/list`)).json();
     const page = list.find((t) => t.type === 'page');
     if (!page) throw new Error('target page CDP tidak ada');
-    cdp = new CdpClient(page.webSocketDebuggerUrl);
+    cdp = new CdpClient(page.webSocketDebuggerUrl,
+      { timeoutMs: devtoolsTimeoutMs() });
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
-    for (let i = 0; i < 100; i++) {
+    const fixtureDeadline = Date.now() + devtoolsTimeoutMs();
+    for (;;) {
       if (await cdp.evaluate('Boolean(window.__proof)')) break;
       const err = await cdp.evaluate('window.__proofError ?? null');
       if (err) throw new Error(`fixture error: ${err}`);
-      if (i === 99) throw new Error('fixture tidak siap');
-      await new Promise((r) => setTimeout(r, 100));
+      if (Date.now() > fixtureDeadline) {
+        throw new Error('fixture tidak siap');
+      }
+      await new Promise((r) => setTimeout(r, 250));
     }
     const measure = async () => JSON.parse(await cdp.evaluate(
       'window.__proof.measure().then((m) => JSON.stringify(m))'));
@@ -155,8 +156,15 @@ try {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const pageUrl = `http://127.0.0.1:${server.address().port}/proof.html`;
 
-  const runs = [await coldRun(pageUrl, 'run1'),
-    await coldRun(pageUrl, 'run2')];
+  const coldRunRetry = async (label) => {
+    try { return await coldRun(pageUrl, label); } catch (e) {
+      if (!/DevTools port timeout|CDP .*timeout|CDP websocket|fixture tidak siap/.test(String(e))) throw e;
+      console.log(`${label} timeout/CDP putus, retry sekali`);
+      return coldRun(pageUrl, label);
+    }
+  };
+  const runs = [await coldRunRetry('run1'),
+    await coldRunRetry('run2')];
   const EXPECTED_ROWS = ['[>] Rumah Merah', '[ ] Rumah Hijau',
     '[ ] Rumah Biru', '[ ] Rumah Kuning', '[ ] Rumah Ungu',
     '[ ] Rumah Oranye', '[ ] Rumah Pink', '[ ] Rumah Toska'];
