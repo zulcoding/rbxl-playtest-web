@@ -10,11 +10,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Slice122: orchestration CLI checkpoint diekstrak ke
   `runCheckpointOrchestration` + tes injeksi permanen (P3),
   `walkToTargetStep` reuse steering walk-to-prompt, dan
-  golden quest Desa penuh `--desa-quest`: klik MAIN, jalan
-  WASD spawn -> prompt berry -> E (CarryDot terlihat) ->
-  jalan ke NPC kelinci -> FeedHitbox mengonsumsi berry
-  (CarryDot mati + ProgressBar wake), tanpa teleport.
-  Bukan bukti befriend 15x, paritas Studio/GPU/sentuh.
+  checkpoint `--desa-quest`: verifikasi MAIN hilang setelah
+  klik, pulsa WASD dengan bukti gerak bertahap ke prompt berry
+  -> E (CarryDot terlihat) -> jalan ke NPC kelinci -> feed
+  (CarryDot mati, ProgressBar terlihat, counter 0/15 -> 1/15).
+  Pulsa diperpendek dekat target agar tidak overshoot. Polling
+  readiness gagal cepat jika socket CDP mati atau evaluate
+  gagal berulang. Belum diverifikasi pada Desa asli; bukan
+  bukti befriend 15x atau paritas Studio/GPU/sentuh.
 
 - Slice121: checkpoint `--walk-to-prompt` — jalan WASD asli
   (steering relatif yaw kamera, lompat saat macet, strafe cari

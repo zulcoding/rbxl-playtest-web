@@ -25,8 +25,8 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
 import {
-  createPromptTracker, runCheckpointOrchestration,
-  runDesaQuestStep, waitForState,
+  createPromptTracker, dismissStartMenuStep, readDesaQuestProgress,
+  runCheckpointOrchestration, runDesaQuestStep, waitForState,
 } from './checkpoint-runner.mjs';
 
 const walkToPrompt = process.argv.includes('--walk-to-prompt');
@@ -103,27 +103,43 @@ try {
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: 960, height: 640, deviceScaleFactor: 0.25,
     mobile: false });
-  const state = () => cdp.evaluate(`(() => {
-    const s = window.__ROPLAY_GAMEPLAY__?.getState() ?? null;
-    if (!s) return null;
-    const carry = document.querySelector(
-      '[data-rbxl-hud] [data-name="CarryDot"]');
-    const cs = carry ? getComputedStyle(carry) : null;
-    s.carryDot = { present: Boolean(carry),
-      visible: Boolean(carry) && cs.display !== 'none'
-        && cs.visibility !== 'hidden'
-        && Number(cs.opacity) > 0.05 };
-    const bar = document.querySelector(
-      '[data-rbxl-hud] [data-name="ProgressBar"]');
-    const bs = bar ? getComputedStyle(bar) : null;
-    s.progressBar = { present: Boolean(bar),
-      visible: Boolean(bar) && bs.display !== 'none'
-        && bs.visibility !== 'hidden'
-        && Number(bs.opacity) > 0.05 };
+  const evaluate = async (expression) => {
+    try {
+      return await cdp.evaluate(expression);
+    } catch (cause) {
+      // MCP bisa reconnect (retryableCdp) tetapi CLI memakai
+      // satu socket; evaluate timeout default menutupnya.
+      if (!cdp.closed) throw cause;
+      const error = new Error(`CDP checkpoint tertutup: ${cause.message}`, { cause });
+      error.cdpClosed = true;
+      throw error;
+    }
+  };
+  const state = async () => {
+    const s = await evaluate(`(() => {
+      const s = window.__ROPLAY_GAMEPLAY__?.getState() ?? null;
+      if (!s || !${desaQuest}) return s;
+      const berryHud = document.querySelector(
+        '[data-rbxl-hud] [data-class-name="ScreenGui"][data-name="BerryHUD"]');
+      const readHud = (name) => {
+        const el = berryHud?.querySelector('[data-name="' + name + '"]');
+        const css = el ? getComputedStyle(el) : null;
+        const rect = el?.getBoundingClientRect();
+        return { present: Boolean(el), visible: Boolean(el)
+          && rect.width > 0 && rect.height > 0
+          && css.display !== 'none' && css.visibility === 'visible'
+          && Number(css.opacity) > 0.05 };
+      };
+      s.carryDot = readHud('CarryDot');
+      s.progressBar = readHud('ProgressBar');
+      return s;
+    })()`);
+    if (s && desaQuest) {
+      s.questProgress = readDesaQuestProgress(s.hud?.visibleTexts);
+    }
     return s;
-  })()`);
+  };
   const tracker = createPromptTracker();
-  const noteVisible = (s) => tracker.note(s);
   const waitFor = (label, predicate, timeoutMs) => waitForState({
     state, tracker, sleep, label, predicate, timeoutMs,
   });
@@ -144,7 +160,7 @@ try {
     stepCount: ready.stepCount, position: ready.position,
     spawn: ready.spawn, scriptErrors: ready.scriptErrors,
     criteria: ready.criteria,
-    hudTexts: ready.hudTexts?.map((h) => h.text),
+    hudTexts: ready.hud?.visibleTexts?.map((h) => h.text),
     visiblePrompts: ready.prompts?.visibleIds,
     promptCensus: ready.prompts?.census ?? null,
   };
@@ -152,32 +168,23 @@ try {
   // (slice122); CLI hanya wiring CDP/server/Chromium.
   if (desaQuest) {
     // Menu awal MAIN: klik mouse CDP asli seperti pemain.
-    const mainRect = await cdp.evaluate(`(() => {
-      const b = [...document.querySelectorAll(
-        '[data-rbxl-hud] [data-class-name="TextButton"]')]
-        .find((x) => x.textContent.trim() === 'MAIN');
-      if (!b) return null;
-      const r = b.getBoundingClientRect();
-      return r.width > 0 ? { x: r.x + r.width / 2,
-        y: r.y + r.height / 2 } : null;
-    })()`);
-    if (mainRect) {
-      for (const type of ['mousePressed', 'mouseReleased']) {
-        await cdp.send('Input.dispatchMouseEvent', {
-          type, x: mainRect.x, y: mainRect.y,
-          button: 'left', clickCount: 1 });
-      }
-      await sleep(1_000);
-    }
-    result.startMenuClicked = Boolean(mainRect);
-    // Golden quest Desa: spawn -> berry -> kelinci NPC.
-    result.quest = await runDesaQuestStep({
+    result.startMenu = await dismissStartMenuStep({
+      evaluate, sleep,
+      click: async ({ x, y }) => {
+        for (const type of ['mousePressed', 'mouseReleased']) {
+          await cdp.send('Input.dispatchMouseEvent', {
+            type, x, y, button: 'left', clickCount: 1 });
+        }
+      },
+    });
+    result.startMenuClicked = result.startMenu.dismissed;
+    result.quest = result.startMenuClicked ? await runDesaQuestStep({
       state, key, sleep, tracker,
       rabbitPosition: [856.356, 14.991, -155.84],
       walkTimeoutMs: Number(process.env.ROPLAY_WALK_TO_MS
         ?? 240_000),
-    });
-    result.pass = result.quest.pass && result.startMenuClicked;
+    }) : null;
+    result.pass = result.startMenuClicked && result.quest?.pass === true;
   } else {
     const out = await runCheckpointOrchestration({
       state, key, sleep, tracker, waitFor, ready,

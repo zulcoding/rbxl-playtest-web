@@ -34,16 +34,115 @@ export async function waitForState({
   label, predicate, timeoutMs, intervalMs = 500,
 }) {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new Error(`timeoutMs walk-to-prompt tidak valid: ${timeoutMs}`);
+    throw new Error(`timeoutMs ${label} tidak valid: ${timeoutMs}`);
   }
   const deadline = now() + timeoutMs;
   let last = null;
+  let errors = 0;
+  let lastError = null;
+  const maxErrors = 3;
   while (now() < deadline) {
-    last = tracker.note(await state().catch(() => null));
-    if (last && predicate(last)) return last;
-    await sleep(intervalMs);
+    try {
+      last = await state();
+      // Null saat boot bukan kegagalan evaluate.
+      errors = 0;
+      lastError = null;
+    } catch (error) {
+      if (error?.cdpClosed) throw error;
+      lastError = error;
+      if (++errors >= maxErrors) {
+        throw new Error(`${label}: evaluate gagal ${errors} kali berturut-turut: `
+          + `${error?.message ?? error}`, { cause: error });
+      }
+    }
+    const remaining = deadline - now();
+    if (remaining <= 0) break;
+    if (errors === 0 && last && predicate(tracker.note(last))) return last;
+    await sleep(Math.min(intervalMs, remaining));
   }
-  throw new Error(`timeout ${label}: ${JSON.stringify(last)}`);
+  throw new Error(`timeout ${label}: ${JSON.stringify(last)}`
+    + (errors ? `; evaluate terakhir: ${lastError?.message ?? lastError}` : ''),
+    { cause: lastError });
+}
+
+// Dieksekusi di halaman via CDP, bukan di proses Node.
+function visibleMainRect() {
+  const selector = '[data-rbxl-hud] [data-class-name="ScreenGui"][data-name="DesaHijauUi"]'
+    + ' [data-class-name="TextButton"]';
+  for (const button of document.querySelectorAll(selector)) {
+    if (button.textContent.trim() !== 'MAIN') continue;
+    const rect = button.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    let visible = true;
+    for (let el = button; el; el = el.parentElement) {
+      const css = getComputedStyle(el);
+      if (css.display === 'none' || css.visibility !== 'visible'
+        || Number(css.opacity) <= 0.05) {
+        visible = false;
+        break;
+      }
+    }
+    if (visible) return { x: rect.x + rect.width / 2,
+      y: rect.y + rect.height / 2 };
+  }
+  return null;
+}
+
+/** MAIN wajib terlihat sebelum klik, hilang sesudah klik. */
+export async function dismissStartMenuStep({ evaluate, click, sleep,
+  now = Date.now, timeoutMs = 15_000, pollMs = 250, retryMs = 1_000 }) {
+  const deadline = now() + timeoutMs;
+  let attempts = 0;
+  let retryAt = -Infinity;
+  while (now() < deadline) {
+    const rect = await evaluate(`(${visibleMainRect.toString()})()`);
+    const observedAt = now();
+    if (observedAt >= deadline) break;
+    if (rect === null) {
+      return attempts > 0
+        ? { dismissed: true, reason: 'main-dismissed', attempts }
+        : { dismissed: false, reason: 'main-missing', attempts };
+    }
+    if (!Number.isFinite(rect?.x) || !Number.isFinite(rect?.y)) {
+      throw new Error('snapshot posisi MAIN tidak valid');
+    }
+    if (observedAt >= retryAt) {
+      await click(rect);
+      attempts++;
+      // Tunggu animasi UI sebelum mengulang klik (~0,5 dtk di Desa).
+      retryAt = now() + retryMs;
+    }
+    const remaining = deadline - now();
+    if (remaining <= 0) break;
+    await sleep(Math.min(pollMs, remaining));
+  }
+  return { dismissed: false, reason: 'main-not-dismissed', attempts };
+}
+
+/** getState().hud.visibleTexts memberi teks asli, bukan teks CSS
+ *  yang bisa terpotong. DesaHijauStartQuestUi: Progress event
+ *  menulis "2. Kasih berry ke kelinci  0/15" (versi awal tanpa 2.). */
+export function readDesaQuestProgress(texts) {
+  const labels = Array.isArray(texts) ? texts.filter((h) =>
+    h?.screenGuiName === 'DesaHijauUi' && h.className === 'TextLabel'
+    && typeof h.text === 'string'
+    && /^(?:2\.\s+)?Kasih berry ke kelinci\b/.test(h.text.trim())) : [];
+  if (labels.length !== 1) return null;
+  const match = /^(?:2\.\s+)?Kasih berry ke kelinci\s+(0|[1-9]\d?)\/(15)(?:\s+(OK))?$/
+    .exec(labels[0].text.trim());
+  if (!match) return null;
+  const fed = Number(match[1]);
+  const total = Number(match[2]);
+  if (fed > total || (match[3] && fed !== total)) return null;
+  return { fed, total };
+}
+
+async function sampleState(state) {
+  try { return await state(); }
+  catch (error) {
+    if (error?.cdpClosed) throw error;
+    return null;
+  }
 }
 
 /** Tahan tombol selama `hold` berjalan; keyUp wajib
@@ -51,9 +150,10 @@ export async function waitForState({
  *  nyangkut menekan terus dan mengontaminasi langkah
  *  checkpoint berikutnya. Error asli tetap merambat. */
 async function pressKey({ key, code, k, vk, hold }) {
-  await key('keyDown', code, k, vk);
   let holdError;
   try {
+    // Coba keyUp juga bila ACK keyDown gagal (input bisa sudah tiba).
+    await key('keyDown', code, k, vk);
     await hold();
   } catch (e) {
     holdError = e;
@@ -193,13 +293,15 @@ export async function runWalkJumpStep({
       // memakan jendela deteksi airborne.
       const jumpDeadline = now() + jumpTimeoutMs;
       while (now() < jumpDeadline) {
-        const s = tracker.note(await state().catch(() => null));
+        const s = tracker.note(await sampleState(state));
+        const remaining = jumpDeadline - now();
+        if (remaining <= 0) break;
         if (s) {
           peak = Math.max(peak, s.position.y);
           if (!s.grounded) air = true;
           if (air && s.grounded) break;
         }
-        await sleep(200);
+        await sleep(Math.min(200, remaining));
       }
     },
   });
@@ -262,35 +364,14 @@ const KEY_EVENTS = {
 async function walkStep({
   state, key, sleep, tracker, now = Date.now,
   timeoutMs = 240_000, pollMs = 400, stuckMs = 4_000,
-  resolveTarget,
+  resolveTarget, initialState, requireWalkEvidence = false,
 }) {
-  const held = new Set();
-  const setKeys = async (wanted) => {
-    const errors = [];
-    for (const code of [...held]) {
-      if (!wanted.includes(code)) {
-        held.delete(code);
-        const [k, vk] = KEY_EVENTS[code];
-        try { await key('keyUp', code, k, vk); }
-        catch (e) { errors.push(e); }
-      }
-    }
-    for (const code of wanted) {
-      if (!held.has(code)) {
-        held.add(code);
-        const [k, vk] = KEY_EVENTS[code];
-        try { await key('keyDown', code, k, vk); }
-        catch (e) { held.delete(code); errors.push(e); }
-      }
-    }
-    if (errors.length) {
-      throw new AggregateError(errors,
-        'keyDown/keyUp walk-to-prompt gagal');
-    }
-  };
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new Error(`timeoutMs walk-to-prompt tidak valid: ${timeoutMs}`);
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0
+    || !Number.isFinite(pollMs) || pollMs <= 0) {
+    throw new Error(`timeoutMs/pollMs walk-to-prompt tidak valid: ${timeoutMs}/${pollMs}`);
   }
+  // WalkSpeed Desa/default controller: 16 stud/dtk.
+  const speed = 16;
   const deadline = now() + timeoutMs;
   let startDistance = null;
   let minDistance = null;
@@ -298,72 +379,145 @@ async function walkStep({
   let targetId = null;
   let polls = 0;
   let stuckJumps = 0;
-  let lastPos = null;
-  let lastMoveAt = now();
+  let previousPosition = null;
+  let pulseMs = 0;
+  let movementPolls = 0;
+  let pathXZ = 0;
+  let maxDeltaXZ = 0;
+  let travelRequired = false;
+  let lastMovePos = null;
+  let lastMoveAt = null;
   let invisibleSince = null;
   let strafeFlip = 1;
-  try {
-    while (now() < deadline) {
-      const s = tracker.note(await state().catch(() => null));
-      polls++;
-      if (!s?.position) { await sleep(pollMs); continue; }
-      const nearest = resolveTarget(s, targetId);
-      if (nearest && Number.isFinite(nearest.distance)) {
-        targetId = nearest.id;
-        endDistance = nearest.distance;
-        if (startDistance === null) startDistance = nearest.distance;
-        minDistance = minDistance === null
-          ? nearest.distance
-          : Math.min(minDistance, nearest.distance);
-      }
-      if (now() >= deadline) break;
-      if (nearest?.reached) {
-        return { reached: true, reason: nearest.reason ?? 'visible', targetId,
-          startDistance, endDistance, minDistance, polls,
-          stuckJumps };
-      }
-      if (!nearest || !Array.isArray(nearest.position)
-        || !nearest.position.every(Number.isFinite)) {
-        return { reached: false, reason: 'no-nearest-target',
-          targetId, startDistance, endDistance, minDistance,
-          polls, stuckJumps };
-      }
-      const moved = lastPos
-        ? Math.hypot(s.position.x - lastPos.x,
-          s.position.z - lastPos.z) : Infinity;
-      if (moved > 0.5) { lastPos = { ...s.position }; lastMoveAt = now(); }
-      else if (!lastPos) lastPos = { ...s.position };
-      const withinActivation = nearest.distance
-        <= (nearest.maxActivationDistance || 10);
-      if (withinActivation) {
-        if (invisibleSince === null) invisibleSince = now();
-      } else invisibleSince = null;
-      let wanted;
-      if (withinActivation && now() - invisibleSince > 6_000) {
-        // Dekat tapi tak terlihat: strafe cari LOS/kamera.
-        strafeFlip = -strafeFlip;
-        wanted = [strafeFlip > 0 ? 'KeyD' : 'KeyA'];
-        invisibleSince = now();
-      } else {
-        wanted = steerKeys({ position: s.position,
-          yaw: s.camera?.yaw ?? 0, target: nearest.position });
-      }
-      await setKeys(wanted);
-      if (now() - lastMoveAt > stuckMs && held.size > 0) {
-        stuckJumps++;
-        lastMoveAt = now();
-        await pressKey({ key, code: 'Space', k: ' ', vk: 32,
-          hold: () => sleep(250) });
-      }
-      await sleep(pollMs);
+  const result = (reached, reason) => ({ reached, reason, targetId,
+    startDistance, endDistance, minDistance, polls, stuckJumps,
+    movementPolls, pathXZ, maxDeltaXZ });
+  while (now() < deadline) {
+    const s = tracker.note(polls === 0 && initialState !== undefined
+      ? initialState : await sampleState(state));
+    const observedAt = now();
+    if (observedAt >= deadline) break;
+    polls++;
+    if (!finitePosition(s?.position)) {
+      if (requireWalkEvidence) return result(false, 'walk-position-unavailable');
+      previousPosition = null;
+      await sleep(Math.min(pollMs, deadline - observedAt));
+      continue;
     }
-    return { reached: false, reason: 'timeout', targetId,
-      startDistance, endDistance, minDistance, polls, stuckJumps };
-  } finally {
-    // Kegagalan lepas tombol tidak boleh ditelan: tombol
-    // nyangkut mengontaminasi walk/jump berikutnya (Sol P2).
-    await setKeys([]);
+    const nearest = resolveTarget(s, targetId);
+    if (!nearest?.id || !Number.isFinite(nearest.distance)
+      || !Array.isArray(nearest.position) || nearest.position.length !== 3
+      || !nearest.position.every(Number.isFinite)) {
+      return result(false, 'no-nearest-target');
+    }
+    const activationDistance = nearest.maxActivationDistance;
+    if (requireWalkEvidence && (!Number.isFinite(activationDistance)
+      || activationDistance <= 0 || nearest.distance < 0)) {
+      return result(false, 'walk-distance-unavailable');
+    }
+    const activation = activationDistance || 10;
+    if (startDistance === null) {
+      startDistance = nearest.distance;
+      travelRequired = startDistance > activation;
+    }
+    if (requireWalkEvidence && targetId !== null && nearest.id !== targetId) {
+      return result(false, 'walk-target-changed');
+    }
+    targetId = nearest.id;
+    endDistance = nearest.distance;
+    minDistance = Math.min(minDistance ?? endDistance, endDistance);
+    if (previousPosition) {
+      const delta = distanceXZ(s.position, previousPosition);
+      maxDeltaXZ = Math.max(maxDeltaXZ, delta);
+      if (pulseMs > 0 && delta >= 0.1) {
+        movementPolls++;
+        pathXZ += delta;
+      }
+      // Durasi pulsa WASD, bukan latensi polling CDP. Toleransi 2
+      // stud untuk batas frame controller (0,1 dtk = 1,6 stud)
+      // dan input ACK; menolak lompatan posisi seukuran satu leg.
+      const maxAllowed = pulseMs > 0 ? speed * pulseMs / 1_000 + 2 : 0.1;
+      if (requireWalkEvidence && travelRequired && delta > maxAllowed) {
+        return result(false, 'walk-displacement');
+      }
+    }
+    if (nearest.reached) {
+      if (requireWalkEvidence && endDistance > activation) {
+        return result(false, 'walk-outside-activation');
+      }
+      if (requireWalkEvidence && travelRequired && movementPolls < 3) {
+        return result(false, 'walk-insufficient-movement');
+      }
+      return result(true, nearest.reason ?? 'visible');
+    }
+    previousPosition = { ...s.position };
+    if (!lastMovePos || distanceXZ(s.position, lastMovePos) > 0.5) {
+      lastMovePos = previousPosition;
+      lastMoveAt = observedAt;
+    }
+    const withinActivation = nearest.distance <= activation;
+    if (withinActivation) invisibleSince ??= observedAt;
+    else invisibleSince = null;
+    const strafe = withinActivation && observedAt - invisibleSince > 6_000;
+    let wanted;
+    if (strafe) {
+      // Dekat tapi tak terlihat: strafe cari LOS/kamera.
+      strafeFlip = -strafeFlip;
+      wanted = [strafeFlip > 0 ? 'KeyD' : 'KeyA'];
+      invisibleSince = observedAt;
+    } else {
+      wanted = steerKeys({ position: s.position,
+        yaw: s.camera?.yaw ?? 0, target: nearest.position });
+    }
+    // Dekat target, tempuh ~65% jarak (minimum 50ms), bukan
+    // 6,4 stud penuh yang bisa bolak-balik melewati radius 2,5.
+    const pulse = !strafe && nearest.distance <= Math.max(8, 2 * activation)
+      ? Math.min(pollMs, Math.max(50, 650 * nearest.distance / speed))
+      : pollMs;
+    pulseMs = 0;
+    if (wanted.length === 0) {
+      await sleep(Math.min(pollMs, deadline - observedAt));
+      continue;
+    }
+    if (observedAt - lastMoveAt > stuckMs) {
+      stuckJumps++;
+      lastMoveAt = observedAt;
+      wanted.push('Space');
+    }
+    const held = [];
+    const errors = [];
+    try {
+      for (const code of wanted) {
+        if (now() >= deadline) break;
+        const [k, vk] = KEY_EVENTS[code];
+        held.push(code); // coba lepas meski ACK keyDown gagal
+        await key('keyDown', code, k, vk);
+      }
+      pulseMs = Math.max(0, Math.min(pulse, deadline - now()));
+      if (pulseMs > 0) await sleep(pulseMs);
+    } catch (error) {
+      errors.push(error);
+    } finally {
+      // Tidak ada tombol tertahan saat menunggu state CDP berikutnya.
+      for (const code of held) {
+        const [k, vk] = KEY_EVENTS[code];
+        try { await key('keyUp', code, k, vk); }
+        catch (error) { errors.push(error); }
+      }
+    }
+    if (errors.length) {
+      throw new AggregateError(errors, 'pulsa WASD walk-to-prompt gagal');
+    }
   }
+  return result(false, 'timeout');
+}
+
+function finitePosition(p) {
+  return Number.isFinite(p?.x) && Number.isFinite(p?.y) && Number.isFinite(p?.z);
+}
+
+function distanceXZ(a, b) {
+  return Math.hypot(a.x - b.x, a.z - b.z);
 }
 
 /** Jalan WASD ke prompt Enabled terdekat (slice121). */
@@ -372,7 +526,8 @@ export function walkToPromptStep(opts) {
     const n = s.prompts?.census?.nearest ?? null;
     if (!n) {
       // Census bisa kosong tepat saat target terlihat.
-      return prevId && (s.prompts?.visibleIds ?? []).includes(prevId)
+      return !opts.requireWalkEvidence && prevId
+        && (s.prompts?.visibleIds ?? []).includes(prevId)
         ? { id: prevId, distance: 0, position: [0, 0, 0],
           reached: true, reason: 'visible' } : null;
     }
@@ -387,15 +542,14 @@ export function walkToPromptStep(opts) {
  *  jarak XZ <= radius. Tanpa teleport. */
 export function walkToTargetStep({ targetPosition, radius = 2.5,
   targetId = 'target', ...opts }) {
-  if (!Array.isArray(targetPosition)
-    || !targetPosition.every(Number.isFinite)
+  if (!Array.isArray(targetPosition) || targetPosition.length !== 3
+    || ![...targetPosition].every(Number.isFinite)
     || !Number.isFinite(radius) || radius <= 0) {
     return Promise.reject(new Error(
       `target walk-to-target tidak valid: ${targetPosition}/${radius}`));
   }
   return walkStep({ ...opts, resolveTarget: (s) => {
-    const distance = Math.hypot(
-      s.position.x - targetPosition[0],
+    const distance = Math.hypot(s.position.x - targetPosition[0],
       s.position.z - targetPosition[2]);
     return { id: targetId, distance, position: targetPosition,
       maxActivationDistance: radius,
@@ -465,9 +619,8 @@ export async function runCheckpointOrchestration({
  *  WASD ke prompt berry terdekat (objective) -> E ->
  *  CarryDot terlihat (carrying) -> jalan WASD ke NPC
  *  kelinci -> FeedHitbox Touched mengonsumsi berry ->
- *  CarryDot tersembunyi (fed/reward progress). Tanpa
- *  teleport; fail-closed tiap fase dengan alasan.
- *  state wajib membawa carryDot {present,visible}. */
+ *  CarryDot tersembunyi dan counter 0/15 -> 1/15.
+ *  Tanpa teleport; fail-closed tiap fase dengan alasan. */
 export async function runDesaQuestStep({
   state, key, sleep, tracker, now = Date.now,
   rabbitPosition, rabbitRadius = 2.5,
@@ -477,8 +630,10 @@ export async function runDesaQuestStep({
   const phases = {};
   const fail = (reason) => ({ pass: false, reason, phases });
   const spawn = tracker.note(await state());
+  const baseline = spawn?.questProgress;
   phases.spawn = { position: spawn?.position ?? null,
     carryDot: spawn?.carryDot ?? null,
+    questProgress: baseline ?? null,
     scriptErrors: spawn?.scriptErrors ?? null,
     dispatches: spawn?.prompts?.dispatches ?? null };
   if (spawn?.spawn?.fallback !== false
@@ -487,9 +642,12 @@ export async function runDesaQuestStep({
     || spawn?.carryDot?.visible !== false) {
     return fail('spawn-state');
   }
+  if (!validQuestProgress(baseline)) return fail('quest-progress-unavailable');
+  if (baseline.fed !== 0) return fail('quest-progress-baseline');
   const walkBerry = await walkToPromptStep({
     state, key, sleep, tracker, now,
-    timeoutMs: walkTimeoutMs, pollMs });
+    timeoutMs: walkTimeoutMs, pollMs,
+    initialState: spawn, requireWalkEvidence: true });
   phases.walkToBerry = walkBerry;
   if (!walkBerry.reached) return fail('berry-unreached');
   if (!String(walkBerry.targetId).includes('ambilberryprompt')) {
@@ -501,34 +659,57 @@ export async function runDesaQuestStep({
   if (prompt.verdict !== 'triggered') return fail('berry-prompt');
   const carrying = tracker.note(await state());
   phases.carrying = { carryDot: carrying?.carryDot ?? null,
-    position: carrying?.position ?? null };
-  if (carrying?.carryDot?.visible !== true) {
+    position: carrying?.position ?? null,
+    questProgress: carrying?.questProgress ?? null };
+  if (carrying?.carryDot?.present !== true || carrying.carryDot.visible !== true) {
     return fail('carry-not-visible');
   }
+  if (!validQuestProgress(carrying.questProgress)) return fail('quest-progress-unavailable');
+  if (carrying.questProgress.fed !== baseline.fed) return fail('quest-progress-baseline');
   const walkRabbit = await walkToTargetStep({
     state, key, sleep, tracker, now,
     timeoutMs: walkTimeoutMs, pollMs,
     targetPosition: rabbitPosition, radius: rabbitRadius,
-    targetId: 'kelinciberry' });
+    targetId: 'kelinciberry', initialState: carrying, requireWalkEvidence: true });
   phases.walkToRabbit = walkRabbit;
   if (!walkRabbit.reached) return fail('rabbit-unreached');
-  // FeedHitbox Touched: berry terkonsumsi -> CarryDot mati.
+  if (walkRabbit.startDistance <= rabbitRadius) return fail('rabbit-already-in-radius');
+  // CarryDot bisa memudar sendiri. Hanya counter dari Progress
+  // event yang membuktikan feed; kedua tanda HUD tetap wajib.
   const deadline = now() + feedTimeoutMs;
-  let fed = null;
+  let sawFeedHud = false;
+  let lastFeedProgress = null;
+  phases.fed = null;
   while (now() < deadline) {
-    const s = tracker.note(await state().catch(() => null));
-    // CarryDot saja ambigu: HUD memudar sendiri ~3 dtk
-    // sesudah pickup. Feed memicu wakeHud lagi, jadi
-    // ProgressBar terlihat + CarryDot mati = terkonsumsi.
-    if (s?.carryDot?.present === true
-      && s.carryDot.visible === false
-      && s?.progressBar?.visible === true) { fed = s; break; }
-    await sleep(pollMs);
+    const sample = await sampleState(state);
+    const remaining = deadline - now();
+    if (remaining <= 0) break;
+    const s = tracker.note(sample);
+    if (finitePosition(s?.position)
+      && Math.hypot(s.position.x - rabbitPosition[0],
+        s.position.z - rabbitPosition[2]) <= rabbitRadius
+      && s.carryDot?.present === true && s.carryDot.visible === false
+      && s.progressBar?.present === true && s.progressBar.visible === true) {
+      sawFeedHud = true;
+      if (validQuestProgress(s.questProgress)) {
+        lastFeedProgress = s.questProgress;
+        if (s.questProgress.fed === baseline.fed + 1) {
+          phases.fed = { position: s.position, carryDot: s.carryDot,
+            progressBar: s.progressBar, questProgress: s.questProgress,
+            scriptErrors: s.scriptErrors, dispatches: s.prompts?.dispatches ?? null };
+          if (s.scriptErrors !== 0) return fail('script-errors');
+          return { pass: true, reason: 'quest-complete', phases };
+        }
+      }
+    }
+    await sleep(Math.min(pollMs, remaining));
   }
-  phases.fed = fed ? { position: fed.position,
-    carryDot: fed.carryDot, scriptErrors: fed.scriptErrors,
-    dispatches: fed.prompts?.dispatches ?? null } : null;
-  if (!fed) return fail('feed-not-consumed');
-  if (fed.scriptErrors !== 0) return fail('script-errors');
-  return { pass: true, reason: 'quest-complete', phases };
+  if (!sawFeedHud) return fail('feed-not-consumed');
+  phases.lastFeedProgress = lastFeedProgress;
+  return fail(lastFeedProgress ? 'quest-progress-not-advanced' : 'quest-progress-unavailable');
+}
+
+function validQuestProgress(progress) {
+  return progress?.total === 15 && Number.isInteger(progress.fed)
+    && progress.fed >= 0 && progress.fed <= progress.total;
 }
