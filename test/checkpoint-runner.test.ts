@@ -1196,11 +1196,14 @@ function motion(x = 0, z = 0, ignoreWasd = false) {
   const events: string[] = [];
   let t = 0;
   let steps = 10, walkSteps = 0, walkX = 0, walkZ = 0, fraction = 0;
+  let teleports = 0, respawns = 0;
   return {
     held, events, now: () => t, position: () => ({ x, y: 5, z }),
     telemetry: () => ({ stepCount: steps, motion: { steps: walkSteps, x: walkX, z: walkZ,
-      teleports: 0, respawns: 0, startedFrame: steps, completedFrame: steps } }),
+      teleports, respawns, startedFrame: steps, completedFrame: steps } }),
     moveTo: (nextZ: number) => { z = nextZ; },
+    bumpTeleport: () => { teleports++; },
+    bumpRespawn: () => { respawns++; },
     key: async (type: string, code: string) => {
       events.push(`${type}:${code}`);
       if (type === 'keyDown') held.add(code);
@@ -1363,7 +1366,10 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
   });
 
   type QuestMode = 'fed' | 'berry-jump' | 'rabbit-jump' | 'short-rabbit' | 'pickup-in-radius'
-    | 'unchanged' | 'missing' | 'missing-baseline' | 'fade' | 'late' | 'other-target';
+    | 'unchanged' | 'missing' | 'missing-baseline' | 'fade' | 'late' | 'other-target'
+    | 'prompt-teleport' | 'prompt-teleport-counter' | 'prompt-respawn-counter'
+    | 'feed-teleport' | 'feed-teleport-counter' | 'baseline-counters'
+    | 'spawn-motion-missing' | 'carry-motion-missing' | 'feed-motion-missing';
   function playQuest(mode: QuestMode) {
     const sim = motion();
     let dispatches = 0;
@@ -1386,8 +1392,15 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
         const fed = feed && mode !== 'unchanged' && mode !== 'fade' ? 1 : 0;
         const questProgress = mode === 'missing-baseline' || (feed && mode === 'missing')
           ? null : { fed, total: 15 };
-        return snap({
+        const snapshot = snap({
           camera: { yaw: 0 }, position, questProgress, ...sim.telemetry(),
+          ...(mode === 'spawn-motion-missing'
+            || (mode === 'carry-motion-missing' && dispatches > 0)
+            || (mode === 'feed-motion-missing' && arrivalSamples >= 2)
+            ? { motion: undefined }
+            : mode === 'baseline-counters'
+              ? { motion: { ...sim.telemetry().motion, teleports: 3, respawns: 2 } }
+              : {}),
           spawn: { fallback: false, position: { x: 0, y: 5, z: 0 } },
           carryDot: { present: true, visible: dispatches > 0 && !feed },
           progressBar: { present: true, visible: dispatches > 0 && !(feed && mode === 'fade') },
@@ -1400,12 +1413,22 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
               nearest: { id, distance, maxActivationDistance: 10, position: [0, 5, -26] } },
           },
         });
+        // Injeksi sesudah snapshot reached kelinci tertangkap:
+        // teleport pre-feed tidak boleh tertutup baseline baru.
+        if (arrivalSamples === 1 && mode === 'feed-teleport') sim.moveTo(rabbitZ);
+        if (arrivalSamples === 1 && mode === 'feed-teleport-counter') sim.bumpTeleport();
+        return snapshot;
       },
       key: async (type: string, code: string) => {
         await sim.key(type, code);
         if (type === 'keyDown' && code === 'KeyE' && Math.abs(sim.position().z + 26) <= 10) {
           dispatches++;
           if (mode === 'pickup-in-radius') sim.moveTo(rabbitZ);
+          // Handler prompt teleport 10 stud sebelum kelinci:
+          // leg pendek sesudahnya tidak boleh mensertifikasi quest.
+          if (mode === 'prompt-teleport') sim.moveTo(rabbitZ + 10);
+          if (mode === 'prompt-teleport-counter') sim.bumpTeleport();
+          if (mode === 'prompt-respawn-counter') sim.bumpRespawn();
         }
       },
       sleep: async (ms: number) => {
@@ -1452,6 +1475,41 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
     expect(sim.held.size).toBe(0);
   });
 
+  // Kontinuitas quest-wide: baseline counter dari spawn, bukan
+  // di-reseed tiap leg walk. Teleport handler prompt (E->carry)
+  // dan teleport pre-feed (reached->fed) menggugurkan quest
+  // meski leg/feed sesudahnya tampak sah.
+  it.each([
+    ['pickup-in-radius', 'prompt-carry', 'walk-uncommanded'],
+    ['prompt-teleport', 'prompt-carry', 'walk-uncommanded'],
+    ['prompt-teleport-counter', 'prompt-carry', 'quest-counter-changed'],
+    ['prompt-respawn-counter', 'prompt-carry', 'quest-counter-changed'],
+    ['feed-teleport', 'feed', 'walk-uncommanded'],
+    ['feed-teleport-counter', 'feed', 'quest-counter-changed'],
+  ] as const)('Desa quest %s: diskontinuitas %s ditolak', async (mode, phase, detail) => {
+    const { sim, result } = playQuest(mode);
+    await expect(result).resolves.toMatchObject({ pass: false,
+      reason: 'quest-discontinuity',
+      phases: { discontinuity: { phase, detail } } });
+    expect(sim.held.size).toBe(0);
+  });
+
+  it.each([
+    'spawn-motion-missing', 'carry-motion-missing', 'feed-motion-missing',
+  ] as const)('Desa quest %s: motion tak tersedia gagal tertutup', async (mode) => {
+    const { sim, result } = playQuest(mode);
+    await expect(result).resolves.toMatchObject({ pass: false,
+      reason: 'quest-motion-unavailable' });
+    if (mode === 'spawn-motion-missing') expect(sim.events).toEqual([]);
+    expect(sim.held.size).toBe(0);
+  });
+
+  it('counter teleport/respawn sebelum quest adalah baseline, bukan kegagalan', async () => {
+    const { result } = playQuest('baseline-counters');
+    await expect(result).resolves.toMatchObject({ pass: true,
+      reason: 'quest-complete',
+      phases: { continuity: { counterBaseline: { teleports: 3, respawns: 2 } } } });
+  });
 
   it('release WASD terlambat 270ms: jalan asli tetap dikreditkan, konvergen', async () => {
     const sim = motion(0, 3.2);
@@ -1526,6 +1584,9 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
     const run = (details: unknown[], pinned: boolean) => runDesaQuestStep({
       state: async () => snap({
         spawn: { fallback: false, position: { x: 0, y: 5, z: 0 } },
+        camera: { yaw: 0 },
+        motion: { steps: 0, x: 0, z: 0, teleports: 0, respawns: 0,
+          startedFrame: 10, completedFrame: 10 },
         carryDot: { present: true, visible: false },
         questProgress: { fed: 0, total: 15 },
         scriptErrors: details.length, scriptErrorDetails: details,
@@ -1546,7 +1607,6 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
   });
 
   it.each([
-    ['pickup-in-radius', 'rabbit-already-in-radius'],
     ['unchanged', 'quest-progress-not-advanced'],
     ['missing', 'quest-progress-unavailable'],
     ['missing-baseline', 'quest-progress-unavailable'],

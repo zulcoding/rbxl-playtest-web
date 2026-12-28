@@ -22,8 +22,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tanpa menunggu ACK di tengah dan menunggu animasi sim, dan
   satu error compile `dh-awanserver` pada bundle Desa ter-pin
   persis (ADR-0012) dilaporkan eksplisit, error lain tetap
-  gagal. Belum diverifikasi pada Desa asli; bukan
-  bukti befriend 15x atau paritas Studio/GPU/sentuh.
+  gagal. Kontinuitas quest kini quest-wide: baseline counter
+  teleport/respawn dari spawn (tidak di-reseed tiap leg) plus
+  kontinuitas posisi tanpa WASD menyeberangi prompt/carry/feed,
+  motion tak tersedia gagal tertutup. Belum diverifikasi pada
+  Desa asli; bukan bukti befriend 15x atau paritas Studio/GPU/sentuh.
 
 - Slice121: checkpoint `--walk-to-prompt` — jalan WASD asli
   (steering relatif yaw kamera, lompat saat macet, strafe cari

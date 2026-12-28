@@ -459,6 +459,37 @@ function movementEvidence(before, after, pulse) {
   return null;
 }
 
+/** Snapshot motion minimal yang bisa dibandingkan lintas fase
+ *  quest; null bila telemetry motion tidak tersedia/rusak. */
+function motionSnapshot(s) {
+  if (!motionSample(s)) return null;
+  return { position: { ...s.position }, camera: { yaw: s.camera.yaw },
+    stepCount: s.stepCount, motion: { ...s.motion } };
+}
+
+/** Counter teleport/respawn wajib sama dengan baseline spawn
+ *  quest (bukan di-reseed tiap leg walk): handler prompt yang
+ *  menulis CFrame sesudah E menaikkan counter walau posisi
+ *  akhirnya kembali, dan leg walk berikutnya tidak boleh
+ *  mensertifikasinya sebagai perjalanan WASD. */
+function counterFailure(counterBaseline, sample) {
+  const snap = motionSnapshot(sample);
+  if (!snap) return 'quest-motion-unavailable';
+  return snap.motion.teleports !== counterBaseline.teleports
+    || snap.motion.respawns !== counterBaseline.respawns
+    ? 'quest-counter-changed' : null;
+}
+
+/** Kontinuitas tanpa perintah WASD dari anchor fase sebelumnya:
+ *  counter baseline quest + displacement/manual-steps nol.
+ *  Dipakai menyeberangi prompt->carry dan reached->feed, di
+ *  mana tidak ada tombol gerak yang sah. */
+function continuityFailure(counterBaseline, anchor, sample) {
+  const counter = counterFailure(counterBaseline, sample);
+  if (counter) return counter;
+  return movementEvidence(anchor, motionSnapshot(sample), null);
+}
+
 async function dispatchWalkPulse({ key, keys, sleep, now, deadline, dwellMs }) {
   const startedAt = now();
   const send = (type) => Promise.allSettled(keys.map(async (code) => {
@@ -541,9 +572,13 @@ async function walkStep({
   let lastMoveAt = null;
   let invisibleSince = null;
   let strafeFlip = 1;
+  // Anchor kontinuitas fase berikutnya (quest): snapshot motion
+  // poll terakhir, bukan baseline baru yang menelan teleport
+  // di antara leg walk dan fase sesudahnya.
+  let finalSample = null;
   const result = (reached, reason) => ({ reached, reason, targetId,
     startDistance, endDistance, minDistance, polls, stuckJumps,
-    movementPolls, movementSteps, pathXZ, maxDeltaXZ });
+    movementPolls, movementSteps, pathXZ, maxDeltaXZ, finalSample });
   while (now() < deadline) {
     const s = tracker.note(polls === 0 && initialState !== undefined ? initialState
       : pendingPulse && requireWalkEvidence ? await settledWalkSample({ state, sleep, now, deadline })
@@ -551,6 +586,7 @@ async function walkStep({
     const observedAt = now();
     if (observedAt >= deadline) break;
     polls++;
+    finalSample = motionSnapshot(s);
     if (!finitePosition(s?.position)) {
       if (requireWalkEvidence) return result(false, 'walk-position-unavailable');
       previous = null;
@@ -833,7 +869,10 @@ function desaScriptEvidence(s, isPinnedDesa) {
  *  CarryDot terlihat (carrying) -> jalan WASD ke NPC
  *  kelinci -> FeedHitbox Touched mengonsumsi berry ->
  *  CarryDot tersembunyi dan counter 0/15 -> 1/15.
- *  Tanpa teleport; fail-closed tiap fase dengan alasan. */
+ *  Tanpa teleport: baseline counter teleport/respawn
+ *  quest-wide dari spawn plus kontinuitas posisi tanpa
+ *  WASD menyeberangi prompt/carry/feed; motion tak
+ *  tersedia gagal. Fail-closed tiap fase dengan alasan. */
 export async function runDesaQuestStep({
   state, key, sleep, tracker, now = Date.now,
   rabbitPosition, rabbitRadius = 2.5, isPinnedDesa = false,
@@ -845,12 +884,13 @@ export async function runDesaQuestStep({
   const spawn = tracker.note(await state());
   const baseline = spawn?.questProgress;
   const scriptEvidence = desaScriptEvidence(spawn, isPinnedDesa);
+  const spawnMotion = motionSnapshot(spawn);
   phases.spawn = { position: spawn?.position ?? null,
     carryDot: spawn?.carryDot ?? null,
     questProgress: baseline ?? null,
     scriptErrors: spawn?.scriptErrors ?? null,
     scriptErrorDetails: scriptEvidence.details, knownScriptError: scriptEvidence.knownError,
-    dispatches: spawn?.prompts?.dispatches ?? null };
+    dispatches: spawn?.prompts?.dispatches ?? null, motion: spawnMotion };
   if (spawn?.spawn?.fallback !== false
     || !scriptEvidence.ok
     || spawn?.carryDot?.present !== true
@@ -859,6 +899,26 @@ export async function runDesaQuestStep({
   }
   if (!validQuestProgress(baseline)) return fail('quest-progress-unavailable');
   if (baseline.fed !== 0) return fail('quest-progress-baseline');
+  // Baseline counter quest-wide dari spawn: teleport/respawn
+  // sebelum quest bukan kegagalan, perubahan sesudahnya iya.
+  // Motion tak tersedia = kontinuitas tak bisa dibuktikan.
+  if (!spawnMotion) return fail('quest-motion-unavailable');
+  const counterBaseline = { teleports: spawnMotion.motion.teleports,
+    respawns: spawnMotion.motion.respawns };
+  phases.continuity = { counterBaseline };
+  // anchor null = akhir leg WASD (displacement sah sudah
+  // dibuktikan walkStep; yang dicek counter + motion ada).
+  // anchor terisi = transisi tanpa WASD: displacement dan
+  // manual-steps wajib nol dari anchor fase sebelumnya.
+  const checkContinuity = (phase, anchor, sample) => {
+    const detail = anchor
+      ? continuityFailure(counterBaseline, anchor, sample)
+      : counterFailure(counterBaseline, sample);
+    if (!detail) return null;
+    phases.discontinuity = { phase, detail };
+    return fail(detail === 'quest-motion-unavailable'
+      ? detail : 'quest-discontinuity');
+  };
   const walkBerry = await walkToPromptStep({
     state, key, sleep, tracker, now,
     timeoutMs: walkTimeoutMs, pollMs,
@@ -868,6 +928,8 @@ export async function runDesaQuestStep({
   if (!String(walkBerry.targetId).includes('ambilberryprompt')) {
     return fail('berry-target');
   }
+  const berryContinuity = checkContinuity('berry-walk', null, walkBerry.finalSample);
+  if (berryContinuity) return berryContinuity;
   const prompt = await attemptPrompt({
     state, key, sleep, tracker, targetId: walkBerry.targetId });
   phases.prompt = prompt;
@@ -877,21 +939,39 @@ export async function runDesaQuestStep({
   phases.carrying = { carryDot: carrying?.carryDot ?? null,
     position: carrying?.position ?? null,
     questProgress: carrying?.questProgress ?? null,
-    scriptErrorDetails: carryScripts.details };
+    scriptErrorDetails: carryScripts.details,
+    motion: motionSnapshot(carrying) };
+  // E->carry tanpa WASD: teleport handler prompt (counter
+  // naik dan/atau posisi melompat dari anchor berry) gugur
+  // di sini, bukan tertelan baseline leg kelinci.
+  const carryContinuity = checkContinuity(
+    'prompt-carry', walkBerry.finalSample, carrying);
+  if (carryContinuity) return carryContinuity;
   if (!carryScripts.ok) return fail('script-errors');
   if (carrying?.carryDot?.present !== true || carrying.carryDot.visible !== true) {
     return fail('carry-not-visible');
   }
   if (!validQuestProgress(carrying.questProgress)) return fail('quest-progress-unavailable');
   if (carrying.questProgress.fed !== baseline.fed) return fail('quest-progress-baseline');
+  // Sample segar tepat sebelum leg kelinci: initialState basi
+  // dari carrying akan menelan teleport tertunda handler
+  // prompt ke dalam pulsa WASD pertama leg berikutnya.
+  const preRabbit = tracker.note(await state());
+  phases.preRabbit = { position: preRabbit?.position ?? null,
+    motion: motionSnapshot(preRabbit) };
+  const preRabbitContinuity = checkContinuity(
+    'carry-rabbit', motionSnapshot(carrying), preRabbit);
+  if (preRabbitContinuity) return preRabbitContinuity;
   const walkRabbit = await walkToTargetStep({
     state, key, sleep, tracker, now,
     timeoutMs: walkTimeoutMs, pollMs,
     targetPosition: rabbitPosition, radius: rabbitRadius,
-    targetId: 'kelinciberry', initialState: carrying, requireWalkEvidence: true });
+    targetId: 'kelinciberry', initialState: preRabbit, requireWalkEvidence: true });
   phases.walkToRabbit = walkRabbit;
   if (!walkRabbit.reached) return fail('rabbit-unreached');
   if (walkRabbit.startDistance <= rabbitRadius) return fail('rabbit-already-in-radius');
+  const rabbitContinuity = checkContinuity('rabbit-walk', null, walkRabbit.finalSample);
+  if (rabbitContinuity) return rabbitContinuity;
   // CarryDot bisa memudar sendiri. Hanya counter dari Progress
   // event yang membuktikan feed; kedua tanda HUD tetap wajib.
   const deadline = now() + feedTimeoutMs;
@@ -903,6 +983,16 @@ export async function runDesaQuestStep({
     const remaining = deadline - now();
     if (remaining <= 0) break;
     const s = tracker.note(sample);
+    // Reached->fed tanpa WASD: tiap sample feed dibandingkan
+    // ke anchor reached yang tetap (drift kumulatif pun
+    // tertangkap), bukan baseline baru per poll. Sample null
+    // (evaluate transient) dilewati; sample valid berikutnya
+    // tetap dibandingkan ke anchor yang sama.
+    if (s) {
+      const feedContinuity = checkContinuity(
+        'feed', walkRabbit.finalSample, s);
+      if (feedContinuity) return feedContinuity;
+    }
     if (finitePosition(s?.position)
       && Math.hypot(s.position.x - rabbitPosition[0],
         s.position.z - rabbitPosition[2]) <= rabbitRadius
@@ -916,7 +1006,8 @@ export async function runDesaQuestStep({
           phases.fed = { position: s.position, carryDot: s.carryDot,
             progressBar: s.progressBar, questProgress: s.questProgress,
             scriptErrors: s.scriptErrors, scriptErrorDetails: feedScripts.details,
-            knownScriptError: feedScripts.knownError, dispatches: s.prompts?.dispatches ?? null };
+            knownScriptError: feedScripts.knownError, dispatches: s.prompts?.dispatches ?? null,
+            motion: motionSnapshot(s) };
           if (!feedScripts.ok) return fail('script-errors');
           return { pass: true, reason: 'quest-complete', phases };
         }
