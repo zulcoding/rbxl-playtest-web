@@ -7,6 +7,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice122: orchestration CLI checkpoint diekstrak ke
+  `runCheckpointOrchestration` + tes injeksi permanen (P3),
+  `walkToTargetStep` reuse steering walk-to-prompt, dan
+  checkpoint `--desa-quest`: verifikasi MAIN hilang setelah
+  klik, pulsa WASD dengan bukti gerak bertahap ke prompt berry
+  -> E (CarryDot terlihat) -> jalan ke NPC kelinci -> feed
+  (CarryDot mati, ProgressBar terlihat, counter 0/15 -> 1/15).
+  Pulsa diperpendek dekat target agar tidak overshoot. Polling
+  readiness gagal cepat jika socket CDP mati atau evaluate
+  gagal berulang. Bukti jalan quest kini dari langkah manual
+  controller (`checkpointState` WorldBridge), bukan delta posisi
+  saja; pulsa sadar latensi release, klik MAIN press+release
+  tanpa menunggu ACK di tengah dan menunggu animasi sim, dan
+  satu error compile `dh-awanserver` pada bundle Desa ter-pin
+  persis (ADR-0012) dilaporkan eksplisit, error lain tetap
+  gagal. Kontinuitas quest kini quest-wide: baseline counter
+  teleport/respawn dari spawn (tidak di-reseed tiap leg) plus
+  kontinuitas posisi tanpa WASD menyeberangi prompt/carry/feed,
+  motion tak tersedia gagal tertutup. Belum diverifikasi pada
+  Desa asli; bukan bukti befriend 15x atau paritas Studio/GPU/sentuh.
+
 - Slice121: checkpoint `--walk-to-prompt` — jalan WASD asli
   (steering relatif yaw kamera, lompat saat macet, strafe cari
   LOS) menuju prompt Enabled terdekat dari census (kini membawa
