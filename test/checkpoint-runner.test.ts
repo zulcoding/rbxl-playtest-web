@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error runner .mjs tanpa deklarasi tipe
-import { attemptPrompt, checkpointPass, createPromptTracker, dismissStartMenuStep, readDesaQuestProgress, runCheckpointOrchestration, runDesaQuestStep, runWalkJumpStep, runWalkStep, steerKeys, waitForState, walkToPromptStep, walkToTargetStep } from '../tools/checkpoint-runner.mjs';
+import { attemptPrompt, checkpointPass, clickMain, createPromptTracker, dismissStartMenuStep, evaluateCheckpoint, readDesaQuestProgress, runCheckpointOrchestration, runDesaQuestStep, runWalkJumpStep, runWalkStep, steerKeys, waitForState, walkToPromptStep, walkToTargetStep } from '../tools/checkpoint-runner.mjs';
 // @ts-expect-error judge .mjs tanpa deklarasi tipe
 import { promptVerdict } from '../tools/checkpoint-judge.mjs';
 
@@ -15,7 +15,7 @@ import { promptVerdict } from '../tools/checkpoint-judge.mjs';
 type Snap = Record<string, unknown>;
 const census = { total: 1, enabled: 1, overlayEnabled: true, nearest: null };
 const snap = (over: Snap = {}): Snap => ({
-  playableReady: true, grounded: true, scriptErrors: 0,
+  playableReady: true, grounded: true, scriptErrors: 0, scriptErrorDetails: [],
   position: { x: 0, y: 5, z: 0 }, stepCount: 10,
   prompts: {
     visibleIds: [], visibleDetails: [], dispatches: 0,
@@ -1046,6 +1046,34 @@ describe('readiness CDP (slice122)', () => {
     expect(t).toBe(fatal ? 0 : 1_000);
   });
 
+  it.each([false, true])('timeout evaluate tidak menutup socket sehat: closed=%s', async (closed) => {
+    let polls = 0;
+    let t = 0;
+    const ready = snap();
+    const socket = {
+      closed: false,
+      evaluate: async (_expression: string, ms: number, opts: { fatalTimeout: boolean }) => {
+        expect(opts.fatalTimeout).toBe(false);
+        expect(ms).toBe(polls === 0 ? 30_000 : 9_500);
+        if (++polls === 1) {
+          if (closed) { socket.closed = true; throw new Error('socket lost'); }
+          t += ms;
+          throw Object.assign(new Error('slow evaluate'), { cdpTimeout: true });
+        }
+        return ready;
+      },
+    };
+    const out = waitForState({
+      state: (remaining: number) => evaluateCheckpoint(socket, 'ready', remaining),
+      tracker: createPromptTracker(), now: () => t,
+      sleep: async (ms: number) => { t += ms; },
+      label: 'playableReady', predicate: () => true, timeoutMs: 40_000,
+    });
+    if (closed) await expect(out).rejects.toMatchObject({ cdpClosed: true });
+    else await expect(out).resolves.toBe(ready);
+    expect(polls).toBe(closed ? 1 : 2);
+  });
+
   it('null saat boot memutus rangkaian error; pulih ke ready', async () => {
     let polls = 0;
     let t = 0;
@@ -1074,27 +1102,67 @@ describe('readiness CDP (slice122)', () => {
 });
 
 describe('dismissStartMenuStep (slice122)', () => {
+  it('release dikirim sebelum ACK press; kedua ACK tetap ditunggu', async () => {
+    const events: string[] = [];
+    let ackPress!: () => void;
+    let ackRelease!: () => void;
+    const press = new Promise<void>((resolve) => { ackPress = resolve; });
+    const release = new Promise<void>((resolve) => { ackRelease = resolve; });
+    let done = false;
+    const click = clickMain(async (method: string, event: { type: string }) => {
+      expect(method).toBe('Input.dispatchMouseEvent');
+      events.push(event.type);
+      await (event.type === 'mousePressed' ? press : release);
+    }, { x: 12, y: 15 }, 5_000).then(() => { done = true; });
+    expect(events).toEqual(['mousePressed', 'mouseReleased']);
+    ackPress();
+    await press;
+    expect(done).toBe(false);
+    ackRelease();
+    await click;
+    expect(done).toBe(true);
+  });
+
+  it('release tetap dikirim saat press gagal; error tidak disembunyikan', async () => {
+    const events: string[] = [];
+    const error = new Error('press ACK failed');
+    await expect(clickMain(async (_method: string, { type }: { type: string }) => {
+      events.push(type);
+      if (type === 'mousePressed') throw error;
+    }, { x: 12, y: 15 }, 1_000)).rejects.toMatchObject({ errors: [error] });
+    expect(events).toEqual(['mousePressed', 'mouseReleased']);
+  });
+
   it.each([
-    ['missing', false, 'main-missing', 0],
-    ['retry', true, 'main-dismissed', 2],
-    ['visible', false, 'main-not-dismissed', 3],
-    ['late', false, 'main-not-dismissed', 1],
-  ] as const)('MAIN %s', async (mode, dismissed, reason, attempts) => {
+    ['missing', false, 'main-missing', 0, 0],
+    ['retry', true, 'main-dismissed', 2, 25_000],
+    ['slow', true, 'main-dismissed', 1, 25_000],
+    ['visible', false, 'main-not-dismissed', 1, 30_000],
+    ['stall', false, 'main-frames-stalled', 1, 16_000],
+    ['late', false, 'main-not-dismissed', 1, 31_000],
+  ] as const)('MAIN %s', async (mode, dismissed, reason, attempts, elapsed) => {
     let t = 0;
-    const clicks: unknown[] = [];
+    let clicks = 0;
+    const points: unknown[] = [];
     const rect = { x: 485, y: 320 };
     const out = await dismissStartMenuStep({
       evaluate: async () => {
-        if (mode === 'missing' || (mode === 'retry' && clicks.length === 2)) return null;
-        if (mode === 'late' && clicks.length) { t += 3_000; return null; }
-        return rect;
+        let visible = mode !== 'missing';
+        if ((mode === 'retry' || mode === 'slow') && t >= 25_000) visible = false;
+        if (mode === 'late' && t === 29_000) { t += 2_000; visible = false; }
+        const completedFrame = mode === 'stall' ? 0 : Math.floor(t / 4_000);
+        return { rect: visible ? rect : null, clicks, completedFrame, simSeconds: completedFrame / 10 };
       },
-      click: async (point: unknown) => { clicks.push(point); },
+      click: async (point: unknown) => {
+        points.push(point);
+        if (mode !== 'retry' || points.length > 1) clicks++;
+      },
       now: () => t, sleep: async (ms: number) => { t += ms; },
-      timeoutMs: 2_500,
+      timeoutMs: 30_000,
     });
     expect(out).toEqual({ dismissed, reason, attempts });
-    expect(clicks).toEqual(Array.from({ length: attempts }, () => rect));
+    expect(points).toEqual(Array.from({ length: attempts }, () => rect));
+    expect(t).toBe(elapsed);
   });
 
   it('MAIN dengan rect positif tetap dianggap tersembunyi jika ancestor transparan', async () => {
@@ -1103,14 +1171,16 @@ describe('dismissStartMenuStep (slice122)', () => {
     const button = { parentElement: menu, textContent: 'MAIN',
       getBoundingClientRect: () => ({ x: 15, y: 20, width: 10, height: 20 }) };
     let opacity = '1';
+    const hud = { stats: { clicks: 0 } };
     const out = await dismissStartMenuStep({
       evaluate: async (expression: string) => new Function(
-        'document', 'getComputedStyle', `return ${expression}`,
+        'document', 'getComputedStyle', 'window', `return ${expression}`,
       )({ querySelectorAll: () => [button] }, (el: unknown) => ({
         display: 'block', visibility: 'visible', opacity: el === menu ? opacity : '1',
-      })),
+      }), { __playtest: { hud, bridge: { checkpointState: () => ({ completedFrame: 3, simSeconds: 0.3 }) } } }),
       click: async (point: unknown) => {
         expect(point).toEqual({ x: 20, y: 30 });
+        hud.stats.clicks++;
         opacity = '0';
       },
       now: () => t, sleep: async (ms: number) => { t += ms; },
@@ -1121,12 +1191,15 @@ describe('dismissStartMenuStep (slice122)', () => {
 });
 
 // Controller 16 stud/dtk; state hanya membaca posisi, bukan menggesernya.
-function motion(x = 0, z = 0) {
+function motion(x = 0, z = 0, ignoreWasd = false) {
   const held = new Set<string>();
   const events: string[] = [];
   let t = 0;
+  let steps = 10, walkSteps = 0, walkX = 0, walkZ = 0, fraction = 0;
   return {
     held, events, now: () => t, position: () => ({ x, y: 5, z }),
+    telemetry: () => ({ stepCount: steps, motion: { steps: walkSteps, x: walkX, z: walkZ,
+      teleports: 0, respawns: 0, startedFrame: steps, completedFrame: steps } }),
     moveTo: (nextZ: number) => { z = nextZ; },
     key: async (type: string, code: string) => {
       events.push(`${type}:${code}`);
@@ -1135,9 +1208,17 @@ function motion(x = 0, z = 0) {
     },
     sleep: async (ms: number) => {
       t += ms;
+      if (ignoreWasd) return;
+      fraction += ms * 60 / 1_000;
+      const ticks = Math.floor(fraction);
+      fraction -= ticks;
+      steps += ticks;
       const dx = Number(held.has('KeyD')) - Number(held.has('KeyA'));
       const dz = Number(held.has('KeyS')) - Number(held.has('KeyW'));
-      const scale = 16 * ms / 1_000 / (Math.hypot(dx, dz) || 1);
+      const scale = 16 * ticks / 60 / (Math.hypot(dx, dz) || 1);
+      if (dx || dz) walkSteps += ticks;
+      walkX += dx * scale;
+      walkZ += dz * scale;
       x += dx * scale;
       z += dz * scale;
     },
@@ -1153,7 +1234,7 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
         ...sim,
         state: async () => {
           heldAtSample.push(sim.held.size);
-          return snap({ camera: { yaw: 0 }, position: sim.position() });
+          return snap({ camera: { yaw: 0 }, position: sim.position(), ...sim.telemetry() });
         },
         tracker: createPromptTracker(), timeoutMs: 2_000,
         targetPosition: [0, 5, 0], radius: 2.5,
@@ -1306,7 +1387,7 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
         const questProgress = mode === 'missing-baseline' || (feed && mode === 'missing')
           ? null : { fed, total: 15 };
         return snap({
-          camera: { yaw: 0 }, position, questProgress,
+          camera: { yaw: 0 }, position, questProgress, ...sim.telemetry(),
           spawn: { fallback: false, position: { x: 0, y: 5, z: 0 } },
           carryDot: { present: true, visible: dispatches > 0 && !feed },
           progressBar: { present: true, visible: dispatches > 0 && !(feed && mode === 'fade') },
@@ -1369,6 +1450,99 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
     await expect(result).resolves.toMatchObject({ pass: false, reason,
       phases: { [phase]: { reached: false, reason: walkReason } } });
     expect(sim.held.size).toBe(0);
+  });
+
+
+  it('release WASD terlambat 270ms: jalan asli tetap dikreditkan, konvergen', async () => {
+    const sim = motion(0, 3.2);
+    const out = await walkToTargetStep({
+      ...sim, tracker: createPromptTracker(), requireWalkEvidence: true,
+      timeoutMs: 10_000, targetPosition: [0, 5, 0], radius: 2.5,
+      state: async () => snap({ camera: { yaw: 0 }, position: sim.position(),
+        ...sim.telemetry() }),
+      key: async (type: string, code: string) => {
+        if (type === 'keyUp') await sim.sleep(270);
+        await sim.key(type, code);
+      },
+    });
+    expect(out).toMatchObject({ reached: true, reason: 'in-radius' });
+    expect(out.endDistance).toBeLessThanOrEqual(2.5);
+    expect(sim.held.size).toBe(0);
+  });
+
+  it('gerakan scripted tanpa langkah controller ditolak meski posisi maju', async () => {
+    const sim = motion(0, 0, true);
+    let z = 0;
+    const out = await walkToPromptStep({
+      ...sim, tracker: createPromptTracker(), requireWalkEvidence: true,
+      timeoutMs: 10_000,
+      state: async () => snap({ camera: { yaw: 0 }, position: sim.position(),
+        ...sim.telemetry(), prompts: {
+          visibleIds: Math.abs(sim.position().z + 26) <= 10 ? ['p1'] : [],
+          visibleDetails: [], dispatches: 0, triggers: 0,
+          lastDispatchedPromptId: null,
+          census: { total: 1, enabled: 1, overlayEnabled: true,
+            nearest: { id: 'p1', position: [0, 5, -26],
+              distance: Math.abs(sim.position().z + 26),
+              maxActivationDistance: 10 } },
+        } }),
+      sleep: async (ms: number) => {
+        await sim.sleep(ms);
+        if (sim.held.has('KeyW')) { z -= 3.2; sim.moveTo(z); }
+      },
+    });
+    expect(out).toMatchObject({ reached: false, reason: 'walk-controller-steps' });
+  });
+
+  it('prompt dalam jangkauan tapi tak terlihat: lompatan ke terlihat ditolak', async () => {
+    const sim = motion(0, 0, true);
+    let jumped = false;
+    const out = await walkToPromptStep({
+      ...sim, tracker: createPromptTracker(), requireWalkEvidence: true,
+      timeoutMs: 10_000,
+      state: async () => snap({ camera: { yaw: 0 }, position: sim.position(),
+        ...sim.telemetry(), prompts: {
+          visibleIds: jumped ? ['p1'] : [],
+          visibleDetails: [], dispatches: 0, triggers: 0,
+          lastDispatchedPromptId: null,
+          census: { total: 1, enabled: 1, overlayEnabled: true,
+            nearest: { id: 'p1', position: [0, 5, -9],
+              distance: Math.abs(sim.position().z + 9),
+              maxActivationDistance: 10 } },
+        } }),
+      sleep: async (ms: number) => {
+        await sim.sleep(ms);
+        if (sim.held.has('KeyW') && !jumped) { jumped = true; sim.moveTo(-9); }
+      },
+    });
+    expect(out.reached).toBe(false);
+  });
+
+  it('error compile Desa ter-pin persis dikenal; varian lain gagal spawn-state', async () => {
+    const id = 'game/serverscriptservice/dh-awanserver';
+    const known = { instanceId: id, phase: 'compile', context: 'server',
+      runContext: 'server',
+      message: `chunk "${id}" failed: [string "${id}"]:8: Malformed number` };
+    const run = (details: unknown[], pinned: boolean) => runDesaQuestStep({
+      state: async () => snap({
+        spawn: { fallback: false, position: { x: 0, y: 5, z: 0 } },
+        carryDot: { present: true, visible: false },
+        questProgress: { fed: 0, total: 15 },
+        scriptErrors: details.length, scriptErrorDetails: details,
+      }),
+      key: recordKey, sleep: noSleep, tracker: createPromptTracker(),
+      rabbitPosition: [0, 5, -60], walkTimeoutMs: 1, isPinnedDesa: pinned,
+    });
+    // Lolos spawn-state (gagal di leg berry karena timeout 1ms).
+    await expect(run([known], true)).resolves.toMatchObject(
+      { pass: false, reason: 'berry-unreached',
+        phases: { spawn: { knownScriptError: known } } });
+    await expect(run([known], false)).resolves.toMatchObject(
+      { pass: false, reason: 'spawn-state' });
+    await expect(run([{ ...known, message: 'lain' }], true)).resolves.toMatchObject(
+      { pass: false, reason: 'spawn-state' });
+    await expect(run([known, known], true)).resolves.toMatchObject(
+      { pass: false, reason: 'spawn-state' });
   });
 
   it.each([

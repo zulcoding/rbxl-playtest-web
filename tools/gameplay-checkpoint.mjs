@@ -25,8 +25,8 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
 import {
-  createPromptTracker, dismissStartMenuStep, readDesaQuestProgress,
-  runCheckpointOrchestration, runDesaQuestStep, waitForState,
+  clickMain, createPromptTracker, dismissStartMenuStep, evaluateCheckpoint,
+  readDesaQuestProgress, runCheckpointOrchestration, runDesaQuestStep, waitForState,
 } from './checkpoint-runner.mjs';
 
 const walkToPrompt = process.argv.includes('--walk-to-prompt');
@@ -41,6 +41,9 @@ const dist = fileURLToPath(new URL('../dist/', import.meta.url));
 await readFile(join(dist, 'index.html'));
 const bundle = await readFile(resolve(bundlePath));
 const parsed = JSON.parse(bundle);
+const desaPin = desaQuest ? JSON.parse(await readFile(
+  new URL('./desa-proof/route.json', import.meta.url))).bundle : null;
+const now = () => performance.now();
 const executable = findChromium(process.env.ROPLAY_MCP_CHROMIUM);
 if (!executable) throw new Error('Chromium tidak ditemukan');
 const server = createServer(async (req, res) => {
@@ -103,19 +106,8 @@ try {
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: 960, height: 640, deviceScaleFactor: 0.25,
     mobile: false });
-  const evaluate = async (expression) => {
-    try {
-      return await cdp.evaluate(expression);
-    } catch (cause) {
-      // MCP bisa reconnect (retryableCdp) tetapi CLI memakai
-      // satu socket; evaluate timeout default menutupnya.
-      if (!cdp.closed) throw cause;
-      const error = new Error(`CDP checkpoint tertutup: ${cause.message}`, { cause });
-      error.cdpClosed = true;
-      throw error;
-    }
-  };
-  const state = async () => {
+  const evaluate = (expression, remainingMs) => evaluateCheckpoint(cdp, expression, remainingMs);
+  const state = async (remainingMs) => {
     const s = await evaluate(`(() => {
       const s = window.__ROPLAY_GAMEPLAY__?.getState() ?? null;
       if (!s || !${desaQuest}) return s;
@@ -132,8 +124,10 @@ try {
       };
       s.carryDot = readHud('CarryDot');
       s.progressBar = readHud('ProgressBar');
+      s.scriptErrorDetails = window.__playtest?.scriptErrors?.();
+      s.motion = window.__playtest?.bridge?.checkpointState();
       return s;
-    })()`);
+    })()`, remainingMs);
     if (s && desaQuest) {
       s.questProgress = readDesaQuestProgress(s.hud?.visibleTexts);
     }
@@ -141,12 +135,12 @@ try {
   };
   const tracker = createPromptTracker();
   const waitFor = (label, predicate, timeoutMs) => waitForState({
-    state, tracker, sleep, label, predicate, timeoutMs,
+    state, tracker, sleep, now, label, predicate, timeoutMs,
   });
   const key = (type, code, k, vk) => cdp.send('Input.dispatchKeyEvent', {
     type, code, key: k, windowsVirtualKeyCode: vk,
     nativeVirtualKeyCode: vk,
-  });
+  }, undefined, { fatalTimeout: !desaQuest });
   const t0 = Date.now();
   await cdp.send('Page.navigate', {
     url: `http://127.0.0.1:${server.address().port}/`
@@ -169,17 +163,13 @@ try {
   if (desaQuest) {
     // Menu awal MAIN: klik mouse CDP asli seperti pemain.
     result.startMenu = await dismissStartMenuStep({
-      evaluate, sleep,
-      click: async ({ x, y }) => {
-        for (const type of ['mousePressed', 'mouseReleased']) {
-          await cdp.send('Input.dispatchMouseEvent', {
-            type, x, y, button: 'left', clickCount: 1 });
-        }
-      },
+      evaluate, sleep, now,
+      click: (rect, budgetMs) => clickMain(cdp.send.bind(cdp), rect, budgetMs),
     });
     result.startMenuClicked = result.startMenu.dismissed;
     result.quest = result.startMenuClicked ? await runDesaQuestStep({
-      state, key, sleep, tracker,
+      state, key, sleep, tracker, now,
+      isPinnedDesa: result.sha256 === desaPin.sha256 && result.instances === desaPin.instances,
       rabbitPosition: [856.356, 14.991, -155.84],
       walkTimeoutMs: Number(process.env.ROPLAY_WALK_TO_MS
         ?? 240_000),

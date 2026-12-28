@@ -41,27 +41,31 @@ export async function waitForState({
   let errors = 0;
   let lastError = null;
   const maxErrors = 3;
+  let fresh = false;
   while (now() < deadline) {
     try {
-      last = await state();
+      last = await state(deadline - now());
       // Null saat boot bukan kegagalan evaluate.
+      fresh = true;
       errors = 0;
       lastError = null;
     } catch (error) {
       if (error?.cdpClosed) throw error;
+      fresh = false;
       lastError = error;
-      if (++errors >= maxErrors) {
+      if (error?.cdpTimeout) errors = 0; // renderer lambat, socket sehat
+      else if (++errors >= maxErrors) {
         throw new Error(`${label}: evaluate gagal ${errors} kali berturut-turut: `
           + `${error?.message ?? error}`, { cause: error });
       }
     }
     const remaining = deadline - now();
     if (remaining <= 0) break;
-    if (errors === 0 && last && predicate(tracker.note(last))) return last;
+    if (fresh && last && predicate(tracker.note(last))) return last;
     await sleep(Math.min(intervalMs, remaining));
   }
   throw new Error(`timeout ${label}: ${JSON.stringify(last)}`
-    + (errors ? `; evaluate terakhir: ${lastError?.message ?? lastError}` : ''),
+    + (lastError ? `; evaluate terakhir: ${lastError?.message ?? lastError}` : ''),
     { cause: lastError });
 }
 
@@ -88,35 +92,90 @@ function visibleMainRect() {
   return null;
 }
 
-/** MAIN wajib terlihat sebelum klik, hilang sesudah klik. */
+/** Polling CDP yang dibatasi deadline tanpa mematikan socket sehat. */
+export async function evaluateCheckpoint(cdp, expression, remainingMs) {
+  try {
+    return await cdp.evaluate(expression,
+      Math.min(30_000, remainingMs ?? 30_000), { fatalTimeout: false });
+  } catch (cause) {
+    if (!cdp.closed) throw cause;
+    const error = new Error(`CDP checkpoint tertutup: ${cause.message}`, { cause });
+    error.cdpClosed = true;
+    throw error;
+  }
+}
+
+/** Kirim kedua event sebelum menunggu ACK pertama: elemen HUD bisa
+ *  diganti renderer di antara ACK press dan dispatch release. */
+export async function clickMain(send, { x, y }, budgetMs) {
+  const results = await Promise.allSettled(['mousePressed', 'mouseReleased'].map(
+    async (type) => send('Input.dispatchMouseEvent', {
+      type, x, y, button: 'left', clickCount: 1,
+    }, budgetMs, { fatalTimeout: false })));
+  const errors = results.filter((r) => r.status === 'rejected').map((r) => r.reason);
+  if (errors.length) throw new AggregateError(errors, 'klik MAIN gagal');
+}
+
+/** MAIN visible -> CDP click -> hidden. Animasi Desa 0,5 detik sim
+ *  mengambil >=20 detik wall pada frame 4 detik (cap sim 0,1/frame).
+ *  Beri ruang untuk HUD flush, tetapi jangan tunggu renderer macet. */
 export async function dismissStartMenuStep({ evaluate, click, sleep,
-  now = Date.now, timeoutMs = 15_000, pollMs = 250, retryMs = 1_000 }) {
+  now = Date.now, timeoutMs = 75_000, stallMs = 16_000, pollMs = 250 }) {
   const deadline = now() + timeoutMs;
   let attempts = 0;
-  let retryAt = -Infinity;
-  while (now() < deadline) {
-    const rect = await evaluate(`(${visibleMainRect.toString()})()`);
+  let lastSim = -1;
+  let lastProgressAt = now();
+  let clickedAtFrame = null;
+  let clicksBefore = null;
+  let activatedAtSim = null;
+  const result = (dismissed, reason) => ({ dismissed, reason, attempts });
+  while (now() < deadline && now() < lastProgressAt + stallMs) {
+    let sample;
+    try {
+      sample = await evaluate(`({ rect: (${visibleMainRect.toString()})(),
+        clicks: window.__playtest?.hud?.stats?.clicks,
+        ...window.__playtest?.bridge?.checkpointState() })`,
+      Math.min(deadline, lastProgressAt + stallMs) - now());
+    } catch (error) {
+      if (error?.cdpClosed || !error?.cdpTimeout) throw error;
+    }
     const observedAt = now();
     if (observedAt >= deadline) break;
-    if (rect === null) {
-      return attempts > 0
-        ? { dismissed: true, reason: 'main-dismissed', attempts }
-        : { dismissed: false, reason: 'main-missing', attempts };
+    if (observedAt >= lastProgressAt + stallMs) return result(false, 'main-frames-stalled');
+    if (sample) {
+      const { rect, clicks, completedFrame, simSeconds } = sample;
+      if (!Number.isSafeInteger(clicks) || !Number.isSafeInteger(completedFrame)
+        || !Number.isFinite(simSeconds) || simSeconds < lastSim) {
+        throw new Error('snapshot MAIN tidak valid');
+      }
+      if (simSeconds > lastSim) lastProgressAt = observedAt;
+      lastSim = simSeconds;
+      if (clicksBefore !== null && clicks > clicksBefore) activatedAtSim ??= simSeconds;
+      if (rect === null) {
+        if (!attempts) return result(false, 'main-missing');
+        return activatedAtSim !== null ? result(true, 'main-dismissed')
+          : result(false, 'main-not-activated');
+      }
+      if (!Number.isFinite(rect?.x) || !Number.isFinite(rect?.y)) {
+        throw new Error('snapshot posisi MAIN tidak valid');
+      }
+      if (activatedAtSim !== null && simSeconds - activatedAtSim >= 1.5) break;
+      // Satu retry hanya bila HUD belum menerima klik, setelah beberapa
+      // frame sempat memproses input. Klik yang diterima tidak diulang.
+      if (activatedAtSim === null && attempts < 2
+        && (clickedAtFrame === null || completedFrame - clickedAtFrame >= 3)) {
+        clicksBefore ??= clicks;
+        clickedAtFrame = completedFrame;
+        await click(rect, Math.min(deadline, lastProgressAt + stallMs) - now());
+        attempts++;
+      }
     }
-    if (!Number.isFinite(rect?.x) || !Number.isFinite(rect?.y)) {
-      throw new Error('snapshot posisi MAIN tidak valid');
-    }
-    if (observedAt >= retryAt) {
-      await click(rect);
-      attempts++;
-      // Tunggu animasi UI sebelum mengulang klik (~0,5 dtk di Desa).
-      retryAt = now() + retryMs;
-    }
-    const remaining = deadline - now();
+    const remaining = Math.min(deadline, lastProgressAt + stallMs) - now();
     if (remaining <= 0) break;
     await sleep(Math.min(pollMs, remaining));
   }
-  return { dismissed: false, reason: 'main-not-dismissed', attempts };
+  return result(false, now() < deadline && now() >= lastProgressAt + stallMs
+    ? 'main-frames-stalled' : 'main-not-dismissed');
 }
 
 /** getState().hud.visibleTexts memberi teks asli, bukan teks CSS
@@ -350,6 +409,96 @@ const KEY_EVENTS = {
   KeyW: ['w', 87], KeyA: ['a', 65], KeyS: ['s', 83],
   KeyD: ['d', 68], Space: [' ', 32],
 };
+const WALK_SPEED = 16;
+const STEP_HZ = 60;
+const POSITION_EPS = 0.05;
+const MIN_PULSE_MS = 20;
+
+function motionSample(s) {
+  const m = s?.motion;
+  return finitePosition(s?.position) && Number.isFinite(s.camera?.yaw)
+    && [s.stepCount, m?.steps, m?.teleports, m?.respawns, m?.startedFrame, m?.completedFrame]
+      .every((v) => Number.isSafeInteger(v) && v >= 0)
+    && m.steps <= s.stepCount && m.completedFrame <= m.startedFrame
+    && Number.isFinite(m.x) && Number.isFinite(m.z);
+}
+
+function movementEvidence(before, after, pulse) {
+  const a = before.motion, b = after.motion;
+  const steps = after.stepCount - before.stepCount;
+  const manualSteps = b.steps - a.steps;
+  const dx = after.position.x - before.position.x;
+  const dz = after.position.z - before.position.z;
+  const delta = Math.hypot(dx, dz);
+  if (steps < 0 || manualSteps < 0 || manualSteps > steps) return 'walk-controller-steps';
+  if (b.teleports !== a.teleports || b.respawns !== a.respawns) return 'walk-displacement';
+  if (!pulse) return delta > POSITION_EPS || manualSteps > 0 ? 'walk-uncommanded' : null;
+  if (delta > POSITION_EPS && manualSteps === 0) return 'walk-controller-steps';
+  if (Math.hypot(dx - (b.x - a.x), dz - (b.z - a.z)) > POSITION_EPS) {
+    return 'walk-displacement';
+  }
+  // ACK release bounds the wall-time the keys could actually have
+  // been held. One captured bridge frame (cap 0.1s) can drain after
+  // release. Neither slack nor ACK latency can grant manual steps.
+  const maxDelta = WALK_SPEED * Math.min(manualSteps / STEP_HZ, pulse.heldMs / 1_000 + 0.1);
+  if (delta > maxDelta + POSITION_EPS) return 'walk-displacement';
+  const sin = Math.sin(before.camera.yaw), cos = Math.cos(before.camera.yaw);
+  const forward = Number(pulse.keys.includes('KeyW')) - Number(pulse.keys.includes('KeyS'));
+  const right = Number(pulse.keys.includes('KeyD')) - Number(pulse.keys.includes('KeyA'));
+  const vectors = [[-sin * forward, -cos * forward], [cos * right, -sin * right]];
+  // A collision can block one world axis; an edge of a chord can
+  // be captured alone. Bound each axis by all those possibilities.
+  const seconds = maxDelta / WALK_SPEED;
+  const axisFits = (deltaAxis, axis) => {
+    const [a, b] = vectors.map((v) => v[axis]);
+    const chord = (a + b) / (forward && right ? Math.SQRT2 : 1);
+    return deltaAxis >= Math.min(a, b, chord, 0) * WALK_SPEED * seconds - POSITION_EPS
+      && deltaAxis <= Math.max(a, b, chord, 0) * WALK_SPEED * seconds + POSITION_EPS;
+  };
+  if (!axisFits(dx, 0) || !axisFits(dz, 1)) return 'walk-direction';
+  return null;
+}
+
+async function dispatchWalkPulse({ key, keys, sleep, now, deadline, dwellMs }) {
+  const startedAt = now();
+  const send = (type) => Promise.allSettled(keys.map(async (code) => {
+    const [k, vk] = KEY_EVENTS[code];
+    await key(type, code, k, vk);
+  }));
+  // Queue both chord edges without waiting on individual ACKs. The
+  // planned dwell starts at dispatch, not at the last keyDown ACK.
+  const down = send('keyDown');
+  const errors = [];
+  try {
+    const hold = Math.min(startedAt + dwellMs, deadline) - now();
+    if (hold > 0) await sleep(hold);
+  } catch (error) {
+    errors.push(error);
+  }
+  const releaseAt = now();
+  const [downs, ups] = await Promise.all([down, send('keyUp').then((out) => ({ out, at: now() }))]);
+  for (const ack of [...downs, ...ups.out]) {
+    if (ack.status === 'rejected') errors.push(ack.reason);
+  }
+  if (errors.length) throw new AggregateError(errors, 'pulsa WASD walk-to-prompt gagal');
+  return { keys, heldMs: ups.at - startedAt, releaseLagMs: ups.at - releaseAt };
+}
+
+async function settledWalkSample({ state, sleep, now, deadline }) {
+  let drainFrame = null;
+  while (now() < deadline) {
+    const s = await sampleState(() => state(deadline - now()));
+    if (now() >= deadline) break;
+    if (!motionSample(s)) return s;
+    // The first read after release can see a frame whose inputs were
+    // captured before release but whose controller hasn't run yet.
+    drainFrame ??= s.motion.startedFrame;
+    if (s.motion.completedFrame >= drainFrame) return s;
+    const remaining = deadline - now();
+    if (remaining > 0) await sleep(Math.min(100, remaining));
+  }
+  return null;
+}
 
 /** Jalan WASD asli menuju prompt Enabled terdekat
  *  (slice121) sampai prompt terlihat — tanpa teleport.
@@ -370,8 +519,6 @@ async function walkStep({
     || !Number.isFinite(pollMs) || pollMs <= 0) {
     throw new Error(`timeoutMs/pollMs walk-to-prompt tidak valid: ${timeoutMs}/${pollMs}`);
   }
-  // WalkSpeed Desa/default controller: 16 stud/dtk.
-  const speed = 16;
   const deadline = now() + timeoutMs;
   let startDistance = null;
   let minDistance = null;
@@ -379,28 +526,34 @@ async function walkStep({
   let targetId = null;
   let polls = 0;
   let stuckJumps = 0;
-  let previousPosition = null;
-  let pulseMs = 0;
+  let previous = null;
+  let pendingPulse = null;
   let movementPolls = 0;
+  let movementSteps = 0;
   let pathXZ = 0;
   let maxDeltaXZ = 0;
   let travelRequired = false;
+  let releaseLagMs = 0;
+  let captureDwellMs = 0;
+  let correctionLimit = Infinity;
+  let reversals = 0;
   let lastMovePos = null;
   let lastMoveAt = null;
   let invisibleSince = null;
   let strafeFlip = 1;
   const result = (reached, reason) => ({ reached, reason, targetId,
     startDistance, endDistance, minDistance, polls, stuckJumps,
-    movementPolls, pathXZ, maxDeltaXZ });
+    movementPolls, movementSteps, pathXZ, maxDeltaXZ });
   while (now() < deadline) {
-    const s = tracker.note(polls === 0 && initialState !== undefined
-      ? initialState : await sampleState(state));
+    const s = tracker.note(polls === 0 && initialState !== undefined ? initialState
+      : pendingPulse && requireWalkEvidence ? await settledWalkSample({ state, sleep, now, deadline })
+        : await sampleState(() => state(deadline - now())));
     const observedAt = now();
     if (observedAt >= deadline) break;
     polls++;
     if (!finitePosition(s?.position)) {
       if (requireWalkEvidence) return result(false, 'walk-position-unavailable');
-      previousPosition = null;
+      previous = null;
       await sleep(Math.min(pollMs, deadline - observedAt));
       continue;
     }
@@ -416,9 +569,14 @@ async function walkStep({
       return result(false, 'walk-distance-unavailable');
     }
     const activation = activationDistance || 10;
+    if (requireWalkEvidence && nearest.reason === 'visible') {
+      // The overlay census is cached; bind distance to this avatar sample.
+      nearest.distance = Math.hypot(s.position.x - nearest.position[0],
+        s.position.y - nearest.position[1], s.position.z - nearest.position[2]);
+    }
     if (startDistance === null) {
       startDistance = nearest.distance;
-      travelRequired = startDistance > activation;
+      travelRequired = !nearest.reached;
     }
     if (requireWalkEvidence && targetId !== null && nearest.id !== targetId) {
       return result(false, 'walk-target-changed');
@@ -426,33 +584,62 @@ async function walkStep({
     targetId = nearest.id;
     endDistance = nearest.distance;
     minDistance = Math.min(minDistance ?? endDistance, endDistance);
-    if (previousPosition) {
-      const delta = distanceXZ(s.position, previousPosition);
+    if (requireWalkEvidence && travelRequired && !motionSample(s)) {
+      return result(false, 'walk-evidence-unavailable');
+    }
+    if (previous) {
+      const delta = distanceXZ(s.position, previous.position);
       maxDeltaXZ = Math.max(maxDeltaXZ, delta);
-      if (pulseMs > 0 && delta >= 0.1) {
-        movementPolls++;
-        pathXZ += delta;
+      if (requireWalkEvidence) {
+        const failure = movementEvidence(previous, s, pendingPulse);
+        if (failure) return result(false, failure);
+        if (pendingPulse) {
+          const { dwellMs, heldMs } = pendingPulse;
+          const manualSteps = s.motion.steps - previous.motion.steps;
+          // Observe release tail, but don't mistake ACK transport time
+          // with no walking for motion. Grow dwell only when no bridge
+          // frame caught the chord (e.g. slow SwiftShader frames).
+          releaseLagMs = Math.min(pendingPulse.releaseLagMs,
+            Math.max(0, manualSteps * 1_000 / STEP_HZ - (heldMs - pendingPulse.releaseLagMs)));
+          captureDwellMs = manualSteps === 0
+            ? Math.min(12_000, Math.max(2 * dwellMs, 2 * captureDwellMs)) : 0;
+          const [x, , z] = nearest.position;
+          if (!nearest.reached && (x - previous.position.x) * (x - s.position.x)
+            + (z - previous.position.z) * (z - s.position.z) < 0) {
+            if (++reversals > 3) return result(false, 'walk-overshoot');
+            // A correction must not mirror the full overshooting pulse.
+            correctionLimit = Math.max(MIN_PULSE_MS, dwellMs / 2);
+          } else {
+            correctionLimit = Infinity;
+            if (nearest.distance < Math.max(activation, startDistance) && delta >= 0.1) {
+              reversals = 0;
+            }
+          }
+        }
       }
-      // Durasi pulsa WASD, bukan latensi polling CDP. Toleransi 2
-      // stud untuk batas frame controller (0,1 dtk = 1,6 stud)
-      // dan input ACK; menolak lompatan posisi seukuran satu leg.
-      const maxAllowed = pulseMs > 0 ? speed * pulseMs / 1_000 + 2 : 0.1;
-      if (requireWalkEvidence && travelRequired && delta > maxAllowed) {
-        return result(false, 'walk-displacement');
+      if (pendingPulse && delta >= 0.1) {
+        movementPolls++;
+        if (requireWalkEvidence) {
+          movementSteps += s.motion.steps - previous.motion.steps;
+        }
+        pathXZ += delta;
       }
     }
     if (nearest.reached) {
       if (requireWalkEvidence && endDistance > activation) {
         return result(false, 'walk-outside-activation');
       }
-      if (requireWalkEvidence && travelRequired && movementPolls < 3) {
+      // Delayed key release can cover a short leg in two genuine
+      // pulses; sustained manual steps are equivalent evidence.
+      if (requireWalkEvidence && travelRequired && movementPolls < 3
+        && movementSteps < 36) {
         return result(false, 'walk-insufficient-movement');
       }
       return result(true, nearest.reason ?? 'visible');
     }
-    previousPosition = { ...s.position };
+    previous = s;
     if (!lastMovePos || distanceXZ(s.position, lastMovePos) > 0.5) {
-      lastMovePos = previousPosition;
+      lastMovePos = s.position;
       lastMoveAt = observedAt;
     }
     const withinActivation = nearest.distance <= activation;
@@ -472,9 +659,9 @@ async function walkStep({
     // Dekat target, tempuh ~65% jarak (minimum 50ms), bukan
     // 6,4 stud penuh yang bisa bolak-balik melewati radius 2,5.
     const pulse = !strafe && nearest.distance <= Math.max(8, 2 * activation)
-      ? Math.min(pollMs, Math.max(50, 650 * nearest.distance / speed))
+      ? Math.min(pollMs, Math.max(50, 650 * nearest.distance / WALK_SPEED))
       : pollMs;
-    pulseMs = 0;
+    pendingPulse = null;
     if (wanted.length === 0) {
       await sleep(Math.min(pollMs, deadline - observedAt));
       continue;
@@ -483,6 +670,13 @@ async function walkStep({
       stuckJumps++;
       lastMoveAt = observedAt;
       wanted.push('Space');
+    }
+    if (requireWalkEvidence) {
+      const dwellMs = Math.min(correctionLimit, Math.max(MIN_PULSE_MS,
+        pulse - releaseLagMs, captureDwellMs));
+      pendingPulse = { ...await dispatchWalkPulse({ key, keys: wanted, sleep, now,
+        deadline, dwellMs }), dwellMs };
+      continue;
     }
     const held = [];
     const errors = [];
@@ -493,8 +687,11 @@ async function walkStep({
         held.push(code); // coba lepas meski ACK keyDown gagal
         await key('keyDown', code, k, vk);
       }
-      pulseMs = Math.max(0, Math.min(pulse, deadline - now()));
-      if (pulseMs > 0) await sleep(pulseMs);
+      const dwellMs = Math.max(0, Math.min(pulse, deadline - now()));
+      if (dwellMs > 0) {
+        pendingPulse = { dwellMs };
+        await sleep(dwellMs);
+      }
     } catch (error) {
       errors.push(error);
     } finally {
@@ -615,6 +812,22 @@ export async function runCheckpointOrchestration({
   return { prompt, walkToPrompt: walkTo, walk, jump, pass };
 }
 
+// ADR-0012: one isolated non-quest script in the byte-exact Desa export.
+const CLOUD_ID = 'game/serverscriptservice/dh-awanserver';
+const CLOUD_ERROR = `chunk "${CLOUD_ID}" failed: [string "${CLOUD_ID}"]:8: Malformed number`;
+function desaScriptEvidence(s, isPinnedDesa) {
+  const details = s?.scriptErrorDetails;
+  if (!Array.isArray(details) || s.scriptErrors !== details.length) {
+    return { ok: false, details: details ?? null, knownError: null };
+  }
+  const [error] = details;
+  const knownError = isPinnedDesa && details.length === 1
+    && error?.instanceId === CLOUD_ID && error.phase === 'compile'
+    && error.context === 'server' && error.runContext === 'server'
+    && error.message === CLOUD_ERROR ? error : null;
+  return { ok: details.length === 0 || knownError !== null, details, knownError };
+}
+
 /** Golden quest Desa penuh (slice122): spawn -> jalan
  *  WASD ke prompt berry terdekat (objective) -> E ->
  *  CarryDot terlihat (carrying) -> jalan WASD ke NPC
@@ -623,7 +836,7 @@ export async function runCheckpointOrchestration({
  *  Tanpa teleport; fail-closed tiap fase dengan alasan. */
 export async function runDesaQuestStep({
   state, key, sleep, tracker, now = Date.now,
-  rabbitPosition, rabbitRadius = 2.5,
+  rabbitPosition, rabbitRadius = 2.5, isPinnedDesa = false,
   walkTimeoutMs = 240_000, feedTimeoutMs = 15_000,
   pollMs = 400,
 }) {
@@ -631,13 +844,15 @@ export async function runDesaQuestStep({
   const fail = (reason) => ({ pass: false, reason, phases });
   const spawn = tracker.note(await state());
   const baseline = spawn?.questProgress;
+  const scriptEvidence = desaScriptEvidence(spawn, isPinnedDesa);
   phases.spawn = { position: spawn?.position ?? null,
     carryDot: spawn?.carryDot ?? null,
     questProgress: baseline ?? null,
     scriptErrors: spawn?.scriptErrors ?? null,
+    scriptErrorDetails: scriptEvidence.details, knownScriptError: scriptEvidence.knownError,
     dispatches: spawn?.prompts?.dispatches ?? null };
   if (spawn?.spawn?.fallback !== false
-    || spawn?.scriptErrors !== 0
+    || !scriptEvidence.ok
     || spawn?.carryDot?.present !== true
     || spawn?.carryDot?.visible !== false) {
     return fail('spawn-state');
@@ -658,9 +873,12 @@ export async function runDesaQuestStep({
   phases.prompt = prompt;
   if (prompt.verdict !== 'triggered') return fail('berry-prompt');
   const carrying = tracker.note(await state());
+  const carryScripts = desaScriptEvidence(carrying, isPinnedDesa);
   phases.carrying = { carryDot: carrying?.carryDot ?? null,
     position: carrying?.position ?? null,
-    questProgress: carrying?.questProgress ?? null };
+    questProgress: carrying?.questProgress ?? null,
+    scriptErrorDetails: carryScripts.details };
+  if (!carryScripts.ok) return fail('script-errors');
   if (carrying?.carryDot?.present !== true || carrying.carryDot.visible !== true) {
     return fail('carry-not-visible');
   }
@@ -681,7 +899,7 @@ export async function runDesaQuestStep({
   let lastFeedProgress = null;
   phases.fed = null;
   while (now() < deadline) {
-    const sample = await sampleState(state);
+    const sample = await sampleState(() => state(deadline - now()));
     const remaining = deadline - now();
     if (remaining <= 0) break;
     const s = tracker.note(sample);
@@ -694,10 +912,12 @@ export async function runDesaQuestStep({
       if (validQuestProgress(s.questProgress)) {
         lastFeedProgress = s.questProgress;
         if (s.questProgress.fed === baseline.fed + 1) {
+          const feedScripts = desaScriptEvidence(s, isPinnedDesa);
           phases.fed = { position: s.position, carryDot: s.carryDot,
             progressBar: s.progressBar, questProgress: s.questProgress,
-            scriptErrors: s.scriptErrors, dispatches: s.prompts?.dispatches ?? null };
-          if (s.scriptErrors !== 0) return fail('script-errors');
+            scriptErrors: s.scriptErrors, scriptErrorDetails: feedScripts.details,
+            knownScriptError: feedScripts.knownError, dispatches: s.prompts?.dispatches ?? null };
+          if (!feedScripts.ok) return fail('script-errors');
           return { pass: true, reason: 'quest-complete', phases };
         }
       }

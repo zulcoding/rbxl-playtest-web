@@ -16,7 +16,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (CarryDot mati, ProgressBar terlihat, counter 0/15 -> 1/15).
   Pulsa diperpendek dekat target agar tidak overshoot. Polling
   readiness gagal cepat jika socket CDP mati atau evaluate
-  gagal berulang. Belum diverifikasi pada Desa asli; bukan
+  gagal berulang. Bukti jalan quest kini dari langkah manual
+  controller (`checkpointState` WorldBridge), bukan delta posisi
+  saja; pulsa sadar latensi release, klik MAIN press+release
+  tanpa menunggu ACK di tengah dan menunggu animasi sim, dan
+  satu error compile `dh-awanserver` pada bundle Desa ter-pin
+  persis (ADR-0012) dilaporkan eksplisit, error lain tetap
+  gagal. Belum diverifikasi pada Desa asli; bukan
   bukti befriend 15x atau paritas Studio/GPU/sentuh.
 
 - Slice121: checkpoint `--walk-to-prompt` — jalan WASD asli

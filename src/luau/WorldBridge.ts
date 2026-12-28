@@ -703,6 +703,18 @@ export class WorldBridge {
     return move.target;
   }
 
+  private readonly manualWalk = { steps: 0, x: 0, z: 0 };
+  private completedFrame = 0;
+  private simSeconds = 0;
+
+  /** Read-only checkpoint evidence. Auto-MoveTo, HRP writes and
+   *  respawns don't count as manually driven controller displacement. */
+  checkpointState() {
+    return { ...this.manualWalk, teleports: this.stats.teleports,
+      respawns: this.controller.respawnCount, startedFrame: this.stats.frames,
+      completedFrame: this.completedFrame, simSeconds: this.simSeconds };
+  }
+
   /**
    * Majukan semua MoveTo aktif + avatar player satu frame (T10).
    * Player auto-move memakai controller utama dengan speed clamp
@@ -793,7 +805,15 @@ export class WorldBridge {
       if (!playerStepped) {
         // Player tidak auto-move step ini (manual/idle, atau
         // auto-move baru selesai): gerak biasa per fixed step.
+        const { x, z } = this.controller.position;
+        const respawns = this.controller.respawnCount;
         this.controller.step(input, FIXED_DT);
+        if ((input.forward !== 0 || input.right !== 0)
+          && this.controller.respawnCount === respawns) {
+          this.manualWalk.steps++;
+          this.manualWalk.x += this.controller.position.x - x;
+          this.manualWalk.z += this.controller.position.z - z;
+        }
       }
     }
     void steps;
@@ -845,7 +865,7 @@ export class WorldBridge {
 
   /** Satu frame penuh host (lihat urutan di header). */
   async frame(dt: number, input: CharacterInput): Promise<void> {
-    this.stats.frames++;
+    const frame = ++this.stats.frames;
     await this.contexts.step(dt);
     await this.flushDirty();
     // Constraint physics (ADR-0053): satu solver host sesudah
@@ -893,5 +913,7 @@ export class WorldBridge {
       await this.contexts.server.fireTouched(event.instanceId, event.phase);
       this.stats.touchForwarded++;
     }
+    this.completedFrame = frame;
+    this.simSeconds += dt;
   }
 }
