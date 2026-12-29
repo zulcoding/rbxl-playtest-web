@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Checkpoint gameplay bundle asli (slice90): muat bundle lokal
- * (tidak pernah di-commit) di Chromium headless SwiftShader,
+ * (tidak pernah di-commit) di Chromium headless SwiftShader
+ * atau GPU lokal (ROPLAY_PROOF_GPU=1),
  * tunggu playableReady+grounded, langkah prompt (slice92:
  * di spawn, diulang sesudah mendarat bila belum terlihat),
  * jalan WASD asli via CDP, lompat Space, mendarat. Bila
@@ -12,7 +13,7 @@
  * interaksi. Judge: spawn bukan fallback, scriptErrors 0,
  * displacement XZ > 2, airborne lalu grounded, verdict
  * prompt bukan 'failed'.
- * Bukan bukti paritas Studio/GPU/sentuh/publish.
+ * Bukan bukti paritas Studio/sentuh/publish.
  * Pakai: npm run build && node tools/gameplay-checkpoint.mjs <bundle.json>
  */
 import { spawn } from 'node:child_process';
@@ -24,9 +25,11 @@ import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
+import { checkpointGraphics, checkpointGraphicsFailure } from './chromium-args.mjs';
 import {
-  clickMain, createPromptTracker, dismissStartMenuStep, evaluateCheckpoint,
-  readDesaQuestProgress, runCheckpointOrchestration, runDesaQuestStep, waitForState,
+  clickDesaButton, createPromptTracker, dismissStartMenuStep, evaluateCheckpoint,
+  readDesaQuestProgress, runCheckpointOrchestration, runDesaQuestStep,
+  visibleDesaButtonRect, waitForState,
 } from './checkpoint-runner.mjs';
 
 const walkToPrompt = process.argv.includes('--walk-to-prompt');
@@ -65,9 +68,10 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const profile = await mkdtemp(join(tmpdir(), 'roplay-checkpoint-'));
+const graphics = checkpointGraphics();
 const child = spawn(executable, [
   '--headless=new', '--no-sandbox', '--disable-gpu-sandbox',
-  '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+  ...graphics.args,
   '--disable-dev-shm-usage', '--no-first-run',
   '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
   `--user-data-dir=${profile}`, '--window-size=960,640', 'about:blank',
@@ -100,12 +104,15 @@ try {
   cdp = new CdpClient(page.webSocketDebuggerUrl);
   await cdp.send('Page.enable');
   await cdp.send('Runtime.enable');
-  // Backing render kecil (dsf 0.25, pola desa-proof):
-  // bundle besar SwiftShader frame-nya ~10 dtk di 960x640
-  // penuh; layout HUD tetap 960x640 CSS.
-  await cdp.send('Emulation.setDeviceMetricsOverride', {
-    width: 960, height: 640, deviceScaleFactor: 0.25,
-    mobile: false });
+  await cdp.send('Emulation.setDeviceMetricsOverride', graphics.metrics);
+  if (graphics.gpu) {
+    // Sisakan 960x640 penuh untuk game tanpa mode capture (input dibekukan).
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `document.addEventListener('DOMContentLoaded', () => {
+        document.querySelector('#app > header')?.style.setProperty('display', 'none');
+      }, { once: true })`,
+    });
+  }
   const evaluate = (expression, remainingMs) => evaluateCheckpoint(cdp, expression, remainingMs);
   const state = async (remainingMs) => {
     const s = await evaluate(`(() => {
@@ -113,17 +120,20 @@ try {
       if (!s || !${desaQuest}) return s;
       const berryHud = document.querySelector(
         '[data-rbxl-hud] [data-class-name="ScreenGui"][data-name="BerryHUD"]');
+      const screenDisplay = berryHud ? getComputedStyle(berryHud).display : null;
       const readHud = (name) => {
         const el = berryHud?.querySelector('[data-name="' + name + '"]');
         const css = el ? getComputedStyle(el) : null;
         const rect = el?.getBoundingClientRect();
-        return { present: Boolean(el), visible: Boolean(el)
+        return { present: Boolean(el), screenDisplay, display: css?.display ?? null,
+          visible: Boolean(el)
           && rect.width > 0 && rect.height > 0
           && css.display !== 'none' && css.visibility === 'visible'
           && Number(css.opacity) > 0.05 };
       };
       s.carryDot = readHud('CarryDot');
       s.progressBar = readHud('ProgressBar');
+      s.questButton = (${visibleDesaButtonRect.toString()})('! Tugas');
       s.scriptErrorDetails = window.__playtest?.scriptErrors?.();
       s.motion = window.__playtest?.bridge?.checkpointState();
       return s;
@@ -158,17 +168,36 @@ try {
     visiblePrompts: ready.prompts?.visibleIds,
     promptCensus: ready.prompts?.census ?? null,
   };
+  if (graphics.gpu) {
+    // Baca konteks kanvas game, bukan konteks probe terpisah.
+    const evidence = await evaluate(`(() => {
+      const gl = document.querySelector('#view > canvas')?.getContext('webgl2');
+      const info = gl?.getExtension('WEBGL_debug_renderer_info');
+      return {
+        renderer: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : null,
+        drawingBuffer: gl ? { width: gl.drawingBufferWidth, height: gl.drawingBufferHeight } : null,
+      };
+    })()`);
+    result.renderer = evidence.renderer;
+    result.drawingBuffer = evidence.drawingBuffer;
+  }
+  const graphicsFailure = checkpointGraphicsFailure(graphics, result);
   // Orchestration terinjeksi + terkunci tes permanen
   // (slice122); CLI hanya wiring CDP/server/Chromium.
-  if (desaQuest) {
+  if (graphicsFailure) {
+    result.pass = false;
+    result.reason = graphicsFailure;
+  } else if (desaQuest) {
     // Menu awal MAIN: klik mouse CDP asli seperti pemain.
+    const click = (rect, budgetMs, label) =>
+      clickDesaButton(cdp.send.bind(cdp), rect, budgetMs, label);
     result.startMenu = await dismissStartMenuStep({
-      evaluate, sleep, now,
-      click: (rect, budgetMs) => clickMain(cdp.send.bind(cdp), rect, budgetMs),
+      evaluate, sleep, now, click,
     });
     result.startMenuClicked = result.startMenu.dismissed;
     result.quest = result.startMenuClicked ? await runDesaQuestStep({
       state, key, sleep, tracker, now,
+      clickQuest: (rect, budgetMs) => click(rect, budgetMs, '! Tugas'),
       isPinnedDesa: result.sha256 === desaPin.sha256 && result.instances === desaPin.instances,
       rabbitPosition: [856.356, 14.991, -155.84],
       walkTimeoutMs: Number(process.env.ROPLAY_WALK_TO_MS

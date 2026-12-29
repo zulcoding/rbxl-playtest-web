@@ -5,9 +5,15 @@
  * ikut antre CPU). Flag ini mematikan subsistem yang tidak
  * dipakai proof; CDP + klik asli tetap sama.
  */
-export function chromiumProofArgs(profileDir, pageUrl) {
+function gpuArgs(base) {
+  return base.ROPLAY_PROOF_GPU === '1'
+    ? ['--use-gl=angle', '--use-angle=gl-egl', '--enable-gpu-rasterization']
+    : null;
+}
+
+export function chromiumProofArgs(profileDir, pageUrl, base = process.env) {
   return [
-    '--headless=new', '--no-sandbox', '--disable-gpu',
+    '--headless=new', '--no-sandbox', ...(gpuArgs(base) ?? ['--disable-gpu']),
     '--remote-debugging-address=127.0.0.1',
     '--remote-debugging-port=0', '--no-first-run',
     '--no-default-browser-check', '--disable-dev-shm-usage',
@@ -19,6 +25,29 @@ export function chromiumProofArgs(profileDir, pageUrl) {
     `--user-data-dir=${profileDir}`,
     pageUrl,
   ];
+}
+
+/** Checkpoint tetap memakai SwiftShader dengan backing kecil di VM. */
+export function checkpointGraphics(base = process.env) {
+  const args = gpuArgs(base);
+  return {
+    gpu: args !== null,
+    args: args ?? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+    metrics: { width: 960, height: 640, deviceScaleFactor: args ? 1 : 0.25, mobile: false },
+  };
+}
+
+/** Flag launch bukan bukti renderer atau resolusi yang benar-benar dipakai. */
+export function checkpointGraphicsFailure({ gpu, metrics }, { renderer, drawingBuffer }) {
+  if (!gpu) return null;
+  if (typeof renderer !== 'string' || !renderer.trim()) return 'gpu-renderer-unavailable';
+  if (/swiftshader|llvmpipe|softpipe|lavapipe|software rasterizer/i.test(renderer)) {
+    return 'gpu-software-renderer';
+  }
+  if (drawingBuffer?.width !== metrics.width || drawingBuffer?.height !== metrics.height) {
+    return 'gpu-backing-size';
+  }
+  return null;
 }
 
 /** Env spawn: putus dbus sesi (sumber spam + antre startup). */

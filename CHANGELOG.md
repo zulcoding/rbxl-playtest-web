@@ -7,6 +7,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Slice123: `ROPLAY_PROOF_GPU=1` memilih ANGLE GL/EGL untuk
+  `proof:tugas` dan `proof:checkpoint`. Checkpoint GPU mencatat
+  renderer WebGL dan menolak renderer software/tak terbaca atau
+  backing selain 960x640. Default VM tetap sama. `--desa-quest`
+  bisa membuka kembali `! Tugas` lewat klik asli untuk membaca
+  progres awal tanpa mengubah baseline gerak. Jika evaluasi CDP
+  timeout sementara dan socket masih terbuka, polling `! Tugas`
+  berlanjut dengan tenggat yang sama. Snapshot tanpa telemetri
+  gerak tetap ditolak.
+  Bundle Desa ter-pin (9630 instance), Chrome 159 headless di
+  laptop RTX 2050: MAIN, 0/15, WASD ke Berry7 dan E (dispatch
+  0 -> 1) berhasil tanpa teleport. **Gagal `carry-not-visible`**:
+  `CarryDot` aktif tetapi `BerryHUD` tetap `display:none`.
+  Jalan ke NPC dan feed belum diuji; bukan bukti paritas
+  Studio, sentuh, atau performa HP.
+
 - Slice122: orchestration CLI checkpoint diekstrak ke
   `runCheckpointOrchestration` + tes injeksi permanen (P3),
   `walkToTargetStep` reuse steering walk-to-prompt, dan

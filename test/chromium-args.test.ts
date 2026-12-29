@@ -1,6 +1,87 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error modul .mjs tanpa deklarasi tipe
-import { chromiumProofArgs, chromiumProofEnv, devtoolsTimeoutMs, proofDeadline, isRetryableProofError, remainingMs, withDeadline } from '../tools/chromium-args.mjs';
+import { checkpointGraphics, checkpointGraphicsFailure, chromiumProofArgs, chromiumProofEnv, devtoolsTimeoutMs, proofDeadline, isRetryableProofError, remainingMs, withDeadline } from '../tools/chromium-args.mjs';
+
+describe('proof GPU opt-in (slice123)', () => {
+  const env = { ROPLAY_PROOF_GPU: '1' };
+  const gpu = checkpointGraphics(env);
+  const renderer = 'ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 2050, OpenGL ES 3.2)';
+  const drawingBuffer = { width: 960, height: 640 };
+
+  it('default dan nilai selain 1 mempertahankan jalur VM', () => {
+    for (const base of [{}, { ROPLAY_PROOF_GPU: '0' }, { ROPLAY_PROOF_GPU: 'true' }]) {
+      const args = chromiumProofArgs('/tmp/p', 'about:blank', base);
+      expect(args).toContain('--disable-gpu');
+      expect(args.join(' ')).not.toMatch(/--use-gl|--use-angle|--enable-gpu-rasterization/);
+      const vm = checkpointGraphics(base);
+      expect(vm).toEqual({
+        gpu: false, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+        metrics: { ...drawingBuffer, deviceScaleFactor: 0.25, mobile: false },
+      });
+      expect(checkpointGraphicsFailure(vm, { renderer: 'SwiftShader' })).toBeNull();
+    }
+  });
+
+  it('GPU mengganti flag software di kedua launcher dan mempertahankan flag ringan', () => {
+    const gpuFlags = ['--use-gl=angle', '--use-angle=gl-egl', '--enable-gpu-rasterization'];
+    const args = chromiumProofArgs('/tmp/p', 'about:blank', env);
+    expect(args).toEqual(expect.arrayContaining([
+      ...gpuFlags, '--disable-component-update', '--disable-sync', '--remote-debugging-port=0',
+    ]));
+    expect(args).not.toContain('--disable-gpu');
+    expect(args.at(-1)).toBe('about:blank');
+    expect(gpu).toEqual({
+      gpu: true, args: gpuFlags,
+      metrics: { ...drawingBuffer, deviceScaleFactor: 1, mobile: false },
+    });
+  });
+
+  it('renderer software ditolak walau ada di tengah string ANGLE', () => {
+    for (const name of ['ANGLE (Google, Vulkan (SwiftShader Device (Subzero)))',
+      'ANGLE (Mesa, LLVMpipe (LLVM 18.1.8, 256 bits), OpenGL 4.5)']) {
+      expect(checkpointGraphicsFailure(gpu, { renderer: name, drawingBuffer }))
+        .toBe('gpu-software-renderer');
+    }
+  });
+
+  it('renderer tidak tersedia atau bukan string gagal tertutup', () => {
+    for (const name of [null, undefined, '', '  ', 1]) {
+      expect(checkpointGraphicsFailure(gpu, { renderer: name, drawingBuffer }))
+        .toBe('gpu-renderer-unavailable');
+    }
+  });
+
+  it('GPU wajib membuktikan backing 960x640 dari kanvas game', () => {
+    for (const size of [null, { width: 960, height: 560 }, { width: 240, height: 640 }]) {
+      expect(checkpointGraphicsFailure(gpu, { renderer, drawingBuffer: size }))
+        .toBe('gpu-backing-size');
+    }
+    expect(checkpointGraphicsFailure(gpu, { renderer, drawingBuffer })).toBeNull();
+  });
+
+  it.each([
+    { reason: 'gpu-software-renderer', flags: [],
+      evidence: { renderer: 'ANGLE (Google, SwiftShader)', drawingBuffer } },
+    { reason: 'gpu-backing-size', flags: ['--desa-quest'],
+      evidence: { renderer, drawingBuffer: { width: 960, height: 560 } } },
+  ])('CLI $reason: exit 1 sebelum input gameplay', ({ reason, flags, evidence }) => {
+    const options = { encoding: 'utf8', stdio: 'pipe', timeout: 5_000 } as const;
+    let failure: unknown;
+    try {
+      execFileSync(process.execPath, [
+        '--import', './test/fixtures/checkpoint-cdp.mjs', 'tools/gameplay-checkpoint.mjs',
+        'test/fixtures/gate71-desa-bundle.json', ...flags, JSON.stringify(evidence),
+      ], options);
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toMatchObject({ status: 1, stderr: expect.not.stringContaining('Input.') });
+    expect(JSON.parse((failure as { stdout: string }).stdout)).toMatchObject({
+      pass: false, reason, ...evidence,
+    });
+  });
+});
 
 describe('chromium proof args slice119', () => {
   it('ringan: tanpa dbus/component-update/sync, CDP tetap', () => {

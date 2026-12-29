@@ -70,11 +70,11 @@ export async function waitForState({
 }
 
 // Dieksekusi di halaman via CDP, bukan di proses Node.
-function visibleMainRect() {
+export function visibleDesaButtonRect(text) {
   const selector = '[data-rbxl-hud] [data-class-name="ScreenGui"][data-name="DesaHijauUi"]'
     + ' [data-class-name="TextButton"]';
   for (const button of document.querySelectorAll(selector)) {
-    if (button.textContent.trim() !== 'MAIN') continue;
+    if (button.textContent.trim() !== text) continue;
     const rect = button.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
     let visible = true;
@@ -107,14 +107,16 @@ export async function evaluateCheckpoint(cdp, expression, remainingMs) {
 
 /** Kirim kedua event sebelum menunggu ACK pertama: elemen HUD bisa
  *  diganti renderer di antara ACK press dan dispatch release. */
-export async function clickMain(send, { x, y }, budgetMs) {
+export async function clickDesaButton(send, { x, y }, budgetMs, label = 'MAIN') {
   const results = await Promise.allSettled(['mousePressed', 'mouseReleased'].map(
     async (type) => send('Input.dispatchMouseEvent', {
       type, x, y, button: 'left', clickCount: 1,
     }, budgetMs, { fatalTimeout: false })));
   const errors = results.filter((r) => r.status === 'rejected').map((r) => r.reason);
-  if (errors.length) throw new AggregateError(errors, 'klik MAIN gagal');
+  if (errors.length) throw new AggregateError(errors, `klik ${label} gagal`);
 }
+
+export { clickDesaButton as clickMain };
 
 /** MAIN visible -> CDP click -> hidden. Animasi Desa 0,5 detik sim
  *  mengambil >=20 detik wall pada frame 4 detik (cap sim 0,1/frame).
@@ -132,7 +134,7 @@ export async function dismissStartMenuStep({ evaluate, click, sleep,
   while (now() < deadline && now() < lastProgressAt + stallMs) {
     let sample;
     try {
-      sample = await evaluate(`({ rect: (${visibleMainRect.toString()})(),
+      sample = await evaluate(`({ rect: (${visibleDesaButtonRect.toString()})('MAIN'),
         clicks: window.__playtest?.hud?.stats?.clicks,
         ...window.__playtest?.bridge?.checkpointState() })`,
       Math.min(deadline, lastProgressAt + stallMs) - now());
@@ -874,31 +876,25 @@ function desaScriptEvidence(s, isPinnedDesa) {
  *  WASD menyeberangi prompt/carry/feed; motion tak
  *  tersedia gagal. Fail-closed tiap fase dengan alasan. */
 export async function runDesaQuestStep({
-  state, key, sleep, tracker, now = Date.now,
+  state, key, sleep, tracker, now = Date.now, clickQuest,
   rabbitPosition, rabbitRadius = 2.5, isPinnedDesa = false,
-  walkTimeoutMs = 240_000, feedTimeoutMs = 15_000,
+  walkTimeoutMs = 240_000, feedTimeoutMs = 15_000, cardTimeoutMs = 75_000,
   pollMs = 400,
 }) {
   const phases = {};
   const fail = (reason) => ({ pass: false, reason, phases });
   const spawn = tracker.note(await state());
-  const baseline = spawn?.questProgress;
   const scriptEvidence = desaScriptEvidence(spawn, isPinnedDesa);
   const spawnMotion = motionSnapshot(spawn);
   phases.spawn = { position: spawn?.position ?? null,
     carryDot: spawn?.carryDot ?? null,
-    questProgress: baseline ?? null,
+    questProgress: spawn?.questProgress ?? null,
     scriptErrors: spawn?.scriptErrors ?? null,
     scriptErrorDetails: scriptEvidence.details, knownScriptError: scriptEvidence.knownError,
     dispatches: spawn?.prompts?.dispatches ?? null, motion: spawnMotion };
-  if (spawn?.spawn?.fallback !== false
-    || !scriptEvidence.ok
-    || spawn?.carryDot?.present !== true
-    || spawn?.carryDot?.visible !== false) {
-    return fail('spawn-state');
-  }
-  if (!validQuestProgress(baseline)) return fail('quest-progress-unavailable');
-  if (baseline.fed !== 0) return fail('quest-progress-baseline');
+  const validSpawn = (s, scripts) => s?.spawn?.fallback === false
+    && scripts.ok && s.carryDot?.present === true && s.carryDot.visible === false;
+  if (!validSpawn(spawn, scriptEvidence)) return fail('spawn-state');
   // Baseline counter quest-wide dari spawn: teleport/respawn
   // sebelum quest bukan kegagalan, perubahan sesudahnya iya.
   // Motion tak tersedia = kontinuitas tak bisa dibuktikan.
@@ -919,10 +915,58 @@ export async function runDesaQuestStep({
     return fail(detail === 'quest-motion-unavailable'
       ? detail : 'quest-discontinuity');
   };
+  // Kartu awal bisa disembunyikan sebelum MAIN hilang. Buka lagi lewat
+  // tombol pemain; label tersembunyi bukan bukti dan anchor tetap spawn.
+  let start = spawn;
+  if (start.questProgress == null && clickQuest) {
+    const card = { attempts: 0, questProgress: null };
+    phases.questCard = card;
+    const deadline = now() + cardTimeoutMs;
+    let clicked = false;
+    while (now() < deadline) {
+      const rect = start.questButton;
+      // Satu retry hanya jika tombol sempat hilang lalu muncul lagi.
+      if (rect && !clicked && card.attempts < 2) {
+        if (!Number.isFinite(rect.x) || !Number.isFinite(rect.y)) {
+          return fail('quest-button-invalid');
+        }
+        await clickQuest(rect, deadline - now());
+        card.attempts++;
+        clicked = true;
+      } else {
+        if (!rect) clicked = false;
+        await sleep(Math.min(250, deadline - now()));
+      }
+      if (now() >= deadline) break;
+      let sample;
+      try {
+        sample = await state(deadline - now());
+      } catch (error) {
+        if (error?.cdpClosed || !error?.cdpTimeout) throw error;
+        // Timeout bukan snapshot tanpa motion. Pertahankan klik dan anchor spawn.
+        continue;
+      }
+      if (now() >= deadline) break;
+      tracker.note(sample);
+      const failure = checkContinuity('quest-card', spawnMotion, sample);
+      if (failure) return failure;
+      if (!validSpawn(sample, desaScriptEvidence(sample, isPinnedDesa))) {
+        return fail('spawn-state');
+      }
+      start = sample;
+      if (start.questProgress != null) {
+        card.questProgress = start.questProgress;
+        break;
+      }
+    }
+  }
+  const baseline = start.questProgress;
+  if (!validQuestProgress(baseline)) return fail('quest-progress-unavailable');
+  if (baseline.fed !== 0) return fail('quest-progress-baseline');
   const walkBerry = await walkToPromptStep({
     state, key, sleep, tracker, now,
     timeoutMs: walkTimeoutMs, pollMs,
-    initialState: spawn, requireWalkEvidence: true });
+    initialState: start, requireWalkEvidence: true });
   phases.walkToBerry = walkBerry;
   if (!walkBerry.reached) return fail('berry-unreached');
   if (!String(walkBerry.targetId).includes('ambilberryprompt')) {
