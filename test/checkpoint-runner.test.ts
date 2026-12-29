@@ -1369,9 +1369,11 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
     | 'unchanged' | 'missing' | 'missing-baseline' | 'fade' | 'late' | 'other-target'
     | 'prompt-teleport' | 'prompt-teleport-counter' | 'prompt-respawn-counter'
     | 'feed-teleport' | 'feed-teleport-counter' | 'baseline-counters'
-    | 'spawn-motion-missing' | 'carry-motion-missing' | 'feed-motion-missing';
-  function playQuest(mode: QuestMode) {
+    | 'spawn-motion-missing' | 'carry-motion-missing' | 'feed-motion-missing' | 'hidden-hud';
+  type CardMode = 'open' | 'hidden' | 'retry' | 'stays-closed' | 'late' | 'teleport' | 'drift' | 'advanced';
+  function playQuest(mode: QuestMode, card: CardMode = 'open') {
     const sim = motion();
+    const cardClicks: unknown[] = [];
     let dispatches = 0;
     let rabbitPulses = 0;
     let arrivalSamples = 0;
@@ -1381,6 +1383,13 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
     const result = runDesaQuestStep({
       ...sim, tracker: createPromptTracker(),
       rabbitPosition: [0, 5, rabbitZ], walkTimeoutMs: 10_000,
+      cardTimeoutMs: 1_000,
+      clickQuest: async (point: unknown) => {
+        cardClicks.push(point);
+        if (card === 'teleport') sim.bumpTeleport();
+        if (card === 'drift') sim.moveTo(-2);
+        if (card === 'late') await sim.sleep(1_000);
+      },
       state: async () => {
         const position = sim.position();
         const distance = Math.abs(position.z + 26);
@@ -1389,10 +1398,14 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
         if (arrived) arrivalSamples++;
         const feed = arrivalSamples >= 2;
         if (feed && mode === 'late') await sim.sleep(16_000);
-        const fed = feed && mode !== 'unchanged' && mode !== 'fade' ? 1 : 0;
-        const questProgress = mode === 'missing-baseline' || (feed && mode === 'missing')
+        const fed = card === 'advanced' || (feed && mode !== 'unchanged' && mode !== 'fade')
+          ? 1 : 0;
+        const retry = card === 'retry' && cardClicks.length === 1;
+        const closed = card !== 'open' && (!cardClicks.length || card === 'stays-closed' || retry);
+        const questProgress = closed || mode === 'missing-baseline' || (feed && mode === 'missing')
           ? null : { fed, total: 15 };
         const snapshot = snap({
+          questButton: closed && sim.now() >= (retry ? 500 : 250) ? { x: 64, y: 130 } : null,
           camera: { yaw: 0 }, position, questProgress, ...sim.telemetry(),
           ...(mode === 'spawn-motion-missing'
             || (mode === 'carry-motion-missing' && dispatches > 0)
@@ -1402,7 +1415,9 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
               ? { motion: { ...sim.telemetry().motion, teleports: 3, respawns: 2 } }
               : {}),
           spawn: { fallback: false, position: { x: 0, y: 5, z: 0 } },
-          carryDot: { present: true, visible: dispatches > 0 && !feed },
+          carryDot: mode === 'hidden-hud' && dispatches > 0
+            ? { present: true, display: 'flex', screenDisplay: 'none', visible: false }
+            : { present: true, visible: dispatches > 0 && !feed },
           progressBar: { present: true, visible: dispatches > 0 && !(feed && mode === 'fade') },
           prompts: {
             visibleIds: visible ? [id] : [],
@@ -1442,12 +1457,13 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
         }
       },
     });
-    return { sim, result };
+    return { sim, result, cardClicks };
   }
 
   it('Desa quest penuh: dua leg bergerak hanya saat WASD, E lalu 0/15 -> 1/15', async () => {
-    const { sim, result } = playQuest('fed');
+    const { sim, result, cardClicks } = playQuest('fed');
     const out = await result;
+    expect(cardClicks).toEqual([]);
     expect(out).toMatchObject({ pass: true, reason: 'quest-complete', phases: {
       spawn: { questProgress: { fed: 0, total: 15 } },
       carrying: { questProgress: { fed: 0, total: 15 } },
@@ -1462,6 +1478,47 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
     expect(pickup).toBeGreaterThan(0);
     expect(sim.events.slice(pickup + 1)).toContain('keyDown:KeyW');
     expect(sim.held.size).toBe(0);
+  });
+
+  it('kartu tersembunyi: tunggu dan klik ! Tugas sebelum WASD, wajib lihat 0/15', async () => {
+    const { result, cardClicks } = playQuest('fed', 'hidden');
+    await expect(result).resolves.toMatchObject({ pass: true, phases: {
+      spawn: { questProgress: null },
+      questCard: { attempts: 1, questProgress: { fed: 0, total: 15 } },
+      fed: { questProgress: { fed: 1, total: 15 } },
+    } });
+    expect(cardClicks).toEqual([{ x: 64, y: 130 }]);
+  });
+
+  it('retry ! Tugas hanya saat tombol muncul lagi dan baseline belum terlihat', async () => {
+    const { result, cardClicks } = playQuest('fed', 'retry');
+    await expect(result).resolves.toMatchObject({ pass: true, phases: {
+      questCard: { attempts: 2, questProgress: { fed: 0, total: 15 } },
+    } });
+    expect(cardClicks).toHaveLength(2);
+  });
+
+  it('E terkirim tetapi BerryHUD tersembunyi bukan bukti CarryDot terlihat', async () => {
+    const { result } = playQuest('hidden-hud', 'hidden');
+    const out = await result;
+    expect(out).toMatchObject({ pass: false, reason: 'carry-not-visible', phases: {
+      prompt: { verdict: 'triggered' },
+      carrying: { carryDot: { display: 'flex', screenDisplay: 'none', visible: false } },
+    } });
+    expect(out.phases.walkToRabbit).toBeUndefined();
+  });
+
+  it.each([
+    ['stays-closed', 'quest-progress-unavailable'],
+    ['late', 'quest-progress-unavailable'],
+    ['advanced', 'quest-progress-baseline'],
+    ['teleport', 'quest-discontinuity'],
+    ['drift', 'quest-discontinuity'],
+  ] as const)('kartu Tugas %s gagal sebelum WASD', async (card, reason) => {
+    const { result, sim, cardClicks } = playQuest('fed', card);
+    await expect(result).resolves.toMatchObject({ pass: false, reason });
+    expect(cardClicks).toHaveLength(1);
+    expect(sim.events).toEqual([]);
   });
 
   it.each([
