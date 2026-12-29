@@ -183,12 +183,12 @@ export async function dismissStartMenuStep({ evaluate, click, sleep,
 /** getState().hud.visibleTexts memberi teks asli, bukan teks CSS
  *  yang bisa terpotong. DesaHijauStartQuestUi: Progress event
  *  menulis "2. Kasih berry ke kelinci  0/15" (versi awal tanpa 2.). */
-export function readDesaQuestProgress(texts) {
+export function readDesaQuestProgress(texts, hiddenOnly = false) {
   const labels = Array.isArray(texts) ? texts.filter((h) =>
     h?.screenGuiName === 'DesaHijauUi' && h.className === 'TextLabel'
     && typeof h.text === 'string'
     && /^(?:2\.\s+)?Kasih berry ke kelinci\b/.test(h.text.trim())) : [];
-  if (labels.length !== 1) return null;
+  if (labels.length !== 1 || (hiddenOnly && labels[0].ancestorHidden !== true)) return null;
   const match = /^(?:2\.\s+)?Kasih berry ke kelinci\s+(0|[1-9]\d?)\/(15)(?:\s+(OK))?$/
     .exec(labels[0].text.trim());
   if (!match) return null;
@@ -196,6 +196,18 @@ export function readDesaQuestProgress(texts) {
   const total = Number(match[2]);
   if (fed > total || (match[3] && fed !== total)) return null;
   return { fed, total };
+}
+
+/** Dieksekusi di halaman. DesaHijauStartQuestUi mencetak payload
+ *  Progress setelah menulis counter. Jangan cari kecocokan lama
+ *  bila event terakhir rusak atau berbeda. */
+export function readDesaBerryEvent(output) {
+  if (!Array.isArray(output)) return null;
+  const events = output.filter((line) => typeof line === 'string'
+    && line.startsWith('[print] Quest berry'));
+  const match = /^\[print\] Quest berry\t(0|[1-9]\d*)\t(0|[1-9]\d*)\t(true|false)$/.exec(events.at(-1));
+  return match ? { count: events.length, fed: Number(match[1]),
+    carrying: Number(match[2]), befriended: match[3] === 'true' } : null;
 }
 
 async function sampleState(state) {
@@ -235,9 +247,14 @@ async function pressKey({ key, code, k, vk, hold }) {
 /** Satu percobaan prompt: tekan tombol prompt terlihat
  *  pertama (tahan sesuai HoldDuration), verdict dari
  *  snapshot sesudahnya. */
-export async function attemptPrompt({ state, key, sleep, tracker,
-  targetId = null, press = true }) {
+export async function attemptPrompt(opts) {
+  const { state, tracker } = opts;
   const before = tracker.note(await state());
+  return attemptPromptFrom(before, opts);
+}
+
+async function attemptPromptFrom(before, { state, key, sleep, tracker,
+  targetId = null, press = true }) {
   const allVisible = before?.prompts?.visibleDetails ?? [];
   const visible = targetId
     ? allVisible.filter((v) => v.id === targetId) : allVisible;
@@ -866,11 +883,38 @@ function desaScriptEvidence(s, isPinnedDesa) {
   return { ok: details.length === 0 || knownError !== null, details, knownError };
 }
 
-/** Golden quest Desa penuh (slice122): spawn -> jalan
- *  WASD ke prompt berry terdekat (objective) -> E ->
- *  CarryDot terlihat (carrying) -> jalan WASD ke NPC
- *  kelinci -> FeedHitbox Touched mengonsumsi berry ->
- *  CarryDot tersembunyi dan counter 0/15 -> 1/15.
+// DH_TitleHudCleaner pada ekspor ter-pin tetap mematikan BerryHUD
+// setelah MAIN. display anak merekam Visible lokal, BUKAN visibilitas
+// efektif. Wajib cocok dengan event baru dan label tugas terpisah.
+function disabledBerryHud(s, dot, bar) {
+  const matches = (el, active) => el?.present === true && el.visible === false
+    && el.screenDisplay === 'none' && el.display === (active ? 'flex' : 'none');
+  return matches(s?.carryDot, dot) && matches(s?.progressBar, bar);
+}
+
+function matchesBerryEvent(event, count, fed, carrying) {
+  return Number.isSafeInteger(count) && count > 0 && event?.count === count
+    && event.fed === fed && event.carrying === carrying && event.befriended === false;
+}
+
+function questHud(s, cleaned) {
+  const hud = { carryDot: s?.carryDot ?? null, progressBar: s?.progressBar ?? null,
+    questProgress: s?.questProgress ?? null };
+  if (!cleaned) return hud;
+  const hidden = s?.hiddenQuestProgress;
+  hud.berryEvent = s?.berryEvent ?? null;
+  hud.questProgressSource = hud.questProgress == null ? null : 'visible-text';
+  if (hidden != null) {
+    const ambiguous = hud.questProgress != null;
+    hud.questProgressSource = ambiguous ? 'ambiguous' : 'hidden-dom-label';
+    hud.questProgress = ambiguous ? null : hidden;
+  }
+  return hud;
+}
+
+/** Golden quest Desa penuh: spawn -> jalan WASD ke prompt berry
+ *  -> E -> carrying -> jalan WASD ke NPC kelinci -> FeedHitbox
+ *  Touched mengonsumsi berry dan counter 0/15 -> 1/15.
  *  Tanpa teleport: baseline counter teleport/respawn
  *  quest-wide dari spawn plus kontinuitas posisi tanpa
  *  WASD menyeberangi prompt/carry/feed; motion tak
@@ -886,14 +930,18 @@ export async function runDesaQuestStep({
   const spawn = tracker.note(await state());
   const scriptEvidence = desaScriptEvidence(spawn, isPinnedDesa);
   const spawnMotion = motionSnapshot(spawn);
+  const cleaned = isPinnedDesa === true && spawn?.carryDot?.screenDisplay === 'none';
+  phases.berryEvidence = cleaned ? 'pinned-title-cleaner' : 'visible-hud';
   phases.spawn = { position: spawn?.position ?? null,
     carryDot: spawn?.carryDot ?? null,
+    progressBar: spawn?.progressBar ?? null,
     questProgress: spawn?.questProgress ?? null,
     scriptErrors: spawn?.scriptErrors ?? null,
     scriptErrorDetails: scriptEvidence.details, knownScriptError: scriptEvidence.knownError,
     dispatches: spawn?.prompts?.dispatches ?? null, motion: spawnMotion };
   const validSpawn = (s, scripts) => s?.spawn?.fallback === false
-    && scripts.ok && s.carryDot?.present === true && s.carryDot.visible === false;
+    && scripts.ok && s.carryDot?.present === true && s.carryDot.visible === false
+    && (!cleaned || disabledBerryHud(s, false, false));
   if (!validSpawn(spawn, scriptEvidence)) return fail('spawn-state');
   // Baseline counter quest-wide dari spawn: teleport/respawn
   // sebelum quest bukan kegagalan, perubahan sesudahnya iya.
@@ -916,7 +964,7 @@ export async function runDesaQuestStep({
       ? detail : 'quest-discontinuity');
   };
   // Kartu awal bisa disembunyikan sebelum MAIN hilang. Buka lagi lewat
-  // tombol pemain; label tersembunyi bukan bukti dan anchor tetap spawn.
+  // tombol pemain; baseline wajib terlihat dan anchor tetap spawn.
   let start = spawn;
   if (start.questProgress == null && clickQuest) {
     const card = { attempts: 0, questProgress: null };
@@ -974,15 +1022,25 @@ export async function runDesaQuestStep({
   }
   const berryContinuity = checkContinuity('berry-walk', null, walkBerry.finalSample);
   if (berryContinuity) return berryContinuity;
-  const prompt = await attemptPrompt({
+  const beforeE = tracker.note(await state());
+  const eventCount = beforeE?.berryEvent?.count;
+  if (cleaned) {
+    phases.beforeE = { ...questHud(beforeE, true), motion: motionSnapshot(beforeE) };
+    const beforeContinuity = checkContinuity('before-prompt', walkBerry.finalSample, beforeE);
+    if (beforeContinuity) return beforeContinuity;
+    if (!disabledBerryHud(beforeE, false, false)
+      || !matchesBerryEvent(beforeE?.berryEvent, eventCount, 0, 0)
+      || !validQuestProgress(phases.beforeE.questProgress)
+      || phases.beforeE.questProgress.fed !== baseline.fed) return fail('carry-baseline');
+  }
+  const prompt = await attemptPromptFrom(beforeE, {
     state, key, sleep, tracker, targetId: walkBerry.targetId });
   phases.prompt = prompt;
   if (prompt.verdict !== 'triggered') return fail('berry-prompt');
   const carrying = tracker.note(await state());
   const carryScripts = desaScriptEvidence(carrying, isPinnedDesa);
-  phases.carrying = { carryDot: carrying?.carryDot ?? null,
+  phases.carrying = { ...questHud(carrying, cleaned),
     position: carrying?.position ?? null,
-    questProgress: carrying?.questProgress ?? null,
     scriptErrorDetails: carryScripts.details,
     motion: motionSnapshot(carrying) };
   // E->carry tanpa WASD: teleport handler prompt (counter
@@ -992,11 +1050,17 @@ export async function runDesaQuestStep({
     'prompt-carry', walkBerry.finalSample, carrying);
   if (carryContinuity) return carryContinuity;
   if (!carryScripts.ok) return fail('script-errors');
-  if (carrying?.carryDot?.present !== true || carrying.carryDot.visible !== true) {
+  if (cleaned) {
+    if (!disabledBerryHud(carrying, true, true)
+      || !matchesBerryEvent(carrying.berryEvent, eventCount + 1, 0, 1)) {
+      return fail('carry-unconfirmed');
+    }
+  } else if (carrying?.carryDot?.present !== true || carrying.carryDot.visible !== true) {
     return fail('carry-not-visible');
   }
-  if (!validQuestProgress(carrying.questProgress)) return fail('quest-progress-unavailable');
-  if (carrying.questProgress.fed !== baseline.fed) return fail('quest-progress-baseline');
+  const carryProgress = phases.carrying.questProgress;
+  if (!validQuestProgress(carryProgress)) return fail('quest-progress-unavailable');
+  if (carryProgress.fed !== baseline.fed) return fail('quest-progress-baseline');
   // Sample segar tepat sebelum leg kelinci: initialState basi
   // dari carrying akan menelan teleport tertunda handler
   // prompt ke dalam pulsa WASD pertama leg berikutnya.
@@ -1006,6 +1070,10 @@ export async function runDesaQuestStep({
   const preRabbitContinuity = checkContinuity(
     'carry-rabbit', motionSnapshot(carrying), preRabbit);
   if (preRabbitContinuity) return preRabbitContinuity;
+  if (cleaned) {
+    phases.preRabbit.berryEvent = preRabbit.berryEvent ?? null;
+    if (!matchesBerryEvent(preRabbit.berryEvent, eventCount + 1, 0, 1)) return fail('carry-unconfirmed');
+  }
   const walkRabbit = await walkToTargetStep({
     state, key, sleep, tracker, now,
     timeoutMs: walkTimeoutMs, pollMs,
@@ -1016,11 +1084,11 @@ export async function runDesaQuestStep({
   if (walkRabbit.startDistance <= rabbitRadius) return fail('rabbit-already-in-radius');
   const rabbitContinuity = checkContinuity('rabbit-walk', null, walkRabbit.finalSample);
   if (rabbitContinuity) return rabbitContinuity;
-  // CarryDot bisa memudar sendiri. Hanya counter dari Progress
-  // event yang membuktikan feed; kedua tanda HUD tetap wajib.
+  // CarryDot bisa memudar sendiri. Counter dan ProgressBar tetap wajib.
   const deadline = now() + feedTimeoutMs;
   let sawFeedHud = false;
   let lastFeedProgress = null;
+  let lastFeedHud = null;
   phases.fed = null;
   while (now() < deadline) {
     const sample = await sampleState(() => state(deadline - now()));
@@ -1037,18 +1105,22 @@ export async function runDesaQuestStep({
         'feed', walkRabbit.finalSample, s);
       if (feedContinuity) return feedContinuity;
     }
+    const hud = questHud(s, cleaned);
+    if (s) lastFeedHud = hud;
+    const consumed = cleaned
+      ? disabledBerryHud(s, false, true) && matchesBerryEvent(s.berryEvent, eventCount + 2, 1, 0)
+      : s?.carryDot?.present === true && s.carryDot.visible === false
+        && s.progressBar?.present === true && s.progressBar.visible === true;
     if (finitePosition(s?.position)
       && Math.hypot(s.position.x - rabbitPosition[0],
         s.position.z - rabbitPosition[2]) <= rabbitRadius
-      && s.carryDot?.present === true && s.carryDot.visible === false
-      && s.progressBar?.present === true && s.progressBar.visible === true) {
+      && consumed) {
       sawFeedHud = true;
-      if (validQuestProgress(s.questProgress)) {
-        lastFeedProgress = s.questProgress;
-        if (s.questProgress.fed === baseline.fed + 1) {
+      if (validQuestProgress(hud.questProgress)) {
+        lastFeedProgress = hud.questProgress;
+        if (hud.questProgress.fed === baseline.fed + 1) {
           const feedScripts = desaScriptEvidence(s, isPinnedDesa);
-          phases.fed = { position: s.position, carryDot: s.carryDot,
-            progressBar: s.progressBar, questProgress: s.questProgress,
+          phases.fed = { position: s.position, ...hud,
             scriptErrors: s.scriptErrors, scriptErrorDetails: feedScripts.details,
             knownScriptError: feedScripts.knownError, dispatches: s.prompts?.dispatches ?? null,
             motion: motionSnapshot(s) };
@@ -1059,6 +1131,7 @@ export async function runDesaQuestStep({
     }
     await sleep(Math.min(pollMs, remaining));
   }
+  phases.lastFeedHud = lastFeedHud;
   if (!sawFeedHud) return fail('feed-not-consumed');
   phases.lastFeedProgress = lastFeedProgress;
   return fail(lastFeedProgress ? 'quest-progress-not-advanced' : 'quest-progress-unavailable');

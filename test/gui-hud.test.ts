@@ -648,6 +648,43 @@ describe('T09 DomHud reconcile', () => {
 });
 
 describe('T09 Luau GUI + DomHud E2E', () => {
+  it('frame tersembunyi tetap punya descendant; Visible anak tidak mengaktifkan ScreenGui', async () => {
+    const hud = makeHud(installFakeDom());
+    const ctx = await contexts();
+    await ctx.client.run(`
+      local root = game:GetService("Players").LocalPlayer.PlayerGui
+      local menu = Instance.new("ScreenGui", root)
+      local panel = Instance.new("Frame", menu)
+      local button = Instance.new("TextButton", panel)
+      button.Text = "Start"
+      local overlay = Instance.new("ScreenGui", root)
+      overlay.Name = "Overlay"
+      local status = Instance.new("TextLabel", overlay)
+      status.Name = "Status"
+      status.Text = "Ready"
+      status.Visible = false
+      panel.Visible = false
+      if menu.Enabled and table.find(menu:GetDescendants(), button) then
+        overlay.Enabled = false
+      end
+      status.Visible = true
+    `, 'screen-disabled');
+    const snapshot = await ctx.client.guiSnapshot();
+    const overlay = findNode(snapshot.screen, 'Overlay')!;
+    const status = findNode(overlay.children, 'Status')!;
+    expect(overlay.props.Enabled).toBe(false);
+    expect(status.props.Visible).toBe(true);
+    hud.update(snapshot, { width: 960, height: 640 });
+    expect(el(hud, overlay.id).style.display).toBe('none');
+    expect(el(hud, status.id).style.display).toBe('flex');
+    expect(hud.visibleScreenTexts().texts).toEqual([]);
+
+    await ctx.client.run('game:GetService("Players").LocalPlayer.PlayerGui.Overlay.Enabled = true',
+      'screen-restored');
+    hud.update(await ctx.client.guiSnapshot(), { width: 960, height: 640 });
+    expect(hud.visibleScreenTexts().texts.map((t) => t.text)).toEqual(['Ready']);
+  });
+
   it('SpikeGame: Skor 0 -> prompt -> Remote -> DOM Skor: 10', async () => {
     const container = installFakeDom();
     const ctx = await PlaytestContexts.create(
