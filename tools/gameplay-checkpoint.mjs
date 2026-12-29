@@ -28,7 +28,7 @@ import { CdpClient, findChromium } from './mcp/roplayMcp.mjs';
 import { checkpointGraphics, checkpointGraphicsFailure } from './chromium-args.mjs';
 import {
   clickDesaButton, createPromptTracker, dismissStartMenuStep, evaluateCheckpoint,
-  readDesaQuestProgress, runCheckpointOrchestration, runDesaQuestStep,
+  readDesaBerryEvent, readDesaQuestProgress, runCheckpointOrchestration, runDesaQuestStep,
   visibleDesaButtonRect, waitForState,
 } from './checkpoint-runner.mjs';
 
@@ -86,6 +86,8 @@ const result = {
   instances: parsed.instances.length,
   bytes: bundle.length,
 };
+const isPinnedDesa = desaQuest && result.sha256 === desaPin.sha256
+  && result.instances === desaPin.instances;
 try {
   const port = await new Promise((resolvePort, reject) => {
     let buf = '';
@@ -133,6 +135,17 @@ try {
       };
       s.carryDot = readHud('CarryDot');
       s.progressBar = readHud('ProgressBar');
+      if (${isPinnedDesa}) {
+        s.berryEvent = (${readDesaBerryEvent.toString()})(window.__playtest?.output?.());
+        // Label kartu bisa ikut disembunyikan cleaner. Jangan masukkan
+        // teks DOM ini ke visibleTexts atau mengubah visibility HUD.
+        const labels = document.querySelectorAll(
+          '[data-rbxl-hud] [data-class-name="ScreenGui"][data-name="DesaHijauUi"] [data-class-name="TextLabel"]');
+        s.hiddenQuestProgress = (${readDesaQuestProgress.toString()})(Array.from(labels, el => ({
+          screenGuiName: 'DesaHijauUi', className: el.dataset.className, text: el.textContent,
+          ancestorHidden: el.dataset.ancestorVisible === '0' && getComputedStyle(el).display === 'none',
+        })), true);
+      }
       s.questButton = (${visibleDesaButtonRect.toString()})('! Tugas');
       s.scriptErrorDetails = window.__playtest?.scriptErrors?.();
       s.motion = window.__playtest?.bridge?.checkpointState();
@@ -198,7 +211,7 @@ try {
     result.quest = result.startMenuClicked ? await runDesaQuestStep({
       state, key, sleep, tracker, now,
       clickQuest: (rect, budgetMs) => click(rect, budgetMs, '! Tugas'),
-      isPinnedDesa: result.sha256 === desaPin.sha256 && result.instances === desaPin.instances,
+      isPinnedDesa,
       rabbitPosition: [856.356, 14.991, -155.84],
       walkTimeoutMs: Number(process.env.ROPLAY_WALK_TO_MS
         ?? 240_000),

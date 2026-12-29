@@ -82,6 +82,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Slice124: `--desa-quest` membedakan pickup dari visibilitas
+  `BerryHUD`. Pada ekspor Desa ter-pin, `DH_TitleHudCleaner`
+  terus menemukan judul yang tersembunyi sesudah MAIN.
+  Checkpoint memeriksa event `Quest berry` baru, status lokal dot
+  dan bar, serta counter tugas. HUD tetap dilaporkan tersembunyi.
+  Chrome 159, RTX 2050, 960x640: MAIN -> WASD ke Berry7 -> E
+  (dispatch 0 -> 1) -> WASD ke NPC -> feed 0/15 -> 1/15 berhasil
+  tanpa teleport atau respawn. Satu error compile `dh-awanserver`
+  yang dikenal tetap tercatat. Tidak ada perubahan runtime atau
+  klaim paritas Studio. [Bukti dan batasan](docs/slice124-desa-quest.md).
+
 - Slice112: error callback dengan `__tostring` yang gagal tidak lagi
   memutus step scheduler. Handler raw berikutnya, defer, dan timer tetap
   berjalan sesuai urutan. Error callback tetap hanya masuk Output;

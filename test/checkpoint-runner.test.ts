@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error runner .mjs tanpa deklarasi tipe
-import { attemptPrompt, checkpointPass, clickMain, createPromptTracker, dismissStartMenuStep, evaluateCheckpoint, readDesaQuestProgress, runCheckpointOrchestration, runDesaQuestStep, runWalkJumpStep, runWalkStep, steerKeys, waitForState, walkToPromptStep, walkToTargetStep } from '../tools/checkpoint-runner.mjs';
+import { attemptPrompt, checkpointPass, clickMain, createPromptTracker, dismissStartMenuStep, evaluateCheckpoint, readDesaBerryEvent, readDesaQuestProgress, runCheckpointOrchestration, runDesaQuestStep, runWalkJumpStep, runWalkStep, steerKeys, waitForState, walkToPromptStep, walkToTargetStep } from '../tools/checkpoint-runner.mjs';
 // @ts-expect-error judge .mjs tanpa deklarasi tipe
 import { promptVerdict } from '../tools/checkpoint-judge.mjs';
 
@@ -1353,6 +1353,10 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
     const baseline = berryLabel('2. Kasih berry ke kelinci  0/15');
     const advanced = berryLabel('2. Kasih berry ke kelinci  1/15');
     expect(readDesaQuestProgress([baseline])).toEqual({ fed: 0, total: 15 });
+    const hidden = { ...advanced, ancestorHidden: true };
+    expect(readDesaQuestProgress([hidden], true)).toEqual({ fed: 1, total: 15 });
+    expect(readDesaQuestProgress([advanced], true)).toBeNull();
+    expect(readDesaQuestProgress([hidden, baseline], true)).toBeNull();
     expect(readDesaQuestProgress([berryLabel('3. Antar kado ke rumah  0/9'),
       berryLabel('2. Kasih berry ke kelinci  5/15', 'HUDLain'), advanced]))
       .toEqual({ fed: 1, total: 15 });
@@ -1365,6 +1369,17 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
     }
   });
 
+  it('hanya payload print Quest berry terakhir, tanpa memakai ulang event sebelum baris rusak', () => {
+    const log = ['[print] Quest berry\t0\t0\tfalse', '[print] Quest berry\t0\t1\tfalse',
+      '[print] Quest gift\t1', '[warn] Quest berry\t1\t0\tfalse'];
+    expect(readDesaBerryEvent(log)).toEqual({ count: 2, fed: 0, carrying: 1, befriended: false });
+    expect(readDesaBerryEvent([...log, '[print] Quest berry\t1\t0\tfalse'])).toEqual(
+      { count: 3, fed: 1, carrying: 0, befriended: false });
+    expect(readDesaBerryEvent([...log, '[print] Quest berry\t1\t0\tfalse stale'])).toBeNull();
+    expect(readDesaBerryEvent(undefined)).toBeNull();
+    expect(readDesaBerryEvent([])).toBeNull();
+  });
+
   type QuestMode = 'fed' | 'berry-jump' | 'rabbit-jump' | 'short-rabbit' | 'pickup-in-radius'
     | 'unchanged' | 'missing' | 'missing-baseline' | 'fade' | 'late' | 'other-target'
     | 'prompt-teleport' | 'prompt-teleport-counter' | 'prompt-respawn-counter'
@@ -1372,7 +1387,11 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
     | 'spawn-motion-missing' | 'carry-motion-missing' | 'feed-motion-missing' | 'hidden-hud';
   type CardMode = 'open' | 'hidden' | 'retry' | 'stays-closed' | 'late' | 'teleport' | 'drift'
     | 'advanced' | 'motion-missing';
-  function playQuest(mode: QuestMode, card: CardMode = 'open', timeoutsAfterClick = 0) {
+  type Cleaner = { pinned: boolean; patch?: Partial<Record<'beforeE' | 'carrying' | 'fed', Snap>> };
+  const disabledFrame = (active: boolean) => ({ present: true, screenDisplay: 'none',
+    display: active ? 'flex' : 'none', visible: false });
+  function playQuest(mode: QuestMode, card: CardMode = 'open', timeoutsAfterClick = 0,
+    cleaner?: Cleaner) {
     const sim = motion();
     const cardClicks: unknown[] = [];
     let dispatches = 0;
@@ -1383,6 +1402,7 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
       : 'game/workspace/berrygame/berries/berry7/ball/ambilberryprompt';
     const result = runDesaQuestStep({
       ...sim, tracker: createPromptTracker(),
+      isPinnedDesa: cleaner?.pinned ?? false,
       rabbitPosition: [0, 5, rabbitZ], walkTimeoutMs: 10_000,
       cardTimeoutMs: timeoutsAfterClick ? 75_000 : 1_000,
       clickQuest: async (point: unknown) => {
@@ -1435,6 +1455,21 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
               nearest: { id, distance, maxActivationDistance: 10, position: [0, 5, -26] } },
           },
         });
+        if (cleaner) {
+          const carrying = dispatches > 0 && !feed;
+          const cardHidden = closed || visible || dispatches > 0;
+          Object.assign(snapshot, {
+            carryDot: disabledFrame(carrying),
+            progressBar: disabledFrame(dispatches > 0),
+            berryEvent: { count: 1 + dispatches + Number(feed), fed,
+              carrying: Number(carrying), befriended: false },
+            hiddenQuestProgress: cardHidden ? { fed, total: 15 } : null,
+            questProgress: cardHidden ? null : questProgress,
+          });
+          if (visible || dispatches) {
+            Object.assign(snapshot, cleaner.patch?.[feed ? 'fed' : carrying ? 'carrying' : 'beforeE']);
+          }
+        }
         // Injeksi sesudah snapshot reached kelinci tertangkap:
         // teleport pre-feed tidak boleh tertutup baseline baru.
         if (arrivalSamples === 1 && mode === 'feed-teleport') sim.moveTo(rabbitZ);
@@ -1542,6 +1577,67 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
       carrying: { carryDot: { display: 'flex', screenDisplay: 'none', visible: false } },
     } });
     expect(out.phases.walkToRabbit).toBeUndefined();
+  });
+
+  it('cleaner ter-pin: event baru dan label cocok, tanpa mengklaim HUD terlihat', async () => {
+    const { result, cardClicks } = playQuest('fed', 'hidden', 0, { pinned: true });
+    await expect(result).resolves.toMatchObject({ pass: true, reason: 'quest-complete', phases: {
+      berryEvidence: 'pinned-title-cleaner',
+      questCard: { questProgress: { fed: 0, total: 15 } },
+      beforeE: { carryDot: disabledFrame(false), berryEvent: { count: 1, carrying: 0 },
+        questProgressSource: 'hidden-dom-label' },
+      carrying: { carryDot: disabledFrame(true), progressBar: disabledFrame(true),
+        berryEvent: { count: 2, fed: 0, carrying: 1 }, questProgressSource: 'hidden-dom-label',
+        questProgress: { fed: 0, total: 15 } },
+      fed: { carryDot: disabledFrame(false), progressBar: disabledFrame(true),
+        berryEvent: { count: 3, fed: 1, carrying: 0 }, questProgressSource: 'hidden-dom-label',
+        questProgress: { fed: 1, total: 15 } },
+    } });
+    expect(cardClicks).toHaveLength(1);
+  });
+
+  it('event dan label cocok tidak menggantikan HUD terlihat di bundle tak ter-pin', async () => {
+    const { result } = playQuest('fed', 'open', 0, { pinned: false });
+    await expect(result).resolves.toMatchObject({ pass: false, reason: 'carry-not-visible',
+      phases: { berryEvidence: 'visible-hud' } });
+  });
+
+  it('label tersembunyi saja tidak bisa menetapkan baseline cleaner ter-pin', async () => {
+    const { result, sim } = playQuest('fed', 'stays-closed', 0, { pinned: true });
+    await expect(result).resolves.toMatchObject({ pass: false, reason: 'quest-progress-unavailable' });
+    expect(sim.events).toEqual([]);
+  });
+
+  it('cleaner ter-pin tetap menerima label terlihat saat feed', async () => {
+    const { result } = playQuest('fed', 'open', 0, { pinned: true, patch: {
+      fed: { hiddenQuestProgress: null, questProgress: { fed: 1, total: 15 } },
+    } });
+    await expect(result).resolves.toMatchObject({ pass: true,
+      phases: { fed: { questProgressSource: 'visible-text' } } });
+  });
+
+  it.each([
+    ['event awal hilang', { beforeE: { berryEvent: null } }, 'carry-baseline'],
+    ['dot sudah aktif', { beforeE: { carryDot: disabledFrame(true) } }, 'carry-baseline'],
+    ['pickup basi', { carrying: {
+      berryEvent: { count: 1, fed: 0, carrying: 1, befriended: false } } }, 'carry-unconfirmed'],
+    ['dispatch saja', { carrying: { berryEvent: null } }, 'carry-unconfirmed'],
+    ['dot mati', { carrying: { carryDot: disabledFrame(false) } }, 'carry-unconfirmed'],
+    ['layar berubah', { carrying: {
+      carryDot: { ...disabledFrame(true), screenDisplay: 'block' } } }, 'carry-unconfirmed'],
+    ['pickup tanpa label', { carrying: { hiddenQuestProgress: null } }, 'quest-progress-unavailable'],
+    ['feed sebelum NPC', { carrying: { hiddenQuestProgress: { fed: 1, total: 15 } } }, 'quest-progress-baseline'],
+    ['feed basi', { fed: {
+      berryEvent: { count: 2, fed: 1, carrying: 0, befriended: false } } }, 'feed-not-consumed'],
+    ['berry tersisa', { fed: {
+      berryEvent: { count: 3, fed: 1, carrying: 1, befriended: false } } }, 'feed-not-consumed'],
+    ['fade bar', { fed: { progressBar: disabledFrame(false) } }, 'feed-not-consumed'],
+    ['dot tetap aktif', { fed: { carryDot: disabledFrame(true) } }, 'feed-not-consumed'],
+    ['label tidak naik', { fed: { hiddenQuestProgress: { fed: 0, total: 15 } } }, 'quest-progress-not-advanced'],
+    ['counter bertentangan', { fed: { questProgress: { fed: 0, total: 15 } } }, 'quest-progress-unavailable'],
+  ] as const)('cleaner ter-pin menolak %s', async (_case, patch, reason) => {
+    const { result } = playQuest('fed', 'open', 0, { pinned: true, patch });
+    await expect(result).resolves.toMatchObject({ pass: false, reason });
   });
 
   it.each([
