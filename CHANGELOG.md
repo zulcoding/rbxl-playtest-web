@@ -12,7 +12,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   renderer WebGL dan menolak renderer software/tak terbaca atau
   backing selain 960x640. Default VM tetap sama. `--desa-quest`
   bisa membuka kembali `! Tugas` lewat klik asli untuk membaca
-  progres awal tanpa mengubah baseline gerak.
+  progres awal tanpa mengubah baseline gerak. Jika evaluasi CDP
+  timeout sementara dan socket masih terbuka, polling `! Tugas`
+  berlanjut dengan tenggat yang sama. Snapshot tanpa telemetri
+  gerak tetap ditolak.
   Bundle Desa ter-pin (9630 instance), Chrome 159 headless di
   laptop RTX 2050: MAIN, 0/15, WASD ke Berry7 dan E (dispatch
   0 -> 1) berhasil tanpa teleport. **Gagal `carry-not-visible`**:

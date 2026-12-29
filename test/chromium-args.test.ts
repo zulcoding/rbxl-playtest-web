@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error modul .mjs tanpa deklarasi tipe
 import { checkpointGraphics, checkpointGraphicsFailure, chromiumProofArgs, chromiumProofEnv, devtoolsTimeoutMs, proofDeadline, isRetryableProofError, remainingMs, withDeadline } from '../tools/chromium-args.mjs';
@@ -57,6 +58,28 @@ describe('proof GPU opt-in (slice123)', () => {
         .toBe('gpu-backing-size');
     }
     expect(checkpointGraphicsFailure(gpu, { renderer, drawingBuffer })).toBeNull();
+  });
+
+  it.each([
+    { reason: 'gpu-software-renderer', flags: [],
+      evidence: { renderer: 'ANGLE (Google, SwiftShader)', drawingBuffer } },
+    { reason: 'gpu-backing-size', flags: ['--desa-quest'],
+      evidence: { renderer, drawingBuffer: { width: 960, height: 560 } } },
+  ])('CLI $reason: exit 1 sebelum input gameplay', ({ reason, flags, evidence }) => {
+    const options = { encoding: 'utf8', stdio: 'pipe', timeout: 5_000 } as const;
+    let failure: unknown;
+    try {
+      execFileSync(process.execPath, [
+        '--import', './test/fixtures/checkpoint-cdp.mjs', 'tools/gameplay-checkpoint.mjs',
+        'test/fixtures/gate71-desa-bundle.json', ...flags, JSON.stringify(evidence),
+      ], options);
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toMatchObject({ status: 1, stderr: expect.not.stringContaining('Input.') });
+    expect(JSON.parse((failure as { stdout: string }).stdout)).toMatchObject({
+      pass: false, reason, ...evidence,
+    });
   });
 });
 

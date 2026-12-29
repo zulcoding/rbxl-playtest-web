@@ -938,8 +938,16 @@ export async function runDesaQuestStep({
         await sleep(Math.min(250, deadline - now()));
       }
       if (now() >= deadline) break;
-      const sample = tracker.note(await sampleState(() => state(deadline - now())));
+      let sample;
+      try {
+        sample = await state(deadline - now());
+      } catch (error) {
+        if (error?.cdpClosed || !error?.cdpTimeout) throw error;
+        // Timeout bukan snapshot tanpa motion. Pertahankan klik dan anchor spawn.
+        continue;
+      }
       if (now() >= deadline) break;
+      tracker.note(sample);
       const failure = checkContinuity('quest-card', spawnMotion, sample);
       if (failure) return failure;
       if (!validSpawn(sample, desaScriptEvidence(sample, isPinnedDesa))) {

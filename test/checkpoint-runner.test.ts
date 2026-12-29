@@ -1370,8 +1370,9 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
     | 'prompt-teleport' | 'prompt-teleport-counter' | 'prompt-respawn-counter'
     | 'feed-teleport' | 'feed-teleport-counter' | 'baseline-counters'
     | 'spawn-motion-missing' | 'carry-motion-missing' | 'feed-motion-missing' | 'hidden-hud';
-  type CardMode = 'open' | 'hidden' | 'retry' | 'stays-closed' | 'late' | 'teleport' | 'drift' | 'advanced';
-  function playQuest(mode: QuestMode, card: CardMode = 'open') {
+  type CardMode = 'open' | 'hidden' | 'retry' | 'stays-closed' | 'late' | 'teleport' | 'drift'
+    | 'advanced' | 'motion-missing';
+  function playQuest(mode: QuestMode, card: CardMode = 'open', timeoutsAfterClick = 0) {
     const sim = motion();
     const cardClicks: unknown[] = [];
     let dispatches = 0;
@@ -1383,14 +1384,19 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
     const result = runDesaQuestStep({
       ...sim, tracker: createPromptTracker(),
       rabbitPosition: [0, 5, rabbitZ], walkTimeoutMs: 10_000,
-      cardTimeoutMs: 1_000,
+      cardTimeoutMs: timeoutsAfterClick ? 75_000 : 1_000,
       clickQuest: async (point: unknown) => {
         cardClicks.push(point);
         if (card === 'teleport') sim.bumpTeleport();
         if (card === 'drift') sim.moveTo(-2);
         if (card === 'late') await sim.sleep(1_000);
       },
-      state: async () => {
+      state: async (remainingMs = 30_000) => {
+        if (cardClicks.length && timeoutsAfterClick > 0) {
+          timeoutsAfterClick--;
+          await sim.sleep(Math.min(30_000, remainingMs));
+          throw Object.assign(new Error('Runtime.evaluate timeout'), { cdpTimeout: true });
+        }
         const position = sim.position();
         const distance = Math.abs(position.z + 26);
         const visible = distance <= 10 && dispatches === 0;
@@ -1408,6 +1414,7 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
           questButton: closed && sim.now() >= (retry ? 500 : 250) ? { x: 64, y: 130 } : null,
           camera: { yaw: 0 }, position, questProgress, ...sim.telemetry(),
           ...(mode === 'spawn-motion-missing'
+            || (card === 'motion-missing' && cardClicks.length > 0)
             || (mode === 'carry-motion-missing' && dispatches > 0)
             || (mode === 'feed-motion-missing' && arrivalSamples >= 2)
             ? { motion: undefined }
@@ -1498,6 +1505,35 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
     expect(cardClicks).toHaveLength(2);
   });
 
+  it('timeout CDP 30 detik setelah klik ! Tugas: lanjut ke 0/15 tanpa klik ulang', async () => {
+    const { result, cardClicks } = playQuest('fed', 'hidden', 1);
+    await expect(result).resolves.toMatchObject({ pass: true, phases: {
+      questCard: { attempts: 1, questProgress: { fed: 0, total: 15 } },
+    } });
+    expect(cardClicks).toHaveLength(1);
+  });
+
+  it('timeout CDP berulang tidak memperpanjang deadline ! Tugas', async () => {
+    const { result, sim, cardClicks } = playQuest('fed', 'hidden', 3);
+    await expect(result).resolves.toMatchObject({ pass: false, reason: 'quest-progress-unavailable' });
+    expect(sim.now()).toBe(75_000);
+    expect(cardClicks).toHaveLength(1);
+    expect(sim.events).toEqual([]);
+  });
+
+  it.each([
+    ['motion-missing', 'quest-motion-unavailable'],
+    ['drift', 'walk-uncommanded'],
+    ['teleport', 'quest-counter-changed'],
+  ] as const)('setelah timeout ! Tugas, %s tetap ditolak dari anchor spawn', async (card, detail) => {
+    const { result, sim, cardClicks } = playQuest('fed', card, 1);
+    await expect(result).resolves.toMatchObject({ pass: false, phases: {
+      discontinuity: { phase: 'quest-card', detail },
+    } });
+    expect(cardClicks).toHaveLength(1);
+    expect(sim.events).toEqual([]);
+  });
+
   it('E terkirim tetapi BerryHUD tersembunyi bukan bukti CarryDot terlihat', async () => {
     const { result } = playQuest('hidden-hud', 'hidden');
     const out = await result;
@@ -1512,6 +1548,7 @@ describe('CLI orchestration permanen + Desa quest (slice122)', () => {
     ['stays-closed', 'quest-progress-unavailable'],
     ['late', 'quest-progress-unavailable'],
     ['advanced', 'quest-progress-baseline'],
+    ['motion-missing', 'quest-motion-unavailable'],
     ['teleport', 'quest-discontinuity'],
     ['drift', 'quest-discontinuity'],
   ] as const)('kartu Tugas %s gagal sebelum WASD', async (card, reason) => {
